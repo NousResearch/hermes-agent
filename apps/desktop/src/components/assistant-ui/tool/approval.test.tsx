@@ -7,7 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { canonicalPromptParams } from '@/api/canonical-protocol'
 import { HermesGateway } from '@/api/client'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
-import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
+import { APPROVAL_KEY_GRACE_MS, handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { $gateway } from '@/store/gateway'
 import { respondToApprovalAction } from '@/store/native-notifications'
 import { $notifications, clearNotifications } from '@/store/notifications'
@@ -66,11 +66,18 @@ function mockGateway() {
   return request
 }
 
+/** Moves the clock past the moment in which an Enter does not answer a stack that just appeared. */
+function passKeyGrace() {
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + APPROVAL_KEY_GRACE_MS)
+}
+
 beforeEach(() => {
   resetServerRequestsForTests()
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   cleanup()
   releaseApprovalKey()
   clearAllPrompts()
@@ -514,6 +521,7 @@ describe('PendingApprovalStack', () => {
     rpc.mockRejectedValueOnce(new Error('Disconnected'))
     setRequest('first')
     render(<PendingApprovalStack />)
+    passKeyGrace()
     act(() => {
       handleApprovalKey(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
     })
@@ -542,6 +550,7 @@ describe('PendingApprovalStack', () => {
         <input aria-label="Draft" />
       </>
     )
+    passKeyGrace()
     expect(screen.getAllByRole('button', { name: /Run/ })).toHaveLength(1)
     expect(document.querySelectorAll('[data-slot="card-stack-edge"]')).toHaveLength(1)
     const draft = screen.getByRole('textbox')
@@ -582,6 +591,40 @@ describe('PendingApprovalStack', () => {
     expect((draft as HTMLInputElement).value).toBe('keep this')
   })
 
+  it('ignores an Enter that lands as the first card appears; Escape at once still denies', async () => {
+    mockGateway()
+    const respond = liveApproval()
+    const press = (key: string, repeat = false) =>
+      act(() => void handleApprovalKey(new KeyboardEvent('keydown', { key, repeat, cancelable: true })))
+    const answers = () => new Promise<void>(resolve => setTimeout(resolve, 300))
+
+    $activeSessionId.set('sess-1')
+    render(<PendingApprovalStack />)
+    act(() => setRequest('first', undefined, { requestId: 'a', serverRequestId: 'srq-approval' }))
+    press('Enter')
+
+    // Keeping that early press down is still the same press.
+    passKeyGrace()
+    press('Enter', true)
+    await act(answers)
+    expect(respond).not.toHaveBeenCalled()
+
+    // A card joining the stack does not start the wait again.
+    act(() => setRequest('second', undefined, { requestId: 'b' }))
+    releaseApprovalKey()
+    press('Enter')
+    await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith({ choice: 'once' }))
+    releaseApprovalKey()
+
+    cleanup()
+    clearAllPrompts()
+    const denied = liveApproval('srq-deny')
+    setRequest('third', undefined, { requestId: 'c', serverRequestId: 'srq-deny' })
+    render(<PendingApprovalStack />)
+    press('Escape')
+    await waitFor(() => expect(denied).toHaveBeenCalledExactlyOnceWith({ choice: 'deny' }))
+  })
+
   it('a held Enter that drained a command card does not approve the job card behind it', async () => {
     const rpc = mockGateway()
     $activeSessionId.set('sess-1')
@@ -594,6 +637,7 @@ describe('PendingApprovalStack', () => {
       ...approvalKindFields({ kind: 'schedule' })
     })
     const { container } = render(<PendingApprovalStack />)
+    passKeyGrace()
 
     act(() => {
       handleApprovalKey(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
@@ -624,6 +668,7 @@ describe('PendingApprovalStack', () => {
     }
 
     render(<PendingApprovalStack />)
+    passKeyGrace()
 
     for (const [index, { id, respond }] of responses.entries()) {
       act(() => {
@@ -1023,6 +1068,7 @@ describe('folder and site approval cards', () => {
     const respond = liveApproval()
     setSite()
     render(<PendingApprovalStack />)
+    passKeyGrace()
 
     act(() => {
       handleApprovalKey(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
@@ -1085,6 +1131,7 @@ describe('folder and site approval cards', () => {
         </>
       )
 
+      passKeyGrace()
       pressEnterOn(screen.getByTestId('composer'))
       pressEnterOn(container)
       await settle()
@@ -1106,6 +1153,7 @@ describe('folder and site approval cards', () => {
         sessionId: 'sess-1'
       })
       const { container } = render(<PendingApprovalStack />)
+      passKeyGrace()
 
       pressEnterOn(container)
       await settle()

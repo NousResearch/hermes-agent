@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from 'react'
+
 import { getActiveComposer } from '@/app/chat/composer/focus'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
@@ -5,10 +7,30 @@ import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
 import { isEditableTarget } from './combo'
 import { composerFocusBlockedBySurface, isActivateOnEnterTarget } from './composer-focus-keys'
 
-let heldStack: HTMLElement | null = null
+/** The terminal clients give their approval prompts the same half second (#138730). */
+export const APPROVAL_KEY_GRACE_MS = 500
+
+const stackShownAt = new WeakMap<HTMLElement, number>()
+
+/** 'spent': the press came too early, so holding it on never approves either. */
+let heldStack: HTMLElement | 'spent' | null = null
 
 export function releaseApprovalKey(): void {
   heldStack = null
+}
+
+/** Ref for a chat's stack host. Times the stack going from empty to waiting, never each card,
+ *  so a held Enter still drains the cards behind the first (#107073). */
+export function useApprovalStackClock(sessionId: null | string, waiting: boolean) {
+  const ref = useRef<HTMLElement | null>(null)
+
+  useLayoutEffect(() => {
+    if (waiting && ref.current) {
+      stackShownAt.set(ref.current, performance.now())
+    }
+  }, [sessionId, waiting])
+
+  return ref
 }
 
 function activeApprovalStack(): HTMLElement | undefined {
@@ -91,9 +113,17 @@ export function handleApprovalKey(event: KeyboardEvent): boolean {
       return false
     }
 
-    heldStack = stack
     event.preventDefault()
     event.stopPropagation()
+
+    // An Enter that lands as the first card appears was meant for something else. Escape and clicks act at once.
+    if (event.key === 'Enter' && performance.now() - (stackShownAt.get(stack) ?? -Infinity) < APPROVAL_KEY_GRACE_MS) {
+      heldStack = 'spent'
+
+      return true
+    }
+
+    heldStack = stack
   }
 
   const button = approvalKeyTarget(event, stack, runTarget)

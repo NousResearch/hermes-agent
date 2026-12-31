@@ -37,7 +37,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { ChevronDown, Loader2 } from '@/lib/icons'
-import { releaseApprovalKey } from '@/lib/keybinds/approval-keys'
+import { releaseApprovalKey, useApprovalStackClock } from '@/lib/keybinds/approval-keys'
 import { cn } from '@/lib/utils'
 import { $gateway } from '@/store/gateway'
 import { reconnectAction } from '@/store/gateway-reconnect'
@@ -90,6 +90,7 @@ export const PendingApprovalStack: FC = () => {
   const placement = useContext(ApprovalPlacementContext)
   const sessionId = useStore(useSessionView().$runtimeId)
   const requests = useStore(useMemo(() => sessionApprovalRequests(sessionId), [sessionId]))
+  const stackRef = useApprovalStackClock(sessionId, requests.length > 0)
   const total = useStore(useMemo(() => sessionApprovalStackSize(sessionId), [sessionId]))
   const reduced = useReducedMotion()
 
@@ -106,6 +107,7 @@ export const PendingApprovalStack: FC = () => {
       data-session-id={sessionId ?? undefined}
       data-slot="tool-approval-stack"
       initial={false}
+      ref={stackRef}
       transition={reduced || requests.length ? { duration: 0 } : { duration: 0.22, ease: 'easeInOut' }}
     >
       {/* The run summary explains a command or new-job approval; a folder or site card is not about the turn's tools. */}

@@ -1,6 +1,7 @@
 """Bounded post-exhaustion auto-recovery ladder (#85426, #107307): fallback first, transient
 outages only, visible on every surface, interrupt cancels."""
 import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -866,11 +867,20 @@ def test_a_short_rate_limit_waits_on_the_ladder_and_leaves_the_outage_budget_alo
     (5, {"Retry-After": "550"}, "Too Many Requests", False),  # past 30+60+120+120+120 = 450 s
     (10, {"Retry-After": "700"}, "Too Many Requests", True),
     (5, {}, "Rate limit reached, resets in 2 hours", False),
+    (5, {}, "This request would exceed your account's rate limit. You've hit your weekly limit · resets {date}, 3pm (UTC)", False),
 ])
 def test_a_limit_resetting_past_the_ladders_reach_ends_the_turn_now(cycles, headers, message, waits):
-    agent = _Agent(cycles=cycles)
-    verdict, retry = _settle(agent, _Err(429, message, headers))
+    message = message.replace("{date}", f"{datetime.now(UTC) + timedelta(days=2):%b %d}")
+    verdict, retry = _settle(_Agent(cycles=cycles), _Err(429, message, headers))
     assert (verdict.action, retry.auto_recovery_cycles_used) == (("continue", 1) if waits else ("return", 0))
+
+
+def test_a_rate_limit_on_a_long_answers_continuation_keeps_the_part_already_shown():
+    from agent.turn_recovery_autorecover import ladder_eligible
+    err = _Err(429, "Too Many Requests")
+    verdict = classify_api_error(err, provider="custom")
+    shown = [{"role": "assistant", "content": "First half", "_length_continuation_fragment": True}]
+    assert ladder_eligible(_Agent(), err, verdict, []) and not ladder_eligible(_Agent(), err, verdict, shown)
 
 
 def test_an_attended_free_model_cooldown_still_ends_the_turn(monkeypatch):

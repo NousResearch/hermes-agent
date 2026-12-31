@@ -103,19 +103,25 @@ def _limit_outlasts_ladder(agent: Any, api_error: Any) -> bool:
     from agent.agent_runtime_helpers import extract_api_error_context
     from agent.credential_pool import _parse_absolute_timestamp
     from agent.turn_recovery import free_tier_cooldown_ends_turn
-    reset_at = _parse_absolute_timestamp(extract_api_error_context(api_error).get("reset_at"))
+    # Claude words a weekly wall as a calendar date ("resets Nov 20, 3pm"), which only the second reader takes.
+    reset_at = (_parse_absolute_timestamp(extract_api_error_context(api_error).get("reset_at"))
+                or retry_utils.reset_instant_from_message(str(api_error)))
     if reset_at is not None and reset_at - time.time() > _rate_limit_ladder_reach_seconds(auto_recovery_cycles(agent)):
         return True
     return free_tier_cooldown_ends_turn(agent, api_error, agent.base_url)
 
 
-def ladder_eligible(agent: Any, api_error: Any, classified: Any) -> bool:
+def ladder_eligible(agent: Any, api_error: Any, classified: Any, messages: Any) -> bool:
     """True when the ladder may engage: cycles configured, a transient transport verdict or a limit it
     can outlast (auth, format, policy, billing, overflow ... are deterministic for this request), and no
     answer text streamed to the user yet (delivered text is never replayed by this path)."""
     if auto_recovery_cycles(agent) <= 0 or classified.reason not in TRANSIENT_REASONS | _LIMIT_REASONS:
         return False
-    if classified.reason in _LIMIT_REASONS and _limit_outlasts_ladder(agent, api_error):
+    if classified.reason in _LIMIT_REASONS and (
+        _limit_outlasts_ladder(agent, api_error)
+        # A long answer's continuation: its first part is already on screen, only the accumulator was reset.
+        or any(isinstance(m, dict) and m.get("_length_continuation_fragment") for m in messages)
+    ):
         return False
     return not _answer_streamed(agent)
 
@@ -366,7 +372,7 @@ def auto_recover_after_exhaustion(
     )
     if offline is not None:
         return offline
-    if not ladder_eligible(agent, api_error, classified):
+    if not ladder_eligible(agent, api_error, classified, messages):
         return None
     total = auto_recovery_cycles(agent)
     # With a store the chat's durable outage budget caps the cycles too, and the notice counts its

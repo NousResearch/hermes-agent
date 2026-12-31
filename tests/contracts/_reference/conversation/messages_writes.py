@@ -129,11 +129,9 @@ def _restored_row(transcript: _Transcript, message: NewMessage) -> Optional[_Sto
     """The active row a restored batch row is a copy of (the durable-uid guard of ``resolve_and_repair_transcript_batch``): a ``restored_from_store`` row without a row address or version whose uid names an active row it replays exactly like; the newest active row of its role with that uid stands for it. ``None`` inserts fresh."""
     if not message.restored_from_store or message.repair_target is not None or message.db_row_snapshot is not None or not message.message_uid:
         return None
-    active = [row for row in transcript.rows if row.visibility is RowVisibility.ACTIVE and row.message.message_uid == message.message_uid]
-    if not any(_same_as_stored(message, row.message) for row in active):
-        return None
-    same_role = [row for row in active if row.message.role == message.role]
-    return same_role[-1] if same_role else None
+    active = [row for row in transcript.active()
+              if row.message.role == message.role and row.message.message_uid == message.message_uid]
+    return active[-1] if any(_same_as_stored(message, row.message) for row in active) else None
 
 
 def _prestamped(messages: Sequence[NewMessage]) -> list[NewMessage]:

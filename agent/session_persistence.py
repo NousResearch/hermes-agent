@@ -25,7 +25,7 @@ from session_rules.turns import (
     MERGED_TURN_SPANS, message_uid_or_none, _durable_content, _is_ephemeral_scaffolding,
 )
 from agent.transcript_repair import sync_flushed_message_markers
-from persistence.conversation.messages import NewMessage, RowDisposition
+from persistence.conversation.messages import NewMessage, ReplayIdentity, RowDisposition
 from session_rules.turns import _EPHEMERAL_SCAFFOLDING_FLAGS, _IMAGE_PART_TYPES
 
 
@@ -206,6 +206,58 @@ def _db_flush_uid_sets(agent) -> tuple[set[str], set[str]]:
     return scope[1], scope[2]
 
 
+def _replay_identities(agent, uids: set[str]) -> frozenset[ReplayIdentity]:
+    """Read only the requested active identities. A worker already loaded them from its owner."""
+    from agent.agent_init_session import agent_interface
+
+    if (store := agent_interface(agent)) is not None:
+        return store.messages.active_replay_identities(agent.session_id, sorted(uids))
+    db = agent._session_db
+    loaded = getattr(db, "loaded_replay", None)
+    if isinstance(loaded, tuple) and loaded[0] == agent.session_id:
+        return loaded[1]
+    # Classic clients have a read-only interface beside their RPC writer.
+    reader = getattr(db, "persistence", None)
+    if reader is not None and reader.read_only is True:
+        return reader.messages.active_replay_identities(agent.session_id, sorted(uids))
+    return frozenset()
+
+
+def _current_flush_input(agent, msg: dict) -> bool:
+    """A caller may already have put a UID on a staged CLI dict before the turn adopted it."""
+    uid = message_uid_or_none(msg)
+    return (
+        msg is getattr(agent, "_pending_cli_user_message", None)
+        or msg is getattr(agent, "_current_turn_staged", None)
+        or (msg.get("role") == "user" and uid is not None
+            and getattr(agent, "_issued_turn_user_uid", None) == (agent.session_id, uid))
+        or (msg.get(TURN_TOKEN) is not None and msg[TURN_TOKEN] == getattr(agent, "_current_turn_token", None))
+        or bool(msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT))
+    )
+
+
+def _mark_restored_prefix(agent, rows: list[dict], messages: list[dict]) -> None:
+    """Recognize a cold history prefix without treating a caller's bare UID as a receipt.
+
+    Only the initial run of unaddressed, timestamped history can cross the
+    wire this way. The write transaction still checks active status, payload
+    and sidecars. Never warm the agent's UID set before an acknowledgement.
+    """
+    candidates = []
+    for row, msg in zip(rows, messages):
+        if row.get(RESTORED_FROM_STORE) or "_row_id" in row or DB_ROW_SNAPSHOT in row:
+            continue
+        if _current_flush_input(agent, msg) or (identity := ReplayIdentity.from_live(row)) is None:
+            break
+        candidates.append((identity, row))
+    if not candidates:
+        return
+    active = _replay_identities(agent, {key.message_uid for key, _ in candidates})
+    for identity, row in candidates:
+        if identity in active:
+            row[RESTORED_FROM_STORE] = True
+
+
 def _db_flush_scan_start(agent, messages: list[dict]) -> int:
     """Skip the identity-matched, still-marked prefix of the previous flush's snapshot."""
     scan_start = 0
@@ -378,7 +430,7 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
             if (tool_uid := tool_call_uid_from_history(messages, msg_idx, tool_uid_owners)) is not None:
                 msg[TOOL_CALL_UID] = tool_uid
         row = _db_flush_row(agent, msg, ov_idx == msg_idx or msg is pending_cli_message)
-        if uid is not None and uid in store_uids:
+        if uid is not None and uid in store_uids and (uid in pending or not _current_flush_input(agent, msg)):
             row[RESTORED_FROM_STORE] = True
             if uid in pending:
                 row[TOOL_WRITE_RETRY] = True
@@ -722,6 +774,9 @@ class SessionPersistenceMixin:
             # getattr: object.__new__ test agents flush without running AIAgent init.
             replay = getattr(self, "_session_row_replay_pending", None) == self.session_id
             batch_rows, batch_msgs = _db_flush_collect(self, messages, conversation_history, replay)
+            # Collect first: if the store refuses even a read, JSONL rescue needs the pending rows.
+            if not replay and batch_rows:
+                _mark_restored_prefix(self, batch_rows, batch_msgs)
             _db_flush_write(self, batch_rows, batch_msgs, messages)
             _record_turn_output_uids(self, batch_msgs)
             self._session_row_replay_pending = None

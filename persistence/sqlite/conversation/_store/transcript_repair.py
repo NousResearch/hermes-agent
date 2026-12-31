@@ -48,7 +48,7 @@ _METADATA_ONLY = "_metadata_only"
 _CONTENT_ONLY = "_content_only"
 
 
-def transcript_row_snapshot(row: Mapping[str, Any]) -> str:
+def transcript_row_snapshot(row: Mapping[str, Any] | sqlite3.Row) -> str:
     """Fixed-size digest of the owned (non-metadata) columns (the CAS version) of a ``SELECT *`` messages row.
 
     Callers pass rows read back from SQLite, never Python bind values: column affinity rewrites values on
@@ -102,6 +102,14 @@ def _active_logical_message_row(
     ).fetchone()
 
 
+def _restored_uid(msg: dict[str, Any]) -> str | None:
+    """Check each row independently, even when several rows in the batch share a UID."""
+    if (isinstance(msg, dict) and msg.get(RESTORED_FROM_STORE) is True
+            and not isinstance(msg.get("_row_id"), int) and not isinstance(msg.get(DB_ROW_SNAPSHOT), str)):
+        return message_uid_or_none(msg)
+    return None
+
+
 def _active_uid_dedupe(
     conn: sqlite3.Connection, session_id: str, messages: list[dict[str, Any]]
 ) -> dict[str, list[sqlite3.Row]]:
@@ -119,15 +127,7 @@ def _active_uid_dedupe(
     guarantee the repair path relies on: the active set cannot change between this read and the
     INSERT). A probe error fails the write like any other statement in it.
     """
-    candidate_uids = sorted({
-        uid
-        for msg in messages
-        if isinstance(msg, dict)
-        and msg.get(RESTORED_FROM_STORE) is True
-        and not isinstance(msg.get("_row_id"), int)
-        and not isinstance(msg.get(DB_ROW_SNAPSHOT), str)
-        and (uid := message_uid_or_none(msg))
-    })
+    candidate_uids = sorted({uid for msg in messages if (uid := _restored_uid(msg))})
     durable: dict[str, list[sqlite3.Row]] = {}
     for chunk in _id_chunks(candidate_uids):
         for row in conn.execute(
@@ -209,6 +209,7 @@ def resolve_and_repair_transcript_batch(
     decode_content_fn: Callable[[Any], Any],
     serialize_message_fn: Callable[[dict[str, Any], float], Mapping[str, Any]],
     decode_row_fn: Callable[[Mapping[str, Any]], dict[str, Any]],
+    *, stamp_restored: bool = False,
 ) -> list[dict[str, Any]]:
     """Resolve row-addressed rewrites without appending duplicates or replacing concurrent winners.
 
@@ -239,19 +240,21 @@ def resolve_and_repair_transcript_batch(
             target_row = _active_logical_message_row(conn, session_id, role, message_uid_or_none(msg))
         if target_row is None:
             if (
-                isinstance(msg, dict)
-                and (stored := durable_uids.get(message_uid_or_none(msg) or ""))
+                (uid := _restored_uid(msg))
                 and not msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT)
+                and (stored := [r for r in durable_uids.get(uid, ()) if r["role"] == role])
                 and _same_as_stored(
                     msg, stored, serialize_message_fn, encode_content_fn, decode_content_fn,
                     checkpoint_limits.get(id(msg), 0))
             ):
-                # Restored logical message, no row address and no CAS version (the wire strip removes
-                # every underscore-prefixed field): its uid already names an ACTIVE durable row holding
-                # the same payload, so this is the re-insert defect, not a new message. Stamp durable; a
-                # restored dict edited since (other content) inserts as before, and the row-addressed
-                # repair above keeps snapshot-carrying rewrites live.
                 msg[_DB_PERSISTED_MARKER] = True
+                if stamp_restored:
+                    # The typed outcome names the newest matching row BEFORE
+                    # this batch inserts any fresh peer carrying the same UID.
+                    row = max(stored, key=lambda r: r["id"])
+                    msg.update({"_row_id": int(row["id"]), "timestamp": row["timestamp"],
+                                DB_ROW_SNAPSHOT: transcript_row_snapshot(row)})
+                    _restore_row_identity(row, msg)
                 continue
             inserted_rows.append(msg)
             continue

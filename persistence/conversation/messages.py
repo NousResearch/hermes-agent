@@ -57,6 +57,7 @@ __all__ = [
     "ReadCheck",
     "ReplaceMode",
     "ReplaceResult",
+    "ReplayIdentity",
     "ResumeConversations",
     "ResumeTooLarge",
     "RewindPlan",
@@ -1038,6 +1039,26 @@ _WIRE_ROW_KEYS = (
 
 
 @dataclass(frozen=True, slots=True)
+class ReplayIdentity:
+    """The identifying fields a conversation load retains across a wire handoff."""
+
+    message_uid: str
+    role: str
+    timestamp: float
+    platform_message_id: Optional[str]
+
+    @classmethod
+    def from_live(cls, row: Mapping[str, Any]) -> Optional[ReplayIdentity]:
+        uid, role, timestamp = row.get("message_uid"), row.get("role"), row.get("timestamp")
+        if not isinstance(uid, str) or not uid or not isinstance(role, str):
+            return None
+        if not isinstance(timestamp, (float, int)) or isinstance(timestamp, bool):
+            return None
+        platform_id = row.get("platform_message_id") or row.get("message_id")
+        return cls(uid, role, timestamp, str(platform_id) if platform_id is not None else None)
+
+
+@dataclass(frozen=True, slots=True)
 class TranscriptRow:
     """One stored row as the store serves it: ``content``, ``tool_calls`` and ``display_metadata`` decoded (reactions included), the JSON sidecars and identity columns as their stored text.
 
@@ -1307,6 +1328,10 @@ class MessageRepository(Protocol):
 
     def read_transcript_page(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> TranscriptPage:
         """One chronological page selected by ``request``, plus ``has_more`` and (for ``latest`` reads with older rows remaining) a backward ``next_cursor``."""
+        ...
+
+    def active_replay_identities(self, session_id: SessionId, uids: Sequence[str]) -> frozenset[ReplayIdentity]:
+        """Active replay identities for the requested UIDs in this session, without transcript bodies."""
         ...
 
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:

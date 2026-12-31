@@ -14,14 +14,14 @@ from persistence.conversation.messages import (
     AnchoredView, AnchoredWindow, BatchAppendProgress, BatchAppendResult, CompactionResult, CompressionCooldown, ConversationMessage,
     ConversationPeer, ConversationRequest, ConversationRevision, CooldownSnapshot, DelegationDelivery,
     HeldCoverage, HeldMessage, MarkerPurgeReport, MessageRecord, MessageStorageState, NewMessage, PagedMessage, PromptPage,
-    PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplaceMode, ReplaceResult, ResumeConversations,
+    PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplayIdentity, ReplaceMode, ReplaceResult, ResumeConversations,
     RewindPlan, RowDisposition, RowOutcome, RowStamp, RowUids, SegmentPage, SessionTimeline, TimelineEntry,
     TranscriptPage, TranscriptRead, TranscriptRow, TranscriptView,
     UnseenReaction, UserTurnRewind, Watermark,
 )
 from persistence.core.identity import JsonValue, MessageId, SessionId
 from session_rules.turns import (
-    _DB_PERSISTED_MARKER, MERGED_DURABLE_ROWS, OWN_ROW, RETIRED_DURABLE_ROWS, RETIRED_ROW, UNNAMED_DURABLE_ROWS, message_uid_or_none,
+    MERGED_DURABLE_ROWS, OWN_ROW, RETIRED_DURABLE_ROWS, RETIRED_ROW, UNNAMED_DURABLE_ROWS,
 )
 
 from .._backend import SQLiteStore, register_repository
@@ -34,7 +34,7 @@ from ._store.compression import (
 )
 from ._store.detached_results import append_completion_note, append_delegation_delivery
 from ._store.display_writes import merge_message_display_metadata
-from ._store.identity import _restore_row_identity, _uid_map
+from ._store.identity import _uid_map
 from ._store.messages import (
     _append_messages_in_transaction, _check_transcript_write_guards, _ensure_display_order, _execute_transcript_write,
     _needs_tail_seed, _row_to_message_dict, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
@@ -54,7 +54,7 @@ from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
 from ._store.transcript_paging import get_messages_page
-from ._store.transcript_repair import _active_logical_message_row, transcript_row_snapshot
+from ._store.transcript_repair import _active_logical_message_row
 from ._errors import refusals
 from ._store import stored_reads, timeline
 
@@ -265,21 +265,13 @@ def _stamp(msg: Mapping[str, Any], stored: Mapping[int, Mapping[str, Any]]) -> R
 
 
 def _append_chunk(holder: StoreHolder, session_id: SessionId, messages: list[dict[str, Any]], **guards: Any) -> int:
-    """One batch write transaction; returns the fresh-row count. A restored dict the repair left unwritten (stamped
-    persisted, no ``_row_id``) takes, in the same transaction, the row state of the newest active row of its role
-    carrying its uid, as a row repaired in place does."""
+    """Return the insert count and stamp every outcome, including pre-existing restored rows."""
     if not messages:
         return 0
 
     def _do(conn) -> int:
-        inserted = _append_messages_in_transaction(holder, conn, session_id, messages, **guards)
-        for msg in messages:
-            if msg.get(RESTORED_FROM_STORE) and msg.get(_DB_PERSISTED_MARKER) and "_row_id" not in msg:
-                row = _active_logical_message_row(conn, session_id, msg["role"], message_uid_or_none(msg))
-                if row is not None:
-                    msg.update({"_row_id": int(row["id"]), "timestamp": row["timestamp"], DB_ROW_SNAPSHOT: transcript_row_snapshot(row)})
-                    _restore_row_identity(row, msg)
-        return inserted
+        return _append_messages_in_transaction(holder, conn, session_id, messages, stamp_restored=True, **guards)
+
     return _execute_transcript_write(holder, _do, messages, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
 
@@ -613,6 +605,15 @@ class SQLiteMessageRepository:
             has_more=has_more,
             next_cursor=next_cursor,
         )
+
+    def active_replay_identities(self, session_id: SessionId, uids: Sequence[str]) -> frozenset[ReplayIdentity]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            rows = holder._read_all(
+                "SELECT message_uid, role, timestamp, platform_message_id FROM messages "
+                "WHERE session_id = ? AND active = 1 AND message_uid IN (SELECT value FROM json_each(?))",
+                (session_id, json.dumps(list(uids))))
+            return frozenset(ReplayIdentity(*row) for row in rows)
 
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
         holder = self._store.holder()

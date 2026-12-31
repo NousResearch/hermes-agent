@@ -388,7 +388,7 @@ def append_messages_batch(
         messages, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
 
-def _append_messages_in_transaction(holder: StoreHolder, conn, session_id, messages, *,
+def _append_messages_in_transaction(holder: StoreHolder, conn, session_id, messages, *, stamp_restored=False,
         compression_lock_holder=None, turn_lease_holder=None, turn_lease_ttl_seconds=300.0,
         batch_index: Optional[MutableMapping[str, Any]] = None, seed_tail: Optional[bool] = None):
     _check_transcript_write_guards(holder, conn, session_id, compression_lock_holder,
@@ -397,7 +397,7 @@ def _append_messages_in_transaction(holder: StoreHolder, conn, session_id, messa
     inserted_rows = resolve_and_repair_transcript_batch(
         conn, session_id, messages, encode_content_fn=_encode_content, decode_content_fn=_decode_content,
         serialize_message_fn=lambda msg, timestamp: _serialized_message_row(holder, session_id, msg, timestamp),
-        decode_row_fn=partial(_decoded_repair_row, holder))
+        decode_row_fn=partial(_decoded_repair_row, holder), stamp_restored=stamp_restored)
     inserted, tool_calls_total = (_insert_message_rows(holder, conn, session_id, inserted_rows)
         if batch_index is None and seed_tail is None else _insert_message_rows(holder, conn, session_id, inserted_rows, batch_index=batch_index, seed_tail=seed_tail))
     for msg in inserted_rows:

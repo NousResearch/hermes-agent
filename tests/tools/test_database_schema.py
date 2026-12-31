@@ -114,6 +114,35 @@ class TestDatabaseSchema:
         assert data["success"] is False
         assert "blocked" in data["error"].lower()
 
+    def test_special_table_names_list_describe_and_indexes(self, tmp_path, monkeypatch):
+        from tools.database_schema import database_schema
+        db = tmp_path / "special.db"
+        names = ["user data", "таблица", "表 名", 'quote"table']
+        conn = sqlite3.connect(db)
+        for i, name in enumerate(names):
+            quoted = '"' + name.replace('"', '""') + '"'
+            conn.execute(f'CREATE TABLE {quoted} (id INTEGER PRIMARY KEY, "display name" TEXT)')
+            conn.execute(f'CREATE INDEX idx_special_{i} ON {quoted}("display name")')
+        conn.commit()
+        conn.close()
+        monkeypatch.chdir(tmp_path)
+
+        listed = json.loads(database_schema(str(db), operation="list_tables"))
+        assert listed["success"] is True
+        assert {row["table_name"] for row in listed["tables"]} == set(names)
+        for name in names:
+            described = json.loads(database_schema(
+                str(db), operation="describe_table", table_name=name,
+            ))
+            assert described["success"] is True, described
+            assert described["table_name"] == name
+            assert {col["name"] for col in described["columns"]} == {"id", "display name"}
+            indexed = json.loads(database_schema(
+                str(db), operation="list_indexes", table_name=name,
+            ))
+            assert indexed["success"] is True, indexed
+            assert indexed["count"] >= 1
+
 
 class TestDatabaseSchemaSchema:
     def test_schema_has_required_fields(self):

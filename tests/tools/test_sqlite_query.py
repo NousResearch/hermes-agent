@@ -28,22 +28,23 @@ def _deny_all(monkeypatch):
     monkeypatch.setattr(gate, "_run_approval_gate", fake_gate)
 
 
-class TestSqliteQuery:
-    @pytest.fixture
-    def temp_db(self, tmp_path, monkeypatch):
-        # Anchor the process cwd to the DB's directory: working_dir defaults to cwd and
-        # db_path must resolve inside it.
-        monkeypatch.chdir(tmp_path)
-        db_path = str(tmp_path / "test.db")
-        conn = sqlite3.connect(db_path)
-        conn.execute("CREATE TABLE test (id INTEGER PRIMARY KEY, name TEXT, value INTEGER)")
-        conn.execute("INSERT INTO test VALUES (1, 'alpha', 100)")
-        conn.execute("INSERT INTO test VALUES (2, 'beta', 200)")
-        conn.execute("INSERT INTO test VALUES (3, 'gamma', 300)")
-        conn.commit()
-        conn.close()
-        yield db_path
+@pytest.fixture
+def temp_db(tmp_path, monkeypatch):
+    # Anchor the process cwd to the DB's directory: working_dir defaults to cwd and
+    # db_path must resolve inside it.
+    monkeypatch.chdir(tmp_path)
+    db_path = str(tmp_path / "test.db")
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE test (id INTEGER PRIMARY KEY, name TEXT, value INTEGER)")
+    conn.execute("INSERT INTO test VALUES (1, 'alpha', 100)")
+    conn.execute("INSERT INTO test VALUES (2, 'beta', 200)")
+    conn.execute("INSERT INTO test VALUES (3, 'gamma', 300)")
+    conn.commit()
+    conn.close()
+    yield db_path
 
+
+class TestSqliteQuery:
     @staticmethod
     def _count(db_path, monkeypatch):
         monkeypatch.chdir(os.path.dirname(db_path))
@@ -262,18 +263,134 @@ class TestSqliteQuerySchema:
         assert "working_dir" in props
         assert "approval" in SQLITE_QUERY_SCHEMA["description"].lower()
         assert "read-only" in SQLITE_QUERY_SCHEMA["description"].lower()
+        assert "never run silently" not in SQLITE_QUERY_SCHEMA["description"].lower()
+        assert "approvals.mode" in SQLITE_QUERY_SCHEMA["description"]
+        assert "truncated" in SQLITE_QUERY_SCHEMA["description"]
+
+
+class TestSqliteQueryBoundsAndReturning:
+    def test_row_budget_truncates_incrementally(self, temp_db):
+        from tools.sqlite_query import MAX_RESULT_ROWS, sqlite_query
+        conn = sqlite3.connect(temp_db)
+        conn.executemany(
+            "INSERT INTO test (name, value) VALUES (?, ?)",
+            [(f"extra_{i}", i) for i in range(MAX_RESULT_ROWS + 5)],
+        )
+        conn.commit()
+        conn.close()
+        data = json.loads(sqlite_query(temp_db, "SELECT id, name, value FROM test"))
+        assert data["success"] is True
+        assert data["truncated"] is True
+        assert data["truncation_reason"] == "row_limit"
+        assert data["count"] == MAX_RESULT_ROWS
+        assert len(data["rows"]) == MAX_RESULT_ROWS
+        assert data["max_rows"] == MAX_RESULT_ROWS
+
+    def test_byte_budget_truncates_result(self, temp_db):
+        from tools.sqlite_query import MAX_RESULT_BYTES, sqlite_query
+        conn = sqlite3.connect(temp_db)
+        conn.execute("CREATE TABLE big (v TEXT)")
+        payload = "x" * 600_000
+        conn.executemany("INSERT INTO big (v) VALUES (?)", [(payload,), (payload,)])
+        conn.commit()
+        conn.close()
+        data = json.loads(sqlite_query(temp_db, "SELECT v FROM big"))
+        assert data["success"] is True
+        assert data["truncated"] is True
+        assert data["truncation_reason"] == "byte_limit"
+        assert data["count"] == 1
+        assert len(data["rows"]) == 1
+        assert data["max_bytes"] == MAX_RESULT_BYTES
+        assert len(json.dumps(data)) < MAX_RESULT_BYTES + 10_000
+
+    def test_write_with_returning_consumes_rows_and_persists(self, temp_db, monkeypatch):
+        from tools.sqlite_query import sqlite_query
+        _approve_all(monkeypatch)
+        data = json.loads(sqlite_query(
+            temp_db,
+            "INSERT INTO test (name, value) VALUES ('returning', 500) RETURNING id, name, value",
+        ))
+        assert data["success"] is True
+        assert data["read_only"] is False
+        assert data["rows"] == [{"id": 4, "name": "returning", "value": 500}]
+        assert data["count"] == 1
+        assert data["truncated"] is False
+        assert self_count(temp_db, monkeypatch) == 4
+
+    def test_update_with_returning_consumes_rows_and_persists(self, temp_db, monkeypatch):
+        from tools.sqlite_query import sqlite_query
+        _approve_all(monkeypatch)
+        data = json.loads(sqlite_query(
+            temp_db, "UPDATE test SET value = value + 1 WHERE id = 1 RETURNING id, value",
+        ))
+        assert data["success"] is True
+        assert data["rows"] == [{"id": 1, "value": 101}]
+        row = json.loads(sqlite_query(temp_db, "SELECT value FROM test WHERE id = 1"))["rows"][0]
+        assert row["value"] == 101
+
+
+def self_count(db_path, monkeypatch):
+    monkeypatch.chdir(os.path.dirname(db_path))
+    from tools.sqlite_query import sqlite_query
+    return json.loads(sqlite_query(db_path, "SELECT COUNT(*) AS n FROM test"))["rows"][0]["n"]
+
+
+class TestApprovalGatePolicy:
+    def test_write_follows_shared_gate_policy_mode_off(self, temp_db, monkeypatch):
+        """Like every gated action, explicit approvals.mode: off lets the shared gate approve."""
+        from approval import context as approval_context
+        from tools.sqlite_query import sqlite_query
+        monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
+        data = json.loads(sqlite_query(
+            temp_db, "INSERT INTO test (name, value) VALUES ('policy', 1)",
+        ))
+        assert data["success"] is True
+        assert self_count(temp_db, monkeypatch) == 4
+
+    def test_write_fails_closed_without_human_or_policy(self, temp_db, monkeypatch):
+        """The actual shared gate blocks when no approver exists and no policy approves."""
+        from tools.sqlite_query import sqlite_query
+        data = json.loads(sqlite_query(
+            temp_db, "INSERT INTO test (name, value) VALUES ('blocked', 1)",
+        ))
+        assert data["success"] is False
+        assert data["approval_required"] is True
+        assert self_count(temp_db, monkeypatch) == 3
 
 
 class TestDatabaseToolsetScope:
     """Opt-in `database` toolset, never in the core schema or platform bundles."""
 
-    def test_database_tools_are_opt_in_not_core(self):
-        import tools.database_schema
-        import tools.sqlite_query
-        from tools.toolsets import TOOLSETS, _HERMES_CORE_TOOLS, resolve_toolset
+    def test_database_tools_are_opt_in_not_core(self, tmp_path):
+        from tools.registry import discover_builtin_tools, registry
+        from tools.toolsets import TOOLSETS, _HERMES_CORE_TOOLS, _get_platform_tools, resolve_toolset
 
+        discover_builtin_tools()
         for tool in ("sqlite_query", "database_schema"):
+            entry = registry.get_entry(tool)
+            assert entry is not None and entry.toolset == "database"
+            assert entry.schema["name"] == tool
             assert tool not in _HERMES_CORE_TOOLS
             assert tool in TOOLSETS["database"]["tools"]
             assert tool in resolve_toolset("database")
             assert tool not in resolve_toolset("hermes-cli")
+        defs = registry.get_definitions({"sqlite_query", "database_schema"})
+        names = {d.get("function", d).get("name") for d in defs}
+        assert names == {"sqlite_query", "database_schema"}
+        assert "database" not in _get_platform_tools({}, "cli")
+        assert "database" in _get_platform_tools({"platform_toolsets": {"cli": ["database"]}}, "cli")
+
+        db = tmp_path / "dispatch.db"
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+        conn.execute("INSERT INTO t (name) VALUES ('alpha')")
+        conn.commit()
+        conn.close()
+        schema = json.loads(registry.dispatch("database_schema", {
+            "db_path": str(db), "operation": "list_tables", "working_dir": str(tmp_path),
+        }))
+        assert schema["success"] is True and schema["count"] == 1
+        query = json.loads(registry.dispatch("sqlite_query", {
+            "db_path": str(db), "query": "SELECT name FROM t", "working_dir": str(tmp_path),
+        }))
+        assert query["success"] is True and query["rows"] == [{"name": "alpha"}]

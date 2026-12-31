@@ -3,10 +3,12 @@
 SQLite Query Tool - Safe, parameterized SQLite queries
 
 Reads (SELECT / EXPLAIN / read-only PRAGMA) run on a read-only connection by default.
-Mutating statements (INSERT / UPDATE / DELETE and mutating PRAGMA) require explicit
-approval through the shared approval gate, are contained to working_dir, and refuse
-paths blocked by the shared read guard (Hermes credential/state files, project .env).
-Every statement runs under a real execution deadline (SQLite progress handler).
+Mutating statements (INSERT / UPDATE / DELETE and mutating PRAGMA) are routed through the
+shared approval gate (which honors the operator's configured approval policy), are contained
+to working_dir, and refuse paths blocked by the shared read guard (Hermes credential/state
+files, project .env). With no interactive/gateway approver and no unattended policy, gate
+calls fail closed instead of running the write. Every statement runs under a real execution
+deadline (SQLite progress handler). Result sets are bounded by row and byte budgets.
 """
 
 import json
@@ -17,10 +19,49 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+MAX_RESULT_ROWS = 1000
+MAX_RESULT_BYTES = 1_000_000
+
 
 def _dict_factory(cursor: sqlite3.Cursor, row: tuple) -> dict:
     """Convert SQLite row to dictionary."""
     return {col[0]: row[i] for i, col in enumerate(cursor.description)}
+
+
+def _row_bytes(row: Any) -> int:
+    return len(json.dumps(row, ensure_ascii=False, default=str).encode("utf-8"))
+
+
+def _collect_rows(
+    cursor: sqlite3.Cursor,
+    *,
+    max_rows: Optional[int] = None,
+    max_bytes: Optional[int] = None,
+    drain_remaining: bool = False,
+) -> tuple[list[dict], bool, Optional[str]]:
+    """Fetch rows incrementally under row/byte budgets, returning (rows, truncated, reason)."""
+    max_rows = MAX_RESULT_ROWS if max_rows is None else max_rows
+    max_bytes = MAX_RESULT_BYTES if max_bytes is None else max_bytes
+    rows: list[dict] = []
+    total_bytes = 0
+    truncated = False
+    reason: Optional[str] = None
+    while True:
+        row = cursor.fetchone()
+        if row is None:
+            break
+        if not truncated:
+            size = _row_bytes(row)
+            if len(rows) >= max_rows:
+                truncated, reason = True, "row_limit"
+            elif total_bytes + size > max_bytes:
+                truncated, reason = True, "byte_limit"
+            else:
+                rows.append(row)
+                total_bytes += size
+        if truncated and not drain_remaining:
+            break
+    return rows, truncated, reason
 
 
 def _resolve_db_path(db_path: str, working_dir: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
@@ -109,7 +150,10 @@ def _classify_statement(query: str) -> tuple[str, str]:
 def _approve_mutation(abs_path: str, keyword: str) -> Optional[str]:
     """Return None when the shared approval gate approves a write, else a denial message.
 
-    Non-interactive, non-gateway callers fail closed: a write never executes silently.
+    The shared gate honors the configured approval policy (yolo / approvals.mode: off /
+    unattended approve modes may auto-approve, matching every other gated action). A
+    non-interactive, non-gateway caller with no approver and no approving unattended
+    context fails closed instead of running the write.
     """
     try:
         from approval.gate import _run_approval_gate
@@ -247,20 +291,43 @@ def sqlite_query(
 
         cursor.execute(query, params or {})
 
-        result: dict[str, Any] = {"success": True, "read_only": kind == "read"}
+        result: dict[str, Any] = {"success": True, "read_only": kind == "read", "truncated": False}
 
         if kind == "read":
             if fetch == "all":
-                rows = cursor.fetchall()
+                rows, truncated, reason = _collect_rows(cursor)
                 result["rows"] = rows
                 result["count"] = len(rows)
+                if truncated:
+                    result["truncated"] = True
+                    result["truncation_reason"] = reason
+                    result["max_rows"] = MAX_RESULT_ROWS
+                    result["max_bytes"] = MAX_RESULT_BYTES
             elif fetch == "one":
                 row = cursor.fetchone()
-                result["row"] = row
-                result["count"] = 1 if row else 0
+                if row is not None and _row_bytes(row) > MAX_RESULT_BYTES:
+                    result["row"] = None
+                    result["count"] = 0
+                    result["truncated"] = True
+                    result["truncation_reason"] = "byte_limit"
+                    result["max_bytes"] = MAX_RESULT_BYTES
+                else:
+                    result["row"] = row
+                    result["count"] = 1 if row else 0
             else:
                 result["count"] = 0
         else:
+            if cursor.description is not None:
+                # INSERT/UPDATE/DELETE ... RETURNING: consume result rows before commit,
+                # keeping only the bounded prefix and draining the rest so commit is safe.
+                rows, truncated, reason = _collect_rows(cursor, drain_remaining=True)
+                result["rows"] = rows
+                result["count"] = len(rows)
+                if truncated:
+                    result["truncated"] = True
+                    result["truncation_reason"] = reason
+                    result["max_rows"] = MAX_RESULT_ROWS
+                    result["max_bytes"] = MAX_RESULT_BYTES
             conn.commit()
             result["changes"] = conn.total_changes
             result["last_row_id"] = cursor.lastrowid
@@ -302,10 +369,14 @@ SQLITE_QUERY_SCHEMA = {
     "description": (
         "Execute safe, parameterized SQLite queries. Reads (SELECT, EXPLAIN, read-only PRAGMA)\n"
         "run on a read-only connection by default. Mutating statements (INSERT, UPDATE, DELETE,\n"
-        "mutating PRAGMA such as journal_mode=OFF) require explicit approval through the shared\n"
-        "approval gate and never run silently. db_path must resolve inside working_dir (default\n"
-        "process cwd) and cannot target read-denied credential/state files. timeout is a real\n"
-        "execution deadline (SQLite progress handler interrupts long-running statements).\n\n"
+        "mutating PRAGMA such as journal_mode=OFF) are routed through the shared approval gate;\n"
+        "with no interactive/gateway approver and no approving unattended policy they fail closed,\n"
+        "while explicit operator approval policy (yolo, approvals.mode: off, or unattended approve\n"
+        "mode) can auto-approve like other gated actions. db_path must resolve inside working_dir\n"
+        "(default process cwd) and cannot target read-denied credential/state files. timeout is a\n"
+        "real execution deadline (SQLite progress handler interrupts long-running statements).\n"
+        "Results are capped at 1000 rows / 1 MB and report truncated=true with a truncation_reason\n"
+        "when the cap is hit; write statements with RETURNING return bounded rows before commit.\n\n"
         "Parameters:\n"
         "- db_path: Path to SQLite database file (contained in working_dir)\n"
         "- query: SQL query with optional named parameters (:key)\n"

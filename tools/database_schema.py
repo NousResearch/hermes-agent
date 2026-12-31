@@ -7,7 +7,6 @@ Provides schema inspection: list tables, describe columns, list indexes.
 
 import json
 import os
-import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -71,13 +70,6 @@ def database_schema(
             "error": f"table_name required for {operation} operation",
         })
 
-    if operation != "list_tables" and table_name:
-        if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", table_name):
-            return json.dumps({
-                "success": False,
-                "error": "Invalid table name: must be alphanumeric and underscore only",
-            })
-
     conn = None
     try:
         # Read-only connection: schema inspection never writes or mutates the database.
@@ -101,7 +93,13 @@ def database_schema(
             }
 
         elif operation == "describe_table":
-            cursor.execute(f"PRAGMA table_info(\"{table_name}\")")
+            # Table-valued pragma with a bound name supports spaces/quotes/non-ASCII
+            # identifiers returned by list_tables without SQL identifier interpolation.
+            cursor.execute(
+                'SELECT cid, name, type, "notnull", dflt_value, pk '
+                "FROM pragma_table_info(?) ORDER BY cid",
+                (table_name,),
+            )
             columns = cursor.fetchall()
 
             result = {

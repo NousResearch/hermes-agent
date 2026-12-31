@@ -17,7 +17,7 @@ import type { CompletionEvent } from './completion-notify'
 type Rest = <T>(path: string, opts?: PluginRestOptions) => Promise<T>
 type Translate = (key: string, ...args: unknown[]) => string
 interface OsDoor {
-  notify: (input: { title: string; body?: string; silent?: boolean }) => void
+  notify: (input: { activate?: string; body?: string; silent?: boolean; title: string }) => void
 }
 interface Mod {
   bindCompletionNotify(r: Rest, t?: Translate, os?: OsDoor): void
@@ -165,6 +165,21 @@ describe('authoritative baseline', () => {
     expect(lastNotify().message).toBe('t105')
   })
 
+  it('fresh process baseline: a new module instance re-baselines and suppresses older events', async () => {
+    // First instance: baseline 100, sees 101 -> notify.
+    const m1 = await loadModule()
+    m1.bindCompletionNotify(makeRest(() => 100) as never)
+    await m1.onKanbanEventsFrame('smoke', [ev(101, 'completed')])
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+
+    // "Restart": fresh module, board's MAX has advanced to 200 -> 150 is history.
+    const m2 = await loadModule()
+    m2.bindCompletionNotify(makeRest(() => 200) as never)
+    const fired = await m2.onKanbanEventsFrame('smoke', [ev(150, 'completed')])
+    expect(fired).toBe(false)
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+  })
+
   it('baseline failure is fail-closed: unknown baseline suppresses, later success binds', async () => {
     let failBoard = true
 
@@ -196,9 +211,29 @@ describe('authoritative baseline', () => {
     expect(fired3).toBe(true)
     expect(hostMock.notify).toHaveBeenCalledTimes(1)
   })
+
+  it('unbound module (no rest door) is fail-closed', async () => {
+    const m = await loadModule()
+    const fired = await m.onKanbanEventsFrame('smoke', [ev(101, 'completed')])
+    expect(fired).toBe(false)
+    expect(hostMock.notify).not.toHaveBeenCalled()
+  })
 })
 
 describe('cursor advancement', () => {
+  it('advances for every event kind; only completed emits', async () => {
+    const m = await loadModule()
+    m.bindCompletionNotify(makeRest(() => 100) as never)
+
+    await m.onKanbanEventsFrame('smoke', [ev(101, 'created'), ev(102, 'assigned'), ev(103, 'status_changed')])
+    expect(hostMock.notify).not.toHaveBeenCalled()
+
+    // Cursor is at 103; a completed at 104 must still notify (cursor moved).
+    const fired = await m.onKanbanEventsFrame('smoke', [ev(104, 'completed')])
+    expect(fired).toBe(true)
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
+  })
+
   it('malformed ids are skipped without advancing the cursor', async () => {
     const m = await loadModule()
     m.bindCompletionNotify(makeRest(() => 100) as never)
@@ -331,14 +366,36 @@ describe('notification content', () => {
     expect(lastNotify().detail).toBe('t103 · ok.md')
   })
 
-  it('Open Kanban action navigates to the native /kanban page', async () => {
+  it('Open Kanban action deep-links to the notified task', async () => {
     const m = await loadModule()
     m.bindCompletionNotify(makeRest(() => 100) as never)
 
     await m.onKanbanEventsFrame('smoke', [ev(101, 'completed', { summary: 'Done' })])
 
     lastNotify().action?.onClick()
+    expect(hostMock.navigate).toHaveBeenCalledWith('/kanban?task=t101')
+  })
+
+  it('Open Kanban action falls back to the bare board when the event has no task id', async () => {
+    const m = await loadModule()
+    m.bindCompletionNotify(makeRest(() => 100) as never)
+
+    await m.onKanbanEventsFrame('smoke', [{ id: 101, kind: 'completed', task_id: '  ', payload: { summary: 'Done' } }])
+
+    lastNotify().action?.onClick()
     expect(hostMock.navigate).toHaveBeenCalledWith('/kanban')
+  })
+
+  it('native OS notification carries the same task deep link as activate', async () => {
+    const os = { notify: vi.fn() }
+    const m = await loadModule()
+    m.bindCompletionNotify(makeRest(() => 100) as never, undefined, os)
+
+    await m.onKanbanEventsFrame('smoke', [ev(101, 'blocked', { reason: 'needs input' })])
+
+    expect(os.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ activate: '/kanban?task=t101', title: expect.any(String) })
+    )
   })
 })
 
@@ -464,6 +521,15 @@ describe('native OS door', () => {
     const fired = await m.onKanbanEventsFrame('smoke', [ev(102, 'completed')])
     expect(fired).toBe(true)
     expect(hostMock.notify).toHaveBeenCalledTimes(2)
+  })
+
+  it('no os door bound: toast-only, no crash', async () => {
+    const m = await loadModule()
+    m.bindCompletionNotify(makeRest(() => 100) as never)
+
+    const fired = await m.onKanbanEventsFrame('smoke', [ev(101, 'blocked')])
+    expect(fired).toBe(true)
+    expect(hostMock.notify).toHaveBeenCalledTimes(1)
   })
 })
 

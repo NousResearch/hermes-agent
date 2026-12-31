@@ -4436,6 +4436,7 @@ export const esOverrides = {
     removeAttachment: label => `Quitar ${label}`,
     dictating: 'Dictando',
     preparingAudio: 'Preparando audio',
+    tapToHearReply: 'Toca para escuchar la respuesta',
     speakingResponse: 'Respuesta hablada',
     readingAloud: 'Leyendo en voz alta',
     themeSuggestions: 'Sugerencias de tema de escritorio',

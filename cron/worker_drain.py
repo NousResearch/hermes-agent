@@ -28,10 +28,13 @@ unproven.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 try:
     import fcntl
@@ -97,9 +100,34 @@ def record_drain(execution_id: str, *, job_id: str = "", home: Optional[Path] = 
             if lock_fh is not None:
                 lock_fh.close()
     except Exception:
-        import logging
-        logging.getLogger(__name__).debug(
-            "cron worker drain record failed for %s", execution_id, exc_info=True)
+        logger.debug("cron worker drain record failed for %s", execution_id, exc_info=True)
+
+
+def record_drain_after_teardown(execution_id, job_id: str, teardown_confirmed: bool,
+                               *, home: Optional[Path] = None) -> None:
+    """Teardown-owner site entry point: record when *teardown_confirmed*, never raise.
+
+    Lives in the completion tail, which may run after the tree moved under the process
+    (tests/cron/test_completion_tail_imports.py): the package imports this module eagerly
+    so the call stays on one generation, and any failure here is logged, never propagated —
+    bookkeeping must not depend on a monitoring signal.
+    """
+    if not teardown_confirmed:
+        return
+    try:
+        record_drain(execution_id, job_id=job_id, home=home)
+    except Exception:
+        logger.debug("cron worker drain record failed for %s", execution_id, exc_info=True)
+
+
+def record_drain_if_confirmed(execution_id, job_id: str, teardown_results: list) -> None:
+    """Record only when this site owned teardown AND every cleanup confirmed (#125513).
+
+    An empty ``teardown_results`` means this site owns nothing (a live Future or the
+    gateway owns teardown) — that owner's own site records. Any False is an abandoned
+    or raised cleanup: completion stays unproven, so no record.
+    """
+    record_drain_after_teardown(execution_id, job_id, bool(teardown_results) and all(teardown_results))
 
 
 def _prune_locked(path: Path) -> None:
@@ -114,10 +142,10 @@ def _prune_locked(path: Path) -> None:
     except Exception:
         # Monitoring tail only: unbounded growth is preferable to raising into
         # the teardown path that called us.
-        pass
+        logger.debug("cron worker drain prune failed for %s", path, exc_info=True)
 
 
-def _find_record(execution_id: str, *, home: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+def _find_record(execution_id: str, *, home: Optional[Path] = None) -> Optional[dict[str, Any]]:
     if not execution_id:
         return None
     try:
@@ -127,6 +155,7 @@ def _find_record(execution_id: str, *, home: Optional[Path] = None) -> Optional[
         with open(path, "r", encoding="utf-8") as fh:
             lines = fh.readlines()
     except Exception:
+        logger.debug("cron worker drain log read failed for %s", path, exc_info=True)
         return None
     # Tail-first: the freshest attempts drained last.
     for line in reversed(lines):
@@ -142,7 +171,7 @@ def _find_record(execution_id: str, *, home: Optional[Path] = None) -> Optional[
     return None
 
 
-def drain_status(execution_id: str, *, home: Optional[Path] = None) -> Dict[str, Any]:
+def drain_status(execution_id: str, *, home: Optional[Path] = None) -> dict[str, Any]:
     """Drain status dict for one attempt id.
 
     ``status`` is ``"drained"`` when a record exists, ``"unknown"`` otherwise
@@ -164,8 +193,15 @@ def drain_status(execution_id: str, *, home: Optional[Path] = None) -> Dict[str,
     }
 
 
-def query_drain(target: str) -> Dict[str, Any]:
-    """Resolve *target* — an execution id, or a job id (its latest attempt)."""
+def query_drain(target: str) -> dict[str, Any]:
+    """Resolve *target* — an execution id, or a job id (whole-job quiescence).
+
+    For a job id the answer covers every outstanding (non-terminal) attempt of
+    that job, not only the newest: ``drained`` requires a teardown record for
+    each of them, and the ``outstanding_attempts`` / ``checked_attempts`` /
+    ``drained_attempts`` counts are always attached so a caller can tell
+    "latest attempt drained" from "job quiescent".
+    """
     target = str(target or "").strip()
     if not target:
         return {"target": target, "status": "unknown", "drained": False,
@@ -190,10 +226,11 @@ def query_drain(target: str) -> Dict[str, Any]:
             status["target"] = target
             return status
     except Exception:
-        pass
+        logger.debug("cron execution ledger lookup failed for %s", target, exc_info=True)
     try:
         attempts = list_executions(job_id=target, limit=500)
     except Exception:
+        logger.debug("cron execution ledger listing failed for %s", target, exc_info=True)
         attempts = []
     if attempts:
         outstanding = [a for a in attempts if str(a.get("status") or "") not in _TERMINAL_STATES]

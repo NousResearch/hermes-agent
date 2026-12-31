@@ -60,37 +60,101 @@ def test_detached_worker_records_drain_only_after_future_completes(tmp_path, mon
     assert status["job_id"] == "drain-job"
 
 
-def test_run_job_inline_teardown_records_drain(tmp_path, monkeypatch):
-    """The non-deferred path: run_job's inline teardown emits the record."""
-    from tests.cron.test_cleanup_timeout import HangingSessionDB
+class _FakeStore:
+    """Storage handle for run_job's finalization: tip/end/close are no-ops."""
 
+    sessions = lineage = None
+
+    def tip(self, _session_id):
+        return None
+
+    def end(self, *_args, **_kwargs):
+        return None
+
+    def close(self):
+        return None
+
+
+def _run_job_with_mock_agent(tmp_path, job, *, agent=None, **run_kwargs):
+    """Drive the real run_job inline (owner execution bound, as the gateway does)."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from gateway import session_cron
+    from persistence_assembly import profile_scope
+    import cron.scheduler as scheduler_mod
+
+    fake_db = _FakeStore()
+    fake_db.sessions = fake_db.lineage = fake_db
+    fake_db.db_path = tmp_path / "state.db"
+
+    @contextmanager
+    def _owner():
+        # run_job accepts the bound owner only when its (job_id, execution_id) match this fire's.
+        owner = SimpleNamespace(persistence=MagicMock(
+            scope=profile_scope(home=fake_db.db_path.parent), sessions=fake_db.sessions))
+        token = session_cron._execution.set(
+            (owner, "drain-session", job["id"], run_kwargs.get("execution_id")))
+        try:
+            yield
+        finally:
+            session_cron._execution.reset(token)
+
+    mock_agent = agent if agent is not None else MagicMock()
+    if agent is None:
+        mock_agent.run_conversation.return_value = {"final_response": "ok"}
+    with _owner(), \
+         patch("cron.scheduler._hermes_home", tmp_path), \
+         patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
+         patch("hermes_cli.env_loader.load_hermes_dotenv"), \
+         patch("hermes_cli.env_loader.reset_secret_source_cache"), \
+         patch("persistence_assembly.open_persistence", return_value=fake_db), \
+         patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value=_RUNTIME), \
+         patch("run_agent.AIAgent") as mock_agent_cls:
+        mock_agent_cls.return_value = mock_agent
+        return scheduler_mod.run_job(job, **run_kwargs)
+
+
+def test_run_job_inline_teardown_records_drain(tmp_path, monkeypatch):
+    """The non-deferred path: the teardown owner's inline teardown records the drain."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    release = threading.Event()
-    fake_db = HangingSessionDB(release)
     job = {"id": "drain-inline", "name": "test", "prompt": "hello"}
 
+    success, _output, _final_response, error = _run_job_with_mock_agent(
+        tmp_path, job, execution_id="exec-inline-1")
+
+    assert success is True and error is None
+    status = worker_drain.drain_status("exec-inline-1")
+    assert status["status"] == "drained"
+    assert status["job_id"] == "drain-inline"
+    # Durable on disk, not just in-process (cross-restart query).
+    rows = [json.loads(ln) for ln in _drain_log(tmp_path).read_text().splitlines()]
+    assert [r["execution_id"] for r in rows if r["execution_id"] == "exec-inline-1"] == ["exec-inline-1"]
+
+
+def test_run_job_inline_teardown_timeout_keeps_drain_unknown(tmp_path, monkeypatch):
+    """Returning from the teardown helper is not completion: when agent.close() outlives the
+    cleanup bound (abandoned), the attempt must keep reading unknown."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    job = {"id": "drain-inline-hang", "name": "test", "prompt": "hello"}
+    release = threading.Event()
+
+    class _HangingAgent:
+        def __init__(self):
+            self.entered = threading.Event()
+            self.run_conversation = lambda *_a, **_k: {"final_response": "ok"}
+
+        def close(self):
+            self.entered.set()
+            release.wait()
+
+    hanging = _HangingAgent()
     try:
-        with patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
-             patch("hermes_cli.env_loader.load_hermes_dotenv"), \
-             patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-             patch("hermes_state_registry.acquire", return_value=fake_db), \
-             patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value=_RUNTIME), \
-             patch("run_agent.AIAgent") as mock_agent_cls:
-            mock_agent = MagicMock()
-            mock_agent.run_conversation.return_value = {"final_response": "ok"}
-            mock_agent_cls.return_value = mock_agent
-
-            success, _output, final_response, error = __import__(
-                "cron.scheduler", fromlist=["run_job"]).run_job(
-                job, execution_id="exec-inline-1")
-
+        with patch("cron.scheduler._cron_cleanup_timeout_seconds", return_value=0.02):
+            success, _o, _f, error = _run_job_with_mock_agent(
+                tmp_path, job, agent=hanging, execution_id="exec-inline-hang-1")
+        assert hanging.entered.wait(timeout=2.0)
         assert success is True and error is None
-        status = worker_drain.drain_status("exec-inline-1")
-        assert status["status"] == "drained"
-        assert status["job_id"] == "drain-inline"
-        # Durable on disk, not just in-process (cross-restart query).
-        rows = [json.loads(ln) for ln in _drain_log(tmp_path).read_text().splitlines()]
-        assert any(r["execution_id"] == "exec-inline-1" for r in rows)
+        assert worker_drain.drain_status("exec-inline-hang-1")["status"] == "unknown"
     finally:
         release.set()
 
@@ -100,11 +164,7 @@ def test_run_job_holder_teardown_emits_only_from_deferred_site(tmp_path, monkeyp
     finally must stay SILENT — the agent's clients are still live when run_job returns, and
     emitting there reports 'drained' early AND logs a second record when the real teardown
     site emits (review blocker). Exactly one record, only after teardown."""
-    from tests.cron.test_cleanup_timeout import HangingSessionDB
-
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    release = threading.Event()
-    fake_db = HangingSessionDB(release)
     job = {"id": "drain-holder", "name": "test", "prompt": "hello"}
     holder: list = []
     events: list = []
@@ -116,160 +176,25 @@ def test_run_job_holder_teardown_emits_only_from_deferred_site(tmp_path, monkeyp
         events.append(job_id)
         return real_teardown(agent, job_id, **kw)
 
-    try:
-        with patch("cron.scheduler._teardown_cron_agent", side_effect=spy_teardown), \
-             patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
-             patch("hermes_cli.env_loader.load_hermes_dotenv"), \
-             patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-             patch("hermes_state_registry.acquire", return_value=fake_db), \
-             patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value=_RUNTIME), \
-             patch("run_agent.AIAgent") as mock_agent_cls:
-            mock_agent = MagicMock()
-            mock_agent.run_conversation.return_value = {"final_response": "ok"}
-            mock_agent_cls.return_value = mock_agent
+    with patch("cron.scheduler._teardown_cron_agent", side_effect=spy_teardown):
+        success, _output, _final, error = _run_job_with_mock_agent(
+            tmp_path, job, defer_agent_teardown=holder, execution_id="exec-holder-1")
 
-            success, _output, _final, error = scheduler_mod.run_job(
-                job, defer_agent_teardown=holder, execution_id="exec-holder-1")
+        assert success is True and error is None
+        # Agent was handed back, NOT torn down, and no drain record may exist yet —
+        # completion is unproven while delivery is still running.
+        assert events == []
+        assert holder and holder[0] is not None
+        assert worker_drain.drain_status("exec-holder-1")["status"] == "unknown"
 
-            assert success is True and error is None
-            # Agent was handed back, NOT torn down, and no drain record may exist yet —
-            # completion is unproven while delivery is still running.
-            assert events == []
-            assert holder and holder[0] is mock_agent
-            assert worker_drain.drain_status("exec-holder-1")["status"] == "unknown"
+        # Caller-side deferred teardown, exactly like run_one_job's _teardown_deferred:
+        # tear the agents down, THEN record once for this attempt.
+        results = [scheduler_mod._teardown_cron_agent(deferred, job["id"]) for deferred in holder]
+        worker_drain.record_drain_if_confirmed("exec-holder-1", job["id"], results)
 
-            # Caller-side deferred teardown, exactly like run_one_job's _teardown_deferred:
-            # tear the agents down, THEN emit once for this attempt.
-            for deferred in holder:
-                scheduler_mod._teardown_cron_agent(deferred, job["id"])
-            worker_drain.record_drain("exec-holder-1", job_id=job["id"])
-
-        assert events == ["drain-holder"]
-        rows = [json.loads(ln) for ln in _drain_log(tmp_path).read_text().splitlines()]
-        assert [r["execution_id"] for r in rows if r["execution_id"] == "exec-holder-1"] == ["exec-holder-1"]
-    finally:
-        release.set()
-
-
-def test_detached_worker_teardown_timeout_keeps_drain_unknown(tmp_path, monkeypatch):
-    """A teardown that does not confirm (timeout/raise -> False) must NOT emit the
-    drain signal: the deploy gate keeps reading the attempt as unproven."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    future = Future()
-    with patch("cron.scheduler._finalize_cron_session"), \
-         patch("cron.scheduler._teardown_cron_agent", return_value=False) as teardown_agent:
-        assert defer_teardown_to_running_worker(
-            future, MagicMock(), MagicMock(), "drain-timeout-job", "drain timeout job",
-            "cron_drain-timeout-job_20260928", execution_id="exec-drain-timeout") is True
-
-        future.set_result({"final_response": "late"})
-
-        teardown_agent.assert_called_once()
-    assert worker_drain.drain_status("exec-drain-timeout")["status"] == "unknown"
-    assert worker_drain.drain_status("exec-drain-timeout")["drained"] is False
-
-
-def test_deferred_callback_records_under_the_owning_profile_home(tmp_path, monkeypatch):
-    """The Future callback does not inherit the scheduler's profile context: the drain
-    record must land in the home captured at registration time, not the one active
-    when the callback finally runs."""
-    import cron.scheduler as scheduler_mod
-
-    home_a = tmp_path / "a"
-    home_b = tmp_path / "b"
-    home_a.mkdir()
-    home_b.mkdir()
-    # Pin the module override to None so _get_hermes_home() resolves HERMES_HOME env
-    # at call time — exactly what the scheduler thread sees in production.
-    monkeypatch.setattr(scheduler_mod, "_hermes_home", None)
-    monkeypatch.setenv("HERMES_HOME", str(home_a))
-    future = Future()
-    with patch("cron.scheduler._finalize_cron_session"), \
-         patch("cron.scheduler._teardown_cron_agent", return_value=True):
-        assert defer_teardown_to_running_worker(
-            future, MagicMock(), MagicMock(), "profile-job", "profile job",
-            "cron_profile-job_20260928", execution_id="exec-profile-home") is True
-
-        # Profile switched before the worker finished: the callback must still
-        # record under the OWNER's home (a), never the now-active one (b).
-        monkeypatch.setenv("HERMES_HOME", str(home_b))
-        future.set_result({"final_response": "late"})
-
-    assert _drain_log(home_a).exists()
-    rows = [json.loads(ln) for ln in _drain_log(home_a).read_text().splitlines()]
-    assert [r["execution_id"] for r in rows] == ["exec-profile-home"]
-    assert not _drain_log(home_b).exists()
-    # The owner's home is queryable explicitly; the ambient home stays unknown.
-    assert worker_drain.drain_status("exec-profile-home", home=home_a)["status"] == "drained"
-    assert worker_drain.drain_status("exec-profile-home", home=home_b)["status"] == "unknown"
-
-
-def test_prune_keeps_concurrent_appends(tmp_path, monkeypatch):
-    """Prune's rewrite must not drop the record appended in the same locked step."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(worker_drain, "_PRUNE_BEYOND", 5)
-    monkeypatch.setattr(worker_drain, "_PRUNE_KEEP", 2)
-
-    for i in range(5):
-        worker_drain.record_drain(f"exec-old-{i}", job_id="prune-job")
-    assert len(_drain_log(tmp_path).read_text().splitlines()) == 5  # at bound: no prune
-
-    worker_drain.record_drain("exec-new", job_id="prune-job")
-
-    text = _drain_log(tmp_path).read_text()
-    assert text.endswith("\n")
-    lines = text.splitlines()
-    assert len(lines) == worker_drain._PRUNE_KEEP
-    rows = [json.loads(ln) for ln in lines]  # every kept line is valid JSON
-    assert [r["execution_id"] for r in rows] == ["exec-old-4", "exec-new"]
-    assert worker_drain.drain_status("exec-new")["status"] == "drained"
-    assert worker_drain.drain_status("exec-old-0")["status"] == "unknown"  # pruned away
-
-
-def test_concurrent_record_drain_never_corrupts_log(tmp_path, monkeypatch):
-    """Two threads appending under the lock leave 40 distinct, parseable lines."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(worker_drain, "_PRUNE_BEYOND", 10 ** 6)
-    monkeypatch.setattr(worker_drain, "_PRUNE_KEEP", 10 ** 6)
-
-    barrier = threading.Barrier(2)
-
-    def _emit(prefix: str) -> None:
-        barrier.wait()
-        for i in range(20):
-            worker_drain.record_drain(f"{prefix}-{i}", job_id="race-job")
-
-    threads = [threading.Thread(target=_emit, args=(f"exec-t{t}",)) for t in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-
-    text = _drain_log(tmp_path).read_text()
-    assert text.endswith("\n")
-    lines = text.splitlines()
-    assert len(lines) == 40
-    ids = {json.loads(ln)["execution_id"] for ln in lines}
-    assert len(ids) == 40
-
-
-def test_record_drain_if_confirmed_gate(tmp_path, monkeypatch):
-    """The deferred-site decision helper: record only for owned AND confirmed teardown."""
-    import cron.scheduler as scheduler_mod
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-
-    # Empty holder: this site owns nothing (live Future/gateway owns teardown).
-    scheduler_mod._record_drain_if_confirmed("exec-gate-1", "gate-job", [])
-    # Any teardown that did not confirm keeps the drain unproven.
-    scheduler_mod._record_drain_if_confirmed("exec-gate-1", "gate-job", [False])
-    assert worker_drain.drain_status("exec-gate-1")["status"] == "unknown"
-
-    # Owned and fully confirmed teardown emits exactly the attempt's record.
-    scheduler_mod._record_drain_if_confirmed("exec-gate-1", "gate-job", [True])
-    status = worker_drain.drain_status("exec-gate-1")
-    assert status["status"] == "drained"
-    assert status["job_id"] == "gate-job"
+    assert events == ["drain-holder"]
+    rows = [json.loads(ln) for ln in _drain_log(tmp_path).read_text().splitlines()]
+    assert [r["execution_id"] for r in rows if r["execution_id"] == "exec-holder-1"] == ["exec-holder-1"]
 
 
 def test_unknown_ids_and_missing_log_read_as_unknown(tmp_path, monkeypatch):

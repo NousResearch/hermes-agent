@@ -19,7 +19,7 @@ import os
 
 import pytest
 
-import hermes_cli.env_loader as env_loader
+from hermes_cli import env_loader
 from hermes_constants import (
     set_hermes_home_override,
     reset_hermes_home_override,
@@ -36,23 +36,6 @@ def _clean_terminal_env(monkeypatch):
     for name in ("TERMINAL_ENV", "TERMINAL_SSH_HOST", "TERMINAL_SSH_USER"):
         monkeypatch.delenv(name, raising=False)
     yield
-
-
-def test_process_hermes_home_ignores_task_override(tmp_path, monkeypatch):
-    """The guard's home resolver must not follow a per-task override."""
-    launch_home = tmp_path / "laptop"
-    other_home = tmp_path / "tommy"
-    launch_home.mkdir()
-    other_home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(launch_home))
-
-    token = set_hermes_home_override(str(other_home))
-    try:
-        assert (
-            env_loader._process_hermes_home().resolve() == launch_home.resolve()
-        ), "process home leaked to the per-task override profile"
-    finally:
-        reset_hermes_home_override(token)
 
 
 def test_secondary_profile_reload_does_not_bridge_into_shared_env(

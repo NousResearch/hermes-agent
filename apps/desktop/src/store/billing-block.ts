@@ -1,22 +1,41 @@
 import type { BillingBlock } from '@hermes/shared'
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
 import { openExternalLink } from '@/lib/external-link'
+import { persistStringArray, storedStringArray } from '@/lib/storage'
 
-/**
- * The active inference billing wall, if any. Set from the gateway
- * `message.complete` / `error` event when a turn fails with
- * `FailoverReason.billing` (see `agent/billing_links.py`). One global slot: a
- * credit wall on the active session's provider is the whole app's problem, and
- * the newest block wins. Cleared when a new turn starts or the user dismisses.
- */
-export interface ActiveBillingBlock {
-  block: BillingBlock
-  sessionId: string
-  at: number
+import { dismissNotification } from './notifications'
+
+/** Whose account a wall is about: `backend` is the (connection, profile) scope key of the frame that raised it. */
+export interface BillingBlockSource {
+  backend: string
+  connectionId: null | string
+  /** The failed turn, the same on every delivery of it; null when its frame carried no identity. */
+  failureId: null | string
+  profile: string
 }
 
-export const $billingBlock = atom<ActiveBillingBlock | null>(null)
+/**
+ * One chat's inference billing wall. Set from the gateway `message.complete` event when a turn fails with
+ * `FailoverReason.billing` (see `agent/billing_links.py`), one per chat: two chats can be on two accounts, agents or
+ * machines, and one's wall says nothing about the other's. It ends when the user dismisses it, a new turn starts in
+ * the chat, or the Nous account recovers (`endNousBillingBlocks`).
+ */
+export interface ActiveBillingBlock extends BillingBlockSource {
+  block: BillingBlock
+  sessionId: string
+}
+
+export const $billingBlocks = atom<Record<string, ActiveBillingBlock>>({})
+
+export function sessionBillingBlock(sessionId: null | string) {
+  return computed($billingBlocks, blocks => (sessionId ? blocks[sessionId] : undefined))
+}
+
+// Failed turns whose wall already ended, kept across reloads: a second delivery of the same failure must not bring the
+// banner back. Read fresh on each use, so a dismissal in one window holds in the others too.
+const ENDED_KEY = 'hermes.desktop.billing.endedFailures'
+const ENDED_MAX = 100
 
 /**
  * Navigation intent counter. A toast fired outside React (or any surface
@@ -25,24 +44,61 @@ export const $billingBlock = atom<ActiveBillingBlock | null>(null)
  */
 export const $billingSettingsRequest = atom(0)
 
-export function setBillingBlock(sessionId: string, block: BillingBlock): void {
-  $billingBlock.set({ at: Date.now(), block, sessionId })
+/** Raise the wall. False when this failure's wall is already up or already ended (a second delivery of its frame). */
+export function setBillingBlock(sessionId: string, block: BillingBlock, source?: Partial<BillingBlockSource>): boolean {
+  const failureId = source?.failureId ?? null
+  const blocks = $billingBlocks.get()
+
+  if (failureId && (blocks[sessionId]?.failureId === failureId || storedStringArray(ENDED_KEY).includes(failureId))) {
+    return false
+  }
+
+  $billingBlocks.set({
+    ...blocks,
+    [sessionId]: { backend: '', connectionId: null, profile: 'default', ...source, block, failureId, sessionId }
+  })
+
+  return true
 }
 
-export function clearBillingBlock(sessionId?: string): void {
-  const current = $billingBlock.get()
+/** One toast per provider and backend stands for that account's walls in every chat off screen. */
+export function billingToastId({ backend, block }: Pick<ActiveBillingBlock, 'backend' | 'block'>): string {
+  return `billing-block:${block.provider}:${backend}`
+}
 
-  if (!current) {
+function endBillingBlocks(ended: ActiveBillingBlock[]): void {
+  if (!ended.length) {
     return
   }
 
-  // A scoped clear (new turn on session X) must not wipe a block raised by a
-  // different session's provider.
-  if (sessionId && current.sessionId !== sessionId) {
-    return
+  const left = Object.values($billingBlocks.get()).filter(wall => !ended.includes(wall))
+  const failures = ended.flatMap(wall => wall.failureId ?? [])
+
+  if (failures.length) {
+    persistStringArray(ENDED_KEY, [...storedStringArray(ENDED_KEY), ...failures].slice(-ENDED_MAX))
   }
 
-  $billingBlock.set(null)
+  $billingBlocks.set(Object.fromEntries(left.map(wall => [wall.sessionId, wall])))
+
+  for (const toast of new Set(ended.map(billingToastId))) {
+    if (!left.some(wall => billingToastId(wall) === toast)) {
+      dismissNotification(toast)
+    }
+  }
+}
+
+/** End one chat's wall. `startingTurn` is the turn whose start ended it: a re-sent start of the failed turn does not. */
+export function clearBillingBlock(sessionId: string, startingTurn?: null | string): void {
+  const wall = $billingBlocks.get()[sessionId]
+
+  if (wall && !(startingTurn && wall.failureId === startingTurn)) {
+    endBillingBlocks([wall])
+  }
+}
+
+/** `backend`'s Nous account can pay again: its Nous walls are over in every chat, no other account's are. */
+export function endNousBillingBlocks(backend: string): void {
+  endBillingBlocks(Object.values($billingBlocks.get()).filter(wall => wall.block.is_nous && wall.backend === backend))
 }
 
 export function requestBillingSettings(): void {

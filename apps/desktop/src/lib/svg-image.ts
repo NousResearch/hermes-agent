@@ -1,11 +1,12 @@
 // Rasterise an SVG string to PNG and copy it to the clipboard. Self-contained
-// SVGs only (inline styles) — mermaid output qualifies. Falls back to copying
-// the SVG markup as text where image clipboard writes aren't permitted.
+// SVGs only (inline styles): Pele output with its palette written onto the
+// root qualifies. Falls back to copying the SVG markup as text where image
+// clipboard writes aren't permitted.
 
-// Mermaid emits width="100%" plus a viewBox. That percentage is not an
-// intrinsic size: the zoom overlay's shrink-to-fit grid can collapse it, and
-// parseFloat("100%") makes a 100px PNG. Replace percentage attrs with the
-// viewBox pixels; leave explicit pixel attrs alone. No-op when nothing to do.
+import { writeClipboardText } from '@/lib/clipboard'
+
+// A percentage width or height is not an intrinsic size (parseFloat("100%")
+// would make a 100px PNG); fall back to the viewBox for those.
 function isPercentLength(raw: string | null): boolean {
   return Boolean(raw?.trim().endsWith('%'))
 }
@@ -14,41 +15,6 @@ function viewBoxSize(el: Element): { height: number; width: number } | null {
   const [, , vbW, vbH] = (el.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number)
 
   return vbW > 0 && vbH > 0 ? { height: vbH, width: vbW } : null
-}
-
-export function normalizeSvgSize(svg: string): string {
-  const el = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
-
-  if (el.tagName !== 'svg') {
-    return svg
-  }
-
-  const width = el.getAttribute('width')
-  const height = el.getAttribute('height')
-  const widthPct = isPercentLength(width)
-  const heightPct = isPercentLength(height)
-
-  if (!widthPct && !heightPct) {
-    return svg
-  }
-
-  const box = viewBoxSize(el)
-
-  if (!box) {
-    return svg
-  }
-
-  if (widthPct) {
-    el.setAttribute('width', String(box.width))
-  }
-
-  // Mermaid usually omits height. Fill it from the viewBox so the overlay has
-  // both intrinsic dimensions; don't overwrite an explicit pixel height.
-  if (heightPct || (widthPct && !height)) {
-    el.setAttribute('height', String(box.height))
-  }
-
-  return new XMLSerializer().serializeToString(el)
 }
 
 function parseSvgLength(raw: string | null): number | null {
@@ -71,6 +37,66 @@ export function svgSize(svg: string): { height: number; width: number } {
   }
 
   return viewBoxSize(el) ?? { height: 600, width: 800 }
+}
+
+const parseModelSvg = (svg: string) => new DOMParser().parseFromString(svg, 'text/html').querySelector('svg')
+
+/** Screen-reader text for a model-authored SVG: its own title and description, else the text it draws. */
+export function svgAltText(svg: string): string {
+  const el = parseModelSvg(svg)
+
+  const read = (selector: string, separator: string) =>
+    Array.from(el?.querySelectorAll(selector) ?? [], node => node.textContent?.trim())
+      .filter(Boolean)
+      .join(separator)
+
+  return read(':scope > title, :scope > desc', ' — ') || read('text', ' ')
+}
+
+// Model-authored SVG renders as an <img>, never as inline DOM. Blink loads an
+// SVG image in secure mode: no scripts, no outside fetches, and its <style>
+// rules and ids stay inside the image. Inline markup shared the app's
+// document, so one SVG's `body{…}` repainted the whole window and a second
+// `id="g"` gradient painted the first one's colours; the sanitizer that made
+// inline safe also dropped <use> and SMIL animation.
+//
+// An image inherits nothing from the page either, so the caller passes the text
+// colour and font inline markup would have had; without them `currentColor` is
+// black (invisible on a dark theme) and unstyled text is Times.
+export function svgImageSrc(svg: string, inherited?: { color: string; fontFamily: string }): null | string {
+  // HTML-parse + XML-serialise: adds the xmlns a model often omits (an image
+  // without it renders nothing) and repairs HTML-only syntax.
+  const el = parseModelSvg(svg)
+
+  if (!el) {
+    return null
+  }
+
+  // The HTML parser keeps a <foreignObject> label's `xmlns` as a plain
+  // attribute; next to the one the serializer declares it would be a duplicate.
+  for (const node of el.querySelectorAll('[xmlns]')) {
+    node.removeAttribute('xmlns')
+  }
+
+  // XML rejects `--` inside a comment, so a `<!-- ---- chart ---- -->` divider
+  // would break the whole image.
+  const comments = el.ownerDocument.createNodeIterator(el, NodeFilter.SHOW_COMMENT)
+
+  for (let node = comments.nextNode(); node; node = comments.nextNode()) {
+    ;(node as Comment).remove()
+  }
+
+  // Presentation attributes rank below every author style rule.
+  for (const [name, value] of [
+    ['color', inherited?.color],
+    ['font-family', inherited?.fontFamily]
+  ] as const) {
+    if (value && !el.hasAttribute(name)) {
+      el.setAttribute(name, value)
+    }
+  }
+
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(el))}`
 }
 
 export function svgToPngBlob(svg: string, scale = 2): Promise<Blob> {
@@ -103,11 +129,16 @@ export function svgToPngBlob(svg: string, scale = 2): Promise<Blob> {
 }
 
 export async function copySvgAsPng(svg: string): Promise<void> {
+  // An insecure origin has no image clipboard: copy the markup while the click still counts.
+  if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+    return writeClipboardText(svg)
+  }
+
   try {
     const blob = await svgToPngBlob(svg)
 
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
   } catch {
-    await navigator.clipboard.writeText(svg)
+    await writeClipboardText(svg)
   }
 }

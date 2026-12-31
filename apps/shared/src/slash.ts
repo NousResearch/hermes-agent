@@ -6,7 +6,7 @@
  * once instead of landing in whichever copy the reporter happened to use.
  */
 
-import type { ReplySegment } from './gateway-contract.generated'
+import type { ReplySegment } from './gateway-contract.generated.js'
 
 /** A slash COMMAND invocation: `/` at position 0, a bare name, then whitespace
  *  or end. `/usr/local` (second slash) and `run /clean` (not at 0) are prose. */

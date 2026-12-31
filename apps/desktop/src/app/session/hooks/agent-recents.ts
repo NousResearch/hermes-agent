@@ -186,7 +186,9 @@ function pendingReads(pages: AgentPages, errors: ScanErrors, uncovered: readonly
       ? scope === 'all' || scope === profile
       : scope === 'all' && answered.has(machine) && !uncovered.includes(connectionId!)
     const failed = errors.some(
-      error => error.profile === profile && isOwnAgent({ connectionId: error.connection_id ?? owner, profile }, connectionId ?? owner)
+      error =>
+        error.profile === profile &&
+        isOwnAgent({ connectionId: error.connection_id ?? owner, profile }, connectionId ?? owner)
     )
 
     return !reachable || failed || (page?.recents === false && page.messaging === false)
@@ -203,9 +205,7 @@ function completeSlice(slice: SidebarSessionSlice, rows: SessionInfo[], errors: 
   return {
     ...slice,
     ...(errors.length ? { errors } : {}),
-    ...(older.length
-      ? { sessions: [...(slice.sessions ?? []), ...older].sort((a, b) => recency(b) - recency(a)) }
-      : {})
+    ...(older.length ? { sessions: [...(slice.sessions ?? []), ...older].sort((a, b) => recency(b) - recency(a)) } : {})
   }
 }
 
@@ -273,7 +273,10 @@ export async function withAgentPages(
     }
   }
 
-  const [chats, local] = [older.filter(row => isMessagingSource(row.source)), older.filter(row => !isMessagingSource(row.source))]
+  const [chats, local] = [
+    older.filter(row => isMessagingSource(row.source)),
+    older.filter(row => !isMessagingSource(row.source))
+  ]
   const failures = (slice: SidebarSessionSlice) =>
     readErrors.length ? [...(slice.errors ?? answer.errors ?? []), ...readErrors] : []
 

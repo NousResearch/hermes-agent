@@ -587,7 +587,10 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
     )
   }
 
-  const { stages, currentStage, completedCount, totalCount, failed, progressPct, currentElapsed } = installProgress(state, now)
+  const { stages, currentStage, completedCount, totalCount, failed, progressPct, currentElapsed } = installProgress(
+    state,
+    now
+  )
   // Main writes a plain lead sentence and keeps the raw installer error after
   // "Details:" (electron/bootstrap-failure-copy.ts); show them as two lines.
   const [failureLead, failureDetail] = splitFailureDetails(state.error)

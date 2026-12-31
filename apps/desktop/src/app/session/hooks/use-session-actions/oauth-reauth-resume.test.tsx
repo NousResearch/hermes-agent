@@ -94,10 +94,10 @@ function Harness({
 describe('remote OAuth session resume reauth latching (#178429)', () => {
   const connectionId = 'conn-remote-oauth-loop'
   const url = 'https://remote-oauth.example.test'
-  const reauthError = Object.assign(
-    new Error('The remote Hermes machine uses OAuth, but you are not signed in.'),
-    { name: 'GatewayReauthRequiredError', needsOauthLogin: true }
-  )
+  const reauthError = Object.assign(new Error('The remote Hermes machine uses OAuth, but you are not signed in.'), {
+    name: 'GatewayReauthRequiredError',
+    needsOauthLogin: true
+  })
 
   beforeEach(() => {
     clearAllSessionStates()
@@ -179,7 +179,10 @@ describe('remote OAuth session resume reauth latching (#178429)', () => {
         throw reauthError
       }
 
-      return { messages: [{ content: 'remember me', role: 'user', timestamp: 1 }], session_id: 'stored-remote-3' } as never
+      return {
+        messages: [{ content: 'remember me', role: 'user', timestamp: 1 }],
+        session_id: 'stored-remote-3'
+      } as never
     })
     vi.mocked(ensureGatewayAgent).mockImplementation(async () => void (renewed = true))
     vi.mocked(requestGatewayForAgent).mockResolvedValue({

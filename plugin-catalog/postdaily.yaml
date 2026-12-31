@@ -1,0 +1,21 @@
+name: postdaily
+title: PostDaily
+repo: https://github.com/GalaxyWayAI/postdaily-hermes-plugin
+sha: c28e194710b235ffd03c6a708464d034dc10770a
+version: "1.0.0"
+description: "Draft, schedule and publish social posts to Instagram, Facebook, TikTok, YouTube, LinkedIn, X, Threads, Pinterest, Bluesky and Mastodon, and see the queue, comments and analytics. Runs through PostDaily's hosted MCP server (https://mcp.postdaily.app/mcp, OAuth sign-in, no keys in config) and bundles three skills; configuration only, no code. At sign-in the user picks the workspaces and an access level: read only, drafts only or full access. Disclosure — needs a PostDaily account; every tool call goes to mcp.postdaily.app and acts on the chosen workspaces; the tool set is served by that server at runtime and is not covered by the pinned sha. With full access, posts go out publicly to the user's connected social accounts, and other tools reply to comments in public, cancel, retry and delete posts, upload media and change posting times. Two skills can have Hermes run shell commands: one uploads a file the user names with curl, one reads the current repository with git and gh. Sign-in is Hermes's own MCP OAuth (hermes mcp login postdaily), so Hermes stores the token. The package marks the server untrusted, so Hermes asks before every tool call and refuses them in unattended runs."
+maintainer: Galaxyway AI Ltd
+tier: community
+category: tools
+docs_url: https://github.com/GalaxyWayAI/postdaily-hermes-plugin#readme
+image: https://raw.githubusercontent.com/GalaxyWayAI/postdaily-hermes-plugin/c28e194710b235ffd03c6a708464d034dc10770a/assets/catalog.jpg
+readme: true
+requires_hermes: ">=1.1.2"
+platforms: []
+known_issues:
+- "If Hermes is already running when you sign in with `hermes mcp login postdaily`, type `/reload mcp` in the chat. A new chat alone does not load the tools."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1323,7 +1323,7 @@ def list_sessions_rich(
     id_query: str | None = None, search_query: str | None = None, compact_rows: bool = False,
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None, include_preview: bool = True,
+    workspace_key: str | None = None, include_preview: bool = True, project_rows: bool = False,
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1347,8 +1347,9 @@ def list_sessions_rich(
     where_sql = _where_sql(where_clauses)
     # Shared projection head of the three list queries (whitespace is part of the SQL text).
     preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
+    columns = _compact_session_cols(holder, project_rows=project_rows) if compact_rows else "s.*"
     select_head = (
-        f"SELECT {_compact_session_cols(holder) if compact_rows else 's.*'}"
+        f"SELECT {columns}"
         + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
         + f",\n                    {preview_expr}, {_sql_last_message_at()} AS _last_message_at,\n                    "
     )
@@ -1469,7 +1470,9 @@ def list_sessions_rich(
         from persistence.sqlite.conversation._store.session_list import (
             project_compression_tips as _project_compression_tips,
         )
-        sessions = _project_compression_tips(holder, sessions, compact_rows, include_preview=include_preview)
+        sessions = _project_compression_tips(
+            holder, sessions, compact_rows, include_preview=include_preview, project_rows=project_rows,
+        )
     if heads:
         from persistence.sqlite.conversation._store.local import annotate_local_lineages
         sessions = annotate_local_lineages(sessions, heads)

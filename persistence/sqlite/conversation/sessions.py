@@ -17,11 +17,12 @@ from persistence.core.conventions import UNTRUSTED_INSTANT, stored_instant
 from persistence.conversation.sessions import (
     END_REASON_SESSION_RESET, ArchiveChange, BotChatHead, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
     ONBOARDING_RUN_KEY, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
-    PickerRoot, PickerSegment, RecentBrowseQuery, RecentBrowseTimeout,
+    PickerRoot, PickerSegment, ProjectSessionRow, RecentBrowseQuery, RecentBrowseTimeout,
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
     SessionCountQuery, SessionCwdUsage, SessionEdge, SessionExists, SessionFacetEntry, SessionLifecycleStatus,
     SessionLineageKind, SessionListEntry, SessionListRow, SessionOrder, SessionQuery, SessionRecencyEntry,
     SessionRecord, SessionTitleRef, SessionWindow, SkillScaffoldedSession, TitleConflict, TitleSource, is_corrupt_model_config,
+    project_session_row,
 )
 from session_rules import onboarding_flow
 from session_rules.legacy_local import same_owner
@@ -138,6 +139,13 @@ def _listed(values: Optional[Sequence[str]]) -> Optional[list[str]]:
     return list(values) if values else None
 
 
+def _session_times(row: Mapping[str, Any]) -> tuple[float, float | None]:
+    """Full and project listings use the same floor for an untrusted start and omit an invalid end."""
+    started = stored_instant(row.get("started_at"), session_id=row["id"], field="started_at")
+    ended = stored_instant(row.get("ended_at"), session_id=row["id"], field="ended_at")
+    return (started or UNTRUSTED_INSTANT).timestamp(), None if ended is None else ended.timestamp()
+
+
 def session_record(row: Mapping[str, Any]) -> SessionRecord:
     """The record of one legacy session dict (``get_session`` and the listing rows; a compact row lacks the prompt
     columns)."""
@@ -148,9 +156,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
             kind, origin_id = marker_kind, config[key]
             break
     origin = _json_value(row.get("origin_json"))
-    # A stored instant that is not a trusted epoch reads degraded: unset, or the untrusted floor for ``started_at``.
-    started = stored_instant(row.get("started_at"), session_id=row["id"], field="started_at")
-    ended = stored_instant(row.get("ended_at"), session_id=row["id"], field="ended_at")
+    started, ended = _session_times(row)
     return SessionRecord(
         session_id=SessionId(row["id"]),
         source=row.get("source") or "",
@@ -171,8 +177,8 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         lineage_kind=kind,
         reset_from=SessionId(rf) if (rf := _stripped(config.get("_reset_from"))) else None,
         branched_from=SessionId(bf) if (bf := _stripped(config.get("_branched_from"))) else None,
-        started_at=(started or UNTRUSTED_INSTANT).timestamp(),
-        ended_at=None if ended is None else ended.timestamp(),
+        started_at=started,
+        ended_at=ended,
         end_reason=row.get("end_reason"),
         message_count=row.get("message_count", 0),
         tool_call_count=row.get("tool_call_count", 0),
@@ -269,6 +275,35 @@ def _sql_limit(window: SessionWindow) -> int:
 def _last_active(row: Mapping[str, Any]) -> Optional[float]:
     value = row.get("last_active")
     return None if value is None else float(value)
+
+
+def _listing_rows(
+    holder: StoreHolder, query: SessionQuery, window: SessionWindow, *,
+    compact_rows: bool, include_preview: bool, project_rows: bool = False,
+) -> list[dict[str, Any]]:
+    with refusals(holder):
+        return list_sessions_rich(holder,
+            sources=_listed(query.sources), exclude_sources=_listed(query.exclude_sources),
+            cwd_prefix=query.cwd_prefix, limit=_sql_limit(window), offset=window.offset,
+            include_children=query.include_children, min_message_count=query.min_message_count,
+            project_compression_tips=query.project_compression_tips,
+            order_by_last_active=query.order is SessionOrder.LAST_ACTIVE, include_archived=query.include_archived,
+            archived_only=query.archived_only, id_query=query.id_query, search_query=query.search_text,
+            compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
+            include_hidden=query.include_hidden, include_subagents=query.include_subagents,
+            local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
+            include_preview=include_preview, project_rows=project_rows,
+        )
+
+
+def _project_row(row: dict[str, Any]) -> ProjectSessionRow:
+    # The store already lifted lineage markers and computed unread. Normalize
+    # the remaining cells without materializing a full SessionRecord per chat.
+    row["started_at"], row["ended_at"] = _session_times(row)
+    row["last_active"] = _last_active(row)
+    source = _TITLE_SOURCES.get(row["title_source"])
+    row["title_source"] = source.value if source is not None else None
+    return project_session_row(row)
 
 
 def _list_entry(holder: StoreHolder, row: Mapping[str, Any], *, compact: bool = False) -> SessionListEntry:
@@ -938,20 +973,15 @@ class SQLiteSessionRepository:
         include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
         holder = self._store.holder()
-        with refusals(holder):
-            rows = list_sessions_rich(holder,
-                sources=_listed(query.sources), exclude_sources=_listed(query.exclude_sources),
-                cwd_prefix=query.cwd_prefix, limit=_sql_limit(window), offset=window.offset,
-                include_children=query.include_children, min_message_count=query.min_message_count,
-                project_compression_tips=query.project_compression_tips,
-                order_by_last_active=query.order is SessionOrder.LAST_ACTIVE, include_archived=query.include_archived,
-                archived_only=query.archived_only, id_query=query.id_query, search_query=query.search_text,
-                compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
-                include_hidden=query.include_hidden, include_subagents=query.include_subagents,
-                local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
-                include_preview=include_preview,
-            )
+        rows = _listing_rows(holder, query, window, compact_rows=compact_rows, include_preview=include_preview)
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
+
+    def list_project_sessions(
+        self, query: SessionQuery, window: SessionWindow, *, include_preview: bool = True,
+    ) -> tuple[ProjectSessionRow, ...]:
+        rows = _listing_rows(self._store.holder(), query, window, compact_rows=True,
+                             include_preview=include_preview, project_rows=True)
+        return tuple(_project_row(row) for row in rows)
 
     def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
         from persistence.sqlite.conversation._store.sessions import session_previews_batch

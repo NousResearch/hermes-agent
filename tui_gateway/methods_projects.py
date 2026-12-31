@@ -8,6 +8,7 @@ import concurrent.futures
 import json
 import os
 import threading
+from typing import Any, Mapping, Sequence
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -394,42 +395,34 @@ _MESSAGING_SESSION_SOURCES = (
 _PROJECT_TREE_EXCLUDED_SOURCES = ["cron", "kanban", "oneshot", *_MESSAGING_SESSION_SOURCES]
 
 
-def _project_tree_row(entry) -> dict:
-    """Project a session listing entry to the minimal shape the sidebar renders (grouping fields +
-    what ``SidebarSessionRow`` reads), minus the heavy columns."""
-    s = entry.session
-    return {
-        "id": s.session_id, "_lineage_root_id": entry.lineage_root_id,
-        "_lineage_ids": list(entry.lineage_ids) or None,
-        "parent_session_id": s.parent_session_id, "_reset_from": s.reset_from, "_branched_from": s.branched_from,
-        **({"fork_after_row_id": s.fork_after_row_id} if s.fork_after_row_id is not None else {}),
-        **({"first_branch_message": entry.first_branch_message} if entry.first_branch_message else {}),
-        "title": s.title, "title_source": None if s.title_source is None else s.title_source.value, "preview": entry.preview,
-        "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": entry.last_active or s.started_at or 0,
-        "source": s.source, "archived": bool(s.archived), "pinned": bool(s.pinned),
-        "unread": bool(entry.unread), "last_read_at": s.last_read_at,
-        "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,
-        "input_tokens": s.input_tokens or 0, "output_tokens": s.output_tokens or 0,
-        "actual_cost_usd": s.actual_cost_usd, "estimated_cost_usd": s.estimated_cost_usd, "model": s.model,
-        "is_active": False, "cwd": s.cwd, "git_branch": s.git_branch, "git_repo_root": s.git_repo_root,
-        "project_id": s.project_id}
+def _project_tree_row(row) -> dict:
+    """Unpaged requests return rows directly. Paged requests add live flags only when slicing a page."""
+    return dict(row, is_active=False)
 
 
 def _project_tree_inputs(
     persistence, session_limit: int | None, *, include_discovered: bool, include_pinned: bool = False,
     include_preview: bool = True,
-) -> tuple[list[dict], list[dict], list[dict], str | None]:
+) -> tuple[Sequence[Mapping[str, Any]], list[dict], list[dict], str | None]:
     """Gather (sessions, projects, discovered_repos, active_id) for build_tree.
     ``include_discovered`` is the zero-session-repo overview tier; drill-in skips it (and
     the distinct-cwd scan + git probes) on that per-turn path."""
-    # compact_rows: selecting the system-prompt blob only to drop it costs tens of MB of reads.
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-    rows = persistence.sessions.list_sessions(
-        SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
-                     exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
-                     include_pinned=include_pinned),
-        SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
-    sessions = [_project_tree_row(r) for r in rows]
+    from persistence_assembly import reuse_project_rows
+    query = SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
+                         exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
+                         include_pinned=include_pinned)
+    window = SessionWindow(limit=session_limit, offset=0)
+
+    def scan():
+        return persistence.sessions.list_project_sessions(query, window, include_preview=include_preview)
+
+    if include_preview:
+        sessions = [_project_tree_row(row) for row in scan()]
+    else:
+        # Tree grouping only reads these rows. Copying every chat again here, including
+        # those off the page, adds a full allocation pass even on a cache hit.
+        sessions = reuse_project_rows(persistence, (query, window), scan)
     # Parallel-warm the git cache so build_tree's resolver doesn't cold-probe each cwd in turn.
     git_probe.warm_roots(s["cwd"] for s in sessions if s.get("cwd"))
     from hermes_cli import projects_db as pdb

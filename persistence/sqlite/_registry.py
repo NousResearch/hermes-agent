@@ -501,6 +501,19 @@ def wal_active_on(
     """Whether the live shared holder for *db_path* writes in WAL mode on the file whose ``(st_dev, st_ino)`` is
     *identity* (and, when supplied and recorded on the holder, whose SQLite ``application_id`` matches
     *application_id*); False when no holder for that file is open, or either identity is unknown."""
+    return wal_holder_on(db_path, identity, application_id=application_id) is not None
+
+
+def wal_holder_on(
+    db_path: Path,
+    identity: Optional[tuple[int, int]],
+    *,
+    application_id: Optional[int] = None,
+) -> Optional[StoreHolder]:
+    """The matching WAL owner, without acquiring or extending its lifetime.
+
+    The owner may close immediately. Callers may only borrow pooled readers without reopening it.
+    """
     try:
         path = Path(db_path).resolve()
     except OSError:
@@ -508,14 +521,14 @@ def wal_active_on(
     with _lock:
         generation = _generations.get(path)
         if generation is None or generation.retired or not generation.db._wal_active:
-            return False
+            return None
         if identity is None or generation.identity != identity:
-            return False
+            return None
         if application_id is not None:
             holder_app_id = int(generation.db._db_file_application_id or 0)
             if holder_app_id and int(application_id or 0) != holder_app_id:
-                return False
-        return True
+                return None
+        return generation.db
 
 
 def live_shared_session_dbs() -> list[StoreHolder]:

@@ -13,7 +13,7 @@ import pytest
 from persistence import SessionId
 from persistence.authority.coordination import HandoffStatus
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import NewSession, SessionOrder, SessionQuery, SessionWindow
+from persistence.conversation.sessions import NewSession, SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleSource
 
 T0 = datetime(2026, 9, 23, 12, 0, 0, tzinfo=UTC)
 
@@ -139,6 +139,54 @@ def _seed_window(backend, scope):
     s.set_hidden(SessionId("win-4"), True)
     s.set_archived(SessionId("win-6"), True)
     s.set_archived(SessionId("win-3"), True)
+
+
+@pytest.mark.parametrize("include_preview", [False, True])
+def test_project_listing_preserves_the_window_and_pinned_rows(backend, scope_a, include_preview):
+    _seed_window(backend, scope_a)
+    sessions = backend.open(scope_a).sessions
+    query = SessionQuery(include_pinned=True, order=SessionOrder.LAST_ACTIVE)
+    window = SessionWindow(limit=2, offset=1)
+    entries = sessions.list_sessions(query, window, compact_rows=True, include_preview=include_preview)
+    rows = sessions.list_project_sessions(query, window, include_preview=include_preview)
+    assert [row["id"] for row in rows] == [entry.session.session_id for entry in entries]
+    assert any(row["archived"] and row["pinned"] for row in rows)
+    for row, entry in zip(rows, entries, strict=True):
+        assert row["preview"] == entry.preview
+        assert row["unread"] == entry.unread
+        assert row["last_active"] == entry.last_active
+        assert row["message_count"] == entry.session.message_count
+        assert row["pinned"] is entry.session.pinned
+        assert "model_config" not in row and "origin_json" not in row
+
+
+def test_project_listing_keeps_fork_provenance_and_unread_state(backend, scope_a):
+    store = backend.open(scope_a)
+    sessions = store.sessions
+    root, child = SessionId("root"), SessionId("branch")
+    sessions.create(NewSession(root, "cli"))
+    sessions.create(NewSession(
+        child, "cli", model="sample", parent_session_id=root, lineage_kind=SessionLineageKind.BRANCH,
+        model_config={"_fork_after_row_id": 0}, system_prompt="not part of a project row",
+    ))
+    sessions.update_cwd(child, "/repo/work", git_branch="feature", git_repo_root="/repo")
+    sessions.set_title(child, "A fork")
+    sessions.set_title_source(child, TitleSource.USER)
+    store.messages.append(child, _msg("the first prompt", 1))
+    sessions.set_read(child, False)
+    query = SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1)
+    window = SessionWindow(limit=None)
+    [row] = sessions.list_project_sessions(query, window)
+    [full] = sessions.list_sessions(query, window)
+    assert row["id"] == child and row["parent_session_id"] == root
+    assert row["_branched_from"] == root and row["_reset_from"] is None
+    assert row["fork_after_row_id"] == 0
+    assert (row["title"], row["title_source"], row["model"]) == ("A fork", "user", "sample")
+    assert (row["cwd"], row["git_branch"], row["git_repo_root"]) == ("/repo/work", "feature", "/repo")
+    assert row["unread"] and row["last_read_at"] == 0
+    assert row["preview"] == full.preview == "the first prompt"
+    assert row.get("first_branch_message") == full.first_branch_message
+    assert "system_prompt" not in row
 
 
 @pytest.mark.parametrize("limit,offset", [(0, 0), (1, 0), (2, 1), (3, 2), (50, 0), (2, 400)])

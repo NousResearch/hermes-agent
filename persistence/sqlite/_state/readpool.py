@@ -6,11 +6,13 @@ their permit and are reclaimable across peers on the same path."""
 import errno
 import logging
 import os
+import queue
+import sqlite3
 import threading
 import time
 import weakref
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator, Optional
+from typing import TYPE_CHECKING, Callable, Iterator, Optional
 
 if TYPE_CHECKING:  # pragma: no cover
     from persistence.sqlite._holder import StoreHolder
@@ -96,6 +98,24 @@ _FD_USAGE_CACHE_SECONDS = 0.25
 # process-permit releases wake waiting readers immediately.
 _slot_cond = threading.Condition()
 _slot_generation = 0
+
+
+def checkout_preferred(
+    pool: queue.LifoQueue[sqlite3.Connection], preferred: sqlite3.Connection | None,
+    checkout: Callable[[], sqlite3.Connection | None],
+) -> sqlite3.Connection | None:
+    """Take an idle observer under the queue's checkout lock, or use the ordinary no-wait path.
+
+    Only one connection leaves the queue. Draining it to find an earlier reader would make idle
+    slots unavailable to other callers and could incorrectly push them onto the writer.
+    """
+    if preferred is not None:
+        with pool.not_full:
+            if preferred in pool.queue:
+                pool.queue.remove(preferred)
+                pool.not_full.notify()
+                return preferred
+    return checkout()
 
 
 def slot_generation() -> int:

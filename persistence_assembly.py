@@ -21,12 +21,15 @@ import threading
 import weakref
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Optional
 
 from persistence import ProfileScope, StorageHealth
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
 from persistence.core.backend import PersistenceStore
 from persistence.core.context import _canonical_dir
+
+if TYPE_CHECKING:
+    from persistence.conversation.sessions import ProjectSessionRow
 
 __all__ = [
     "Persistence",
@@ -41,6 +44,7 @@ __all__ = [
     "open_profile_repair",
     "open_store_admin",
     "profile_scope",
+    "reuse_project_rows",
     "storage_health",
     "store_exists",
     "store_home_key",
@@ -95,6 +99,7 @@ class Persistence:
         self._bind = bind
         self._release: Optional[Callable[[], None]] = release
         self._store: Any = None
+        self._long_read_owner: Any = None
         self._lock = threading.Lock()
 
     def __getattr__(self, name: str) -> Any:
@@ -371,7 +376,28 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
         lambda: open_persistence_reader(path, patience_s=patience_s, record_init_error=False),
         lambda r: r._bound_store(),
     ) as reader:
-        yield db if reader is None else reader
+        if reader is None:
+            yield db
+            return
+        # A new side connection cannot compare its SQLite data_version with a
+        # previous reader's. Let a project scan validate against the live owner.
+        reader._long_read_owner = db._store
+        try:
+            yield reader
+        finally:
+            reader._long_read_owner = None
+
+
+def reuse_project_rows(
+    reader: Persistence, key: object, scan: Callable[[], tuple[ProjectSessionRow, ...]],
+) -> tuple[ProjectSessionRow, ...]:
+    """Reuse a listing only while the matching store already has a live owner."""
+    if isinstance(reader, Persistence) and reader.read_only:
+        store = reader._bound_store()
+        owner = reader._long_read_owner or store
+        if hasattr(owner, "project_rows"):
+            return owner.project_rows(store, key, scan)
+    return scan()
 
 
 def _admin_door(provider: str, stores: Mapping[str, Path], read_only: bool, open_admin: Callable[[Any], Any]) -> Any:

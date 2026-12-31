@@ -29,6 +29,7 @@ from persistence.conversation.sessions import (
     PickerFacts,
     PickerRoot,
     PickerSegment,
+    ProjectSessionRow,
     RecentBrowseQuery,
     RecentBrowseTimeout,
     RecentSessionEntry,
@@ -49,6 +50,7 @@ from persistence.conversation.sessions import (
     SessionRecord,
     SessionWindow,
     SkillScaffoldedSession,
+    project_session_row,
 )
 from session_rules.legacy_local import same_owner
 
@@ -376,6 +378,12 @@ class SessionListingMixin:
             self._entry(scope, table, row, project=project, compact=compact_rows, heads=heads, include_preview=include_preview)
             for row in rows
         )
+
+    def list_project_sessions(
+        self, query: SessionQuery, window: SessionWindow, *, include_preview: bool = True,
+    ) -> tuple[ProjectSessionRow, ...]:
+        entries = self.list_sessions(query, window, compact_rows=True, include_preview=include_preview)
+        return tuple(project_session_row(entry.as_list_row()) for entry in entries)
 
     def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
         scope = self._backend.scope

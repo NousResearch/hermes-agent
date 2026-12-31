@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from contextvars import copy_context
 import json
 import os
 from pathlib import Path
 import sqlite3
+from threading import Barrier, Event
 
 import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-from persistence_assembly import open_persistence, profile_scope
-from tests.fixtures.storage_holder import raw_holder
+from persistence_assembly import close_stores_under, open_long_read, open_persistence, profile_scope
+from tests.fixtures.storage_holder import long_reads_held, raw_holder, session_repository_type
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tui_gateway import server
 from tui_gateway.project_tree_paging import encode_cursor
@@ -521,6 +525,10 @@ def test_truncated_tree_omits_has_more_so_older_project_chats_stay_reachable(mon
         assert p2_ids == b_ids[25:]
         assert p2["hasMore"] is False
 
+        # The wider drill-in must not widen the next overview's global window.
+        narrow = _ok_rpc("projects.tree", {"per_project_limit": 25, "session_limit": 40})
+        assert next(p for p in narrow["projects"] if p["id"] == pid_b)["sessionCount"] == 0
+
 
 def test_unchanged_project_keeps_identical_next_cursor_across_tree_refreshes(monkeypatch, tmp_path):
     """Unrelated activity in another project must not rotate an unchanged project's nextCursor."""
@@ -711,9 +719,11 @@ def test_off_page_compressed_conversation_skips_tip_preview_scan_until_paged(mon
         batch_calls: list[bool] = []
         orig_batch = session_list_mod._get_session_rich_rows_batch
 
-        def _spy_batch(db, sids, compact_rows=False, *, include_preview=True):
+        def _spy_batch(db, sids, compact_rows=False, *, include_preview=True, **kwargs):
             batch_calls.append(include_preview)
-            return orig_batch(db, sids, compact_rows=compact_rows, include_preview=include_preview)
+            tips = orig_batch(db, sids, compact_rows=compact_rows, include_preview=include_preview, **kwargs)
+            assert "origin_json" not in tips["comp-tip"]
+            return tips
 
         monkeypatch.setattr(session_list_mod, "_get_session_rich_rows_batch", _spy_batch)
 
@@ -732,7 +742,20 @@ def test_off_page_compressed_conversation_skips_tip_preview_scan_until_paged(mon
             "project"
         ]
         p2_rows = [s for r in p2["repos"] for g in r["groups"] for s in g["sessions"]]
-        assert next(s for s in p2_rows if s["id"] == "comp-tip")["preview"] == "compressed tip preview body"
+        tip = next(s for s in p2_rows if s["id"] == "comp-tip")
+        assert tip["preview"] == "compressed tip preview body"
+        assert tip["_lineage_ids"] == ["comp-root", "comp-tip"]
+        assert tip["title"] == "Compressed Chat"
+
+        # A caller may mutate its result. The same cursor must still read the original snapshot.
+        tip["_lineage_ids"].clear()
+        tip["preview"] = "edited"
+        again = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25, "cursor": node["nextCursor"]})
+        repeated = next(
+            s for r in again["project"]["repos"] for g in r["groups"] for s in g["sessions"] if s["id"] == "comp-tip"
+        )
+        assert repeated["_lineage_ids"] == ["comp-root", "comp-tip"]
+        assert repeated["preview"] == "compressed tip preview body"
 
 
 def test_project_without_folders_sends_an_empty_folder_list(monkeypatch, tmp_path):
@@ -755,3 +778,352 @@ def test_project_without_folders_sends_an_empty_folder_list(monkeypatch, tmp_pat
         assert node["folders"] == []
         assert drill["project"]["folders"] == []
         assert [repo["path"] for repo in node["repos"]] == [str(outside)]
+
+
+def test_project_pages_reorder_equal_activity_by_id_even_when_start_order_differs(monkeypatch, tmp_path):
+    """SQL breaks an activity tie by start time. The page cursor breaks it by id."""
+    home = tmp_path / "launch"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        ids = _seed_chats(home, 4, cwd=str(tmp_path), project_id=pid)
+        with closing(sqlite3.connect(home / "state.db")) as writer:
+            writer.executemany(
+                "UPDATE sessions SET started_at = ?, last_activity_at = 1750000000 WHERE id = ?",
+                [(1_700_000_000 + i, sid) for i, sid in enumerate(ids)],
+            )
+            writer.commit()
+
+        data = _ok_rpc("projects.tree", {"per_project_limit": 2})
+        node = next(p for p in data["projects"] if p["id"] == pid)
+        assert node["sessionIds"] == ids[:2]
+        page = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 2, "cursor": node["nextCursor"]})
+        groups = [g for repo in page["project"]["repos"] for g in repo["groups"]]
+        assert [row["id"] for g in groups for row in g["sessions"]] == ids[2:]
+
+
+def test_first_project_page_does_not_fetch_unrelated_session_data(monkeypatch, tmp_path):
+    """Check the rows that actually crossed the SQLite boundary, including the off-page chats."""
+    home = tmp_path / "launch"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        ids = _seed_chats(home, 6, cwd=str(tmp_path), project_id=pid)
+        holder = type(raw_holder(server._get_db()))
+        read_all = holder._read_all
+        columns = []
+
+        def observe(self, *args, **kwargs):
+            rows = read_all(self, *args, **kwargs)
+            if len(rows) == len(ids) and "project_id" in rows[0].keys():
+                columns.append(set(rows[0].keys()))
+            return rows
+
+        monkeypatch.setattr(holder, "_read_all", observe)
+        data = _ok_rpc("projects.tree", {"per_project_limit": 2})
+        node = next(p for p in data["projects"] if p["id"] == pid)
+        assert node["sessionCount"] == 6
+        assert node["sessionIds"] == ids[:2]
+        assert node["previewSessions"][0]["preview"] == f"message body for {ids[0]}"
+        assert len(columns) == 1
+        assert columns[0].isdisjoint({"origin_json", "tool_names", "billing_base_url", "system_prompt"})
+
+
+def test_project_discovery_uses_the_newest_valid_stamp_when_one_chat_is_damaged(monkeypatch, tmp_path):
+    home = tmp_path / "launch"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        ids = _seed_chats(home, 3, cwd=str(tmp_path), project_id=pid, base_ts=1_700_000_000)
+        with closing(sqlite3.connect(home / "state.db")) as writer:
+            writer.execute("UPDATE sessions SET started_at = -9e122, ended_at = 'invalid' WHERE id = ?", (ids[0],))
+            writer.execute("UPDATE sessions SET ended_at = 9e122 WHERE id = ?", (ids[1],))
+            writer.commit()
+
+        data = _ok_rpc("projects.tree", {"per_project_limit": 2})
+        node = next(p for p in data["projects"] if p["id"] == pid)
+        assert node["sessionCount"] == 3 and node["sessionIds"] == ids[:2]
+        first = node["previewSessions"][0]
+        assert first["started_at"] == 0 and first["ended_at"] is None
+        assert first["last_active"] > 0  # the message still has a trusted timestamp
+        [usage] = server._get_db().sessions.distinct_session_cwds()
+        assert usage.sessions == 3 and usage.last_active == 1_700_000_010
+
+
+@pytest.fixture
+def scans(monkeypatch):
+    """Count full listings without stubbing the backend or changing its results."""
+    repo = session_repository_type()
+    original = repo.list_project_sessions
+    lengths = []
+
+    def counted(*args, **kwargs):
+        rows = original(*args, **kwargs)
+        lengths.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(repo, "list_project_sessions", counted)
+    return lengths
+
+
+@pytest.mark.requires_wal
+@pytest.mark.parametrize("order", [("tree", "detail"), ("detail", "tree")])
+def test_paged_projects_share_a_scan_but_not_shelves_or_stale_rows(monkeypatch, tmp_path, scans, order):
+    home = tmp_path / "launch"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        ids = _seed_chats(home, 6, cwd=str(tmp_path), project_id=pid)
+
+        def tree(**params):
+            data = _ok_rpc("projects.tree", {"per_project_limit": 2, **params})
+            return next(p for p in data["projects"] if p["id"] == pid)
+
+        def detail(**params):
+            return _ok_rpc("projects.project_sessions", {
+                "project_id": pid, "limit": 2, "pinned_ids": [ids[-1]], **params,
+            })["project"]
+
+        reads = {"tree": tree, "detail": detail}
+        pages = {name: reads[name]() for name in order}
+        assert pages["tree"]["sessionIds"] == ids[:2]
+        assert pages["detail"]["sessionIds"] == ids[:2] + [ids[-1]]
+        assert scans == [6]
+
+        # An external writer can change recency without bumping the session-list revision.
+        with closing(sqlite3.connect(home / "state.db")) as writer:
+            writer.execute("UPDATE sessions SET last_activity_at = ? WHERE id = ?", (1_750_000_000, ids[3]))
+            writer.commit()
+            assert tree()["sessionIds"] == [ids[3], ids[0]]
+            assert detail()["sessionIds"] == [ids[3], ids[0], ids[-1]]
+            assert scans == [6, 6]
+            writer.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (ids[3],))
+            writer.commit()
+            assert detail()["sessionIds"] == ids[:2] + [ids[-1]]
+            assert tree()["sessionCount"] == 5
+            assert scans == [6, 6, 5]
+
+        # Equal global windows share, even with different page/shelf requests.
+        # A client-side pin outside that window cannot widen it.
+        assert tree(session_limit=3)["sessionCount"] == 3
+        assert detail(session_limit=3)["sessionIds"] == ids[:2]
+        assert scans == [6, 6, 5, 3]
+
+
+@pytest.mark.requires_wal
+def test_concurrent_paged_projects_share_a_scan(monkeypatch, tmp_path, scans):
+    home = tmp_path / "launch"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    start = Barrier(2, timeout=30)
+    original = server._project_tree_inputs
+
+    def together(*args, **kwargs):
+        start.wait()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(server, "_project_tree_inputs", together)
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        ids = _seed_chats(home, 6, cwd=str(tmp_path), project_id=pid)
+        assert server._get_db() is not None  # Both requests use the same open owner.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tree = pool.submit(copy_context().run, _ok_rpc, "projects.tree", {"per_project_limit": 2})
+            detail = pool.submit(copy_context().run, _ok_rpc, "projects.project_sessions", {"project_id": pid, "limit": 3})
+            node = next(p for p in tree.result()["projects"] if p["id"] == pid)
+            assert node["sessionIds"] == ids[:2]
+            assert detail.result()["project"]["sessionIds"] == ids[:3]
+        assert scans == [6]
+
+
+@pytest.mark.requires_wal
+def test_paged_project_waiter_observes_a_commit_during_the_first_listing(monkeypatch, tmp_path, scans):
+    home = tmp_path / "launch"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    listed, release, waiting = Event(), Event(), Event()
+    repo = session_repository_type()
+    list_project_sessions = repo.list_project_sessions
+    inputs = server._project_tree_inputs
+
+    def hold_first_listing(*args, **kwargs):
+        rows = list_project_sessions(*args, **kwargs)
+        if not listed.is_set():
+            listed.set()
+            assert release.wait(30)
+        return rows
+
+    def signal_detail(*args, **kwargs):
+        if not kwargs["include_discovered"]:
+            waiting.set()
+        return inputs(*args, **kwargs)
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        ids = _seed_chats(home, 6, cwd=str(tmp_path), project_id=pid)
+        monkeypatch.setattr(repo, "list_project_sessions", hold_first_listing)
+        monkeypatch.setattr(server, "_project_tree_inputs", signal_detail)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(copy_context().run, _ok_rpc, "projects.tree", {"per_project_limit": 2})
+            try:
+                assert listed.wait(30)
+                with closing(sqlite3.connect(home / "state.db")) as writer:
+                    writer.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (ids[0],))
+                    writer.commit()
+                detail = pool.submit(
+                    copy_context().run, _ok_rpc, "projects.project_sessions", {"project_id": pid, "limit": 2},
+                )
+                assert waiting.wait(30)
+            finally:
+                release.set()
+            assert next(p for p in first.result()["projects"] if p["id"] == pid)["sessionIds"] == ids[:2]
+            assert detail.result()["project"]["sessionIds"] == ids[1:3]
+
+        refreshed = _ok_rpc("projects.tree", {"per_project_limit": 2})
+        assert next(p for p in refreshed["projects"] if p["id"] == pid)["sessionIds"] == ids[1:3]
+        assert scans == [6, 5]
+
+
+@pytest.mark.requires_wal
+def test_slow_project_listing_does_not_park_unrelated_side_readers(monkeypatch, tmp_path):
+    home = tmp_path / "launch"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    entered, release = Event(), Event()
+    repo = session_repository_type()
+    original = repo.list_project_sessions
+
+    def pause_tree(self, query, window, **kwargs):
+        if window.limit == 3:
+            entered.set()
+            assert release.wait(30)
+        return original(self, query, window, **kwargs)
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        ids = _seed_chats(home, 6, cwd=str(tmp_path), project_id=pid)
+        db = server._get_db()
+        monkeypatch.setattr(repo, "list_project_sessions", pause_tree)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            tree = pool.submit(copy_context().run, _ok_rpc, "projects.tree", {"per_project_limit": 2, "session_limit": 3})
+            try:
+                assert entered.wait(10)
+                details = [
+                    pool.submit(copy_context().run, _ok_rpc, "projects.project_sessions",
+                                {"project_id": pid, "limit": 2, "session_limit": size})
+                    for size in (4, 5, 6)
+                ]
+                assert [f.result(timeout=10)["project"]["sessionCount"] for f in details] == [4, 5, 6]
+                assert long_reads_held(db) == 1
+                with open_long_read(db) as other:
+                    assert other is not db
+            finally:
+                release.set()
+            node = next(p for p in tree.result()["projects"] if p["id"] == pid)
+            assert node["sessionIds"] == ids[:2]
+        assert long_reads_held(db) == 0
+
+
+@pytest.mark.requires_wal
+@pytest.mark.parametrize("when", ["during", "between"])
+def test_overlapping_reads_keep_the_generation_comparable(monkeypatch, tmp_path, scans, when):
+    home = tmp_path / "launch"
+    home.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+    with _serve_home(home), ThreadPoolExecutor(max_workers=1) as pool:
+        pid = _ok_rpc("projects.create", {"name": "Notes"})["project"]["id"]
+        ids = _seed_chats(home, 6, cwd=str(tmp_path), project_id=pid)
+        holder = raw_holder(server._get_db())
+
+        def swap_readers():
+            # Check out A, then B, then return A before B. LIFO checkout would pick B next.
+            entered, release = Event(), Event()
+
+            def overlap():
+                with holder._read_ctx(pooled_only=True) as other:
+                    entered.set()
+                    assert release.wait(30)
+                    return other
+
+            try:
+                with holder._read_ctx(pooled_only=True) as first:
+                    assert first is not None
+                    peer = pool.submit(overlap)
+                    assert entered.wait(10)
+            finally:
+                release.set()
+            second = peer.result()
+            assert second is not None and second is not first
+
+        if when == "during":
+            repo = session_repository_type()
+            original = repo.list_project_sessions
+
+            def listing(*args, **kwargs):
+                result = original(*args, **kwargs)
+                swap_readers()
+                return result
+
+            monkeypatch.setattr(repo, "list_project_sessions", listing)
+
+        for i in range(6):
+            if when == "between" and i:
+                swap_readers()
+            data = _ok_rpc("projects.tree", {"per_project_limit": 2})
+            assert next(p for p in data["projects"] if p["id"] == pid)["sessionIds"] == ids[:2]
+        assert scans == [6]
+
+        with closing(sqlite3.connect(home / "state.db")) as writer:
+            writer.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (ids[0],))
+            writer.commit()
+        detail = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 2})
+        assert detail["project"]["sessionIds"] == ids[1:3]
+        assert scans == [6, 5]
+
+
+@pytest.mark.requires_wal
+def test_secondary_profile_reuses_read_only_rows_only_while_served(monkeypatch, tmp_path, scans, request):
+    launch, other = tmp_path / "launch", tmp_path / "other"
+    launch.mkdir()
+    other.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch, "coder": other})
+    request.addfinalizer(lambda: close_stores_under(other))
+    with _serve_home(launch):
+        pid = _ok_rpc("projects.create", {"name": "Notes", "profile": "coder"})["project"]["id"]
+        ids = _seed_chats(other, 4, cwd=str(tmp_path), project_id=pid)
+        _seed_chats(launch, 5, cwd=str(tmp_path), prefix="other")
+
+        def tree():
+            data = _ok_rpc("projects.tree", {"profile": "coder", "per_project_limit": 2})
+            return next(p for p in data["projects"] if p["id"] == pid)
+
+        def detail():
+            params = {"profile": "coder", "project_id": pid, "limit": 2}
+            return _ok_rpc("projects.project_sessions", params)["project"]
+
+        # A served profile already owns a reader pool. Browsing may borrow it but must
+        # not keep it alive after its real owner closes.
+        from hermes_cli.sqlite_safe_read import has_live_connection
+
+        path = other / "state.db"
+        with open_persistence(profile_scope(home=other), eager=True):
+            assert tree()["sessionIds"] == ids[:2]
+            assert detail()["sessionIds"] == ids[:2]
+            assert scans == [4]
+            with closing(sqlite3.connect(path)) as writer:
+                writer.execute("UPDATE sessions SET archived = 1 WHERE id = ?", (ids[0],))
+                writer.commit()
+            assert detail()["sessionIds"] == ids[1:3]
+            assert tree()["sessionCount"] == 3
+            assert scans == [4, 3]
+        assert not has_live_connection(path)
+        assert tree()["sessionIds"] == ids[1:3]
+        assert not has_live_connection(path)
+        assert detail()["sessionIds"] == ids[1:3]
+        assert not has_live_connection(path)
+        assert scans == [4, 3, 3, 3]
+        other.rename(tmp_path / "renamed")

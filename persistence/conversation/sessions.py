@@ -11,7 +11,7 @@ import json
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtime_checkable
+from typing import Any, Mapping, NotRequired, Optional, Protocol, Sequence, TypeAlias, TypedDict, runtime_checkable
 
 from ..authority.vocabulary import OwnerRule
 from ..core.errors import Conflict, TransientStoreError
@@ -65,6 +65,7 @@ __all__ = [
     "PickerFacts",
     "PickerRoot",
     "PickerSegment",
+    "ProjectSessionRow",
     "RecentBrowseQuery",
     "RecentBrowseTimeout",
     "RecentSessionEntry",
@@ -99,6 +100,7 @@ __all__ = [
     "is_explicit_close_reason",
     "normalize_activity_provenance",
     "parse_model_config",
+    "project_session_row",
     "sanitize_title",
     "session_yolo_enabled",
     "workspace_key",
@@ -583,6 +585,64 @@ class SessionWindow:
     def __post_init__(self) -> None:
         if (self.limit is not None and self.limit < 0) or self.offset < 0:
             raise ValueError(f"SessionWindow needs limit >= 0 and offset >= 0, got {self.limit}, {self.offset}")
+
+
+class ProjectSessionRow(TypedDict):
+    """Project membership and display fields only, without prompt, tool or provider configuration."""
+
+    id: str
+    _lineage_root_id: str | None
+    _lineage_ids: list[str] | None
+    parent_session_id: str | None
+    _reset_from: str | None
+    _branched_from: str | None
+    fork_after_row_id: NotRequired[int]
+    first_branch_message: NotRequired[str]
+    title: str | None
+    title_source: str | None
+    preview: str
+    started_at: float
+    ended_at: float | None
+    last_active: float
+    source: str
+    archived: bool
+    pinned: bool
+    unread: bool
+    last_read_at: float | None
+    message_count: int
+    tool_call_count: int
+    input_tokens: int
+    output_tokens: int
+    actual_cost_usd: float | None
+    estimated_cost_usd: float | None
+    model: str | None
+    cwd: str | None
+    git_branch: str | None
+    git_repo_root: str | None
+    project_id: str | None
+
+
+def project_session_row(row: Mapping[str, Any]) -> ProjectSessionRow:
+    """Select the project fields of a normalized listing row, after lineage and read-state projection."""
+    started = row["started_at"] or 0
+    result: ProjectSessionRow = {
+        "id": row["id"], "_lineage_root_id": row.get("_lineage_root_id"), "_lineage_ids": row.get("_lineage_ids") or None,
+        "parent_session_id": row["parent_session_id"], "_reset_from": row.get("_reset_from"),
+        "_branched_from": row.get("_branched_from"), "title": row["title"], "title_source": row["title_source"],
+        "preview": row["preview"], "started_at": started, "ended_at": row["ended_at"],
+        "last_active": row["last_active"] or started, "source": row["source"] or "",
+        "archived": bool(row["archived"]), "pinned": bool(row["pinned"]), "unread": bool(row["unread"]),
+        "last_read_at": row["last_read_at"], "message_count": row["message_count"] or 0,
+        "tool_call_count": row["tool_call_count"] or 0, "input_tokens": row["input_tokens"] or 0,
+        "output_tokens": row["output_tokens"] or 0, "actual_cost_usd": row["actual_cost_usd"],
+        "estimated_cost_usd": row["estimated_cost_usd"], "model": row["model"], "cwd": row["cwd"],
+        "git_branch": row["git_branch"], "git_repo_root": row["git_repo_root"], "project_id": row["project_id"],
+    }
+    if row.get("fork_after_row_id") is not None:
+        result["fork_after_row_id"] = row["fork_after_row_id"]
+    if row.get("first_branch_message"):
+        result["first_branch_message"] = row["first_branch_message"]
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -1290,6 +1350,12 @@ class SessionRepository(Protocol):
         include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
         """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out. Setting ``include_preview=False`` skips per-row message preview subqueries for bulk membership scans."""
+        ...
+
+    def list_project_sessions(
+        self, query: SessionQuery, window: SessionWindow, *, include_preview: bool = True,
+    ) -> tuple[ProjectSessionRow, ...]:
+        """The same rows and order as list_sessions, with only the fields used for project trees."""
         ...
 
     def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:

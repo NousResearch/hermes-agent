@@ -38,12 +38,13 @@ from storage_errors import is_disk_full_error, is_fts_scoped_corruption_error, i
 from storage_space import release_reserve
 from storage_user_copy import reserve_release_notice
 
-from . import _registry
+from . import _project_rows, _registry
 from ._holder import StoreHolder
 
 logger = logging.getLogger("hermes_state")
 
 if TYPE_CHECKING:
+    from persistence.conversation.sessions import ProjectSessionRow
     from .admin import SQLiteProfileRepairAdmin, SQLiteStoreAdmin
     from .conversation.sessions import SQLiteSessionRepository
 
@@ -361,6 +362,28 @@ class SQLiteStore:
     def serves_same_store(self, other: object) -> bool:
         """Whether ``other`` reads and writes through this handle's holder: the same file and generation."""
         return isinstance(other, SQLiteStore) and self.holder() is other.holder()
+
+    def project_rows(
+        self, reader: SQLiteStore, key: object, scan: Callable[[], tuple[ProjectSessionRow, ...]],
+    ) -> tuple[ProjectSessionRow, ...]:
+        """Share only verified read-only snapshots. A side read never waits for the writer."""
+        side = reader._held
+        if (not reader.read_only or side is None or side._db_file_identity is None
+                or side._conn is None or side._conn.in_transaction):
+            return scan()
+        # A browsed profile may have no resident owner. Never keep its database open for
+        # caching: a new connection cannot validate the previous connection's data_version.
+        owner = self._held
+        if self is reader:
+            owner = _registry.wal_holder_on(
+                side.db_path, side._db_file_identity, application_id=side._db_file_application_id,
+            )
+        if (owner is None or self.store_path != reader.store_path
+                or owner._db_file_identity != side._db_file_identity):
+            return scan()
+        return owner._project_rows.read(
+            key, scan, side._read_busy_timeout_s, lambda preferred: _project_rows.generation(owner, preferred),
+        )
 
     def require_open(self) -> None:
         """Raise ``RuntimeError`` once the backend has closed, as a verb through ``holder`` does; touches no file."""

@@ -8,6 +8,8 @@ init error, and a closed handle gets no side reader."""
 from __future__ import annotations
 
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 import os
 import sqlite3
 import threading
@@ -17,6 +19,8 @@ import pytest
 
 import persistence_assembly
 import storage_user_copy
+from hermes_cli.sqlite_safe_read import has_live_connection
+from persistence.conversation.sessions import SessionQuery, SessionWindow
 from persistence.core.errors import PersistenceError
 from persistence.sqlite import _registry
 from persistence.sqlite._state import readpool
@@ -334,3 +338,89 @@ def test_a_store_file_replaced_while_the_side_reader_opens_yields_the_store(stor
         side_readers[0].require_open()
     assert long_reads_held(store) == 0
     assert readpool._long_reads_opening == 0
+
+
+@pytest.mark.requires_wal
+def test_project_waiter_can_read_before_failed_leader_releases_its_slot(store):
+    started, release = threading.Event(), threading.Event()
+    query, window = SessionQuery(), SessionWindow(limit=10)
+    scans = []
+
+    def read(*, fail=False):
+        with open_long_read(store, patience_s=0.05) as reader:
+            assert reader is not store
+
+            def scan():
+                if fail:
+                    started.set()
+                    assert release.wait(30)
+                    raise ValueError("interrupted scan")
+                rows = reader.sessions.list_project_sessions(query, window, include_preview=False)
+                scans.append(rows)
+                return rows
+
+            return persistence_assembly.reuse_project_rows(reader, (query, window), scan)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        leader = pool.submit(copy_context().run, read, fail=True)
+        try:
+            assert started.wait(10)
+            result = pool.submit(copy_context().run, read).result(timeout=10)
+            assert [r["id"] for r in result] == ["s1"]
+            assert long_reads_held(store) == 1
+        finally:
+            release.set()
+        with pytest.raises(ValueError, match="interrupted scan"):
+            leader.result()
+    assert long_reads_held(store) == 0
+    # The timed-out reader did not publish over the leader. A fresh scan can now be shared.
+    assert read() == read() == result
+    assert len(scans) == 2
+
+
+@pytest.mark.parametrize("sweep", [False, True])
+def test_idle_project_reader_does_not_hold_a_profile_open(tmp_path, sweep):
+    home = tmp_path / "other"
+    home.mkdir()
+    path = home / "state.db"
+    with open_persistence(profile_scope(home=home)) as db:
+        seed_session(db, "original", "desktop")
+
+    query, window = SessionQuery(), SessionWindow(limit=10)
+    with persistence_assembly.open_persistence_reader(path) as reader:
+        reader.ready()
+        if sweep:
+            persistence_assembly.close_stores_under(home)
+        rows = persistence_assembly.reuse_project_rows(
+            reader, (query, window),
+            lambda: reader.sessions.list_project_sessions(query, window, include_preview=False),
+        )
+        assert [row["id"] for row in rows] == ["original"]
+
+    assert not has_live_connection(path)
+    home.rename(tmp_path / "renamed")
+
+
+@pytest.mark.platforms("posix")
+def test_secondary_project_listing_does_not_follow_a_replaced_file(tmp_path, request):
+    """POSIX can replace an open database. An observer of the old inode cannot validate the new listing."""
+    request.addfinalizer(lambda: persistence_assembly.close_stores_under(tmp_path))
+    home, replacement = tmp_path / "first", tmp_path / "second"
+    for target in (home, replacement):
+        target.mkdir()
+        (target / "config.yaml").write_text("database:\n  journal_mode: delete\n", encoding="utf-8")
+        with open_persistence(profile_scope(home=target)) as db:
+            seed_session(db, target.name, "desktop")
+
+    def listing():
+        query, window = SessionQuery(), SessionWindow(limit=10)
+        with persistence_assembly.open_persistence_reader(home / "state.db") as reader:
+            reader.ready()
+            return persistence_assembly.reuse_project_rows(
+                reader, (query, window),
+                lambda: reader.sessions.list_project_sessions(query, window, include_preview=False),
+            )
+
+    assert [row["id"] for row in listing()] == ["first"]
+    os.replace(replacement / "state.db", home / "state.db")
+    assert [row["id"] for row in listing()] == ["second"]

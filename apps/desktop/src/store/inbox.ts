@@ -90,6 +90,9 @@ export const $inboxUnreadCount = atom(0)
  *  agent answers -32601 (older backend). Hides the sidebar entry rather than
  *  showing a dead page. */
 export const $inboxAvailable = atom(false)
+/** Each visible agent that offers the Inbox: the number of its latest answer (never reused), null before
+ *  its first, or 'failed' when its latest read failed. */
+export const $inboxAnswers = atom<ReadonlyMap<string, 'failed' | null | number>>(new Map())
 /** True once any visible agent's first list landed (the page's loading gate). */
 export const $inboxLoaded = atom(false)
 /** True while there is nothing to show and a visible agent's last list failed, so
@@ -105,6 +108,7 @@ interface OwnerPage {
   unreadCount: number
   settled: Set<string>
   pendingWrites: Map<string, { unread: boolean }>
+  answer: number
 }
 
 interface InboxScope {
@@ -182,6 +186,7 @@ interface OwnerRead {
 }
 
 const reads = new Map<string, OwnerRead>()
+let answers = 0
 
 function publish(): void {
   const loaded = pages.size > 0
@@ -202,6 +207,13 @@ function publish(): void {
       $inboxAvailable.set(loaded)
     }
 
+    $inboxAnswers.set(
+      new Map(
+        scope?.profiles
+          .filter(profile => !unsupported.has(profile))
+          .map(profile => [profile, failed.has(profile) ? 'failed' : (pages.get(profile)?.answer ?? null)])
+      )
+    )
     $inboxLoaded.set(loaded)
     $inboxLoadError.set(empty && failed.size > 0)
     $inboxUnsupported.set(allUnsupported)
@@ -301,7 +313,7 @@ function commit(connectionId: null | string, profile: string, response: InboxLis
     return row
   })
 
-  pages.set(profile, { items, pendingWrites, settled, unreadCount: Math.max(0, unreadCount) })
+  pages.set(profile, { answer: ++answers, items, pendingWrites, settled, unreadCount: Math.max(0, unreadCount) })
 
   return fresh
 }

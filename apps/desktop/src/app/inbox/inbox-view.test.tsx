@@ -596,3 +596,62 @@ it('drops kept rows on another agent, and leads back to All when nothing is unre
     $activeGatewayProfile.set('default')
   }
 })
+
+it('says caught up, or 0 unread, only once every agent that offers the Inbox has answered', async () => {
+  $connection.set({ connectionId: 'lab', mode: 'remote' } as HermesConnection)
+  $profiles.set([{ name: 'default' }, { name: 'old' }, { name: 'work' }] as ProfileInfo[])
+  $showAllProfiles.set(true)
+  $inboxUnreadOnly.set(true)
+  let answer: { reject: (error: Error) => void; resolve: (list: unknown) => void } | undefined
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_, profile) => {
+    if (profile === 'old') {
+      throw new Error('unknown method: inbox.list')
+    }
+
+    return profile === 'work'
+      ? new Promise((resolve, reject) => (answer = { reject, resolve }))
+      : { items: [result('seen', false)], unread_count: 0 }
+  })
+  try {
+    await renderInbox(true)
+    expect(screen.queryByText("You're all caught up")).toBeNull()
+    expect(screen.getByRole('status', { name: 'Loading inbox…' })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: 'Unread' })).toBeTruthy()
+
+    await act(async () => answer!.reject(new Error('socket hang up')))
+    expect(screen.getByText("Couldn't load the inbox")).toBeTruthy()
+    expect(screen.getByRole('tab', { name: 'Unread' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await act(async () => answer!.resolve({ items: [result('done', false)], unread_count: 0 }))
+    expect(screen.getByText("You're all caught up")).toBeTruthy()
+    expect(screen.getByRole('tab', { name: 'Unread, 0' })).toBeTruthy()
+  } finally {
+    $showAllProfiles.set(false)
+    $profiles.set([])
+    $connection.set(null)
+  }
+})
+
+it('drops a result read elsewhere before the visit once its agent answers', async () => {
+  let items = [result('elsewhere', true), result('here', true)]
+  let hold: Promise<void> | undefined
+  let release = () => {}
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_, __, method) => {
+    await hold
+
+    return method === 'inbox.list' ? { items, unread_count: items.filter(row => row.unread).length } : {}
+  })
+  await refreshInbox()
+  $inboxUnreadOnly.set(true)
+  items = [result('elsewhere', false), result('here', true)]
+  hold = new Promise(resolve => (release = resolve))
+  await renderInbox(true)
+  // The list from before the visit shows at once.
+  expect(listed()).toEqual(['elsewhere', 'here'])
+
+  await act(async () => release())
+  expect(listed()).toEqual(['here'])
+  await act(async () => markInboxItemRead($inboxItems.get().find(row => row.job_name === 'here')!))
+  expect(listed()).toEqual(['here'])
+})

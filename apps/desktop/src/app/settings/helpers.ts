@@ -208,7 +208,22 @@ export function clearsEnabledToolsets(prev: HermesConfigRecord, next: HermesConf
 // page share this rule so every indexed field can actually mount when opened.
 const LIVE_AUTH_KEYS = new Set(Object.values(LIVE_ENGINE_SIGN_IN).map(signIn => signIn.authKey))
 
-export function voiceFieldVisible(key: string, config: HermesConfigRecord): boolean {
+interface VoiceFieldOptions {
+  /** What an unset `stt.provider` runs now, as the backend names it (`stt_auto_provider`). */
+  sttAuto?: null | string
+}
+
+// A local command reads the same `stt.local` section as the built-in local engine; Nous serves OpenAI's.
+const VOICE_SECTION_OF = new Map([
+  ['local_command', 'local'],
+  ['nous', 'openai']
+])
+
+export function voiceFieldVisible(
+  key: string,
+  config: HermesConfigRecord,
+  { sttAuto }: VoiceFieldOptions = {}
+): boolean {
   // `voice.<engine>.auth` is drawn by the live voice accounts panel under the engine picker.
   if (LIVE_AUTH_KEYS.has(key)) {
     return false
@@ -226,9 +241,15 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
     return false
   }
 
-  const selected = String(getNested(config, `${domain}.provider`) ?? '')
-    .trim()
-    .toLowerCase()
+  const picked = normalize(asText(configFieldValue(config, `${domain}.provider`)))
+
+  // Unset speech-to-text tries the local engine first (its model decides whether it can run), then
+  // what the backend says serves it instead.
+  if (domain === 'stt' && !picked && provider === 'local') {
+    return true
+  }
+
+  const selected = picked || (domain === 'stt' && sttAuto) || ''
   // Backend defaults when the key is unset: TTS → edge, STT → local.
   // An empty string used to hide every nested model field.
   const fallback = domain === 'tts' ? 'edge' : 'local'
@@ -243,7 +264,7 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
     return false
   }
 
-  const effective = selected === 'nous' ? 'openai' : selected || fallback
+  const effective = VOICE_SECTION_OF.get(selected) ?? (selected || fallback)
 
   return provider === effective
 }
@@ -319,8 +340,21 @@ export function setNested(obj: HermesConfigRecord, path: string, value: unknown)
 // shows the local value, and a change writes both.
 const LOCAL_SHOW_REASONING = 'display.platforms.cli.show_reasoning'
 
-/** The value a Settings field shows. A quoted Reasoning Blocks value reads as the gateway's `_norm_bool`. */
+// `tts.use_gateway: true` from an older version sends speech through the Nous subscription whatever
+// `tts.provider` names (`tools/tts_tool.py:_get_provider`).
+const LEGACY_SPEECH_GATEWAY = 'tts.use_gateway'
+const CONFIG_TRUTHY = new Set(['true', '1', 'yes', 'on'])
+
+const speaksThroughNous = (config: HermesConfigRecord) =>
+  CONFIG_TRUTHY.has(String(getNested(config, LEGACY_SPEECH_GATEWAY) ?? '').trim().toLowerCase())
+
+/** The value a Settings field shows. A quoted Reasoning Blocks value reads as the gateway's `_norm_bool`;
+ *  the speech engine is the one that speaks. The config itself keeps what is stored. */
 export function configFieldValue(config: HermesConfigRecord, key: string): unknown {
+  if (key === 'tts.provider' && speaksThroughNous(config)) {
+    return 'nous'
+  }
+
   if (key !== 'display.show_reasoning') {
     return getNested(config, key)
   }
@@ -335,6 +369,11 @@ const GATEWAY_TRUTHY = new Set(['true', '1', 'yes', 'on', 'raw', 'verbose'])
 /** The config after a Settings field edit. */
 export function setConfigField(config: HermesConfigRecord, key: string, value: unknown): HermesConfigRecord {
   const next = setNested(config, key, value)
+
+  // Switched off with the pick, or picking the engine `tts.provider` already names would change nothing.
+  if (key === 'tts.provider' && speaksThroughNous(config)) {
+    return setNested(next, LEGACY_SPEECH_GATEWAY, false)
+  }
 
   return key === 'display.show_reasoning' ? setNested(next, LOCAL_SHOW_REASONING, value) : next
 }

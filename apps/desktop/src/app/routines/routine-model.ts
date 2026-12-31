@@ -268,47 +268,65 @@ export function runLimit(job: Pick<CronJob, 'repeat'> | null | undefined): null 
 
 // ── Results worth announcing ─────────────────────────────────────────────────────────────────────
 
-export interface RoutineResult {
+interface RoutineResult {
   job: CronJob
+  failure: 'delivery' | 'failed' | null
+  runAt: number
   /** This exact run: a newer run of any routine is news again, the same run is not. */
   revision: string
 }
 
-/**
- * The newest routine run that produced a result: its latest execution finished, the run was not
- * silent, and its result did not fail to reach its destination (the Routines attention dot already
- * covers that). A silent tick ([SILENT], monitor `no_change`, empty/gated script) is bookkeeping
- * only. Runs recorded before `last_run_silent` existed cannot be judged and are left out.
- */
-export function latestRoutineResult(jobs: readonly CronJob[]): null | RoutineResult {
-  let newest: null | { job: CronJob; runAt: number } = null
+/** Only successes need confirmed output. A silent tick or a run predating last_run_silent
+ *  has nothing to show, but a failed attempt may never have produced output at all. */
+function routineResult(job: CronJob): null | RoutineResult {
+  const execution = job.latest_execution
 
-  for (const job of jobs) {
-    const execution = job.latest_execution
-
-    if (!execution || execution.status !== 'completed' || job.last_run_silent !== false) {
-      continue
-    }
-
-    if (execution.delivery_outcome === 'failed' || job.last_status === 'delivery_failed') {
-      continue
-    }
-
-    const runAt = Date.parse(job.last_run_at ?? '') || 0
-
-    if (!newest || runAt > newest.runAt || (runAt === newest.runAt && compareRoutines(job, newest.job) < 0)) {
-      newest = { job, runAt }
-    }
+  if (!execution || (execution.status !== 'completed' && execution.status !== 'failed')) {
+    return null
   }
 
-  if (!newest) {
+  const failure = jobLastRunFailed(job) ? 'failed' : jobDeliveryFailed(job) ? 'delivery' : null
+
+  if (failure && (job.failure_dismissed || jobRunInFlight(job))) {
+    return null
+  }
+
+  if (!failure && (job.last_run_silent !== false || job.last_status === 'delivery_failed')) {
     return null
   }
 
   return {
-    job: newest.job,
-    revision: `${newest.job.profile ?? ''}\u0000${newest.job.id}\u0000${newest.job.latest_execution?.id ?? ''}`
+    job,
+    failure,
+    runAt: Date.parse(job.last_run_at ?? '') || 0,
+    revision: `${job.profile ?? ''}\u0000${job.id}\u0000${execution.id}`
   }
+}
+
+/** Keep the newest failure separate so a later success cannot hide it. */
+export function latestRoutineResults(jobs: readonly CronJob[]) {
+  const latest: Record<'failure' | 'success', null | RoutineResult> = { failure: null, success: null }
+
+  for (const job of jobs) {
+    const result = routineResult(job)
+
+    if (!result) {
+      continue
+    }
+
+    const kind = result.failure ? 'failure' : 'success'
+    const newest = latest[kind]
+
+    if (
+      !newest ||
+      result.runAt > newest.runAt ||
+      (result.runAt === newest.runAt && compareRoutines(job, newest.job) < 0)
+    ) {
+      latest[kind] = result
+    }
+  }
+
+  return latest
 }
 
 // ── Runs ──────────────────────────────────────────────────────────────────────────────────────────

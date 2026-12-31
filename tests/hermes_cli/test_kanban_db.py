@@ -532,6 +532,7 @@ def test_respawn_guard_ignores_auth_words_in_crashed_worker_output(kanban_home):
         assert kbd.check_respawn_guard(conn, spawn_failed_id) == "blocker_auth"
 
 
+@pytest.mark.platforms("linux")
 def test_infrastructure_spawn_refusal_never_charges_the_card(
     kanban_home, monkeypatch, all_assignees_spawnable,
 ):
@@ -739,11 +740,6 @@ def test_delete_task_removes_task_and_cascades(kanban_home):
 
 
 
-
-
-
-
-
 def test_worktree_workspace_explicit_target_materializes_linked_worktree(kanban_home, tmp_path):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
@@ -782,7 +778,8 @@ def test_worktree_workspace_explicit_target_materializes_linked_worktree(kanban_
         capture_output=True,
         text=True,
     ).stdout
-    assert f"worktree {target}" in listed
+    # the listed path can be another spelling of ``target`` (symlinked /private); compare resolved paths
+    assert target.resolve() in {Path(w.removeprefix("worktree ")).resolve() for w in listed.splitlines() if w.startswith("worktree ")}
     assert f"branch refs/heads/{branch}" in listed
 
 

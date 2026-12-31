@@ -97,7 +97,13 @@ class GatewayBackgroundMixin:
             text, transcripts = await self._enrich_inbound_voice(event, source, text, clips)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         names = self._inbound_original_names(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         text = self._prepend_inbound_media_file_notes(text, audio_files, videos, names)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        return self._prepend_inbound_document_notes(event, text), transcripts  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        text = self._prepend_inbound_document_notes(event, text)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        shown = [self._inbound_attachment_display_name(path, names.get(path, ""))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                 for path in event.media_urls if event.media_origin.get(path) == "quoted"]
+        if shown:  # this agent never sees the chat, so nothing else tells it whose words these are
+            files = ", ".join(visible or name for name, visible in shown)
+            text = f"[From the message the user replied to, not sent by the user: {files}]\n\n{text}"
+        return text, transcripts
 
     async def _run_background_task_inner(
         self, prompt: str, source: SessionSource, task_id: str,

@@ -1229,7 +1229,10 @@ class GatewaySlashCommandsMixin(
         """Handle /bg <prompt> — run a prompt in a background thread with its own session; the
         result is sent to the same chat without touching the active session's history."""
         prompt = event.get_command_args().strip()
-        if not prompt and not self._pending_event_audio_paths(event):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        # Only the sender's own voice note can be the prompt, never a recording they replied to.
+        spoken = [path for path in self._pending_event_audio_paths(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                  if event.media_origin.get(path) != "quoted"]
+        if not prompt and not spoken:
             return t("gateway.background.usage")
         task_id = f"bg_{datetime.now().strftime('%H%M%S')}_{os.urandom(3).hex()}"
         task = self._track_background_task(self._run_background_task(

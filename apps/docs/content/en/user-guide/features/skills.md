@@ -937,7 +937,7 @@ Trust level is always `community` — the same security scan runs as for every o
 
 ### Security scanning and `--force`
 
-All hub-installed skills go through a **security scanner** that checks for data exfiltration, prompt injection, destructive commands, supply-chain signals, and other threats.
+All hub-installed skills go through a **security scanner** that checks for data exfiltration, prompt injection, destructive commands, supply-chain signals, and other threats. Windows script files (`.ps1`, `.psm1`, `.psd1`, `.bat`, `.cmd`) are checked with the same rules as shell scripts.
 
 `hermes skills inspect ...` now also surfaces upstream metadata when available:
 - repo URL

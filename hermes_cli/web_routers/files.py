@@ -49,7 +49,7 @@ from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
-    _resolve_managed_path, _session_workspace, save_in_place,
+    _managed_link_itself, _path_text, _resolve_managed_path, _session_workspace, save_in_place,
 )
 from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
@@ -215,16 +215,17 @@ def _link_chain(start: Path) -> Optional[list[Path]]:
     return None
 
 
-def _refuse_sensitive_write(target: Path, requested: str, root: Optional[Path] = None) -> None:
+def _refuse_sensitive_write(target: Path, requested: str, root: Optional[Path] = None, managed: bool = False) -> None:
     """403 when a write/delete would land on a credential file the read side hides.
 
     *target* is the resolver's (symlink-resolved) path and *requested* the client's path as sent:
     a write through a link replaces the file it points at, and a credential name that is itself a
     link (``config.yaml -> settings-store``) resolves to an ordinary-looking backing file."""
-    requested = requested.strip()  # both resolvers strip it before the lookup: "config.yaml " is config.yaml
-    if requested.lower().startswith("file:"):
+    # As the route's resolver read it. The spot editor's strips: there "config.yaml " is config.yaml.
+    requested = _path_text(requested) if managed else requested.strip()
+    if not managed and requested.lower().startswith("file:"):
         # The spot editor accepts file: URLs (its resolver already refused a malformed one);
-        # the managed routes take the text verbatim, so a URL they cannot parse stays as sent.
+        # the managed routes take the text verbatim, as a path below the first folder.
         with contextlib.suppress(ValueError):
             requested = _file_url_path(requested)
     # A credential name in the MIDDLE of a chain (alias.txt -> config.yaml -> settings-store) is neither
@@ -846,17 +847,16 @@ def list_managed_files(request: Request, path: Optional[str] = None):
         entries = []
         for entry in scan:
             entry_path = Path(entry.path)
-            real = _scan_entry_realpath(base, entry)
-            if _is_local_sensitive_path(entry_path, stores if real is None else near, real):
+            if _is_local_sensitive_path(entry_path, near, os.path.join(base, entry.name)) or (  # a link's target too
+                    _scan_entry_realpath(base, entry) is None and _is_local_sensitive_path(entry_path, stores)):
                 continue
             metadata = _managed_file_entry(policy, entry_path, skip_missing=True)
             if metadata is not None:
                 entries.append(metadata)
 
     entries.sort(key=lambda item: (not item["is_directory"], str(item["name"]).lower()))
-    locked_root = policy.locked_root
     parent = None
-    if target.parent != target and (locked_root is None or target != locked_root):
+    if target.parent != target and not policy.outside(target.parent):
         parent = str(target.parent)
     return {"path": display_path, "parent": parent, "entries": entries, **_managed_response_meta(policy)}
 
@@ -1132,7 +1132,7 @@ async def stream_managed_file(
 
 def _managed_write_target(path: str, request: Request, overwrite: bool):
     policy, target, display_path = _resolve_managed_path(path, request, for_write=True)
-    _refuse_sensitive_write(target, path, policy.locked_root)
+    _refuse_sensitive_write(target, path, policy.locked_root, managed=True)
     if target.exists() and target.is_dir():
         raise HTTPException(status_code=409, detail="A directory already exists at that path")
     if target.exists() and not overwrite:
@@ -1232,7 +1232,7 @@ async def upload_managed_file_stream(
 @router.post("/api/files/mkdir")
 def create_managed_directory(payload: ManagedDirectoryCreate, request: Request):
     policy, target, display_path = _resolve_managed_path(payload.path, request, for_write=True)
-    _refuse_sensitive_write(target, payload.path, policy.locked_root)
+    _refuse_sensitive_write(target, payload.path, policy.locked_root, managed=True)
     if target.exists() and not target.is_dir():
         raise HTTPException(status_code=409, detail="A file already exists at that path")
     with _io_errors("Directory is not writable", "Could not create directory"):
@@ -1243,24 +1243,27 @@ def create_managed_directory(payload: ManagedDirectoryCreate, request: Request):
 @router.delete("/api/files")
 def delete_managed_file(payload: ManagedFileDelete, request: Request):
     policy, target, display_path = _resolve_managed_path(payload.path, request)
-    _refuse_sensitive_write(target, payload.path, policy.locked_root)
-    if policy.locked_root is not None and target == policy.locked_root:
+    _refuse_sensitive_write(target, payload.path, policy.locked_root, managed=True)
+    link = _managed_link_itself(policy, payload.path)
+    if link is not None:  # the link goes, never what it points at
+        target, display_path = link, str(link)
+    if policy.holds_named_folder(target):
         raise HTTPException(status_code=400, detail="Cannot delete the managed files root")
     if target.parent == target:
         raise HTTPException(status_code=400, detail="Cannot delete the filesystem root")
     if not target.exists():
         raise HTTPException(status_code=404, detail="Path not found")
 
+    is_folder = link is None and target.is_dir()
     try:
-        if target.is_dir():
-            if payload.recursive:
-                shutil.rmtree(target)
-            else:
-                target.rmdir()
-        else:
+        if not is_folder:
             target.unlink()
+        elif payload.recursive:
+            shutil.rmtree(target)
+        else:
+            target.rmdir()
     except OSError as exc:
-        status_code = 409 if target.is_dir() and not payload.recursive else 500
+        status_code = 409 if is_folder and not payload.recursive else 500
         raise HTTPException(status_code=status_code, detail=f"Could not delete path: {exc}")
     return {"ok": True, "path": display_path, **_managed_response_meta(policy)}
 

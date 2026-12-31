@@ -93,9 +93,9 @@ def _resolve_rename_source(raw_path: str, *, policy: ManagedFilesPolicy) -> Path
 
     target = parent.resolve() / candidate.name
     if policy.locked_root is not None:
-        if not _path_is_under(policy.locked_root, target):
+        if policy.outside(target):
             raise HTTPException(status_code=403, detail="Path is outside allowed workspace")
-        if target == policy.locked_root:
+        if policy.holds_named_folder(target):
             raise HTTPException(status_code=400, detail="Refusing to rename a protected directory")
     return target
 
@@ -105,8 +105,7 @@ def _protected_roots(profile_home: Optional[Path], policy: ManagedFilesPolicy) -
     candidates = [Path.home(), get_hermes_home(), get_default_hermes_root()]
     if profile_home is not None:
         candidates.append(profile_home)
-    if policy.locked_root is not None:
-        candidates.append(policy.locked_root)
+    candidates.extend(policy.locked_roots)
     for root in candidates:
         try:
             resolved = root.resolve(strict=False)
@@ -125,14 +124,14 @@ def _check_protected_root(path: Path, roots: list[Path]) -> None:
             raise HTTPException(status_code=400, detail="Refusing to rename a protected directory")
 
 
-def _check_locked_symlink_target(path: Path, locked_root: Optional[Path]) -> None:
-    if locked_root is None or not path.is_symlink():
+def _check_locked_symlink_target(path: Path, policy: ManagedFilesPolicy) -> None:
+    if policy.locked_root is None or not path.is_symlink():
         return
     try:
         resolved = path.resolve(strict=False)
     except (OSError, RuntimeError):
         raise HTTPException(status_code=403, detail="Refusing to rename symbolic link escaping allowed workspace")
-    if not _path_is_under(locked_root, resolved):
+    if policy.outside(resolved):
         raise HTTPException(status_code=403, detail="Refusing to rename symbolic link escaping allowed workspace")
 
 
@@ -159,9 +158,9 @@ def _check_policy_on_path(
     path: Path,
     *,
     refuse_sensitive_write: Callable[[Path, str], None],
-    locked_root: Optional[Path],
+    policy: ManagedFilesPolicy,
 ) -> None:
-    _check_locked_symlink_target(path, locked_root)
+    _check_locked_symlink_target(path, policy)
     refuse_sensitive_write(path, str(path))
     if get_write_denied_error(str(path), entry=True) or is_write_approval_required(str(path)):
         raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
@@ -280,7 +279,7 @@ def rename_local(
     source = _resolve_rename_source(raw_path, policy=policy)
     destination = source.parent / name
 
-    if policy.locked_root is not None and not _path_is_under(policy.locked_root, destination):
+    if policy.outside(destination):
         raise HTTPException(status_code=403, detail="Path is outside allowed workspace")
 
     roots = _protected_roots(profile_home, policy)
@@ -292,9 +291,9 @@ def rename_local(
 
     footprint = _collect_footprint(source)
     for entry in footprint:
-        _check_policy_on_path(entry, refuse_sensitive_write=refuse_sensitive_write, locked_root=policy.locked_root)
+        _check_policy_on_path(entry, refuse_sensitive_write=refuse_sensitive_write, policy=policy)
         mapped = destination if os.fspath(entry) == os.fspath(source) else destination / entry.relative_to(source)
-        _check_policy_on_path(mapped, refuse_sensitive_write=refuse_sensitive_write, locked_root=policy.locked_root)
+        _check_policy_on_path(mapped, refuse_sensitive_write=refuse_sensitive_write, policy=policy)
 
     exact_same_spelling = source.name == name
     case_only_same_entry = not exact_same_spelling and _is_case_only_same_entry(source, destination)

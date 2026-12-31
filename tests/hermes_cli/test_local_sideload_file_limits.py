@@ -118,6 +118,15 @@ def test_model_the_file_routes_serve_is_still_hardlinked_or_copied(client, tmp_p
     assert copied.read_bytes() == other.read_bytes() and not copied.samefile(other)
 
 
+def test_model_in_a_second_named_folder_is_served_like_one_in_the_first(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", os.pathsep.join([str(tmp_path / ".hermes"), str(tmp_path / "mount")]))
+    src = _model(tmp_path / "mount" / NAME, 64)
+    assert _add(client, src).status_code == 200
+    entry = bootstrap.models_dir() / NAME
+    assert entry.samefile(src) and not entry.is_symlink()
+    assert _downloads(client, entry) == {200}
+
+
 @pytest.mark.platforms("posix")
 def test_model_outside_a_locked_root_does_not_hide_the_rest_of_the_library(client, tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(tmp_path / ".hermes"))

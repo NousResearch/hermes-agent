@@ -34,7 +34,7 @@ from hermes_cli.web_routers._common import (
     _config_profile_scope, config_scoped_to_thread, config_write_allowed_or_409,
 )
 from hermes_cli.web_routers.files import _is_local_sensitive_path
-from hermes_cli.web_server_files import _managed_files_policy, _path_is_under
+from hermes_cli.web_server_files import _managed_files_policy
 from hermes_cli.local_runtime import (
     binaries, bootstrap, catalog, context_policy, estimator, growth, hardware, hf_browse,
     load_progress, presets, sideload, supervisor,
@@ -1221,8 +1221,8 @@ def _fetch_browsed_companions(job: dict[str, Any], repo: str, model_path: str, m
 def _refused_by_file_routes(src: Path) -> Optional[Path]:
     """``src`` resolved, when the file routes refuse it there: it is outside a locked files root, or in or a
     link to a credential store. None for a file they serve."""
-    real, root = src.resolve(), _managed_files_policy(None, create_root=False).locked_root
-    refused = (root is not None and not _path_is_under(root, real)) or _is_local_sensitive_path(real)
+    real, policy = src.resolve(), _managed_files_policy(None, create_root=False)
+    refused = policy.outside(real) or _is_local_sensitive_path(real)
     return real if refused else None
 
 

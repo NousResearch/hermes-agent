@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone, UTC
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Optional
 
+from agent.errors import unconfirmed_provider_detail
+
 # Monotonic counter for jitter-seed uniqueness within a process; locked
 # because concurrent gateway sessions retry simultaneously.
 _jitter_counter = 0
@@ -513,6 +515,31 @@ def zero_model_allowance(headers: Any) -> bool:
     """Whether a 429's headers grant zero requests or tokens: no wait refills an allowance the plan never had."""
     return any(_MODEL_LIMIT_HEADER_RE.fullmatch(str(name).lower()) and str(value).strip() == "0"
                for name, value in (headers.items() if headers else ()))
+
+
+def _body_of(exc: Any) -> Optional[dict]:
+    body = unwrap_error_list(getattr(exc, "body", None))
+    if isinstance(body, dict):
+        return body
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):  # botocore ClientError (and its EventStreamError): keep the code
+        err = response.get("Error")
+        return {"error": {"message": err.get("Message"), "code": err.get("Code")}} if isinstance(err, dict) else None
+    try:
+        json_body = unwrap_error_list(response.json()) if response is not None else None
+    except Exception:
+        return None
+    return json_body if isinstance(json_body, dict) else None
+
+
+def provider_outcome_unconfirmed(error: Exception) -> bool:
+    """Positive wire evidence that an accepted request cannot safely be replayed.
+
+    Use the first actual provider response (not an incidental exception context);
+    neither a generic HTTP status nor free-text timeout or error wording counts.
+    """
+    body = _body_of(provider_error_source(error, explicit_only=True)) or {}
+    return unconfirmed_provider_detail(body, allow_bare=True) is not None
 
 
 def reset_envelope(error: Any, body: Any) -> Any:

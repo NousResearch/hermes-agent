@@ -30,8 +30,9 @@ from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
     _extract_status_code, is_cert_verify_failure, server_forbids_retry)
+from agent.retry_utils import provider_outcome_unconfirmed
 from agent.sdk_transform_bypass import bypass_anthropic_sdk_request_transform, bypass_chat_sdk_request_transform
-from agent.errors import EmptyStreamError
+from agent.errors import EmptyStreamError, unconfirmed_provider_response_error
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
@@ -750,12 +751,10 @@ _NONSTREAM_DISPATCH_HOOKS: contextvars.ContextVar[
 
 
 def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client, check_retired=None):
-    """Run one non-streaming LLM request for the active api_mode and return it.
+    """Run one non-streaming LLM request; direct and worker callers own interruption.
 
-    Shared by ``interruptible_api_call`` and ``direct_api_call``. ``make_client(reason,
-    kind=...)`` builds the per-request client (``"openai"`` / ``"anthropic_messages"``)
-    so callers can register it with their abort/close machinery; bedrock / MoA
-    manage their own clients. Interrupt/abort/close semantics stay in callers.
+    ``make_client(reason, kind=...)`` registers the per-request SDK client with their
+    abort/close machinery; Bedrock and MoA manage their own clients.
     """
     hooks = _NONSTREAM_DISPATCH_HOOKS.get()
     if check_retired is not None:
@@ -796,14 +795,14 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client, 
         response = agent.client.chat.completions.create(**api_kwargs)
     else:
         request_client = make_client("chat_completion_request")
-        # #93650: keep the bulk wire-format payload out of the SDK's GIL-holding
-        # request transform. No-op unless this really is the OpenAI SDK, so the
-        # MoA facade above and the suite's stand-in clients are unaffected.
+        # #93650: skip the OpenAI SDK's GIL-holding bulk transform; other clients are unaffected.
         api_kwargs = bypass_chat_sdk_request_transform(api_kwargs, request_client)
         _commit_send()
         response = _chat_completion_capturing_headers(agent, request_client, api_kwargs)
     if hooks is not None:
         hooks[1](response)
+    if agent.api_mode == "chat_completions" and (unconfirmed := unconfirmed_provider_response_error(response)):
+        raise unconfirmed
     return response
 
 
@@ -3112,8 +3111,9 @@ class _StreamingCall(StreamingWaitMonitor):
             getattr(self.agent, "provider", "") or "unknown")
 
     def _adopt_final_response(self, final_response):
-        """Adapter returned a completed response for ``stream=True``: switch this
-        route to non-streaming and replay its content as deltas."""
+        """Replay a final response as deltas, unless its outcome is unconfirmed."""
+        if unconfirmed := unconfirmed_provider_response_error(final_response):
+            raise unconfirmed
         logger.info("Streaming request returned a final response object instead of an iterator; "
             "switching %s/%s to non-streaming on this route.", self.agent.provider or "unknown",
             self.agent.model or "unknown")
@@ -3452,12 +3452,14 @@ class _StreamingCall(StreamingWaitMonitor):
         ``result["error"]`` set (unless our own interrupt force-closed the
         socket). Runs inside the ``except`` so ``logger.exception`` works."""
         import httpx as _httpx
-        # Our own interrupt force-close: no retry/fallback/"reconnecting" (the
-        # poll loop raises InterruptedError).
+        # The poll loop handles our own interrupt without reconnecting.
         if self._request_cancelled["value"]:
             logger.debug("Streaming worker caught %s after request cancellation — exiting without retry.", type(e).__name__)
             return False
-        e = self._as_lifetime_error(e)  # a cap kill: transient, and its copy names the setting
+        if provider_outcome_unconfirmed(e):
+            self.result["error"] = e
+            return False
+        e = self._as_lifetime_error(e)  # a cap kill: transient; its copy names the setting
         _is_timeout = isinstance(e, (_httpx.ReadTimeout, _httpx.ConnectTimeout, _httpx.PoolTimeout, StreamLifetimeExceeded))
         # ReadError: abort/reset mid-body (stale-kill shutdown under a parked reader, ECONNRESET) — retry loop owns it.
         # anthropic.APIConnectionError: the Anthropic SDK wraps connect/read drops
@@ -3470,7 +3472,6 @@ class _StreamingCall(StreamingWaitMonitor):
         _is_transient = _is_timeout or _is_conn_err or _is_sse_conn_err or _is_stream_parse_err
 
         if not self.deltas_were_sent["yes"] and not getattr(self.agent, "_stream_options_unsupported", False) and _rejects_stream_options(e):
-            # Nothing streamed yet: drop the usage extension on this route and re-open.
             self.agent._stream_options_unsupported = True
             self._compat_retries = 1
             logger.info("Endpoint rejected stream_options (HTTP %s); retrying without it on this route.",
@@ -3481,10 +3482,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
         _partial_tool_in_flight = self._forget_invisible_deltas(e)
         if self.deltas_were_sent["yes"]:
-            # Died AFTER tokens were delivered: normally no retry (would duplicate
-            # text). Exception: a tool call in flight — aborting discards it, so
-            # retry TRANSIENT errors (a "reconnecting" marker + duplicated
-            # preamble beats a failed action; no tool has executed yet).
+            # Reconnect only for a transient, unexecuted tool call; otherwise text would duplicate.
             if not (_partial_tool_in_flight and _is_transient and attempt < max_retries):
                 logger.warning("Streaming failed after partial delivery, not retrying: %s", e)
                 self.result["error"] = e
@@ -3781,7 +3779,7 @@ class _StreamingCall(StreamingWaitMonitor):
             error, response = self._abandon_error, None
             self._forget_invisible_deltas(error)  # nothing visible: retry, not a stub
         if error is not None:
-            if self.deltas_were_sent["yes"]:
+            if self.deltas_were_sent["yes"] and not provider_outcome_unconfirmed(error):
                 return self._partial_stream_stub(error)
             raise error
         if response is not None:

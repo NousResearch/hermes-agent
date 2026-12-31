@@ -19,6 +19,7 @@ from agent import chat_completion_wait_notice as wn
 from agent.message_sanitization import normalize_finish_reason
 from agent.process_transport import is_local_server
 from agent.proxy_bypass import is_loopback_host
+from agent.retry_utils import provider_outcome_unconfirmed
 from agent.sleep_clock import SleepWatch
 from agent.stream_diag import api_timing_owned_start
 from agent.stream_max_lifetime import StreamLifetime, StreamLifetimeExceeded, resolve_stream_max_lifetime
@@ -279,8 +280,8 @@ class StreamingWaitMonitor:
         except Exception as probe_err:
             h.logger.debug("Non-streaming probe failed while diagnosing a streaming 5xx", exc_info=True)
             probe_status = h._extract_status_code(probe_err)
-            if probe_status is not None and probe_status < 500:
-                # The provider's REAL validation error beats the opaque 5xx.
+            if provider_outcome_unconfirmed(probe_err) or (probe_status is not None and probe_status < 500):
+                # A real validation error or explicit unsettled outcome beats the opaque 5xx.
                 h.logger.info("Non-streaming unmask probe surfaced the underlying error: %s", probe_err)
                 self.result["error"] = probe_err
                 return True

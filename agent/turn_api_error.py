@@ -21,6 +21,7 @@ from agent.codex_persistent_turn import (
 )
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, _extract_status_code, classify_api_error
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
+from agent.retry_utils import provider_outcome_unconfirmed
 from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
@@ -93,7 +94,8 @@ def handle_api_error(
 
     # A Persistent request whose reasoning setting the endpoint refused ends the turn before any
     # recovery: resending it would be refused again, and another effort or provider is not what was asked.
-    if (_refused := leave_refused_persistent(agent, api_error, api_kwargs)) is not None:
+    unsettled = provider_outcome_unconfirmed(api_error)
+    if not unsettled and (_refused := leave_refused_persistent(agent, api_error, api_kwargs)) is not None:
         logger.warning("%sPersistent reasoning refused by the endpoint; turned off: %s", agent.log_prefix, api_error)
         agent._invoke_api_request_error_hook(
             task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
@@ -106,12 +108,13 @@ def handle_api_error(
         agent._persist_session(messages, conversation_history)
         return _verdict("return", refused_persistent_result(_refused, messages, api_call_count))
 
-    _recovered, active_system_prompt = recover_before_classification(
-        agent, api_error, messages=messages, api_messages=api_messages, api_kwargs=api_kwargs,
-        active_system_prompt=active_system_prompt,
-    )
-    if _recovered:
-        return _verdict("continue")
+    if not unsettled:
+        _recovered, active_system_prompt = recover_before_classification(
+            agent, api_error, messages=messages, api_messages=api_messages, api_kwargs=api_kwargs,
+            active_system_prompt=active_system_prompt,
+        )
+        if _recovered:
+            return _verdict("continue")
 
     status_code = _extract_status_code(api_error)
     error_context = agent._extract_api_error_context(api_error)
@@ -133,7 +136,7 @@ def handle_api_error(
     # retry trace spams the shell. One log line.
     from agent.interpreter_shutdown import interpreter_shutting_down
 
-    if interpreter_shutting_down(api_error):
+    if not unsettled and interpreter_shutting_down(api_error):
         logger.warning(
             "%sInterpreter is shutting down — abandoning turn "
             "during API call #%d (%s)",
@@ -174,6 +177,16 @@ def handle_api_error(
         retry_count=retry_count, max_retries=max_retries, retryable=classified.retryable,
         reason=classified.reason.value,
     )
+
+    if classified.reason is FailoverReason.provider_outcome_unknown:
+        delivered = settle_delivered_partial(agent, messages, current_turn_user_idx)
+        return _verdict("return", nonretryable_client_error_result(
+            agent, api_error, classified, status_code=status_code, api_kwargs=api_kwargs,
+            api_messages=api_messages, messages=messages, conversation_history=conversation_history,
+            api_call_count=api_call_count, approx_tokens=approx_tokens, provider=classified.provider,
+            base_url=getattr(agent, "base_url", ""), model=classified.model,
+            delivered=delivered, current_turn_user_idx=current_turn_user_idx,
+        ))
 
     _recovered, recovered_with_pool = recover_after_classification(
         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,

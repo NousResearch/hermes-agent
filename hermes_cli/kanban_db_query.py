@@ -386,7 +386,8 @@ def _node_field(conn: sqlite3.Connection, tid: str, field: str, row: sqlite3.Row
     if field == "assignee":
         return row["assignee"]
     if field == "priority":
-        return 0 if row["priority"] is None else row["priority"]
+        value = _coerce_int(row["priority"])
+        return 0 if value is None else value
     if field == "tenant":
         return row["tenant"]
     if field == "block_kind":
@@ -415,7 +416,9 @@ def _node_field(conn: sqlite3.Connection, tid: str, field: str, row: sqlite3.Row
         return conn.execute(
             "SELECT COUNT(*) FROM task_comments WHERE task_id = ?", (tid,)).fetchone()[0]
     if field == "updated_at":
-        return row["ts"]
+        from hermes_cli import kanban_db as kb
+
+        return kb._to_epoch(row["ts"])
     return _preview(row["body"], KANBAN_QUERY_BODY_PREVIEW_CHARS)
 
 
@@ -512,6 +515,7 @@ def _search(params: dict[str, Any], slugs: list[str], errors: list[dict[str, Any
                 logger.debug("kanban_query: cannot open board %s", slug, exc_info=True)
                 errors.append({"board": slug, "error": "board read failed"})
                 continue
+            board_rows: list[tuple[int, int, str, str]] = []
             try:
                 count = conn.execute(
                     f"SELECT COUNT(*) FROM tasks t WHERE {where}", sql_params).fetchone()[0]
@@ -519,6 +523,15 @@ def _search(params: dict[str, Any], slugs: list[str], errors: list[dict[str, Any
                     "SELECT t.id, t.priority, COALESCE(t.last_heartbeat_at, t.completed_at, "
                     f"t.started_at, t.created_at) AS ts FROM tasks t WHERE {where}",
                     sql_params).fetchall()
+                for row in rows:
+                    priority = _coerce_int(row["priority"])
+                    ts = kb._to_epoch(row["ts"])
+                    board_rows.append((
+                        -(0 if priority is None else priority),
+                        0 if ts is None else ts,
+                        slug,
+                        row["id"],
+                    ))
             except Exception:
                 logger.debug("kanban_query: board %s read failed", slug, exc_info=True)
                 conn.close()
@@ -526,8 +539,7 @@ def _search(params: dict[str, Any], slugs: list[str], errors: list[dict[str, Any
                 continue
             conns[slug] = conn
             board_counts[slug] = count
-            for row in rows:
-                merged.append((-int(row["priority"] or 0), int(row["ts"] or 0), slug, row["id"]))
+            merged.extend(board_rows)
 
         if not conns:
             return _fail("no readable boards", errors)

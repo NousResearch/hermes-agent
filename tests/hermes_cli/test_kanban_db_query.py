@@ -1238,3 +1238,43 @@ def test_connect_ro_query_only_and_write_refused(kb_env):
             )
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Review regressions: text timestamps, partial schemas, inherited board pins
+# ---------------------------------------------------------------------------
+
+def test_iso_timestamp_on_one_board_is_coerced_and_isolated(kb_env):
+    """B1: a text timestamp on one board does not break multi-board search."""
+    from datetime import datetime
+
+    from hermes_cli import kanban_db_query as kq
+    _only_board("alpha", ["t_000000a1"])
+    _only_board("beta", ["t_000000b1"])
+    with _connect("beta") as conn:
+        conn.execute("UPDATE tasks SET created_at = ? WHERE id = ?",
+                     ("2026-05-10T15:00:00Z", "t_000000b1"))
+    resp = kq.query_kanban({"boards": "all", "fields": ["updated_at"]})
+    assert resp["ok"] is True, resp
+    assert {n["id"] for n in resp["nodes"]} == {"t_000000a1", "t_000000b1"}, resp["nodes"]
+    assert list(resp["boards"]) == ["alpha", "beta"], resp["boards"]
+    assert resp["counts"]["total"] == 2, resp["counts"]
+    beta = kq.query_kanban({"boards": "beta", "fields": ["updated_at"]})
+    assert beta["ok"] is True, beta
+    node = beta["nodes"][0]
+    expected = int(datetime.fromisoformat("2026-05-10T15:00:00+00:00").timestamp())
+    assert node["updated_at"] == expected, node
+
+
+def test_malformed_priority_is_tolerated(kb_env):
+    """B1: a non-integer priority is coerced instead of failing the board."""
+    from hermes_cli import kanban_db_query as kq
+    _only_board("alpha", ["t_000000a1"])
+    _only_board("beta", ["t_000000b1"])
+    with _connect("beta") as conn:
+        conn.execute("UPDATE tasks SET priority = ? WHERE id = ?", ("high", "t_000000b1"))
+    resp = kq.query_kanban({"boards": "all", "fields": ["priority"]})
+    assert resp["ok"] is True, resp
+    by_id = {node["id"]: node for node in resp["nodes"]}
+    assert by_id["t_000000b1"]["priority"] == 0, by_id
+    assert by_id["t_000000a1"]["priority"] == 1, by_id

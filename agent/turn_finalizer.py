@@ -48,6 +48,15 @@ def _assistant_row_missing_visible_text(msg: dict) -> bool:
     return not flatten_message_text(msg.get("content")).strip()
 
 
+def _pinned_kanban_run_id() -> Optional[int]:
+    """This worker's dispatcher-pinned run id (``HERMES_KANBAN_RUN_ID``), if any."""
+    raw = (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
+    try:
+        return int(raw) if raw else None
+    except ValueError:
+        return None
+
+
 def _record_kanban_budget_exhausted(
     kanban_task: str, api_call_count: int, max_iterations: int, logger: logging.Logger
 ) -> None:
@@ -55,7 +64,8 @@ def _record_kanban_budget_exhausted(
 
     Routed via ``_record_task_failure`` (not ``kanban_block``) so it counts toward the
     consecutive-failure circuit breaker. Idempotent via the ``_end_run`` CAS
-    (``WHERE ended_at IS NULL``), so safe from multiple exit paths.
+    (``WHERE ended_at IS NULL``), so safe from multiple exit paths. It names this worker's own run:
+    one that already handed its card on must not end the next worker's (#177332).
 
     This is a bounded fallback (#87096): the CAS invariant in ``_end_run`` (``WHERE ended_at IS NULL``)
     guarantees idempotence — if another path already closed the run this is a no-op — so it is safe to call
@@ -75,6 +85,7 @@ def _record_kanban_budget_exhausted(
                     "task could not complete within the allowed iterations"
                 ),
                 outcome="timed_out",
+                expected_run_id=_pinned_kanban_run_id(),
                 release_claim=True,
                 end_run=True,
                 event_payload_extra={"budget_used": api_call_count, "budget_max": max_iterations},

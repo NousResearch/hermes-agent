@@ -101,6 +101,10 @@ interface RefreshModelsActionProps extends Pick<
   sessionId: null | string
 }
 
+/** What the menu lists: every provider's models, whatever order they came in. */
+const listedModels = (options: ModelOptionsResult | undefined) =>
+  JSON.stringify((options?.providers ?? []).map(row => [row.slug, ...(row.models ?? []).toSorted()].join('\n')).toSorted())
+
 function RefreshModelsAction({
   gateway,
   ownerConnectionId,
@@ -111,7 +115,7 @@ function RefreshModelsAction({
   const { t } = useI18n()
   const copy = t.shell.modelMenu
   const queryClient = useQueryClient()
-  const [status, setStatus] = useState<'complete' | 'failed' | 'idle' | 'refreshing'>('idle')
+  const [status, setStatus] = useState<'failed' | 'idle' | 'refreshing' | 'unchanged' | 'updated'>('idle')
 
   // Explicit "Refresh Models": re-fetch the catalog with refresh:true so the
   // backend busts its 1h provider-model disk cache and re-pulls each provider's
@@ -137,8 +141,9 @@ function RefreshModelsAction({
 
       // The refreshed catalog is a hint list, never a reason to move the pick:
       // a custom slug the row lacks is still what the user selected.
+      const before = queryClient.getQueryData<ModelOptionsResult>(queryKey)
       queryClient.setQueryData<ModelOptionsResult>(queryKey, next)
-      setStatus('complete')
+      setStatus(listedModels(before) === listedModels(next) ? 'unchanged' : 'updated')
     } catch {
       // Network/backend hiccup — fall back to a plain invalidate so the next
       // open re-fetches (still cached, but no worse than before).
@@ -146,6 +151,14 @@ function RefreshModelsAction({
       setStatus('failed')
     }
   }
+
+  const outcome = {
+    failed: copy.refreshModelsFailed,
+    idle: null,
+    refreshing: null,
+    unchanged: copy.refreshModelsUnchanged,
+    updated: copy.refreshModelsUpdated
+  }[status]
 
   return (
     <>
@@ -161,7 +174,7 @@ function RefreshModelsAction({
         {copy.refreshModels}
       </DropdownMenuItem>
       <div className="px-2 text-xs text-(--ui-text-secondary)" role="status">
-        {status === 'complete' ? copy.refreshModelsComplete : status === 'failed' ? copy.refreshModelsFailed : null}
+        {outcome}
       </div>
     </>
   )

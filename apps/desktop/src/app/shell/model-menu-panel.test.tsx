@@ -541,7 +541,7 @@ describe('ModelMenuPanel provider collapse', () => {
     expect(onSelectModel).not.toHaveBeenCalled()
   })
 
-  it('acknowledges a successful manual refresh even when the catalog is unchanged', async () => {
+  it('says whether a manual refresh changed the list, and keeps the pick', async () => {
     $currentProvider.set('deepseek')
     $currentModel.set('deepseek-chat')
     const { content, onSelectModel } = renderPanel()
@@ -549,8 +549,15 @@ describe('ModelMenuPanel provider collapse', () => {
     await content.findByText('DeepSeek')
     fireEvent.click(await content.findByText('Refresh models'))
 
-    expect((await content.findByText('Model refresh complete.')).getAttribute('role')).toBe('status')
+    expect((await content.findByText('No changes to the model list.')).getAttribute('role')).toBe('status')
     expect(getGlobalModelOptions).toHaveBeenCalledWith(expect.objectContaining({ refresh: true }))
+
+    getGlobalModelOptions.mockResolvedValue({
+      providers: MOCK_PROVIDERS.map(row => (row.slug === 'deepseek' ? { ...row, models: [...row.models, 'deepseek-new'] } : row))
+    })
+    fireEvent.click(await content.findByText('Refresh models'))
+    expect(await content.findByText('Model list updated.')).toBeTruthy()
+    expect(content.queryByText('No changes to the model list.')).toBeNull()
     expect(onSelectModel).not.toHaveBeenCalled()
     expect($currentModel.get()).toBe('deepseek-chat')
     expect($currentProvider.get()).toBe('deepseek')
@@ -605,7 +612,7 @@ describe('ModelMenuPanel provider collapse', () => {
     )
 
     await act(async () => oldCatalog.resolve({ providers: MOCK_PROVIDERS }))
-    expect(content.queryByText('Model refresh complete.')).toBeNull()
+    expect(content.queryByRole('status')?.textContent ?? '').toBe('')
   })
 
   it('marks only the matching provider row current when two providers share a model id', async () => {

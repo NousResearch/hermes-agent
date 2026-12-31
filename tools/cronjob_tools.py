@@ -799,6 +799,7 @@ def _action_create(a: dict[str, Any]) -> str:
             pinned=bool(a["pinned"]),
             failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
+            forbidden_final_responses=a["forbidden_final_responses"],
             # A model-initiated create asks inside create_job, once the record is final and valid.
             approve=(job_consent := consent.NewJobConsent(a["raw_args"] or {})) if a["approve"] else None,
             **({"owner_plugin": a["_owner_plugin"]} if a.get("_owner_plugin") else {}),
@@ -976,6 +977,8 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
         updates["catch_up"] = a["catch_up"]
     if a["wrap_response"] is not None:
         updates["wrap_response"] = _wrap_response_override(a["wrap_response"])
+    if a["forbidden_final_responses"] is not None:
+        updates["forbidden_final_responses"] = a["forbidden_final_responses"]
     if skills is not None or skill is not None:
         canonical_skills = _canonical_skills(skill, skills)
         updates["skills"] = canonical_skills
@@ -1234,7 +1237,9 @@ def cronjob(
     jitter_seconds: Optional[int | str] = None,
     approve: bool = False,
     raw_args: Optional[dict[str, Any]] = None,
-    *, _owner_plugin: str | None = None,
+    *,
+    forbidden_final_responses: Optional[list[str]] = None,
+    _owner_plugin: str | None = None,
 ) -> str:
     """Unified cron job management tool. ``approve`` (model-tool dispatch only) shows a model-initiated
     create or update on a schedule card first; CLI, dashboard and Desktop callers never pass it."""
@@ -1337,6 +1342,13 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
                 "enum": ["on", "off", "inherit"],
                 "description": "Per-job override for the 'Cronjob Response: <name>' header and 'To stop or manage this job...' footer around delivered output. 'on' wraps; 'off' delivers the raw output verbatim (useful for briefings meant to read clean); 'inherit' removes an override so the job follows the global cron.wrap_response again. Omit to leave it unchanged (a new job inherits)."
             },
+            "forbidden_final_responses": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "description": "Fail the run if the agent's final response matches one of these tokens. "
+                               "Use [\"[SILENT]\"] for jobs that must report even when nothing changed. "
+                               "Scheduler skips and script-only jobs are unaffected. On update, [] clears."
+            },
             "script": {
                 "type": "string",
                 "description": _script_description("the profile HERMES_HOME")
@@ -1408,7 +1420,8 @@ def check_cronjob_requirements() -> bool:
 _HANDLER_FORWARDED_ARGS = (
     "job_id", "prompt", "schedule", "name", "repeat", "deliver", "failure_deliver", "skill", "skills", "reason",
     "script", "context_from", "continuity", "enabled_toolsets", "workdir", "no_agent", "attach_to_session",
-    "paused_reason", "pinned", "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response")
+    "paused_reason", "pinned", "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response",
+    "forbidden_final_responses")
 
 
 def _trim_source_failures_for_model(result: str) -> str:

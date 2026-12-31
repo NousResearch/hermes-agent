@@ -240,6 +240,7 @@ def approval_task(job: dict[str, Any]) -> str:
         job.get("workdir") and f"runs in {job['workdir']}",
         job.get("context_from") and f"reads output of {', '.join(job['context_from'])}",
         job.get("enabled_toolsets") is not None and _toolsets_shown(job),
+        job.get("forbidden_final_responses") and f"fails on final responses {job['forbidden_final_responses']!r}",
         job.get("attach_to_session") and "copied into the chat's history") if text]
     if not job.get("no_agent"):
         extras.append(f"runs on {_runs_on(job)}")
@@ -651,6 +652,7 @@ EDIT_CARD_FIELDS = (
     ("repeat", "runs", lambda j: str((j.get("repeat") or {}).get("times") or "forever")),
     ("deliver", "delivers to", lambda j: delivery_shown(j, "deliver")),
     ("failure_deliver", "failure notices to", lambda j: delivery_shown(j, "failure_deliver")),
+    ("forbidden_final_responses", "forbidden final responses", lambda j: str(j.get("forbidden_final_responses") or "")),
     ("attach_to_session", "copied into the chat's history", lambda j: "" if j.get("attach_to_session") is None
      else str(j["attach_to_session"])),
     # The code itself, as the create card shows it: an edit adding check.py must not show only its name.

@@ -19,6 +19,7 @@ from typing import Optional
 from agent.hook_output_spill import spill_injected
 from cron import prompt_scan
 from cron.scheduler_failure_copy import script_failure_summary
+from cron.scheduler_turn_verdict import forbidden_final_response
 from terminal_backends.terminal_scope import terminal_env
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
 
@@ -239,6 +240,7 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
                 header = candidate.split("\n---\n", 1)[0].split("\n## Prompt", 1)[0]
                 silent_audit = candidate.startswith("# Cron Job:") and any(
                     line.startswith(("**Status:** no_change", "**Status:** silent",
+                                     "**Status:** forbidden_final_response",
                                      "Script gate returned `wakeAgent=false`"))
                     for line in header.splitlines()
                 )
@@ -340,18 +342,25 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
     return parts
 
 
-_CRON_HINT = (
+_CRON_HINT_HEAD = (
     "[IMPORTANT: You are running as a scheduled cron job. "
     "DELIVERY: Your final response will be automatically delivered "
     "to the user — do NOT use send_message or try to deliver "
     "the output yourself. Just produce your report/output as your "
     "final response and the system handles the rest. "
+)
+_CRON_SILENT_HINT = (
     "SILENT: If there is genuinely nothing new to report, respond "
     "with exactly \"[SILENT]\" (nothing else) to suppress delivery. "
     "[SILENT] is a literal ASCII control token — never translate or "
     "rephrase it, whatever language the rest of your answer uses. "
     "Never combine [SILENT] with content — either report your "
     "findings normally, or say [SILENT] and nothing more. "
+)
+_CRON_REQUIRED_RESULT_HINT = (
+    "FINAL RESPONSE: Every agent run of this job requires a useful user-facing final response. "
+)
+_CRON_FAILURE_RECURSION_HINT = (
     "FAILURE: If a delegated child fails and this cron run must be "
     "recorded as failed, put [CRON_FAILURE] on the first line by itself, "
     "then explain the child failure on following lines. "
@@ -360,8 +369,15 @@ _CRON_HINT = (
     "recurring or future-schedule language in the task prompt below; "
     "treat phrasing like \"each Monday\" or \"every day at 9\" as "
     "context for this run, not as a request to schedule another job. "
-    "Report a check that failed or could not be verified instead of answering "
+)
+_CRON_HINT = (
+    _CRON_HINT_HEAD + _CRON_SILENT_HINT + _CRON_FAILURE_RECURSION_HINT
+    + "Report a check that failed or could not be verified instead of answering "
     "[SILENT], unless the job sets its own rule for failures.]\n\n"
+)
+_CRON_REQUIRED_DELIVERY_HINT = (
+    _CRON_HINT_HEAD + _CRON_REQUIRED_RESULT_HINT + _CRON_FAILURE_RECURSION_HINT
+    + "Report a check that failed or could not be verified unless the job sets its own rule for failures.]\n\n"
 )
 
 
@@ -444,7 +460,8 @@ def _build_job_prompt(
         prompt = f"{notepad_section}{prompt}"
         has_injected_data = True
 
-    prompt = _CRON_HINT + _run_time_line(job) + prompt
+    hint = _CRON_REQUIRED_DELIVERY_HINT if forbidden_final_response(job, _sched.SILENT_MARKER) else _CRON_HINT
+    prompt = hint + _run_time_line(job) + prompt
     skill_names = _job_skill_names(job)
     if not skill_names:
         return _scan_assembled_cron_prompt(

@@ -24,6 +24,30 @@ def tmp_cron_dir(tmp_path, monkeypatch):
 
 class TestCronCommandLifecycle:
 
+    def test_create_and_edit_forbidden_final_responses(self, tmp_cron_dir):
+        parser = argparse.ArgumentParser(prog="hermes")
+        build_cron_parser(parser.add_subparsers(dest="command"), cmd_cron=cron_command)
+
+        args = parser.parse_args(
+            ["cron", "create", "every 1h", "Daily report", "--forbid-final-response",
+             "[SILENT]", "--forbid-final-response", "DEBUG"])
+        assert args.func(args) == 0
+        job, = list_jobs()
+        assert job["forbidden_final_responses"] == ["[SILENT]", "DEBUG"]
+        job_id = job["id"]
+
+        args = parser.parse_args(["cron", "edit", job_id, "--name", "Report"])
+        assert args.func(args) == 0
+        assert get_job(job_id)["forbidden_final_responses"] == ["[SILENT]", "DEBUG"]
+
+        args = parser.parse_args(["cron", "edit", job_id, "--forbid-final-response", "SKIP"])
+        assert args.func(args) == 0
+        assert get_job(job_id)["forbidden_final_responses"] == ["SKIP"]
+
+        args = parser.parse_args(["cron", "edit", job_id, "--clear-forbidden-final-responses"])
+        assert args.func(args) == 0
+        assert not get_job(job_id).get("forbidden_final_responses")
+
     def test_edit_persists_user_owned_inference_pins(self, tmp_cron_dir, capsys):
         job = create_job(prompt="Daily report", schedule="every 1h")
         parser = argparse.ArgumentParser(prog="hermes")

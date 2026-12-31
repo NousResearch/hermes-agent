@@ -557,7 +557,7 @@ from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_resul
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
-from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, refused_turn_error
+from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, agent_reply, refused_turn_error
 
 # Response marker that suppresses delivery (output is still saved locally for audit).
 SILENT_MARKER = "[SILENT]"
@@ -2455,11 +2455,8 @@ def run_job(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
-        if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
-                and _cron_failure_marker_error(final_response) is None):
-            # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
-            # agent-declared failure marker keep their first-line/whole-response contract.
-            final_response = f"{setup.fallback_notice}\n\n{final_response}"
+        final_response, error = agent_reply(
+            job, result.get("final_response") or "", final_response, setup.fallback_notice)
         # Keep final_response clean for delivery logic (empty = no delivery).
         logged_response = final_response if final_response else NO_RESPONSE_PLACEHOLDER
         # Text-file reads normalize newlines; count the same characters the
@@ -2467,12 +2464,22 @@ def run_job(
         framed_prompt = _normalize_newlines(prompt)
         logged_response = _normalize_newlines(logged_response)
         output = (
-            _run_doc_header(job, job_name, job_id, framed_prompt,
-                            prompt_stamp=f"{_PROMPT_FRAME}{len(framed_prompt)}\n")
+            _run_doc_header(
+                job,
+                f"{job_name} (FAILED)" if job.get("_forbidden_final_response") else job_name,
+                job_id,
+                framed_prompt,
+                prompt_stamp=(
+                    "**Status:** forbidden_final_response\n\n"
+                    if job.get("_forbidden_final_response") else ""
+                ) + f"{_PROMPT_FRAME}{len(framed_prompt)}\n",
+            )
             + f"{_RESPONSE_FRAME}{len(logged_response)}\n{_RESPONSE_HEADING}{logged_response}{_RESPONSE_TERMINATOR}"
         )
+        _audit.write(dict(result, response_silent=_is_cron_silence_response(final_response)), error)
+        if error:
+            return False, output, "", error
         logger.info("Job '%s' completed successfully", job_name)
-        _audit.write(dict(result, response_silent=_is_cron_silence_response(final_response or "")), None)
         return True, output, final_response, None
 
     except (Exception, ConfigBackendUnavailable) as e:  # the plane being down fails THIS fire only
@@ -2784,10 +2791,10 @@ def _compose_run_delivery(
         )
         if incident_acked:
             deliver_content = ""
-        elif agent_declared:
-            # The agent already diagnosed the failure in prose; the summarizer's substring
-            # heuristics would re-diagnose it ("timed out" -> blame the model service, "401" ->
-            # "sign in again") and attach the wrong remediation. Deliver the evidence as-is.
+        elif agent_declared or runtime_error.startswith("forbidden_final_response:"):
+            # The agent already diagnosed the failure in prose, or the job rejected a forbidden
+            # reply token; the summarizer's substring heuristics would misread "forbidden" as a
+            # 403 auth failure ("sign in again"). Deliver the exact message as-is.
             from cron.scheduler_failure_copy import generic_failure_notice
             deliver_content = generic_failure_notice(
                 job.get("name") or job["id"], job["id"], err.strip().rstrip("."),

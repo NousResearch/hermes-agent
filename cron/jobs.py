@@ -4,6 +4,7 @@
 
 import contextlib
 import copy
+from collections.abc import Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import json
@@ -39,7 +40,7 @@ from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normal
 from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
     _normalize_base_url, _normalize_context_from, _normalize_enabled_toolsets, _normalize_failure_deliver,
-    _normalize_job_optional_text, drop_default_mark_on_tool_edit,
+    _normalize_forbidden_final_responses, _normalize_job_optional_text, drop_default_mark_on_tool_edit,
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
@@ -1741,6 +1742,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "jitter_seconds": jobs_time.normalize_jitter_seconds,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
+    "forbidden_final_responses": _normalize_forbidden_final_responses,
 }
 _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     # [] is an explicit zero-tool allowlist and must survive the update path as [] too (#82010).
@@ -1757,6 +1759,7 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "jitter_seconds": jobs_time.normalize_jitter_seconds,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
+    "forbidden_final_responses": _normalize_forbidden_final_responses,
 }
 
 
@@ -1816,6 +1819,7 @@ def create_job(
     _paused_draft: Optional[dict[str, str]] = None,
     approve: Optional[Callable[[dict[str, Any]], None]] = None,
     owner_plugin: Optional[str] = None,
+    forbidden_final_responses: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1830,8 +1834,9 @@ def create_job(
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
     (0 = never catch up). jitter_seconds: each cron slot starts a fixed 0..N seconds late
     (None/0 = on time; one-shots and manual runs are exact). wrap_response: None inherits
-    cron.wrap_response, a bool overrides it. approve(job): sees the finished, validated record outside
-    the store lock; it may move next_run_at, raising saves nothing."""
+    cron.wrap_response, a bool overrides it. forbidden_final_responses: agent replies that fail
+    the run. approve(job): sees the finished, validated record outside the store lock; it may move
+    next_run_at, raising saves nothing."""
     validate_pause_options(paused, paused_reason)
     parsed_schedule = parse_schedule(schedule, timezone=jobs_time.normalize_timezone(timezone))
     # 0/negative repeat -> None (forever); string forms coerce via the chokepoint shared with update
@@ -1914,6 +1919,7 @@ def create_job(
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("jitter_seconds", f["jitter_seconds"]), ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
+        ("forbidden_final_responses", f["forbidden_final_responses"]),
         ("paused_draft", _paused_draft), ("owner_plugin", owner_plugin),
     ):
         if value is not None:
@@ -2113,6 +2119,8 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     _normalize_job_updates(job, updates)
     _apply_pin_update(job, updates)
     updated = _apply_skill_fields({**job, **updates})
+    if updated.get("forbidden_final_responses") is None:
+        updated.pop("forbidden_final_responses", None)
     drop_default_mark_on_tool_edit(job, updated)
     _reject_terminal_activation(job, updated, job_id)
     # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.

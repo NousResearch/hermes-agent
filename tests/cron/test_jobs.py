@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from cron.job_definition import import_job_definitions
 from cron.jobs import (
     parse_duration,
     parse_schedule,
@@ -326,6 +327,45 @@ class TestComputeNextRun:
 
 
 class TestJobCRUD:
+    def test_forbidden_final_responses_round_trip(self, hermes_home):
+        job = create_job(
+            prompt="Write a report", schedule="30m",
+            forbidden_final_responses=(" [SILENT] ", "DEBUG"),
+        )
+        job_id = job["id"]
+        assert get_job(job_id)["forbidden_final_responses"] == ["[SILENT]", "DEBUG"]
+
+        update_job(job_id, {"forbidden_final_responses": [" NO_REPLY "]})
+        assert get_job(job_id)["forbidden_final_responses"] == ["NO_REPLY"]
+
+        import_job_definitions(
+            {job_id: {**job, "forbidden_final_responses": [" IGNORE "]}},
+            paused_reason="Review imported jobs",
+        )
+        assert get_job(job_id)["forbidden_final_responses"] == ["IGNORE"]
+
+        update_job(job_id, {"forbidden_final_responses": []})
+        assert get_job(job_id)["forbidden_final_responses"] == []
+
+        update_job(job_id, {"forbidden_final_responses": None})
+        assert "forbidden_final_responses" not in get_job(job_id)
+
+    @pytest.mark.parametrize("invalid", ["[SILENT]", ["  "], ["DEBUG", 1]])
+    def test_invalid_forbidden_final_responses_leave_store_unchanged(self, hermes_home, invalid):
+        job = create_job(prompt="Write a report", schedule="30m")
+        assert "forbidden_final_responses" not in get_job(job["id"])
+
+        with pytest.raises(ValueError, match="forbidden_final_responses"):
+            update_job(job["id"], {"forbidden_final_responses": invalid})
+        with pytest.raises(ValueError, match="forbidden_final_responses"):
+            create_job(prompt="Quiet watcher", schedule="30m", forbidden_final_responses=invalid)
+        with pytest.raises(ValueError, match="forbidden_final_responses"):
+            import_job_definitions(
+                {job["id"]: {**job, "forbidden_final_responses": invalid}},
+                paused_reason="Review imported jobs",
+            )
+        assert load_jobs() == [job]
+
     def test_cjk_and_emoji_round_trip_readable_in_jobs_json(self, hermes_home):
         """CJK/emoji job text must round-trip AND stay human-readable on disk.
 

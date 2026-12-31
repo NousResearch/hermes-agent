@@ -145,22 +145,47 @@ def _snapshot(store, session_id):
     return (_shape(store, session_id), store.sessions.get(session_id))
 
 
-def test_fork_refuses_a_non_closure_row_before_any_write(backend, scope_a):
+def _canonical_closure():
+    from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+    return NewMessage(role="assistant", content="", api_content=_INTERRUPTED_PLACEHOLDER, display_kind="hidden",
+                      finish_reason="interrupted", display_metadata={"interrupted": True})
+
+
+def _tool_tailed(store, session_id="fork-tool-tail"):
+    """A parent whose transcript ends on a raw tool result (the shape that needs its closure row)."""
+    from persistence.conversation.messages import NewMessage as _New
+    store.sessions.create(_new(session_id))
+    store.messages.append_batch(SessionId(session_id), [
+        _msg("user", "look", 1),
+        _msg("assistant", "checking", 2, tool_calls=({"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}},)),
+        _msg("tool", "file contents", 3, tool_call_id="call_1", tool_name="read_file"),
+    ])
+    return SessionId(session_id)
+
+
+def test_fork_refuses_a_non_canonical_closure_row_before_any_write(backend, scope_a):
+    """F02 (whole-row closure shape) on both backends: a canonical hidden row with bogus content, one carrying an
+    extra tool call, and a list of two canonical rows are each refused with nothing written; the single canonical
+    row then succeeds on the same parent (F09: the case cannot pass without the validator)."""
     store = backend.open(scope_a)
-    """F01: a closure list carrying anything but the interrupted closure shape is refused with nothing written."""
-    parent = _parent(store)
+    parent = _tool_tailed(store)
     before = _snapshot(store, parent)
-    child = SessionId("fork-bad-closure")
-    bad_rows = (
-        NewMessage(role="tool", content="x", tool_call_id="c1", tool_name="write_file"),
-        NewMessage(role="assistant", content="visible", display_kind="normal"),
-    )
-    for bad in bad_rows:
+    bogus = NewMessage(role="assistant", content="bogus", api_content=_canonical_closure().api_content, display_kind="hidden",
+                       finish_reason="interrupted", display_metadata={"interrupted": True})
+    extra_call = NewMessage(role="assistant", content="", api_content=_canonical_closure().api_content, display_kind="hidden",
+                            finish_reason="interrupted", display_metadata={"interrupted": True},
+                            tool_calls=({"id": "c9", "type": "function", "function": {"name": "write_file", "arguments": "{}"}},))
+    for closure in ((bogus,), (extra_call,), (_canonical_closure(), _canonical_closure())):
+        child = SessionId("fork-bad-closure")
         with pytest.raises(AuthorityRefusal) as info:
-            store.sessions.fork_from_turn(parent, child_session_id=child, closure_rows=(bad,))
+            store.sessions.fork_from_turn(parent, child_session_id=child, closure_rows=closure)
         assert info.value.field == "closure_rows"
         assert _snapshot(store, parent) == before
         assert store.sessions.get(child) is None
+    result = store.sessions.fork_from_turn(parent, child_session_id=SessionId("fork-good-closure"),
+                                           closure_rows=(_canonical_closure(),))
+    assert len(result.closure_row_ids) == 1 and store.sessions.get(result.child_session_id) is not None
+    assert _snapshot(store, parent) == before
 
 
 def test_fork_title_held_by_another_session_is_refused_with_no_child(backend, scope_a):
@@ -201,11 +226,39 @@ def test_fork_title_held_in_its_cleaned_form_by_a_ghost_is_refused(backend, scop
     ghost = SessionId("fork-title-ghost")            # no messages: the shape _resolve_title_conflict clears
     store.sessions.create(_new("fork-title-ghost"))
     store.sessions.set_title(ghost, "audit")
-    assert store.sessions.get(ghost).title == "audit"
+    store.sessions.end(ghost, "completed")                      # the ghost predicate needs ended_at
+    ghost_record = store.sessions.get(ghost)
+    assert ghost_record.title == "audit" and ghost_record.ended_at is not None
     child = SessionId("fork-title-padded")
     with pytest.raises(AuthorityRefusal) as info:
         store.sessions.fork_from_turn(parent, child_session_id=child, title="  audit \u200b")
     assert info.value.field == "title"
     assert "fork-title-ghost" in (info.value.detail or "")
     assert store.sessions.get(child) is None
-    assert store.sessions.get(ghost).title == "audit"
+    assert store.sessions.get(ghost) == ghost_record           # the ghost stays empty, ended and titled
+    assert _active(store, ghost) == ()                     # empty and ended: the ghost shape
+
+
+def test_fork_with_an_over_cap_derived_title_is_refused_before_any_child(backend, scope_a):
+    """F06: the effective title (here the derived ` #2` of a 100-character parent title) is capped before the child
+    exists, on both backends: the refusal, no child record, the parent unchanged."""
+    store = backend.open(scope_a)
+    parent = _parent(store)
+    store.sessions.set_title(parent, "x" * 100)
+    before = _snapshot(store, parent)
+    child = SessionId("fork-derived-over-cap")
+    with pytest.raises(AuthorityRefusal) as info:
+        store.sessions.fork_from_turn(parent, child_session_id=child)
+    assert info.value.field == "title"
+    assert store.sessions.get(child) is None
+    assert _snapshot(store, parent) == before
+
+
+def test_fork_with_a_whitespace_title_takes_the_derived_name(backend, scope_a):
+    """F08: the cleaned title decides and is assigned: a whitespace-only title yields the derived name."""
+    store = backend.open(scope_a)
+    parent = _parent(store)
+    child = SessionId("fork-blank-title")
+    store.sessions.fork_from_turn(parent, child_session_id=child, title="   ")
+    title = store.sessions.get(child).title
+    assert title and title.strip()                              # named, never NULL

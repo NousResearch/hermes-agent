@@ -48,7 +48,8 @@ def _unanswered(messages):
 def _replay(db, session_id):
     """The parent's resumed replay on the wire: the Protocol verb's model records as ``as_openai_message()`` rows,
     each carrying its ``_row_id`` the way the seed's boundary restriction sees them."""
-    return [dict(r.as_openai_message(), _row_id=r.row_id) for r in db.messages.read_resume_conversations(session_id).model]
+    return [dict(r.as_openai_message(), _row_id=r.row_id, _row_ids=(r.row_id, *(r.absorbed_row_ids or ())))
+            for r in db.messages.read_resume_conversations(session_id).model]
 
 
 _PARENT_ROW_KEYS = ("_row_id", "message_uid", "_tool_call_uids", "_tool_call_uid")
@@ -102,7 +103,7 @@ def test_seed_read_writes_nothing(tmp_path):
     read_fork_seed(parent)                                            # boundary: the parent's current tail
     read_fork_seed(parent, after_turn=1)                              # boundary: after_turn=1
     read_fork_seed(parent, through_row_id=rows[1]["_row_id"])        # boundary: through_row_id on a plain assistant row
-    read_fork_seed(parent, through_row_id=rows[3]["_row_id"])        # boundary: through_row_id on the merged assistant row (reply 2 + its tool call)
+    read_fork_seed(parent, through_row_id=rows[3]["_row_ids"][-1])   # boundary: the merged assistant group's last physical row
     read_fork_seed(_parent(db, U1_PARENT))
     assert (_rows_digest(db, PARENT), _rows_digest(db, U1_PARENT)) == before
     db.close()
@@ -126,7 +127,7 @@ def test_boundaries_follow_the_verb_attachment_rule(tmp_path):
     after_one = read_fork_seed(parent, after_turn=1)                   # a boundary before the merged group: the replay's first two dicts
     assert after_one == [_wire(r) for r in rows[:2]]
     assert all(not any(k in m for k in _PARENT_ROW_KEYS) for m in seed + after_one)   # no parent-row key in any seed dict
-    carried = read_fork_seed(parent, through_row_id=rows[3]["_row_id"])   # the merged assistant row carries its tool row, then the closure
+    carried = read_fork_seed(parent, through_row_id=rows[3]["_row_ids"][-1])   # the merged assistant row carries its tool row, then the closure
     assert [m["role"] for m in carried] == ["user", "assistant", "user", "assistant", "tool", "assistant"]
     with pytest.raises(ValueError) as split:                           # after_turn=2 keeps the merged dict without its tool row
         read_fork_seed(parent, after_turn=2)
@@ -385,3 +386,38 @@ def test_child_without_the_option_is_unchanged_and_a_malformed_option_refuses_th
     from agent.delegation_provider import RESERVED_TASK_PARAMETERS
     assert "fork_from_parent" in RESERVED_TASK_PARAMETERS     # a core-owned per-task name: the router admits it for every backend
     parent.close()
+
+
+def _merged_parent(db):
+    """[user 1, reply 2, tool call 3, tool 4]: the replay merges rows 2 and 3 into one assistant dict."""
+    sid = SessionId("seed-merge")
+    db.sessions.create(NewSession(session_id=sid, source="cli", model="m", system_prompt="p"))
+    db.messages.append_batch(sid, [
+        NewMessage(role="user", content="look", timestamp=1.0),
+        NewMessage(role="assistant", content="reply 2", timestamp=1.5),
+        NewMessage(role="assistant", content="", timestamp=2.0, tool_calls=(_call("c1", "write_file"),)),
+        NewMessage(role="tool", content="{}", tool_call_id="c1", tool_name="write_file", timestamp=2.5),
+    ])
+    return sid
+
+
+def test_boundary_resolves_against_physical_rows_and_a_split_group_is_refused(tmp_path):
+    """F01: a through_row_id naming the LAST row of a merged group takes that dict plus its tool rows; an id that
+    heads or lies inside a group is refused naming the group; the persistent fork copies through the physical row."""
+    db = _store(tmp_path)
+    sid = _merged_parent(db)
+    rows = _replay(db, sid)
+    first = rows[0]["_row_ids"][0]
+    assert [(r["_row_id"], r["_row_ids"]) for r in rows] == [(first, (first,)), (first + 1, (first + 1, first + 2)), (first + 3, (first + 3,))]   # rows 2 and 3 merged
+    parent = _parent(db, sid)
+    seed = read_fork_seed(parent, through_row_id=first + 2)           # the group's last physical row
+    assert [m["role"] for m in seed] == ["user", "assistant", "tool", "assistant"]   # merged dict, tool row, closure
+    assert seed[1]["tool_calls"][0]["id"] == "c1" and "_row_ids" not in seed[1]     # the internal key never rides
+    with pytest.raises(ValueError) as split:
+        read_fork_seed(parent, through_row_id=first + 1)              # heads the merged group
+    assert f"through_row_id={first + 1}" in str(split.value) and str(first + 2) in str(split.value)
+    with pytest.raises(ValueError):
+        read_fork_seed(parent, through_row_id=99)                     # an id no record owns: today's refusal
+    forked = db.sessions.fork_from_turn(sid, child_session_id=SessionId("seed-merge-child"), through_row_id=first + 1)
+    assert forked.copied_rows == 2                                    # the persistent fork stops at row 2
+    db.close()

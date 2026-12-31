@@ -25,6 +25,7 @@ from persistence import (
     SessionId,
 )
 from persistence.conversation.sessions import (
+    MAX_TITLE_LENGTH,
     BRANCH_SUMMARY_MAX_CHARS,
     LABEL_MAX_CHARS,
     MetadataTooLong,
@@ -216,19 +217,28 @@ def _cooldown_columns(cooldown: Any) -> dict[str, Any]:
     return {"compression_failure_cooldown_until": cooldown.until, "compression_failure_error": cooldown.error}
 
 
+_CLOSURE_FORBIDDEN = ("tool_calls", "tool_call_id", "tool_name", "reasoning_content", "reasoning_details",
+                      "codex_reasoning_items", "codex_message_items")
+
+
 def _require_closure_shape(closure_rows):
-    """Every closure row must be the interrupted closure shape ``close_forked_prefix`` produces (the hidden
-    placeholder with ``stopped=True``); anything else is refused before anything is written."""
-    from persistence.core.errors import AuthorityRefusal
+    """The whole-row closure shape ``close_forked_prefix`` produces, EXACTLY ONE row, validated before any write
+    (the same rule as the SQLite verb)."""
     from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
-    for row in closure_rows:
-        shape = (getattr(row, "role", None) == "assistant" and getattr(row, "display_kind", None) == "hidden"
-                 and getattr(row, "finish_reason", None) == "interrupted"
-                 and (getattr(row, "display_metadata", None) or {}).get("interrupted") is True
-                 and getattr(row, "api_content", None) == _INTERRUPTED_PLACEHOLDER)
-        if not shape:
-            raise AuthorityRefusal("invalid_params", field="closure_rows",
-                                   detail="closure rows must be the interrupted closure shape close_forked_prefix produces")
+    from persistence.core.errors import AuthorityRefusal
+    rows = tuple(closure_rows)
+    if len(rows) != 1:
+        raise AuthorityRefusal("invalid_params", field="closure_rows", detail="exactly one interrupted closure row is required")
+    row = rows[0]
+    metadata = getattr(row, "display_metadata", None) or {}
+    shape = (getattr(row, "role", None) == "assistant" and getattr(row, "display_kind", None) == "hidden"
+             and getattr(row, "finish_reason", None) == "interrupted" and metadata.get("interrupted") is True
+             and getattr(row, "api_content", None) == _INTERRUPTED_PLACEHOLDER
+             and getattr(row, "content", None) in (None, "")
+             and all(not getattr(row, key, None) for key in _CLOSURE_FORBIDDEN))   # None or empty: no payload
+    if not shape:
+        raise AuthorityRefusal("invalid_params", field="closure_rows",
+                               detail="closure rows must be the single interrupted closure shape close_forked_prefix produces, with no other payload")
 
 
 class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, SessionListingMixin):
@@ -537,6 +547,13 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         if closure_rows:
             _require_closure_shape(closure_rows)           # before any write (F01)
         cleaned_title = sanitize_title(title)
+        derived_title = None
+        if not cleaned_title:                                 # the effective title is capped BEFORE create (F06)
+            cleaned_title = None
+            derived_title = self.next_title_in_lineage(parent.get("title") or "branch")
+            if len(derived_title) > MAX_TITLE_LENGTH:
+                raise AuthorityRefusal("invalid_params", field="title",
+                                       detail=f"title too long ({len(derived_title)} chars, max {MAX_TITLE_LENGTH})")
         if cleaned_title:                                     # the uniqueness rule compares the stored (sanitized) form
             holder = next((sid for sid, row in table.items()
                            if row.get("title") == cleaned_title and sid != child_session_id), None)
@@ -557,10 +574,10 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         clones = clone_rows(namespace, transcript, shared)
         closure_row_ids = tuple(MessageId(row.id) for row in insert_rows(namespace, transcript, list(closure_rows))) if tool_tail else ()
         self.patch_model_config(child_session_id, {"_fork_after_row_id": clones[-1].id if clones else 0})
-        if title:
-            self.set_title(child_session_id, title)
+        if cleaned_title:
+            self.set_title(child_session_id, cleaned_title)
         else:
-            self.set_auto_title(child_session_id, self.next_title_in_lineage(parent.get("title") or "branch"), source=TitleSource.DERIVED)
+            self.set_auto_title(child_session_id, derived_title, source=TitleSource.DERIVED)
         return ForkResult(SessionId(child_session_id), len(clones), clones[-1].id if clones else 0, closure_row_ids)
 
     @staticmethod

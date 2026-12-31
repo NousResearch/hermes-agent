@@ -44,9 +44,15 @@ def _restrict(rows: list, after_turn: Optional[int], through_row_id: Optional[An
             raise ValueError(f"after_turn={after_turn} is not a completed turn: no assistant row in it")
         return rows[:cut]
     if through_row_id is not None:
-        index = next((i for i, row in enumerate(rows) if row.get("_row_id") == through_row_id), None)
-        if index is None or rows[index].get("role") != "assistant":
+        # The boundary resolves against the PHYSICAL rows: the replay merges consecutive assistant rows, so a dict
+        # owns a group of row ids; only the group's LAST row is a valid boundary (that dict plus its tool rows).
+        index = next((i for i, row in enumerate(rows) if through_row_id in (row.get("_row_ids") or ())), None)
+        if index is None:
             raise ValueError("through_row_id must name an assistant row of the parent")
+        group = rows[index].get("_row_ids") or ()
+        if rows[index].get("role") != "assistant" or through_row_id != group[-1]:
+            raise ValueError(f"through_row_id={through_row_id} lies inside a merged assistant group (rows {', '.join(map(str, group))}); "
+                             f"name the group's last row ({group[-1]}) or use after_turn")
         end = index + 1
         while end < len(rows) and rows[end].get("role") == "tool":
             end += 1
@@ -64,10 +70,10 @@ def _require_merged_group_answered(prefix: list, after_turn: Optional[int], thro
     calls = [call.get("id") for call in (last.get("tool_calls") or []) if isinstance(call, dict)]
     if not calls:
         return
-    answered = {row.get("tool_call_id") for row in prefix if row.get("role") == "tool"}
-    if any(call not in answered for call in calls):
-        raise ValueError(f"the boundary ({'after_turn=' + str(after_turn) if after_turn is not None else 'through_row_id=' + str(through_row_id)}) "
-                         f"splits a merged assistant row (row {_row_id_of(last)}): its tool call has no result on the kept side")
+    # The last kept dict has no tool row after it inside the prefix, so any call it carries is unanswered: the
+    # boundary split a merged assistant group (an earlier turn's result never satisfies a later call).
+    raise ValueError(f"the boundary ({'after_turn=' + str(after_turn) if after_turn is not None else 'through_row_id=' + str(through_row_id)}) "
+                     f"splits an assistant row (row {_row_id_of(last)}): its tool call has no result on the kept side")
 
 
 def _row_id_of(row: Any) -> Any:
@@ -93,14 +99,15 @@ def read_fork_seed(parent_agent: Any, after_turn: Optional[int] = None, through_
     parent_id = getattr(parent_agent, "session_id", None)
     if persistence is None or parent_id is None:
         raise ValueError("parent_agent exposes neither a persistence handle nor a session id")
-    rows = [dict(record.as_openai_message(), _row_id=record.row_id)
+    rows = [dict(record.as_openai_message(), _row_id=record.row_id,
+                 _row_ids=(record.row_id, *(record.absorbed_row_ids or ())))   # the group's physical rows
             for record in persistence.messages.read_resume_conversations(parent_id).model]
     prefix = _restrict(rows, after_turn, through_row_id)
     _require_merged_group_answered(prefix, after_turn, through_row_id)
     seed = []
     for row in prefix:                                     # fresh dicts; the parent-row keys dropped, the marker kept
         fresh = json.loads(json.dumps(row, default=str))
-        for key in ("_row_id", "message_uid", "_tool_call_uids", "_tool_call_uid"):
+        for key in ("_row_id", "_row_ids", "message_uid", "_tool_call_uids", "_tool_call_uid"):
             fresh.pop(key, None)
         seed.append(fresh)
     if prefix and prefix[-1].get("role") == "tool" and _row_id_of(prefix[-1]) is not None:

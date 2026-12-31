@@ -242,19 +242,29 @@ def copy_branch_prefix(holder, conn, *, target, child, through, rollback_active_
     return ids, tools, fork_after_row_id
 
 
+_CLOSURE_FORBIDDEN = ("tool_calls", "tool_call_id", "tool_name", "reasoning_content", "reasoning_details",
+                      "codex_reasoning_items", "codex_message_items")
+
+
 def _require_closure_shape(closure_rows):
-    """Every closure row must be the interrupted closure shape ``close_forked_prefix`` produces (the hidden
-    placeholder with ``stopped=True``); a tool result, a user row, a visible assistant row or a non-closure row in
-    the list is refused before anything is copied."""
+    """The whole-row closure shape ``close_forked_prefix`` produces, EXACTLY ONE row, validated before any copy:
+    role assistant, display_kind hidden, finish_reason interrupted, display_metadata {"interrupted": True},
+    api_content equal to ``_INTERRUPTED_PLACEHOLDER``, content empty or None, and no tool-call, tool-result or
+    sidecar key. Anything else is refused on ``closure_rows`` with nothing written."""
     from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
-    for row in closure_rows:
-        shape = (getattr(row, 'role', None) == 'assistant' and getattr(row, 'display_kind', None) == 'hidden'
-                 and getattr(row, 'finish_reason', None) == 'interrupted'
-                 and (getattr(row, 'display_metadata', None) or {}).get('interrupted') is True
-                 and getattr(row, 'api_content', None) == _INTERRUPTED_PLACEHOLDER)
-        if not shape:
-            raise AuthorityRefusal('invalid_params', field='closure_rows',
-                                   detail='closure rows must be the interrupted closure shape close_forked_prefix produces')
+    rows = tuple(closure_rows)
+    if len(rows) != 1:
+        raise AuthorityRefusal('invalid_params', field='closure_rows', detail='exactly one interrupted closure row is required')
+    row = rows[0]
+    metadata = getattr(row, 'display_metadata', None) or {}
+    shape = (getattr(row, 'role', None) == 'assistant' and getattr(row, 'display_kind', None) == 'hidden'
+             and getattr(row, 'finish_reason', None) == 'interrupted' and metadata.get('interrupted') is True
+             and getattr(row, 'api_content', None) == _INTERRUPTED_PLACEHOLDER
+             and getattr(row, 'content', None) in (None, '')
+             and all(not getattr(row, key, None) for key in _CLOSURE_FORBIDDEN))   # None or empty: no payload
+    if not shape:
+        raise AuthorityRefusal('invalid_params', field='closure_rows',
+                               detail='closure rows must be the single interrupted closure shape close_forked_prefix produces, with no other payload')
 
 
 def fork_from_turn_in_transaction(holder, conn, session_id, child_session_id, *, through_row_id=None, title=None,
@@ -276,13 +286,23 @@ def fork_from_turn_in_transaction(holder, conn, session_id, child_session_id, *,
         raise AuthorityRefusal('invalid_params', field='child_session_id', detail=conflict[1])
     if closure_rows:
         _require_closure_shape(closure_rows)               # before any row is copied (F01)
-    from persistence.conversation.sessions import sanitize_title
+    from persistence.conversation.sessions import MAX_TITLE_LENGTH, sanitize_title
     cleaned_title = sanitize_title(title)
     if cleaned_title:                                       # the uniqueness rule compares the stored (sanitized) form
         holder_row = conn.execute('SELECT id FROM sessions WHERE title=? AND id<>?', (cleaned_title, child_session_id)).fetchone()
         if holder_row is not None:                          # a user title never frees or transfers another session's
             raise AuthorityRefusal('invalid_params', field='title',
                                    detail=f"title {title!r} is held by session '{holder_row[0]}'")
+    else:
+        from .._schema import next_title_in_lineage
+        cleaned_title = None
+    # The effective title (the cleaned user title, else the next name in the lineage) is capped BEFORE any row is
+    # written, so an over-cap derived title leaves no child.
+    from .._schema import next_title_in_lineage as _next_title
+    effective_title = cleaned_title or _next_title(conn, parent['title'] or 'branch')
+    if len(effective_title) > MAX_TITLE_LENGTH:
+        raise AuthorityRefusal('invalid_params', field='title',
+                               detail=f'title too long ({len(effective_title)} chars, max {MAX_TITLE_LENGTH})')
     rollback_active_turn = has_active_branch_turn(holder, conn, [session_id])
     watermark = active_turn_transcript_mark(conn, [session_id]) if rollback_active_turn else None
     from ..conversation._store.compression import _publish_child_session_row
@@ -312,13 +332,11 @@ def fork_from_turn_in_transaction(holder, conn, session_id, child_session_id, *,
     elif closure_rows:
         raise AuthorityRefusal('invalid_params', field='closure_rows', detail='the copied prefix does not end on a tool row')
     from ..conversation._store.titles import _set_session_title_in_transaction
-    if title:
-        _set_session_title_in_transaction(holder, conn, child_session_id, title, source=TITLE_SOURCE_USER)
+    if cleaned_title:
+        _set_session_title_in_transaction(holder, conn, child_session_id, cleaned_title, source=TITLE_SOURCE_USER)
     else:
-        from .._schema import next_title_in_lineage
         # Untitled fork: the next name in the parent's lineage, the authority branch's rule.
-        _set_session_title_in_transaction(holder, conn, child_session_id,
-            next_title_in_lineage(conn, parent['title'] or 'branch'), source=TITLE_SOURCE_DERIVED)
+        _set_session_title_in_transaction(holder, conn, child_session_id, effective_title, source=TITLE_SOURCE_DERIVED)
     return ForkResult(SessionId(child_session_id), len(ids), fork_after_row_id, closure_row_ids)
 
 

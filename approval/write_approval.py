@@ -113,10 +113,13 @@ def _pending_files(subsystem: str) -> list:
 
 
 def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin: str,
-                anchor: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+                anchor: Optional[dict[str, Any]] = None,
+                anchor_error: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Persist a pending write and return its record (``id`` + metadata). ``payload`` is the exact
     kwargs to replay the write on approval; ``origin`` is ``foreground`` or ``background_review``.
-    ``anchor`` (skill targets' git tree / digest snapshot) rides the record only when given.
+    ``anchor`` (schema 1 skill target snapshot) and ``anchor_error`` (schema 1 capture-failure
+    marker: ``{"schema": 1, "reason": <code>}``) ride the record only when given. A record with
+    neither is a pre-anchor record or a payload with no skill target: unknown, never unchanged.
     Best-effort: on disk failure it logs and still returns a record — the write is lost, which is
     the safe failure for an approval gate (nothing silently committed)."""
     pid = uuid.uuid4().hex[:8]
@@ -127,6 +130,8 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
     }
     if anchor is not None:
         record["anchor"] = anchor
+    if anchor_error is not None:
+        record["anchor_error"] = anchor_error
     try:
         atomic_json_write(_pending_path(subsystem, pid), record)
     except Exception as e:  # pragma: no cover - disk failure path

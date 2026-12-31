@@ -241,7 +241,7 @@ except Exception:
 import threading
 import queue
 from hermes_cli._startup_fast import project_root_str
-from hermes_cli.timefmt import format_duration_compact
+from hermes_cli.duration_format import format_duration_compact
 
 
 def _lazy_shim(module: str, name: str, alias: str | None = None):

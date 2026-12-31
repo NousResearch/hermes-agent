@@ -12,7 +12,7 @@ from persistence.sqlite.conversation.usage_analytics import _InsightQueries
 from agent.usage_pricing import (
     has_known_pricing as _has_known_pricing,
 )
-from hermes_cli.timefmt import format_duration_compact as _format_duration
+from hermes_cli.duration_format import format_duration_compact as _format_duration
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope, store_location
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session, seed_usage

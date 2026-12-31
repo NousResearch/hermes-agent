@@ -45,7 +45,9 @@ def test_each_attached_skill_is_followed_by_its_own_directory(cron_env):
     prompt = scheduler._build_job_prompt(
         {"id": "job-multi", "skills": ["ext-writer", "local-writer"], "prompt": "run"}
     )
-    ext_block, local_block = prompt.split("Body of ext-writer", 1)[1].split("Body of local-writer", 1)
+    # Bodies are deferred to skill_view for a job that can call it; each skill's entry is still
+    # followed by its own resolved directory.
+    ext_block, local_block = prompt.split('name="ext-writer"', 1)[1].split('name="local-writer"', 1)
     for block, skill_dir in ((ext_block, ext_dir), (local_block, local_dir)):
         assert block.count("[Skill directory: ") == 1
         assert f"[Skill directory: {skill_dir}]\nResolve any relative paths" in block
@@ -58,5 +60,5 @@ def test_no_directory_is_claimed_for_a_skill_without_one(cron_env):
     prompt = scheduler._build_job_prompt(
         {"id": "job-flat", "skills": ["flat-writer"], "prompt": "run"}
     )
-    assert "Body of flat-writer" in prompt
+    assert 'name="flat-writer"' in prompt
     assert "[Skill directory: " not in prompt

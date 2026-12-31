@@ -1,4 +1,4 @@
-import { createElement, memo, type ReactNode } from 'react'
+import { createElement, isValidElement, memo, type ReactNode } from 'react'
 
 import { ErrorBoundary, recoverFromChunkError } from '@/components/error-boundary'
 import { Button } from '@/components/ui/button'
@@ -40,6 +40,9 @@ export const ContribRender = memo(function ContribRender({ render }: ContribRend
  * as the React boundary and dialog errors) so a crashed contribution reads like
  * every other failure, not a raw stack dump.
  *
+ * A plugin that is updated or saved hands its host a new `render`: a shown error then makes way for it, on every
+ * surface, while a contribution that works is left alone.
+ *
  * A part of the app that did not load (a Webapp tab open across an upgrade)
  * reloads into the newer build when that interrupts nothing; until then the
  * action is a reload, since a rejected `React.lazy` import stays rejected.
@@ -77,6 +80,7 @@ export function ContribBoundary({ children, id, variant = 'pane' }: ContribBound
       }}
       label={`contrib:${id}`}
       onError={recoverFromChunkError}
+      source={isValidElement<Partial<ContribRenderProps>>(children) ? children.props.render : undefined}
     >
       {children}
     </ErrorBoundary>

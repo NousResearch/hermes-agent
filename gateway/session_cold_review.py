@@ -90,7 +90,7 @@ def cold_review_parent(runner, source, session_key, session_id):
             # The session's backup providers, as its next turn would carry them: the reviewer inherits the chain.
             fallback_model=None if api_runtime_locked() else runner._refresh_fallback_model(),
             # The reviewer reads the transcript excerpt; this agent never runs a turn of its own.
-            skip_memory=True)
+            skip_memory=True, skip_memory_prompt=bool(policy and policy.ignore_rules))
         agent._end_session_on_close = False
         try:
             yield agent

@@ -208,7 +208,24 @@ def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Opti
     return None
 
 
-def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[str, Any]], bool]:
+def _spill_path_for_reader(path: str, redacted: str, env) -> str | None:
+    """Where ``read_file`` opens the spill. A remote machine or container cannot see the host's file, so it gets
+    a copy of this command's masked output and nothing else from the host cache; None when that write failed."""
+    from terminal_backends.environment import BaseEnvironment  # health: allow PLC0415 -- backends import tools
+    from tools.results import _resolve_storage_dir, _write_to_sandbox  # health: allow PLC0415 -- as in _truncate_head_tail
+
+    if not isinstance(env, BaseEnvironment) or env.uses_host_filesystem:
+        return path
+    remote_path = f"{_resolve_storage_dir(env)}/{Path(path).name}"
+    try:
+        return remote_path if _write_to_sandbox(redacted, remote_path, env, env.run_housekeeping) else None
+    except Exception:  # health: allow BLE001 -- the command finished: a lost connection must not lose its result
+        logger.warning("Could not save the full output where the command ran", exc_info=True)
+        return None
+
+
+def _redact_spill_file(path, total_chars, hide, after="", capped: bool = False,
+                       env=None) -> tuple[list[tuple[str, Any]], bool]:
     """``(result fields, whether the whole output holds no secret)``. The spill handle
     lets the model read the omitted middle instead of
     re-running. The collector wrote it raw; redact it with the same pass so no
@@ -230,9 +247,22 @@ def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[st
         with _quiet("spill unlink"):
             Path(path).unlink()
         return [], False
-    if not to_agent_visible_cache_path(path, host_spill=True):
+    if to_agent_visible_cache_path(path, host_spill=True):
+        path = _spill_path_for_reader(path, redacted, env)
+    else:
+        path = None
+    if not path:
         return [("output_total_chars", total_chars), ("truncation_note",
                 "Output exceeded the capture window (head+tail shown). Full output unavailable in this sandbox.")], clean
+    if capped:
+        # The spill file hit its hard cap (or an I/O failure truncated it):
+        # it holds only a prefix of the stream, not the full output (#109757).
+        note = ("Output exceeded the capture window and the saved spill file hit its "
+                f"hard cap, so it holds only a capped prefix of the {total_chars:,}-char "
+                f"stream: {path} — treat it as partial output when searching it with "
+                "search_files or paging it with read_file.")
+        return [("output_total_chars", total_chars), ("full_output_path", path),
+                ("full_output_capped", True), ("truncation_note", note)], clean
     note = ("Output exceeded the capture window (head+tail shown). "
             f"Full output ({total_chars:,} chars) saved to {path} — search it with "
             "search_files or page it with read_file instead of re-running the command.")
@@ -313,7 +343,8 @@ def finalize_foreground_result(
     returncode = result.get("returncode", 0)
     # The capture window cut the raw output; what is left of a secret at a cut no longer looks like one.
     spill_fields, no_secret = _redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), hide,
-                                                 result["cut"].after_spill if result.get("cut") else "")
+                                                 result["cut"].after_spill if result.get("cut") else "",
+                                                 capped=bool(result.get("full_output_capped")), env=env)
     cut_length = 0
     if (cut := result.get("cut")) and not no_secret:
         output = cut.sealed(output, hide)

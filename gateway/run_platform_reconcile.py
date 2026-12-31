@@ -42,6 +42,8 @@ from typing import Any, Callable, Optional
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
+from hermes_cli.config_env_refs import process_env_key
+from hermes_cli.env_loader import pinned_env_keys
 
 logger = logging.getLogger(__name__)
 
@@ -867,12 +869,17 @@ class GatewayPlatformReconcileMixin:
         from hermes_constants import is_launch_only_env_key
         current = _read_dotenv(home)
         previous = self._primary_dotenv
+        # The managed .env's names stay as first read: no adapter reads the user's value of one, so an edit
+        # to it neither reaches os.environ nor counts as a change of its platform.
+        pinned = pinned_env_keys()
+        current = {**{k: v for k, v in current.items() if process_env_key(k) not in pinned},
+                   **{k: v for k, v in (previous or {}).items() if process_env_key(k) in pinned}}
         if owns is not None:
             current = {**{k: v for k, v in (previous or {}).items() if not owns(k)},
                        **{k: v for k, v in current.items() if owns(k)}}
         before = {}
         for key, value in current.items():
-            if owns is not None and not owns(key):
+            if process_env_key(key) in pinned or (owns is not None and not owns(key)):
                 continue
             if not is_launch_only_env_key(key) and os.environ.get(key) != value:
                 before.setdefault(key, os.environ.get(key))

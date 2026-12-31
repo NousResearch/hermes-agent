@@ -85,6 +85,7 @@ class TestProviderGating:
         wav = _write_wav(tmp_path / "a.wav", [("tone", 1)])
         with patch("speech.transcription.transcriber._load_stt_config",
                    return_value={"provider": "local", "enabled": True}), \
+             patch("speech.transcription.transcriber._action_provider", return_value="local"), \
              patch("speech.transcription.transcriber._trim_silence_for_cloud_stt") as trim, \
              patch("speech.transcription.transcriber._transcribe_local",
                    return_value={"success": True, "transcript": "ok"}):

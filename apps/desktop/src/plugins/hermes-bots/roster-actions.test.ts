@@ -58,6 +58,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     host: hostMock,
     listenChatInView: () => () => {},
     markSessionUnreadFinished: markUnreadMock,
+    noteUnseenBotReply: vi.fn(),
     queryClient: { invalidateQueries: vi.fn() },
     setBotChatUnreadOwners: ownersMock,
     setHiddenChatReadRows: hiddenMock,

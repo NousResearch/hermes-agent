@@ -1,23 +1,29 @@
 """/goal wait barriers that need an owner-side wake.
 
-A barrier (``/goal wait <seconds>``, a judged wait, ``wait_for_session``) is re-read only when a turn's judge
-happens to run, except on the classic CLI, whose own idle tick polls it (``_maybe_resume_parked_goal``). A goal
-nobody drives — a gateway-owned one with no attached viewer — therefore stayed parked once its deadline passed.
-These are the store-wide scans an idle owner polls; the barrier itself is always settled by a
-:class:`~hermes_cli.goals.manager.GoalManager` so delegations, the age cap and a concurrent replace keep their
-one rule.
+A barrier (``/goal wait <seconds>``, a judged wait, ``wait_for_session``) is re-read when a turn's judge runs,
+except on the classic CLI, which polls it from its own idle hook (``_maybe_resume_parked_goal``). A goal nobody
+drives — a gateway-owned one, with no other traffic — therefore stayed parked once its deadline passed.
+
+These are the store-wide scans such an owner polls, plus the read-only barrier test between them. The barrier's
+rules live in :class:`hermes_cli.goals.manager.GoalManager` and are read here through its own module, so a
+patched or replaced rule is seen once; settling one is always the manager's compare-and-set write, and only
+after the wake it decided on actually ran.
 """
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Optional
 
-from hermes_cli.goals.manager import GoalState, _get_session_db, _meta_key
+# Read through the module: the barrier's rules are the manager's, and a test (or a build) that replaces one
+# of them must see the replacement here too.
+from hermes_cli.goals import manager as _manager
+from hermes_cli.goals.manager import GoalState
 
 logger = logging.getLogger(__name__)
 
 # The ``goal:`` rows ``GoalState`` is stored under (``manager._meta_key`` is the one writer of the shape).
-_META_PREFIX = _meta_key("")
+_META_PREFIX = _manager._meta_key("")
 
 
 def is_parked(state: Optional[GoalState]) -> bool:
@@ -27,13 +33,47 @@ def is_parked(state: Optional[GoalState]) -> bool:
         or bool(state.waiting_until)))
 
 
+def barrier_still(session_id: str, state: Optional[GoalState], *, resuming: bool = False) -> Optional[bool]:
+    """Whether *state*'s wait barrier still holds; ``None`` when it has no barrier. READ-ONLY.
+
+    ``GoalManager.is_waiting`` clears a satisfied barrier; an idle wake must not, because the wake it decided
+    on has not run yet (a refused admission has to leave the wait standing for the next tick).
+    """
+    if state is None:
+        return None
+    if resuming and _manager.count_active_delegations(session_id):
+        return True  # a surface's own reminder must not run ahead of the results
+    if state.waiting_on_session is not None:
+        still = _manager._session_waiting(state.waiting_on_session)
+    elif state.waiting_on_pid is not None:
+        still = _manager._pid_alive(state.waiting_on_pid)
+    elif state.waiting_until:
+        still = time.time() < state.waiting_until
+        if still and state.waiting_on_delegations > 0:
+            # Set because of live delegations: the moment one of them returned it lifts.
+            live = _manager.count_active_delegations(session_id)
+            if live < state.waiting_on_delegations:
+                still = False
+    else:
+        return None
+    if still and state.waiting_since and state.waiting_until == 0.0 and (
+            time.time() - state.waiting_since > _manager._MAX_BARRIER_WAIT_S):
+        # A watcher or poller that never exits would otherwise park the goal indefinitely (one run sat
+        # 3 h 22 min on a poller that outlived the work it was polling).
+        logger.info("goal %s: wait barrier on %s exceeded %ds; resuming judging",
+                    session_id, state.waiting_on_session or state.waiting_on_pid,
+                    _manager._MAX_BARRIER_WAIT_S)
+        still = False
+    return still
+
+
 def list_parked_goals() -> list[tuple[str, GoalState]]:
     """``[(session_id, GoalState), ...]`` for every ACTIVE goal holding a wait barrier; ``[]`` on any DB error.
 
     The idle scan's input: it only narrows the stores' rows, so a hit is re-read through its manager before
     anything is resumed or cleared.
     """
-    db = _get_session_db()
+    db = _manager._get_session_db()
     if db is None:
         return []
     try:

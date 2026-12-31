@@ -1650,35 +1650,18 @@ class GoalManager:
 
     def is_waiting(self, *, resuming: bool = False) -> bool:
         """True iff a barrier is set AND not yet satisfied. A satisfied barrier is cleared here
-        (lazy auto-clear) so the next evaluation resumes normal judging. A pid/session barrier
-        also expires after ``_MAX_BARRIER_WAIT_S``: a watcher or poller that never exits would
-        otherwise park the goal indefinitely (one run sat 3 h 22 min on a poller that outlived
-        the work it was polling)."""
-        s = self._state
-        if s is None:
-            return False
-        if resuming and count_active_delegations(self.session_id):
-            return True  # a CLI reminder must not run ahead of the results
-        if s.waiting_on_session is not None:
-            still = _session_waiting(s.waiting_on_session)
-        elif s.waiting_on_pid is not None:
-            still = _pid_alive(s.waiting_on_pid)
-        elif s.waiting_until:
-            still = time.time() < s.waiting_until
-            if still and s.waiting_on_delegations > 0:
-                # Set because of live delegations: lift the moment one of them returned.
-                live = count_active_delegations(self.session_id)
-                if live < s.waiting_on_delegations:
-                    still = False
-        else:
-            return False
-        if still and s.waiting_since and s.waiting_until == 0.0 and time.time() - s.waiting_since > _MAX_BARRIER_WAIT_S:
-            logger.info("goal %s: wait barrier on %s exceeded %ds; resuming judging",
-                        self.session_id, s.waiting_on_session or s.waiting_on_pid, _MAX_BARRIER_WAIT_S)
-            still = False
+        (lazy auto-clear) so the next evaluation resumes normal judging.
+
+        A pid/session barrier also expires after ``_MAX_BARRIER_WAIT_S``: a watcher or poller that never
+        exits would otherwise park the goal indefinitely (one run sat 3 h 22 min on a poller that outlived
+        the work it was polling). Those rules live in ``wait_wake.barrier_still``, which an idle owner reads
+        WITHOUT clearing: it settles the barrier only once the wake it decided on actually ran."""
+        from hermes_cli.goals.wait_wake import barrier_still
+
+        still = barrier_still(self.session_id, self._state, resuming=resuming)
         if not still:
             self.stop_waiting()
-        return still
+        return bool(still)
 
     # --- the main entry point called after every turn -----------------
 

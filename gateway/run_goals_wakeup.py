@@ -1,0 +1,183 @@
+"""Idle parked-/goal wakeups for GatewayRunner (bound onto it via the MRO).
+
+Split out of ``gateway/run_goals.py``: that module owns the goal/loop turn hooks, this one the wake a
+gateway owes a ``/goal`` nobody else drives. A wait barrier is otherwise re-read only when some turn's judge
+happens to run — the classic CLI polls it from its own idle hook (``_maybe_resume_parked_goal``) — so a
+gateway-owned goal whose deadline passed with no attached viewer stayed parked for good.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+
+from gateway.config import Platform
+from hermes_cli.goals import GoalManager, barrier_still, is_parked
+from persistence.core.errors import AuthorityRefusal
+from session_rules.automation import goal_round_key
+
+logger = logging.getLogger("gateway.run")
+
+
+def _barrier_fields(state) -> tuple:
+    """The wait barrier itself as a comparable tuple, so a clear never touches a barrier set since."""
+    return (state.waiting_on_pid, state.waiting_on_session, state.waiting_until,
+            state.waiting_on_delegations, state.waiting_reason, state.waiting_since)
+
+
+class GatewayGoalsWakeupMixin:
+    """Resume gateway-owned /goals whose wait barrier lifted while nothing else arrived."""
+
+    def _unattended_source(self, sid: str, profile: str | None) -> tuple:
+        """``(source, session_key)`` of the open chat that owns ``sid``'s automation, ``(None, None)`` while
+        it is not the gateway's. The routing entry's own restored origin and key are returned as they are, never
+        rebuilt from route fields: a key carries more than a route does (Slack's ``scope_id``, a Discord
+        auto-thread's prospective thread, a profile namespace), and a rebuilt one names a different chat.
+
+        The classic CLI saves its ``/loop`` without a route (``GatewayLoopManager.set``) and fires it from its own
+        idle hook, and re-reads a parked ``/goal``'s barrier there (``_maybe_resume_parked_goal``). Once that CLI
+        is gone (a closed terminal, a reboot) nothing fires either again: every other viewer showed the loop "due
+        — waiting for idle", and left the goal parked, for good. The chat the routing index maps ``sid`` to owns
+        them then, as ``run_heartbeat_restore`` does for heartbeats; a viewer still driving it keeps them, and a
+        session that has ended (the CLI quit) keeps its automation dormant rather than waking a closed chat.
+        """
+        from gateway.session_authorities import active_authority
+        from gateway.session_viewer_automation import viewer_driven
+        from hermes_cli.goals.manager import _get_session_db
+        from persistence.core.identity import SessionId
+
+        store = getattr(self, "session_store", None)
+        entry = store.lookup_by_session_id(sid) if store is not None else None
+        if entry is None or entry.suspended:
+            return None, None
+        source = self._restored_source(entry)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if source is None:
+            return None, None
+        row = (db := _get_session_db()) and db.sessions.get(SessionId(sid))
+        if row is None or row.ended_at is not None or viewer_driven(active_authority(self), source.chat_id):
+            return None, None
+        if profile and not getattr(source, "profile", None):
+            source.profile = profile  # the injected turn's runtime scope, as ``_loop_route_source`` pins it
+        return source, entry.session_key
+
+    async def _parked_goal_wakeup(self, profile: str | None, warned_no_route: set) -> None:
+        """Resume every gateway-owned parked goal whose barrier has lifted, in this store."""
+        from hermes_cli.goals import list_parked_goals
+
+        hits = await self._run_in_executor_with_context(list_parked_goals)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        for sid, _state in hits:
+            try:
+                await self._parked_goal_wake_one(sid, profile, warned_no_route)
+            except Exception as exc:  # health: allow BLE001 -- one unreadable goal must not stop the scan
+                logger.debug("goal wakeup for %s failed: %s", sid, exc)
+
+    async def _parked_goal_wake_one(self, sid: str, profile: str | None, warned_no_route: set) -> None:
+        """Wake ``sid``'s parked goal once its barrier has lifted; settle the barrier only after the wake.
+
+        The barrier is read, never cleared, until a turn is actually committed: a refused admission or a
+        route that cannot start a turn leaves it in place, so the next idle tick retries the wake."""
+        source, session_key = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            self._unattended_source, sid, profile)
+        if source is None:
+            return
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if adapter is None:
+            if ("goal", sid) not in warned_no_route:
+                warned_no_route.add(("goal", sid))
+                logger.debug("goal wakeup: no adapter for platform %r (session %s, profile %s)",
+                             getattr(source.platform, "value", source.platform), sid, profile)
+            return
+        if self._wake_busy(session_key, adapter):
+            return  # a turn is in flight: its own post-turn judgment picks the goal up
+        from agent.estop import check_paused
+
+        # The wake's turn bypasses the inbound estop gate; leaving the barrier set keeps it parked.
+        if check_paused("goal", logger):
+            return
+
+        def due():
+            """``(prompt, state)`` once the wait has lifted, else None. Off-loop, and READ-ONLY: settling the
+            barrier is the caller's job, after the wake it decided on actually ran."""
+            mgr = GoalManager(session_id=sid, default_max_turns=self._goal_max_turns_from_config())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            state = mgr.state
+            if state is None or state.status != "active" or not is_parked(state):
+                return None  # cancelled, replaced or resumed since the scan
+            if barrier_still(sid, state, resuming=True) is not False:
+                return None  # a live delegation or an unexpired wait still holds it
+            return mgr.next_continuation_prompt(), state
+
+        wake = await self._run_in_executor_with_context(due)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if wake is None or not wake[0]:
+            return
+        prompt, state = wake
+        # A restarted gateway's egress routing is cold: warm it like every other revived wake.
+        self._prime_revived_route(adapter, source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if not await self._dispatch_goal_wake(source, adapter, prompt, state, session_key, sid):
+            return  # nothing ran, so the barrier still stands and the next tick tries again
+        logger.info("goal wakeup — resuming %s after its wait lifted", sid)
+        waited = _barrier_fields(state)
+        await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            self._settle_goal_wait, sid, waited)
+
+    def _wake_busy(self, session_key: str | None, adapter) -> bool:
+        """Whether a turn (queued or running) already owns this chat's idle boundary."""
+        return bool(session_key and (
+            session_key in getattr(self, "_running_agents", {})
+            or session_key in getattr(adapter, "_active_sessions", {})
+            or self._is_session_running(session_key)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
+    def _settle_goal_wait(self, sid: str, waited: tuple) -> None:
+        """Clear the barrier the dispatched wake was read from. A barrier another writer set since is kept,
+        and the write is a compare-and-set: a ``/goal resume`` in flight is never re-parked."""
+        mgr = GoalManager(session_id=sid, default_max_turns=self._goal_max_turns_from_config())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        state = mgr.state
+        if state is None or _barrier_fields(state) != waited:
+            return
+        with mgr.unless_replaced():
+            mgr.stop_waiting()
+
+    async def _dispatch_goal_wake(self, source, adapter, prompt: str, state, session_key: str | None,
+                                  sid: str) -> bool:
+        """Commit one idle parked-goal continuation; True once a turn is queued or running.
+
+        Under a session authority it is admitted into that route's FIFO, exactly as a /loop tick or a
+        heartbeat is: an idle scan runs outside any turn's admission, so the adapter's FIFO slot alone never
+        wakes the chat. With no authority serving the route (or none that can borrow provenance) the adapter
+        starts the turn itself, after the revived sender's authorization is re-checked."""
+        from gateway.session_automation import GOAL_WAKE, admit_route_wake, goal_wake_round
+
+        round_key = goal_round_key(state)
+
+        def waiting(row) -> bool:  # runs inside the ordered admission write
+            is_goal, row_round = goal_wake_round(row.request_id)
+            # A pre-round (legacy) wake stands for any round: it is the one waiting.
+            return (is_goal and row.principal_id == "automation:" + (session_key or "")
+                    and (row_round == round_key or (row_round is None and row.payload.get("text") == prompt)))
+        try:
+            if await admit_route_wake(self, adapter, source, prompt, GOAL_WAKE,
+                                      request_id=f"{round_key}:{uuid.uuid4().hex}", coalesce=waiting):
+                return True
+        except AuthorityRefusal as exc:
+            logger.warning("goal wakeup: admission refused for %s (%s)", sid, exc.reason)
+            return False
+        except Exception:  # health: allow BLE001 -- the barrier is kept, so the next tick retries
+            logger.warning("goal wakeup: admission failed for %s", sid, exc_info=True)
+            return False
+        return await self._goal_wake_classic_turn(source, adapter, prompt, round_key, session_key, sid)
+
+    async def _goal_wake_classic_turn(self, source, adapter, prompt: str, round_key: str,
+                                      session_key: str | None, sid: str) -> bool:
+        """The adapter-path wake: a chat no authority serves gets its turn straight from the adapter."""
+        if source.platform == Platform.LOCAL:
+            return False  # a local chat's viewers own its turns: never a classic turn beside them
+        if not getattr(adapter, "_message_handler", None):
+            return False  # nothing on this adapter can start a turn for an idle chat
+        if self._wake_busy(session_key, adapter):
+            return False  # a turn started meanwhile: its own post-turn judgment owns the boundary
+        if not await self._authorize_source_prepared(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                source, lambda: self._revived_sender_authorized(source, "goal", sid)):  # ty: ignore[missing-attribute]
+            return False
+        event = self._synthetic_prompt_event(source, prompt)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        event._goal_round = round_key
+        await adapter.handle_message(event)
+        return True

@@ -45,7 +45,7 @@ from hermes_cli.goals.manager import (
     run_gate,
     save_goal,
 )
-from hermes_cli.goals.wait_wake import is_parked, list_parked_goals, store_has_parked_goal
+from hermes_cli.goals.wait_wake import barrier_still, is_parked, list_parked_goals, store_has_parked_goal
 
 __all__ = [
     "BLOCKED_VERDICTS",
@@ -65,6 +65,7 @@ __all__ = [
     "GoalGate",
     "GoalManager",
     "GoalState",
+    "barrier_still",
     "clear_goal",
     "count_active_delegations",
     "draft_contract",

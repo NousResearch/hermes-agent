@@ -287,9 +287,14 @@ class _WaitAdapter:
     def __init__(self):
         self._pending_messages = {}
         self._active_sessions = {}
+        self._message_handler = object()  # an adapter that can start a turn for an idle chat
+        self.handled = []
 
     async def send(self, *_args, **_kwargs):
         return None
+
+    async def handle_message(self, event):
+        self.handled.append(event.text)
 
 
 class _WaitStore:
@@ -321,6 +326,10 @@ def _wait_runner(*, viewers=None):
     async def in_executor(func, *args):
         return func(*args)
 
+    async def allow(_source, _check=None):
+        return True
+
+    runner._authorize_source_prepared = allow
     runner._run_in_executor_with_context = in_executor
     runner._restored_source = lambda restored: restored.origin
     runner._session_key_for_source = lambda _source: _WAIT_KEY
@@ -353,19 +362,28 @@ def _goal_state():
     return goals.GoalManager(_WAIT_SID).state
 
 
-class TestIdleWakeResumesAParkedGoal:
+def _admissions(monkeypatch, *, admit=True, refuses=""):
+    """Stand in for the session authority's admission; returns the (producer, text, request_id) wakes."""
+    calls = []
+
+    async def fake_admit(runner, adapter, source, text, producer, metadata=None, **kwargs):
+        calls.append((producer, text, kwargs.get("request_id")))
+        if refuses:
+            from persistence.core.errors import AuthorityRefusal
+
+            raise AuthorityRefusal(refuses)
+        return admit
+
+    monkeypatch.setattr("gateway.session_automation.admit_route_wake", fake_admit)
+    return calls
+
+
+class TestIdleParkedGoalWake:
     @pytest.mark.asyncio
-    async def test_the_idle_wakeup_watcher_resumes_an_expired_wait_exactly_once(self, wait_env, monkeypatch):
+    async def test_the_idle_wakeup_watcher_admits_one_continuation_for_an_expired_wait(self, wait_env, monkeypatch):
         runner, adapter = _wait_runner()
         _park_goal(time.time() - 1)
-        queued = []
-        real_queue = GatewayRunner._queue_goal_continuation
-
-        async def counted(source, prompt, state, stop_epoch):
-            queued.append(prompt)
-            await real_queue(runner, source, prompt, state, stop_epoch)
-
-        runner._queue_goal_continuation = counted
+        calls = _admissions(monkeypatch)
         original_sleep = asyncio.sleep
         passes = {"n": 0}
 
@@ -379,37 +397,82 @@ class TestIdleWakeResumesAParkedGoal:
             mp.setattr(asyncio, "sleep", few_passes)
             await GatewayRunner._loop_wakeup_watcher(runner, interval=0)
 
-        assert len(queued) == 1, queued
-        assert queued[0].startswith(_CONTINUATION)
-        pending = adapter._pending_messages.get(_WAIT_KEY)
-        assert pending is not None, "the expired wait must enqueue one continuation with no viewer attached"
-        assert pending.text.startswith(_CONTINUATION)
-        assert _goal_state().waiting_until == 0.0  # the barrier was settled, not left to re-fire
+        assert [producer for producer, *_ in calls] == ["goal-continuation"], calls
+        assert calls[0][1].startswith(_CONTINUATION)
+        # Admitted into the route's FIFO (which wakes the idle chat), never the adapter slot alone.
+        assert adapter._pending_messages == {}
+        assert adapter.handled == []
+        assert _goal_state().waiting_until == 0.0  # settled only after the wake was committed
 
     @pytest.mark.asyncio
-    async def test_a_wait_that_has_not_expired_is_left_parked(self, wait_env):
+    async def test_without_a_route_to_admit_the_wake_starts_the_adapters_turn(self, wait_env, monkeypatch):
         runner, adapter = _wait_runner()
-        deadline = time.time() + 3600
-        _park_goal(deadline)
+        _park_goal(time.time() - 1)
+        _admissions(monkeypatch, admit=False)
 
         await GatewayRunner._parked_goal_wakeup(runner, None, set())
 
+        assert adapter.handled and adapter.handled[0].startswith(_CONTINUATION)
+        assert adapter._pending_messages == {}
+        assert _goal_state().waiting_until == 0.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["refused", "declined"])
+    async def test_a_wake_that_cannot_be_delivered_keeps_the_barrier_for_the_next_tick(
+            self, wait_env, monkeypatch, failure):
+        runner, adapter = _wait_runner()
+        deadline = time.time() - 1
+        _park_goal(deadline)
+        if failure == "refused":
+            _admissions(monkeypatch, refuses="storage_unavailable")
+        else:
+            _admissions(monkeypatch, admit=False)
+            adapter._message_handler = None  # no classic turn to fall back to either
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert adapter.handled == []
+        assert adapter._pending_messages == {}
+        assert _goal_state().waiting_until == deadline  # nothing ran, so the wait stands
+
+        adapter._message_handler = object()
+        calls = _admissions(monkeypatch)
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert len(calls) == 1
+        assert _goal_state().waiting_until == 0.0  # the retry settled it
+
+    @pytest.mark.asyncio
+    async def test_a_wait_that_has_not_expired_is_left_parked(self, wait_env, monkeypatch):
+        runner, adapter = _wait_runner()
+        deadline = time.time() + 3600
+        _park_goal(deadline)
+        calls = _admissions(monkeypatch)
+
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        assert calls == []
+        assert adapter.handled == []
         assert adapter._pending_messages == {}
         assert _goal_state().waiting_until == deadline
 
     @pytest.mark.asyncio
-    async def test_a_turn_in_flight_keeps_the_wake_for_the_next_idle_scan(self, wait_env):
+    async def test_a_turn_in_flight_keeps_the_wake_for_the_next_idle_scan(self, wait_env, monkeypatch):
         runner, adapter = _wait_runner()
         _park_goal(time.time() - 1)
+        calls = _admissions(monkeypatch)
         runner._running_agents[_WAIT_KEY] = object()
 
         await GatewayRunner._parked_goal_wakeup(runner, None, set())
-        assert adapter._pending_messages == {}
+        assert calls == []
+        assert adapter.handled == []
         assert _goal_state().waiting_until  # still parked, for the scan that finds no turn running
 
         del runner._running_agents[_WAIT_KEY]
         await GatewayRunner._parked_goal_wakeup(runner, None, set())
-        assert adapter._pending_messages[_WAIT_KEY].text.startswith(_CONTINUATION)
+
+        assert len(calls) == 1
+        assert _goal_state().waiting_until == 0.0
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("drop", ["cleared", "replaced", "unparked"])
@@ -420,6 +483,7 @@ class TestIdleWakeResumesAParkedGoal:
         _park_goal(time.time() - 1)
         scanned = list_parked_goals()  # what the tick listed, before the write below landed
         assert [sid for sid, _state in scanned] == [_WAIT_SID]
+        calls = _admissions(monkeypatch)
         mgr = goals.GoalManager(_WAIT_SID)
         if drop == "cleared":
             mgr.clear()
@@ -431,17 +495,20 @@ class TestIdleWakeResumesAParkedGoal:
 
         await GatewayRunner._parked_goal_wakeup(runner, None, set())
 
+        assert calls == []
+        assert adapter.handled == []
         assert adapter._pending_messages == {}
 
     @pytest.mark.asyncio
-    async def test_an_attached_viewer_keeps_driving_its_own_goal(self, wait_env):
+    async def test_an_attached_viewer_keeps_driving_its_own_goal(self, wait_env, monkeypatch):
         connection = SimpleNamespace(subscriptions={_WAIT_CHAT: object()})
         runner, adapter = _wait_runner(viewers={_WAIT_CHAT: connection})
         _park_goal(time.time() - 1)
+        calls = _admissions(monkeypatch)
 
         await GatewayRunner._parked_goal_wakeup(runner, None, set())
-
-        assert adapter._pending_messages == {}
+        assert calls == []
+        assert adapter.handled == []
 
     def test_a_parked_goal_holds_an_idle_exiting_gateway(self, wait_env):
         from gateway import run_idle_exit

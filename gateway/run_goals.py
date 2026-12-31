@@ -19,9 +19,9 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 from agent import auxiliary_client
 from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
+from gateway.run_goals_wakeup import GatewayGoalsWakeupMixin
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
-from hermes_cli.goals import is_parked
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
@@ -49,8 +49,12 @@ def _goal_reply(event: Any, is_internal: bool) -> str | tuple[tuple[int, str], .
     return reply if isinstance(reply, str) else ""
 
 
-class GatewayGoalsMixin:
-    """Goal/heartbeat continuation, post-turn hooks and loop-wakeup watcher methods for GatewayRunner."""
+class GatewayGoalsMixin(GatewayGoalsWakeupMixin):
+    """Goal/heartbeat continuation, post-turn hooks and idle-wakeup methods for GatewayRunner.
+
+    The idle wakeup collaborators (``run_goals_wakeup``) are a parent: the watcher here fires a parked goal
+    through them, and the resumed goal is what defers this session's /loop tick.
+    """
 
     # ── /goal — persistent cross-turn goals (Ralph-style loop) ──────────
     def _goal_max_turns_from_config(self) -> int:
@@ -729,37 +733,6 @@ class GatewayGoalsMixin:
             source = self._build_process_event_source({"session_key": session_key, **fields}) or source
         return source, session_key
 
-    def _unattended_source(self, sid: str, profile: Optional[str]) -> tuple[Any, Optional[str]]:
-        """``(source, session_key)`` of the open chat that owns ``sid``'s automation, ``(None, None)`` while
-        it is not the gateway's. The routing entry's own restored origin and key are returned as they are, never
-        rebuilt from route fields: a key carries more than a route does (Slack's ``scope_id``, a Discord
-        auto-thread's prospective thread, a profile namespace), and a rebuilt one names a different chat.
-
-        The classic CLI saves its ``/loop`` without a route (``GatewayLoopManager.set``) and fires it from its own
-        idle hook, and re-reads a parked ``/goal``'s barrier there (``_maybe_resume_parked_goal``). Once that CLI is
-        gone (a closed terminal, a reboot) nothing fired either again: every other viewer showed the loop "due —
-        waiting for idle", and left the goal parked, for good. The chat the routing index maps ``sid`` to owns them
-        then, as ``run_heartbeat_restore`` does for heartbeats; a viewer still driving it keeps them, and a session
-        that has ended (the CLI quit) keeps its automation dormant rather than waking a closed conversation.
-        """
-        from gateway.session_authorities import active_authority
-        from gateway.session_viewer_automation import viewer_driven
-        from hermes_cli.goals.manager import _get_session_db
-        from persistence.core.identity import SessionId
-
-        store = getattr(self, "session_store", None)
-        entry = store.lookup_by_session_id(sid) if store is not None else None
-        if entry is None or entry.suspended:
-            return None, None
-        if (source := self._restored_source(entry)) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            return None, None
-        row = (db := _get_session_db()) and db.sessions.get(SessionId(sid))
-        if row is None or row.ended_at is not None or viewer_driven(active_authority(self), source.chat_id):
-            return None, None
-        if profile and not getattr(source, "profile", None):
-            source.profile = profile  # the injected turn's runtime scope, as ``_loop_route_source`` pins it
-        return source, entry.session_key
-
     @staticmethod
     def _slash_tick_source(source: Any, route: dict) -> Any:
         """The source a slash-command tick runs its command as. The session's origin is whoever opened the
@@ -912,66 +885,6 @@ class GatewayGoalsMixin:
                 mgr.abandon_tick()
         # Viewers swap the countdown for "running now" (or re-anchor it after a slash tick settled).
         await self._publish_local_control(source)
-
-    async def _parked_goal_wakeup(self, profile: Optional[str], warned_no_route: set) -> None:
-        """Resume the gateway-owned /goals whose wait barrier lifted while nothing else arrived.
-
-        A barrier is otherwise re-read only when some turn's judge happens to run, so a goal whose deadline
-        passed with no viewer attached stayed parked for good (the classic CLI polls this boundary from its
-        own idle hook, ``_maybe_resume_parked_goal``). One manager per hit settles the barrier under the same
-        rules a turn does (a live delegation or an unexpired deadline holds it, the age cap lifts it); the
-        continuation then goes down the ordinary path, so a queued wake coalesces and a turn in flight keeps
-        its precedence."""
-        from hermes_cli.goals import list_parked_goals
-
-        for sid, _state in await self._run_in_executor_with_context(list_parked_goals):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            try:
-                await self._parked_goal_wake_one(sid, profile, warned_no_route)
-            except Exception as exc:  # health: allow BLE001 -- one unreadable goal must not stop the scan
-                logger.debug("goal wakeup for %s failed: %s", sid, exc)
-
-    async def _parked_goal_wake_one(self, sid: str, profile: Optional[str], warned_no_route: set) -> None:
-        """Inject the continuation that resumes ``sid``'s parked goal once its barrier is gone."""
-        from hermes_cli.goals import GoalManager
-
-        source, session_key = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            self._unattended_source, sid, profile)
-        if source is None:
-            return
-        if session_key and session_key in self._running_agents:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            return  # a turn is in flight: its own post-turn judgment resumes the goal
-        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        if adapter is None:
-            if ("goal", sid) not in warned_no_route:
-                warned_no_route.add(("goal", sid))
-                logger.debug("goal wakeup: no adapter for platform %r (session %s, profile %s)",
-                             getattr(source.platform, "value", source.platform), sid, profile)
-            return
-        from agent.estop import check_paused
-
-        # The wake's turn bypasses the inbound estop gate; leaving the barrier set keeps it parked.
-        if check_paused("goal", logger):
-            return
-
-        def resume():
-            """``(prompt, state)`` once the barrier is gone, else None. Off-loop: settling one is a write."""
-            mgr = GoalManager(session_id=sid, default_max_turns=self._goal_max_turns_from_config())
-            state = mgr.state
-            if state is None or state.status != "active" or not is_parked(state):
-                return None  # cancelled, replaced, or resumed by another writer since the scan
-            with mgr.unless_replaced():
-                if mgr.is_waiting(resuming=True):
-                    return None  # the barrier still holds: a live delegation, an unexpired deadline
-                prompt = mgr.next_continuation_prompt()
-            return None if mgr.superseded or not prompt else (prompt, mgr.state)
-
-        resumed = await self._run_in_executor_with_context(resume)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        if resumed is None:
-            return
-        prompt, state = resumed
-        logger.info("goal wakeup — resuming %s after its wait lifted", sid)
-        self._prime_revived_route(adapter, source)  # a restarted gateway's egress routing is cold
-        await self._queue_goal_continuation(source, prompt, state, None)
 
     async def _loop_wakeup_watcher(self, interval: float = 5.0) -> None:
         """Fire the idle wakeups the gateway owns for its sessions: a coarse ticker scans persisted

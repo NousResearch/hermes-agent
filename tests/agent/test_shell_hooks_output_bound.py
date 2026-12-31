@@ -56,3 +56,10 @@ def test_a_helper_holding_the_pipes_leaves_no_reader_behind(run, tmp_path):
     for thread in started:  # a reader sees the stop a moment later; a leaked one waits out the helper's 20 s
         thread.join(timeout=5)
     assert not [thread.name for thread in started if thread.is_alive()]
+
+
+def test_a_helper_that_keeps_logging_does_not_hold_up_the_answer(run):
+    ticker = "import time\nfor _ in range(400): print('tick', flush=True); time.sleep(0.05)"
+    helper = f"subprocess.Popen([sys.executable, '-c', {ticker!r}], start_new_session=True)\n"
+    result, _ = run(helper + "sys.exit(2)\n")
+    assert result["returncode"] == 2 and result["elapsed_seconds"] < 12  # the helper logs for 20 s

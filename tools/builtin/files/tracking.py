@@ -29,7 +29,7 @@ from agent.coding_context import project_facts_for
 from agent.verification_evidence import mark_workspace_edited
 from terminal_backends.hosted_scope import current_sandbox_key, hosted_scope
 from terminal_backends.workspace_paths import _authoritative_workspace_root, _resolve_path_for_task
-from tools.builtin.files.state import _evict_oldest
+from tools.builtin.files.state import _evict_oldest, coherent_snapshot
 
 logger = logging.getLogger("tools.builtin.files.tool")
 
@@ -312,7 +312,13 @@ def _is_unchanged(resolved: str, cached: tuple | None, metadata: tuple | None) -
 
 
 def _file_version(resolved: str) -> tuple | None:
-    """Byte snapshot tuple ``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` on the host."""
+    """Byte snapshot tuple ``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` on the host.
+
+    See ``state.coherent_snapshot``: the returned metadata is os.stat()-sourced so it
+    round-trips against ``_file_metadata``. Windows reports st_ctime_ns from different
+    sources in stat() vs fstat(), so a mixed-source compare returned None for every file:
+    full reads were stamped partial and write_file was refused forever.
+    """
     if not _on_host(resolved):
         return None
     try:
@@ -324,12 +330,8 @@ def _file_version(resolved: str) -> tuple | None:
             if not stat.S_ISREG(before.st_mode):
                 return None
             digest = hashlib.file_digest(stream, "sha256").digest()
-            after = os.stat(resolved)
-        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-        version = tuple(getattr(before, name) for name in fields)
-        if version == tuple(getattr(after, name) for name in fields):
-            return (*version, digest)
-        return None
+            after = os.fstat(stream.fileno())
+        return coherent_snapshot(before, after, os.stat(resolved), digest)
     except OSError:
         return None
 

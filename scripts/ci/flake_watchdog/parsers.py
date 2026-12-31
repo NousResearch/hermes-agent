@@ -26,7 +26,16 @@ def _normalize_desktop_file(raw_file: str) -> str:
     return f"{DESKTOP_CORE_PREFIX}{clean}"
 
 
-def _classify_playwright_test(test_obj: dict[str, Any]) -> Outcome | None:
+def _playwright_items(obj: dict[str, Any], key: str) -> tuple[list[dict[str, Any]], int]:
+    """Keep usable siblings while counting malformed entries or containers as missing telemetry."""
+    items = obj.get(key, [])
+    if not isinstance(items, list):
+        return [], 1
+    valid = [item for item in items if isinstance(item, dict)]
+    return valid, len(items) - len(valid)
+
+
+def _classify_playwright_test(test_obj: dict[str, Any], results: list[dict[str, Any]]) -> Outcome | None:
     expected = str(test_obj.get("expectedStatus") or "")
     status = str(test_obj.get("status") or "")
     if expected == "skipped" or status == "skipped":
@@ -38,7 +47,6 @@ def _classify_playwright_test(test_obj: dict[str, Any]) -> Outcome | None:
     if status == "unexpected":
         return "failed"
 
-    results = [r for r in (test_obj.get("results") or []) if isinstance(r, dict)]
     statuses = [str(r.get("status") or "") for r in results]
     non_skipped = [s for s in statuses if s and s != "skipped"]
     if not non_skipped:
@@ -48,6 +56,41 @@ def _classify_playwright_test(test_obj: dict[str, Any]) -> Outcome | None:
     if has_pass and has_fail:
         return "flaky"
     return "passed" if has_pass else "failed"
+
+
+def _walk_playwright_spec(
+    spec: dict[str, Any],
+    *,
+    ancestors: tuple[str, ...],
+    inherited_file: str,
+    run_id: str,
+    suite_name: str,
+    timestamp: str,
+    head_sha: str,
+    out: list[TestObservation],
+) -> int:
+    spec_file = str(spec.get("file") or inherited_file)
+    spec_title = str(spec.get("title") or "").strip()
+    tests, failures = _playwright_items(spec, "tests")
+    for test_obj in tests:
+        results, malformed = _playwright_items(test_obj, "results")
+        failures += malformed
+        if not spec_file or not spec_title:
+            continue
+        outcome = _classify_playwright_test(test_obj, results)
+        if outcome is not None:
+            full_title = " › ".join((*ancestors, spec_title))
+            out.append(
+                TestObservation(
+                    suite=suite_name,
+                    test_id=f"{_normalize_desktop_file(spec_file)}::{full_title}",
+                    run_id=run_id,
+                    outcome=outcome,
+                    timestamp=timestamp,
+                    head_sha=head_sha,
+                )
+            )
+    return failures
 
 
 def _walk_playwright_suite(
@@ -60,51 +103,70 @@ def _walk_playwright_suite(
     timestamp: str,
     head_sha: str,
     out: list[TestObservation],
-) -> None:
+) -> int:
     file_attr = str(suite_obj.get("file") or inherited_file or "")
     title = str(suite_obj.get("title") or "").strip()
     is_file_title = bool(title) and (
         title == file_attr or title == Path(file_attr).name or title.endswith(".spec.ts")
     )
     next_ancestors = ancestors if (not title or is_file_title) else (*ancestors, title)
+    specs, failures = _playwright_items(suite_obj, "specs")
+    children, malformed = _playwright_items(suite_obj, "suites")
+    failures += malformed
+    for spec in specs:
+        failures += _walk_playwright_spec(
+            spec,
+            ancestors=next_ancestors,
+            inherited_file=file_attr,
+            run_id=run_id,
+            suite_name=suite_name,
+            timestamp=timestamp,
+            head_sha=head_sha,
+            out=out,
+        )
+    for child in children:
+        failures += _walk_playwright_suite(
+            child,
+            ancestors=next_ancestors,
+            inherited_file=file_attr,
+            run_id=run_id,
+            suite_name=suite_name,
+            timestamp=timestamp,
+            head_sha=head_sha,
+            out=out,
+        )
+    return failures
 
-    for spec in suite_obj.get("specs") or []:
-        if not isinstance(spec, dict):
-            continue
-        spec_file = str(spec.get("file") or file_attr)
-        spec_title = str(spec.get("title") or "").strip()
-        if not spec_file or not spec_title:
-            continue
-        full_title = " › ".join((*next_ancestors, spec_title))
-        test_id = f"{_normalize_desktop_file(spec_file)}::{full_title}"
-        for test_obj in spec.get("tests") or []:
-            if not isinstance(test_obj, dict):
-                continue
-            outcome = _classify_playwright_test(test_obj)
-            if outcome is not None:
-                out.append(
-                    TestObservation(
-                        suite=suite_name,
-                        test_id=test_id,
-                        run_id=run_id,
-                        outcome=outcome,
-                        timestamp=timestamp,
-                        head_sha=head_sha,
-                    )
-                )
 
-    for child in suite_obj.get("suites") or []:
-        if isinstance(child, dict):
-            _walk_playwright_suite(
-                child,
-                ancestors=next_ancestors,
-                inherited_file=file_attr,
-                run_id=run_id,
-                suite_name=suite_name,
-                timestamp=timestamp,
-                head_sha=head_sha,
-                out=out,
-            )
+def _parse_playwright_report(
+    data: object,
+    *,
+    run_id: str,
+    suite: str = "desktop-core-e2e",
+    timestamp: str = "",
+    head_sha: str = "",
+) -> CollectionResult:
+    # Empty suites is a valid report; the absence of the required root list is not.
+    if not isinstance(data, dict) or not isinstance(data.get("suites"), list):
+        return CollectionResult(observations=(), failures=1)
+    out: list[TestObservation] = []
+    roots, failures = _playwright_items(data, "suites")
+    errors = data.get("errors", [])
+    # Errors outside any test represent missing telemetry (the workflow clears the
+    # one a proven all-quarantined shard leaves).
+    failures += len(errors) if isinstance(errors, list) else 1
+    for root_suite in roots:
+        failures += _walk_playwright_suite(
+            root_suite,
+            ancestors=(),
+            inherited_file="",
+            run_id=run_id,
+            suite_name=suite,
+            timestamp=timestamp,
+            head_sha=head_sha,
+            out=out,
+        )
+    return CollectionResult(observations=tuple(out), reports_parsed=1, failures=failures)
 
 
 def parse_playwright_json(
@@ -116,28 +178,8 @@ def parse_playwright_json(
     head_sha: str = "",
 ) -> list[TestObservation]:
     """Extract per-test outcomes from a Playwright JSON reporter payload."""
-    if not isinstance(data, dict) or not isinstance(data.get("suites"), list):
-        return []
-    out: list[TestObservation] = []
-    for root_suite in data["suites"]:
-        if isinstance(root_suite, dict):
-            _walk_playwright_suite(
-                root_suite,
-                ancestors=(),
-                inherited_file="",
-                run_id=run_id,
-                suite_name=suite,
-                timestamp=timestamp,
-                head_sha=head_sha,
-                out=out,
-            )
-    return out
-
-
-def _playwright_errors(payload: dict[str, Any]) -> int:
-    """Errors outside any test (an import, a setup, a stale title): their tests are missing from the report.
-    The workflow clears the one a proven all-quarantined shard leaves."""
-    return len(payload.get("errors") or [])
+    report = _parse_playwright_report(data, run_id=run_id, suite=suite, timestamp=timestamp, head_sha=head_sha)
+    return list(report.observations)
 
 
 def _junit_properties(elem: ET.Element) -> dict[str, str]:
@@ -297,19 +339,12 @@ def parse_artifact_zip_result(
                     except (UnicodeDecodeError, json.JSONDecodeError):
                         failures += 1
                         continue
-                    if not (isinstance(payload, dict) and isinstance(payload.get("suites"), list)):
-                        # Every JSON in a flake-report artifact is a Playwright report; one without
-                        # `suites` (even next to a valid one) is missing telemetry, not a clean shard.
-                        failures += 1
-                        continue
-                    failures += _playwright_errors(payload)
-                    reports_parsed += 1
-                    blocking_reports += "quarantine" not in lower
-                    observations.extend(
-                        parse_playwright_json(
-                            payload, run_id=run_id, timestamp=timestamp, head_sha=head_sha
-                        )
-                    )
+                    report = _parse_playwright_report(payload, run_id=run_id, timestamp=timestamp, head_sha=head_sha)
+                    failures += report.failures
+                    reports_parsed += report.reports_parsed
+                    if "quarantine" not in lower:
+                        blocking_reports += report.reports_parsed
+                    observations.extend(report.observations)
                 elif lower.endswith(".xml"):
                     raw = zf.read(info)
                     text = raw.decode("utf-8-sig", errors="replace")
@@ -382,13 +417,10 @@ def load_reports_from_paths(
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             failures += 1
             continue
-        if not (isinstance(payload, dict) and isinstance(payload.get("suites"), list)):
-            # Match artifact collection: an unrecognised report is missing telemetry.
-            failures += 1
-            continue
-        failures += _playwright_errors(payload)
-        reports_parsed += 1
-        observations.extend(parse_playwright_json(payload, run_id=run_id))
+        report = _parse_playwright_report(payload, run_id=run_id)
+        failures += report.failures
+        reports_parsed += report.reports_parsed
+        observations.extend(report.observations)
 
     for path, run_id in junit_targets:
         try:

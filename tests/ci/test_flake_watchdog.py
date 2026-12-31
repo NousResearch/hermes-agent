@@ -725,6 +725,40 @@ def test_local_playwright_reports_match_artifact_collection_health(tmp_path, pay
     assert [(o.test_id, o.outcome) for o in local.observations] == [("apps/desktop/e2e/core/a.spec.ts::works", "passed")]
 
 
+@pytest.mark.parametrize("malformed", [
+    {"suites": [None]},
+    {"suites": [{"specs": [42]}]},
+    {"suites": [{"suites": [True]}]},
+    {"suites": [{"specs": 42}]},
+    {"suites": [{"suites": {}}]},
+    {"suites": [{"specs": [{"title": "broken", "file": "a.spec.ts", "tests": [None]}]}]},
+    {"suites": [{"specs": [{"title": "broken", "file": "a.spec.ts", "tests": False}]}]},
+    {"suites": [{"specs": [{"title": "broken", "file": "a.spec.ts", "tests": [{"results": 42}]}]}]},
+    {"suites": [{"specs": [{"title": "broken", "file": "a.spec.ts", "tests": [{"expectedStatus": "skipped", "results": [None]}]}]}]},
+    {"suites": [{"specs": None}]},
+    {"suites": [], "errors": True},
+])
+def test_malformed_nested_playwright_telemetry_keeps_valid_siblings_but_is_incomplete(tmp_path, malformed):
+    first = _pw_report([("a.spec.ts", None, "works", "expected")])
+    second = _pw_report([("b.spec.ts", None, "still works", "expected")])
+    malformed["suites"].extend(second["suites"])
+    good = tmp_path / "good.json"
+    mixed = tmp_path / "mixed.json"
+    good.write_text(json.dumps(first), encoding="utf-8")
+    mixed.write_text(json.dumps(malformed), encoding="utf-8")
+
+    artifact = fw.parse_artifact_zip_result(
+        _zip_files({"good.json": good.read_text(), "mixed.json": mixed.read_text()}), run_id="1"
+    )
+    expected = [("apps/desktop/e2e/core/a.spec.ts::works", "passed"),
+                ("apps/desktop/e2e/core/b.spec.ts::still works", "passed")]
+    for result in (fw.load_reports_from_paths(playwright_files=[good, mixed]),
+                   fw.load_reports_from_paths(reports_dir=tmp_path), artifact):
+        assert (result.reports_parsed, result.failures, result.complete) == (2, 1, False)
+        assert [(o.test_id, o.outcome) for o in result.observations] == expected
+    assert [(o.test_id, o.outcome) for o in fw.parse_playwright_json(malformed, run_id="1")] == expected[1:]
+
+
 def test_local_playwright_invalid_utf8_is_a_collection_failure(tmp_path):
     valid = tmp_path / "ok.json"
     valid.write_text(json.dumps(_pw_report([("a.spec.ts", None, "works", "expected")])), encoding="utf-8")

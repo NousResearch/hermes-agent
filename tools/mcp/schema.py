@@ -21,6 +21,7 @@ from typing import Any, List, Optional
 from utils.text import strip_tool_metadata_text, strip_unicode_tags
 from tools.mcp.config_values import configured_args
 from tools.mcp.models import _MISSING, _exc_str, _parse_boolish, exact_mcp_identifier, mcp_field
+from tools.schema_sanitizer import keep_freeform_open
 
 logger = logging.getLogger("tools.mcp.client")
 from tools.mcp.models import get_runtime_store
@@ -120,6 +121,9 @@ def _repair_object_shape(node, *, _object_root=False):
     for key, value in node.items():
         if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
             repaired[key] = {name: _repair_object_shape(schema) for name, schema in value.items()}
+            if key == "properties":  # mark free-form ones before the empty map below hides that they were
+                for name, schema in value.items():
+                    keep_freeform_open(schema, repaired[key][name])
         else:
             repaired[key] = _repair_object_shape(value)
     if _object_root or "properties" in repaired or "type" in node:

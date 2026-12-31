@@ -437,14 +437,20 @@ def _normalize_type_array(value: list, out: dict) -> None:
 normalize_type_array = _normalize_type_array
 
 
-def _keep_freeform_open(source: Any, sanitized: Any) -> None:
+_OBJECT_SHAPE_KEYS = frozenset({
+    "properties", "additionalProperties", "patternProperties", "unevaluatedProperties", "propertyNames",
+    "dependentSchemas", "dependencies", "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "$ref", "$dynamicRef"})
+
+
+def keep_freeform_open(source: Any, sanitized: Any) -> None:
     """Mark a free-form object *parameter* ``additionalProperties: true`` (#153097, #96734).
 
     ``_sanitize_node`` gives it ``properties: {}`` for llama.cpp, which some models read as
     "no fields" and answer with ``{}`` on every call. The marker keeps "any keys allowed"
-    while the empty map stays for llama.cpp. An explicit ``additionalProperties`` wins."""
-    declared = isinstance(source, dict) and isinstance(source.get("properties"), dict)
-    if (not declared and isinstance(sanitized, dict) and sanitized.get("type") == "object"
+    while the empty map stays for llama.cpp. A source that shapes or closes the object in any
+    way (``additionalProperties``, ``allOf``, ``$ref``...) is left alone."""
+    shaped = isinstance(source, dict) and bool(source.keys() & _OBJECT_SHAPE_KEYS)
+    if (not shaped and isinstance(sanitized, dict) and sanitized.get("type") == "object"
             and "additionalProperties" not in sanitized):
         sanitized["additionalProperties"] = True
 
@@ -497,7 +503,7 @@ def _sanitize_node(node: Any, path: str) -> Any:
                 for k, v in value.items()}
             if key == "properties":
                 for k, v in value.items():
-                    _keep_freeform_open(v, out[key][renames.get(k, k)])
+                    keep_freeform_open(v, out[key][renames.get(k, k)])
         elif key == "dependencies" and isinstance(value, dict):
             out[key] = {k: _sanitize_node(v, f"{path}.{key}.{k}") if isinstance(v, dict)
                         else copy.deepcopy(v) for k, v in value.items()}

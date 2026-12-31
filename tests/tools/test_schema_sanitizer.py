@@ -818,3 +818,21 @@ def test_freeform_object_param_stays_open_for_the_model():
         assert params[name]["additionalProperties"] is True, name
     assert params["sealed"]["additionalProperties"] is False
     assert params["typed"]["additionalProperties"] == {"type": "string"}
+
+
+def test_mcp_freeform_param_stays_open_and_shaped_objects_are_not_reopened():
+    """MCP schemas get ``properties: {}`` before this sanitizer runs, so they are marked there too. An
+    object its author shaped or closed without a direct ``properties`` map must not accept extra keys."""
+    from tools.mcp.schema import _normalize_mcp_input_schema
+    source = {"type": "object", "$defs": {"Shape": {"type": "object", "properties": {"b": {"type": "integer"}}}},
+              "properties": {
+                  "filters": {"type": "object", "description": "free-form filter dict"},
+                  "maybe": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+                  "none": {"type": "object", "properties": {}},
+                  "closed": {"type": "object", "allOf": [{"properties": {"a": {"type": "string"}}}],
+                             "unevaluatedProperties": False},
+                  "ref": {"type": "object", "$ref": "#/$defs/Shape"}}}
+    normalized = _normalize_mcp_input_schema(copy.deepcopy(source))
+    props = sanitize_tool_schemas([_tool("mcp__srv__t", normalized)])[0]["function"]["parameters"]["properties"]
+    assert {name for name, schema in props.items() if "additionalProperties" in schema} == {"filters", "maybe"}
+    assert props["filters"]["additionalProperties"] is True and props["filters"]["properties"] == {}

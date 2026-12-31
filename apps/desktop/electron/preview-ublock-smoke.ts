@@ -34,6 +34,7 @@ interface PreviewUblockOwnerPopupWindow {
   isDestroyed(): boolean
   loadURL(url: string): Promise<void>
   once(event: 'closed', listener: () => void): unknown
+  removeAllListeners(event: 'blur'): unknown
   webContents: PreviewUblockVerificationWebContents
 }
 
@@ -334,6 +335,9 @@ export async function runPreviewUblockSmoke(
       throw new Error('uBlock Origin Lite popup window was not created in the Preview session')
     }
 
+    // A click elsewhere during the checks would close the popup and leave them waiting forever.
+    // Closing on blur is covered by preview-ublock-popup.test.ts.
+    popupWindow.removeAllListeners('blur')
     await checkExtensionPages(popupWindow, state)
   } finally {
     await server?.close()

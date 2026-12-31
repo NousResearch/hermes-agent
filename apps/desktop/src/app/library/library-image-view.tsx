@@ -96,11 +96,7 @@ export function ImagePreview(props: ImagePreviewProps) {
             </Button>
           )}
           {!comparing && <BesideToggle />}
-          <StepButtons
-            {...steps}
-            next={copy.nextImage}
-            previous={copy.previousImage}
-          />
+          <StepButtons {...steps} next={copy.nextImage} previous={copy.previousImage} />
         </div>
       </div>
 

@@ -40,8 +40,7 @@ class ScrollObserver {
 const readPaths = () =>
   vi
     .mocked(window.hermesDesktop.api)
-    .mock.calls
-    .map(([request]) => request.path)
+    .mock.calls.map(([request]) => request.path)
     .filter(path => path.startsWith('/api/fs/'))
     .map(path => new URLSearchParams(path.split('?')[1]).get('path'))
 

@@ -223,10 +223,13 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       // Prime the CAS revision/generation with a metadata-only attach: `omit_messages` keeps the transcript out
       // of the RPC response (#173070). Primed BEFORE the read: a commit (and its WS metadata event) landing
       // while the REST read is in flight must conflict the rewind, not re-stamp the new fence on this older target.
-      const resumed = await env.requestGateway<{ execution_generation?: unknown; revision?: unknown }>('session.resume', {
-        session_id: sessionId,
-        omit_messages: true
-      })
+      const resumed = await env.requestGateway<{ execution_generation?: unknown; revision?: unknown }>(
+        'session.resume',
+        {
+          session_id: sessionId,
+          omit_messages: true
+        }
+      )
 
       try {
         // Durable row ids from the paginated REST transcript on the owner's connection + profile, widened page
@@ -236,7 +239,9 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         return {
           fence: {
             ...(typeof resumed?.revision === 'number' ? { expected_revision: resumed.revision } : {}),
-            ...(typeof resumed?.execution_generation === 'number' ? { expected_generation: resumed.execution_generation } : {})
+            ...(typeof resumed?.execution_generation === 'number'
+              ? { expected_generation: resumed.execution_generation }
+              : {})
           },
           rows: rows.map(asSnapshotRow) as SnapshotRow[]
         }
@@ -307,11 +312,13 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       return ''
     }
 
-    const listed = await env.requestGateway<{ undo_hint?: { text?: string } | null }>('rollback.list', {
-      session_id: out.sessionId,
-      undo_since: target.timestamp,
-      ...(typeof target.id === 'number' ? { undo_message_id: target.id } : {})
-    }).catch(() => undefined) // advisory: an older owner refuses `undo_since`, and main printed nothing
+    const listed = await env
+      .requestGateway<{ undo_hint?: { text?: string } | null }>('rollback.list', {
+        session_id: out.sessionId,
+        undo_since: target.timestamp,
+        ...(typeof target.id === 'number' ? { undo_message_id: target.id } : {})
+      })
+      .catch(() => undefined) // advisory: an older owner refuses `undo_since`, and main printed nothing
 
     return listed?.undo_hint?.text ?? ''
   }
@@ -449,7 +456,9 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       // No running turn: queue the words as the next turn so they are not lost (Ink, gateway).
       if (!isTargetSessionBusy($sessionStates.get(), out.sessionId, busyRef.current)) {
         return out.render(
-          (await enqueue(out, text)) ? copy().steerNoActiveTurn(previewOf(text)) : unsent(`/steer ${text}`, copy().queueFailed)
+          (await enqueue(out, text))
+            ? copy().steerNoActiveTurn(previewOf(text))
+            : unsent(`/steer ${text}`, copy().queueFailed)
         )
       }
 
@@ -500,7 +509,9 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         return out.render(count === 1 ? copy().countOne('1') : copy().countOther(String(count)))
       }
 
-      out.render((await enqueue(out, text)) ? copy().queued(previewOf(text)) : unsent(`/queue ${text}`, copy().queueFailed))
+      out.render(
+        (await enqueue(out, text)) ? copy().queued(previewOf(text)) : unsent(`/queue ${text}`, copy().queueFailed)
+      )
     }
   }
 }

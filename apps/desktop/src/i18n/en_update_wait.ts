@@ -2,8 +2,7 @@ import type { UpdateWaitCopy } from './types_update_wait'
 
 export const enUpdateWait: UpdateWaitCopy = {
   preflightHeading: count => (count === 1 ? '1 active task is running' : `${count} active tasks are running`),
-  preflightBody:
-    'Live work is never interrupted. Starting the update now waits for these to finish before restarting.',
+  preflightBody: 'Live work is never interrupted. Starting the update now waits for these to finish before restarting.',
   windowsAppBody:
     'Hermes closes while this finishes, for up to 10 minutes, then updates and reopens. Anything still running after that is stopped.',
   preflightErrorHeading: 'Could not check for active tasks',

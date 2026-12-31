@@ -114,7 +114,9 @@ describe('where the run\u2019s output lands', () => {
     fillRequiredFields()
 
     fireEvent.click(controlUnder(translateBots('cron.sendResultsTo')))
-    fireEvent.click(screen.getByRole('option', { name: translateBots('cron.botChatTarget', displayName({ name: 'ops' })) }))
+    fireEvent.click(
+      screen.getByRole('option', { name: translateBots('cron.botChatTarget', displayName({ name: 'ops' })) })
+    )
     fireEvent.click(screen.getByRole('button', { name: coreCopy().cron.createAction }))
 
     await waitFor(() => expect(request).toHaveBeenCalled())
@@ -133,12 +135,16 @@ describe('where the run\u2019s output lands', () => {
     const { rerender } = render(<CreateRoutineDialog bot={{ name: 'ops' }} onClose={() => undefined} open />)
 
     fireEvent.click(controlUnder(translateBots('cron.sendResultsTo')))
-    fireEvent.click(screen.getByRole('option', { name: translateBots('cron.botChatTarget', displayName({ name: 'ops' })) }))
+    fireEvent.click(
+      screen.getByRole('option', { name: translateBots('cron.botChatTarget', displayName({ name: 'ops' })) })
+    )
     // Cancel resets; a reopened dialog must never inherit the last target.
     fireEvent.click(screen.getByRole('button', { name: translateNow('common.cancel') }))
 
     rerender(<CreateRoutineDialog bot={{ name: 'ops' }} onClose={() => undefined} open />)
 
-    await waitFor(() => expect(controlUnder(translateBots('cron.sendResultsTo')).textContent).toBe(translateBots('cron.runHistoryOnly')))
+    await waitFor(() =>
+      expect(controlUnder(translateBots('cron.sendResultsTo')).textContent).toBe(translateBots('cron.runHistoryOnly'))
+    )
   })
 })

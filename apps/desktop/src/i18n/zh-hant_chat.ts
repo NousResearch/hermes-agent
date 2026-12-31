@@ -81,6 +81,7 @@ export const zhHantChat = {
     voiceAccessNextNous: '下次通話：你的 Nous 額度（按秒計費）',
     voiceAccessNextNone: '下次通話：暫時無法使用。',
     voiceAccessNextPinned: '下次通話：此選項下無法使用。請登入，或在上方選擇其他選項。',
+    voiceAccessVoiceIgnored: '此語音無法透過 ChatGPT 登入使用，通話會改用 ChatGPT 的預設語音。',
     voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceEngine: '語音對話引擎',
     voiceEngineChained: '語音轉文字 + Hermes 語音',

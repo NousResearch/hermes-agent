@@ -47,6 +47,10 @@ interface HeldCredentials {
   subscription: boolean
 }
 
+/** A stored `voice.<engine>.auth`; anything unknown reads as Auto, as the backend does. */
+export const liveAuthMode = (raw: unknown): LiveAuthMode =>
+  (LIVE_AUTH_MODES as readonly unknown[]).includes(raw) ? (raw as LiveAuthMode) : 'auto'
+
 /** Which credential the next call on an engine uses, from what the profile holds and the
  *  preference being edited (the saved status lags the draft by the autosave). Mirrors
  *  `speech/voice/live_auth.py` `_ORDER`: the user's own credentials first (the subscription
@@ -316,7 +320,7 @@ function EngineAccessRow({
   const signIn = LIVE_ENGINE_SIGN_IN[mode]
   const vendor = ENGINE_ACCESS[mode].vendor
   const raw = signIn ? authFor(signIn.authKey) : 'api_key'
-  const auth: LiveAuthMode = (LIVE_AUTH_MODES as readonly unknown[]).includes(raw) ? (raw as LiveAuthMode) : 'auto'
+  const auth = liveAuthMode(raw)
   // `nous` is offered only where the Nous tool gateway serves the engine AND the backend knows it
   // (it reports `credentials.nous`): an older backend would read a saved `nous` as `auto`.
   const nousRoute = Boolean(signIn?.nous) && typeof held.nous === 'boolean'

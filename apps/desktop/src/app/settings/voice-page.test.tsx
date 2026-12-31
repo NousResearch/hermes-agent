@@ -23,6 +23,7 @@ const FIELDS = {
   'voice.gemini_live.instructions': { type: 'string' },
   'voice.gpt_live.auth': { options: ['auto', 'api_key'], type: 'select' },
   'voice.gpt_live.instructions': { type: 'string' },
+  'voice.gpt_live.voice': { type: 'string' },
   'voice.voice_chat_mode': { options: ['auto', 'chained', 'gemini-live', 'elevenlabs-live'], type: 'select' }
 }
 
@@ -176,6 +177,34 @@ describe('Voice page rows', () => {
 
     expect(['gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live'].filter(isOpen)).toEqual([])
   })
+})
+
+describe('GPT-Live voices on the Voice page (#170142)', () => {
+  const statusWith = (held: Parameters<typeof engine>[0]) => ({
+    ...nothingSetUp,
+    engines: { ...nothingSetUp.engines, 'gpt-live': engine({ nous: false, ...held }) }
+  })
+
+  const suggestions = () => screen.queryAllByRole('option').map(option => option.textContent)
+
+  for (const [name, held, offered, missing, ignored] of [
+    ['a ChatGPT sign-in', { api_key: true, subscription: true }, 'spruce', 'marin', true],
+    ['an API key', { api_key: true }, 'marin', 'spruce', false]
+  ] as const) {
+    it(`under Auto, offers what ${name} can use${ignored ? ' and says a saved voice is ignored' : ''}`, async () => {
+      readConfig.mockReturnValue({ voice: { ...VOICE, gpt_live: { ...VOICE.gpt_live, voice: 'delta' } } })
+      readStatus.mockResolvedValue(statusWith(held))
+      openVoicePage()
+      await statusShown()
+      await settle()
+
+      // Opened on the saved voice, the list still offers every other one.
+      act(() => field<HTMLInputElement>('voice.gpt_live.voice').focus())
+      await waitFor(() => expect(suggestions()).toContain(offered))
+      expect(suggestions()).not.toContain(missing)
+      expect(Boolean(screen.queryByText(/not available with your ChatGPT sign-in/))).toBe(ignored)
+    })
+  }
 })
 
 describe('Voice page status reads', () => {

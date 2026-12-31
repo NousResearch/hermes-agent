@@ -3084,6 +3084,7 @@ export const ruOverrides = {
     voiceAccessNextNous: 'Следующий звонок: ваши кредиты Nous (посекундная оплата)',
     voiceAccessNextNone: 'Следующий звонок: пока недоступен.',
     voiceAccessNextPinned: 'Следующий звонок: недоступен при этом выборе. Войдите или выберите другой вариант выше.',
+    voiceAccessVoiceIgnored: 'Этот голос недоступен при входе через ChatGPT, поэтому в звонках звучит голос ChatGPT по умолчанию.',
     voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceEngine: 'Движок голосового чата',
     voiceEngineChained: 'Распознавание речи + голос Hermes',

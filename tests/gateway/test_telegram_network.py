@@ -102,6 +102,37 @@ class TestFallbackTransport:
     """IPv4 literals first → hostname last → stick to whichever works."""
 
     @pytest.mark.asyncio
+    async def test_bad_gateway_survives_later_connect_timeout(self, monkeypatch, caplog):
+        ip, host = "149.154.167.220", "api.telegram.org"
+        calls = []
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", _fake_transport_factory(calls, {ip: 502, host: "timeout"}))
+        async with httpx.AsyncClient(transport=tnet.TelegramFallbackTransport([ip])) as client:
+            response = await client.post(f"https://{host}/botTOKEN/getUpdates", json={"offset": 42})
+        assert (response.status_code, response.content) == (502, b"gateway")
+        assert [c["url_host"] for c in calls] == [ip, host]
+        assert "502" in caplog.text and "timed out" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_slow_bad_gateway_does_not_spend_fallback_connect_budget(self, monkeypatch):
+        from types import SimpleNamespace
+
+        ip, host = "149.154.167.220", "api.telegram.org"
+        calls, clock = [], [0.0]
+        class SlowGateway(FakeTransport):
+            async def handle_async_request(self, request):
+                response = await super().handle_async_request(request)
+                if request.url.host == ip:
+                    clock[0] += 20
+                return response
+
+        monkeypatch.setattr(tnet, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", lambda **kwargs: SlowGateway(calls, {ip: 502}))
+        async with httpx.AsyncClient(transport=tnet.TelegramFallbackTransport([ip], connect_budget=15)) as client:
+            response = await client.post(f"https://{host}/botTOKEN/getUpdates")
+        assert response.status_code == 200
+        assert [c["url_host"] for c in calls] == [ip, host]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("method", ["getMe", "getUpdates"])
     async def test_bad_gateway_on_pinned_read_uses_next_path(self, monkeypatch, method):
         ip, host = "149.154.167.220", "api.telegram.org"

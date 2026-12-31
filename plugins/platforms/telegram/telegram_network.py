@@ -345,6 +345,7 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
         if request.url.host != _TELEGRAM_API_HOST or not self._fallback_ips:
             return await self._request_primary(request)
         last_error: Exception | None = None
+        gateway_response: httpx.Response | None = None
         failures: list[tuple[str, str]] = []
         order = self._attempt_order()
         walk_started = time.monotonic()
@@ -367,11 +368,16 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
                         and request.url.path.rsplit("/", 1)[-1] in {"getMe", "getUpdates"}
                         and isinstance(request.stream, httpx.ByteStream)):
                     await self._retire_path(ip, transport)
-                    if index + 1 == len(order) or (
-                        self._connect_budget is not None and self._connect_share(order, index + 1, walk_started) <= 0
-                    ):
+                    failures.append((ip or _TELEGRAM_API_HOST, "HTTP 502"))
+                    if index + 1 == len(order):
                         return response
-                    await response.aclose()
+                    # Buffer and release the pool lease before trying another path.
+                    # Keep this response if every remaining path fails to connect.
+                    await response.aread()
+                    gateway_response = response
+                    # A long poll can take longer than the connection budget to
+                    # return a 502. Give the remaining connection attempts time.
+                    walk_started = time.monotonic()
                     continue
                 if self._last_failure is not None:
                     failed_path, failure = self._last_failure
@@ -419,6 +425,10 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
                 logger.info("[Telegram] IPv4 Telegram API IP %s failed: %s", ip, failure)
                 await self._reset_fallback(ip, transport)
                 continue
+        return self._finish_walk(last_error, gateway_response, failures, order)
+
+    @staticmethod
+    def _finish_walk(last_error, gateway_response, failures, order):
         if last_error is None:
             raise RuntimeError("All Telegram fallback IPs exhausted but no error was recorded")
         # The connect budget can expire during a reset before later paths are tried.
@@ -426,6 +436,8 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
         _warn_walk_failed(
             "unreachable via all paths" if len(failures) == len(order)
             else "connect budget exhausted before all paths were tried", failures)
+        if gateway_response is not None:
+            return gateway_response
         raise last_error
 
     async def _retire_path(self, ip: Optional[str], transport: PoolGeneration) -> None:

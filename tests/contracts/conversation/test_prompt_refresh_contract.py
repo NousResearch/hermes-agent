@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import NewSession
+from persistence.conversation.sessions import SESSION_TOOLSETS_KEY, NewSession
 
 
 def test_no_request_reads_epoch_zero(backend, scope_a):
@@ -67,3 +67,13 @@ def test_a_compression_child_keeps_the_parents_prompt_refresh_epoch(backend, sco
         require_compression_lease=False,
     )
     assert store.sessions.get("pr-tip").model_config == {"prompt_refresh_epoch": 3}
+
+
+def test_a_compression_child_keeps_the_conversations_toolsets(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession("ts-root", "telegram", model_config={"keep": 1, SESSION_TOOLSETS_KEY: ["web"]}))
+    store.lineage.publish_compression_child(
+        "ts-root", CompressionChild("ts-tip", "telegram"), [NewMessage("user", "summary", timestamp=1.0)],
+        require_compression_lease=False,
+    )
+    assert store.sessions.get("ts-tip").model_config == {SESSION_TOOLSETS_KEY: ["web"]}

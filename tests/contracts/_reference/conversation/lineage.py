@@ -53,7 +53,7 @@ _ORPHAN_FINALIZE_AGE_SECONDS = 7 * 86400.0
 # created_source values that are no creation provenance.
 _UNSET_CREATED = (None, "", "unknown", "local")
 # model_config keys that belong to the whole conversation: a rotation carries them onto the child.
-_CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch")
+_CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "session_toolsets")
 
 
 def _sessions_table(backend: InMemoryBackend, scope: ProfileScope) -> dict[str, dict[str, Any]]:

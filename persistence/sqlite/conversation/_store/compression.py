@@ -8,6 +8,7 @@ import sqlite3
 import time
 from collections.abc import Collection
 from typing import Any, Optional
+from persistence.conversation.sessions import SESSION_TOOLSETS_KEY
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
 from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
@@ -94,7 +95,10 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    "cron_inbox", "cron_inbox_continued",
                                    # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
                                    # without it a rotation empties the composer's branch list.
-                                   "_worktrees")
+                                   "_worktrees",
+                                   # Its plugin-chosen toolsets (gateway/session_toolsets.py): without them
+                                   # a rotation would change ``tools[]`` mid-conversation.
+                                   SESSION_TOOLSETS_KEY)
 
 # What a branch (``_branched_from``) starts with from its parent: the parent's retired and rejected signed-thinking
 # fingerprints (agent/anthropic_thinking_replay.py). The branch copies the parent's transcript, so the blocks a

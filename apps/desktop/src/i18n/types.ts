@@ -761,6 +761,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         profileLabel: string
         agentTargetLocal: (profile: string, dir: string) => string
         agentTargetRemote: (profile: string) => string
+        /** A local profile whose folder the backend has not reported. */
+        agentTargetUnknown: (profile: string) => string
         toolsConnected: (n: number) => string
         skillsReady: (names: string[]) => string
         nextChat: string

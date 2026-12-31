@@ -6600,6 +6600,7 @@
     "settings.plugins.installModal.agentSuccess",
     "settings.plugins.installModal.agentTargetLocal",
     "settings.plugins.installModal.agentTargetRemote",
+    "settings.plugins.installModal.agentTargetUnknown",
     "settings.plugins.installModal.alreadyInstalled",
     "settings.plugins.installModal.description",
     "settings.plugins.installModal.desktopFailed",

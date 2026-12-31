@@ -84,6 +84,7 @@ export const zhHantSettings = {
     plugins: {
       openFolder: '開啟桌面外掛資料夾',
       installModal: {
+        agentTargetUnknown: profile => `安裝到 ${profile} 後端`,
         runInBackground: '在背景執行',
         installUncertain:
           'Hermes 已停止等待安裝結果，但外掛可能仍在安裝中。請關閉此視窗，重新掃描外掛清單後再嘗試安裝。',

@@ -124,6 +124,26 @@ describe('A reviewed catalog pick', () => {
     expect(await within(dialog).findByText(text => text.includes(`(${shown})`))).toBeTruthy()
   })
 
+  it.each([
+    ['the profiles have not loaded', [], 'default'],
+    ['the profile is not in the list', null, 'gone']
+  ])('names the profile without a folder when %s', async (_case, profiles, active) => {
+    if (profiles) {
+      $profiles.set(profiles)
+    }
+
+    $activeGatewayProfile.set(active)
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Blender' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Advanced' }))
+
+    const line = await within(dialog).findByText(/^Installs into the .+ backend$/)
+    expect(line.textContent).toMatch(active === 'gone' ? /gone/i : /default|hermes/i)
+    expect(dialog.textContent).not.toContain('plugins/')
+  })
+
   it('shows only name, one line and Verified until Advanced reveals source, version and profile', async () => {
     renderFlow()
     act(() => openPluginInstallRequest(BLENDER))

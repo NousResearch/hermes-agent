@@ -2,7 +2,7 @@ import { translateNow } from '@/i18n'
 import { providerDisplayName } from '@/lib/model-status-label'
 import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { $localModelsEnabled } from '@/store/local-models-flag'
-import { dismissNotification, notify } from '@/store/notifications'
+import { $notifications, dismissNotification, notify } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import { setModelPickerOpen } from '@/store/session'
 
@@ -50,6 +50,15 @@ export function settleReadinessNotices(runtime: RuntimeReadinessResult, mayOffer
 export function dismissReadinessNotices() {
   dismissNotification(LOCAL_RUNTIME_NOTICE_ID)
   dropOtherProviderNotice()
+}
+
+/** Setup or sign-in opens over the app: nothing competes with it. An offer the user closed before stays closed. */
+export function withdrawReadinessNotices() {
+  dismissNotification(LOCAL_RUNTIME_NOTICE_ID)
+
+  if ($notifications.get().some(item => item.id === OTHER_PROVIDER_NOTICE_ID)) {
+    dropOtherProviderNotice()
+  }
 }
 
 // The Webapp has no Local models pane (the flag is Electron-only), so there the way forward it can

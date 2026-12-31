@@ -69,24 +69,26 @@ def _own_addresses() -> dict[str, str]:
 def other_ready_provider(blamed: str) -> str | None:
     """A provider besides *blamed* on which the gateway would certainly accept a turn now, or None. Each one is put to
     the resolver a session is built with, which the caller holds to the stored credentials (``stored_logins_only``), and counts
-    only if the turn would go to its own address with its own key. Nothing is selected or changed."""
+    only if every login a turn may pick goes to its own address with its own key. Nothing is selected or changed."""
     from hermes_cli.anon_auth import has_guest
     from hermes_cli.auth import _plugin_aliases
-    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from hermes_cli.runtime_provider import _resolve_runtime_from_pool_entry, resolve_runtime_provider, stored_pool
     from utils.urls import base_url_hostname
     skipped = {blamed, _plugin_aliases().get(blamed, blamed)} | ({'nous'} if has_guest() else set())
     for name, host in _own_addresses().items():
         if name in skipped:
             continue
         try:
-            route = resolve_runtime_provider(requested=name)
+            routes = [resolve_runtime_provider(requested=name), *(
+                _resolve_runtime_from_pool_entry(provider=name, entry=entry, requested_provider=name)
+                for entry in stored_pool(name).entries())]
         except Exception as exc:  # health: allow BLE001 -- not ready, disabled or misconfigured: not this one
             logger.debug('%s cannot take the chat: %s', name, type(exc).__name__)
             continue
-        foreign_key = name != 'openrouter' and str(route.get('api_key')).startswith('sk-or-')
         # codex_app_server signs in with the Codex CLI's login, not the one checked here.
-        if (route.get('provider') == name and base_url_hostname(route.get('base_url') or '') == host
-                and not foreign_key and route.get('api_mode') != 'codex_app_server'):
+        if all(route.get('provider') == name and base_url_hostname(route.get('base_url') or '') == host
+               and str(route.get('api_key')).startswith('sk-or-') == (name == 'openrouter')
+               and route.get('api_mode') != 'codex_app_server' for route in routes):
             return name
     return None
 

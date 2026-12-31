@@ -191,6 +191,26 @@ def test_only_a_providers_own_address_and_key_count(check, home, env, config, of
     assert check("".join(f"{k}={v}\n" for k, v in env.items())).get("other_provider") == offered
 
 
+@pytest.mark.parametrize("strategy", ["fill_first", "random", "round_robin", "least_used"])
+@pytest.mark.parametrize(("second", "offered"), [
+    ({"access_token": "sk-proj-" + "6" * 32}, "openai-api"),
+    ({"access_token": _KEY}, None),
+    ({"access_token": "sk-proj-" + "6" * 32, "base_url": "https://relay.example/v1"}, None),
+])
+def test_every_key_a_turn_may_pick_has_to_be_the_providers_own(check, home, strategy, second, offered):
+    with (home / "config.yaml").open("a", encoding="utf-8") as file:
+        file.write(f"credential_pool_strategies:\n  openai-api: {strategy}\n")
+    own, other = _row("sk-proj-" + "5" * 32), {**_row(""), "id": "two", "label": "second", **second}
+    for rows in ([own, other], [other, own]):
+        _pool(home, **{"openai-api": [{**row, "priority": n} for n, row in enumerate(rows)]})
+        assert {check().get("other_provider") for _ in range(4)} == {offered}
+
+
+def test_a_second_key_from_the_environment_counts_too(check):
+    assert "other_provider" not in check(
+        f"OPENAI_API_KEY=sk-proj-{'5' * 32}\nOPENAI_API_KEY_2={_KEY}\n")
+
+
 def test_a_sign_in_the_codex_app_server_would_replace_with_its_own_does_not_count(check, home):
     _store(home, **{"openai-codex": _codex(864000)})
     (home / "config.yaml").write_text("model:\n  provider: nous\n  openai_runtime: codex_app_server\n", encoding="utf-8")

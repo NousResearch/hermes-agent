@@ -51,7 +51,8 @@ import {
   dismissReadinessNotices,
   isLocalRuntimeUnavailable,
   notifyLocalRuntimeDown,
-  settleReadinessNotices
+  settleReadinessNotices,
+  withdrawReadinessNotices
 } from '@/store/readiness-notices'
 import { $connection } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
@@ -246,8 +247,13 @@ function signInDidNotFinish(provider: OAuthProvider, raw: unknown): { message: s
   return { message: translateNow('onboarding.signInDidNotFinish', provider.name), detail: detail || undefined }
 }
 
-const patch = (update: Partial<DesktopOnboardingState>) =>
+const patch = (update: Partial<DesktopOnboardingState>) => {
+  if (update.requested) {
+    withdrawReadinessNotices()
+  }
+
   $desktopOnboarding.set({ ...$desktopOnboarding.get(), ...update })
+}
 
 const setFlow = (flow: OnboardingFlow) => patch(flow.status === 'idle' ? { flow } : { flow, reason: null })
 

@@ -8,11 +8,15 @@ import { $modelPickerOpen } from '@/store/session'
 import { notifySetupReady } from './live-sync'
 import {
   $desktopOnboarding,
+  closeManualOnboarding,
   type DesktopOnboardingState,
   refreshOnboarding,
-  resetBootRaceWindowForTests
+  requestDesktopOnboarding,
+  resetBootRaceWindowForTests,
+  startManualLocalEndpoint,
+  startManualOnboarding
 } from './onboarding'
-import { dismissReadinessNotices } from './readiness-notices'
+import { dismissReadinessNotices, settleReadinessNotices } from './readiness-notices'
 
 markOnboardingDecided()
 
@@ -83,6 +87,7 @@ const shown = () =>
     .map(item => `${item.title} ${item.message}`)
 
 const WITH = (label: string) => ({ ...DEAD_NOUS, other_provider: label.toLowerCase(), other_provider_label: label })
+const NOT_READY = { checksDisagree: true, provider: 'nous', ready: false, reason: null, source: 'runtime_check' as const }
 const LOCAL_DOWN = { ok: false, error: 'not running', error_code: 'local_runtime_unavailable' }
 
 it('shows one readiness notice, and only while the latest check supports it', async () => {
@@ -117,4 +122,35 @@ it('a returning user is told in the boot grace, once, and setup stays closed', a
   expect(shown()).toEqual([])
   await check(WITH('OpenRouter'))
   expect(shown()).toEqual([expect.stringMatching(/OpenRouter/)])
+})
+
+it.each([
+  ['sign-in', () => startManualOnboarding()],
+  ['the endpoint form', () => startManualLocalEndpoint()],
+  ['setup after a failed message', () => requestDesktopOnboarding()]
+])('opening %s takes the notice away, and no check brings it back meanwhile', async (_name, open) => {
+  for (const answer of [WITH('DeepSeek'), LOCAL_DOWN]) {
+    $desktopOnboarding.set(setUp())
+    await check(answer)
+    expect(shown()).toHaveLength(1)
+    open()
+    expect(shown()).toEqual([])
+  }
+
+  settleReadinessNotices({ ...NOT_READY, otherProvider: 'DeepSeek' }, false)
+  expect(shown()).toEqual([])
+})
+
+it('after a cancelled sign-in the notice is back, unless the user had closed it', async () => {
+  await check(WITH('DeepSeek'))
+  startManualOnboarding()
+  closeManualOnboarding()
+  await check(WITH('DeepSeek'))
+  expect(shown()).toEqual([expect.stringMatching(/DeepSeek/)])
+
+  notifications.dismissNotification('chosen-provider-unavailable')
+  startManualOnboarding()
+  closeManualOnboarding()
+  await check(WITH('DeepSeek'))
+  expect(shown()).toEqual([])
 })

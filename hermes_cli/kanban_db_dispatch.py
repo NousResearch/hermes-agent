@@ -566,6 +566,8 @@ def heartbeat_worker(
     *,
     note: Optional[str] = None,
     expected_run_id: Optional[int] = None,
+    context_snapshot: Optional[dict] = None,
+    context_owner: Optional[tuple[str, str, str]] = None,
 ) -> bool:
     """Record a ``heartbeat`` event + touch ``last_heartbeat_at``.
 
@@ -590,10 +592,23 @@ def heartbeat_worker(
         )
         if run_id is not None:
             conn.execute("UPDATE task_runs SET last_heartbeat_at = ? WHERE id = ?", (now, run_id))
+        payload = {"note": note} if note else {}
+        if context_owner is not None and expected_run_id is not None:
+            with contextlib.suppress(Exception):
+                from hermes_cli.kanban_context_usage import verified_worker_sample
+                fingerprint = _process_fingerprint(os.getpid())
+                owned, sample = verified_worker_sample(
+                    conn, task_id, expected_run_id, context_owner, context_snapshot,
+                    now=now, fingerprint=fingerprint,
+                )
+                if owned:
+                    # An invalid sample explicitly supersedes the previous one
+                    # (e.g. compression awaiting post-checkpoint usage).
+                    payload["context_usage"] = sample
+                    payload["context_worker_pid"] = os.getpid()
+                    payload["context_worker_started_at"] = fingerprint
         _kb._append_event(
-            conn, task_id, "heartbeat",
-            {"note": note} if note else None,
-            run_id=run_id,
+            conn, task_id, "heartbeat", payload or None, run_id=run_id,
         )
     return True
 

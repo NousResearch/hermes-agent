@@ -12,7 +12,7 @@ import json
 import logging
 import os
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from typing import Any, Callable, Optional
 
 from agent.delegation_context import owned_kanban_task
@@ -593,7 +593,7 @@ def register_current_worker_from_env() -> bool:
         return True
 
 
-def heartbeat_current_worker_from_env() -> bool:
+def heartbeat_current_worker_from_env(*, agent: Any = None) -> bool:
     """Claim extension + board heartbeat for the current worker; True iff both writes
     succeed. ``HERMES_KANBAN_RUN_ID`` pins the run row so a reclaimed stale run is not
     heartbeated; ``HERMES_KANBAN_CLAIM_LOCK`` absent -> default claimer (local workers)."""
@@ -614,9 +614,26 @@ def heartbeat_current_worker_from_env() -> bool:
     try:
         from hermes_cli import kanban_db_dispatch as kbd
         with _board(None, quiet_close=True) as (kb, conn):
+            # Only the actual dispatcher-owned process may publish its own numeric
+            # occupancy. Explicit heartbeat calls and inherited workers carry none.
+            telemetry = {}
+            if agent is not None and _is_dispatcher_owned_worker() and owned_kanban_task() == tid:
+                with suppress(Exception):
+                    from agent.compaction.ui.display import context_usage_fields
+                    compressor = getattr(agent, "context_compressor", None)
+                    claim = _own_task_env(tid, "HERMES_KANBAN_CLAIM_LOCK")
+                    profile = _own_task_env(tid, "HERMES_PROFILE")
+                    path = _own_task_env(tid, "HERMES_KANBAN_DB")
+                    board_slug = _own_task_env(tid, "HERMES_KANBAN_BOARD")
+                    if claim and profile and path and board_slug and _worker_run_id(tid) is not None:
+                        telemetry = {
+                            "context_snapshot": context_usage_fields(compressor),
+                            "context_owner": (claim, profile, path),
+                        }
             ops: tuple[tuple[str, Callable[[], Any]], ...] = (
                 ("heartbeat_claim", lambda: kb.heartbeat_claim(conn, tid, claimer=os.environ.get("HERMES_KANBAN_CLAIM_LOCK"))),
-                ("heartbeat_worker", lambda: kbd.heartbeat_worker(conn, tid, note=None, expected_run_id=_worker_run_id(tid))),
+                ("heartbeat_worker", lambda: kbd.heartbeat_worker(
+                    conn, tid, note=None, expected_run_id=_worker_run_id(tid), **telemetry)),
             )
             succeeded = True
             for op, call_op in ops:

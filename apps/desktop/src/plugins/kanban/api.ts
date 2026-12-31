@@ -41,6 +41,7 @@ import type {
   KanbanTask,
   KanbanTaskDetail,
   OrchestrationSettings,
+  TaskContextUsage,
   TaskEstimate,
   WorkerLog
 } from './types'
@@ -517,6 +518,13 @@ export const boardKeyPrefix = (scope: string) => ['kanban', 'board', scope] as c
 export const boardKey = (scope: string, slug: string, archived: boolean) =>
   [...boardKeyPrefix(scope), slug, archived] as const
 export const taskKey = (scope: string, slug: string, id: string) => ['kanban', 'task', scope, slug, id] as const
+export const taskContextKey = (
+  scope: string,
+  slug: string,
+  id: string,
+  runId: null | number | undefined,
+  workerPid: null | number | undefined
+) => ['kanban', 'task-context', scope, slug, id, runId, workerPid] as const
 export const logKey = (scope: string, slug: string, id: string) => ['kanban', 'log', scope, slug, id] as const
 export const boardsKey = (scope: string) => ['kanban', 'boards', scope] as const
 export const profilesKey = (scope: string) => ['kanban', 'profiles', scope] as const
@@ -542,6 +550,34 @@ export const fetchBoard = (archived: boolean, slug = $boardSlug.get(), whole = f
 export const statsKey = (scope: string, slug: string) => [...boardKeyPrefix(scope), slug, 'stats'] as const
 export const fetchStats = (slug: string) =>
   call<KanbanStats>(slug ? `/stats?${new URLSearchParams({ board: slug })}` : '/stats')
+
+/** Never let a tooltip left over from an outgoing connection reach the new backend. */
+export function fetchTaskContext(
+  scope: string,
+  slug: string,
+  id: string,
+  runId: number,
+  workerPid: number
+): Promise<TaskContextUsage> {
+  if (
+    scope !== routedScope() ||
+    !slug ||
+    !Number.isSafeInteger(runId) ||
+    runId <= 0 ||
+    !Number.isSafeInteger(workerPid) ||
+    workerPid <= 0
+  ) {
+    return Promise.resolve({ available: false })
+  }
+
+  return call<TaskContextUsage>(
+    withBoard(
+      `/tasks/${encodeURIComponent(id)}/context`,
+      { run_id: String(runId), worker_pid: String(workerPid) },
+      slug
+    )
+  )
+}
 
 export const fetchTask = async (id: string) => {
   const downloadAttachment = captureGatewayFileDownload()

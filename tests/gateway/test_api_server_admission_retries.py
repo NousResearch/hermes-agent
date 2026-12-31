@@ -253,6 +253,7 @@ async def test_authority_retry_preserves_next_prompt_and_execution_fence(api, ow
     adapter._session_db = owner.persistence
     owner.runner._adapter_for_source = lambda source: adapter
     entries = [_ApprovalEntry({"command": "test"}) for _ in range(2)]
+    entries[0].data["allow_permanent"] = False
     registered = [asyncio.Event(), asyncio.Event()]
     started, allow_prompt = asyncio.Event(), asyncio.Event()
     generation = []
@@ -286,6 +287,12 @@ async def test_authority_retry_preserves_next_prompt_and_execution_fence(api, ow
         assert (await missing.json())["error"]["code"] == "approval_not_pending"
         allow_prompt.set()
         await registered[0].wait()
+        # A rejected choice must leave the same key available for a corrected answer.
+        for _ in range(2):
+            refused = await client.post(url, json={**body, "choice": "always"}, headers=_headers())
+            assert refused.status == 400
+            assert (await refused.json())["error"]["code"] == "invalid_params"
+            assert not entries[0].event.is_set()
         detach = owner.detach
         if detach_error:
             from persistence import AuthorityRefusal

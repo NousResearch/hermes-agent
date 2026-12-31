@@ -129,8 +129,12 @@ async def respond_run(adapter, run_id, body, *, kind, on_dispatch=None):
         frozenset({'session:read', 'session:approve', 'session:respond'}), 'api-control:' + uuid.uuid4().hex)
     snapshot = await authority.attach(actor, ref, history=False)  # prompts only
     try:
-        if not any(p['prompt_id'] == prompt_id and p['kind'] == kind for p in snapshot.prompts):
+        prompt = next((p for p in snapshot.prompts if p['prompt_id'] == prompt_id and p['kind'] == kind), None)
+        if prompt is None:
             raise AuthorityRefusal('approval_not_pending')
+        # An unoffered choice cannot dispatch. Keep its key reusable for a corrected answer.
+        if kind == 'approval' and body['choice'] not in prompt['choices']:
+            raise AuthorityRefusal('invalid_params')
         if on_dispatch is not None:
             on_dispatch()
         return await authority.respond(actor, ref, generation, prompt_id, {field: body[field]}, kind=kind)

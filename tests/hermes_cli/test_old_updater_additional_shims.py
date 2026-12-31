@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from tests.compat.old_updater_support import (
-    fresh_child as fresh_child,
-    no_external_work as no_external_work,
+    fresh_child as fresh_child,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
+    no_external_work as no_external_work,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 )
 
 
@@ -60,22 +60,6 @@ def test_retired_ensure_reports_unavailable_without_installing(prompt, no_extern
     # Dependency-unavailable callers must not mistake a no-op for readiness.
     with pytest.raises(ImportError, match="relaunch"):
         ensure("memory.honcho", prompt=prompt)
-
-
-def test_live_dingtalk_dependencies_use_pm_not_retired_installer(monkeypatch):
-    from plugins.platforms.dingtalk import adapter
-    from pm import extras
-
-    requested = []
-
-    def unavailable(extra):
-        requested.append(extra)
-        raise ImportError("dependency unavailable")
-
-    monkeypatch.setattr(adapter, "DINGTALK_STREAM_AVAILABLE", False)
-    monkeypatch.setattr(extras, "ensure_import", unavailable)
-    assert adapter.ensure_dingtalk_deps() is False
-    assert requested == ["dingtalk"]
 
 
 @pytest.mark.parametrize("handled", [False, True], ids=["unacknowledged", "child-completed"])

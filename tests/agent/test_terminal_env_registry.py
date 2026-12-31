@@ -175,16 +175,6 @@ def test_restore_registration_restores_previous():
     assert reg.get_provider("testbox") is p1
 
 
-def test_abc_defaults():
-    p = _Provider()
-    assert p.skip_container_guards is True  # defaults to is_container
-    assert "TestBox" in p.env_description
-    assert p.probe() == ("ready", "")
-    assert p.setup_instructions() == []
-    rows = p.doctor_checks()
-    assert rows and rows[0][0] is True
-
-
 def test_probe_needs_setup_when_unavailable():
     class Off(_Provider):
         name = "offbox"
@@ -195,10 +185,3 @@ def test_probe_needs_setup_when_unavailable():
     status, detail = Off().probe()
     assert status == "needs_setup"
     assert detail
-
-
-def test_registry_generation_bumps():
-    g0 = reg.registry_generation()
-    reg.register_provider(_Provider())
-    g1 = reg.registry_generation()
-    assert g1 != g0

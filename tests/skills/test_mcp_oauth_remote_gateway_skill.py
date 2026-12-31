@@ -15,6 +15,8 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 SKILL_DIR = (
     Path(__file__).resolve().parents[2]
     / "optional-skills"
@@ -110,6 +112,38 @@ def test_refresh_dead_no_refresh_token(tmp_path):
     _write_token_files(tokens_dir, refresh_token=None)
     out, _ = _run_main(mod, tokens_dir, ["stripe"], [_init_revoked_error()])
     assert "BRANCH=REFRESH_DEAD" in out
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("umask", [0o022, 0o477])
+def test_refresh_write_is_private_without_post_write_chmod(tmp_path, umask):
+    mod = load_module()
+    tokens_dir = tmp_path / "mcp-tokens"
+    _write_token_files(tokens_dir)
+    args = ["stripe", "--write", "--token-endpoint", "https://mcp.example.com/token"]
+    responses = [
+        _init_revoked_error(),
+        FakeResponse(200, b'{"access_token":"at-new","refresh_token":"rt-new"}'),
+        FakeResponse(200, _init_ok_body()),
+    ]
+    # Check the descriptor before writing, not just the final file mode.
+    dump = mod.json.dump
+
+    def checked_dump(data, stream, **kwargs):
+        assert mod.os.fstat(stream.fileno()).st_mode & 0o777 == 0o600
+        return dump(data, stream, **kwargs)
+
+    previous = mod.os.umask(umask)
+    try:
+        with patch.object(mod.os, "chmod"), patch.object(mod.json, "dump", checked_dump):
+            _run_main(mod, tokens_dir, args, responses)
+    finally:
+        mod.os.umask(previous)
+    target = tokens_dir / "stripe.json"
+    assert target.stat().st_mode & 0o777 == 0o600
+    saved = json.loads(target.read_text())
+    assert (saved["access_token"], saved["refresh_token"]) == ("at-new", "rt-new")
+
 
 def test_requests_send_httpx_user_agent(tmp_path):
     """Cloudflare 403s bare urllib UAs — every request must carry the httpx UA."""

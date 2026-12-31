@@ -32,16 +32,16 @@ _EXTENSION_MIME_TYPES = {
 _ANTHROPIC_SUPPORTED_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
 
 
-def unsupported_inline_image_media_type(url: str) -> Optional[str]:
+def unsupported_inline_image_media_type(url: str, also_rejected: frozenset = frozenset()) -> Optional[str]:
     """``image/<subtype>`` of a ``data:image/...`` URL the inline-image wire paths reject
-    (``image/jpg`` counts as JPEG); None for accepted rasters and for non-data URLs (the
-    provider owns remote-URL validation)."""
+    (``image/jpg`` counts as JPEG; ``also_rejected`` adds one backend's own refusals); None
+    for accepted rasters and for non-data URLs (the provider owns remote-URL validation)."""
     header = url.partition(",")[0].lower()
     if not header.startswith("data:image/"):
         return None
     subtype = header[len("data:image/"):].split(";", 1)[0].strip() or "unknown"
     media_type = "image/jpeg" if subtype == "jpg" else f"image/{subtype}"
-    return None if media_type in _ANTHROPIC_SUPPORTED_MEDIA_TYPES else media_type
+    return None if media_type in _ANTHROPIC_SUPPORTED_MEDIA_TYPES - also_rejected else media_type
 
 
 _MAGIC_MIME_TYPES = (
@@ -166,8 +166,8 @@ def rasterize_svg_data_url(url: str) -> Optional[str]:
         raw = base64.b64decode(payload) if ";base64" in header.lower() else unquote(payload).encode()
     except Exception:
         return None
-    out_dir = get_hermes_dir("cache/vision", "temp_vision_images")
-    out_dir.mkdir(parents=True, exist_ok=True)
+    from tools.vision_tools import _secure_cache_dir, _write_private_bytes
+    out_dir = _secure_cache_dir("cache/vision", "temp_vision_images")
     stem = out_dir / f"inline_{uuid.uuid4()}"
     svg_path, png_path = stem.with_suffix(".svg"), stem.with_suffix(".png")
     try:
@@ -189,8 +189,8 @@ def _normalize_to_supported_image(
     Pillow-readable rasters (BMP, TIFF) re-encode to PNG."""
     if detected_mime in _supported_media_types():
         return image_path, detected_mime, None
-    out_dir = get_hermes_dir("cache/vision", "temp_vision_images")
-    out_dir.mkdir(parents=True, exist_ok=True)
+    from tools.vision_tools import _secure_cache_dir
+    out_dir = _secure_cache_dir("cache/vision", "temp_vision_images")
     out_path = out_dir / f"converted_{uuid.uuid4()}.png"
     if detected_mime == "image/svg+xml":
         if _rasterize_svg_to_png(image_path, out_path):
@@ -208,7 +208,7 @@ def _normalize_to_supported_image(
     # same soft-dependency posture as the SVG branch.
     if detected_mime in ("image/heic", "image/avif"):
         try:
-            import pillow_heif  # type: ignore
+            import pillow_heif
             pillow_heif.register_heif_opener()
         except Exception:
             logger.debug("pillow-heif unavailable; relying on Pillow for %s", detected_mime)
@@ -249,9 +249,11 @@ _VISION_MAX_VALIDATED_AGGREGATE_PIXELS = 100_000_000
 
 
 def _validate_raster_image_decodable(
-    image_path: Path,
+    image_path: Path | BytesIO,
     max_frames: int = _VISION_MAX_VALIDATED_FRAME_COUNT,
-    max_pixels: int = _VISION_MAX_VALIDATED_AGGREGATE_PIXELS) -> Optional[str]:
+    max_pixels: int = _VISION_MAX_VALIDATED_AGGREGATE_PIXELS,
+    *, allow_inconclusive: bool = False,
+) -> Optional[str]:
     """Return an error unless Pillow can fully decode every frame. Header sniffing and ``Image.open``
     only inspect containers: a timed-out download can look like a valid PNG with a truncated pixel
     stream. Without Pillow the image passes unvalidated rather than rejecting everything."""
@@ -259,6 +261,12 @@ def _validate_raster_image_decodable(
         from PIL import Image as _PILImage, ImageSequence as _PILImageSequence
     except ImportError:
         return None
+    if allow_inconclusive:  # Inline HEIC never went through normalization, which registers this opener.
+        try:
+            import pillow_heif  # health: allow PLC0415 -- optional codec, same soft dependency as normalization
+            pillow_heif.register_heif_opener()
+        except ImportError:
+            logger.debug("pillow-heif unavailable; HEIC images cannot be checked")
     try:
         with _PILImage.open(image_path) as image:
             image.verify()
@@ -266,12 +274,16 @@ def _validate_raster_image_decodable(
             validated_pixels = 0
             for frame_number, frame in enumerate(_PILImageSequence.Iterator(image), start=1):
                 if frame_number > max_frames:
+                    if allow_inconclusive:  # A local inspection limit is not evidence of corrupt bytes.
+                        return None
                     return (
                         "Image validation rejected animation: "
                         f"frame {frame_number} exceeds the maximum "
                         f"{max_frames} validated frames.")
                 next_validated_pixels = validated_pixels + frame.width * frame.height
                 if next_validated_pixels > max_pixels:
+                    if allow_inconclusive:
+                        return None
                     return (
                         "Image validation rejected animation: aggregate decoded "
                         f"pixel count would reach {next_validated_pixels} at frame "
@@ -280,6 +292,9 @@ def _validate_raster_image_decodable(
                 frame.load()
                 validated_pixels = next_validated_pixels
     except Exception as exc:
+        # Pillow's own size guard is a local limit too, not evidence of corrupt bytes.
+        if allow_inconclusive and isinstance(exc, (_PILImage.DecompressionBombError, MemoryError)):
+            return None
         return f"Image could not be fully decoded: {exc}"
     return None
 

@@ -1,7 +1,8 @@
 import type { ChatMessage } from '@/lib/chat-messages'
 import { $gateway } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
-import { $activeSessionId, $messages, $selectedStoredSessionId, setMessages } from '@/store/session'
+import { updateMessageReactions } from '@/store/reaction-update'
+import { $activeSessionId, $messages, $selectedStoredSessionId } from '@/store/session'
 import { requestForOwnedSession } from '@/store/session-states'
 import type { MessageReaction } from '@/types/hermes'
 
@@ -35,7 +36,7 @@ function writeReactions(messageId: string, reactions: MessageReaction[], rowId?:
   // repository caches normalized ThreadMessages in a WeakMap keyed by
   // ChatMessage identity, so a mutation in place renders stale.
   // Keyed by the renderer id, not rowId: a live message has no rowId yet.
-  setMessages(messages =>
+  updateMessageReactions(messages =>
     messages.map(message =>
       message.id === messageId ? { ...message, reactions, ...(rowId === undefined ? {} : { rowId }) } : message
     )

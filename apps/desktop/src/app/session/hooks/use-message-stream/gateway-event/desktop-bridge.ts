@@ -2,8 +2,8 @@ import { writeAgentTerminalChunk } from '@/app/right-sidebar/terminal/agent-term
 import { closeAgentTerminalByProc } from '@/app/right-sidebar/terminal/terminals'
 import { ensureBackgroundProcessListed } from '@/store/composer-status'
 import { revealDesktopPaneForSession } from '@/store/pane-focus'
+import { updateMessageReactions } from '@/store/reaction-update'
 import { reactionOverlayScope, recordAgentReaction } from '@/store/reactions-local'
-import { setMessages } from '@/store/session'
 import { $tipsEnabled, type ActiveTip, agentTipId, showTip } from '@/store/tips'
 
 import type { GatewayEventContext } from './types'
@@ -88,7 +88,7 @@ const DESKTOP_BRIDGE_HANDLERS: Record<string, (ctx: GatewayEventContext) => void
       const reactedRole = payload?.role === 'assistant' ? 'assistant' : 'user'
       const overlayScope = reactionOverlayScope(event)
 
-      setMessages(messages => {
+      updateMessageReactions(messages => {
         // Preferred leg: the message already knows its durable row id
         // (rehydrated transcript, or a live row that has round-tripped).
         const byRowId = messages.find(message => message.rowId === reactedRowId)

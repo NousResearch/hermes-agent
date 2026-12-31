@@ -1,12 +1,15 @@
 import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { batch } from 'nanostores'
 import { useRef } from 'react'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
+import { $gateway } from '@/store/gateway'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
+import { toggleMessageReaction } from '@/store/reactions'
 import { $messages } from '@/store/session'
 
 import { HistoryGhost, useHistorySuggestion } from './history-ghost'
@@ -231,6 +234,149 @@ const autopredictGateway = (entries: string[]) =>
     socketIdentity: {} as object | null,
     request: vi.fn().mockResolvedValue({ entries })
   }) as unknown as HermesGateway
+
+async function paintRiverHint(shared: string[] = []) {
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+  const source = { id: 'source', role: 'user', parts: [{ type: 'text', text: 'river bend' }] } satisfies ChatMessage
+  $messages.set([source])
+  render(<Composer gateway={autopredictGateway(shared)} />)
+  const editor = await typeDraft('riv')
+  expect(screen.queryByText('er bend')).not.toBeNull()
+
+  return { editor, source }
+}
+
+it('withdraws the hint on rewind without a caret move', async () => {
+  const { editor } = await paintRiverHint()
+  act(() => $messages.set([]))
+  await nextFrame()
+  expect(screen.queryByText('er bend')).toBeNull()
+  expect(editor.textContent).toBe('riv')
+  expect(editor.ownerDocument.activeElement).toBe(editor)
+  expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(true)
+})
+
+it('rechecks an edited row but only accepts the fallback after it paints', async () => {
+  const { editor, source } = await paintRiverHint(['river walk'])
+  source.parts[0]!.text = 'another prompt'
+  act(() => $messages.set([source]))
+  expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(true)
+  expect(editor.textContent).toBe('riv')
+  await nextFrame()
+  expect(screen.queryByText('er walk')).not.toBeNull()
+  expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(false)
+  expect(editor.textContent).toBe('river walk')
+})
+
+it('keeps the hint without looking up history again on assistant deltas', async () => {
+  const { source } = await paintRiverHint()
+  const read = vi.spyOn($messages, 'get')
+  for (const text of ['a', 'ab', 'abc']) {
+    act(() => $messages.set([source, { id: 'reply', role: 'assistant', parts: [{ type: 'text', text }] }]))
+    await nextFrame()
+  }
+  expect(read).not.toHaveBeenCalled()
+  expect(screen.queryByText('er bend')).not.toBeNull()
+})
+
+it('keeps the hint without scanning history on a tapback or its confirmation', async () => {
+  const { source } = await paintRiverHint()
+  const extract = vi.spyOn(await import('@/lib/chat-messages'), 'chatMessageText')
+  const { promise, resolve } = Promise.withResolvers<{ reactions: []; row_id: number }>()
+  const request = vi.fn(() => promise)
+  vi.spyOn($gateway, 'get').mockReturnValue({ request } as unknown as HermesGateway)
+
+  let pending!: Promise<void>
+  act(() => {
+    pending = toggleMessageReaction(source, '👍', 'user', 'test-session')
+  })
+  await nextFrame()
+  expect($messages.get()[0]?.reactions).toHaveLength(1)
+  expect(extract).not.toHaveBeenCalled()
+
+  await act(async () => {
+    resolve({ reactions: [], row_id: 7 })
+    await pending
+  })
+  await nextFrame()
+  expect($messages.get()[0]?.rowId).toBe(7)
+  expect(extract).not.toHaveBeenCalled()
+  expect(screen.queryByText('er bend')).not.toBeNull()
+})
+
+it('rechecks an edit published with reactions even when the parts array is reused', async () => {
+  const { editor, source } = await paintRiverHint()
+  source.parts[0]!.text = 'another prompt'
+  act(() => $messages.set([{ ...source, reactions: [] }]))
+  await nextFrame()
+  expect(screen.queryByText('er bend')).toBeNull()
+  expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(true)
+})
+
+it('rechecks a prompt edit batched with a reaction on an assistant row', async () => {
+  const { editor, source } = await paintRiverHint()
+  const reply = { id: 'a', role: 'assistant', parts: [] } satisfies ChatMessage
+  $messages.set([source, reply])
+  await nextFrame()
+  const { updateMessageReactions } = await import('@/store/reaction-update')
+  act(() => {
+    batch(() => {
+      source.parts[0]!.text = 'another prompt'
+      $messages.set([source, reply])
+      updateMessageReactions(rows => rows.map(row => (row === reply ? { ...row, reactions: [] } : row)))
+    })
+  })
+  await nextFrame()
+  expect(screen.queryByText('er bend')).toBeNull()
+  expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(true)
+})
+
+it('keeps the hint on agent reactions to a live or persisted user message', async () => {
+  const { handleDesktopBridgeEvent } =
+    await import('@/app/session/hooks/use-message-stream/gateway-event/desktop-bridge')
+  await paintRiverHint()
+  const extract = vi.spyOn(await import('@/lib/chat-messages'), 'chatMessageText')
+  const event = {
+    event: { type: 'message.reaction', connectionId: 'local', profile: 'default' },
+    isActiveEvent: true,
+    fromActiveSource: () => true,
+    payload: { row_id: 42, role: 'user', reactions: [] }
+  } as unknown as Parameters<typeof handleDesktopBridgeEvent>[0]
+
+  for (let i = 0; i < 2; i++) {
+    const before = $messages.get()[0]
+    act(() => {
+      handleDesktopBridgeEvent(event)
+    })
+    await nextFrame()
+    expect($messages.get()[0]).not.toBe(before)
+    expect($messages.get()[0]?.rowId).toBe(42)
+    expect(extract).not.toHaveBeenCalled()
+  }
+  expect(screen.queryByText('er bend')).not.toBeNull()
+})
+
+it('rechecks a hint invalidated between lookup and paint', async () => {
+  vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList)
+  $messages.set([{ id: 'source', role: 'user', parts: [{ type: 'text', text: 'river bend' }] }])
+  render(<Composer gateway={autopredictGateway([])} />)
+  const editor = await typeDraft('rivx')
+  expect(screen.queryByText('er bend')).toBeNull()
+  editor.textContent = 'riv'
+  editor.ownerDocument.getSelection()!.collapse(editor.firstChild, 3)
+  editor.ownerDocument.dispatchEvent(new Event('selectionchange'))
+  await act(async () => {
+    await new Promise<void>(resolve => {
+      window.requestAnimationFrame(() => {
+        $messages.set([])
+        resolve()
+      })
+    })
+  })
+  await nextFrame()
+  expect(screen.queryByText('er bend')).toBeNull()
+  expect(editor.textContent).toBe('riv')
+})
 
 it('takes a painted suffix on Tab, then leaves the second Tab to move focus', async () => {
   const onBeforeAccept = vi.fn()

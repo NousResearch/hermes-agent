@@ -209,7 +209,8 @@ def _route_signature(args, existing: dict, is_update: bool) -> dict:
             sig_prefix = existing.get("signature_prefix", "")
         if isinstance(sig_prefix, str) and sig_prefix:
             sig_block["signature_prefix"] = sig_prefix
-        sig_block.update(_kept_text_options(args, existing, ("signature_key", "signature_timestamp_key")))
+        sig_block.update(_kept_text_options(
+            args, existing, ("signature_key", "signature_timestamp_key", "signature_payload")))
     return sig_block
 
 
@@ -267,11 +268,20 @@ def _subscribe_input_error(name: str, deliver: str, args=None) -> str | None:
     return None
 
 
-def _route_subscribe_config_error(name: str, route: dict) -> Optional[str]:
+_CUSTOM_SIGNATURE_OPTIONS = ("signature_header", "signature_encoding", "signature_prefix", "signature_key",
+                             "signature_timestamp_key", "signature_payload")
+
+
+def _route_subscribe_config_error(name: str, route: dict, requested) -> Optional[str]:
+    """``requested``: the CLI args or API body the route was built from."""
     from gateway.platforms.webhook import _custom_hmac_config_error, _event_type_config_error  # health: allow PLC0415 -- avoid importing gateway at CLI module load
     if route.get("signature") == "hmac-sha256":
         if custom_err := _custom_hmac_config_error(name, route):
             return custom_err
+    elif unused := [key for key in _CUSTOM_SIGNATURE_OPTIONS if getattr(requested, key, None)]:
+        # Saving without them would report success for a route that refuses every delivery.
+        return (f"{', '.join(unused)} only work with signature 'hmac-sha256', but this route uses "
+                f"{route.get('signature') or 'no pin'!r}. Set the signature to 'hmac-sha256' as well.")
     return _event_type_config_error(name, route)
 
 
@@ -326,7 +336,7 @@ def _cmd_subscribe(args):
         **_kept_text_options(args, existing, ("event_type_header", "event_type_path")),
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
-    if cfg_err := _route_subscribe_config_error(name, route):
+    if cfg_err := _route_subscribe_config_error(name, route, args):
         print(f"Error: {cfg_err}")
         return 1
 
@@ -553,7 +563,9 @@ def _test_signature_headers(scheme, secret: str, body: bytes, *, route: dict | N
         prefix = route.get("signature_prefix") or ""
         label, timestamp_label = route.get("signature_key"), route.get("signature_timestamp_key")
         timestamp = str(int(time.time()))
-        mac = hmac.new(secret.encode(), f"{timestamp}.".encode() + body if timestamp_label else body, hashlib.sha256)
+        from gateway.platforms.webhook import custom_signed_content  # health: allow PLC0415 -- avoid importing gateway at CLI module load
+        signed = custom_signed_content(route, timestamp, body) if timestamp_label else body
+        mac = hmac.new(secret.encode(), signed, hashlib.sha256)
         value = prefix + (base64.b64encode(mac.digest()).decode() if encoding == "base64" else mac.hexdigest())
         if label:
             value = (f"{timestamp_label}={timestamp}," if timestamp_label else "") + f"{label}={value}"

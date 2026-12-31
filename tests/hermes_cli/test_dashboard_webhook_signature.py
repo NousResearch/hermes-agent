@@ -71,6 +71,8 @@ def test_custom_hmac_dashboard_create_edit_and_validation(client):
         "name": "plain", "signature": "hmac-sha256", "signature_header": "X-Webhook-Signature",
     })
     assert r_v1.status_code == 400
+    r_no_pin = client.post("/api/webhooks", json={"name": "plain", "signature_header": "Plain-Request-Signature"})
+    assert r_no_pin.status_code == 400 and "hmac-sha256" in r_no_pin.json()["detail"]
 
     r_ok = client.post("/api/webhooks", json={
         "name": "plain",

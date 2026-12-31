@@ -203,3 +203,19 @@ async def test_labelled_signature_header_binds_its_timestamp():
     assert [await post(h) for h in refused] == [404] * len(refused)
     with pytest.raises(ValueError, match="signature_key"):
         _adapter({})._validate_route("r", {"secret": SECRET, **route, "signature_key": None})
+
+
+@pytest.mark.asyncio
+async def test_signature_payload_describes_what_the_provider_signs():
+    """Rootly signs the timestamp and the body with nothing between them."""
+    route = {"signature": "hmac-sha256", "signature_header": "X-Rootly-Signature",
+             "signature_key": "v1", "signature_timestamp_key": "t"}
+    now = int(time.time())
+    joined = {"X-Rootly-Signature": f"t={now},v1={_mac(str(now).encode() + BODY)}"}
+    dotted = {"X-Rootly-Signature": f"t={now},v1={_mac(f'{now}.'.encode() + BODY)}"}
+    assert await _post(_adapter(route), joined, "rootly") == 404
+    route["signature_payload"] = "{timestamp}{body}"
+    assert await _post(_adapter(route), dotted, "rootly") == 404
+    assert await _post(_adapter(route), joined, "rootly") == 202
+    with pytest.raises(ValueError, match="signature_payload"):
+        _adapter({})._validate_route("r", {"secret": SECRET, **route, "signature_payload": "{body}"})

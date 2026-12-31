@@ -174,7 +174,7 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
         "enabled": route.get("enabled", True) is not False,
     }
     for opt_key in ("signature_header", "signature_encoding", "signature_prefix",
-                    "signature_key", "signature_timestamp_key",
+                    "signature_key", "signature_timestamp_key", "signature_payload",
                     "event_type_header", "event_type_path"):
         if opt_key in route and route[opt_key] not in (None, ""):
             summary[opt_key] = route[opt_key]
@@ -219,34 +219,12 @@ async def enable_webhooks(profile: Optional[str] = None):
 
 
 def _dashboard_route_signature(body: WebhookCreate, expected: object) -> dict[str, Any]:
-    """The saved route's ``signature`` key and custom ``hmac-sha256`` parameters (#84265). An unpinned
-    route accepts every built-in scheme, so body-only GitHub/Linear MACs replay a captured V1 request;
-    new routes are pinned to generic. A re-POST replaces the record, so an omitted field keeps the
-    stored pin verbatim (even one the gateway refuses, like ``False``); an explicit pick replaces it."""
+    """The saved route's signature and event-type keys, by the rules ``hermes webhook subscribe`` uses. A re-POST
+    replaces the record, so an omitted field keeps the stored value (even a pin the gateway refuses, like ``False``)."""
     import hermes_cli.webhook as wh  # health: allow PLC0415 -- same lazy import as every route here
     existing = expected if isinstance(expected, dict) else {}
-    if body.signature is not None:
-        sig_block: dict[str, Any] = {"signature": body.signature}
-    elif not isinstance(expected, dict):
-        sig_block = {"signature": "generic"}
-    else:
-        sig_block = {"signature": existing["signature"]} if "signature" in existing else {}
-
-    if sig_block.get("signature") == "hmac-sha256":
-        sig_header = body.signature_header if body.signature_header is not None else existing.get("signature_header")
-        if isinstance(sig_header, str) and sig_header.strip():
-            sig_block["signature_header"] = sig_header.strip()
-        sig_encoding = (body.signature_encoding if body.signature_encoding is not None
-                        else existing.get("signature_encoding", "hex"))
-        if sig_encoding:
-            sig_block["signature_encoding"] = sig_encoding
-        sig_prefix = (body.signature_prefix if body.signature_prefix is not None
-                      else existing.get("signature_prefix", ""))
-        if isinstance(sig_prefix, str) and sig_prefix:
-            sig_block["signature_prefix"] = sig_prefix
-        sig_block.update(wh._kept_text_options(body, existing, ("signature_key", "signature_timestamp_key")))
-    sig_block.update(wh._kept_text_options(body, existing, ("event_type_header", "event_type_path")))
-    return sig_block
+    return {**wh._route_signature(body, existing, isinstance(expected, dict)),
+            **wh._kept_text_options(body, existing, ("event_type_header", "event_type_path"))}
 
 
 @router.post("/api/webhooks")
@@ -287,12 +265,8 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         **_dashboard_route_signature(body, expected),
     }
-    from gateway.platforms.webhook import _custom_hmac_config_error, _event_type_config_error
-    if route.get("signature") == "hmac-sha256":
-        if custom_err := _custom_hmac_config_error(name, route):
-            raise HTTPException(status_code=400, detail=custom_err)
-    if ev_err := _event_type_config_error(name, route):
-        raise HTTPException(status_code=400, detail=ev_err)
+    if cfg_err := wh._route_subscribe_config_error(name, route, body):
+        raise HTTPException(status_code=400, detail=cfg_err)
     if body.script and body.script.strip():
         route["script"] = body.script.strip()
     if body.deliver_only:

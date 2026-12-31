@@ -537,9 +537,9 @@ hermes webhook subscribe github-issues \
 
 This returns the webhook URL and a masked form of the auto-generated HMAC secret; the full secret is stored under the route's name in `~/.hermes/webhook_subscriptions.json` (pass `--secret` to choose your own). Configure your service to POST to that URL.
 
-New subscriptions are pinned to `--signature generic` (timestamp-bound V2 or Standard Webhooks) unless you pass `--signature github`, `gitlab` or `linear` for a provider that signs its own way. Updating an existing subscription keeps its pin. A dashboard re-save of an existing route that omits `signature` keeps its pin too (an explicit pick replaces it), and MCP event subscriptions are pinned to `generic` when first created.
+New subscriptions are pinned to `--signature generic` (timestamp-bound V2 or Standard Webhooks) unless you pass `--signature github`, `gitlab` or `linear` for a provider that signs its own way, or `hmac-sha256` for one with its own header (see [Custom signature headers](#custom-signature-headers)). Updating an existing subscription keeps its pin. A dashboard re-save of an existing route that omits `signature` keeps its pin too (an explicit pick replaces it), and MCP event subscriptions are pinned to `generic` when first created.
 
-The dashboard's **New subscription** form (web dashboard and desktop app) has the same choice as a **Signature** select, defaulting to `generic`; pick GitHub, GitLab or Linear for routes those services deliver to. Through the API, `POST /api/webhooks` takes an optional `signature` (`generic`, `github`, `gitlab` or `linear`; anything else is a `422`): a new route without it is pinned to `generic`, and a re-POST without it keeps the stored pin.
+The dashboard's **New subscription** form (web dashboard and desktop app) has the same choice as a **Signature** select, defaulting to `generic`; pick GitHub, GitLab or Linear for routes those services deliver to. Through the API, `POST /api/webhooks` takes an optional `signature` (`generic`, `github`, `gitlab`, `linear` or `hmac-sha256`; anything else is a `422`): a new route without it is pinned to `generic`, and a re-POST without it keeps the stored pin.
 
 ### List subscriptions
 
@@ -560,7 +560,7 @@ hermes webhook test github-issues
 hermes webhook test github-issues --payload '{"issue": {"number": 42, "title": "Test"}}'
 ```
 
-`test` signs the way the route's `signature` pin expects: `X-Hub-Signature-256` for `github`, `X-Gitlab-Token` for `gitlab`, `Linear-Signature` for `linear`, and `X-Webhook-Signature-V2` + `X-Webhook-Timestamp` for `generic` or unpinned routes. Without `--payload`, each run sends a body with a fresh random `id`, so repeated runs and re-tests after editing the route are new deliveries; a `--payload` body is sent as given (see [Idempotency](#idempotency)). Repeating the same `--payload` is the same delivery on a `github`, `gitlab` or `linear` route (and on a `generic` route within the same second), so it returns `duplicate`, or `503` once the route has been edited; change a field in the body, such as an `id`, to send a new delivery.
+`test` signs the way the route's `signature` pin expects: `X-Hub-Signature-256` for `github`, `X-Gitlab-Token` for `gitlab`, `Linear-Signature` for `linear`, the header you named for `hmac-sha256`, and `X-Webhook-Signature-V2` + `X-Webhook-Timestamp` for `generic` or unpinned routes. Without `--payload`, each run sends a body with a fresh random `id`, so repeated runs and re-tests after editing the route are new deliveries; a `--payload` body is sent as given (see [Idempotency](#idempotency)). Repeating the same `--payload` is the same delivery on a `github`, `gitlab` or `linear` route (and on a `generic` route within the same second), so it returns `duplicate`, or `503` once the route has been edited; change a field in the body, such as an `id`, to send a new delivery.
 
 ### How dynamic subscriptions work
 
@@ -679,6 +679,7 @@ Many providers sign with HMAC-SHA256 but use their own header name and layout. P
 | `signature_prefix` | `--signature-prefix` | Text before the digest, such as `sha256=` |
 | `signature_key` | `--signature-key` | The header is a `label=value,label=value` list and this label carries the digest. If the label appears more than once (secret rotation), any match is accepted |
 | `signature_timestamp_key` | `--signature-timestamp-key` | Label of the timestamp in that list. The provider signs `<timestamp>.<body>`, and deliveries more than 5 minutes off are refused |
+| `signature_payload` | `--signature-payload` | What the provider signs when it is not `{timestamp}.{body}`. Write `{timestamp}` and `{body}` once each |
 
 Settings for some common providers:
 
@@ -686,6 +687,7 @@ Settings for some common providers:
 |----------|--------------------|------------|
 | Buildkite | `X-Buildkite-Signature` | `signature_key: signature`, `signature_timestamp_key: timestamp`, `event_type_path: event` |
 | Stripe | `Stripe-Signature` | `signature_key: v1`, `signature_timestamp_key: t` |
+| Rootly | `X-Rootly-Signature` | `signature_key: v1`, `signature_timestamp_key: t`, `signature_payload: "{timestamp}{body}"`, `event_type_path: event.type` |
 | PagerDuty | `X-PagerDuty-Signature` | `signature_key: v1`, `event_type_path: event.event_type` |
 | Shopify | `X-Shopify-Hmac-Sha256` | `signature_encoding: base64`, `event_type_header: X-Shopify-Topic` |
 | Notion | `X-Notion-Signature` | `signature_prefix: "sha256="` |
@@ -702,6 +704,8 @@ hermes webhook subscribe builds \
 ```
 
 Use the provider's own signing secret as the route's secret. Custom headers are set in `config.yaml`, with `hermes webhook subscribe`, or through `POST /api/webhooks` (same key names); the **New subscription** forms do not offer them yet. In Buildkite, choose the HMAC signature option for the webhook token. The route accepts only the header you name.
+
+A provider's signature does not cover `event_type_header`, so someone who captured a delivery could resend it under another event name. Two events with the same body also count as one delivery. When the event name is in the body, use `event_type_path`; otherwise give each event its own route.
 
 ### Secret is required
 

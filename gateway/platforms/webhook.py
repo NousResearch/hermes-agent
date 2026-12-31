@@ -241,13 +241,26 @@ def _custom_hmac_config_error(name: str, route: dict) -> Optional[str]:
     # A timestamp nobody signs protects nothing, so it is only read next to a labelled signature.
     if route.get("signature_timestamp_key") and route.get("signature_key") in (None, route["signature_timestamp_key"]):
         return f"[webhook] Route '{name}' sets signature_timestamp_key and needs a different signature_key beside it."
+    layout = route.get("signature_payload")
+    if layout is not None and not (route.get("signature_timestamp_key") and isinstance(layout, str)
+                                   and layout.count("{timestamp}") == layout.count("{body}") == 1):
+        return (f"[webhook] Route '{name}' has invalid signature_payload {layout!r}; expected what the provider signs, "
+                f"with {{timestamp}} and {{body}} once each, on a route that sets signature_timestamp_key.")
     return None
+
+
+def custom_signed_content(route: dict, timestamp: str, body: bytes) -> bytes:
+    """The bytes an ``hmac-sha256`` provider signs; the body goes in last, so its own braces stay text."""
+    layout = (route.get("signature_payload") or "{timestamp}.{body}").replace("{timestamp}", timestamp)
+    before, after = layout.split("{body}")
+    return before.encode() + body + after.encode()
 
 
 def _custom_hmac_valid(route: dict, route_name: str, raw: str, body: bytes, secret: str) -> bool:
     """Check a pinned ``hmac-sha256`` header. The header is the bare digest, or with ``signature_key`` a
     ``label=value,label=value`` list (several signatures while a secret rotates: any may match). With
-    ``signature_timestamp_key`` the signed content is ``<timestamp>.<body>`` and the timestamp must be fresh."""
+    ``signature_timestamp_key`` the signed content is ``signature_payload`` (default ``{timestamp}.{body}``)
+    and the timestamp must be fresh."""
     digests, signed = [raw], body
     if label := route.get("signature_key"):
         parts = [(k.strip(), v.strip()) for k, _, v in (chunk.partition("=") for chunk in raw.split(","))]
@@ -260,7 +273,7 @@ def _custom_hmac_valid(route: dict, route_name: str, raw: str, body: bytes, secr
             if not _timestamp_fresh(
                     timestamp, "[webhook] Route '%s' signature timestamp outside replay window", route_name):
                 return False
-            signed = timestamp.encode() + b"." + body
+            signed = custom_signed_content(route, timestamp, body)
     if prefix := route.get("signature_prefix") or "":
         digests = [d[len(prefix):].strip() for d in digests if d[:len(prefix)].lower() == prefix.lower()]
     if route.get("signature_encoding", "hex") == "base64":

@@ -140,6 +140,8 @@ async def test_webhook_test_default_body_is_distinct_across_runs_and_route_edits
     {"signature_header": "X-Shopify-Hmac-Sha256", "signature_encoding": "base64", "event_type_header": "X-Shopify-Topic"},
     {"signature_header": "X-Notion-Signature", "signature_prefix": "sha256=", "event_type_path": "event.type"},
     {"signature_header": "Stripe-Signature", "signature_key": "v1", "signature_timestamp_key": "t"},
+    {"signature_header": "X-Rootly-Signature", "signature_key": "v1", "signature_timestamp_key": "t",
+     "signature_payload": "{timestamp}{body}"},
 ])
 def test_custom_hmac_subscribe_update_and_test_signing(monkeypatch, extra_args):
     assert webhook_command(_args(signature="hmac-sha256", **extra_args)) is None
@@ -154,4 +156,12 @@ def test_custom_hmac_subscribe_update_and_test_signing(monkeypatch, extra_args):
 def test_custom_hmac_rejects_missing_or_v1_header():
     assert webhook_command(_args(signature="hmac-sha256")) == 1
     assert webhook_command(_args(signature="hmac-sha256", signature_header="X-Webhook-Signature")) == 1
+    assert "hook" not in _load_subscriptions()
+
+
+@pytest.mark.parametrize("pin", [None, "github"])
+def test_custom_signature_options_without_the_custom_pin_are_refused(capsys, pin):
+    """Saving the route without them reported success, then every delivery got a 404."""
+    assert webhook_command(_args(signature=pin, signature_header="X-Buildkite-Signature", signature_key="signature")) == 1
+    assert "hmac-sha256" in capsys.readouterr().out
     assert "hook" not in _load_subscriptions()

@@ -53,6 +53,10 @@ def build_webhook_parser(subparsers, *, cmd_webhook: Callable) -> None:
         help="With --signature-key: label of the timestamp signed as '<timestamp>.<body>'; deliveries more "
         "than 5 minutes off are refused (Buildkite: timestamp; Stripe: t).")
     wh_sub.add_argument(
+        "--signature-payload", dest="signature_payload", default=None, metavar="TEMPLATE",
+        help="With --signature-timestamp-key: what the provider signs, when it is not '{timestamp}.{body}' "
+        "(Rootly: '{timestamp}{body}').")
+    wh_sub.add_argument(
         "--event-type-header", dest="event_type_header", default=None, metavar="HEADER",
         help="Optional HTTP header carrying the event type for --events matching (e.g. X-Shopify-Topic).")
     wh_sub.add_argument(

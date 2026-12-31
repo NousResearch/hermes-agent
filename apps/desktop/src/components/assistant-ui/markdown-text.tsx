@@ -477,6 +477,19 @@ export function MarkdownImage(props: ComponentProps<'img'>) {
 
   const kind = rawSrc ? mediaKind(rawSrc) : 'file'
 
+  // Assistant-authored remote media is untrusted content. Rendering it as an
+  // <img>, <video>, or <audio> causes the renderer to fetch the URL merely by
+  // displaying a reply, which lets prompt-injected text exfiltrate data without
+  // a click. Keep the explicit-open affordance while retaining automatic
+  // previews for local and tool-produced media.
+  if (/^https?:\/\//i.test(rawSrc)) {
+    // PrettyLink trims the label and fetches the page title when it comes up
+    // empty, so a whitespace-only alt would still make the renderer contact
+    // the remote host. Trim here and fall back to a fixed label.
+    const label = String(props.alt ?? '').trim() || 'Open media'
+    return <PrettyLink fallbackLabel={label} href={normalizeExternalUrl(rawSrc)} />
+  }
+
   if (kind === 'video' || kind === 'audio') {
     return <MediaAttachment path={rawSrc} />
   }

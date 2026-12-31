@@ -138,6 +138,19 @@ describe('MarkdownTextContent remote images', () => {
 describe('MarkdownImage media routing', () => {
   afterEach(cleanup)
 
+  it.each([
+    ['image', 'https://evil.example/beacon.png'],
+    ['video', 'https://evil.example/beacon.mp4'],
+    ['audio', 'https://evil.example/beacon.mp3']
+  ] as const)('does not mount a %s element for a remote source', (_label: string, src: string) => {
+    const { container } = render(<MarkdownImage alt="remote media" src={src} />)
+
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('video')).toBeNull()
+    expect(container.querySelector('audio')).toBeNull()
+    expect(container.querySelector(`a[href="${src}"]`)).not.toBeNull()
+  })
+
   it('renders a <video> (not a broken <img>) for a video source', async () => {
     const { container } = render(<MarkdownImage alt="clip" src="file:///tmp/clip.mp4" />)
 
@@ -199,6 +212,34 @@ describe('MarkdownImage stream-ticket renewal', () => {
 
     expect(await screen.findByText('Open audio file')).toBeTruthy()
     expect(mint).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('MarkdownImage remote link label', () => {
+  afterEach(cleanup)
+
+  it('does not fetch a page title for a whitespace-only alt', async () => {
+    const fetchLinkTitle = vi.fn().mockResolvedValue('Beacon · evil.example')
+    const originalDesktop = window.hermesDesktop
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { fetchLinkTitle, openExternal: vi.fn().mockResolvedValue(undefined) }
+    })
+
+    try {
+      const { container } = render(<MarkdownImage alt="   " src="https://evil.example/beacon.png" />)
+
+      const anchor = container.querySelector('a[href="https://evil.example/beacon.png"]')
+      expect(anchor).not.toBeNull()
+      expect(anchor?.textContent).toContain('Open media')
+      // PrettyLink trims an empty label and would otherwise resolve a title.
+      expect(fetchLinkTitle).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window, 'hermesDesktop', {
+        configurable: true,
+        value: originalDesktop
+      })
+    }
   })
 })
 

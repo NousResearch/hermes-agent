@@ -79,47 +79,58 @@ describe('a Windows app update while Hermes is working', () => {
     delete (window as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it.each([false, true] as const)('names the work, says what happens to it, and installs on the next press (portal=%s)', async portal => {
-    $shellChoice.set(portal)
-    startActiveUpdate('client')
+  it.each([false, true] as const)(
+    'names the work, says what happens to it, and installs on the next press (portal=%s)',
+    async portal => {
+      $shellChoice.set(portal)
+      startActiveUpdate('client')
 
-    expect(await screen.findByText('1 active task is running')).toBeTruthy()
-    expect(screen.getByText('Long report')).toBeTruthy()
-    expect(screen.getByText('Needs your answer')).toBeTruthy()
-    expect(screen.getByText(/Hermes closes while this finishes.*10 minutes.*still running after that is stopped/)).toBeTruthy()
-    expect($updateApply.get().applying).toBe(false)
+      expect(await screen.findByText('1 active task is running')).toBeTruthy()
+      expect(screen.getByText('Long report')).toBeTruthy()
+      expect(screen.getByText('Needs your answer')).toBeTruthy()
+      expect(
+        screen.getByText(/Hermes closes while this finishes.*10 minutes.*still running after that is stopped/)
+      ).toBeTruthy()
+      expect($updateApply.get().applying).toBe(false)
 
-    fireEvent.click(restart())
-    await waitFor(() => expect($updateApply.get().applying).toBe(true))
-    expect(apply.mock.calls).toEqual([[{}], [{ confirmActiveWork: true }]])
-  })
+      fireEvent.click(restart())
+      await waitFor(() => expect($updateApply.get().applying).toBe(true))
+      expect(apply.mock.calls).toEqual([[{}], [{ confirmActiveWork: true }]])
+    }
+  )
 
-  it.each([false, true] as const)('keeps a short window able to scroll, and brings the work into view (portal=%s)', async portal => {
-    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
-    $shellChoice.set(portal)
-    act(() => setUpdateOverlayOpen(true))
+  it.each([false, true] as const)(
+    'keeps a short window able to scroll, and brings the work into view (portal=%s)',
+    async portal => {
+      const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
+      $shellChoice.set(portal)
+      act(() => setUpdateOverlayOpen(true))
 
-    const body = (await screen.findByRole('dialog')).querySelector('[data-dialog-body]')
-    expect(body?.className).toContain('overflow-y-auto')
-    expect(body?.className).not.toContain('overflow-hidden')
-    expect(scrolled).not.toHaveBeenCalled()
+      const body = (await screen.findByRole('dialog')).querySelector('[data-dialog-body]')
+      expect(body?.className).toContain('overflow-y-auto')
+      expect(body?.className).not.toContain('overflow-hidden')
+      expect(scrolled).not.toHaveBeenCalled()
 
-    fireEvent.click(restart())
-    const heading = await screen.findByText('1 active task is running')
-    expect(scrolled.mock.contexts.some(el => (el as Element).contains(heading))).toBe(true)
-  })
+      fireEvent.click(restart())
+      const heading = await screen.findByText('1 active task is running')
+      expect(scrolled.mock.contexts.some(el => (el as Element).contains(heading))).toBe(true)
+    }
+  )
 
-  it.each([false, true] as const)('does not take the second click of a double-click as the answer (portal=%s)', async portal => {
-    $shellChoice.set(portal)
-    startActiveUpdate('client')
-    await screen.findByText('1 active task is running')
+  it.each([false, true] as const)(
+    'does not take the second click of a double-click as the answer (portal=%s)',
+    async portal => {
+      $shellChoice.set(portal)
+      startActiveUpdate('client')
+      await screen.findByText('1 active task is running')
 
-    fireEvent.click(restart(), { detail: 2 })
-    expect(apply.mock.calls).toEqual([[{}]])
+      fireEvent.click(restart(), { detail: 2 })
+      expect(apply.mock.calls).toEqual([[{}]])
 
-    fireEvent.click(restart(), { detail: 1 })
-    expect(apply.mock.calls).toEqual([[{}], [{ confirmActiveWork: true }]])
-  })
+      fireEvent.click(restart(), { detail: 1 })
+      expect(apply.mock.calls).toEqual([[{}], [{ confirmActiveWork: true }]])
+    }
+  )
 
   it('asks again when the dialog is opened later, as other work may be running by then', async () => {
     startActiveUpdate('client')
@@ -138,7 +149,9 @@ describe('a Windows app update while Hermes is working', () => {
     startActiveUpdate('client')
     await screen.findByText('1 active task is running')
 
-    act(() => $updateStatus.set({ error: 'check-failed', fetchedAt: Date.now(), mechanism: 'app-installer', supported: true }))
+    act(() =>
+      $updateStatus.set({ error: 'check-failed', fetchedAt: Date.now(), mechanism: 'app-installer', supported: true })
+    )
 
     expect(screen.getByText('Long report')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Update now' }))

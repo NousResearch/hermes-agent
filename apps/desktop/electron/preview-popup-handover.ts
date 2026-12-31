@@ -44,5 +44,8 @@ export function watchPopupHandover(popup: WebContents, move: (url: string) => vo
 function sameAddress(a: string, b: string): boolean {
   const [left, right] = [a, b].map(url => URL.parse(url))
 
-  return Boolean(left && right) && left!.origin + left!.pathname + left!.search === right!.origin + right!.pathname + right!.search
+  return (
+    Boolean(left && right) &&
+    left!.origin + left!.pathname + left!.search === right!.origin + right!.pathname + right!.search
+  )
 }

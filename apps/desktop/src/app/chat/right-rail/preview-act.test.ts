@@ -1223,7 +1223,9 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     cleanups.push(registerPreviewInput(tabId, { focus, send }))
 
     try {
-      expect(await actOnActivePreview({ kind: 'type', selector: '#answer', text: 'hi' })).toMatchObject({ success: true })
+      expect(await actOnActivePreview({ kind: 'type', selector: '#answer', text: 'hi' })).toMatchObject({
+        success: true
+      })
 
       // A key press is not preceded by a click: the field gets the focus back.
       arrived = false
@@ -1265,7 +1267,14 @@ describe('actOnActivePreview (drive_preview tool)', () => {
           }
         }
 
-        return JSON.stringify({ acted: 'x', elements, focused: true, point: { x: 1, y: 1 }, success: true, tag: 'INPUT' })
+        return JSON.stringify({
+          acted: 'x',
+          elements,
+          focused: true,
+          point: { x: 1, y: 1 },
+          success: true,
+          tag: 'INPUT'
+        })
       })
     )
     markPreviewDocumentReady(tabId)

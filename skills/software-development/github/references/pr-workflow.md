@@ -249,6 +249,30 @@ command that remains; do not push a rewritten branch and report it
 afterwards. Use `--force-with-lease` so a concurrent push to the same
 branch is not silently overwritten.
 
+**THE LEASE ONLY BINDS IN ONE SPELLING: `--force-with-lease=<ref>:<sha>`
+WITH AN `=` AND A QUALIFIED REFNAME.** Two silent traps hide here, and
+both fail loudly in the wrong way.
+
+*Missing the `=` turns the lease value into a REPOSITORY NAME.*
+`git push --force-with-lease <remote>/<branch>:<sha> <remote> <refspec>`
+makes git read `<remote>/<branch>:<sha>` as the URL to push to, and it
+dies with `does not appear to be a git repository` — an error about the
+REMOTE, which sends you hunting for SSH keys or access rights when the
+real mistake is one character in the flag.
+
+*An unqualified refname leaves the lease UNBOUND.* With
+`--force-with-lease=<remote>/<branch>:<sha>` the expect-value is not
+checked: git pushes anyway, so a branch someone else moved in the
+meantime is overwritten and the lease you thought you had protects
+nothing. Only the fully qualified `--force-with-lease=refs/heads/<branch>:<sha>`
+binds. Verify it before trusting it: push the same command twice with a
+deliberately WRONG sha and confirm the second attempt is refused with
+`stale info`. A lease that accepts a wrong sha is not a lease.
+
+Read the expect-value as the sha you last saw on the REMOTE, not as the
+local head: the two differ exactly when the branch was rewritten, which
+is the case a lease exists to protect.
+
 ### Rebasing an Open PR Onto a Moved Base
 
 A PR left open long enough for the base to move carries a diff the

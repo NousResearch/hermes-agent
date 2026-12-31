@@ -1,0 +1,19 @@
+name: pinnacle-fanduel-esports-odds
+title: "Sports Odds API: Pinnacle, FanDuel & Esports"
+repo: https://github.com/Pinnwire-Pinnacle-Odds-API/pinnwire-mcp
+sha: 96250490cc79ac90956c702a94babd537e7647f1
+subdir: hermes-plugin
+description: "Sports odds API for Hermes: Pinnacle odds with 1–19 ms measured API latency (PinnWire, near our server), plus FanDuel odds and esports odds, in one plugin with no key or sign-up. Odds data only: not a bookmaker, takes no bets, and not affiliated with Pinnacle or FanDuel. Pinnacle prices for 13 sports with price drops and no-vig fair prices; FanDuel price moves and market counts, with the full board and player props on your own free key (FanLine Wire); CS2, League of Legends, Dota 2 and Valorant odds with no-vig probabilities (OddiseusWire). Every tool is read-only. The no-key allowance is per service and shared by all Hermes users (5 calls a minute, 42 an hour, 1,000 a day); a free personal key from each service's website gives 100 requests a day of your own. Disclosure — the same team runs all three services and maintains this plugin. It connects to three hosted MCP servers, pinnwire.com, api.fanlinewire.com and oddiwire.com, and sends each one only its own tool names and the arguments the agent picks (sport, team, event ids, market, limits), using a public, rate-limited demo key that ships in the package. A personal key is configured per server and goes only to that server. No tool takes an email address or creates an account; sign-up is on the websites only. The tool lists are served live by those servers and are not covered by the pinned commit. No code, local files, background processes or telemetry."
+maintainer: Pinnwire-Pinnacle-Odds-API
+tier: community
+category: tools
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/Pinnwire-Pinnacle-Odds-API/pinnwire-mcp/blob/96250490cc79ac90956c702a94babd537e7647f1/hermes-plugin/README.md
+version: "1.1.0"
+image: https://raw.githubusercontent.com/Pinnwire-Pinnacle-Odds-API/pinnwire-mcp/96250490cc79ac90956c702a94babd537e7647f1/hermes-plugin/docs/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

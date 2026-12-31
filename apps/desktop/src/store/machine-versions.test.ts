@@ -93,26 +93,29 @@ describe('each machine reports its own version', () => {
     })
   })
 
-  it.each(['managed-runtime', 'docker'])('knows a container (%s) only while its own backend says so', async install_method => {
-    checkHermesUpdate.mockResolvedValueOnce(check({ behind: null, can_apply: false, install_method }))
-    await expect(refreshMachineVersion(row(install_method), { sleep: noSleep })).resolves.toMatchObject({
-      behind: false,
-      checked: false,
-      unchecked: 'container',
-      updatable: false
-    })
+  it.each(['managed-runtime', 'docker'])(
+    'knows a container (%s) only while its own backend says so',
+    async install_method => {
+      checkHermesUpdate.mockResolvedValueOnce(check({ behind: null, can_apply: false, install_method }))
+      await expect(refreshMachineVersion(row(install_method), { sleep: noSleep })).resolves.toMatchObject({
+        behind: false,
+        checked: false,
+        unchecked: 'container',
+        updatable: false
+      })
 
-    for (const other of [
-      check({ behind: null }),
-      check({ behind: null, can_apply: false, install_method: 'apt' }),
-      check({ behind: null, can_apply: false, install_method: undefined }),
-      check()
-    ]) {
-      checkHermesUpdate.mockResolvedValueOnce(other)
-      await refreshMachineVersion(row(install_method), { sleep: noSleep })
-      expect($machineVersions.get()[install_method]).not.toHaveProperty('unchecked')
+      for (const other of [
+        check({ behind: null }),
+        check({ behind: null, can_apply: false, install_method: 'apt' }),
+        check({ behind: null, can_apply: false, install_method: undefined }),
+        check()
+      ]) {
+        checkHermesUpdate.mockResolvedValueOnce(other)
+        await refreshMachineVersion(row(install_method), { sleep: noSleep })
+        expect($machineVersions.get()[install_method]).not.toHaveProperty('unchecked')
+      }
     }
-  })
+  )
 
   it('asks the machine itself, through its own connection, and degrades to unknown after bounded retries', async () => {
     checkHermesUpdate.mockRejectedValue(new Error('offline'))

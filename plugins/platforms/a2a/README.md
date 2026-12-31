@@ -21,6 +21,8 @@ gateway:
         port: 9900
 
 # peers you want to call (outbound):
+# Each a2a_agents value must be a nested object with a url field.
+# A flat `researcher: http://localhost:9999` string is rejected.
 a2a_agents:
   researcher:
     url: "http://localhost:9999"

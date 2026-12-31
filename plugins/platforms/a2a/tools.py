@@ -32,7 +32,44 @@ def _load_config() -> dict:
 
 
 def _configured_peers() -> dict:
-    return _load_config().get("a2a_agents") or {}
+    peers = _load_config().get("a2a_agents") or {}
+    return peers if isinstance(peers, dict) else {}
+
+
+def _a2a_agents_entry_error(name: str, entry: Any) -> Optional[str]:
+    """Reject flat-string (or otherwise non-object) ``a2a_agents`` values.
+
+    ``_peer_from_entry`` calls ``entry.get(...)`` and raises ``AttributeError``
+    on ``name: https://...``. Fail with an explicit nested-object error instead.
+    """
+    peer = (name or "").strip() or "<peer>"
+    if isinstance(entry, str):
+        url = entry.strip() or "https://peer.example"
+        return (
+            f"Error: a2a_agents.{peer} is a flat URL string. "
+            "Each peer must be a nested object with a url field, for example:\n"
+            f"a2a_agents:\n  {peer}:\n    url: {url}"
+        )
+    if entry is not None and not isinstance(entry, dict):
+        return (
+            f"Error: a2a_agents.{peer} must be a nested object with a url field, "
+            f"got {type(entry).__name__}."
+        )
+    return None
+
+
+def _first_a2a_agents_config_error() -> Optional[str]:
+    """Return the first invalid ``a2a_agents`` entry, if any."""
+    raw = _load_config().get("a2a_agents") or {}
+    if raw and not isinstance(raw, dict):
+        return (
+            "Error: a2a_agents must be a mapping of peer names to nested "
+            "objects with a url field."
+        )
+    for name, entry in _configured_peers().items():
+        if err := _a2a_agents_entry_error(str(name), entry):
+            return err
+    return None
 
 
 def _peer_from_entry(entry: dict, **extra: Any) -> dict:
@@ -44,8 +81,21 @@ def _resolve_peer(agent: str) -> Optional[dict]:
     """Peer name -> {url, auth, timeout, capabilities, tenant}, or treat ``agent`` as a URL."""
     if agent.startswith(("http://", "https://")):
         return {"url": agent, "auth": {}, "timeout": _DEFAULT_TIMEOUT, "capabilities": []}
-    entry = _configured_peers().get(agent)
-    return _peer_from_entry(entry, capabilities=entry.get("capabilities", []) or []) if entry else None
+    raw = _load_config().get("a2a_agents") or {}
+    if raw and not isinstance(raw, dict):
+        raise ValueError(
+            "Error: a2a_agents must be a mapping of peer names to nested "
+            "objects with a url field."
+        )
+    peers = _configured_peers()
+    if agent not in peers:
+        return None
+    entry = peers[agent]
+    if err := _a2a_agents_entry_error(agent, entry):
+        raise ValueError(err)
+    if not entry:
+        return None
+    return _peer_from_entry(entry, capabilities=entry.get("capabilities", []) or [])
 
 
 def _auth_header(auth: dict) -> dict:
@@ -215,7 +265,10 @@ def a2a_call(args: dict, **_: Any) -> str:
     context_id = str(args.get("context_id") or args.get("contextId") or "").strip()
     if not agent or not message:
         return "Error: both 'agent' and 'message' are required."
-    peer = _resolve_peer(agent)
+    try:
+        peer = _resolve_peer(agent)
+    except ValueError as e:
+        return str(e)
     if not peer or not peer.get("url"):
         return f"Error: unknown agent '{agent}'. Configure it under 'a2a_agents' in config.yaml or pass a full http(s):// URL."
     try:
@@ -236,13 +289,24 @@ def a2a_call(args: dict, **_: Any) -> str:
 
 def a2a_list(args: dict | None = None, **_: Any) -> str:
     """List configured A2A peers, persisted conversations, and metrics."""
+    raw_peers = _load_config().get("a2a_agents") or {}
     peers = _configured_peers()
     lines = []
-    if peers:
+    if raw_peers and not isinstance(raw_peers, dict):
+        lines.append(
+            "Error: a2a_agents must be a mapping of peer names to nested "
+            "objects with a url field."
+        )
+    elif peers:
         lines.append(f"Configured peers ({len(peers)}):")
         for name, entry in peers.items():
+            if err := _a2a_agents_entry_error(str(name), entry):
+                lines.append(f"  - {name}: {err}")
+                continue
             caps = entry.get("capabilities", [])
-            lines.append(f"  - {name}: {entry.get('url', '?')} (auth: {(entry.get('auth') or {}).get('type', 'none')})"
+            auth = entry.get("auth") or {}
+            auth_type = auth.get("type", "none") if isinstance(auth, dict) else "none"
+            lines.append(f"  - {name}: {entry.get('url', '?')} (auth: {auth_type})"
                          + (f" caps: {', '.join(caps)}" if caps else ""))
     else:
         lines.append("No peers configured. Add them under 'a2a_agents' in config.yaml.")
@@ -276,8 +340,14 @@ def a2a_history(args: dict, **_: Any) -> str:
 
 def _match_peers_by_capability(capability: str) -> list[tuple[str, dict]]:
     """Configured peers that advertise the capability ('*' matches all)."""
-    return [(name, entry) for name, entry in _configured_peers().items()
-            if capability in (entry.get("capabilities", []) or []) or capability == "*"]
+    matches: list[tuple[str, dict]] = []
+    for name, entry in _configured_peers().items():
+        if not isinstance(entry, dict):
+            continue
+        caps = entry.get("capabilities", []) or []
+        if capability in caps or capability == "*":
+            matches.append((name, entry))
+    return matches
 
 
 def _call_peer_sync(agent_name: str, peer_entry: dict, message: str, context_id: str = "") -> tuple[str, str]:
@@ -301,6 +371,8 @@ def a2a_orchestrate(args: dict, **_: Any) -> str:
         return "Error: 'message' is required."
     if not capability:
         return "Error: 'capability' is required (or use '*' for all peers)."
+    if err := _first_a2a_agents_config_error():
+        return err
     if not (matches := _match_peers_by_capability(capability)):
         return f"Error: no configured peers advertise capability '{capability}'."
     results: list[tuple[str, str]] = []

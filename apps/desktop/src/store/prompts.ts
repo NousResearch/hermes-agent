@@ -6,7 +6,7 @@ import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } fro
 import { scheduleSelection } from './schedule-selection'
 import { respondToServerRequest } from './server-requests'
 import { $activeSessionId } from './session'
-import { setSessionsWaitingOnCard } from './session-card-wait'
+import { $userRequest, setSessionsWaitingOnCard } from './session-card-wait'
 import { ambientRequestFor } from './session-gone-latch'
 import { requestForOwnedSession } from './session-states'
 
@@ -596,6 +596,10 @@ export async function receiveApprovalRequest(gateway: ApprovalGateway | null, re
   }
 
   setApprovalRequest(request)
+
+  if (!current && request.sessionId) {
+    $userRequest.set({ sessionId: request.sessionId })
+  }
 
   if (gateway && request.requestId && request.sessionId) {
     try {

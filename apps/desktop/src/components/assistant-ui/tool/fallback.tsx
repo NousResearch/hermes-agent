@@ -49,6 +49,7 @@ import { useI18n } from '@/i18n'
 import { connectorCalls, mcpTargets } from '@/lib/connector-tools'
 import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } from '@/lib/external-link'
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
+import { parseExactJson } from '@/lib/json-precision'
 import { keepsWhenWorkFolded } from '@/lib/tool-render-class'
 import { toolResultRecord } from '@/lib/tool-result-metadata'
 import { toolInputEntries, type ToolInputEntry, toolPrimaryTarget, toolServiceSubject } from '@/lib/tool-service-logo'
@@ -88,6 +89,7 @@ import {
   isCardTool,
   isFileEditTool,
   isPreviewableTarget,
+  isSilentTool,
   looksRedundant,
   parseMaybeObject,
   type SearchResultRow,
@@ -102,6 +104,7 @@ import {
 } from './fallback-model'
 import { MAX_TOOL_RENDER_CHARS } from './fallback-model/format'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
+import { ToolRunTrail } from './run-trail'
 import {
   ToolOutputPreviewBar,
   type ToolOutputPreviewCopy,
@@ -215,9 +218,7 @@ function prettyTechnicalValue(value: unknown): string {
     }
 
     try {
-      const parsed = JSON.parse(value)
-
-      return parsed && typeof parsed === 'object' ? JSON.stringify(parsed, null, 2) : value
+      return JSON.stringify(parseExactJson(value), null, 2)
     } catch {
       return value
     }
@@ -405,7 +406,7 @@ function ToolTargetHint({ target, title }: { target: null | string; title: strin
 
   return (
     <span
-      className="min-w-0 max-w-44 shrink truncate text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] text-(--ui-text-secondary)"
+      className="min-w-0 max-w-44 shrink truncate text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-(--conversation-line-height) text-(--ui-text-secondary)"
       data-slot="tool-target"
       title={target}
     >
@@ -804,7 +805,10 @@ function ToolEntry({ part }: ToolEntryProps) {
   // what's painted, so the row's Copy button still yields the full output.
   // When the row still holds a server-truncated preview, Copy fetches the full
   // row on demand so the user never copies a clipped snippet.
-  const copyAction = useMemo(() => (open ? toolCopyPayload(stablePart, view) : { label: '', text: '' }), [open, stablePart, view])
+  const copyAction = useMemo(
+    () => (open ? toolCopyPayload(stablePart, view) : { label: '', text: '' }),
+    [open, stablePart, view]
+  )
   const copyText = useMemo(
     () => (open ? preview.resolveCopyText(stablePart, copyAction.text) : () => Promise.resolve('')),
     [copyAction.text, open, preview, stablePart]
@@ -1468,17 +1472,48 @@ function ToolRunHeader({
   )
 }
 
+const EMPTY_IDS: readonly string[] = []
+
 interface ToolRunState {
   approvalActivity: boolean
   completedAt?: number
   count: number
   /** Disclosure id of each row in the run, so the run can tell when one is open. */
   entryIds: readonly string[]
+  hasHiddenRunning: boolean
+  inlineDiffIds: readonly string[]
   key: string
   live: boolean
+  silentFlags: readonly boolean[]
   startedAt?: number
   summary: string
   userDevice: boolean
+}
+
+function toolRunTrailMeta(tools: readonly ToolPart[], entryIds: readonly string[]) {
+  const silentFlags = tools.map(tool => isSilentTool(tool.toolName) && !tool.isError)
+  const visibleRunningIndices: number[] = []
+  let visibleCount = 0
+
+  for (let index = 0; index < tools.length; index++) {
+    if (silentFlags[index]) {
+      continue
+    }
+
+    if (tools[index].result === undefined) {
+      visibleRunningIndices.push(visibleCount)
+    }
+
+    visibleCount += 1
+  }
+
+  const cutoff = Math.max(0, visibleCount - 2)
+  const hasHiddenRunning = visibleRunningIndices.some(visibleIndex => visibleIndex < cutoff)
+  const inlineDiffIds = tools.flatMap((tool, index) =>
+    inlineDiffFromResult(toolResultRecord(tool)) ? [entryIds[index]] : []
+  )
+
+  return { hasHiddenRunning, inlineDiffIds, silentFlags }
 }
 
 // assistant-ui compares selector results with `Object.is` and calls the
@@ -1528,6 +1563,9 @@ function useToolRun(startIndex: number, endIndex: number): ToolRunState {
       })
 
     if (cache.current?.signature !== signature || !sameInputs) {
+      const entryIds = tools.map(tool => toolEntryDisclosureId(state.message.id, tool))
+      const { hasHiddenRunning, inlineDiffIds, silentFlags } = toolRunTrailMeta(timelineTools, entryIds)
+
       cache.current = {
         signature,
         tools: timelineTools,
@@ -1543,9 +1581,12 @@ function useToolRun(startIndex: number, endIndex: number): ToolRunState {
           ),
           count: tools.length,
           approvalActivity: tools.length > 0 && tools.every(isApprovalActivity),
-          entryIds: tools.map(tool => toolEntryDisclosureId(state.message.id, tool)),
+          entryIds,
+          hasHiddenRunning,
+          inlineDiffIds,
           key: `${state.message.id}:${tools[0]?.toolCallId ?? ''}`,
           live,
+          silentFlags,
           startedAt: timelineTools.reduce<number | undefined>(
             (earliest, tool) =>
               tool.timestamp === undefined
@@ -1563,6 +1604,27 @@ function useToolRun(startIndex: number, endIndex: number): ToolRunState {
 
     return cache.current.value
   })
+}
+
+function selectTurnRunning(state: {
+  message: { id: string; status?: { type?: string } }
+  thread: { isRunning?: boolean; messages: readonly { id: string; role: string; status?: { type?: string } }[] }
+}): boolean {
+  if (state.message.status?.type === 'running') {
+    return true
+  }
+
+  if (!isCurrentTurnMessage(state.thread.messages, state.message.id)) {
+    return false
+  }
+
+  if (state.thread.isRunning) {
+    return true
+  }
+
+  return state.thread.messages.some(
+    message => message.status?.type === 'running' && isCurrentTurnMessage(state.thread.messages, message.id)
+  )
 }
 
 /**
@@ -1585,11 +1647,23 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   startIndex
 }) => {
   const messageRunning = useAuiState(selectMessageRunning)
+  const turnRunning = useAuiState(selectTurnRunning)
+  const hideCodeDiffs = useStore($hideCodeDiffs)
 
-  const { completedAt, count, entryIds, key, live, startedAt, summary, approvalActivity, userDevice } = useToolRun(
-    startIndex,
-    endIndex
-  )
+  const {
+    approvalActivity,
+    completedAt,
+    count,
+    entryIds,
+    hasHiddenRunning,
+    inlineDiffIds,
+    key,
+    live,
+    silentFlags,
+    startedAt,
+    summary,
+    userDevice
+  } = useToolRun(startIndex, endIndex)
 
   const sessionId = useStore(useSessionView().$runtimeId)
   // Only a command approval stands in for the turn's terminal rows; a folder
@@ -1600,7 +1674,8 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   const recordView = useContext(ToolRecordViewContext)
   const disclosureId = `tool-run:${key}`
   const persistedOpen = useStore($toolDisclosureOpen(disclosureId))
-  const rowOpen = useStore(useMemo(() => $anyToolDisclosureOpen(entryIds), [entryIds]))
+  const defaultOpenIds = hideCodeDiffs ? EMPTY_IDS : inlineDiffIds
+  const rowOpen = useStore(useMemo(() => $anyToolDisclosureOpen(entryIds, defaultOpenIds), [defaultOpenIds, entryIds]))
   const enterRef = useEnterAnimation(messageRunning, `tool-run:${key}`)
   const representedByApproval = !recordView && approval && currentTurn && approvalActivity
   // A chat's work log is one row per call, live and settled; the finished turn
@@ -1609,6 +1684,11 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   const summarized = recordView
   const expanded = !summarized || count < 2 || (persistedOpen ?? rowOpen)
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
+  // Keep the trail active across the whole running turn (including when text,
+  // reasoning, or a subsequent assistant bubble follows) until TurnWorkFold can
+  // take over. Disable whenever a row is open (explicitly or via an auto-opened
+  // inline diff) or an earlier parallel call is still running outside the window.
+  const trailActive = turnRunning && !summarized && count > 1 && !rowOpen && !representedByApproval && !hasHiddenRunning
   const reduced = useReducedMotion()
 
   // The original runtime stays mounted while its summary owns the activity.
@@ -1627,9 +1707,11 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
         reduced={Boolean(reduced)}
         representedByApproval={Boolean(representedByApproval)}
         shouldAnimateIn={Boolean(currentTurn && approvalActivity && messageRunning && !reduced)}
+        silentFlags={silentFlags}
         startedAt={startedAt}
         summarized={summarized}
         summary={summary}
+        trailActive={trailActive}
         userDevice={userDevice}
       >
         {children}
@@ -1650,9 +1732,11 @@ function ToolRunFrame({
   reduced,
   representedByApproval,
   shouldAnimateIn,
+  silentFlags,
   startedAt,
   summarized,
   summary,
+  trailActive,
   userDevice
 }: PropsWithChildren<{
   collapsed: boolean
@@ -1665,9 +1749,11 @@ function ToolRunFrame({
   reduced: boolean
   representedByApproval: boolean
   shouldAnimateIn: boolean
+  silentFlags: readonly boolean[]
   startedAt?: number
   summarized: boolean
   summary: string
+  trailActive: boolean
   userDevice: boolean
 }>) {
   const instant = useDrawerMotionInstant()
@@ -1704,9 +1790,9 @@ function ToolRunFrame({
         />
       )}
       <ToolDrawerBody focusRef={toggleRef} open={expanded}>
-        <div className="grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
+        <ToolRunTrail active={trailActive} instant={instant} silentFlags={silentFlags} summarized={summarized}>
           {children}
-        </div>
+        </ToolRunTrail>
       </ToolDrawerBody>
     </motion.div>
   )

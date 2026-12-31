@@ -117,6 +117,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     return null
   }
 
+  // The dialog closes whatever the outcome, so a message about a part that was not saved stays (durationMs: 0).
   const submit = async () => {
     if (busy) {
       return
@@ -137,6 +138,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
     if (lookFailed) {
       host.notify({
         kind: 'error',
+        durationMs: 0,
         message: b.avatar.savedLocally
       })
     }
@@ -159,7 +161,7 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
           queryKey: ROSTER_KEY
         })
       } catch (err) {
-        host.notifyError(err, b.avatar.savedLocallyDescriptionFailed)
+        host.notifyError(err, b.avatar.savedLocallyDescriptionFailed, { durationMs: 0 })
       }
     }
 
@@ -172,12 +174,13 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
           advancedFailed = true
           host.notify({
             kind: 'error',
+            durationMs: 0,
             message: b.editor.sectionsFailed(failed.map(([k]) => k).join(', '))
           })
         }
       } catch (err) {
         advancedFailed = true
-        host.notifyError(err, b.bot.advancedFailed)
+        host.notifyError(err, b.bot.advancedFailed, { durationMs: 0 })
       }
     }
 

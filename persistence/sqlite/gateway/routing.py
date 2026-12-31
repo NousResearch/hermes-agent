@@ -503,18 +503,19 @@ class SQLiteRoutingRepository:
         return self._recovered(row) if row else None
 
     def session_for_origin(
-        self, *, platform: str, chat_id: str, thread_id: str | None = None, user_id: str | None = None,
+        self, *, platform: str, chat_id: str | tuple[str, ...], thread_id: str | None = None, user_id: str | None = None,
     ) -> str | None:
-        if not platform or chat_id in (None, ""):
+        chat_ids = [str(c) for c in (chat_id if isinstance(chat_id, tuple) else (chat_id,)) if c not in (None, "")]
+        if not platform or not chat_ids:
             return None
-        query = """
+        query = f"""
             SELECT id, user_id, started_at FROM sessions
             WHERE LOWER(source) = LOWER(?)
               AND session_key IS NOT NULL
-              AND chat_id = ?
+              AND chat_id IN ({",".join("?" * len(chat_ids))})
               AND ended_at IS NULL
         """
-        params: list = [platform, str(chat_id)]
+        params: list = [platform, *chat_ids]
         if thread_id is not None:
             query += " AND COALESCE(thread_id, '') = ?"
             params.append(str(thread_id))

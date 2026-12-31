@@ -492,9 +492,10 @@ export interface ConfigGetParams {
   cwd?: string | null
   session_id?: string | null
 }
-/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). */
+/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). ``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when a write here would be refused (an administrator pin, or a package-managed install). */
 export interface ConfigGetResult {
   value?: string | boolean | null
+  managed?: boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -977,6 +978,7 @@ export interface ModelCapabilities {
   can_disable_reasoning?: boolean | null
   persistent_reasoning?: boolean
   reasoning_efforts?: string[] | null
+  configured_effort?: string | null
 }
 /** ``hermes_cli/inventory.py::_apply_pricing`` — formatted $/Mtok strings (``""`` unknown, ``"free"``); the sale fields are Nous Portal-only. */
 export interface ModelPricing {
@@ -1329,6 +1331,18 @@ export interface CatalogServerError {
 }
 export interface ConnectionWakeResult {
   status: 'ok'
+}
+/** ``name`` is the card's MCP row. With ``client_redirect_uri`` the client listens on its own loopback and relays the redirect through ``mcp.servers.oauth.callback``; without it the redirect returns to the address the server is open at in the asking browser, as for the Connections page. */
+export interface ConnectionSignInParams {
+  profile?: string | null
+  owner: SessionOwner | AccountOwner
+  op_id: string
+  name: string
+  client_redirect_uri?: string | null
+}
+export interface ConnectionSignInResult {
+  connect_url?: string | null
+  flow_id?: string | null
 }
 export interface ConnectionRespondParams {
   profile?: string | null
@@ -4753,12 +4767,13 @@ export interface SkillsManageParams {
   page_size?: number | null
 }
 export type SkillsAction = 'list' | 'search' | 'install' | 'browse' | 'inspect'
-/** Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``; ``install`` → ``installed`` + ``name``; ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
+/** Shape follows the action: ``list`` → ``skills`` (category → names); ``search`` → ``results``; ``install`` → ``installed`` + ``name`` + ``log`` (the scan report and source, as text); ``browse`` → ``items`` + paging; ``inspect`` → ``info``. */
 export interface SkillsManageResult {
   skills?: Record<string, string[]> | null
   results?: SkillHubHit[] | null
   installed?: boolean | null
   name?: string | null
+  log?: string | null
   items?: SkillBrowseItem[] | null
   page?: number | null
   total_pages?: number | null
@@ -5719,6 +5734,14 @@ export interface PromptResponseResult {
   status: 'resolved' | 'already_resolved'
   prompt_id: string
 }
+export interface ClarifyActivityParams {
+  session_id: string
+  request_id: string
+  profile?: string | null
+}
+export interface ClarifyActivityResult {
+  status: ClarifyLockStatus
+}
 export interface CronRunParams {
   job_id: string
   request_id: string
@@ -5932,6 +5955,7 @@ export interface CanonicalSnapshot {
   message_count: number
   running: boolean
   turn_started_at?: number | null
+  wait_notice?: string | null
   authority_epoch: number
   replay_epoch: string
   last_sequence: number
@@ -5978,6 +6002,7 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
+  title?: string | null
   approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null
@@ -6286,6 +6311,7 @@ export interface SessionReplaySnapshot {
 }
 export interface CanonicalConfigGetResult {
   value?: string | boolean | null
+  managed?: boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -6598,7 +6624,7 @@ export interface ReadRangeRequestParams {
   room_id?: string | null
   profile?: string | null
 }
-/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. */
+/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. With an empty ``room_id`` it is an ordinary chat's (``gateway/local_desktop_ui.py``). */
 export interface PreviewTabRequestParams {
   session_id: string
   action: 'open' | 'close' | 'claim'
@@ -6948,6 +6974,7 @@ export interface MessageCompletePayload {
   partial?: boolean | null
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
+  continued_session_id?: string | null
   unsaved?: string | null
   silent?: boolean | null
   runtime_footer?: string | null
@@ -7140,11 +7167,12 @@ export interface BillingStepUpVerificationPayload {
   verification_url: string
   user_code: string
 }
-/** ``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``. */
+/** ``methods_prompt._spawn_side_agent``: ``{task_id, **extra, text}``; btw adds ``question``. ``silent``: a ``/bg`` task tagged its answer as not for the chat (its own session keeps it). */
 export interface SideAgentCompletePayload {
   task_id: string
   text: string
   question?: string | null
+  silent?: boolean | null
 }
 /** ``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the turn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it. */
 export interface PromptSuggestionPayload {
@@ -7324,7 +7352,7 @@ export interface GroupsChangedPayload {
   broadcast_id?: string | null
   [key: string]: unknown
 }
-export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
+export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN' | 'NO_PUBLIC_ADDRESS'
 
 // ── Client→server methods ──
 export interface RpcMethods {
@@ -7390,6 +7418,8 @@ export interface RpcMethods {
   'config.show': { params: ConfigShowParams; result: ConfigShowResult }
   /** Per-target outcomes from the card, and an optional Continue. */
   'connection.respond': { params: ConnectionRespondParams; result: ConnectionRespondResult }
+  /** Re-mint an open MCP row's sign-in link so its redirect reaches the asking client. */
+  'connection.sign_in': { params: ConnectionSignInParams; result: ConnectionSignInResult }
   /** The scoped member's hosted connector accounts, optionally filtered by connector slug. */
   'connectors.accounts': { params: ConnectorAccountsParams; result: ConnectorAccountsResult }
   /** Remove one hosted connector account owned by the scoped member. */
@@ -7918,6 +7948,7 @@ export const RPC_METHODS = [
   'config.set',
   'config.show',
   'connection.respond',
+  'connection.sign_in',
   'connectors.accounts',
   'connectors.accounts.remove',
   'connectors.accounts.rename',
@@ -8175,6 +8206,8 @@ export interface CanonicalRpcMethods {
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
+  /** Someone is filling in this question's card: its wait starts its timeout again. Same viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal. */
+  'clarify.activity': { params: ClarifyActivityParams; result: ClarifyActivityResult }
   /** Lock one answer of the owner's batch clarify request (editable until every question is locked); only a viewer attached to that session with session:respond may lock. */
   'clarify.lock': { params: ClarifyLockParams; result: ClarifyLockResult }
   /** Generation-fenced answer to a pending clarify prompt (empty answer = skipped). */
@@ -8295,6 +8328,7 @@ export const CANONICAL_RPC_METHODS = [
   'bot_relay.cancel',
   'bot_relay.deliver',
   'bot_relay.settle',
+  'clarify.activity',
   'clarify.lock',
   'clarify.respond',
   'client.hello',
@@ -8523,6 +8557,8 @@ export interface BackendGatewayEventMap {
   'platforms.changed': ChangeSignalPayload
   /** A plugin posted a card into the session (a note, no model turn). */
   'plugin.card': PluginCardPayload
+  /** An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy. */
+  'plugins.changed': ChangeSignalPayload
   /** Close the preview pane or one tab. */
   'preview.close': PreviewClosePayload
   /** Open a URL / file in the desktop preview pane. */
@@ -8656,6 +8692,7 @@ export const GATEWAY_EVENT_TYPES = [
   'pet.hatch.progress',
   'platforms.changed',
   'plugin.card',
+  'plugins.changed',
   'preview.close',
   'preview.open',
   'preview.restart.complete',

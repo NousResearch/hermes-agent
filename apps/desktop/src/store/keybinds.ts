@@ -80,7 +80,14 @@ function persistBindings(bindings: KeybindBindings, options: WriteOptions): void
   const diff: KeybindBindings = {}
 
   for (const action of keybindActionCatalog()) {
-    const current = bindings[action.id] ?? []
+    // A plugin action registered after boot has no entry until this window
+    // changes it. It keeps what is stored now (below), which another window
+    // may have saved or cleared since this one started.
+    const current = bindings[action.id]
+
+    if (!current) {
+      continue
+    }
 
     if (explicitIds.has(action.id) || !arraysEqual(current, defaults[action.id] ?? [])) {
       diff[action.id] = current
@@ -94,7 +101,7 @@ function persistBindings(bindings: KeybindBindings, options: WriteOptions): void
   // boot (plugin registered → rebound → unloaded) is otherwise invisible here
   // and the next persist of any other action drops it.
   for (const [id, combos] of Object.entries(readStoredOverrides())) {
-    if (!(id in defaults)) {
+    if (!(id in defaults) || !(id in bindings)) {
       diff[id] = combos
     }
   }
@@ -146,7 +153,7 @@ export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.ge
 /** Whether the user put `actionId` on `combo`. A default the action ships with never counts, also when a
  *  saved binding still lists it or a window change kept it there (`keepOffUserChords`): among defaults the
  *  shipped order holds, which layered actions (New agent over New chat) rely on. */
-function isUserChord(actionId: string, combo: string): boolean {
+export function isUserChord(actionId: string, combo: string): boolean {
   const action = keybindAction(actionId)
   const key = canonicalizeCombo(combo)
 
@@ -281,7 +288,7 @@ export function endCapture(): void {
 
 export type CaptureStep = { type: 'cancel' } | { type: 'set'; combos: string[] } | { type: 'wait' }
 
-// Capture-mode keydown. Backspace/Delete record an empty combo so a shipped
+// Capture-mode keydown. Bare Backspace/Delete record an empty combo so a shipped
 // chord (sidebar mod+b) can be unbound. Escape cancels. A modifier-only press
 // (`combo == null`) keeps waiting for a real key.
 export function captureStep(key: string, combo: string | null): CaptureStep {
@@ -289,7 +296,7 @@ export function captureStep(key: string, combo: string | null): CaptureStep {
     return { type: 'cancel' }
   }
 
-  if (key === 'Backspace' || key === 'Delete') {
+  if ((key === 'Backspace' || key === 'Delete') && !combo?.endsWith(`+${key.toLowerCase()}`)) {
     return { type: 'set', combos: [] }
   }
 

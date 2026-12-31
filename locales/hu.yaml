@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Parancsok jóváhagyva (minta véglegesen jóváhagyva) ({count} parancs). Az ügynök folytatja..."
   background:
     usage: "Használat: /bg <prompt>\nPélda: /bg Foglald össze a mai legjobb HN sztorikat\n\nKülön munkamenetben futtatja a promptot. Folytathatod a beszélgetést — az eredmény itt jelenik meg, amint elkészül."
+    voice_prompt: "🎙️ hangüzenet"
     started: "🔄 Háttérfeladat elindítva: \"{preview}\"\nFeladatazonosító: {task_id}\nFolytathatod a beszélgetést — az eredmények itt jelennek meg, amint elkészülnek."
     task_finished: "✅ A háttérfeladat befejeződött"
     task_failed: "❌ A háttérfeladat sikertelen"
@@ -816,6 +817,7 @@ gateway:
     stopped_before_finishing: "⚠️ Meg kellett állnom, mielőtt befejeztem volna{reason}. Próbáld újra a /retry paranccsal, vagy használd a /compress parancsot, ha a beszélgetés nagyon hosszúra nyúlt."
     no_response: "⚠️ A feldolgozás befejeződött, de nem született válasz. Ez lehet átmeneti hiba — küldd el újra az üzenetet."
     previous_turn_cleanup: "⚠️ Az üzeneted nem lett feldolgozva (az előző kör lezárása még tartott). Küldd el újra."
+    public_run_failed: "⚠️ Ez az automatikus futás meghiúsult, mielőtt befejeződött volna. A bot üzemeltetője az átjáró naplójában találja az okát."
     unexpected_silence: "⚠️ A modell csak csendjelzőt adott vissza egy olyan üzenetre, amely választ igényelt. Próbáld újra, vagy fogalmazd át."
     empty_response_model_label: "A modell"
     empty_response_final: "{model} ezúttal az újrapróbálkozások után sem adott végső választ. Küldj egy `continue` üzenetet az újrapróbáláshoz, vagy válts modellt a /model paranccsal."
@@ -830,6 +832,7 @@ gateway:
     history_unavailable: "⚠️ Ennek a munkamenetnek az előzményei átmenetileg nem érhetők el, ezért ez az üzenet nem lett feldolgozva. Kérd meg az üzemeltetőt, hogy nézze meg a state.db fájlt, majd küldd el újra, amikor rendben van. A /reset parancsot csak akkor használd, ha szándékosan új beszélgetést akarsz kezdeni."
     no_credentials: "⚠️ Nem tudtam kapcsolódni az AI-modellszolgáltatáshoz, ezért ez az üzenet nem lett feldolgozva. Jelentkezz be újra a /login paranccsal, vagy válassz másik modellt a /model paranccsal. Ha továbbra is hibázik, futtasd a `hermes doctor` parancsot a gépen."
     cron_session_read_only: "⚠️ Ez a csevegés egy ütemezett feladathoz tartozik, és csak azt futtatja, ezért az üzeneted nem futott le. Indíts új csevegést az elküldéséhez."
+    cron_session_continued: "↪️ Új csevegésben folytatom, a feladat kimenetét átvéve — az üzeneted ott fut."
     workspace_unavailable: "⚠️ Ennek a csevegésnek a munkamappája már nem létezik ({path}), ezért az üzeneted nem futott le. Hozd létre újra a mappát, vagy helyezd át a csevegést egy másikba (`/worktree new` a CLI-ben, „Move to project” az asztali alkalmazásban), majd küldd el újra az üzenetet."
     workspace_recreated: "⚠️ Ennek a csevegésnek a worktree-je eltűnt, ezért a Hermes újat hozott létre itt: {path}. A régi nem commitolt módosításai nincsenek benne."
     launch_credentials_unavailable: "⚠️ Ez a csevegés már nem tudja használni azt az API-kulcsot, amellyel elindult{detail}, ezért semmi sem futhat benne. Egy nyitott csevegés soha nem vált magától másik kulcsra, így a /retry ugyanígy hibázik. A /new paranccsal indíts új csevegést a jelenlegi kulcsoddal."
@@ -1606,9 +1609,6 @@ platform:
   email:
     image_line: "Kép: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent leáll"
-    standalone_quit: "kézbesítve"
   relay:
     confirm_approve_once: "Jóváhagyás egyszer"
     confirm_always_approve: "Mindig jóváhagy"
@@ -3009,6 +3009,7 @@ cli:
     import:
       usage: "Használat: /backup import <archive.tar.gz> [--name <név>]"
       imported: "✓ A(z) '{name}' profil importálva ide: {path}"
+      left_out: "Nem lett átvéve a megosztott config.yaml fájlból (szükség esetén állítsd be magad): {settings}"
       wrapper_created: "Indítószkript létrehozva: {path}"
       use_it: "Használat: hermes -p {name}"
     stop:
@@ -3911,7 +3912,7 @@ tips:
   t149: "Ha egy cron válasz [SILENT] jelöléssel kezdődik, a kézbesítés elmarad – hasznos a csak figyelő feladatoknál."
   t150: "A cron támogatja a relatív késleltetést (30m), az intervallumokat (every 2h), a cron kifejezéseket és az ISO időbélyegeket."
   t151: "A cron feladatok teljesen új ügynök-munkamenetben futnak – a promptoknak önállóan érthetőnek kell lenniük."
-  t152: "A hangmód API-kulcs nélkül is működik, ha a faster-whisper telepítve van (ingyenes helyi beszédfelismerés)."
+  t152: "A hangmód API-kulcs nélkül is működik: a beszédfelismerés ingyen fut ezen a gépen."
   t153: "Öt TTS-szolgáltató érhető el: Edge TTS (ingyenes), ElevenLabs, OpenAI, NeuTTS (ingyenes, helyi), MiniMax."
   t154: "A /voice on bekapcsolja a hangmódot a CLI-ben. A Ctrl+B a push-to-talk felvételt kapcsolja be és ki."
   t155: "A streamelt TTS mondatonként játssza le a szöveget, ahogy elkészül – nem kell a teljes válaszra várnod."

@@ -91,7 +91,7 @@ _LEGACY_IMAGE = "nikolaik/python-nodejs:python3.11-nodejs20"
 #: One config that triggers every registered step but :data:`_NOT_TRIGGERED_HERE`, each run alone at ``version - 1``.
 _TRIGGER_EVERYTHING = {
     "custom_providers": [{"name": "a", "base_url": "http://h/v1"}, {"name": "b", "base_url": "http://i/v1"}],
-    "stt": {"model": "base"},
+    "stt": {"model": "base", "local": {"model": "base"}},
     "display": {"tool_progress_overrides": {"telegram": "off"}, "personality": "pirate",
                 "background_process_notifications": "all"},
     "compression": {"summary_model": "m", "threshold_tokens": 256000, "hygiene_hard_message_limit": 400},
@@ -158,6 +158,7 @@ _NOT_TRIGGERED_HERE = {
     57: "matches delegation.max_iterations 250; v36's trigger is 50",
     61: "matches voice.gpt_live.model gpt-live-1.1; v59's trigger is gpt-live-1",
     66: "records homes that ran a Labs platform leaving core",
+    68: "as 66, for IRC",
 }
 
 

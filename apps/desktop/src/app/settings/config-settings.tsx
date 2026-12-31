@@ -49,6 +49,7 @@ import {
   type ConfigSettingsDraft,
   ConfigSettingsDraftContext,
   newConfigDraft,
+  rebaseOnFile,
   saveDraftSnapshot,
   withOwnedFrom
 } from './config-draft'
@@ -686,8 +687,8 @@ function ConfigSettingsInner({
       return
     }
 
-    const v = pending.version
-    const snapshot = pending.config
+    let v = pending.version
+    let snapshot = pending.config
 
     // Chained onto the queue (not fired directly) so an older save that's
     // still awaiting its response can't land after this one and undo its
@@ -701,6 +702,16 @@ function ConfigSettingsInner({
       }
 
       try {
+        if (pending.imported) {
+          await rebaseOnFile(pending)
+          v = pending.version
+          snapshot = pending.config
+
+          if (draft.current === pending) {
+            setConfig(snapshot)
+          }
+        }
+
         const patch = await saveDraftSnapshot(pending, v, snapshot, c.autosaveFailed)
 
         // A background GET that started before this PUT can resolve afterwards
@@ -742,10 +753,12 @@ function ConfigSettingsInner({
         }
       } catch (err) {
         if (pending.version === v) {
-          notifyError(err, c.autosaveFailed)
+          notifyError(err, c.autosaveFailed, { durationMs: 0 })
         }
       }
     })
+
+    return pending.queue
   }
 
   // Leaving before the debounce below fires still saves the edit.
@@ -787,18 +800,18 @@ function ConfigSettingsInner({
     // Auto-save is debounced with no undo, so confirm a non-empty → empty
     // transition before applying it. Every other edit passes through untouched.
     if (config && clearsEnabledToolsets(config, next)) {
-      void confirm({ destructive: true, title: c.toolsetsWipeConfirm }).then(ok => {
+      return confirm({ destructive: true, title: c.toolsetsWipeConfirm }).then(ok => {
         if (ok) {
           applyConfig(next)
 
           // Answered after the page closed: no autosave effect is left to pick this up.
           if (!mounted.current) {
-            saveDraft()
+            void saveDraft()
           }
         }
-      })
 
-      return
+        return ok
+      })
     }
 
     applyConfig(next, removed)
@@ -806,10 +819,15 @@ function ConfigSettingsInner({
 
   const { afterPlainSave, importFile, registerOwnedKeys, runBackendWrite, runOwnedSave } = ownedConfigWrites({
     applyConfig,
-    config,
     draft,
     failedMessage: c.autosaveFailed,
     queryClient,
+    // The debounced autosave would only repeat this save.
+    saveDraft: () => {
+      setSaveVersion(0)
+
+      return saveDraft()
+    },
     setConfig,
     wipeConfirmTitle: c.toolsetsWipeConfirm
   })
@@ -886,7 +904,7 @@ function ConfigSettingsInner({
   )
 
   const handleImport = (e: ChangeEvent<HTMLInputElement>) =>
-    importFile(e, { imported: c.imported, invalidJson: c.invalidJson, saving: t.common.saving })
+    importFile(e, { imported: c.imported, invalidJson: c.invalidJson })
 
   const unifiedGlobalModel = isUnifiedGlobalModel(redesign, activeSectionId, agentModel, subpage)
   const { modelBadgeForProfile, openModelSubpage } = useModelSectionCallbacks({
@@ -1003,7 +1021,7 @@ function ConfigSettingsInner({
           config={config}
           {...agentRowCopy(key)}
           onCommandProvider={value =>
-            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed))
+            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed, { durationMs: 0 }))
           }
           onOwnedKeys={registerOwnedKeys}
           onSelect={(value, write) => runBackendWrite(write, { [key]: value })}
@@ -1047,7 +1065,9 @@ function ConfigSettingsInner({
               ? elevenLabsVoiceLabels
               : key === 'voice.voice_chat_mode'
                 ? { ...VOICE_MODE_LABELS, auto: voiceKinds.autoOption, chained: voiceKinds.chatOption }
-                : undefined
+                : key === 'stt.local.model'
+                  ? { tinyasr: 'TinyASR' }
+                  : undefined
           }
           profile={hostScope()}
           schema={field}
@@ -1282,6 +1302,7 @@ function DesktopDeviceSettings() {
         <ToggleRow
           checked={alwaysExternalLinks}
           description={c.alwaysExternalLinksDesc}
+          id={settingElementId(SETTING_IDS.advanced.alwaysExternalLinks)}
           label={c.alwaysExternalLinksTitle}
           onChange={setAlwaysExternalLinks}
         />

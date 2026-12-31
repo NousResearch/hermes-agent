@@ -502,6 +502,20 @@ describe('ClarifyTool keyboard navigation', () => {
     expect(request).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a typed Other draft and its selected state when the card remounts', async () => {
+    const { request } = renderLiveClarify()
+
+    fireEvent.keyDown(window, { key: 'c' })
+    fireEvent.change(screen.getByPlaceholderText(/Other/), { target: { value: 'canary first' } })
+    cleanup()
+    renderClarify(<ClarifyTool {...liveClarifyProps()} />)
+
+    // Still the answer, not just leftover text: confirming sends it.
+    expect((screen.getByPlaceholderText(/Other/) as HTMLTextAreaElement).value).toBe('canary first')
+    fireEvent.submit(window.document.querySelector('form') as HTMLFormElement)
+    await waitFor(() => expect(request).toHaveBeenCalledWith(...lock('canary first')))
+  })
+
   it('sends nothing on Enter in an empty Other field, not even an earlier pick', async () => {
     const { request } = renderLiveClarify()
 
@@ -1134,6 +1148,8 @@ describe('ClarifyTool batch card', () => {
     // q1's lock closes the request, so the edited q0 must land before it.
     await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
     expect(request.mock.calls.slice(1)).toEqual([petLock('q0', 'blue'), petLock('q1', 'a ferret')])
+    // Answered from the composer: nothing is kept for the request any more.
+    await waitFor(() => expect($clarifyPicks.get()['request-pets']).toBeUndefined())
   })
 
   it('keeps a card edit through a failed final composer answer, so the retry sends it again', async () => {

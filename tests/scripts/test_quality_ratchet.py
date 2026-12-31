@@ -337,15 +337,11 @@ def test_copies_are_reported_from_product_code_only(repo):
     ("try:\n    x()\nexcept E:\n    raise\n    x()\n", 5),
     ("match x:\n    case 1:\n        raise E\n        x()\n", 4),
     ("if x:\n    raise E\nx()\n", None),
-    ("def f():\n    raise E\n    yield\n", None),  # the empty-generator idiom
-    ("def f():\n    return 1\n    x()\n    def g():\n        yield\n", 3),  # g's yield, not f's
-    ("def f():\n    if x:\n        yield 1\n    return\n    yield\n", None),
-    ("def f():\n    yield 1\n    return\n    yield g()\n", 4),
-    ("def f():\n    return\n    data = load()\n    yield from data\n", 3),  # every yield, but real work
-    ("def f():\n    raise E\n    yield ''\n", None),
+    ("def f():\n    raise E\n    yield\n", None),  # a lone yield makes it a generator, whatever it yields
+    ("async def f():\n    return\n    yield {}\n", None),
     ("def f():\n    raise E\n    yield from ()\n", None),
-    ("async def f():\n    raise E\n    yield b'never read'\n", None),
-    ("def f():\n    return\n    yield from g()\n", 3),
+    ("def f():\n    return\n    data = load()\n    yield from data\n", 3),  # real work, cut off
+    ("def f():\n    return 1\n    x()\n    def g():\n        yield\n", 3),
     ("f = lambda: 1 if x else 2\n", None),
 ])
 def test_unreachable_statement(body, line):

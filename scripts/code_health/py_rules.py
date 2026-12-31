@@ -911,14 +911,9 @@ def legacy_profile_setter(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 _LEAVES = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 
 
-def _generator_marker(leaves: ast.stmt, dead: list[ast.stmt]) -> bool:
-    """A lone `yield` kept only to make the function a generator: any after a raise (a stub that fails
-    when read), and after a return one of a literal or of nothing."""
-    if len(dead) != 1 or not isinstance(dead[0], ast.Expr) or not isinstance(dead[0].value, (ast.Yield, ast.YieldFrom)):
-        return False
-    value = dead[0].value.value
-    return isinstance(leaves, ast.Raise) or value is None or isinstance(value, ast.Constant) or (
-        isinstance(value, (ast.Tuple, ast.List)) and not value.elts)
+def _generator_marker(dead: list[ast.stmt]) -> bool:
+    """A lone `yield`, whatever it yields: deleting it could stop the function being a generator."""
+    return len(dead) == 1 and isinstance(dead[0], ast.Expr) and isinstance(dead[0].value, (ast.Yield, ast.YieldFrom))
 
 
 def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
@@ -929,11 +924,9 @@ def unreachable_statement(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
             block = getattr(node, name, None)
             if not isinstance(block, list):  # a lambda's or conditional expression's single node
                 continue
-            leaves = next((i for i, stmt in enumerate(block) if isinstance(stmt, _LEAVES)), None)
-            if leaves is None:
-                continue
+            leaves = next((i for i, stmt in enumerate(block) if isinstance(stmt, _LEAVES)), len(block))
             dead = block[leaves + 1:]
-            if not _generator_marker(block[leaves], dead):
+            if not _generator_marker(dead):
                 yield from (n.lineno for stmt in dead for n in ast.walk(stmt) if isinstance(n, ast.stmt))
 
 

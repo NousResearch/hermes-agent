@@ -319,7 +319,8 @@ test('a canonical gateway whose cwd is unreadable proves its tree by the commit 
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 
-test('a backend bound to the tree by environment needs no root in argv', (): void => {
+// Creating a symlink needs a privilege on Windows, and the shape under test is a macOS one.
+test.skipIf(process.platform === 'win32')('a backend bound to the tree by environment needs no root in argv', (): void => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-env-origin-'))
 
   try {

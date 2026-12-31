@@ -335,6 +335,9 @@ def child_env(home: Path, hermes_home: Path, workdir: Path) -> dict[str, str]:
         PYTHONPATH=str(REPO_ROOT), PYTHONUNBUFFERED="1", NO_COLOR="1", TMPDIR=str(home),
         TZ="UTC", LANG="C.UTF-8", PYTHONHASHSEED="0",
     )
+    if sys.platform == "win32":  # Path.home() ignores HOME there, and Winsock needs SystemRoot
+        env.update(USERPROFILE=str(home), LOCALAPPDATA=str(home / "AppData" / "Local"), TEMP=str(home), TMP=str(home),
+                   SYSTEMROOT=os.environ["SYSTEMROOT"], PATHEXT=os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD"))
     return env
 
 

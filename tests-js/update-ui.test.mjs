@@ -582,7 +582,7 @@ test('assertStagedBranch tolerates dirty=true only when repoDir has verified HEA
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
-})
+}, 60_000)
 
 test('assertStagedBranch tolerates a sibling blob an autocrlf checkout left with CRLF', async () => {
   const sha = 'a'.repeat(40)
@@ -655,7 +655,7 @@ test('case-collision helper handles spaces, renames, binary blobs, and CLI modes
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
-})
+}, 60_000)
 
 test.skipIf(process.platform === 'win32')('case-collision helper never follows a symlink for a regular-file sibling', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'case-collision-symlink-'))

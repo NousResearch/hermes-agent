@@ -61,13 +61,13 @@ it("/usage shows main's session totals panel from the owner's session.stats", as
     {
       rows: [
         ['Model', 'reads-model'],
-        ['Input tokens', '1,100'],
+        ['Input tokens', (1_100).toLocaleString()],
         ['Output tokens', '134'],
-        ['Total tokens', '1,234'],
+        ['Total tokens', (1_234).toLocaleString()],
         ['API calls', '11']
       ]
     },
-    { text: expect.stringContaining('900 / 128,000 (1%)') },
+    { text: expect.stringContaining(`900 / ${(128_000).toLocaleString()} (1%)`) },
     { text: expect.stringContaining('1') }
   ])
   expect(sys).not.toHaveBeenCalledWith('session totals are not available on the shared gateway yet')

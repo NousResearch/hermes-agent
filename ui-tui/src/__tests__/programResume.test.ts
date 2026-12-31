@@ -270,7 +270,8 @@ describe('OSC 7577 program resume encoder', () => {
     expect($persistedSessions.get().size).toBe(0)
   })
 
-  it('reports again after SIGCONT (back in the foreground)', () => {
+  // Windows has no SIGCONT, and the hook does not listen for it there.
+  it.skipIf(process.platform === 'win32')('reports again after SIGCONT (back in the foreground)', () => {
     const probe = mountProbe()
     $programResumeEnabled.set(true)
     patchUiState({ storedSid: 'cont-1' })
@@ -286,7 +287,7 @@ describe('OSC 7577 program resume encoder', () => {
     expect(process.listenerCount('SIGCONT')).toBe(0)
   })
 
-  it('turning display.program_resume off clears the reported record, even right after SIGCONT', () => {
+  it.skipIf(process.platform === 'win32')('turning display.program_resume off clears the reported record, even right after SIGCONT', () => {
     const probe = mountProbe()
     $programResumeEnabled.set(true)
     patchUiState({ storedSid: 'on-1' })

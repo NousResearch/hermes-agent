@@ -92,13 +92,15 @@ def _fake_remote_backend(monkeypatch, remote_root: Path) -> list:
     import subprocess
 
     import tools.terminal_tool as terminal_tool_mod
+    from terminal_backends.local import _find_bash
 
+    bash = _find_bash()  # the backend speaks POSIX; ``shell=True`` would be cmd.exe on Windows
     calls = []
 
     def fake_terminal_tool(command, **kwargs):
         calls.append((command, kwargs.get("task_id")))
-        proc = subprocess.run(  # noqa: S602 -- stands in for the terminal tool, which runs commands through a shell
-            command, shell=True, cwd=remote_root, capture_output=True, text=True,
+        proc = subprocess.run(
+            [bash, "-c", command], cwd=remote_root, capture_output=True, text=True, encoding="utf-8",
             env={"PATH": os.environ.get("PATH", ""), "HOME": str(remote_root)}, check=False)
         return json.dumps({"output": proc.stdout, "exit_code": proc.returncode})
 

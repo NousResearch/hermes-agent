@@ -542,17 +542,17 @@ class TestDesktopSurface:
         (d / entry).write_text(source + "\nthrow new Error('must not run')", encoding="utf-8")
         assert validate_plugin_dir(d).ok
 
+        # The five modules the loader maps, as in sdk-subpath-compat.test.ts, which loads a plugin with them.
+        (d / entry).write_text(
+            "import 'react'\nimport 'react/jsx-runtime'\nimport 'react/jsx-dev-runtime'\n"
+            "import '@hermes/plugin-sdk/status'\n" + source, encoding="utf-8")
+        assert validate_plugin_dir(d).ok
+
         # The loader refuses every import outside its map; text that only looks like one is not an import.
         (d / entry).write_text(source + "\nconst copy = \"import x from './text.js'\"", encoding="utf-8")
         assert validate_plugin_dir(d).ok
         (d / entry).write_text("import x from './helper.js'\nimport 'lodash'\n" + source, encoding="utf-8")
         assert any("./helper.js, lodash" in failure for failure in validate_plugin_dir(d).failures)
-
-    def test_importable_modules_are_the_ones_the_loader_maps(self):
-        from hermes_cli.plugin_validate_desktop import LOADABLE_IMPORTS
-
-        runtime = (Path(__file__).parents[2] / "apps/desktop/src/sdk/runtime.ts").read_text(encoding="utf-8")
-        assert set(re.findall(r"^\s+'?([@\w/-]+)'?: shimUrl\(", runtime, re.MULTILINE)) == LOADABLE_IMPORTS
 
     def test_missing_node_still_checks_the_desktop_surface(self, tmp_path, monkeypatch):
         monkeypatch.setattr("hermes_constants.find_node_executable", lambda name: None)

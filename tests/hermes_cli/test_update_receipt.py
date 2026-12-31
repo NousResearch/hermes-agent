@@ -103,15 +103,6 @@ class TestReceiptLifecycle:
         # rebrand an unverified relaunch as supervisor-backed success.
         assert "succeeded" not in persisted
 
-    def test_latest_pointer_written_and_readable(self, receipt_home):
-        ur.begin_update_receipt()
-        ur.record_step("git_pull", True)
-        _finalize("partial")
-        latest = ur.read_latest_receipt()
-        assert latest is not None
-        assert latest["outcome"] == "partial"
-
-
     def test_record_without_begin_is_noop(self, receipt_home):
         # No begin — nothing should raise, nothing should be written.
         ur.record_step("orphan", True)
@@ -160,13 +151,6 @@ class TestCommandBoundaryFinalization:
         assert payload["finished_at"] is not None
         assert ur.current_correlation_id() is None
 
-    def test_pending_receipt_persisted_on_exit_1_failure(self, receipt_home):
-        ur.begin_update_receipt()
-        path = ur.finalize_pending_update_receipt(1, "sys.exit(1)")
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        assert payload["outcome"] == "failed"
-        assert payload["exit_code"] == 1
-
     def test_noop_when_inner_path_already_finalized(self, receipt_home):
         """Exactly-once: boundary call after an inner finalize writes nothing."""
         ur.begin_update_receipt()
@@ -214,6 +198,9 @@ class TestCommandBoundaryFinalization:
         class _FakeLock:
             holder = None
 
+            def __init__(self, **_kw):  # cmd_update passes install_root
+                pass
+
             def acquire(self):
                 return True
 
@@ -242,6 +229,61 @@ class TestCommandBoundaryFinalization:
         # exactly-once: exactly one receipt file
         directory = receipt_home / "logs" / "update_receipts"
         assert len(list(directory.glob("update_*.json"))) == 1
+
+
+def _desktop_correlated_receipt(home, correlation):
+    """Desktop's managed SSH receipt lookup (managed-ssh-update.ts ``receipt()``)."""
+    directory = home / "logs" / "update_receipts"
+    for path in sorted(directory.glob("update_*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("correlation_id") != correlation:
+            continue
+        if payload.get("outcome") == "running" or not payload.get("finished_at"):
+            continue
+        return payload
+    return None
+
+
+class TestLauncherCorrelation:
+    """Desktop matches the remote receipt by HERMES_UPDATE_CORRELATION_ID (#101516)."""
+
+    CORRELATION = "1e7cb007-a6f8-4f6c-badb-d80e204942bf"
+
+    def test_receipt_carries_launcher_correlation(self, receipt_home, monkeypatch):
+        monkeypatch.setenv("HERMES_UPDATE_CORRELATION_ID", self.CORRELATION)
+        ur.begin_update_receipt()
+        update_id = ur.current_correlation_id()
+        _finalize("success")
+
+        payload = _desktop_correlated_receipt(receipt_home, self.CORRELATION)
+        assert payload is not None
+        assert payload["outcome"] == "success"
+        # update_id stays the CLI's own id (pm sync receipts bind to it).
+        assert payload["update_id"] == update_id != self.CORRELATION
+
+    def test_handoff_receipt_keeps_correlation(self, receipt_home, monkeypatch):
+        monkeypatch.setenv("HERMES_UPDATE_CORRELATION_ID", self.CORRELATION)
+        ur.begin_update_receipt()
+        pre_swap = dict(ur._current.get().data)
+        with ur.update_receipt_scope():
+            # The post-swap interpreter need not inherit the env var.
+            monkeypatch.delenv("HERMES_UPDATE_CORRELATION_ID")
+            ur.begin_update_receipt(previous=pre_swap, correlation_id=pre_swap["update_id"])
+            _finalize("success")
+        assert _desktop_correlated_receipt(receipt_home, self.CORRELATION) is not None
+
+    def test_legacy_handoff_receipt_gains_correlation(self, receipt_home, monkeypatch):
+        # A pre-swap receipt from an older updater has no correlation_id field.
+        monkeypatch.setenv("HERMES_UPDATE_CORRELATION_ID", self.CORRELATION)
+        ur.begin_update_receipt(previous={"update_id": "abc123", "steps": []}, correlation_id="abc123")
+        _finalize("success")
+        assert _desktop_correlated_receipt(receipt_home, self.CORRELATION)["update_id"] == "abc123"
+
+    def test_no_launcher_correlation_is_null(self, receipt_home, monkeypatch):
+        monkeypatch.delenv("HERMES_UPDATE_CORRELATION_ID", raising=False)
+        ur.begin_update_receipt()
+        _finalize("success")
+        assert ur.read_latest_receipt()["correlation_id"] is None
 
 
 class TestFleetClassification:

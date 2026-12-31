@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 
-import type { DesktopConnectionConfigInput, DesktopConnectionProbeResult } from '@/global'
+import type { DesktopConnectionConfigInput, DesktopConnectionProbeResult, DesktopOauthLoginOptions } from '@/global'
 import { useI18n } from '@/i18n'
 import { deriveRemoteAuthProviderShape } from '@/lib/desktop-remote-auth'
 import { coerceRemoteUrlScheme } from '@/lib/remote-url'
@@ -27,6 +27,14 @@ export interface RemoteSetupOptions {
   host: RemoteSetupHost
   enabled?: boolean
   beforeOAuthLogin?: (payload: DesktopConnectionConfigInput) => Promise<void>
+  /**
+   * Registry-draft identity (id, label, kind, authMode) for a sign-in that
+   * runs before the draft is saved; see useRemoteOAuth. Only the registry
+   * host supplies it.
+   */
+  oauthLoginIdentity?: () => DesktopOauthLoginOptions
+  /** Reports the settled connection id a pre-save sign-in wrote the session for. */
+  onOAuthLoginSettled?: (connectionId: string) => void
   onNotice?: (notice: NotificationInput) => void
 }
 
@@ -47,6 +55,10 @@ export interface RemoteSetup {
   setUrl: (url: string) => void
   setToken: (token: string) => void
   setAuthMode: (mode: AuthMode) => void
+  /** The probed gateway takes a sign-in and a session token, so the user picks. */
+  offersBoth: boolean
+  /** Switch between the two without probing again. */
+  chooseAuthMode: (mode: AuthMode) => void
   reset: (saved?: Partial<RemoteCredentials>) => void
   signIn: () => Promise<void>
   signOut: () => Promise<void>
@@ -56,6 +68,18 @@ export interface RemoteSetup {
 function credentialsFrom(saved: Partial<RemoteCredentials> = {}): RemoteCredentials {
   return { url: '', authMode: 'token', token: '', tokenSet: false, tokenPreview: null, oauthConnected: false, ...saved }
 }
+
+function withProbedAuth(current: RemoteCredentials, probed: AuthMode, acceptsToken: boolean): RemoteCredentials {
+  // A saved token still works on a gateway that also offers a sign-in: keep that choice.
+  const keepToken = current.authMode === 'token' && current.tokenSet && acceptsToken
+  const authMode = keepToken ? 'token' : probed
+
+  return { ...current, authMode, oauthConnected: authMode === 'oauth' && current.oauthConnected }
+}
+
+// The registry editor always shows its own picker.
+const offersBoth = (host: RemoteSetupHost, probe: DesktopConnectionProbeResult | null): boolean =>
+  host !== 'registry' && probe?.authMode === 'oauth' && probe.acceptsSessionToken
 
 /**
  * Host contracts:
@@ -89,12 +113,8 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
       connectionTest.invalidateTest()
 
       if (!manualAuth && result.reachable && result.authMode !== 'unknown') {
-        const authMode = result.authMode
-        setCredentials(current => ({
-          ...current,
-          authMode,
-          oauthConnected: authMode === 'oauth' && current.oauthConnected
-        }))
+        const probed = result.authMode
+        setCredentials(current => withProbedAuth(current, probed, result.acceptsSessionToken))
       }
     }
   })
@@ -138,6 +158,10 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
     targetSeq,
     beforeOAuthLogin: (value: DesktopConnectionConfigInput): Promise<void> | undefined =>
       callbacks.current.beforeOAuthLogin?.(value),
+    oauthLoginIdentity: (): DesktopOauthLoginOptions | undefined => callbacks.current.oauthLoginIdentity?.(),
+    onOAuthLoginSettled: (connectionId: string): void => {
+      callbacks.current.onOAuthLoginSettled?.(connectionId)
+    },
     setOAuthConnected: (oauthConnected: boolean): void => setCredentials(value => ({ ...value, oauthConnected })),
     invalidateTest: connectionTest.invalidateTest,
     reportError: connectionTest.reportError,
@@ -173,6 +197,12 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
     setRevision(value => value + 1)
   }
 
+  const chooseAuthMode = (authMode: AuthMode): void => {
+    oauth.invalidateLogin()
+    connectionTest.invalidateTest()
+    setCredentials(current => ({ ...current, authMode }))
+  }
+
   return {
     host,
     credentials,
@@ -190,6 +220,8 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
     setUrl,
     setToken,
     setAuthMode,
+    offersBoth: offersBoth(host, probe),
+    chooseAuthMode,
     reset,
     signIn: oauth.signIn,
     signOut: oauth.signOut,

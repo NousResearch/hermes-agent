@@ -19,11 +19,13 @@
  */
 export class PrimaryProfilePin {
   #booted: null | string = null
+  #localOwner: null | string = null
 
   /** Called by startHermes() with the profile the primary is launching as. */
-  pin(profile: null | string | undefined): string {
+  pin(profile: null | string | undefined, localOwner: null | string = null): string {
     const value = String(profile ?? '').trim() || 'default'
     this.#booted = value
+    this.#localOwner = localOwner
 
     return value
   }
@@ -31,6 +33,12 @@ export class PrimaryProfilePin {
   /** Called when the primary is torn down; the next start re-reads the preference. */
   clear(): void {
     this.#booted = null
+    this.#localOwner = null
+  }
+
+  /** The control socket owner learned from local gateway ensure for this boot. */
+  get localOwner(): null | string {
+    return this.#localOwner
   }
 
   get booted(): null | string {
@@ -61,9 +69,10 @@ export class PrimaryProfilePin {
  * next boot's decision instead of splitting routing identity from
  * `--profile`.
  */
-export function resolveLaunchProfile(
-  readPreference: () => null | string | undefined
-): { argvProfile: null | string; routingProfile: string } {
+export function resolveLaunchProfile(readPreference: () => null | string | undefined): {
+  argvProfile: null | string
+  routingProfile: string
+} {
   const argvProfile = String(readPreference() ?? '').trim() || null
 
   return { argvProfile, routingProfile: argvProfile ?? 'default' }

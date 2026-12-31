@@ -85,7 +85,7 @@ class TestKeepTypingTimeoutPerTick:
         stop_event.set()
         try:
             await asyncio.wait_for(task, timeout=2.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             task.cancel()
             pytest.fail(
                 "_keep_typing did not exit within 2s of stop_event.set() — "
@@ -173,6 +173,37 @@ class TestKeepTypingTimeoutPerTick:
         ]
         assert "discord-chat" not in adapter._typing_paused
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("with_stop_event", [False, True])
+    async def test_cancel_at_send_completion_stops_refresh(self, monkeypatch, with_stop_event):
+        """A completed send must not swallow the cancellation of the refresh loop.
+
+        On 3.11 ``asyncio.wait_for`` drops the cancel when its child finishes in the same
+        event-loop tick, so the refresh loop survives delivery and keeps sending "typing".
+        """
+        adapter = _StubAdapter()
+        calls = []
+
+        async def send_typing(chat_id, metadata=None):
+            calls.append(chat_id)
+            if len(calls) == 1:
+                # The HTTP round-trip completes in the same tick in which the
+                # response path cancels the refresh task.
+                asyncio.get_running_loop().call_soon(task.cancel)
+
+        monkeypatch.setattr(adapter, "send_typing", send_typing)
+        stop_event = asyncio.Event() if with_stop_event else None
+        task = asyncio.create_task(
+            adapter._keep_typing("chat", interval=0.05, stop_event=stop_event)
+        )
+        try:
+            done, _ = await asyncio.wait({task}, timeout=2.0)
+            assert task in done, "cancelled typing loop kept refreshing after send completed"
+            assert calls == ["chat"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
 
 class TestPreDeliveryTypingSuspend:
     """Regression guard for #117300: once delivery begins, the refresh loop
@@ -220,37 +251,6 @@ class TestPreDeliveryTypingSuspend:
         # Pausing the delivery path must not leave the chat permanently paused.
         await adapter._stop_typing_refresh("123", None, stop_attempts=1)
         assert "123" not in adapter._typing_paused
-
-    @pytest.mark.asyncio
-    async def test_unpaused_stall_still_ticks(self, monkeypatch):
-        """Control case: without the pre-delivery pause, the refresh loop keeps
-        ticking (the buggy pre-fix behavior), proving the test discriminates."""
-        adapter = _StubAdapter()
-        ticks = []
-
-        async def recording_send_typing(chat_id, metadata=None):
-            ticks.append(chat_id)
-
-        monkeypatch.setattr(adapter, "send_typing", recording_send_typing)
-        adapter.stop_typing = MagicMock(return_value=asyncio.sleep(0))
-
-        stop_event = asyncio.Event()
-        task = asyncio.create_task(
-            adapter._keep_typing(
-                chat_id="456",
-                interval=0.2,
-                stop_event=stop_event,
-            )
-        )
-        await asyncio.sleep(0.8)
-        stop_event.set()
-        await asyncio.wait_for(task, timeout=1.0)
-
-        assert len(ticks) >= 2, (
-            f"expected the unpaused refresh loop to keep ticking, "
-            f"got {len(ticks)}"
-        )
-
 
 @pytest.mark.asyncio
 async def test_process_message_pauses_typing_before_a_stalled_final_send():

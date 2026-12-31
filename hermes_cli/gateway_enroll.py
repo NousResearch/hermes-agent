@@ -14,7 +14,9 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import NoReturn, Optional
+
+from hermes_cli.urllib_security import open_tls_or_loopback_url, require_tls_or_loopback
 
 
 def _default_gateway_id() -> str:
@@ -57,7 +59,8 @@ def _post_enroll(
     timeout: float = 15.0,
 ) -> dict:
     """POST to the connector's ``/relay/enroll``; return ``{secret, deliveryKey, tenant, gatewayId}``.
-    Raises RuntimeError with a user-facing message on any non-2xx / transport failure."""
+    Raises RuntimeError with a user-facing message on any non-2xx / transport failure (the opener
+    refuses a plaintext URL or redirect hop off loopback as a transport failure)."""
     url = f"{connector_base_url.rstrip('/')}/relay/enroll"
     data = json.dumps({"enrollmentToken": enrollment_token, "gatewayId": gateway_id}).encode("utf-8")
     req = urllib.request.Request(
@@ -71,7 +74,7 @@ def _post_enroll(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_tls_or_loopback_url(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
         detail = ""
@@ -99,7 +102,7 @@ def _post_enroll(
     return payload
 
 
-def _fail(*lines: str) -> None:
+def _fail(*lines: str) -> NoReturn:
     for line in lines:
         print(line)
     sys.exit(1)
@@ -132,6 +135,15 @@ def cmd_gateway_enroll(args) -> None:
         _fail(
             "✗ No connector URL. Pass --connector-url <url> (or set GATEWAY_RELAY_URL "
             "/ gateway.relay_url in config.yaml)."
+        )
+    # Before the identity token is resolved: that may refresh it with the IdP.
+    try:
+        require_tls_or_loopback(connector_base_url)
+    except ValueError as exc:
+        _fail(
+            f"✗ Enrollment failed: connector URL {exc}. Enrollment sends your identity and "
+            "enrollment tokens and receives the relay secret; use the connector's wss:// or "
+            "https:// address."
         )
 
     gateway_id = (getattr(args, "gateway_id", None) or _default_gateway_id()).strip()

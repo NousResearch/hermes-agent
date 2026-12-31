@@ -198,3 +198,20 @@ def test_each_profile_gets_its_own_configured_backend(tmp_path):
             assert app["backend"] == expected and str(home) in app["file"]
         finally:
             reset_hermes_home_override(tok)
+
+
+def test_plugin_without_point_override_still_instantiates_and_reports_unsupported(tmp_path, grant_computer_use_approvals):
+    """Backward compatibility: point is an optional capability, never a new abstract method on plugins."""
+    home = _home(tmp_path / "home", ("cu-pointless",), "cu-pointless")
+    tok = set_hermes_home_override(str(home))
+    try:
+        from plugins.computer_use import get_active_provider
+        from tools.computer_use.tool import handle_computer_use
+        backend = get_active_provider().create_backend(permission_mode="standard")
+        direct = backend.point(x=10, y=20)
+        assert not direct.ok and direct.code == "unsupported_action"
+        out = json.loads(handle_computer_use({"action": "point", "coordinate": [10, 20]}, session_id="s1"))
+        assert out["ok"] is False and out["code"] == "unsupported_action"
+        assert ("click", 10) not in _user_module("cu-pointless").CALLS  # never falls back to a click
+    finally:
+        reset_hermes_home_override(tok)

@@ -20,6 +20,7 @@ _PROPERTIES: dict[str, Any] = {
             "double_click",
             "right_click",
             "middle_click",
+            "point",
             "drag",
             "scroll",
             "type",
@@ -65,6 +66,12 @@ _PROPERTIES: dict[str, Any] = {
         "minItems": 2,
         "maxItems": 2,
         "description": "Fallback [x,y] in captured window pixels from top left.",
+    },
+    "scope": {
+        "type": "string",
+        "enum": ["window", "desktop"],
+        "description": "point only: 'window' (default) moves the driver's synthetic window hover cursor without clicking or taking focus; 'desktop' moves the user's physical OS pointer and requires delivery_mode='foreground'.",
+        "default": "window",
     },
     "button": {
         "type": "string",
@@ -210,7 +217,7 @@ def program_schema() -> dict[str, Any]:
     compact["delivery_mode"].pop("default", None)
     for name, field in props.items():
         if name not in compact:
-            compact[name] = {k: v for k, v in field.items() if k != "description" or name in {"app", "steps", "bring_to_front"}}
+            compact[name] = {k: v for k, v in field.items() if k != "description" or name in {"app", "steps", "bring_to_front", "scope"}}
     return {
         "description": (
             # The first sentence is also the deferred listing in unrelated chats.

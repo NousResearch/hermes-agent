@@ -593,13 +593,9 @@ export function PreviewPane({
   const isRemoteHtmlTarget =
     target.kind === 'file' && target.previewKind === 'html' && Boolean(target.dataUrl || target.transient)
 
-  const { followGuest: followUblockGuest, toolbarProps: ublockToolbarProps } = usePreviewUblock({
-    failedToLoad: copy.failedToLoad,
-    isWebPreview,
-    setLoadError,
-    setLoading,
-    webviewRef
-  })
+  const { followUblockGuest, ublockToolbarProps } = usePreviewUblock(
+    { failedToLoad: copy.failedToLoad, isWebPreview, setLoadError, setLoading, webviewRef }
+  )
 
   // Transient remote files have no inline data URL. The warning offers
   // Preview explicitly; selecting it must never navigate a native webview.

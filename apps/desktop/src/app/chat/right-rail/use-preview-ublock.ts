@@ -73,8 +73,8 @@ export function usePreviewUblock({
   const ready = available && rulesetsReady
 
   return {
-    followGuest,
-    toolbarProps: {
+    followUblockGuest: followGuest,
+    ublockToolbarProps: {
       blockedRequestCount: guestWebContentsId === null ? 0 : (blockedRequestCounts[guestWebContentsId] ?? 0),
       onOpenUblockDashboard: ready && dashboardUrl ? openDashboard : undefined,
       onOpenUblockPopup: ready && popupUrl ? openPopup : undefined

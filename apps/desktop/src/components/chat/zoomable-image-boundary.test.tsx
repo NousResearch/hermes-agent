@@ -6,7 +6,7 @@ import type * as ZoomPanModule from '@/components/ui/use-zoom-pan'
 import { I18nProvider } from '@/i18n/context'
 import { resetTranscriptLightbox } from '@/store/transcript-lightbox'
 
-import { ZoomableImage } from './zoomable-image'
+import { TranscriptLightboxHost, ZoomableImage } from './zoomable-image'
 
 const flags = vi.hoisted(() => ({ throwAlways: false, throwCount: 0, throwWhenEnabled: false }))
 
@@ -106,6 +106,39 @@ describe('ZoomableImage lightbox isolation', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
 
     // The boundary relearned a clean state, so a later open works again.
+    flags.throwWhenEnabled = false
+    await act(async () => {
+      fireEvent.click(screen.getByAltText('shot'))
+    })
+    expect(screen.getByRole('dialog')).toBeTruthy()
+  })
+
+  it('keeps the chat host standing when its hosted viewer throws', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    await act(async () => {
+      render(
+        <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
+          <ErrorBoundary fallback={() => <div data-testid="huge-fallback">fallback</div>} label="markdown-render">
+            <div data-slot="thread">
+              <TranscriptLightboxHost sessionId="one">
+                <ZoomableImage alt="shot" src="https://example.com/shot.png" />
+              </TranscriptLightboxHost>
+            </div>
+          </ErrorBoundary>
+        </I18nProvider>
+      )
+    })
+
+    flags.throwWhenEnabled = true
+    await act(async () => {
+      fireEvent.click(screen.getByAltText('shot'))
+    })
+
+    expect(screen.queryByTestId('huge-fallback')).toBeNull()
+    expect(screen.getByAltText('shot')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+
     flags.throwWhenEnabled = false
     await act(async () => {
       fireEvent.click(screen.getByAltText('shot'))

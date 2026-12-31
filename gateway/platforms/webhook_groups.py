@@ -62,11 +62,11 @@ def _load() -> dict:
     return read_json_or_empty(_groups_path())  # unreadable/corrupt -> {}: deliveries start new groups
 
 
-def _record_root(group_id: str, message_id: str) -> None:
+def _record_root(group_id: str, message_id: str, thread_id: Optional[str]) -> None:
     """Read, merge and write in one step (callers hold the store lock): another group's root posted since stays."""
     from utils.files import atomic_json_write
     now = time.time()
-    groups = {**_load(), group_id: {"message_id": message_id, "at": now}}
+    groups: dict[str, Any] = {**_load(), group_id: {"message_id": message_id, "thread_id": thread_id, "at": now}}
     live = {k: v for k, v in groups.items()
             if isinstance(v, dict) and now - float(v.get("at", 0)) < GROUP_TTL_SECONDS}
     if len(live) > MAX_GROUPS:
@@ -88,13 +88,18 @@ class MessageGroups:
         group_id = hashlib.sha256(group_key.encode("utf-8", "surrogatepass")).hexdigest()
         lock = self._locks.setdefault(group_id, asyncio.Lock())
         async with lock:
-            root = (await asyncio.to_thread(_load)).get(group_id, {}).get("message_id")
-            if root and (result := await self._follow_up(adapter, chat_id, str(root), content, action, metadata)):
+            saved = (await asyncio.to_thread(_load)).get(group_id, {})
+            root = saved.get("message_id")
+            under = {**(metadata or {}), "thread_id": saved["thread_id"]} if saved.get("thread_id") else metadata
+            if root and (result := await self._follow_up(adapter, chat_id, str(root), content, action, under)):
                 return result
             result = await adapter.send(chat_id, content, metadata=metadata)
             if result.success and result.message_id:
+                # A Discord forum opens a thread for the message; follow-ups go to that thread.
+                raw = result.raw_response if adapter.platform is Platform.DISCORD else None
+                opened = str(raw["thread_id"]) if isinstance(raw, dict) and raw.get("thread_id") else None
                 async with self._store_lock:
-                    await asyncio.to_thread(_record_root, group_id, str(result.message_id))
+                    await asyncio.to_thread(_record_root, group_id, str(result.message_id), opened)
             return result
 
     @staticmethod

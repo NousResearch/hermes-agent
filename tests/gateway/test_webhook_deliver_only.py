@@ -179,11 +179,14 @@ async def test_grouped_delivery_restarts_the_group_when_its_root_cannot_be_edite
                                                  SendResult(success=True, message_id="101")])
     async with TestClient(TestServer(_create_app(adapter))) as cli:
         for n, incident in enumerate(({"id": 1, "status": "triggered"}, {"id": 1, "status": "acked"},
-                                      {"id": 1, "status": "resolved"}, {"status": "no id"})):
+                                      {"id": 1, "status": "resolved"}, {"status": "no id"},
+                                      {"id": None, "status": "null id"}, {"id": "", "status": "empty id"},
+                                      {"id": None, "status": "null id again"})):
             resp = await cli.post("/webhooks/incidents", json={"incident": incident},
                                   headers={"X-GitHub-Delivery": f"d{n}"})
             assert resp.status == 200
-    assert [c.args[1] for c in target.send.await_args_list] == ["triggered", "acked", "no id"]
+    assert [c.args[1] for c in target.send.await_args_list] == [
+        "triggered", "acked", "no id", "null id", "empty id", "null id again"]
     assert [c.args[1:3] for c in target.edit_message.await_args_list] == [("100", "acked"), ("101", "resolved")]
 
 
@@ -212,3 +215,20 @@ async def test_incidents_firing_together_each_keep_their_own_message(tmp_path, m
             metadata={"thread_id": "thread"}) for name in names))
     assert sorted(posted) == [f"{name} triggered" for name in names]
     assert sorted(edits) == [("thread", f"root-{name}", f"{name} resolved") for name in names]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["update_message", "reply_in_thread"])
+async def test_updates_stay_in_the_forum_post_the_first_message_opened(tmp_path, monkeypatch, action):
+    """A Discord forum opens a post per message: updates go into it, also after a gateway restart."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    target = SimpleNamespace(
+        platform=Platform.DISCORD, edit_message=AsyncMock(return_value=SendResult(success=True, message_id="m1")),
+        send=AsyncMock(return_value=SendResult(success=True, message_id="m1", raw_response={"thread_id": "post"})))
+    for status in ("triggered", "resolved"):
+        await MessageGroups().deliver(target, "forum", status, group_key="i", action=action)
+    if action == "update_message":
+        target.send.assert_awaited_once()
+        assert target.edit_message.await_args.args == ("post", "m1", "resolved")
+    else:
+        assert target.send.await_args.kwargs == {"reply_to": "m1", "metadata": {"thread_id": "post"}}

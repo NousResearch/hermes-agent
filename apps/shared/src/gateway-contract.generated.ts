@@ -4511,8 +4511,8 @@ export interface ReplySegment {
   text: string
   style?: ReplyStyle | null
 }
-/** How a run of a command's answer is set. */
-export type ReplyStyle = 'strong' | 'em' | 'code'
+/** How a run of a command's answer is set. ``link``: the text is an address of Hermes' own. */
+export type ReplyStyle = 'strong' | 'em' | 'code' | 'link'
 export interface SlashExecParams {
   session_id: string
   command: string

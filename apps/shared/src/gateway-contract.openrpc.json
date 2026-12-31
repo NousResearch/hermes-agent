@@ -41060,11 +41060,12 @@
         "type": "object"
       },
       "ReplyStyle": {
-        "description": "How a run of a command's answer is set.",
+        "description": "How a run of a command's answer is set. ``link``: the text is an address of Hermes' own.",
         "enum": [
           "strong",
           "em",
-          "code"
+          "code",
+          "link"
         ],
         "title": "ReplyStyle",
         "type": "string"

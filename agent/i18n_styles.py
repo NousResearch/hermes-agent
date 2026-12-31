@@ -14,7 +14,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-_MARKS = {"code": "`", "strong": "**", "em": "_"}
+# A link has no mark: only code sets one, for an address of Hermes' own.
+_MARKS = {"code": "`", "strong": "**", "em": "_", "link": ""}
 # Code first: its tokens hold no mark, so ``_(see `/context`)_`` still reads as one italic run.
 _PATTERNS = (
     ("code", re.compile(r"`([^`\n]+)`")),
@@ -28,7 +29,7 @@ class Styles:
 
     def __init__(self) -> None:
         self._key = secrets.token_hex(8)
-        self._token = re.compile(f"\x02{self._key}(/?)(code|strong|em)\x03")
+        self._token = re.compile(f"\x02{self._key}(/?)(code|strong|em|link)\x03")
         self.active = True
 
     def wrap(self, text: str, style: str) -> str:
@@ -89,6 +90,6 @@ def mark_template(text: str) -> str:
 
 
 def styled(text: str, style: str) -> str:
-    """A value that code, not a catalog template, sets in bold, italics or code."""
+    """A value that code, not a catalog template, sets in bold, italics or code, or as a link."""
     styles = _current()
     return styles.wrap(text, style) if styles else f"{_MARKS[style]}{text}{_MARKS[style]}"

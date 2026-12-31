@@ -291,11 +291,45 @@ describe('slash output styles', () => {
     expect(row.textContent).toContain(`Title: ${HOSTILE}\n(takes effect`)
   })
 
+  it.each(
+    ['www.example.com', 'https://example.com/a', '[x](https://example.com)', '![x](https://example.com/i.png)'].flatMap(
+      address => (['strong', 'em', 'code', undefined] as const).map(style => [address, style] as const)
+    )
+  )('leaves %s in a name as typed (%s)', (address, style) => {
+    const { container } = render(
+      <Harness
+        slashSegments={[{ text: 'Title: ' }, { style, text: `Tea ${address}` }]}
+        text={`slash:/title\nTitle: Tea ${address}`}
+      />
+    )
+
+    expect(container.querySelector('a, img')).toBeNull()
+    expect(container.textContent).toContain(`Title: Tea ${address}`)
+  })
+
+  it("keeps Hermes' own billing address clickable, and only a web address", () => {
+    const { container } = render(
+      <Harness
+        slashSegments={[
+          { text: 'Top up: ' },
+          { style: 'link', text: 'https://portal.example.com/billing?topup=open' },
+          { style: 'link', text: 'file:///etc/hosts' }
+        ]}
+        text={'slash:/usage\nTop up: https://portal.example.com/billing?topup=open'}
+      />
+    )
+
+    expect([...container.querySelectorAll('a')].map(a => a.getAttribute('href'))).toEqual([
+      'https://portal.example.com/billing?topup=open'
+    ])
+  })
+
   it('leaves an answer without styled runs as it came', () => {
-    const { container } = render(<Harness text={'slash:/debug\n**raw** agent_log\nnext'} />)
+    const { container } = render(<Harness text={'slash:/debug\n**raw** agent_log\nsee https://example.com/log'} />)
 
     expect(container.querySelector('strong, em, code')).toBeNull()
     expect(container.textContent).toContain('**raw** agent_log')
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('https://example.com/log')
   })
 })
 

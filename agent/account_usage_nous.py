@@ -292,9 +292,15 @@ def _nous_account_view(*, markdown: bool, timeout: float, credits_state: Any,
     if not _nous_logged_in():
         return [], False, None
     try:
+        from hermes_cli.nous_account import nous_portal_topup_url
         account = _fetch_portal_account(timeout, stored_token_only=not nous_route)
         snapshot = apply_header_gauge(build_nous_credits_snapshot(account, cta=nous_route), credits_state)
-        return render_account_usage_lines(snapshot, markdown=markdown), bool(snapshot and snapshot.usage_window), account
+        lines = render_account_usage_lines(snapshot, markdown=markdown)
+        if markdown:
+            # Styled here, not in the snapshot, which others keep.
+            url = nous_portal_topup_url(account)
+            lines = [f"Top up: {styled(url, 'link')}" if line == f"Top up: {url}" else line for line in lines]
+        return lines, bool(snapshot and snapshot.usage_window), account
     except Exception:
         # Fail-open; breadcrumb so a dead /usage credits block is diagnosable.
         logger.debug("credits ▸ /usage portal fetch/render failed (fail-open)", exc_info=True)

@@ -295,11 +295,12 @@ class CommandDispatchParams(Params):
 
 
 class ReplyStyle(WireEnum):
-    """How a run of a command's answer is set."""
+    """How a run of a command's answer is set. ``link``: the text is an address of Hermes' own."""
 
     strong = "strong"
     em = "em"
     code = "code"
+    link = "link"
 
 
 class ReplySegment(Result):

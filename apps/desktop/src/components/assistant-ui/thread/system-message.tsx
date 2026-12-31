@@ -21,7 +21,7 @@ import { ToolIcon } from '@/components/ui/tool-icon'
 import { useI18n } from '@/i18n'
 import type { FailedTurnRetry } from '@/lib/chat-messages'
 import type { ScheduledReportContent } from '@/lib/chat-messages/scheduled-report'
-import { LinkifiedText } from '@/lib/external-link'
+import { ExternalLink, LinkifiedText } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
 import { $cronRunReadOnlyVerdicts, $readOnlyStoredTranscripts, isReadOnlyRuntimeId } from '@/store/read-only-transcript'
@@ -225,14 +225,14 @@ const FailedTurnRetryNotice: FC<{
   )
 }
 
-const SEGMENT_CLASS: Record<ReplyStyle, string> = {
+const SEGMENT_CLASS: Record<Exclude<ReplyStyle, 'link'>, string> = {
   code: 'font-mono text-[0.9em]',
   em: 'italic',
   strong: 'font-semibold'
 }
 
 /** A command's answer. Styled runs come from the gateway, which knows Hermes' own words from the user's;
- *  the text itself is never read for formatting. */
+ *  the text itself is never read for formatting or for links: a chat title may hold an address. */
 const SlashOutput: FC<{ className: string; segments?: readonly ReplySegment[]; text: string }> = ({
   className,
   segments,
@@ -244,16 +244,25 @@ const SlashOutput: FC<{ className: string; segments?: readonly ReplySegment[]; t
 
   return (
     <span className={className}>
-      {segments.map((segment, index) => {
-        const run = <LinkifiedText explicitOnly pretty={false} text={segment.text} />
-        const Tag = segment.style
+      {segments.map(({ style, text: run }, index) => {
+        if (style === 'link' && /^https?:\/\//.test(run)) {
+          return (
+            <ExternalLink href={run} key={index}>
+              {run}
+            </ExternalLink>
+          )
+        }
 
-        return Tag ? (
-          <Tag className={SEGMENT_CLASS[Tag]} key={index}>
+        if (!style || style === 'link') {
+          return <Fragment key={index}>{run}</Fragment>
+        }
+
+        const Tag = style
+
+        return (
+          <Tag className={SEGMENT_CLASS[style]} key={index}>
             {run}
           </Tag>
-        ) : (
-          <Fragment key={index}>{run}</Fragment>
         )
       })}
     </span>

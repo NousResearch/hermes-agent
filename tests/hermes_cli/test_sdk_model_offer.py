@@ -2,6 +2,8 @@
 
 import json
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -421,3 +423,26 @@ def test_a_builtin_alias_the_plugin_also_claims_keeps_its_route(kit, offered) ->
     plugins_cmd.cmd_disable("kit")
     config = _config(kit.home)
     assert config["model"] == mine and config["auxiliary"]["vision"]["provider"] == "chatgpt"
+
+
+@in_process
+def test_a_model_is_checked_at_the_address_being_offered(kit) -> None:
+    class Models(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = json.dumps({"object": "list", "data": [{"id": "only-here", "object": "model"}]}).encode()
+            self.send_response(200 if self.path == "/v1/models" else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Models) as listing:
+        threading.Thread(target=listing.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{listing.server_port}/v1"
+        before = _config(kit.home)
+        assert kit.offer(model="served-nowhere", base_url=url)[0] == "ModelAssignmentRejected" and _config(kit.home) == before
+        assert kit.offer(model="only-here", base_url=url) == ["kit-route", "only-here", url]
+        listing.shutdown()
+    assert _config(kit.home)["model"]["base_url"] == url

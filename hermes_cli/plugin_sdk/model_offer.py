@@ -8,7 +8,7 @@ Discovery calls `restore_turned_off` for a plugin turned off elsewhere: by an up
 
 import logging
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -96,6 +96,7 @@ def offer_model(ctx: "PluginContext", home: Path, model: str, provider: str, bas
     from hermes_cli.free_tier_bootstrap import reconcile_record
     from hermes_cli.model_assignment import apply_main_model_assignment, validated_main_model_selection
     from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
+    from hermes_cli.runtime_provider import frozen_runtime_config
     from hermes_sdk.models import ModelRoute
     from providers import companion_provider_names, get_provider_profile
 
@@ -116,7 +117,11 @@ def offer_model(ctx: "PluginContext", home: Path, model: str, provider: str, bas
         profile = get_provider_profile(provider.strip().lower())
         if profile is None or profile.name not in shipped:
             raise ValueError(f"This plugin ships no model provider {provider!r} (see provides_model_providers)")
-        result = validated_main_model_selection(load_config(), profile.name, model.strip())
+        config = load_config()
+        if url:  # the resolver reads a provider's address from the main route, so check the one being offered
+            config["model"] = {"provider": profile.name, "default": model.strip(), "base_url": url}
+        with frozen_runtime_config(config) if url else nullcontext():
+            result = validated_main_model_selection(config, profile.name, model.strip(), url)
         if result.target_provider != profile.name:
             raise ValueError(f"{profile.name!r} names a provider configured in this profile, not this plugin's")
         result = replace(result, base_url=url or result.base_url)

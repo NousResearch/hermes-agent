@@ -45,18 +45,14 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
   const applyMute = () =>
     captures().forEach(stream => stream.getAudioTracks().forEach(track => (track.enabled = !muted)))
 
-  const cutFrames = () => {
-    if (node) {
-      node.onaudioprocess = null
-      node.disconnect()
-      node = null
-    }
+  const cutFrames = (streams = captures()) => {
+    const previous = node
 
     if (context && !closed) {
       node = cutMicFrames(
         context,
         rate,
-        captures(),
+        streams,
         {
           onFrame: (frame, talk) => {
             if (talk.talkOver) {
@@ -69,6 +65,11 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
         },
         () => muted
       )
+    }
+
+    if (previous) {
+      previous.onaudioprocess = null
+      previous.disconnect()
     }
   }
 
@@ -96,13 +97,14 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
 
   // The cancelled capture speaks at once; its uncancelled twin joins when it opens.
   const adopt = (next: MediaStream) => {
+    cutFrames([next])
+
     if (uncancelled) {
       stopCapture(uncancelled)
       uncancelled = null
     }
 
     cancelled = next
-    cutFrames()
     io.onSwitch?.(next)
     void openUncancelled(next).then(twin => {
       if (!twin) {

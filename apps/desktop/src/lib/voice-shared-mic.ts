@@ -241,12 +241,12 @@ export async function createSharedMic(opened: MediaStream, talkOver: SharedMicTa
   void attachTwin(talkOver.uncancelled)
 
   const adopt = (next: MediaStream) => {
+    switchSource(next)
     talkTap?.disconnect()
     talkTap = null
     twin?.getTracks().forEach(track => track.stop())
     twin = null
     stream = next
-    switchSource(next)
     switchListeners.forEach(listener => listener())
     void attachTwin(openUncancelled(next))
   }

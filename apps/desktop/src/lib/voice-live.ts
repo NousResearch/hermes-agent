@@ -719,9 +719,12 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.unfollowMic = followVoiceMicrophone({
-      adopt: next => {
-        void this.micSender?.replaceTrack(next.getAudioTracks()[0]).catch(() => undefined)
-        this.useMicrophone(next)
+      adopt: async next => {
+        await this.micSender?.replaceTrack(next.getAudioTracks()[0])
+
+        if (!this.hangingUp && !this.finalized) {
+          this.useMicrophone(next)
+        }
       },
       audio,
       stream: microphone

@@ -89,7 +89,13 @@ class Context extends EventTarget {
   createAnalyser = () => ({ ...this.node(), getFloatTimeDomainData: () => undefined })
   createChannelMerger = this.node
   createGain = this.node
-  createMediaStreamSource = this.node
+  createMediaStreamSource = (stream: MediaStream) => {
+    if ((stream.getAudioTracks()[0] as unknown as Track).mic === unusable) {
+      throw new DOMException('no', 'NotSupportedError')
+    }
+
+    return this.node()
+  }
   createScriptProcessor = this.node
 }
 
@@ -101,6 +107,10 @@ class Worklet {
 
 /** The track GPT-Live's connection is sending. */
 let sent: null | Track = null
+/** The connection and the audio graph refuse this microphone. */
+let unusable: Mic | null = null
+/** What the connection waits for before it takes a track. */
+let handover: Promise<void> = Promise.resolve()
 
 class Peer {
   connectionState = 'new'
@@ -110,7 +120,17 @@ class Peer {
   addTrack = (track: Track) => {
     sent = track
 
-    return { replaceTrack: async (next: Track) => void (sent = next) }
+    return {
+      replaceTrack: async (next: Track) => {
+        await handover
+
+        if (next.mic === unusable) {
+          throw new DOMException('needs renegotiation', 'InvalidModificationError')
+        }
+
+        sent = next
+      }
+    }
   }
   close = () => undefined
   createDataChannel = () => ({ addEventListener: () => undefined, close: () => undefined, readyState: 'open', send: () => undefined })
@@ -119,11 +139,14 @@ class Peer {
   setRemoteDescription = async () => undefined
 }
 
+/** An engine says which capture it uses: once at the start, once per switch. */
+const switched = vi.fn()
+
 const handlers = (): VoiceLiveHandlers => ({
   onClosed: vi.fn(),
   onDelegation: () => undefined,
   onError: () => undefined,
-  onMicStream: vi.fn()
+  onMicStream: switched
 })
 
 interface Call {
@@ -135,6 +158,8 @@ const engines: Record<string, () => Promise<Call>> = {
   'chained Voice Chat': async () => {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } })
     const mic = await createSharedMic(stream, { uncancelled: Promise.resolve(null), voiceAudible: () => false })
+    switched(mic.stream)
+    mic.onSwitch(() => switched(mic.stream))
 
     return {
       close: mic.release,
@@ -153,8 +178,13 @@ const engines: Record<string, () => Promise<Call>> = {
 
     return session
   },
-  'Grok Voice and ElevenLabs': () =>
-    openRealtimeMic(16_000, { onFrame: () => undefined, onTalkOver: () => undefined, voicePlaying: () => false })
+  'Grok Voice and ElevenLabs': async () => {
+    const io = { onFrame: () => undefined, onSwitch: switched, onTalkOver: () => undefined, voicePlaying: () => false }
+    const mic = await openRealtimeMic(16_000, io)
+    switched(mic.stream)
+
+    return mic
+  }
 }
 
 describe('a running call and the system microphone', () => {
@@ -162,6 +192,9 @@ describe('a running call and the system microphone', () => {
 
   beforeEach(() => {
     sent = null
+    unusable = null
+    handover = Promise.resolve()
+    switched.mockClear()
     devices = new Devices()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: devices })
@@ -213,6 +246,29 @@ describe('a running call and the system microphone', () => {
       expect(devices.live()).toEqual([])
     })
 
+    it('stays on the old microphone, and says nothing, when the call cannot take the new one', async () => {
+      const call = await open()
+      await settle()
+      const before = devices.live()
+
+      unusable = PODS
+      devices.setDefault(PODS)
+      await settle()
+      expect(devices.live()).toEqual(before)
+      expect(switched).toHaveBeenCalledOnce()
+
+      call.setMuted(true)
+      expect(devices.heard()).toContain(`${LAPTOP.label} (muted)`)
+      call.setMuted(false)
+
+      unusable = null
+      devices.setDefault(PODS)
+      await settle()
+      expect(devices.heard()).toEqual([PODS.label])
+      expect(switched).toHaveBeenCalledTimes(2)
+      call.close()
+    })
+
     it('keeps the microphone the user chose, and takes the default once that one is gone', async () => {
       $voiceInputDevice.set('MacBook')
       const call = await open()
@@ -242,16 +298,53 @@ describe('a running call and the system microphone', () => {
     expect(sent).toBe(before)
 
     devices.refuse = null
-    const read = () => new Promise(() => undefined)
-    const reader = { cancel: vi.fn(async () => undefined), read }
+    let finish: (result: { done: boolean }) => void = () => undefined
+    const read = () => new Promise(resolve => (finish = resolve))
+    const reader = { cancel: async () => finish({ done: true }), read }
     vi.stubGlobal('MediaStreamTrackProcessor', class { readable = { getReader: () => reader } })
     devices.setDefault(PODS)
     await settle()
-    expect(sent).toMatchObject({ enabled: true, mic: LAPTOP, readyState: 'live' })
+    expect(devices.heard()).toContain(LAPTOP.label)
+    expect(devices.live().filter(track => track.mic === PODS)).toHaveLength(1)
+
+    // Past the wait for its first sound: given up and closed, the old one untouched.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(devices.heard()).toEqual([LAPTOP.label])
+    expect(sent).toBe(before)
+    expect(before).toMatchObject({ enabled: true, readyState: 'live' })
+
+    devices.setDefault(PODS)
+    await settle()
 
     // Hang-up while the headset is still waking up.
     call.close()
     expect(devices.live()).toEqual([])
+  })
+
+  it('mutes a microphone that is being handed over, and closes it when the call ends first', async () => {
+    const call = await engines['GPT-Live']()
+    await settle()
+    let take: () => void = () => undefined
+    handover = new Promise(resolve => (take = resolve))
+    devices.setDefault(PODS)
+    await settle()
+    expect(sent).toMatchObject({ mic: LAPTOP, readyState: 'live' })
+    // Silent until the call has it: the mute below reaches only the one in use.
+    expect(devices.live().filter(track => track.mic === PODS)).toMatchObject([{ enabled: false }])
+    call.setMuted(true)
+    take()
+    await settle()
+    expect(sent).toMatchObject({ enabled: false, mic: PODS })
+
+    handover = new Promise(resolve => (take = resolve))
+    devices.setDefault(LAPTOP)
+    await settle()
+    call.close()
+    expect(devices.live()).toEqual([])
+    take()
+    await settle()
+    expect(devices.live()).toEqual([])
+    expect(switched).toHaveBeenCalledTimes(2)
   })
 
   it('another device coming or going leaves the capture alone', async () => {

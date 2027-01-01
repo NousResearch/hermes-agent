@@ -672,8 +672,9 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   /** Another microphone feeds the same capture graph: the call never notices. */
   private switchMic(next: MediaStream): void {
     const node = this.micWorkletNode ?? this.micScriptNode
+    const source = this.micCtx?.createMediaStreamSource(next) ?? null
     this.micSource?.disconnect()
-    this.micSource = this.micCtx?.createMediaStreamSource(next) ?? null
+    this.micSource = source
 
     if (node) {
       this.micSource?.connect(node)

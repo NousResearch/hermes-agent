@@ -26,8 +26,9 @@ export interface FollowedMicrophone {
   /** The constraints the capture was opened with. */
   audio: MediaTrackConstraints
   stream: MediaStream
-  /** Use `next` from now on, mute included. The old capture is stopped right after. */
-  adopt: (next: MediaStream) => void
+  /** Use `next` from now on; the old capture is stopped right after. Throws or rejects, with the old
+   *  capture still in use, when the call cannot take it. */
+  adopt: (next: MediaStream) => Promise<void> | void
   /** False while a switch would cut the user's sentence in two. Absent: a switch never does. */
   quiet?: () => boolean
 }
@@ -109,9 +110,6 @@ export function followVoiceMicrophone({ adopt, audio, quiet, stream }: FollowedM
     }
   }
 
-  const muteAlike = () =>
-    opening?.getAudioTracks().forEach(track => (track.enabled = current.getAudioTracks()[0]?.enabled ?? true))
-
   const follow = async () => {
     const using = await inUse
     const { chosen, standard } = await findMicrophones()
@@ -131,16 +129,19 @@ export function followVoiceMicrophone({ adopt, audio, quiet, stream }: FollowedM
     // The old capture runs on until the new one delivers: no gap, and nothing lost if it never does.
     const next = await openVoiceMicrophone(audio, standard).catch(() => null)
     opening = next
-    muteAlike()
+    // Silent until the call has it: mute can change at any moment before that.
+    next?.getAudioTracks().forEach(track => (track.enabled = false))
 
-    if (!next || stopped || !(await delivers(next).catch(() => false))) {
+    const discard = () => {
       next && stopCapture(next)
 
       if (!stopped && captureEnded(current)) {
         schedule(RETRY_MS)
       }
+    }
 
-      return
+    if (!next || stopped || !(await delivers(next).catch(() => false))) {
+      return discard()
     }
 
     // Hung up meanwhile, or the chosen microphone still does not open and this is the same default again.
@@ -150,18 +151,19 @@ export function followVoiceMicrophone({ adopt, audio, quiet, stream }: FollowedM
       return
     }
 
+    try {
+      await adopt(next)
+    } catch {
+      return discard()
+    }
+
     const previous = current
-    muteAlike()
+    next.getAudioTracks().forEach(track => (track.enabled = previous.getAudioTracks()[0]?.enabled ?? true))
     current = next
     opening = null
     inUse = Promise.resolve(deviceOf(next))
     watchEnd(next)
-
-    try {
-      adopt(next)
-    } finally {
-      stopCapture(previous)
-    }
+    stopCapture(previous)
   }
 
   const check = async () => {

@@ -166,7 +166,7 @@ function playbackClock() {
 }
 
 /** The mic as the browser gives it: an echo-cancelled capture and, when asked, an uncancelled one of
- *  the same mic, each feeding the channel the transport wired it to. `hear` pushes one 4096-sample
+ *  the same mic, each feeding one channel in the order the transport opens them. `hear` pushes one 4096-sample
  *  block through the graph: what each capture heard (a constant level, 0 = silence). */
 function micRig() {
   interface Capture {
@@ -194,9 +194,13 @@ function micRig() {
       this.sampleRate = options?.sampleRate ?? 48_000
     }
     createMediaStreamSource(capture: Capture) {
-      return { connect: (_node: unknown, _output = 0, channel = 0) => channelOf.set(capture, channel) }
+      channelOf.set(capture, channelOf.size)
+
+      return { connect: () => undefined }
     }
     createChannelMerger() {
+      channelOf.clear()
+
       return { connect: () => undefined }
     }
     createScriptProcessor() {

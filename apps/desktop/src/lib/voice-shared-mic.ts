@@ -16,8 +16,9 @@
 import { closeMeterContext } from '@/lib/mic-meter-context'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
 import { followVoiceMicrophone } from '@/lib/voice-mic-follow'
+import { type EchoFilter, openEchoFilter } from '@/lib/voice-reference-aec'
 import { SOUND_LEVEL } from '@/lib/voice-silent-take'
-import { cutMicFrames, openUncancelled, type TalkFrame } from '@/lib/voice-talk-over'
+import { cutMicFrames, type MicFrames, openUncancelled, type TalkFrame } from '@/lib/voice-talk-over'
 
 type BrowserAudioContext = typeof AudioContext
 
@@ -102,9 +103,10 @@ export async function createSharedMic(opened: MediaStream, talkOver: SharedMicTa
   let failed = false
   let released = false
   let context: AudioContext | null = null
+  let echo: EchoFilter | null = null
   let stopMeter: (() => void) | null = null
   let tap: ScriptProcessorNode | null = null
-  let talkTap: ScriptProcessorNode | null = null
+  let talkTap: MicFrames | null = null
   let twin: MediaStream | null = null
   let switchSource: (next: MediaStream) => void = () => undefined
   let unfollow = () => {}
@@ -132,7 +134,9 @@ export async function createSharedMic(opened: MediaStream, talkOver: SharedMicTa
     stopMeter = null
     tap?.disconnect()
     tap = null
-    talkTap?.disconnect()
+    echo?.stop()
+    echo = null
+    talkTap?.close()
     talkTap = null
     levelListeners.clear()
     pcmListeners.clear()
@@ -157,10 +161,14 @@ export async function createSharedMic(opened: MediaStream, talkOver: SharedMicTa
       let source = audioContext.createMediaStreamSource(stream)
       context = audioContext
       sampleRate = audioContext.sampleRate
+      // Levels and PCM both read behind the filter, which outlives the meter and the microphone.
+      const filter = openEchoFilter(audioContext)
+      echo = filter
+      source.connect(filter.input)
 
       const meter = startVoiceLevelMeter(
         audioContext,
-        source,
+        filter.output,
         (level, audioTimeMs, isCurrent) => {
           if (level >= SOUND_LEVEL) {
             soundAt = performance.now()
@@ -175,13 +183,8 @@ export async function createSharedMic(opened: MediaStream, talkOver: SharedMicTa
 
       switchSource = next => {
         const nextSource = audioContext.createMediaStreamSource(next)
-        meter.setSource(nextSource)
-
-        if (tap) {
-          source.disconnect(tap)
-          nextSource.connect(tap)
-        }
-
+        source.disconnect()
+        nextSource.connect(filter.input)
         source = nextSource
       }
 
@@ -208,7 +211,7 @@ export async function createSharedMic(opened: MediaStream, talkOver: SharedMicTa
         }
 
         // A tap only fires while connected through to the destination; output stays silent.
-        source.connect(node)
+        filter.output.connect(node)
         node.connect(audioContext.destination)
         tap = node
       }
@@ -242,7 +245,7 @@ export async function createSharedMic(opened: MediaStream, talkOver: SharedMicTa
 
   const adopt = (next: MediaStream) => {
     switchSource(next)
-    talkTap?.disconnect()
+    talkTap?.close()
     talkTap = null
     twin?.getTracks().forEach(track => track.stop())
     twin = null

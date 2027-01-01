@@ -2,6 +2,7 @@ import { $bargeInEnabled } from '@/store/voice-prefs'
 
 import { resampleLinear } from './live-pcm'
 import { openVoiceMicrophone } from './voice-input-device'
+import { openEchoFilter } from './voice-reference-aec'
 
 /**
  * Talk-over detection shared by every voice engine's mic.
@@ -181,18 +182,28 @@ export interface MicFrameIO {
   voicePlaying: () => boolean
 }
 
-/** Wire `streams` (cancelled first, then the uncancelled one if any) into one processor, one
- *  channel each, that cuts ~100 ms frames at `rate` for `io`. Muted frames are dropped. */
+export interface MicFrames {
+  close: () => void
+}
+
+/** Wire `streams` (cancelled first, then the uncancelled one if any), without the voice's echo, into
+ *  one processor, one channel each, that cuts ~100 ms frames at `rate` for `io`. Muted frames are dropped. */
 export function cutMicFrames(
   audio: AudioContext,
   rate: number,
   streams: MediaStream[],
   io: MicFrameIO,
   muted: () => boolean
-): ScriptProcessorNode {
+): MicFrames {
   const channels = streams.length
   const merger = audio.createChannelMerger(channels)
-  streams.forEach((stream, channel) => audio.createMediaStreamSource(stream).connect(merger, 0, channel))
+  const filters = streams.map((stream, channel) => {
+    const filter = openEchoFilter(audio)
+    audio.createMediaStreamSource(stream).connect(filter.input)
+    filter.output.connect(merger, 0, channel)
+
+    return filter
+  })
   const processor = audio.createScriptProcessor(4096, channels, 1)
   const frameSamples = (rate * MIC_FRAME_MS) / 1_000
   const route = new EchoRoute()
@@ -252,7 +263,13 @@ export function cutMicFrames(
   processor.connect(sink)
   sink.connect(audio.destination)
 
-  return processor
+  return {
+    close: () => {
+      processor.onaudioprocess = null
+      processor.disconnect()
+      filters.forEach(filter => filter.stop())
+    }
+  }
 }
 
 /** A voice silenced for talk-over comes back if the engine has not confirmed a barge-in by then. */
@@ -309,12 +326,11 @@ export async function openTalkOverTap(stream: MediaStream, io: TalkOverTapIO): P
 
   try {
     context = openTapContext()
-    const node = cutMicFrames(context, TAP_RATE, [stream, twin], frames, io.muted)
+    const frameCutter = cutMicFrames(context, TAP_RATE, [stream, twin], frames, io.muted)
 
     return {
       close: () => {
-        node.onaudioprocess = null
-        node.disconnect()
+        frameCutter.close()
         release()
       }
     }

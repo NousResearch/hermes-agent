@@ -694,12 +694,13 @@ function audioRig() {
       return clock.now
     }
     createMediaStreamSource(capture: Capture) {
-      return {
-        connect: (_node: unknown, _output = 0, channel = 0) => channelOf.set(capture, channel),
-        disconnect: () => undefined
-      }
+      channelOf.set(capture, channelOf.size)
+
+      return { connect: () => undefined, disconnect: () => undefined }
     }
     createChannelMerger() {
+      channelOf.clear()
+
       return { connect: () => undefined }
     }
     createScriptProcessor() {

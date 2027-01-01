@@ -1,6 +1,6 @@
 import { openVoiceMicrophone } from './voice-input-device'
 import { followVoiceMicrophone } from './voice-mic-follow'
-import { cutMicFrames, openUncancelled } from './voice-talk-over'
+import { cutMicFrames, type MicFrames, openUncancelled } from './voice-talk-over'
 
 /**
  * The microphone of the Realtime socket engines (Grok Voice, ElevenLabs), cut into ~100 ms frames.
@@ -35,7 +35,7 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
   let cancelled = await openVoiceMicrophone(CANCELLED)
   let uncancelled: MediaStream | null = null
   let context: AudioContext | null = null
-  let node: null | ScriptProcessorNode = null
+  let frames: MicFrames | null = null
   let muted = false
   let closed = false
   let unfollow = () => {}
@@ -46,10 +46,10 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
     captures().forEach(stream => stream.getAudioTracks().forEach(track => (track.enabled = !muted)))
 
   const cutFrames = (streams = captures()) => {
-    const previous = node
+    const previous = frames
 
     if (context && !closed) {
-      node = cutMicFrames(
+      frames = cutMicFrames(
         context,
         rate,
         streams,
@@ -67,10 +67,7 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
       )
     }
 
-    if (previous) {
-      previous.onaudioprocess = null
-      previous.disconnect()
-    }
+    previous?.close()
   }
 
   const mic: RealtimeMic = {
@@ -80,12 +77,7 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
     close: () => {
       closed = true
       unfollow()
-
-      if (node) {
-        node.onaudioprocess = null
-        node.disconnect()
-      }
-
+      frames?.close()
       void context?.close().catch(() => undefined)
       captures().forEach(stopCapture)
     },

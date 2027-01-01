@@ -8,6 +8,7 @@ import { fadeGain, openPcmContext, pcm16ToFloat32, PcmPlayer } from '@/lib/pcm-p
 import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
 import { directTtsConfig, type DirectTtsConfig } from '@/lib/voice-client-direct'
 import { openClientDirectSpeechSession } from '@/lib/voice-direct-speech'
+import { publishEchoReference } from '@/lib/voice-reference-aec'
 import { sharedSpeechContext, soundAllowed, speechElement, waitForSound } from '@/lib/voice-sound-gate'
 import { clearVoiceSpeechFailure, reportVoiceSpeechFailure } from '@/lib/voice-speech-failure'
 import { localTicketWaitMs, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
@@ -195,9 +196,11 @@ export function decodeSpeechAudio(bytes: ArrayBuffer): Promise<AudioBuffer> {
 /** Play an already-decoded clip; resolves when it ended or was stopped. */
 function playSpeechBuffer(buffer: AudioBuffer, speakableText: string, options: VoicePlaybackOptions): Promise<void> {
   const context = sharedSpeechContext()
+  const output = speechOutput(context)
   const source = context.createBufferSource()
   source.buffer = buffer
-  source.connect(speechOutput(context))
+  source.connect(output)
+  publishEchoReference(context, output)
 
   return new Promise<void>(resolve => {
     let endAudible = (): void => undefined

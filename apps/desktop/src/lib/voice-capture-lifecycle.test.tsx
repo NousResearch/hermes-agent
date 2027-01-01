@@ -40,7 +40,7 @@ class CaptureContext extends EventTarget {
   }
 
   createGain() {
-    return { connect: vi.fn(), gain: { value: 1 } }
+    return { connect: vi.fn(), disconnect: vi.fn(), gain: { value: 1 } }
   }
 
   changeState(state: AudioContextState) {

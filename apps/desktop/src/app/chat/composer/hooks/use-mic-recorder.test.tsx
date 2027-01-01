@@ -86,6 +86,10 @@ class FakeAudioContext extends EventTarget {
     return { connect: vi.fn() }
   }
 
+  createGain() {
+    return { connect: vi.fn(), disconnect: vi.fn() }
+  }
+
   createScriptProcessor() {
     return { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null }
   }

@@ -171,6 +171,24 @@ export function writeSandboxMarker(
   writeFileSync(sandboxMarkerPath(dir), `${JSON.stringify(marker)}\n`, 'utf8')
 }
 
+/**
+ * Record a deliberate exit, so the next launch does not count this boot as aborted. FATAL GPU
+ * aborts skip before-quit, leaving the `booting` marker in place; app.exit() skips it too, so an
+ * update restart calls this itself. Keyed on sticky (not active): a manual --no-sandbox run still
+ * records a clean quit, while an engaged fallback keeps its sticky marker.
+ */
+export function markSandboxCleanExit(userDataDir: string, fallbackSticky: boolean, platform = process.platform): void {
+  if ((platform !== 'win32' && platform !== 'linux') || fallbackSticky) {
+    return
+  }
+
+  try {
+    writeSandboxMarker(userDataDir, markerAfterSuccessfulBoot({ fallbackActive: false }))
+  } catch {
+    // Best effort: an unwritable marker must not hold up the exit.
+  }
+}
+
 export interface SandboxLaunchDecision {
   enable: boolean
   reason: string | null

@@ -204,6 +204,8 @@ const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued', 'voiceAside', 
 
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
   a.pluginCard?.cardId !== b.pluginCard?.cardId ||
+  // The stopped mark's wording.
+  a.stopCause !== b.stopCause ||
   FLAG_FIELDS.some(field => (a[field] ?? false) !== (b[field] ?? false))
 
 // Structured display descriptors — the error card (errorSurface) and the
@@ -228,8 +230,6 @@ const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
   // Safety-refused block: compare presence and notice.
   Boolean(a.contentRefused) !== Boolean(b.contentRefused) ||
   (a.contentRefused?.notice ?? null) !== (b.contentRefused?.notice ?? null) ||
-  // The stopped mark's wording.
-  (a.stopCause ?? null) !== (b.stopCause ?? null) ||
   // Quote header: hydration hydrates a fresh object per replay, so compare the
   // rendered fields structurally; a missing rowId matches a missing one.
   replyTargetsDiffer(a, b)

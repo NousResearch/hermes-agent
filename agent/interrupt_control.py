@@ -585,11 +585,13 @@ class InterruptControlMixin:
         )
 
         def _publish_interrupt_state() -> None:
-            # A shutdown stop never relabels a user Stop already pending (the user's Stop wins): the turn
-            # records the first cause, so it is not announced as interrupted by the restart. A pending
-            # redirect (a mid-request correction) is not a Stop: the restart drops it and is the cause.
-            if not (tool_reason == _REASON_GATEWAY_SHUTDOWN and getattr(self, "_interrupt_requested", False)
-                    and getattr(self, "_tool_interrupt_reason", None) in USER_INTERRUPT_REASONS):
+            # A system stop (a restart, a watchdog, a timeout) never relabels a user Stop already pending: the
+            # turn records the first cause. A pending redirect (a mid-request correction) is not a Stop: the
+            # restart drops it and is the cause.
+            pending = getattr(self, "_tool_interrupt_reason", None) if getattr(self, "_interrupt_requested", False) else None
+            if not (tool_reason and tool_reason not in USER_INTERRUPT_REASONS
+                    and (pending == _REASON_HARD_STOP
+                         or tool_reason == _REASON_GATEWAY_SHUTDOWN and pending in USER_INTERRUPT_REASONS)):
                 self._interrupt_message = message
                 self._tool_interrupt_reason = tool_interrupt_reason
             self._interrupt_requested = True

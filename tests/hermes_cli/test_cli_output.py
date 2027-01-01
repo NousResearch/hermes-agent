@@ -1,3 +1,5 @@
+import pytest
+
 from hermes_cli import cli_output, colors
 from hermes_cli.colors import Colors
 
@@ -6,20 +8,21 @@ def _force_color(monkeypatch, enabled=True):
     monkeypatch.setattr(colors, "should_use_color", lambda: enabled)
 
 
-def test_print_helpers_use_semantic_palette(monkeypatch, capsys):
-    """Each helper renders its semantic role's color + prefix."""
+@pytest.mark.parametrize(
+    "helper,text,expected",
+    [
+        (cli_output.print_success, "saved", f"{Colors.GREEN}✓ saved{Colors.RESET}\n"),
+        (cli_output.print_warning, "careful", f"{Colors.YELLOW}⚠ careful{Colors.RESET}\n"),
+        (cli_output.print_error, "boom", f"{Colors.RED}✗ boom{Colors.RESET}\n"),
+        (cli_output.print_info, "note", f"{Colors.DIM}  note{Colors.RESET}\n"),
+    ],
+)
+def test_print_helpers_use_semantic_palette(monkeypatch, capsys, helper, text, expected):
+    """Each helper's own line carries its color, prefix, text, and reset."""
     _force_color(monkeypatch, True)
 
-    cli_output.print_success("saved")
-    cli_output.print_warning("careful")
-    cli_output.print_error("boom")
-    cli_output.print_info("note")
-    out = capsys.readouterr().out
-
-    assert Colors.GREEN in out and "✓ saved" in out
-    assert Colors.YELLOW in out and "⚠ careful" in out
-    assert Colors.RED in out and "✗ boom" in out
-    assert Colors.DIM in out and "note" in out
+    helper(text)
+    assert capsys.readouterr().out == expected
 
 
 def test_header_uses_design_system_heading_style(monkeypatch, capsys):

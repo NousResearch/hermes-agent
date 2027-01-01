@@ -354,11 +354,12 @@ def test_record_startup_ignores_a_watchdog_reason_without_an_exited_phase(tmp_pa
     assert "prior_exit_reason" not in _read_sentinel(tmp_path)
     assert _exit_diag_records(tmp_path) == []
 
+@pytest.mark.platforms("windows")
 @pytest.mark.parametrize("case", ["match", "other_pid", "reused_pid", "before_heartbeat", "timeout", "invalid"])
 def test_windows_application_error_at_startup(tmp_path, monkeypatch, caplog, case):
     import subprocess
-    from gateway import lifecycle_ledger as ledger
     from gateway.shutdown_watchdog import get_loop_heartbeat_path
+    from hermes_platform.resolver.windows_system import system_tool
 
     birth = 1704067200  # 2024-01-01 UTC
     _write_sentinel(tmp_path, {"phase": "running", "pid": _DEAD_PID,
@@ -377,12 +378,14 @@ def test_windows_application_error_at_startup(tmp_path, monkeypatch, caplog, cas
         <Data Name="ExceptionCode">c0000005</Data></EventData></Event></Events>'''
 
     def query(cmd, **kwargs):
+        assert cmd[0] == system_tool("wevtutil.exe")
+        assert '/q:*[System[Provider[@Name="Application Error"] and (EventID=1000)]]' in cmd
+        assert "/c:16" in cmd
+        assert kwargs.get("timeout") == 1
         if case == "timeout":
             raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
         return subprocess.CompletedProcess(cmd, 0, b"bad" if case == "invalid" else xml.encode("utf-16"))
 
-    monkeypatch.setattr(ledger, "_WINDOWS", True, raising=False)
-    monkeypatch.setenv("SystemRoot", "C:/Windows")
     monkeypatch.setattr(subprocess, "run", query)
     evidence = record_startup(tmp_path)
     assert _read_sentinel(tmp_path)["pid"] == os.getpid()

@@ -383,6 +383,7 @@ def _windows_crash_code(sentinel: dict[str, Any], evidence: dict[str, Any]) -> O
     """Match Application Error 1000 by process birth and PID, not the event writer's PID."""
     import subprocess
     from xml.etree import ElementTree
+    from hermes_platform.resolver.windows_system import system_tool
 
     try:
         birth = float(sentinel["create_time"])
@@ -392,9 +393,9 @@ def _windows_crash_code(sentinel: dict[str, Any], evidence: dict[str, Any]) -> O
         now = time.time()
         if not 0 < birth <= since <= now:
             return None
-        tool = Path(os.environ["SystemRoot"]) / "System32" / "wevtutil.exe"
+        tool = system_tool("wevtutil.exe")
         result = subprocess.run(
-            [str(tool), "qe", "Application",
+            [tool, "qe", "Application",
              '/q:*[System[Provider[@Name="Application Error"] and (EventID=1000)]]',
              "/c:16", "/rd:true", "/f:xml", "/uni:true", "/e:Events"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=1,

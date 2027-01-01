@@ -417,12 +417,12 @@
 /* Group chats shows the rows it has, up to Pinned's own share of the column, and gives them up down
    to its caption and one row when the column cannot fit all three lists, so Agents keeps the floor
    set below. A height dragged by hand replaces the share; the sash below goes up to the rows
-   themselves or to where Agents reaches its floor, whichever comes first. */
+   themselves or to where Agents reaches its floor, whichever comes first. Its share is a cap and not
+   a shrink weight: shrinking it here kept it from following the sash in a short, long-list column. */
 .portal-sidebar [data-slot='group-chats-section'][data-open='true'] {
   position: relative;
   min-height: var(--portal-section-floor);
   max-height: 45%;
-  flex-shrink: 1000;
 }
 
 /* The stock split, until Pinned is sized by hand: when the column cannot fit all three lists, Pinned
@@ -439,6 +439,17 @@
   [data-slot='pinned-section']:is([data-many], [data-resized])
   ~ [data-slot='group-chats-section'][data-open='true'] {
   max-height: 30%;
+}
+
+/* While Group chats is being sized, stock Pinned stays where the gesture found it: the room comes
+   from Agents (whose floor drops), so the section under the pointer follows it exactly. The strip
+   sets the variable at the press and leaves it for as long as Group chats is sized by hand; Delete
+   clears the attribute the `:has()` here reads, and the stock 45% comes back. */
+.portal-sidebar
+  [data-slot='pinned-section'][data-open='true']:not([data-resized], [data-resizing]):has(
+    ~ [data-slot='group-chats-section']:is([data-resizing], [data-resized])
+  ) {
+  max-height: min(45%, var(--portal-pin-at-group-resize, 45%));
 }
 
 /* A height set by hand is met first: Group chats gives way before it. */

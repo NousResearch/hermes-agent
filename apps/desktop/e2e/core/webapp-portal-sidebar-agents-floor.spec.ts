@@ -153,6 +153,7 @@ test('the Agents list keeps a usable height; Pinned and Group chats scroll in th
 })
 
 const STRIP = '[data-testid="portal-pinned-resize"]'
+const GROUPS_STRIP = '[data-testid="portal-group-chats-resize"]'
 
 /** The three heights of the real sidebar sections, two frames after whatever was just done. */
 function heights(page: Page) {
@@ -250,6 +251,13 @@ for (const [pins, height, pointer] of [
       expectSame(stock, before, `${note}, reset`)
       await page.keyboard.press('ArrowDown')
       const one = await heights(page)
+      // What the separator reports as its maximum is the stop End and a drag reach: the number a
+      // screen reader hears is the one the clamp uses.
+      expect(
+        Math.abs(Number(await page.locator(STRIP).getAttribute('aria-valuemax')) - dragged.pinned),
+        `${note}: ${JSON.stringify({ dragged, one })}`
+      ).toBeLessThanOrEqual(5)
+
       await page.keyboard.press('ArrowDown')
       const two = await heights(page)
       const steps = `${note}: ${JSON.stringify({ dragged, one, stock, two })}`
@@ -313,6 +321,54 @@ test('every way out of a drag lets Group chats go', async () => {
         expectSame(await heights(page), without, `${pins} pinned, after ${name}`)
       }
     }
+  } finally {
+    await page.close()
+  }
+})
+
+/** The same column with the real Group chats section: `?groups` swaps the plain rows for it. */
+async function realGroupChats(page: Page, pins: number, height: number) {
+  await page.setViewportSize({ height, width: 900 })
+  await expect(async () => {
+    await page.goto(`${url.replace('portal-sidebar-agents-floor-test', 'portal-pinned-resize-test')}?groups`)
+    await expect(page.locator('body[data-ready]')).toBeAttached({ timeout: 40_000 })
+  }).toPass({ timeout: 150_000 })
+  await setPins(page, pins)
+  await expect(page.locator(GROUPS_STRIP)).toBeVisible()
+
+  return heights(page)
+}
+
+test('Group chats stays under the pointer beside a long Pinned list', async () => {
+  test.setTimeout(180_000)
+  const page = await browser.newPage()
+
+  try {
+    // A short window with a long Pinned list: the stock split leaves Group chats at its share, and
+    // Pinned is the section that would otherwise give the room up first.
+    const before = await realGroupChats(page, 40, 473)
+    const strip = (await page.locator(GROUPS_STRIP).boundingBox())!
+    const at = { x: strip.x + strip.width / 2, y: strip.y + strip.height / 2 }
+
+    await page.mouse.move(at.x, at.y)
+    await page.mouse.down()
+
+    // A press alone sizes nothing: neither section moves before the pointer does.
+    expectSame(await heights(page), before, 'Group chats, pressed')
+
+    await page.mouse.move(at.x, at.y + 50, { steps: 5 })
+    const dragged = await heights(page)
+    const note = `Group chats 50px down: ${JSON.stringify({ before, dragged })}`
+
+    expect(Math.abs(dragged.groups - (before.groups + 50)), note).toBeLessThanOrEqual(1)
+    expect(Math.abs(dragged.pinned - before.pinned), note).toBeLessThanOrEqual(1)
+
+    await page.mouse.up()
+    await page.locator(GROUPS_STRIP).focus()
+    await page.keyboard.press('Delete')
+
+    // Delete hands Group chats back to the stock split, and Pinned back to its own share.
+    expectSame(await heights(page), before, 'Group chats, reset')
   } finally {
     await page.close()
   }

@@ -54,7 +54,18 @@ function holdHeight(section: HTMLElement, held: HTMLElement | null): () => void 
   const height = section.offsetHeight
   // A section sized by hand holds its own height already: freezing it would fight the saved
   // max-height it renders with, and it cannot grow into the room this one takes anyway.
-  const frozen = held && !held.hasAttribute('data-resized') ? held : null
+  const stock = held && !held.matches('[data-resized], [data-resizing]') ? held : null
+  // Stock Pinned above Group chats is held by the stylesheet instead of an inline max-height: the
+  // rule it reads is scoped to a Group chats that is being sized or was sized, so the gesture's
+  // height comes back to the stock share the moment Delete clears it. `frozen` must stay null
+  // there, or the inline max-height would outlive the rule and pin Pinned for good.
+  const above = stock?.dataset.slot === 'pinned-section' ? stock : null
+
+  if (above?.dataset.open === 'true' && !section.hasAttribute('data-resized')) {
+    above.style.setProperty('--portal-pin-at-group-resize', `${above.offsetHeight}px`)
+  }
+
+  const frozen = above ? null : stock
   const heldHeight = frozen?.offsetHeight
 
   section.setAttribute('data-resizing', '')

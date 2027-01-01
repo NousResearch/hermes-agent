@@ -365,6 +365,7 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
         <SectionResizeHandle
           atom={$portalGroupChatsSectionHeight}
           className="portal-group-chats-resize"
+          heldSelector="pinned-section"
           label={t.sidebar.resizeGroupChats}
           sectionId={sectionId}
           sectionRef={sectionRef}

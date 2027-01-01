@@ -1,19 +1,24 @@
-import { enablePackageDesktopHalf } from '@/contrib/plugins-store'
+import { getMessagingPlatforms } from '@/api/messaging'
+import { enableCatalogDesktopPlugin, enablePackageDesktopHalf } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import type { useI18n } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import {
+  type AgentPluginInspection,
   type AgentPluginInstallResult,
   type AgentPluginLiveNow,
+  type DesktopHalfInstallResult,
   type GatewayRequest,
   installAgentPlugin,
   installDesktopPluginHalf,
-  loadAgentPlugins
+  loadAgentPlugins,
+  type PluginCapabilityConsent
 } from '@/store/agent-plugins'
-import { notify } from '@/store/notifications'
+import { type NotificationInput, notify } from '@/store/notifications'
 import type { PluginInstallRequest } from '@/store/plugin-install-request'
 
-export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>>
+export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>> &
+  Pick<AgentPluginInspection, 'capabilities'>
 
 export type InstallModalCopy = ReturnType<typeof useI18n>['t']['settings']['plugins']['installModal']
 
@@ -71,12 +76,66 @@ export interface InstallPlan {
   remote: boolean
   /** The user chose "Install anyway" on a backend that cannot hold the agent half to the reviewed commit. */
   withoutReviewedCommit?: boolean
+  capabilityConsent?: PluginCapabilityConsent
+}
+
+export function capabilityPinMismatch(probe: ProbeResult | null, pin: string): boolean {
+  return Boolean(probe?.ok && pin && pin !== probe.sha)
+}
+
+export function pinInspectionFailure(
+  probe: ProbeResult | null,
+  pin: string,
+  reason: string | null,
+  copy: { pinInspectionFailed: (pin: string, reason: string) => string; pinInspectionMismatch: (pin: string) => string }
+): string | null {
+  if (reason) {
+    return pin ? copy.pinInspectionFailed(pin, reason) : reason
+  }
+
+  return capabilityPinMismatch(probe, pin) ? copy.pinInspectionMismatch(pin) : null
+}
+
+export function capabilityReviewMatches(detected: ProbeResult, shown: ProbeResult | null): boolean {
+  return (
+    !detected.capabilities || (shown?.capabilities?.hash === detected.capabilities.hash && shown.sha === detected.sha)
+  )
+}
+
+export function reviewedCapabilityConsent(probe: ProbeResult): PluginCapabilityConsent | undefined {
+  if (!probe.capabilities || !probe.sha) {
+    return undefined
+  }
+
+  return { sha: probe.sha, hash: probe.capabilities.hash }
 }
 
 export interface InstallDeps {
   copy: InstallModalCopy
   navigate: (to: string) => void
+  /** A host offering inline credential setup can take over just this reminder. Its click goes straight to
+   *  `navigate`, which must reach the owner the plugin was installed for: such a host may be gone by then
+   *  (its `onMachine` false), and the open machine's messaging catalog is not that owner's. */
+  onMissingEnv?: (notice: NotificationInput) => void
+  /** Whether the machine the user clicked Install on is still the connected one: once they switch, no later
+   *  step (the desktop half, the inventory refresh) reaches the new machine. */
+  onMachine: () => boolean
   requestGateway: GatewayRequest
+}
+
+/** `deps` whose requester refuses every call once the user switched machines mid-install. */
+function onMachineOnly(deps: InstallDeps): InstallDeps {
+  const { copy, onMachine, requestGateway } = deps
+
+  const guarded = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T> =>
+    onMachine() ? requestGateway<T>(method, params, timeoutMs) : Promise.reject(new Error(copy.desktopFailed))
+
+  return { ...deps, requestGateway: Object.assign(guarded, { ownerKey: requestGateway.ownerKey }) }
+}
+
+/** Refresh the inventory of the machine the install ran on; another machine's inventory is not this install's. */
+function refreshInventory(plan: InstallPlan, deps: InstallDeps): Promise<boolean | undefined> {
+  return deps.onMachine() ? loadAgentPlugins(deps.requestGateway, plan.profile) : Promise.resolve(undefined)
 }
 
 /** `stale`: a half was refused because the source left the commit the dialog showed. Retrying would resend
@@ -85,10 +144,10 @@ export interface InstallDeps {
  *  source left it; only a replacement of both halves may follow. `needsConfirm`: the backend cannot hold the
  *  install to the reviewed commit and installed nothing; the user decides whether to install anyway. */
 export type InstallOutcome =
-  | { error: string; status: 'failed' }
+  | { canForce?: boolean; error: string; status: 'failed' }
   | { error: string; status: 'partial' }
   | { error: string; status: 'stale' }
-  | { status: 'done' }
+  | { status: 'done'; restartRequired?: true }
   | { status: 'needsConfirm' }
   | { status: 'uncertain' }
 
@@ -97,6 +156,8 @@ interface Report {
   successes: string[]
   /** A half was refused on the backend's or Electron's structured source-moved marker. */
   sourceMoved: boolean
+  /** The desktop half was refused because a plugin of that name is installed: Force replaces it. */
+  exists: boolean
 }
 
 /** What an agent-plugin install made usable, as toast fragments ("12 tools connected", ...). */
@@ -110,31 +171,76 @@ function installOutcome(m: InstallModalCopy, live: AgentPluginLiveNow, nextChat:
   ]
 }
 
-function notifyAgentFollowUps(result: AgentPluginInstallResult, name: string, deps: InstallDeps): void {
+const keysPageFor = (key: string) => `/settings?tab=keys&key=${encodeURIComponent(key)}`
+
+/** Where a missing key can be entered: a messaging platform's own sheet when the key belongs to one (Tools
+ *  & Keys leaves messaging keys out of its list, so its deep link finds no card there), else that page's
+ *  credential card. The catalog is read on click: an unreadable one keeps the keys page. */
+async function missingKeyPage(key: string, profile: string): Promise<string> {
+  const keysPage = keysPageFor(key)
+
+  try {
+    const { platforms } = await getMessagingPlatforms(profile)
+    const platform = platforms.find(entry => entry.env_vars.some(variable => variable.key === key))
+
+    return platform
+      ? `/connections?tab=messaging&platform=${encodeURIComponent(platform.id)}&agentProfile=${encodeURIComponent(profile)}`
+      : keysPage
+  } catch {
+    return keysPage
+  }
+}
+
+function notifyAgentFollowUps(
+  result: AgentPluginInstallResult,
+  name: string,
+  profile: string,
+  deps: InstallDeps
+): void {
   const firstVar = result.missingEnv?.[0]
 
   if (firstVar) {
-    notify({
+    const remind = deps.onMissingEnv ?? notify
+    remind({
       kind: 'warning',
       message: deps.copy.missingEnv(name, result.missingEnv!.join(', ')),
       // Deep-link straight to the credential card instead of leaving the user to hunt through Settings.
       action: {
         label: deps.copy.missingEnvAction,
-        onClick: () => deps.navigate(`/settings?tab=keys&key=${encodeURIComponent(firstVar)}`)
+        onClick: async () => {
+          if (deps.onMissingEnv) {
+            deps.navigate(keysPageFor(firstVar))
+
+            return
+          }
+
+          if (!deps.onMachine()) {
+            return
+          }
+
+          const route = window.location.hash
+          const destination = await missingKeyPage(firstVar, profile)
+
+          if (!deps.onMachine() || window.location.hash !== route) {
+            return
+          }
+
+          deps.navigate(destination)
+        }
       }
     })
   }
 
   for (const warning of result.warnings ?? []) {
-    notify({ kind: 'warning', message: warning })
+    notify({ kind: 'warning', durationMs: 0, message: warning })
   }
 }
 
 /** The commit the dialog showed, which both halves are held to: a branch that moved, or a catalog entry
  *  re-pinned, since must not install a tree nobody reviewed. A catalog pick shows its reviewed pin
  *  (`request.sha`), unless the backend read the entry at that pin (`probe.catalogPin`: the browser-hosted
- *  app), whose commit a re-inspection re-reads. Electron's probe reads the branch tip, which a catalog
- *  install never checks out. */
+ *  app), whose commit a re-inspection re-reads. Electron's probe reads the pin's peeled commit, while the
+ *  pin itself may name a tag object. */
 export function reviewedCommit({ probe, request }: Pick<InstallPlan, 'probe' | 'request'>): string | undefined {
   return !request.catalogName || probe.catalogPin ? probe.sha : request.sha
 }
@@ -149,7 +255,8 @@ async function installAgentHalf(plan: InstallPlan, deps: InstallDeps, report: Re
     catalogName: request.catalogName,
     ref: plan.ref,
     inspectedSha: plan.withoutReviewedCommit ? undefined : reviewedCommit(plan),
-    profile: plan.profile
+    profile: plan.profile,
+    capabilityConsent: plan.capabilityConsent
   })
 
   if (!result.ok) {
@@ -164,7 +271,7 @@ async function installAgentHalf(plan: InstallPlan, deps: InstallDeps, report: Re
   report.successes.push(
     [deps.copy.agentSuccess(name), ...installOutcome(deps.copy, result.live, result.nextChat)].join(' · ')
   )
-  notifyAgentFollowUps(result, name, deps)
+  notifyAgentFollowUps(result, name, plan.profile, deps)
 
   return result
 }
@@ -180,18 +287,22 @@ async function cloneDesktopHalf(
   // clones the desktop half here: the host copies it out of that one checkout (`desktopHalfFromPackage`).
   const installFn = window.hermesDesktop?.installDesktopPlugin
 
-  const result: { error?: string; ok: boolean; pluginName?: string; sourceMoved?: boolean; unsupported?: boolean } =
-    installFn
-      ? await installFn({ identifier: plan.request.repo, force: plan.force, sha: plan.ref ?? reviewedCommit(plan) })
-      : await installDesktopPluginHalf(deps.requestGateway, {
-          identifier: plan.request.repo,
-          catalogName: plan.request.catalogName,
-          force: plan.force,
-          profile: plan.profile,
-          // The pin the user typed, else the commit the dialog showed: the host installs exactly that tree
-          // or refuses.
-          ref: plan.ref ?? reviewedCommit(plan)
-        })
+  const result: DesktopHalfInstallResult = installFn
+    ? await installFn({
+        identifier: plan.request.repo,
+        force: plan.force,
+        sha: plan.ref ?? reviewedCommit(plan),
+        catalogName: plan.request.catalogName
+      })
+    : await installDesktopPluginHalf(deps.requestGateway, {
+        identifier: plan.request.repo,
+        catalogName: plan.request.catalogName,
+        force: plan.force,
+        profile: plan.profile,
+        // The pin the user typed, else the commit the dialog showed: the host installs exactly that tree
+        // or refuses.
+        ref: plan.ref ?? reviewedCommit(plan)
+      })
 
   if (!result.ok) {
     // A backend older than this build has no place to put the half: say what this environment can do,
@@ -199,12 +310,18 @@ async function cloneDesktopHalf(
     report.errors.push(result.unsupported ? copy.desktopUnavailable : result.error || copy.desktopFailed)
     // A pin the user typed that the source lacks is their pin to fix; a fresh inspection cannot change it.
     report.sourceMoved ||= !plan.ref && Boolean(result.sourceMoved)
+    report.exists ||= Boolean(result.exists)
 
     return
   }
 
   report.successes.push(copy.desktopSuccess(result.pluginName ?? plan.request.repo))
   await discoverRuntimePlugins()
+
+  // A standalone plugin that ships off by default would otherwise sit off behind a dialog that said it turns on.
+  if (plan.enable && plan.request.catalogName) {
+    await enableCatalogDesktopPlugin(plan.request.catalogName)
+  }
 }
 
 /** Whether the app's desktop-plugins root holds `<name>/plugin.js` after a reconcile, read from the folder
@@ -292,7 +409,7 @@ function agentStopsInstall(
   report: Report
 ): InstallOutcome | null {
   if (result.timedOut) {
-    void loadAgentPlugins(deps.requestGateway, plan.profile)
+    void refreshInventory(plan, deps)
 
     return { status: 'uncertain' }
   }
@@ -314,19 +431,25 @@ function failedOutcome(plan: InstallPlan, deps: InstallDeps, report: Report, age
     return { status: 'partial', error: deps.copy.partialInstall(sha) }
   }
 
-  return { status: report.sourceMoved ? 'stale' : 'failed', error: report.errors.join(' ') }
+  const error = report.errors.join(' ')
+
+  // Force reinstalls every half the dialog installs: offered only when no half went in that it would replace.
+  return report.sourceMoved
+    ? { status: 'stale', error }
+    : { status: 'failed', error, canForce: report.exists && !agentInstalled }
 }
 
 /** Install every half `installComponents` picks, then refresh the inventory. A client timeout on the agent
  *  half is `uncertain`: the backend may still be installing, so nothing else starts. */
-export async function runPluginInstall(plan: InstallPlan, deps: InstallDeps): Promise<InstallOutcome> {
+export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps): Promise<InstallOutcome> {
+  const deps = onMachineOnly(unguarded)
   const components = installComponents(plan.request, plan.probe)
 
   if (!components.agent && !components.desktop) {
     return { status: 'failed', error: deps.copy.nothingToInstall }
   }
 
-  const report: Report = { errors: [], successes: [], sourceMoved: false }
+  const report: Report = { errors: [], exists: false, successes: [], sourceMoved: false }
   const agentResult = components.agent ? await installAgentHalf(plan, deps, report) : undefined
   const stopped = agentResult && agentStopsInstall(agentResult, plan, deps, report)
 
@@ -338,14 +461,14 @@ export async function runPluginInstall(plan: InstallPlan, deps: InstallDeps): Pr
     await installDesktopHalf(plan, components, deps, report, agentResult)
   }
 
-  await loadAgentPlugins(deps.requestGateway, plan.profile)
+  await refreshInventory(plan, deps)
 
   for (const message of report.successes) {
     notify({ kind: 'success', message })
   }
 
   if (agentResult?.ok && skipsDesktopHalf(plan.request, plan.probe)) {
-    notify({ kind: 'warning', message: deps.copy.desktopUnavailable })
+    notify({ kind: 'warning', durationMs: 0, message: deps.copy.desktopUnavailable })
   }
 
   if (report.errors.length > 0) {
@@ -355,9 +478,9 @@ export async function runPluginInstall(plan: InstallPlan, deps: InstallDeps): Pr
   // Open chats of the profile already have the plugin's MCP tools and skills; say which servers did not connect.
   if (agentResult?.ok && plan.enable) {
     for (const server of agentResult.live.mcpServers.filter(s => !s.connected)) {
-      notify({ kind: 'warning', message: deps.copy.serverNotConnected(server.name, server.error || '') })
+      notify({ kind: 'warning', durationMs: 0, message: deps.copy.serverNotConnected(server.name, server.error || '') })
     }
   }
 
-  return { status: 'done' }
+  return agentResult?.restartRequired ? { status: 'done', restartRequired: true } : { status: 'done' }
 }

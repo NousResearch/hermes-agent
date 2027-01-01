@@ -28,11 +28,12 @@ def _blank_slate_done(config: dict, hermes_home, tools_line: str, *extra: str, i
 def _reload_config_into(config: dict, *, dict_only: bool = False) -> None:
     """Re-sync the in-memory config dict from disk after a sub-flow that saved via its own
     load/save cycle, so a later save_config(config) can't clobber it."""
+    from hermes_cli.config_version_stamp import working_config
     from hermes_cli.setup import load_config
     refreshed = load_config()
     if not dict_only or isinstance(refreshed, dict):
         config.clear()
-        config.update(refreshed)
+        config.update(working_config(refreshed))
 
 
 def _run_nous_flow(config: dict, *, context: str, cancel_exc: tuple, cancel_lines: tuple, print_error) -> bool:
@@ -102,21 +103,6 @@ def _imported_model_label(config: dict) -> str:
     return f"{provider_label(provider)} · {name.strip()}"
 
 
-def _keep_imported_model(config: dict, imported_from: str) -> bool:
-    """After an import that brought a model, ask whether to keep it (the default) or switch to
-    Nous Portal; True keeps it."""
-    from hermes_cli.setup import _info, print_header, prompt_choice
-    label = _imported_model_label(config) if imported_from else ""
-    if not label:
-        return False
-    print_header("Model & Provider", gap=True)
-    _info(f"Settings were imported from {imported_from}.")
-    return prompt_choice(f"Keep your imported model ({label}) or switch to Nous Portal?", [
-        f"Keep {label}",
-        "Switch to Nous Portal — free OAuth login, 300+ models plus the Tool Gateway",
-    ], 0, description=f"  Settings were imported from {imported_from}.") == 0
-
-
 def _quick_setup_nous_portal(config: dict) -> None:
     """Quick Setup's Nous Portal step: OAuth login + model selection (provider set to "nous" by the save)."""
     from hermes_cli.setup import _info, print_header, print_info, print_warning
@@ -138,43 +124,122 @@ def _quick_setup_nous_portal(config: dict) -> None:
     _reload_config_into(config)
 
 
-def _run_first_time_quick_setup(config: dict, hermes_home, is_existing: bool, imported_from: str = ""):
-    """Streamlined first-time setup via Nous Portal: OAuth, model, terminal & messaging;
-    everything else gets defaults. A model brought by an agent import (*imported_from* names the
-    agents) is offered first and kept by default, which skips the Nous Portal step."""
-    from hermes_cli.setup import (
-        _apply_default_agent_settings, _info, print_info, _print_setup_summary, print_success,
-        prompt_choice, save_config, setup_gateway, setup_terminal_backend
-    )
-    # Step 1: the imported model, or Nous Portal.
-    if not _keep_imported_model(config, imported_from):
-        _quick_setup_nous_portal(config)
+def _claim_free_tier(config: dict) -> None:
+    """"Free, start now": claim the once-per-user welcome trial (``nous/welcome``). A claim that fails
+    or is no longer available says why and offers the two sign-up routes instead."""
+    from hermes_cli import anon_auth
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.setup import print_success, print_warning, prompt_choice
+    from hermes_cli.welcome_trial import claim_desktop_free_tier
 
-    # Step 2: Terminal Backend; Step 3: defaults for everything else.
-    setup_terminal_backend(config)
-    _apply_default_agent_settings(config)
-    save_config(config)
+    try:
+        claimed = claim_desktop_free_tier(surface="cli_setup")
+        reason = "" if claimed else "The free tier is not available on this machine."
+    except AuthError as exc:
+        claimed, reason = None, str(exc)
+    if claimed:
+        print_success(f"Free tier ready: {anon_auth.GUEST_MODEL}. No account or API key needed.")
+        return
+    print_warning(reason)
+    rest = [(key, label) for key, label in _POWER_ROWS if key in ("portal", "own")]
+    pick = prompt_choice("Set up a model another way:", [label for _key, label in rest], 0)
+    _POWER_FLOWS[rest[pick][0]](config)
 
-    # Step 4: Offer messaging gateway setup
+
+def _own_provider(config: dict) -> None:
+    """Any API key or subscription login (ChatGPT/Codex, OpenCode Go, Claude, …): the ``hermes model``
+    picker, the one place every provider is listed."""
+    from hermes_cli.setup import setup_model_provider
+    setup_model_provider(config)
+
+
+def _use_detected_key(config: dict) -> None:
+    from hermes_cli.key_only_route import detected_key_model, set_model
+    set_model(config, *detected_key_model())
+
+
+# "How do you want to power Hermes?": (key, label), in menu order. ``imported``, ``detected`` and
+# ``free`` are offered only when they can work (``first_run_power_rows``).
+_POWER_ROWS: tuple[tuple[str, str], ...] = (
+    ("imported", "Keep my imported model ({label})"),
+    ("detected", "Use the {provider} key you already have ({model})"),
+    ("free", "Free, start now — no account, no API key"),
+    ("portal", "Sign in to Nous Portal — 300+ models + web, image, browser tools"),
+    ("own", "Use my own API key or a subscription (ChatGPT, OpenCode Go, …)"),
+)
+_POWER_FLOWS = {
+    "imported": lambda config: None,
+    "detected": _use_detected_key,
+    "free": _claim_free_tier,
+    "portal": lambda config: _quick_setup_nous_portal(config),
+    "own": _own_provider,
+}
+
+
+def first_run_power_rows(config: dict, imported_from: str = "") -> list[tuple[str, str]]:
+    """The power choices a first run can offer here: a model an agent import brought (with working
+    credentials), else an API key already set, the free tier when this person can claim it, then the
+    two sign-up routes."""
+    from hermes_cli.key_only_route import detected_key_model, unset_model_route
+    from hermes_cli.models import provider_label
+    from hermes_cli.welcome_trial import claim_blocker
+
+    imported = _imported_model_label(config) if imported_from else ""
+    provider, model = ("", "") if imported or not unset_model_route(config)[0] else detected_key_model()
+    offered = {"imported": bool(imported), "detected": bool(provider),
+               "free": claim_blocker(surface="cli_setup") is None}
+    names = {"label": imported, "provider": provider_label(provider) if provider else "", "model": model}
+    return [(key, label.format(**names)) for key, label in _POWER_ROWS if offered.get(key, True)]
+
+
+_PRIMER_ROWS = (
+    ("hermes model", "switch model or provider (your own key, a subscription, local models)"),
+    ("hermes setup gateway", "chat from Telegram, Discord, Slack, WhatsApp…"),
+    ("hermes tools", "turn tools on or off"),
+    ("hermes desktop", "open the desktop app"),
+    ("hermes setup", "the full wizard, any time"),
+)
+
+
+def _print_first_run_primer(config: dict) -> None:
+    """The end of a first run: which model Hermes will use, then one line per place to go next."""
+    from hermes_cli import anon_auth
+    from hermes_cli.auth import resolve_provider
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.setup import Colors, color, print_success, print_warning
+
+    model = config.get("model")
+    configured = (model.get("default") if isinstance(model, dict) else model) or ""
     print()
-    gateway_choice = prompt_choice("Connect a messaging platform? (Telegram, Discord, etc.)", [
-        "Set up messaging now (recommended)", "Skip — set up later with 'hermes setup gateway'",
-    ], 0)
-    if gateway_choice == 0:
-        setup_gateway(config)
-        save_config(config)
-    else:
-        # Messaging is optional; service persistence still requires explicit consent.
-        from hermes_cli.gateway_setup_service import ensure_gateway_service
-        ensure_gateway_service(context="setup", interactive=True, config=config)
+    try:
+        provider = resolve_provider()
+        # On the free tier the welcome host serves only ``nous/welcome`` (``pin_model_for_route``).
+        name = anon_auth.trial_model() if provider == "nous" and anon_auth.trial_model() else configured
+        free = " (free)" if name == anon_auth.GUEST_MODEL else ""
+        print_success(f"Hermes is ready. Model: {name}{free}" if name else "Hermes is ready.")
+    except AuthError:
+        print_warning("No model is set up yet, so Hermes cannot chat. Pick one with: hermes model")
     print()
-    print_success("Setup complete! You're ready to go.")
-    _info(None, "  Configure all settings:    hermes setup")
-    if gateway_choice != 0:
-        print_info("  Connect Telegram/Discord:  hermes setup gateway")
+    print(color("  When you want more:", Colors.CYAN, Colors.BOLD))
+    width = max(len(cmd) for cmd, _ in _PRIMER_ROWS) + 4
+    for cmd, what in _PRIMER_ROWS:
+        print(f"    {color(cmd.ljust(width), Colors.YELLOW)}{what}")
     _print_macos_fda_tip()
     print()
-    _print_setup_summary(config, hermes_home)
+    print(f"  Start chatting:  {color('hermes', Colors.GREEN, Colors.BOLD)}")
+    print()
+
+
+def _run_first_time_quick_setup(config: dict, hermes_home, is_existing: bool, power: str = "portal"):
+    """First run after one answer to "How do you want to power Hermes?" (*power*, a ``_POWER_ROWS``
+    key): set up that model, give everything else its recommended default (terminal runs locally,
+    no messaging, no service), then print where to go next."""
+    from hermes_cli.setup import _apply_default_agent_settings, save_config
+
+    _POWER_FLOWS[power](config)
+    _apply_default_agent_settings(config)
+    save_config(config)
+    _print_first_run_primer(config)
 
 
 def _print_macos_fda_tip() -> None:
@@ -210,8 +275,8 @@ def _blank_slate_minimal_toolsets(config: dict):
     keep = {"file", "terminal", "vision", "skills"}
     config.setdefault("platform_toolsets", {})["cli"] = sorted(keep)
     try:
-        from toolsets import TOOLSETS, resolve_toolset
-        from hermes_cli.tools_config import CONFIGURABLE_TOOLSETS, _get_plugin_toolset_keys
+        from tools.toolsets import TOOLSETS, resolve_toolset
+        from tools.toolsets import CONFIGURABLE_TOOLSETS, _get_plugin_toolset_keys
         all_keys = {k for k, _, _ in CONFIGURABLE_TOOLSETS}
         all_keys.update(_get_plugin_toolset_keys())
         # Tools reachable through a checklist row. A plain TOOLSETS entry fully inside one of these (e.g.
@@ -242,13 +307,11 @@ def _blank_slate_minimal_toolsets(config: dict):
 
 def _blank_slate_minimize_config(config: dict):
     """Turn OFF every optional config feature; all opt back in via ``hermes setup agent``."""
-    config.setdefault("agent", {})["max_turns"] = 90
     config.setdefault("compression", {})["enabled"] = False
     mem = config.setdefault("memory", {})
     mem["memory_enabled"] = False
     mem["user_profile_enabled"] = False
     config.setdefault("checkpoints", {})["enabled"] = False
-    config.setdefault("smart_model_routing", {})["enabled"] = False
 
 
 def _set_bundled_skills_opt_out(opt_out: bool, log_label: str, on_success=None, on_error=None) -> None:
@@ -449,6 +512,8 @@ def _run_quick_setup(config: dict, hermes_home):
         _info(None, f"Adding {len(missing_config)} new config option(s) with defaults...")
         for field in missing_config:
             print_success(f"  Added {field['key']} = {field['default']}")
+        from hermes_cli.config_version_stamp import shown_config
+        shown_config(config)  # this stamp skips v67
         config["_config_version"] = latest_ver
         save_config(config)
     _print_setup_summary(config, hermes_home)

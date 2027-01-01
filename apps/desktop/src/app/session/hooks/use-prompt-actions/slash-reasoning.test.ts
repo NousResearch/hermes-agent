@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -22,7 +23,6 @@ it('says a /reasoning level typed while a reply streams applies from the next me
       getRoutedStoredSessionId: () => 'stored-a',
       getRuntimeIdForStoredSession: () => 'runtime-a',
       requestGateway: vi.fn(async () => ({ status: 'deferred', value: 'high' })) as GatewayRequest,
-      resumeStoredSession: vi.fn(),
       updateSessionState: vi.fn((_sid, updater) => updater(createClientSessionState())),
       submitPromptText: vi.fn(async () => true),
       appendSessionTextMessage,
@@ -30,6 +30,7 @@ it('says a /reasoning level typed while a reply streams applies from the next me
       handleSkinCommand: () => '',
       handoffSession: async () => ({ ok: true }),
       openMemoryGraph: vi.fn(),
+      openPickedSession: vi.fn(),
       refreshSessions: async () => undefined,
       startFreshSessionDraft: vi.fn()
     })

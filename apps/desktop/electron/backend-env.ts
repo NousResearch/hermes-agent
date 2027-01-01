@@ -37,7 +37,7 @@ function pathEnvKey(env = process.env, platform = process.platform) {
 
 function appendUniquePathEntries(entries, { delimiter = path.delimiter } = {}) {
   const seen = new Set()
-  const ordered = []
+  const ordered: string[] = []
 
   for (const entry of entries) {
     if (!entry) {
@@ -88,11 +88,13 @@ function normalizeHermesHomeRoot(
   return isProfileHome(resolved, pathModule) ? pathModule.dirname(pathModule.dirname(resolved)) : resolved
 }
 
-// OS/interpreter names a dotenv may redeclare that no child can run without.
+// OS/interpreter names a dotenv may redeclare that no child can run without, plus the launch-only
+// Hermes keys (hermes_constants.LAUNCH_ONLY_ENV_KEYS): the loader never takes those from a .env.
 const PROCESS_ENV_NAMES = new Set([
   'APPDATA',
   'COMSPEC',
   'HERMES_HOME',
+  'HERMES_MANAGED_DIR',
   'HOME',
   'LANG',
   'LC_ALL',

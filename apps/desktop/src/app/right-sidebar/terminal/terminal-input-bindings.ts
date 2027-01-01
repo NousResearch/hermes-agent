@@ -1,8 +1,12 @@
+import { macOptionComposedText } from '@hermes/shared'
 import type { Terminal } from '@xterm/xterm'
 
+import { translateNow } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import { triggerHaptic } from '@/lib/haptics'
-import { keybindHandled } from '@/lib/keybinds/handled-keys'
+import { keybindHandled, keybindHandledAction } from '@/lib/keybinds/handled-keys'
+import { isBrowserHostedDesktop } from '@/lib/platform'
+import { notify } from '@/store/notifications'
 
 import { terminalClipboardIntent } from './clipboard'
 import { isMacPlatform } from './selection'
@@ -26,18 +30,64 @@ export function bindTerminalActivity(term: Terminal, host: HTMLElement, markActi
     }
   }
 
+  // Capture: xterm's textarea stops a native paste from bubbling.
+  const onPasteActivity = (event: ClipboardEvent) => {
+    if (event.clipboardData?.getData('text/plain')) {
+      markActivity()
+    }
+  }
+
   host.addEventListener('beforeinput', markActivity)
   host.addEventListener('compositionstart', markActivity)
+  host.addEventListener('paste', onPasteActivity, true)
   host.addEventListener('pointerdown', onPointerActivity)
   host.addEventListener('wheel', onWheelActivity)
 
   return () => {
     keyDisposable.dispose()
     host.removeEventListener('beforeinput', markActivity)
+    host.removeEventListener('paste', onPasteActivity, true)
     host.removeEventListener('compositionstart', markActivity)
     host.removeEventListener('pointerdown', onPointerActivity)
     host.removeEventListener('wheel', onWheelActivity)
   }
+}
+
+// A handled chord that switches the tab or session on screen consumes its key:
+// the terminal may no longer be visible, so ⌃Tab must not also send Tab (or
+// ⌃⇧Tab Backtab) to the shell, nor a Ctrl+digit tab/session jump its control
+// byte (Ctrl+3 is ESC). Keyed to the action, so a rebound chord follows.
+const SWITCHING_ACTION = /^(?:session\.(?:next|prev|slot\.\d+)|view\.tabSlot\.\d+)$/
+
+function handledAsSwitch(event: KeyboardEvent): boolean {
+  const actionId = keybindHandledAction(event)
+
+  return actionId !== undefined && SWITCHING_ACTION.test(actionId)
+}
+
+// How long after the chord a browser's paste event may still arrive.
+const NATIVE_PASTE_WAIT_MS = 500
+
+// A browser that refuses the chord's paste sends no event at all, so its absence
+// is the only sign: say how to paste instead of doing nothing.
+function watchNativePaste(host: HTMLElement): { expect: () => void; stop: () => void } {
+  let timer = 0
+
+  const stop = () => {
+    window.clearTimeout(timer)
+    host.removeEventListener('paste', stop, true)
+  }
+
+  const expectPaste = () => {
+    stop()
+    host.addEventListener('paste', stop, true)
+    timer = window.setTimeout(() => {
+      stop()
+      notify({ id: 'terminal-paste-refused', kind: 'info', message: translateNow('rightSidebar.terminalPasteRefused') })
+    }, NATIVE_PASTE_WAIT_MS)
+  }
+
+  return { expect: expectPaste, stop }
 }
 
 // Right-click menu, the focus-routed Ctrl/Cmd+R, and copy/paste chords. Paste
@@ -81,15 +131,30 @@ export function bindTerminalClipboard(
     }
   })
 
+  const nativePaste = watchNativePaste(host)
+
   // Copy/paste chords. Returning false stops xterm from also sending the key
   // to the PTY; every path that doesn't copy or paste returns true, so plain
   // Ctrl+C with no selection still interrupts the running process.
   term.attachCustomKeyEventHandler(event => {
     // The window keybind dispatcher runs in capture, before xterm. A plain Alt
     // chord it ran as a Hermes action (a browser tab's Alt+T, Alt+[) must not
-    // also reach the shell as its Meta key (ESC t, ESC [). Ctrl chords stay
+    // also reach the shell as its Meta key (ESC t, ESC [), and neither may a
+    // tab/session switch (see SWITCHING_ACTION). Other Ctrl chords stay
     // shared, as natively: Ctrl+D is still EOF and Ctrl+B a tmux prefix.
-    if (keybindHandled(event) && event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (keybindHandled(event) && ((event.altKey && !event.ctrlKey && !event.metaKey) || handledAsSwitch(event))) {
+      return false
+    }
+
+    // Meta mode would send ESC + key for an Option chord that types a layout's
+    // punctuation (German Option+L = `@`); type the character instead.
+    const composed = macOptionComposedText(event, isMacPlatform())
+
+    if (composed) {
+      event.preventDefault()
+      markActivity()
+      term.input(composed, true)
+
       return false
     }
 
@@ -100,6 +165,16 @@ export function bindTerminalClipboard(
 
     if (!intent) {
       return true
+    }
+
+    // A browser denies or prompts for clipboard reads (Firefox), so leave the
+    // chord uncancelled: its native paste reaches xterm's textarea, which
+    // brackets it. Returning false keeps the chord itself off the PTY; the
+    // paste listener in bindTerminalActivity records the activity.
+    if (intent === 'paste' && isBrowserHostedDesktop()) {
+      nativePaste.expect()
+
+      return false
     }
 
     event.preventDefault()
@@ -128,5 +203,8 @@ export function bindTerminalClipboard(
     return false
   })
 
-  return unregisterContextMenu
+  return () => {
+    nativePaste.stop()
+    unregisterContextMenu()
+  }
 }

@@ -173,3 +173,34 @@ it('a profile picked while boot is still connecting survives the primary adoptio
   expect($connection.get()?.profile).toBe('coder')
   expect(scopes).toEqual(['coder'])
 })
+
+// Its gateway was removed while the next one did not answer. Electron keeps the replacement on its record
+// of this window, and answers a request that names no profile from there.
+it('dials the gateway a window restarted on, not the saved startup route', async ({ onTestFinished }) => {
+  const address = window.location.href
+  onTestFinished(() => window.history.replaceState(null, '', address))
+  window.history.replaceState(null, '', '/?restarted=1')
+  const desktop = {
+    ...fakeDesktop(),
+    getConnection: vi.fn(async () => ({ ...coderConn, registryScoped: true })),
+    getConnectionFor: vi.fn(async () => primaryConn),
+    getConnectionTarget: vi.fn(async () => 'coder-remote'),
+    getGatewayWsUrlFor: vi.fn(async () => coderConn.wsUrl),
+    remoteOnlyBackend: true,
+    profile: {
+      get: vi.fn(async () => ({ profile: 'default' })),
+      getDefault: vi.fn(async () => ({ connectionId: 'saved-default', profile: 'default' }))
+    }
+  }
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+  render(<Harness refreshSessions={async () => undefined} />)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+
+  expect(desktop.getConnection).toHaveBeenCalledWith(undefined)
+  // Asked at the dial, so a removal before it answers moves the window on.
+  expect(desktop.getConnectionTarget).toHaveBeenCalledWith(undefined)
+  expect(desktop.getConnectionFor).not.toHaveBeenCalled()
+  expect(FakeWebSocket.instances.at(-1)?.url).toBe(coderConn.wsUrl)
+})

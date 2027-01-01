@@ -5,7 +5,6 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import socket
 import sqlite3
 import threading
 import time
@@ -13,6 +12,8 @@ import time
 import aiohttp
 
 from tests.gateway.fixtures.local_recovery_probe import daemon, Model
+from tests.loopback_ports import listen_port
+from tests.fixtures.child_env import hermes_child_env
 
 
 def test_hosted_grant_inference_survives_owner_restart(tmp_path):
@@ -22,15 +23,14 @@ def test_hosted_grant_inference_survives_owner_restart(tmp_path):
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.requests = []
     threading.Thread(target=peer.serve_forever, daemon=True).start()
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+    port = listen_port()
     base = f'http://127.0.0.1:{peer.server_port}/v1'
     cfg = {'model': {'provider': 'custom', 'default': 'local-wire-stub', 'base_url': base},
            'gateway': {'platforms': {'api_server': {'enabled': True, 'port': port, 'host': '127.0.0.1'}}, 'multiplex_profiles': False},
            'auxiliary': {'title_generation': {'enabled': False}}, 'terminal': {'cwd': str(home)},
            'platform_toolsets': {'api_server': []}, 'approvals': {'mode': 'manual'}}
     (home / 'config.yaml').write_text(json.dumps(cfg))
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=base, API_SERVER_KEY='ordinary-daemon-owned-secret',
                API_SERVER_ENABLED='true', API_SERVER_PORT=str(port), PYTHONUNBUFFERED='1')

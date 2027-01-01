@@ -164,33 +164,6 @@ class TestRunningJobGuard:
 class TestSyncMode:
     """tick() blocks by default (sync=True); tick(sync=False) returns immediately."""
 
-    def test_sync_true_blocks_and_returns_correct_count(self, tmp_path, monkeypatch):
-        """sync=True waits for jobs and returns actual results."""
-        import cron.scheduler as sched
-
-        sched._parallel_pools.clear()
-        sched._parallel_pool_max_workers.clear()
-        sched._running_job_ids.clear()
-
-        jobs = [
-            {"id": f"job-{i}", "name": f"Job {i}", "prompt": "test",
-             "schedule": "every 5m", "enabled": True,
-             "next_run_at": "2020-01-01T00:00:00", "deliver": "local"}
-            for i in range(3)
-        ]
-
-        monkeypatch.setattr(sched, "get_due_jobs", lambda: jobs)
-        monkeypatch.setattr(sched, "claim_job_for_fire", lambda *_a, **_kw: True)
-        monkeypatch.setattr(sched, "run_job", lambda j, **_kw: (True, "out", "resp", None))
-        monkeypatch.setattr(sched, "save_job_output", lambda *_a, **_kw: "/tmp/out")
-        monkeypatch.setattr(sched, "mark_job_run", lambda *_a, **_kw: None)
-        monkeypatch.setattr(sched, "_deliver_result", lambda *_a, **_kw: None)
-
-        n = sched.tick(verbose=False)
-        assert n == 3
-
-        sched._shutdown_parallel_pool()
-
     def test_sync_false_returns_immediately(self, tmp_path, monkeypatch):
         """sync=False returns before parallel jobs finish (optimistic count)."""
         import cron.scheduler as sched

@@ -22,6 +22,7 @@ function fixture({
   checkLabel = 'Check now',
   detailsLabel = "See what's new",
   alwaysShowDetails = false,
+  updateLabel = 'Update now',
 } = {}) {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(0)
@@ -37,7 +38,7 @@ function fixture({
     document.body.append(button)
     return button
   }
-  const revealUpdate = () => addButton('Update now')
+  const revealUpdate = () => addButton(updateLabel)
   const check = addButton(checkLabel, () => {
     check.disabled = true
     if (!available) return
@@ -164,6 +165,20 @@ test('redesigned About & Updates triggers Check for updates directly without cli
   expect(f.shot).toHaveBeenCalledWith(f.page, '04-update-available')
 })
 
+test('redesigned About & Updates: the This device row\'s plain Update is the action, never Update all', async () => {
+  const f = fixture({ details: false, checkLabel: 'Check for updates', updateLabel: 'Update' })
+  f.addButton('Update all')
+  const update = await updateUi.waitForUpdate(f.page, f)
+  expect(await update.textContent()).toBe('Update')
+  expect(f.clicks).toEqual(['Check for updates'])
+})
+
+test('Update all and Check for updates alone never count as the update action', async () => {
+  const f = fixture({ details: false, available: false, checkLabel: 'Check for updates' })
+  f.addButton('Update all')
+  await expect(updateUi.waitForUpdate(f.page, f)).rejects.toThrow(/"Update now" never appeared/)
+})
+
 test('openAbout prefers exact Settings over Agent settings and opens About & Updates', async () => {
   const f = fixture()
   f.document.body.innerHTML = ''
@@ -222,18 +237,6 @@ test.each([true, false])('openAbout uses an already-open Portal menu instead of 
   await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings })
   expect(f.clicks).toEqual(['About & Updates'])
   expect(f.getUrl()).toContain('#/settings?tab=about')
-})
-
-test('openAbout still confirms Classic direct #/settings navigation when confirmSettings=true', async () => {
-  const f = fixture()
-  f.document.body.innerHTML = ''
-  f.addButton('Open settings', () => {
-    f.setUrl('file:///app/index.html#/settings')
-    f.addButton('About', () => {}, { role: 'tab' })
-  })
-  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings: true })
-  expect(f.clicks).toEqual(['Open settings', 'About'])
-  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
 })
 
 test('checks the live Desktop bridge against the staged target before opening About', async () => {

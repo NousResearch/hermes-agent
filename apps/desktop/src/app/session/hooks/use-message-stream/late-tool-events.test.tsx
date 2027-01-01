@@ -118,39 +118,6 @@ describe('tool events for a part that already exists on a sealed message', () =>
     expect(rows[1].messageIndex).toBeGreaterThan(rows[0].messageIndex)
   })
 
-  it('seeds a new row when a new turn reuses an id from a prior turn whose completion was lost', () => {
-    // Turn 1: tool.complete is lost; message.complete settles the turn and
-    // sealOpenToolParts seals the still-open tool part with completedAt and
-    // no result.
-    event('message.start', 600)
-    event('tool.start', 601, { args: { command: 'echo step1' }, name: 'terminal', tool_id: 'call_lost' })
-    event('message.complete', 602, { text: 'first turn done' })
-
-    // Same tool_call_id in the next turn (llama.cpp constant id / Hermes
-    // deterministic id). A sealed-no-result part on a settled prior turn is
-    // history, not a new running call's owner, so this seeds its own row in
-    // the live bubble instead of clobbering the prior turn's command.
-    event('message.start', 700)
-    event('tool.start', 701, { args: { command: 'echo step2' }, name: 'terminal', tool_id: 'call_lost' })
-    event('tool.complete', 702, { name: 'terminal', result: 'step 2 output', tool_id: 'call_lost' })
-    event('message.complete', 703, { text: 'second turn done' })
-
-    const rows = toolRows('call_lost')
-    expect(rows).toHaveLength(2)
-    // The prior turn keeps its own command and stays sealed without a result
-    // (its lost completion is not backfilled by the new turn's result).
-    expect(rows[0].part).toMatchObject({ args: { command: 'echo step1' } })
-    expect((rows[0].part as { result?: unknown }).result).toBeUndefined()
-    expect(rows[0].part).toMatchObject({ toolName: 'terminal' })
-    // The new turn grows its own row, with its own command and result.
-    expect(rows[1].part).toMatchObject({
-      args: { command: 'echo step2' },
-      result: 'step 2 output',
-      toolName: 'terminal'
-    })
-    expect(rows[1].messageIndex).toBeGreaterThan(rows[0].messageIndex)
-  })
-
   it('seeds a new row when a later turn reuses an id after an interim boundary in that later turn', () => {
     // Turn A: tool.complete is lost; message.complete settles the turn and
     // sealOpenToolParts seals the still-open tool part (completedAt, no

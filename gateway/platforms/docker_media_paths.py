@@ -13,6 +13,10 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 from terminal_backends.terminal_scope import bound_terminal_task
@@ -258,21 +262,86 @@ def docker_media_mounts(
     return mounts
 
 
-async def hand_back_unreadable_media(paths: list[str]) -> None:
-    """Validated MEDIA files a root Docker sandbox restricted (``chmod 600``) are unreadable to the
-    gateway while the container lives (teardown hands files back only on removal): give each one
-    to the host user through the container itself; the sandbox keeps ``no-new-privileges``. Docker
-    CLI calls block, so they run off the event loop (``to_thread`` carries the profile scope)."""
+async def stage_docker_media(
+    media_files: list, local_files: list, cleanup: contextlib.ExitStack | contextlib.AsyncExitStack | None,
+    *, dropped_paths: set[str] | None = None,
+) -> tuple[list, list]:
+    """Keep validation and history on original paths; only the transport sees private copies.
+    The container can relink its mounts while the final text is sent, so on Linux a path that
+    cannot be pinned where validation resolved it is dropped, not sent by name; only a file still
+    in place but unreadable (a failed handback) keeps its name."""
+    from gateway.platforms.base import BasePlatformAdapter, _docker_env_active
+    from terminal_backends.docker_ownership import regular_file_in_place
+    if cleanup is None or not (media_files or local_files) or not _docker_env_active():
+        return media_files, local_files
+    staged, must_pin = {}, set()
+    for path in dict.fromkeys([p for p, _ in media_files] + local_files):
+        readable = os.access(path, os.R_OK)
+        if sys.platform != "linux":
+            if "docker" not in Path(path).parts and readable:
+                continue
+        elif readable or not regular_file_in_place(path):
+            must_pin.add(path)
+        try:
+            # Own the directory before yielding: cancellation unlinks even an in-progress
+            # copy. The worker never recreates it, and Linux permits unlink of an open file.
+            directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="hermes-attachment-"))
+            dest = await asyncio.to_thread(Path(directory, Path(path).name).resolve)
+            dest.touch(mode=0o600, exist_ok=False)
+            if await asyncio.to_thread(_stage_file, path, dest):
+                staged[path] = str(dest)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            logger.debug("Docker MEDIA staging failed: %s", e)
+    if unpinned := must_pin.difference(staged):
+        if dropped_paths is not None:
+            dropped_paths.update(unpinned)
+        logger.warning("Skipping %d attachment(s) that changed after validation", len(unpinned))
+    if staged:
+        paths = BasePlatformAdapter.staged_media_paths
+        cleanup.callback(_reset_staged_paths, paths, paths.set(paths.get().union(staged.values())))
+    return ([(staged.get(p, p), voice) for p, voice in media_files if p not in unpinned],
+            [staged.get(p, p) for p in local_files if p not in unpinned])
+
+
+def _reset_staged_paths(paths, token) -> None:
+    """Restore the turn's staged set. An abandoned turn is closed from another thread, where the
+    token's Context is not current: ``reset`` raises ValueError there, and that Context dies with
+    the turn, so there is nothing to restore. Swallowing it keeps ``close()`` from skipping the
+    turn's other cleanup; a reused token still raises (RuntimeError)."""
+    with contextlib.suppress(ValueError):
+        paths.reset(token)
+
+
+async def send_pinned_media(send, media: tuple[str, bool], path_kw: str, **kwargs):
+    """``send`` one validated attachment from its pinned copy, kept until the send returns."""
+    from gateway.platforms.base import SendResult
+    async with contextlib.AsyncExitStack() as cleanup:
+        staged, _ = await stage_docker_media([media], [], cleanup)
+        if not staged:
+            return SendResult(success=False, error="attachment changed after validation")
+        return await send(**{path_kw: staged[0][0]}, **kwargs)
+
+
+def read_pinned_media(path: str, max_bytes: int) -> bytes | None:
+    """A validated attachment's bytes, read without following a link the container placed after
+    validation; None if it is no longer a readable regular file there or exceeds ``max_bytes``."""
     from gateway.platforms.base import _docker_env_active
-    if not (unreadable := [p for p in paths if not os.access(p, os.R_OK)]) or not _docker_env_active():
-        return
-    await asyncio.to_thread(_hand_back_files, unreadable)
+    from terminal_backends.docker_ownership import open_sandbox_media
+    pinned = _docker_env_active() and sys.platform == "linux"
+    source = open_sandbox_media(path, lambda: None) if pinned else open(path, "rb")
+    if source is None:
+        return None
+    with source:
+        data = source.read(max_bytes + 1)
+    return data if len(data) <= max_bytes else None
 
 
-def _hand_back_files(paths: list[str]) -> None:
+def _stage_file(path: str, dest: Path) -> bool:
     from terminal_backends.docker import find_docker
-    from terminal_backends.docker_ownership import hand_back_media_file
-    docker_exe = find_docker()
-    for path in paths if docker_exe else []:
-        if hand_back_media_file(docker_exe, path):
-            logger.info("Handed Docker sandbox MEDIA file %s back to the gateway user", Path(path).name)
+    from terminal_backends.docker_ownership import open_sandbox_media
+    source = open_sandbox_media(path, find_docker)
+    if source is None:
+        return False
+    with source, dest.open("r+b") as output:
+        shutil.copyfileobj(source, output)
+    return True

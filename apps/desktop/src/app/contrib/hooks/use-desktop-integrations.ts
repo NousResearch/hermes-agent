@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { commandFocusedPreview } from '@/app/chat/right-rail/preview-nav'
+import { runUserChord } from '@/app/chat/right-rail/preview-page-commands'
 import { mainChatOccupied, openSession, type OpenSessionWorkspaceScope, promoteSessionToMain } from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
@@ -42,6 +43,7 @@ import { isSessionOwnerRoute, type SessionOwnerRoute } from '@/store/session-req
 import {
   $botChatScopes,
   $sessionTiles,
+  frontMainIfSelected,
   runtimeSessionOwner,
   type SessionTile,
   storedSessionIdForRuntimeId
@@ -52,7 +54,8 @@ import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '@/store/
 import { isBrowserWindow, isSecondaryWindow, openSessionInNewWindow } from '@/store/windows'
 
 import { requestComposerFocus, requestComposerInsert } from '../../chat/composer/focus'
-import { appViewForPath, isOverlayView, sessionRoute } from '../../routes'
+import { appViewForPath, isOverlayView, routeSessionId, sessionRoute } from '../../routes'
+import { handleSettingsBack } from '../../settings/settings-back'
 
 import { type RememberedSession, useRememberedNavigation } from './use-remembered-navigation'
 
@@ -504,7 +507,8 @@ export function useDesktopIntegrations({
       if (action.type === 'composer-blueprint') {
         const slots = Object.entries(action.params || {})
           .map(([k, v]) => {
-            const sval = /\s/.test(v) ? `"${v.replace(/"/g, '\\"')}"` : v
+            // shlex.split treats backslashes and both quote styles specially outside quotes.
+            const sval = /[\s'"\\]/.test(v) ? `"${v.replace(/["\\]/g, '\\$&')}"` : v
 
             return `${k}=${sval}`
           })
@@ -549,8 +553,19 @@ export function useDesktopIntegrations({
       // rejects reserved kinds and unsafe paths.
       const path = pathFromHermesDeepLink(payload.kind, payload.name || '', payload.params || {})
 
-      if (path) {
-        navigate(path)
+      if (!path) {
+        return
+      }
+
+      navigate(path)
+
+      // A link to the chat main already holds changes no route, so the navigate above leaves a
+      // tab parked in front of it (a Bot Chat, another chat) and the click looks dead. Front the
+      // main pane the way openSession does for a roster click (#125899).
+      const sessionId = routeSessionId(path)
+
+      if (sessionId) {
+        frontMainIfSelected(sessionId)
       }
     })
 
@@ -581,21 +596,31 @@ export function useDesktopIntegrations({
 
   // Native browser gestures (⌘R, a mouse's back/forward buttons, a trackpad
   // swipe) that landed on the app's own chrome rather than inside a page — main
-  // answers those against the focused guest and never asks. Only ⌘R has an
-  // app-level meaning to fall back to; an unfocused swipe is a no-op.
+  // answers those against the focused guest and never asks. Claim Settings Back here too,
+  // before main walks the window's history for an otherwise unclaimed swipe.
   useEffect(() => {
     const unsubscribe = window.hermesDesktop?.onPreviewNav?.(command => {
-      if (commandFocusedTerminal(command)) {
-        return
+      if (command === 'hard-reload') {
+        return runUserChord('mod+shift+r') || commandFocusedPreview(command)
       }
 
-      if (!commandFocusedPreview(command) && command === 'reload') {
-        window.location.reload()
+      if (commandFocusedTerminal(command)) {
+        return true
       }
+
+      const focusedPreview = commandFocusedPreview(command)
+
+      if (!focusedPreview && command === 'reload') {
+        window.location.reload()
+
+        return true
+      }
+
+      return focusedPreview || (command === 'back' && handleSettingsBack(navigate))
     })
 
     return () => unsubscribe?.()
-  }, [])
+  }, [navigate])
 
   // File > Open Folder… — same open-folder-as-project upsert as the ⌘O keybind.
   useEffect(() => {

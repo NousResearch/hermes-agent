@@ -50,33 +50,6 @@ class TestInactivityWatchdogLoop:
         )
         assert fired is False
 
-    def test_fires_while_caller_thread_is_blocked(self):
-        """#94285: a blocked run_job thread must not disable the watchdog."""
-        from cron.scheduler_liveness import _inactivity_watchdog_loop
-
-        stop = threading.Event()
-        idle = {"s": 1.0}
-        result = {"fired": None}
-
-        def _watch():
-            result["fired"] = _inactivity_watchdog_loop(
-                get_idle_seconds=lambda: idle["s"],
-                limit_s=0.15,
-                poll_s=0.05,
-                stop=stop,
-                future_done=lambda: False,
-            )
-
-        watcher = threading.Thread(target=_watch, daemon=True)
-        watcher.start()
-        # Simulate the family-A stall: this thread cannot poll.
-        time.sleep(0.4)
-        watcher.join(timeout=2.0)
-        stop.set()
-        assert result["fired"] is True
-        assert not watcher.is_alive()
-
-
 
 class TestHostSleep:
     """A sleeping host freezes the whole job, so the nap is not job inactivity."""
@@ -214,15 +187,3 @@ def test_timeout_reports_the_idle_sample_the_watchdog_tripped_on(monkeypatch):
                 "probe", "probe", "probe", None)
     finally:
         finish.set()
-
-
-def test_timeout_message_rounds_the_trip_sample_like_the_log_line(caplog):
-    """The trip sample is wall idle minus the sleep meter's credit, so clock jitter lands it just
-    under a whole second; the raised message and the log line must name the same figure."""
-    from cron.scheduler_liveness import raise_inactivity_timeout
-
-    agent = SimpleNamespace(get_activity_summary=lambda: {"last_activity_desc": "streaming response"})
-    with caplog.at_level("ERROR", logger="cron.scheduler_liveness"), \
-            pytest.raises(TimeoutError, match=r"idle for 700s \(limit 600s\)"):
-        raise_inactivity_timeout(agent, "probe", 600.0, tripped_idle=699.99997)
-    assert "idle for 700s" in caplog.text

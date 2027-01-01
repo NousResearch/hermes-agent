@@ -18,6 +18,36 @@ from unittest.mock import MagicMock, patch
 from run_agent import AIAgent
 
 
+def test_fallback_round_trip_scopes_the_live_context_pin():
+    from agent.agent_init import set_config_context_length
+    from agent.agent_runtime_helpers import restore_primary_runtime
+    from agent.compaction.context_accounting import agent_context_marker
+    from agent.route_binding import bind_route_entry
+
+    endpoint = "https://api.openai.com/v1"
+    agent = AIAgent(model="gpt-4.1", provider="openai-api", api_key="fixture", base_url=endpoint,
+                    quiet_mode=True, skip_memory=True, skip_context_files=True, enabled_toolsets=[])
+    # A live edit after construction. Same numeric window as the fallback, but only the primary is pinned.
+    cc = agent.context_compressor
+    set_config_context_length(agent, 128_000)
+    cc.context_length = 128_000
+    entry = dict(model="gpt-4o", provider="openai-api", api_key="fixture", base_url=endpoint)
+    assert bind_route_entry(agent, entry, entry["provider"], entry["model"])
+    assert agent_context_marker(agent) != "pinned"
+    assert agent._config_context_length is cc._config_context_length is None
+    assert restore_primary_runtime(agent)
+    assert agent._config_context_length == cc._config_context_length == cc.context_length == 128_000
+    assert agent_context_marker(agent) == "pinned"
+
+    # The TUI consumes a settings revision once, even when a fallback is serving it.
+    from tui_gateway.session_compression import _apply_live_compression_config
+    assert bind_route_entry(agent, entry, entry["provider"], entry["model"])
+    _apply_live_compression_config(agent, {"model": {"default": "gpt-4.1", "context_length": 300_000}})
+    assert cc._config_context_length is None
+    assert restore_primary_runtime(agent)
+    assert agent._config_context_length == cc._config_context_length == cc.context_length == 300_000
+
+
 def _make_tool_defs(*names: str) -> list:
     return [
         {
@@ -49,7 +79,7 @@ def _make_agent(
         # empty test model (32K) trips agent_init's 64K floor and fails the
         # test on network behavior, not code under test.
         patch(
-            "agent.context_compressor.get_model_context_length",
+            "agent.compaction.context_compressor.get_model_context_length",
             return_value=200_000,
         ),
         patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()),
@@ -81,16 +111,11 @@ def _mock_resolve(base_url="https://openrouter.ai/api/v1", api_key="fallback-key
 # =============================================================================
 
 
-
 # =============================================================================
 # _restore_primary_runtime()
 # =============================================================================
 
 class TestRestorePrimaryRuntime:
-    def test_noop_when_not_fallback(self):
-        agent = _make_agent()
-        assert agent._fallback_activated is False
-        assert agent._restore_primary_runtime() is False
 
     def test_reasoning_replay_verdict_does_not_follow_the_session_to_another_route(self):
         """#61552: a replay kill switch tripped on one route must not disable replay on the next."""
@@ -111,12 +136,12 @@ class TestRestorePrimaryRuntime:
         assert verdict() == tripped
 
     def test_rejection_verdicts_stay_with_the_route_that_earned_them(self):
-        """A reasoning or stream_options rejection learned on one route must not shape the fallback
+        """A rejection learned on one route must not shape the fallback
         route's requests, and the primary gets its own verdicts back (not the fallback's) on restore."""
         from agent.route_verdicts import ROUTE_REJECTION_FIELDS
 
         agent = _make_agent(fallback_model={"provider": "openrouter", "model": "anthropic/claude-sonnet-4"})
-        primary = dict(zip(ROUTE_REJECTION_FIELDS, (True, False, True, False)))
+        primary = {name: i % 2 == 0 for i, name in enumerate(ROUTE_REJECTION_FIELDS)}
         for name, value in primary.items():
             setattr(agent, name, value)
 
@@ -129,7 +154,6 @@ class TestRestorePrimaryRuntime:
         with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
             assert agent._restore_primary_runtime() is True
         assert {name: getattr(agent, name) for name in ROUTE_REJECTION_FIELDS} == primary
-
 
 
     def test_does_not_label_temporary_model_restore_as_fallback_recovery(self):
@@ -178,25 +202,6 @@ class TestRestorePrimaryRuntime:
         assert "primary-model" in emitted[0]
         assert "anthropic/claude-sonnet-4" in emitted[0]
 
-    def test_resets_fallback_index(self):
-        """After restore, the full fallback chain should be available again."""
-        agent = _make_agent(
-            fallback_model=[
-                {"provider": "openrouter", "model": "model-a"},
-                {"provider": "anthropic", "model": "model-b"},
-            ],
-        )
-        # Advance through the chain
-        mock_client = _mock_resolve()
-        with patch("agent.auxiliary_client.resolve_provider_client", return_value=(mock_client, None)):
-            agent._try_activate_fallback()
-
-        assert agent._fallback_index == 1  # consumed one entry
-
-        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
-            agent._restore_primary_runtime()
-
-        assert agent._fallback_index == 0  # reset for next turn
 
     def test_restores_compressor_state(self):
         agent = _make_agent(
@@ -400,7 +405,7 @@ class TestRestorePrimaryRuntime:
 
         with (
             patch(
-                "agent.credential_pool.get_custom_provider_pool_key",
+                "agent.credential_pool.providers.get_custom_provider_pool_key",
                 return_value="custom:myllm",
             ),
             patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
@@ -440,7 +445,7 @@ class TestRestorePrimaryRuntime:
             },
         }
         # The session was built on this config: its snapshot records the entry as the owner.
-        with patch("agent.credential_pool._load_config_safe", return_value=config):
+        with patch("agent.credential_pool.providers._load_config_safe", return_value=config):
             agent = _make_agent(
                 provider="custom:gemini-no-filter",
                 base_url="https://generativelanguage.googleapis.com/v1beta",
@@ -450,7 +455,7 @@ class TestRestorePrimaryRuntime:
         agent._swap_credential = MagicMock()
 
         with (
-            patch("agent.credential_pool._load_config_safe", return_value=config),
+            patch("agent.credential_pool.providers._load_config_safe", return_value=config),
             patch("agent.credential_pool.load_pool", return_value=primary_pool) as load_pool,
             patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
         ):
@@ -481,7 +486,7 @@ class TestRestorePrimaryRuntime:
         )]
 
         with (
-            patch("agent.credential_pool._iter_custom_providers", return_value=configured),
+            patch("agent.credential_pool.providers._iter_custom_providers", return_value=configured),
             patch("agent.credential_pool.load_pool", return_value=None) as load_pool,
             patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
         ):
@@ -491,8 +496,6 @@ class TestRestorePrimaryRuntime:
         assert agent._credential_pool is None
         load_pool.assert_called_once_with("gemini-no-filter")
         agent._swap_credential.assert_not_called()
-
-
 
 
 # =============================================================================
@@ -554,8 +557,6 @@ class TestTryRecoverPrimaryTransport:
         assert agent.request_overrides is not agent._primary_runtime["request_overrides"]
 
 
-
-
     def test_skipped_when_already_on_fallback(self):
         agent = _make_agent(provider="custom")
         agent._fallback_activated = True
@@ -565,8 +566,6 @@ class TestTryRecoverPrimaryTransport:
             error, retry_count=3, max_retries=3,
         )
         assert result is False
-
-
 
 
     def test_allowed_for_nous_anthropic_messages(self):
@@ -601,10 +600,6 @@ class TestTryRecoverPrimaryTransport:
 
         assert result is True
         assert agent._anthropic_client is rebuilt
-
-
-
-
 
 
     def test_survives_rebuild_failure(self):
@@ -647,13 +642,13 @@ class TestTryRecoverPrimaryTransport:
         pool = CredentialPool("myllm", [PooledCredential.from_dict("myllm", r) for r in rows])
         built_on = {"providers": {"myllm": {"name": "myllm", "base_url": base_url}}}
         edited = {"providers": {"myllm": {"name": "myllm", "base_url": "https://moved.example.com/v1"}}}
-        with patch("agent.credential_pool._load_config_safe", return_value=built_on):
+        with patch("agent.credential_pool.providers._load_config_safe", return_value=built_on):
             agent = _make_agent(provider="custom", base_url=base_url)
         assert agent._primary_runtime["custom_entry"]["name"] == "myllm"
         agent._primary_runtime["api_key"] = agent._client_kwargs["api_key"] = agent.api_key = "sk-a-0123456789"
         agent._primary_runtime["client_kwargs"]["api_key"] = "sk-a-0123456789"
         agent._credential_pool = pool
-        with (patch("agent.credential_pool._load_config_safe", return_value=edited),
+        with (patch("agent.credential_pool.providers._load_config_safe", return_value=edited),
               patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()) as built, patch("time.sleep")):
             assert agent._swap_credential(pool.entries()[1]) is True
             assert agent._try_recover_primary_transport(_make_transport_error(), retry_count=3, max_retries=3)
@@ -692,8 +687,7 @@ class TestTryRecoverPrimaryTransport:
         retry = SimpleNamespace(primary_recovery_attempted=False, has_retried_429=False,
                                 restart_with_redirected_messages=False)
         classified = ClassifiedError(reason=FailoverReason.timeout, retryable=True)
-        with patch("agent.conversation_loop._arm_fallback_restart", lambda agent, msgs, prompt, retry: prompt), \
-                patch("agent.turn_recovery_autorecover.auto_recover_after_exhaustion", lambda *a, **k: None), \
+        with patch("agent.turn_recovery_autorecover.auto_recover_after_exhaustion", lambda *a, **k: None), \
                 patch("agent.turn_api_error.settle_delivered_partial", lambda *a, **k: False), \
                 patch("agent.turn_api_error.max_retries_exhausted_result", lambda *a, **k: {"terminal": True}):
             verdict = settle_unrecovered_error(

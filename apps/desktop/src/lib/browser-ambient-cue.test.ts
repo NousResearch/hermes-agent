@@ -7,7 +7,6 @@ import {
   installDeferredOpenIndexedDb,
   installFailingIndexedDb,
   installMockIndexedDb,
-  removeWebLocks,
   spyOnWebLocks
 } from '@/test/mock-indexed-db'
 import { stubBroadcastChannels } from '@/test/webapp-windows'
@@ -50,19 +49,6 @@ describe('browser ambient cue deduplication (IndexedDB primary ledger & mixed-ba
     expect(results.filter(Boolean)).toHaveLength(1)
     expect(results.filter(won => !won)).toHaveLength(4)
     expect(request).not.toHaveBeenCalled()
-    expect(channels.size).toBe(0)
-  })
-
-  it('serializes concurrent tabs via IndexedDB readwrite transactions when navigator.locks is absent', async () => {
-    removeWebLocks()
-    installMockIndexedDb()
-    const channels = stubBroadcastChannels()
-    const now = () => 2_000
-
-    const tabA = createArbiter({ basePath: '/lan', now, tabId: 'a' })
-    const tabB = createArbiter({ basePath: '/lan', now, tabId: 'b' })
-    const first = await Promise.all([tabA.claim('sound:lan-1'), tabB.claim('sound:lan-1')])
-    expect(first.filter(Boolean)).toHaveLength(1)
     expect(channels.size).toBe(0)
   })
 

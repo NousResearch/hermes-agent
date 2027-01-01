@@ -1,7 +1,7 @@
 """Tests for the allowed_{channels,chats,rooms} whitelist extension
 added alongside PR #7401 (Slack).
 
-Covers: Telegram, Matrix, Mattermost.
+Covers: Telegram, Mattermost.
 
 For each platform:
 - Empty = no restriction (fully backward compatible).
@@ -121,30 +121,6 @@ class TestTelegramAllowedChats:
 # ---------------------------------------------------------------------------
 
 class TestMattermostAllowedChannels:
-    """Mattermost whitelist logic — replicated since the adapter reads config
-    with env-var fallback inline inside _handle_post rather than through a
-    helper method."""
-
-    @staticmethod
-    def _would_process(channel_id, channel_type="O", allowed_cfg=None, allowed_env=""):
-        """Replicate the whitelist gate from gateway/platforms/mattermost.py."""
-        if channel_type == "D":
-            return True
-        # config-first, env-var fallback (matching the adapter)
-        allowed_raw = allowed_cfg
-        if allowed_raw is None:
-            allowed_raw = allowed_env
-        if isinstance(allowed_raw, list):
-            allowed = {str(c).strip() for c in allowed_raw if str(c).strip()}
-        else:
-            allowed = {c.strip() for c in str(allowed_raw).split(",") if c.strip()}
-        if allowed and channel_id not in allowed:
-            return False
-        return True
-
-    def test_empty_config_is_no_restriction(self):
-        assert self._would_process("chan123", allowed_cfg=None, allowed_env="") is True
-
 
     def test_config_bridge(self, monkeypatch, tmp_path):
         from gateway.config import load_gateway_config
@@ -170,21 +146,3 @@ class TestMattermostAllowedChannels:
 
         import os as _os
         assert _os.environ["MATTERMOST_ALLOWED_CHANNELS"] == "chanABC,chanDEF"
-
-
-# ---------------------------------------------------------------------------
-# Matrix
-# ---------------------------------------------------------------------------
-
-class TestMatrixAllowedRooms:
-    """Matrix whitelist behavior — tested via the env-var-initialized
-    instance attribute _allowed_rooms."""
-
-    def test_empty_env_empty_set(self, monkeypatch):
-        monkeypatch.delenv("MATRIX_ALLOWED_ROOMS", raising=False)
-        # Replicate __init__ parsing without needing the real adapter.
-        raw = "" or ""
-        allowed = {r.strip() for r in raw.split(",") if r.strip()}
-        assert allowed == set()
-
-

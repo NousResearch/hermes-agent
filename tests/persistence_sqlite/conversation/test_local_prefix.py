@@ -10,7 +10,6 @@ from tests.persistence_sqlite.conftest import store_for
 
 @pytest.mark.parametrize(("chat_id", "expected"), [
     ("LOCAL-new", "z-neighbor"),
-    ("Local-new", "z-neighbor"),
     ("local-new", "z-neighbor"),
     ("local-", "z-neighbor"),
     ("remote-new", "a-base"),

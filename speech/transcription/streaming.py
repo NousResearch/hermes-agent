@@ -16,7 +16,8 @@ Built-in wires (live-verified against each vendor except where noted):
   built from the vendor AsyncAPI schema.
 
 Plugin providers opt in through ``TranscriptionProvider.streaming_capable`` /
-``open_stream_session``. Streaming is opt-in (``stt.streaming: true``); every surface falls back
+``open_stream_session``. Dictation streams when ``stt.streaming: true``; Desktop Voice Chat streams
+whenever the provider has a wire (``voice.streaming_stt``, default ``auto``). Every surface falls back
 to the file path when no session opens or a session fails.
 """
 
@@ -30,10 +31,13 @@ import queue
 import threading
 import time
 from array import array
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Literal, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from agent.memory_provider import spawn_context_thread
+from speech.transcription.command import find_plugin_provider
+from speech.transcription.languages import single_language
+from speech.transcription.settings import openai_language_fields
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -198,6 +202,7 @@ class _WebSocketSession(StreamingSession):
     def _loop(self, ws: Any) -> dict[str, Any]:
         self._open(ws)
         ending_since: Optional[float] = None
+        ended = False
         while True:
             if self._cancelled.is_set():
                 return self._error("cancelled")
@@ -205,6 +210,11 @@ class _WebSocketSession(StreamingSession):
                 ending_since = self._drain_audio(ws)
             elif time.monotonic() - ending_since > _FINALIZE_TIMEOUT_S:
                 return self._error("provider never finalized the transcript")
+            if ending_since is not None and not ended and self._ready():
+                # Held audio goes out before the end signal; xAI holds it until transcript.created.
+                self._flush_backlog(ws)
+                self._end(ws)
+                ended = True
             try:
                 raw = ws.recv(timeout=0.02)
             except TimeoutError:
@@ -219,11 +229,10 @@ class _WebSocketSession(StreamingSession):
                 self._flush_backlog(ws)
 
     def _drain_audio(self, ws: Any) -> Optional[float]:
-        """Send queued audio; on end-of-audio send the provider's flush and return its time."""
+        """Send queued audio, or hold it until the provider is ready; on end-of-audio return its time."""
         while True:
             chunk = self._take_audio(block=False)
             if chunk is None:
-                self._end(ws)
                 return time.monotonic()
             if not chunk:
                 if self._audio.empty():
@@ -274,13 +283,7 @@ class OpenAIRealtimeSession(_WebSocketSession):
 
     def _open(self, ws: Any) -> None:
         super()._open(ws)
-        transcription: dict[str, Any] = {"model": self.model}
-        if self.language:
-            # gpt-live-transcribe takes a ``languages`` list and rejects the singular field.
-            if self.model == DEFAULT_OPENAI_STREAMING_MODEL:
-                transcription["languages"] = [self.language]
-            else:
-                transcription["language"] = self.language
+        transcription: dict[str, Any] = {"model": self.model, **openai_language_fields(self.model, self.language)}
         if self.prompt:
             transcription["prompt"] = self.prompt
         ws.send(json.dumps({"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
@@ -326,8 +329,8 @@ class XAIStreamingSession(_WebSocketSession):
         parts = urlsplit(base_url.rstrip("/"))
         scheme = "wss" if parts.scheme == "https" else "ws"
         query = {"sample_rate": INPUT_RATE, "encoding": "pcm", "interim_results": "true", "model": model}
-        if language:
-            query["language"] = language
+        if code := single_language(language):
+            query["language"] = code
         self.url = urlunsplit((scheme, parts.netloc, f"{parts.path}/stt", urlencode(query), ""))
         self.headers = {"Authorization": f"Bearer {api_key}"}
         self._created = False
@@ -342,8 +345,6 @@ class XAIStreamingSession(_WebSocketSession):
         ws.send(chunk)
 
     def _end(self, ws: Any) -> None:
-        if not self._created:
-            self._backlog.clear()
         ws.send(json.dumps({"type": "audio.done"}))
 
     def _text(self) -> str:
@@ -383,8 +384,8 @@ class ElevenLabsRealtimeSession(_WebSocketSession):
         scheme = "wss" if parts.scheme == "https" else "ws"
         query = {"model_id": ELEVENLABS_REALTIME_MODEL, "audio_format": f"pcm_{INPUT_RATE}",
                  "commit_strategy": "vad"}
-        if language:
-            query["language_code"] = language
+        if code := single_language(language):
+            query["language_code"] = code
         self.url = urlunsplit((scheme, parts.netloc, f"{parts.path}/speech-to-text/realtime", urlencode(query), ""))
         self.headers = {"xi-api-key": api_key}
         self._committed: list[str] = []
@@ -447,16 +448,42 @@ class _PluginSession(StreamingSession):
 
 # ── resolution ──
 
-def streaming_enabled(stt_config: dict[str, Any]) -> bool:
-    return is_truthy_value(stt_config.get("streaming", False), default=False)
+StreamPurpose = Literal["dictation", "conversation"]
+
+# voice.streaming_stt → (conversation streams, dictation streams regardless of stt.streaming).
+# Voice Chat needs live STT to answer fast, so `auto` turns it on there whenever the provider has
+# a wire; dictation keeps its stt.streaming opt-in unless the user says `on`.
+_STREAMING_STT_MODES: dict[str, tuple[bool, bool]] = {
+    "auto": (True, False),
+    "on": (True, True),
+    "off": (False, False),
+}
+
+
+def _streaming_stt_mode(voice_config: Optional[dict[str, Any]]) -> str:
+    if voice_config is None:
+        from hermes_cli.config import load_config
+        voice_config = load_config().get("voice") or {}
+    raw = voice_config.get("streaming_stt", "auto") if isinstance(voice_config, dict) else "auto"
+    # YAML 1.1 reads a bare on/off as a boolean.
+    mode = ("on" if raw else "off") if isinstance(raw, bool) else str(raw).strip().lower()
+    return mode if mode in _STREAMING_STT_MODES else "auto"
+
+
+def streaming_enabled(stt_config: dict[str, Any], purpose: StreamPurpose = "dictation",
+                      voice_config: Optional[dict[str, Any]] = None) -> bool:
+    conversation, dictation = _STREAMING_STT_MODES[_streaming_stt_mode(voice_config)]
+    if purpose == "conversation":
+        return conversation
+    return dictation or is_truthy_value(stt_config.get("streaming", False), default=False)
 
 
 def _openai_credentials() -> Optional[tuple[str, str]]:
     """Direct OpenAI credentials only: the managed Nous gateway proxies the REST audio API, not
-    the Realtime socket."""
+    the Realtime socket, and an unset provider only reaches OpenAI through that gateway."""
     from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection
     from speech.transcription.transcriber import _resolve_openai_audio_client_config
-    if read_selection("stt") == NOUS_MANAGED_PROVIDER:
+    if read_selection("stt") in (NOUS_MANAGED_PROVIDER, None):
         return None
     try:
         api_key, base_url = _resolve_openai_audio_client_config()
@@ -489,43 +516,44 @@ def _builtin_session(provider: str, stt_config: dict[str, Any], language: Option
         api_key = tt._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")
         if not api_key:
             return None
-        base = str(section.get("base_url") or tc.ELEVENLABS_STT_BASE_URL)
+        base = str(section.get("base_url") or tc.env_base_url("ELEVENLABS_STT_BASE_URL", tc.ELEVENLABS_STT_BASE_URL))
         return ElevenLabsRealtimeSession(api_key, base, language, on_partial)
     return None
 
 
-def _plugin_session(provider: str, language: Optional[str], prompt: Optional[str],
+def _plugin_session(provider: str, stt_config: dict[str, Any], language: Optional[str], prompt: Optional[str],
                     on_partial: Optional[PartialCallback]) -> Optional[StreamingSession]:
-    from agent.transcription_registry import get_provider
-    registered = get_provider(provider)
+    registered = find_plugin_provider(provider, stt_config)
     if registered is None or not registered.streaming_capable:
         return None
     return _PluginSession(provider, registered.open_stream_session(language=language, prompt=prompt), on_partial)
 
 
-def streaming_available(stt_config: Optional[dict[str, Any]] = None) -> bool:
+def streaming_available(stt_config: Optional[dict[str, Any]] = None,
+                        purpose: StreamPurpose = "dictation") -> bool:
     """Cheap capability probe (no connection): would :func:`open_streaming_session` try a wire?"""
     from speech.transcription import transcriber as tt
     cfg = tt._load_stt_config() if stt_config is None else stt_config
-    if not streaming_enabled(cfg):
+    if not streaming_enabled(cfg, purpose):
         return False
     provider = tt._get_provider(cfg)
     if provider in STREAMING_PROVIDERS:
         return _builtin_session(provider, cfg, None, None, None) is not None
-    from agent.transcription_registry import get_provider
-    registered = get_provider(provider)
+    registered = find_plugin_provider(provider, cfg)
     return bool(registered is not None and registered.streaming_capable)
 
 
 def open_streaming_session(on_partial: Optional[PartialCallback] = None,
-                           stt_config: Optional[dict[str, Any]] = None) -> Optional[StreamingSession]:
+                           stt_config: Optional[dict[str, Any]] = None,
+                           purpose: StreamPurpose = "dictation") -> Optional[StreamingSession]:
     """Start a live STT session for the active profile's provider, or None (use the file path).
 
-    None when ``stt.streaming`` is off, the provider has no live wire, or it lacks credentials.
+    None when streaming is off for ``purpose`` (``stt.streaming`` / ``voice.streaming_stt``), the
+    provider has no live wire, or it lacks credentials.
     """
     from speech.transcription import transcriber as tt
     cfg = tt._load_stt_config() if stt_config is None else stt_config
-    if not streaming_enabled(cfg):
+    if not streaming_enabled(cfg, purpose):
         return None
     provider = tt._get_provider(cfg)
     if provider in ("none", "local", "local_command"):
@@ -536,7 +564,7 @@ def open_streaming_session(on_partial: Optional[PartialCallback] = None,
         if provider in STREAMING_PROVIDERS:
             session = _builtin_session(provider, cfg, language, prompt, on_partial)
         else:
-            session = _plugin_session(provider, language, prompt, on_partial)
+            session = _plugin_session(provider, cfg, language, prompt, on_partial)
     except Exception:
         logger.warning("Live STT session for %s could not open", provider, exc_info=True)
         return None

@@ -63,7 +63,7 @@ def test_stop_during_transient_401_backoff_sends_no_further_request(monkeypatch)
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
-        patch("run_agent._set_interrupt"),
+        patch("agent.turn_context._set_interrupt"),
         patch("agent.interrupt_control._set_interrupt"),
         patch.object(agent, "_interruptible_api_call", side_effect=_send),
         patch.object(agent, "_recover_with_credential_pool", side_effect=_recover_with_pool),

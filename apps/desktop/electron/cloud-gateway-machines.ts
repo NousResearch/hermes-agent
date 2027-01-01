@@ -6,12 +6,18 @@
  *
  *   - LISTING: `GET /api/cloud/machines` on the local gateway, cached and fetched at most
  *     once per 60 s (a token confirmation that misses the machine may re-list once sooner);
+ *     a gateway that answers 404 (an older runtime without the route) is asked again only
+ *     once the local gateway is another one (restarted, updated, new endpoint), or every
+ *     10 min (a restart Desktop's cached descriptor has not seen yet);
  *   - BEARER: a row with `cloudAccountId` + `cloudMachineId` gets its machine pass from
  *     `POST /api/cloud/agents/{machineId}/token?account=<accountId>`, but only while that
  *     account's listing names the machine at the row's URL (the audience comes from the
  *     portal-backed listing, never from the row or the renderer alone);
  *   - ROSTER: a sleeping or not-running machine is never asked for `/api/profiles` (that
- *     wakes it); its last-known agents are shown instead.
+ *     wakes it); its last-known agents are shown instead. A cold-start enumeration that
+ *     deferred a row while the listing was still in flight is told when that listing
+ *     confirms the machine awake (`onDeferredRosterReady`), so the shown agents recover
+ *     without a window focus.
  *
  * No local gateway (a remote-primary desktop that never spawns one): such rows fall back to
  * the system-browser sign-in (cloud-agent-auth.ts) and the roster treats them as
@@ -29,6 +35,7 @@ import {
   cloudSignInRequiredError,
   isCloudSignInRequired
 } from './cloud-auth-errors'
+import { NativeAuthChangedError } from './native-access-token'
 import type { NativeTokenSet } from './native-oauth'
 import { parseAgentTokenResponse } from './portal-oauth'
 
@@ -50,6 +57,9 @@ export interface CloudRowIds {
 export interface GatewayCloudMachinesDeps {
   /** The local gateway's REST, or null when Desktop would have to spawn a backend to ask. */
   localGateway: () => LocalGatewayCall | null
+  /** Which local gateway is running (endpoint instance, origin, booted commit), without starting
+   *  one; null when unknown. A listing route that answered 404 is asked again once this changes. */
+  localGatewayInstance?: () => Promise<null | string>
   /** The local gateway, started if it is not running: only a pass a Cloud row's dial needs asks for
    *  it (a remote-primary desktop whose primary is a gateway-saved Cloud machine); never a listing. */
   startLocalGateway?: () => LocalGatewayCall
@@ -61,6 +71,11 @@ export interface GatewayCloudMachinesDeps {
   /** True unless the user's own open asked (a dial carrying `wake`): boot, polls, reconnect backoff
    *  and REST reads never re-ask a refused login. */
   background?: () => boolean
+  /** A roster enumeration deferred a cloud row because its listing had not settled in time, and
+   *  that in-flight listing then named the row's machine awake: the renderer must re-enumerate
+   *  instead of waiting for a window focus. Never fired from a new listing, so a sleeping machine
+   *  is never woken. */
+  onDeferredRosterReady?: () => void
 }
 
 interface ListedMachine {
@@ -82,6 +97,9 @@ interface Listing {
 }
 
 export const LISTING_MAX_AGE_MS = 60_000
+
+/** A gateway that 404'd the listing is asked again this often even when Desktop sees no new instance. */
+export const ROUTE_MISSING_RETRY_MS = 10 * 60_000
 const CONFIRM_RELIST_MS = 5_000
 const ROSTER_LISTING_WAIT_MS = 1_500
 
@@ -160,6 +178,21 @@ export function parseListing(body: any, fetchedAt = 0): Listing {
   return { accounts, fetchedAt }
 }
 
+/** A local gateway descriptor's instance for `localGatewayInstance`: a restart, an update or another
+ *  endpoint changes it. */
+export function gatewayInstanceKey(
+  connection: null | {
+    baseUrl?: string
+    gatewayEndpoint?: { code_sha?: null | string; instance_id?: string }
+  }
+): null | string {
+  const endpoint = connection?.gatewayEndpoint
+
+  return connection
+    ? JSON.stringify([connection.baseUrl ?? '', endpoint?.instance_id ?? '', endpoint?.code_sha ?? ''])
+    : null
+}
+
 const awake = (machine: ListedMachine) => machine.isSleeping !== true && machine.status === 'RUNNING'
 
 /** Portal lifecycles a dial cannot wake (asleep machines list RUNNING + isSleeping). */
@@ -170,14 +203,65 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   let listing: Listing | null = null
   let attemptedAt = -Infinity
   let flight: null | Promise<Listing | null> = null
+  /** The gateway instance whose listing route answered 404, and when; null while none has. */
+  let routeMissing: null | { at: number; on: null | string } = null
   /** binding (account, machine, row) -> the sign-in refusal its last mint met (cleared by the next good mint). */
   const refusedLogins = new Map<string, unknown>()
+  /** Rows whose enumeration deferred them (a cold start's first pull raced the listing, or the
+   *  cached one was stale/sleeping). A listing that later names one awake is what tells the
+   *  renderer to re-enumerate; rows are read only after a listing already asked for settled. */
+  const deferredRosterRows = new Map<string, { accountId: string; machineId: string }>()
+
+  /** Whether a settled listing names this row's machine awake (only a current account confirms). */
+  function listedAwake(found: Listing | null, accountId: string, machineId: string): boolean {
+    const account = found?.accounts.get(accountId)
+
+    if (!account?.current) {
+      return false
+    }
+
+    const machine = account.machines.find(m => m.id === machineId)
+
+    return machine !== undefined && awake(machine)
+  }
+
+  /** After a listing settles: one notification per settlement that confirms a deferred row awake.
+   *  A sleeping row stays deferred (a later listing may find it awake); nothing is re-asked. */
+  function announceDeferredAwake(found: Listing) {
+    let ready = false
+
+    for (const [row, { accountId, machineId }] of deferredRosterRows) {
+      if (listedAwake(found, accountId, machineId)) {
+        deferredRosterRows.delete(row)
+        ready = true
+      }
+    }
+
+    if (ready) {
+      deps.onDeferredRosterReady?.()
+    }
+  }
 
   function relist(call: LocalGatewayCall): Promise<Listing | null> {
     attemptedAt = now()
+    // Read before the call: a gateway replaced while the 404 is in flight must not inherit it.
+    const askedInstance = deps.localGatewayInstance?.() ?? Promise.resolve(null)
     flight ??= call('/api/cloud/machines', { method: 'GET', timeoutMs: 5_000 })
-      .then(body => (listing = parseListing(body, now())))
-      .catch(error => {
+      .then(body => {
+        listing = parseListing(body, now())
+        announceDeferredAwake(listing)
+
+        return listing
+      })
+      .catch(async error => {
+        // A missing capability, not a transient failure: retrying cannot make an older runtime grow it.
+        if (readStatusCode(error) === 404) {
+          routeMissing = { at: now(), on: await askedInstance.catch(() => null) }
+          deps.log?.('[cloud] local gateway has no machine listing (an older runtime); not asking it again')
+
+          return listing
+        }
+
         deps.log?.(
           `[cloud] local gateway machine listing failed: ${error instanceof Error ? error.message : String(error)}`
         )
@@ -195,7 +279,26 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       return null
     }
 
-    return now() - attemptedAt < maxAgeMs ? (flight ?? listing) : relist(call)
+    if (now() - attemptedAt < maxAgeMs) {
+      return flight ?? listing
+    }
+
+    // Held in a local: overlapping checks await the identity, and another may clear the record meanwhile.
+    const missing = routeMissing
+
+    if (missing) {
+      const fresh = now() - missing.at < ROUTE_MISSING_RETRY_MS
+
+      if (fresh && ((await deps.localGatewayInstance?.()) ?? null) === missing.on) {
+        return listing
+      }
+
+      if (routeMissing === missing) {
+        routeMissing = null
+      }
+    }
+
+    return relist(call)
   }
 
   const sameUrl = (a: null | string, b: string) => a !== null && deps.normalizeBaseUrl(a) === deps.normalizeBaseUrl(b)
@@ -326,30 +429,48 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
 
     refusedLogins.delete(binding)
 
-    return parseAgentTokenResponse(body, machineId, Math.floor(now() / 1_000))
+    const current = deps.rowIdsFor(baseUrl)
+
+    if (current?.accountId !== ids.accountId || current.machineId !== machineId) {
+      throw new NativeAuthChangedError()
+    }
+
+    return {
+      ...parseAgentTokenResponse(body, machineId, Math.floor(now() / 1_000)),
+      machinePassSource: { accountId: ids.accountId, machineId }
+    }
   }
 
   /** Whether the roster must not call `/api/profiles` on this cloud row right now. */
   async function shouldDeferRoster(connection: { cloudAccountId?: string; cloudMachineId?: string }): Promise<boolean> {
-    if (!connection.cloudAccountId || !connection.cloudMachineId) {
+    const accountId = connection.cloudAccountId
+    const machineId = connection.cloudMachineId
+
+    if (!accountId || !machineId) {
       return false
     }
 
-    const waited = await Promise.race([
-      currentListing(),
-      new Promise<null>(resolve => setTimeout(() => resolve(null), ROSTER_LISTING_WAIT_MS))
-    ])
+    const slowListing = Promise.withResolvers<null>()
+    const timer = setTimeout(() => slowListing.resolve(null), ROSTER_LISTING_WAIT_MS)
+
+    // A listing still in flight past the timeout defers this row, but settles soon after: the
+    // record below turns that settle into the re-enumeration notification.
+    const waited = await Promise.race([currentListing(), slowListing.promise])
+
+    clearTimeout(timer)
 
     const active = waited ?? listing
+    const row = `${accountId}\0${machineId}`
 
-    if (!active || now() - active.fetchedAt >= LISTING_MAX_AGE_MS) {
-      return true
+    if (active && now() - active.fetchedAt < LISTING_MAX_AGE_MS && listedAwake(active, accountId, machineId)) {
+      deferredRosterRows.delete(row)
+
+      return false
     }
 
-    const account = active.accounts.get(connection.cloudAccountId)
-    const machine = account?.current ? account.machines.find(m => m.id === connection.cloudMachineId) : undefined
+    deferredRosterRows.set(row, { accountId, machineId })
 
-    return !machine || !awake(machine)
+    return true
   }
 
   /** A Nous sign-in succeeded: every parked refusal is stale (the next ask, background too, may mint). */

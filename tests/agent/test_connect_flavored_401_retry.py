@@ -12,8 +12,8 @@ must land on opposite verdicts on the same route.
 Module-level ``import run_agent`` pulls ``agent.conversation_loop`` (and its ``hermes_bootstrap``
 install-state read) in at COLLECTION time, before the ``home_io_guard`` autouse fixture arms.
 Lazy-importing it from inside a test instead reads the real ``~/.hermes/manifest.json`` under the
-guard; this is the idiom the other main-loop tests (test_auth_provider_failover,
-test_api_max_retries_config, ...) use for exactly this reason.
+guard; this is the idiom the other main-loop tests (test_api_max_retries_config, ...) use for
+exactly this reason.
 """
 from unittest.mock import patch
 

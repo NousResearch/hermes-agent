@@ -132,15 +132,8 @@ def test_dashboard_control_rolls_back_when_webapp_page_check_fails(home, monkeyp
     assert host.page_problem_calls >= 1
 
 
-@pytest.mark.parametrize(("pick_port", "expect_mode", "expect_build_calls"), [
-    (9119, "serve", 0),
-    (9120, "dashboard", 1),
-])
-def test_multiple_backends_preserve_selected_mode(home, pick_port, expect_mode, expect_build_calls):
+def test_mixed_live_backends_cannot_choose_a_mode(home):
     class _TwoBackendsHost(_HeadlessHost):
-        def _webapp_on_9119(self):
-            return self.gw["active"] and self.webapp_settings().enabled and self.webapp_settings().port == pick_port
-
         def backends(self):
             return [
                 BackendItem(
@@ -160,9 +153,6 @@ def test_multiple_backends_preserve_selected_mode(home, pick_port, expect_mode, 
             ]
 
     host = _TwoBackendsHost(home)
-    plan = plan_mod.build_plan(host, address=("127.0.0.1", pick_port))
-    assert plan.blockers == []
-    assert plan.rec["mode"] == expect_mode
-    assert (plan.bundle_missing is None) is (expect_mode == "serve")
-    assert engine.apply(host, plan) == engine.EXIT_OK
-    assert host.build_calls == expect_build_calls
+    plan = plan_mod.build_plan(host)
+    assert plan.exit_code() == engine.EXIT_BLOCKED and not plan.rec
+    assert host.build_calls == 0

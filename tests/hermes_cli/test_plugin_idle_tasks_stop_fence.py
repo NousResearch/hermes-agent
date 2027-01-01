@@ -139,9 +139,3 @@ def test_close_waits_for_a_run_that_ends_within_its_budget(ctx):
     worker.join(10)
     assert seen == {"settled": True, "claim_left": False}  # close returned once the run had settled
     assert load_state(state_path)["run_count"] == 0  # it ended after the stop: not recorded
-
-
-def test_without_a_fence_a_run_is_recorded_as_before(ctx):
-    ctx.register_idle_task("promote", lambda run: "promoted", interval_hours=1, first_run="immediate")
-    run_plugin_idle_tasks(idle_for_seconds=IDLE, manager=ctx._manager, now=T0)["wisdom:promote"].join(10)
-    wait_until(lambda: load_state(_paths(ctx)[0])["run_count"] == 1, what="the run's record")

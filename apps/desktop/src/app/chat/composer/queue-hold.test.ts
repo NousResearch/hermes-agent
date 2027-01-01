@@ -4,7 +4,8 @@
 // paused while it runs, or held with no Resume to release it.
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { stopInterruptParams } from '@/app/session/hooks/use-prompt-actions/stop-turn'
+import { USER_STOP } from '@/api/pending-stops'
+import { stopHoldNotStored, stopInterruptParams } from '@/app/session/hooks/use-prompt-actions/stop-turn'
 import {
   $queuedPromptsBySession,
   isQueueParked,
@@ -65,5 +66,27 @@ it('asks the owner to hold a compressed chat’s queue, parked under its lineage
   })
   reconcileOwnerQueueHold('root', true)
 
-  expect(stopInterruptParams('runtime', ['tip', 'runtime'])).toEqual({ session_id: 'runtime', hold_queue: true })
+  expect(stopInterruptParams('runtime', ['tip', 'runtime'])).toEqual({ session_id: 'runtime', hold_queue: true, [USER_STOP]: true })
+})
+
+it("marks a person's Stop even with nothing to hold, never Send now's interrupt", () => {
+  $queuedPromptsBySession.set({
+    held: [{ attachments: [], id: 'adm-1', queuedAt: 0, serverStatus: 'queued', text: 'next' }]
+  })
+  reconcileOwnerQueueHold('held', true)
+
+  expect(stopInterruptParams('runtime', ['idle'])).toEqual({ session_id: 'runtime', [USER_STOP]: true })
+
+  const advance = stopInterruptParams('runtime', ['held'], 'advance')
+
+  expect(advance).toEqual({ session_id: 'runtime' })
+  expect(USER_STOP in advance).toBe(false)
+})
+
+it('warns only when the owner served the Stop but could not store its queue hold', () => {
+  // `hold_stored: false`: the turn stopped and this owner holds the queue, but a restart would release it.
+  expect(stopHoldNotStored({ execution_state: 'idle', hold_stored: false })).toBe(true)
+  expect(stopHoldNotStored({ execution_state: 'idle' })).toBe(false)
+  expect(stopHoldNotStored({ execution_state: 'idle', hold_stored: true })).toBe(false)
+  expect(stopHoldNotStored(undefined)).toBe(false)
 })

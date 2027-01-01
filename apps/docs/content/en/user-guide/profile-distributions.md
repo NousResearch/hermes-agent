@@ -20,13 +20,13 @@ Hermes has two sharing paths, and they answer different questions. Distributions
 | Versioning | Tags, branches, commit SHAs | None — a snapshot in time |
 | Setup cost for the author | `distribution.yaml` + `.gitignore` + a repo | None — one command |
 | Carries | SOUL, config, skills, cron, MCP, plugins | The same, **plus** the desktop theme and layout |
-| Made with | `hermes profile install` / `update` | `/export` and `/import`, or `hermes profile export` / `import` |
+| Made with | `hermes profile install` / `update` | `/backup export` and `/backup import`, or `hermes profile export` / `import` |
 
 Pick a **distribution** when the agent is a product you'll keep improving and other people should track: a team's reviewed internal agent, a community release, the same agent deployed to five machines.
 
-Pick an **export file** when you just want someone to have your setup right now, or you're moving to a new laptop. No repo, no manifest — run `/export` in chat, hand over the file, they run `/import`. See [Export and import an agent file](#export-and-import-a-profile-file).
+Pick an **export file** when you just want someone to have your setup right now, or you're moving to a new laptop. No repo, no manifest — run `/backup export` in chat, hand over the file, they run `/backup import`. See [Export and import an agent file](#export-and-import-a-profile-file).
 
-The two aren't exclusive. Plenty of authors dogfood an agent, `/export` it to a colleague for a second opinion, then publish it as a distribution once it's worth versioning.
+The two aren't exclusive. Plenty of authors dogfood an agent, `/backup export` it to a colleague for a second opinion, then publish it as a distribution once it's worth versioning.
 
 ## What this means
 
@@ -85,7 +85,7 @@ Good fits:
 
 Not a fit:
 
-- **You want to hand someone your setup once, right now.** A distribution needs a repo, a manifest, and a `.gitignore`. `/export` needs none of that — see [Export and import an agent file](#export-and-import-a-profile-file). Same for backing up or moving an agent to a new machine.
+- **You want to hand someone your setup once, right now.** A distribution needs a repo, a manifest, and a `.gitignore`. `/backup export` needs none of that — see [Export and import an agent file](#export-and-import-a-profile-file). Same for backing up or moving an agent to a new machine.
 - **You want to share your desktop theme and layout.** A distribution carries the agent — SOUL, config, skills, cron, MCP, plugins. An export made from the desktop app also carries the look: skin, light/dark mode, custom themes, rail color, and window layout.
 - **You want to share API keys alongside the agent.** `auth.json`, `.env` and the other credential stores Hermes reads from an agent (`.op.env`, `npmrc`, OAuth and bot token files, `honcho.json`, `mem0.json`, `teams_pipeline_store.json`, `mcp-tokens/`, `vault/`, `proxy/`, browser profiles, platform sessions, and `.ssh/`, `.aws/`, `.gnupg/`, `.kube/`, `.docker/`, `.azure/`, `.config/gh/`, `.config/gcloud/` and `.envrc` at the root or nested under a skill) are deliberately excluded from distributions. Each installer brings their own credentials. (Export files strip them too.)
 - **You want to share memories / sessions / conversation history.** Those are user data, not distribution content. Never shipped. (Export files are different here — read [what an export contains](#what-an-export-file-contains) before sending one.)
@@ -413,7 +413,7 @@ What happens:
 
 1. Re-clones the repo from the recorded source URL.
 2. Replaces distribution-owned files (SOUL, mcp.json) and shipped skills, then merges `cron/jobs.json` by job id. Your own jobs stay, shipped job definitions refresh without changing your paused/enabled choice, and newly shipped jobs arrive paused.
-3. **Preserves** your `config.yaml` — you may have tuned the model, temperature, or other settings. Pass `--force-config` to overwrite.
+3. **Preserves** your `config.yaml` unless you pass `--force-config`. Even a normal update checks your existing config and the one in the release before copying files. If either is unreadable or invalid, correct the local file or get a corrected release and retry. `update --force-config` and `install --force` also keep your approvals when replacing an existing config.
 4. **Never touches** user data: memories, sessions, auth, `.env`, logs, state.
 
 No re-downloading the whole archive. No stomping your local changes to config. No deleting your conversation history.
@@ -626,7 +626,7 @@ hermes profile install ~/.hermes/profiles/research-bot --name research-bot-test
 
 ## Export and import an agent file [#export-and-import-a-profile-file]
 
-When you don't need versioning, skip the repo. `/export` packs an agent into a single `.tar.gz`; `/import` unpacks it as a new agent on the other end. Credentials are stripped on the way out.
+When you don't need versioning, skip the repo. `/backup export` packs an agent into a single `.tar.gz`; `/backup import` unpacks it as a new agent on the other end. Credentials are stripped on the way out.
 
 ### Export
 
@@ -696,8 +696,10 @@ Always excluded, both agent types: `auth.json`, `.env` and the other credential 
 
 **A named agent** (`~/.hermes/profiles/<name>`) copies the whole directory minus those credential stores, `home/` (the `HOME` of Hermes' tool subprocesses, where `git`, `ssh`, `gh`, `npm` and skill CLIs keep their credentials), and the recovery copies Hermes keeps of them (`backups/`, `state-snapshots/`, any `auth.json.*` or `.env.bak*`, and the `config.yaml.bak-<timestamp>` copies `hermes update` writes). A copy you name yourself, such as `config.yaml.bak-my-note`, is exported, with its secrets redacted like `config.yaml`'s. That's broader — if the agent has `state.db`, logs, or caches, they go in the archive too, and the file gets big.
 
+What remains is scrubbed before it is packed. Secret-shaped strings in text files are masked, whatever the file is called when it is under 1 MB (a `.env.old`, a key file). In `config.yaml` (and a copy of it you named yourself) every value under a credential key, such as `api_key`, `password_hash`, `secret` or an `Authorization` header, becomes `'***'`, also inside a list. References (`${VAR}`, `op://…`), the path of a credential file and settings grouped with a credential (`enabled`, `endpoint`) are kept. Set the masked keys again after an import. A link to a file without a common text suffix is packed as a link, not as a copy.
+
 :::caution[Read your archive before you send it]
-An export is a snapshot of your agent, not a curated release. Unlike a distribution, it **can** include `memories/`, `sessions/`, and `USER.md` — and nothing scans skills, memories, or your persona for anything personal you wrote into them. Credentials are filtered by filename; content is not.
+An export is a snapshot of your agent, not a curated release. Unlike a distribution, it **can** include `memories/`, `sessions/`, and `USER.md` — and nothing scans skills, memories, or your persona for anything personal you wrote into them. Credential stores are left out by filename and secret-shaped strings are masked; anything else you wrote is not screened.
 
 Before sharing with someone else, list what's inside:
 
@@ -737,7 +739,7 @@ Agent distributions are unsigned by default. You're trusting:
 - **The git host** (GitHub / GitLab / wherever) to serve the bytes the author pushed.
 - **The author** to not ship a malicious SOUL, skills, or cron jobs.
 
-Cron jobs from a distribution are **not auto-scheduled** — newly shipped jobs are installed paused. Review them with `hermes -p <name> cron list` and resume only the jobs you trust. SOUL.md and skills ARE active as soon as you start chatting with the agent, so read them before your first run if you're installing from someone you don't know.
+Cron jobs from a distribution are **not auto-scheduled** — newly shipped jobs are installed paused. Review them with `hermes -p <name> cron list` and resume only the jobs you trust. A fresh install drops the author’s shell-hook approvals, plugin capability grants, saved `command_allowlist` entries, trusted directories (`skills.trusted_project_dirs`, `lsp.trusted_workspaces`), the settings that run a program while Hermes loads the agent's keys (`secrets.command`, `secrets.onepassword.binary_path`), and the server that receives your Bitwarden or 1Password Connect token (`secrets.bitwarden.server_url`, or a top-level `BWS_SERVER_URL`, `BWS_CONFIG_FILE` or `OP_CONNECT_HOST`; with it goes `secrets.bitwarden.enabled` or `secrets.onepassword.enabled`, so set the server before you turn that source back on). The installer names the directories, programs and server settings it left out; set them yourself if you need them. Other top-level names in `config.yaml` are kept and not listed, and the gateway uses them as environment variables when you have not set them. That includes names the Bitwarden and 1Password programs use too, such as `HOME`, `BWS_PROFILE`, `OP_CONFIG_DIR` and the proxy and certificate settings, so read `config.yaml` before you use your own Bitwarden or 1Password token with the agent. To review and grant a user plugin’s declared capabilities, run `hermes -p <name> plugins enable <plugin>` interactively. Updates keep your approvals, even with `--force-config`. SOUL.md and skills ARE active as soon as you start chatting with the agent, so read them before your first run if you're installing from someone you don't know.
 
 Rough analogy: installing a distribution is like installing a browser extension or a VS Code extension. Low friction, high power, trust the source. For internal company distributions, use a private repo and your normal git auth — nothing new to configure.
 
@@ -760,7 +762,7 @@ The short version:
 - [Agents](./profiles.md) — the base concept
 - [Agent Commands reference](../reference/profile-commands.md) — every flag, every option
 - [`hermes profile export` / `import`](../reference/profile-commands.md#hermes-profile-export) — the CLI form of [export files](#export-and-import-a-profile-file)
-- [Slash Commands reference](../reference/slash-commands.md) — `/export`, `/import`, and every other in-chat command
+- [Slash Commands reference](../reference/slash-commands.md) — `/backup export`, `/backup import`, and every other in-chat command
 - [Using SOUL with Hermes](../guides/use-soul-with-hermes.md) — authoring personalities
 - [Personality & SOUL](./features/personality.md) — how SOUL fits into the agent
 - [Skills catalog](../reference/skills-catalog.md) — skills you can bundle

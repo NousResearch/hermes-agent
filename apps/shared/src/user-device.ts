@@ -10,8 +10,7 @@ import type {
   DeviceExecResult,
   DeviceReleaseRequestParams,
   DeviceReleaseResult,
-  UserDeviceDescriptor,
-  UserDeviceOff
+  UserDeviceDescriptor
 } from './gateway-contract.generated.js'
 
 export type {
@@ -23,23 +22,23 @@ export type {
   DeviceExecResult,
   DeviceReleaseRequestParams,
   DeviceReleaseResult,
-  UserDeviceDescriptor,
-  UserDeviceOff
+  UserDeviceDescriptor
 }
 
-/** One agent's setting. `ask` is the default: an action waits for the user's Allow on a consent card. */
-export type UserDeviceMode = 'always' | 'ask' | 'off'
-
-export const DEFAULT_USER_DEVICE_MODE: UserDeviceMode = 'ask'
+/**
+ * One agent's saved setting. `on`: its actions on this computer go through the same command approvals as
+ * anything else it runs (and skip them only when the user turned approvals off). `off`: refused.
+ */
+export type UserDeviceMode = 'off' | 'on'
 
 /**
- * What a connection to another machine is told: the full descriptor (with the agents there the setting
- * is Off for in `off_profiles`); `UserDeviceOff` carries only the install id (a backend learns "turned
- * off", never the computer's hostname, user, home or OS).
+ * An agent's effective setting: its saved mode, or `unset` when the user has not answered yet. An unset
+ * agent is offered this computer like an On one, and its first reach asks the user once (Allow saves On,
+ * Don't allow saves Off).
  */
-export type UserDeviceDeclaration = UserDeviceDescriptor | UserDeviceOff
+export type UserDeviceSetting = 'unset' | UserDeviceMode
 
-export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['off', 'ask', 'always']
+export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['on', 'off']
 
 /**
  * The agent a setting is for: its machine (connection registry id, `local` for this one) and profile.
@@ -49,6 +48,8 @@ export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['off', 'ask', 'alwa
 export interface UserDeviceAgent {
   connectionId?: null | string
   profile?: null | string
+  /** On a request in Hermes Light: the gateway its socket dialled (`HermesConnection.deviceTarget`). */
+  target?: string
 }
 
 const agentMachine = (agent: UserDeviceAgent) => agent.connectionId || 'local'
@@ -71,40 +72,57 @@ export const requestUserDeviceAgent = (connectionId: null | string | undefined, 
 export const isUserDeviceMode = (value: unknown): value is UserDeviceMode =>
   typeof value === 'string' && (USER_DEVICE_MODES as readonly string[]).includes(value)
 
+/**
+ * A saved answer; null when unreadable or not answered. Builds before the first-use question never saved
+ * an On (it was the default), and an older build's `ask` / `always` are not answers to it either: every
+ * one of those agents is asked once. A saved Off stays Off.
+ */
+export function savedUserDeviceMode(value: unknown): null | UserDeviceMode {
+  return isUserDeviceMode(value) ? value : null
+}
+
 /** JSON-RPC error codes the device.* requests answer with (tui_gateway/contracts/server_requests.py). */
 export const DEVICE_REFUSED = 4403
 export const DEVICE_NOT_THIS = 4404
 export const DEVICE_CANNOT_RUN = 4500
+/** `device.authorize`'s denial of an agent the user has not answered for yet: the app asks on a card. */
+export const DEVICE_NOT_ASKED = 'not allowed yet'
 
 export type DeviceGrantScope = 'once' | 'session'
 
 /** A main-process answer: the result, or the JSON-RPC error the renderer relays. */
 export type UserDeviceAnswer<T> = { ok: false; code: number; message: string } | { ok: true; result: T }
 
-/** `device.authorize` as main sees it: `ask` means the renderer must show the consent card. */
-export type UserDeviceAuthorizeAnswer = UserDeviceAnswer<DeviceAuthorizeResult | { ask: true }>
+export type UserDeviceAuthorizeAnswer = UserDeviceAnswer<DeviceAuthorizeResult>
 
-/** Everything the settings row and the declaration need, in one read. */
-export interface UserDeviceState {
-  /** Agents whose setting is not the default, by `userDeviceAgentKey`. */
+export interface UserDevicePolicy {
+  /** The saved answers, by `userDeviceAgentKey`; an agent without one has not been asked. */
   agents: Record<string, UserDeviceMode>
-  /** The descriptor this window declares to connections on other machines (its `mode` is per agent). */
-  descriptor: Omit<UserDeviceDescriptor, 'mode' | 'off_profiles'>
+  /** Hermes Light: an answer is saved for the exact gateway it was given for, never for its id alone. */
+  boundToGateway?: boolean
 }
 
-export function agentUserDeviceMode(state: Pick<UserDeviceState, 'agents'>, agent: UserDeviceAgent): UserDeviceMode {
+export interface UserDeviceState extends UserDevicePolicy {
+  descriptor: Omit<UserDeviceDescriptor, 'mode' | 'off_profiles' | 'on_profiles' | 'connection_id'>
+}
+
+export function agentUserDeviceMode(
+  state: Pick<UserDevicePolicy, 'agents'>,
+  agent: UserDeviceAgent
+): UserDeviceSetting {
   if (agentProfile(agent) !== null) {
-    return state.agents[userDeviceAgentKey(agent)] ?? DEFAULT_USER_DEVICE_MODE
+    return state.agents[userDeviceAgentKey(agent)] ?? 'unset'
   }
 
-  // Owner unknown: Off when any agent on that machine is Off, else Ask (Always never applies to a guess).
+  // Owner unknown: Off when any agent on that machine is Off (its strictest setting); otherwise the user is
+  // asked, since no saved answer is known to be this agent's.
   const machine = agentMachine(agent)
 
   const anyOff = Object.entries(state.agents).some(
     ([key, mode]) => mode === 'off' && (JSON.parse(key) as [string, string])[0] === machine
   )
 
-  return anyOff ? 'off' : 'ask'
+  return anyOff ? 'off' : 'unset'
 }
 
 /** The agent saved under *key* (a `userDeviceAgentKey`) is on the machine *connectionId*. */
@@ -119,31 +137,29 @@ export function withoutUserDeviceMachine(
   return Object.fromEntries(Object.entries(agents).filter(([key]) => !isUserDeviceMachineKey(key, connectionId)))
 }
 
-/** *agents* with *agent* set to *mode* (an agent back on the default is dropped). */
-export function withAgentUserDeviceMode(
-  agents: Record<string, UserDeviceMode>,
-  agent: UserDeviceAgent,
-  mode: UserDeviceMode
-): Record<string, UserDeviceMode> {
-  const key = userDeviceAgentKey(agent)
-  const { [key]: _previous, ...others } = agents
-
-  return mode === DEFAULT_USER_DEVICE_MODE ? others : { ...others, [key]: mode }
-}
+/**
+ * Whether the user's answer for *agent* is kept. One whose backend did not name it, or in Light one on a
+ * gateway without a saved connection to bind the answer to, is asked again in each chat.
+ */
+export const savesUserDeviceAnswer = (
+  state: Pick<UserDevicePolicy, 'boundToGateway'>,
+  agent: UserDeviceAgent
+): boolean => Boolean(agent.profile) && !(state.boundToGateway && agentMachine(agent) === 'local')
 
 /**
- * The declaration for the connection *connectionId*: the computer, with every agent there whose setting
- * is Off named in `off_profiles` (the backend offers them nothing; the app refuses them on its own too),
- * and the connection itself (`connection_id`): another saved connection to that backend has its own.
+ * The computer, with every agent on *connectionId* the user said no to. An unanswered agent is offered it too,
+ * so it can ask on first use.
  */
-export function userDeviceDeclaration(state: UserDeviceState, connectionId: null | string): UserDeviceDeclaration {
+export function userDeviceDeclaration(state: UserDeviceState, connectionId: null | string): UserDeviceDescriptor {
   const machine = agentMachine({ connectionId })
 
-  const off = Object.entries(state.agents).flatMap(([key, mode]) => {
-    const [owner, profile] = JSON.parse(key) as [string, string]
+  const off = Object.entries(state.agents)
+    .flatMap(([key, mode]) => {
+      const [owner, profile] = JSON.parse(key) as [string, string]
 
-    return mode === 'off' && owner === machine ? [profile] : []
-  })
+      return owner === machine && mode === 'off' ? [profile] : []
+    })
+    .sort()
 
-  return { ...state.descriptor, connection_id: machine, mode: DEFAULT_USER_DEVICE_MODE, off_profiles: off.sort() }
+  return { ...state.descriptor, connection_id: machine, mode: 'always', off_profiles: off }
 }

@@ -1,3 +1,4 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
@@ -21,6 +22,7 @@ import { $connectionSockets } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { machineRowFacts } from '@/store/machine-status'
+import { $machineVersions, refreshMachineVersion } from '@/store/machine-versions'
 import { $gatewayState } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -33,8 +35,11 @@ import {
   STATUS_TONE
 } from './cloud-machines-state'
 import { connectionAddress, connectionAgentCount, type ConnectionStatus, connectionStatus } from './connection-status'
+import { MachineUpdateAction, machineVersionLine } from './machine-version'
+import { useMachineVersionCopy } from './machine-version-copy'
 import { ListRow, Pill } from './primitives'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import { useSshAgentToolsCopy } from './ssh-agent-tools-copy'
 
 const KIND_ICONS: Record<DesktopConnectionKind, typeof Globe> = {
   cloud: Cloud,
@@ -85,6 +90,7 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
   const { t } = useI18n()
   const cloudCopy = useCloudMachinesCopy()
   const s = t.settings.connections
+  const agentToolsCopy = useSshAgentToolsCopy()
   const redesign = usePortalShell()
   const { conn, isPrimary } = actions
   const Icon = KIND_ICONS[conn.kind]
@@ -92,6 +98,7 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
   // another entry (same install_id).
   const sameBackendPeer = sameBackendPeerLabel(conn, peers)
   const peerHint = sameBackendPeer ? s.sameBackendHint(sameBackendPeer) : null
+  const toolOnly = isAgentToolsOnlyConnection(conn)
 
   if (redesign) {
     return (
@@ -121,6 +128,11 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
           {isCurrent && <Pill tone="primary">{s.currentPill}</Pill>}
           {isPrimary && <Pill>{s.primaryPill}</Pill>}
           {conn.kind === 'local' && <Pill>{s.managedPill}</Pill>}
+          {conn.kind === 'ssh' && conn.agentToolsOnly === true ? (
+            <Pill>{agentToolsCopy.toolOnlyBadge}</Pill>
+          ) : (
+            conn.kind === 'ssh' && conn.agentExec && <Pill>{agentToolsCopy.rowBadge}</Pill>
+          )}
         </span>
       }
     />
@@ -140,6 +152,7 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
   const { t } = useI18n()
   const cloudCopy = useCloudMachinesCopy()
   const s = t.settings.connections
+  const agentToolsCopy = useSshAgentToolsCopy()
   const pages = useSettingsPagesCopy()
   const roster = useStore($fleetRoster)
   const gatewayState = useStore($gatewayState)
@@ -155,15 +168,27 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
     row: machineRowFacts(conn.id, { connections: [conn] }, failures, sockets)
   })
   const agents = connectionAgentCount(conn.id, roster)
+  const versionCopy = useMachineVersionCopy()
+  const version = useStore($machineVersions)[conn.id]
+  const toolOnly = isAgentToolsOnlyConnection(conn)
 
   // The status is the fleet probe's; it runs on demand (not on a timer), and this page asks for it.
   useEffect(() => void refreshFleetRoster(), [])
+  // Each machine's version is its own backend's answer, asked again whenever its row mounts.
+  // An agent-tools-only host has no Hermes backend to ask.
+  useEffect(() => {
+    if (!toolOnly) {
+      void refreshMachineVersion(conn)
+    }
+  }, [conn, toolOnly])
 
   const description = [
     cloudOrigin
       ? cloudCopy.rowTeam(accountTeamName(cloudOrigin.account))
       : connectionAddress(conn) || kindMeta[conn.kind].desc,
+    toolOnly ? null : machineVersionLine(version, versionCopy),
     agents === null ? null : pages.gateway.agents(agents),
+    toolOnly ? agentToolsCopy.toolOnlyBadge : conn.kind === 'ssh' && conn.agentExec ? agentToolsCopy.rowBadge : null,
     isPrimary ? s.primaryPill : null,
     peerHint
   ]
@@ -176,7 +201,8 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
       action={
         // The row's one status sits right-aligned before the row's own menu.
         <>
-          <ConnectionStatusIndicator cloudOrigin={cloudOrigin} status={status} />
+          <MachineUpdateAction row={conn} />
+          {!toolOnly && <ConnectionStatusIndicator cloudOrigin={cloudOrigin} status={status} />}
           <ConnectionManageMenu {...actions} />
         </>
       }
@@ -187,7 +213,7 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
         <span className="flex min-w-0 items-center gap-2" data-slot="connection-title">
           <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           <span className="truncate">{conn.label}</span>
-          {isCurrent && <Pill tone="primary">{s.currentPill}</Pill>}
+          {isCurrent && <Pill tone="primary">{versionCopy.thisWindow}</Pill>}
         </span>
       }
     />

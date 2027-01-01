@@ -1,5 +1,6 @@
 import type { GatewayRequest } from '@/app/session/hooks/use-prompt-actions/utils'
 import { ownerHoldsQueueOf, unparkQueuedPrompts } from '@/store/composer-queue'
+import { type ReplyTarget, replyToWire } from '@/store/reply-target'
 import { requestForOwnedSession } from '@/store/session-states'
 
 export async function discardLostPrompt(
@@ -74,6 +75,21 @@ export async function steerQueuedPrompt(
   })
 }
 
+/** Run a server-queued admission next, alone: the owner puts it ahead of its FIFO, interrupts the turn
+ *  running now and resumes a queue a Stop held. Its pending fanout repaints the panel. */
+export async function sendQueuedPromptNext(
+  sessionId: string | null | undefined,
+  queueSessionKey: string,
+  admissionId: string,
+  request: GatewayRequest
+): Promise<void> {
+  await requestForOwnedSession(queueSessionKey, request, 'prompt.send_queued_next', {
+    session_id: sessionId ?? queueSessionKey,
+    admission_id: admissionId
+  })
+  unparkQueuedPrompts(queueSessionKey)
+}
+
 /** Replace a server-queued admission with edited text: the authority cancels it and admits the
  *  edit as a new admission at the back of the FIFO, in one write. `submissionId` is the edit's
  *  identity: a retry of an unconfirmed save reuses it, and the owner replays a committed one. */
@@ -83,12 +99,15 @@ export async function replaceQueuedPrompt(
   admissionId: string,
   text: string,
   submissionId: string,
-  request: GatewayRequest
+  request: GatewayRequest,
+  replyTo?: ReplyTarget
 ): Promise<unknown> {
   return requestForOwnedSession(queueSessionKey, request, 'prompt.replace_queued', {
     session_id: sessionId ?? queueSessionKey,
     admission_id: admissionId,
     submission_id: submissionId,
-    text
+    text,
+    // The owner keeps a quote the edit omits; send this one only when the composer holds it.
+    ...(replyTo ? { reply_to: replyToWire(replyTo) } : {})
   })
 }

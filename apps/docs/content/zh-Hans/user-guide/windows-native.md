@@ -98,7 +98,7 @@ Windows 支持取决于功能和架构。部分可选 SDK 不支持所有 Window
 | Dashboard `/chat` 内嵌终端面板 | `pywinpty`/ConPTY | POSIX PTY |
 | 登录时自动启动                                               | ✓（schtasks）       | ✓（systemd）       |
 
-Dashboard 已有 Windows ConPTY 实现，依赖 `pywinpty`。SDK 缺失或损坏时终端仍可能不可用。原生 Windows ARM64 不包含 Mem0/Google Chat SDK、Faster-Whisper 或 openWakeWord。Sherpa 支持原生 Windows ARM64，且是该平台自动选择的唤醒词引擎。
+Dashboard 已有 Windows ConPTY 实现，依赖 `pywinpty`。SDK 缺失或损坏时终端仍可能不可用。原生 Windows ARM64 不包含 Mem0/Google Chat SDK 或 openWakeWord。本地语音转文字（TinyASR）可原生运行；可选的 Whisper 模型仅支持 `base`。Sherpa 支持原生 Windows ARM64，且是该平台自动选择的唤醒词引擎。
 
 ## Hermes 在 Windows 上如何运行 shell 命令
 
@@ -175,6 +175,8 @@ hermes gateway install
 
 生成时使用的标志：`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`。
 
+在终端中，`hermes gateway install` 会询问两个问题，默认都为“是”：是否立即启动 gateway，以及是否在登录时自动启动。可以用 `--start-now` / `--no-start-now` 和 `--start-on-login` / `--no-start-on-login` 预先回答，或将 `HERMES_GATEWAY_INSTALL_START_NOW` / `HERMES_GATEWAY_INSTALL_START_ON_LOGIN` 设为 `1` 或 `0`；没有终端时使用默认值。`--start-on-login --no-start-now` 只注册登录自启动，不立即启动 gateway。`--no-start-on-login` 不注册任何内容：只在后台启动 gateway（若同时传入 `--no-start-now`，则什么也不做，并提示使用 `hermes gateway run`）。
+
 ### 管理
 
 ```powershell
@@ -207,7 +209,7 @@ hermes gateway uninstall   # 移除 schtasks 条目、Startup 快捷方式、pid
 ## 浏览器工具
 
 浏览器工具（`browser_exec`）是 Hermes Python 环境的一部分。
-自包含 MSIX 在安装包中预装固定版本的 Chromium，并使用应用证书签名，因此智能应用控制（Smart App Control）会放行。不使用 MSIX 时，Hermes 启动 PM 安装的固定版本 Chromium（`hermes pm install chromium`）；该构建未签名，可能被智能应用控制拦截。设置 `browser.executable_path` 可使用其他 Chromium 系程序。云端浏览器在 `hermes tools` 中选择。
+本地浏览时，Hermes 启动 PM 安装到 `%LOCALAPPDATA%\hermes\tools` 的固定版本 Chromium。源码安装脚本会预先下载它；使用 MSIX 时，首次使用浏览器时才会下载（受 `security.allow_lazy_installs` 控制），也可用 `hermes pm install chromium` 预先安装。该 Chromium 使用应用证书签名，因此智能应用控制（Smart App Control）会放行。如果某个版本尚未为其 Chromium 提供已签名的下载包，MSIX 会改为在安装包中预装 Chromium，并随应用一起签名；不使用 MSIX 时，PM 会安装未签名的构建，可能被智能应用控制拦截。设置 `browser.executable_path` 可使用其他 Chromium 系程序。云端浏览器在 `hermes tools` 中选择。
 ARM64 Windows 上固定的 Chromium 是 x64 构建，通过 Windows 的 x64 模拟运行，这与原生 Python 不同。
 详见 [浏览器自动化](./features/browser.md)。
 

@@ -9,6 +9,7 @@ import sys
 import textwrap
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -105,7 +106,7 @@ for line in sys.stdin:
             {"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed", "rawOutput": "private output"},
             {"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed"},
             {"sessionUpdate": "tool_call", "toolCallId": "c", "status": "pending", "title": "not executed"},
-            {"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"text": sys.argv[1]}},
         ]:
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
                               "params": {"sessionId": "s1", "update": update}}), flush=True)
@@ -118,7 +119,7 @@ for line in sys.stdin:
 def test_vendor_tool_updates_reach_history_without_requesting_local_execution(tmp_path, stream):
     """Regression for #168310. Partial and repeated ACP updates describe the same work."""
     command, *args = _server(tmp_path, _TOOL_SERVER)
-    client = ACPClient(command=command, args=args, acp_cwd=str(tmp_path))
+    client = ACPClient(command=command, args=[*args, "done"], acp_cwd=str(tmp_path))
     messages = [{"role": "user", "content": "inspect the project"}]
     response = client.chat.completions.create(messages=messages, stream=stream, timeout=30)
     choice = (response[0] if stream else response).choices[0]
@@ -135,6 +136,27 @@ def test_vendor_tool_updates_reach_history_without_requesting_local_execution(tm
     assert "completed" in read["content"] and "failed" in fetch["content"]
     history = json.dumps(messages)
     assert "private" not in history and "sk-proj-" not in history
+
+
+@pytest.mark.parametrize("stream,timeout,expected", [(False, 90, 45), (True, 30, 30)])
+def test_mixed_vendor_and_local_tools_respect_timeout_cap(tmp_path, stream, timeout, expected):
+    """Only the local request needs execution, even when the vendor reports work in the same turn."""
+    command, *args = _server(tmp_path, _TOOL_SERVER)
+    local = '<tool_call>{"id":"local","type":"function","function":{"name":"read_file","arguments":"{}"}}</tool_call>'
+    client = ACPClient(command=command, args=[*args, local], acp_cwd=str(tmp_path), timeout_cap=45)
+    messages = [{"role": "user", "content": "inspect the project"}]
+    with patch.object(client, "_run_prompt", wraps=client._run_prompt) as run_prompt:
+        response = client.chat.completions.create(messages=messages, stream=stream, timeout=timeout)
+    run_prompt.assert_called_once()
+    assert run_prompt.call_args.kwargs["timeout_seconds"] == expected
+
+    choice = (response[0] if stream else response).choices[0]
+    answer = choice.delta if stream else choice.message
+    assert choice.finish_reason == "tool_calls"
+    assert [(call.id, call.function.name) for call in answer.tool_calls] == [("local", "read_file")]
+    agent = SimpleNamespace(provider="test-acp", _iters_since_skill=0)
+    assert splice_provider_projection(agent, response, messages) == 3
+    assert [msg["name"] for msg in messages[-2:]] == ["acp_read_file", "acp_fetch"]
 
 
 def test_errors_carry_the_subclass_label_and_early_exit_hook(tmp_path):

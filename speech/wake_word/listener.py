@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, Optional
 
 # The engine classes are re-exported on purpose: _build_engine resolves the
 # _PROVIDERS names on THIS module so a test (or plugin) can swap one engine.
+from speech.portaudio_device import resolve_device
 from speech.wake_word.engines import (
     _Engine,
     _OpenWakeWordEngine,
@@ -197,7 +198,9 @@ def wake_surface_enabled(surface: str, cfg: Optional[dict[str, Any]] = None) -> 
 
 def _import_audio():
     import numpy as np
-    import sounddevice as sd
+    from tools.tts_tool import _import_sounddevice
+
+    sd = _import_sounddevice()  # a PortAudio init failure surfaces as OSError, like a missing library
     return sd, np
 
 
@@ -213,7 +216,7 @@ def _describe_input_device(selector: int | str | None, sd=None) -> dict[str, Any
     details: dict[str, Any] = {"selector": selector}
     try:
         sd = sd or _import_audio()[0]
-        info = sd.query_devices(selector, "input")
+        info = sd.query_devices(resolve_device(sd, selector, "input"), "input")
     except Exception as e:
         details["error"] = str(e)
         return details
@@ -280,9 +283,9 @@ def _stt_ready() -> bool:
     """Is a speech-to-text provider configured and enabled? (A wake without STT arms the
     mic but every utterance dies at transcription — same bar as ``check_voice_requirements``.)"""
     with suppress(Exception):
-        from speech.transcription.transcriber import _get_provider, _load_stt_config, is_stt_enabled
+        from speech.transcription.transcriber import _action_provider, _load_stt_config, is_stt_enabled
         stt_config = _load_stt_config()
-        return is_stt_enabled(stt_config) and _get_provider(stt_config) != "none"
+        return is_stt_enabled(stt_config) and _action_provider(stt_config) != "none"
     return False
 
 
@@ -611,8 +614,8 @@ class WakeWordDetector:
                     self.input_device, details.get("hostapi") or "unknown",
                     details.get("default_samplerate") or "unknown", cap.rate, SAMPLE_RATE)
         try:
-            cap.stream = sd.InputStream(device=self.input_device, samplerate=cap.rate, channels=1,
-                                        dtype="int16", blocksize=cap.frame_length)
+            cap.stream = sd.InputStream(device=resolve_device(sd, self.input_device, "input"),
+                                        samplerate=cap.rate, channels=1, dtype="int16", blocksize=cap.frame_length)
             cap.stream.start()
         except Exception as e:
             cap.close()

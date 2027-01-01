@@ -68,10 +68,25 @@ export const fr: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Comptes qui cessent de fonctionner : ${names}.`,
     body: name => `${name} cessera de fonctionner dans la conversation jusqu’à ce que vous le reconnectiez.`,
     cancel: 'Annuler',
+    chooseOne: 'Supprimer un seul compte',
+    changed: 'Les comptes ont changé depuis l’ouverture. Vérifiez la liste, puis confirmez à nouveau.',
+    loading: 'Chargement des comptes que cette déconnexion concerne…',
+    unavailable: app => `Impossible de charger les comptes ${app} : rien n’a été déconnecté.`,
     confirm: 'Déconnecter',
+    keeps: name =>
+      `La déconnexion ne supprime rien dans Hermes : les conversations et fichiers qui ont déjà utilisé ${name} restent jusqu’à ce que vous les supprimiez. Pour vérifier que ${name} ne liste plus Hermes, consultez les paramètres de sécurité de votre compte ${name}.`,
     title: name => `Déconnecter ${name} ?`
+  },
+  empty: {
+    addBody: 'Vous pouvez quand même ajouter votre propre serveur MCP.',
+    offlineBody: 'Vos applis n’ont pas pu être vérifiées. Réessayez une fois la connexion rétablie.',
+    offlineTitle: 'Hermes est hors ligne',
+    signIn: 'Se connecter',
+    signedOutBody: 'Les applis gérées sont fournies avec votre compte Nous. Vous pouvez ajouter un serveur MCP sans vous connecter.',
+    signedOutTitle: 'Connectez-vous pour voir vos applis'
   },
   errors: {
     connectBody: 'Vérifiez que vous avez terminé la connexion, puis réessayez.',
@@ -116,6 +131,7 @@ export const fr: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Applis',
+    emptyTitle: 'Aucune appli disponible pour le moment',
     subtitle: 'Les applis et outils que Hermes peut utiliser pour vous.',
     title: 'Connexions'
   },
@@ -148,13 +164,14 @@ export const fr: ConnectionsCopy = {
     addAnotherAccount: '+ Ajouter un autre compte',
     availableLocalSubtitle: 'Désactivé, cet agent ne voit plus les outils du serveur. Il reste installé et configuré.',
     availableLocalTitle: 'Disponible pour cet agent',
-    availableSubtitle: "Désactivé, les agents connectés à ce compte ne voient plus les outils de l'app. Le compte reste connecté.",
-    availableToAgents: 'Disponible pour les agents',
+    availableSubtitle: "Désactivé, cet agent ne voit plus et n'utilise plus les outils de l'app. Le compte reste connecté et les autres agents le gardent.",
+    availableToAgents: 'Disponible pour cet agent',
     cancelConnection: 'Annuler la connexion',
     changeAfterConnect: 'Vous pourrez les modifier après la connexion.',
     close: 'Fermer',
     connected: 'Connectée',
     connectedOn: date => `Connecté le ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Impossible de déconnecter ${app}. Vérifiez votre connexion et `,
     facetDescriptions: {
       destructive: 'Suppression définitive',
@@ -246,7 +263,7 @@ export const fr: ConnectionsCopy = {
     off: 'Désactivé',
     on: 'Activé',
     pageSummary: (on, total, app) =>
-      `${on} outils sur ${total} activés. Les modifications s’appliquent à chaque agent qui utilise ${app}.`,
+      `${on} outil${on > 1 ? 's' : ''} sur ${total} activé${on > 1 ? 's' : ''}. Les modifications s’appliquent à chaque agent qui utilise ${app}.`,
     pageTitle: app => `Outils ${app}`,
     permissionChipLabel: 'Autorisation',
     searchAppTools: app => `Rechercher dans les outils ${app}`,
@@ -330,10 +347,25 @@ export const de: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Konten, die nicht mehr funktionieren: ${names}.`,
     body: name => `${name} funktioniert nicht mehr im Chat, bis du es erneut verbindest.`,
     cancel: 'Abbrechen',
+    chooseOne: 'Stattdessen ein Konto entfernen',
+    changed: 'Die Konten haben sich seit dem Öffnen geändert. Prüfe die Liste und bestätige erneut.',
+    loading: 'Konten, die getrennt werden, werden geladen…',
+    unavailable: app => `Die ${app}-Konten konnten nicht geladen werden, daher wurde nichts getrennt.`,
     confirm: 'Trennen',
+    keeps: name =>
+      `Trennen löscht nichts in Hermes: Chats und Dateien, die ${name} bereits genutzt haben, bleiben, bis du sie löschst. Ob ${name} Hermes nicht mehr auflistet, siehst du in den Sicherheitseinstellungen deines ${name}-Kontos.`,
     title: name => `${name} trennen?`
+  },
+  empty: {
+    addBody: 'Du kannst trotzdem einen eigenen MCP-Server hinzufügen.',
+    offlineBody: 'Deine Apps konnten nicht geprüft werden. Versuche es erneut, sobald die Verbindung wieder steht.',
+    offlineTitle: 'Hermes ist offline',
+    signIn: 'Anmelden',
+    signedOutBody: 'Verwaltete Apps gehören zu deinem Nous-Konto. Einen MCP-Server kannst du auch ohne Anmeldung hinzufügen.',
+    signedOutTitle: 'Melde dich an, um deine Apps zu sehen'
   },
   errors: {
     connectBody: 'Prüfe, ob du die Anmeldung abgeschlossen hast, und versuche es erneut.',
@@ -378,6 +410,7 @@ export const de: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
+    emptyTitle: 'Noch keine Apps verfügbar',
     subtitle: 'Apps und Werkzeuge, die Hermes für dich nutzen kann.',
     title: 'Verbindungen'
   },
@@ -410,13 +443,14 @@ export const de: ConnectionsCopy = {
     addAnotherAccount: '+ Weiteres Konto hinzufügen',
     availableLocalSubtitle: 'Wenn aus, sieht dieser Agent die Tools des Servers nicht mehr. Er bleibt installiert und konfiguriert.',
     availableLocalTitle: 'Für diesen Agenten verfügbar',
-    availableSubtitle: 'Wenn aus, sehen Agenten mit diesem Konto die Tools der App nicht mehr. Das Konto bleibt verbunden.',
-    availableToAgents: 'Für Agenten verfügbar',
+    availableSubtitle: 'Wenn aus, sieht und nutzt dieser Agent die Tools der App nicht mehr. Das Konto bleibt verbunden, andere Agenten behalten es.',
+    availableToAgents: 'Für diesen Agenten verfügbar',
     cancelConnection: 'Verbindung abbrechen',
     changeAfterConnect: 'Du kannst dies nach dem Verbinden ändern.',
     close: 'Schließen',
     connected: 'Verbunden',
     connectedOn: date => `Verbunden am ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Verbindung zu ${app} konnte nicht getrennt werden. Prüfe deine Verbindung und `,
     facetDescriptions: {
       destructive: 'Endgültig löschen',
@@ -510,7 +544,7 @@ export const de: ConnectionsCopy = {
     off: 'Aus',
     on: 'An',
     pageSummary: (on, total, app) =>
-      `${on} von ${total} Werkzeugen an. Änderungen gelten für jeden Agenten, der ${app} nutzt.`,
+      `${on} von ${total} ${total === 1 ? 'Werkzeug' : 'Werkzeugen'} an. Änderungen gelten für jeden Agenten, der ${app} nutzt.`,
     pageTitle: app => `${app}-Werkzeuge`,
     permissionChipLabel: 'Berechtigung',
     searchAppTools: app => `${app}-Werkzeuge durchsuchen`,
@@ -594,10 +628,25 @@ export const es: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Cuentas que dejarán de funcionar: ${names}.`,
     body: name => `${name} dejará de funcionar en el chat hasta que la vuelvas a conectar.`,
     cancel: 'Cancelar',
+    chooseOne: 'Quitar solo una cuenta',
+    changed: 'Las cuentas cambiaron desde que abriste esto. Revisa la lista y vuelve a confirmar.',
+    loading: 'Cargando las cuentas que se desconectarán…',
+    unavailable: app => `No se pudieron cargar las cuentas de ${app}, así que no se desconectó nada.`,
     confirm: 'Desconectar',
+    keeps: name =>
+      `Desconectar no borra nada en Hermes: los chats y archivos que ya usaron ${name} se quedan hasta que los borres. Para comprobar que ${name} ya no muestra Hermes, revisa la configuración de seguridad de tu cuenta de ${name}.`,
     title: name => `¿Desconectar ${name}?`
+  },
+  empty: {
+    addBody: 'Aun así puedes añadir tu propio servidor MCP.',
+    offlineBody: 'No se pudieron comprobar tus apps. Vuelve a intentarlo cuando recuperes la conexión.',
+    offlineTitle: 'Hermes está sin conexión',
+    signIn: 'Iniciar sesión',
+    signedOutBody: 'Las apps administradas vienen con tu cuenta de Nous. Puedes añadir un servidor MCP sin iniciar sesión.',
+    signedOutTitle: 'Inicia sesión para ver tus apps'
   },
   errors: {
     connectBody: 'Comprueba que terminaste de iniciar sesión y vuelve a intentarlo.',
@@ -642,6 +691,7 @@ export const es: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
+    emptyTitle: 'Aún no hay apps disponibles',
     subtitle: 'Las apps y herramientas que Hermes puede usar por ti.',
     title: 'Conexiones'
   },
@@ -674,13 +724,14 @@ export const es: ConnectionsCopy = {
     addAnotherAccount: '+ Añadir otra cuenta',
     availableLocalSubtitle: 'Si está desactivado, este agente deja de ver las herramientas del servidor. Sigue instalado y configurado.',
     availableLocalTitle: 'Disponible para este agente',
-    availableSubtitle: 'Si está desactivado, los agentes con esta cuenta dejan de ver las herramientas de la app. La cuenta sigue conectada.',
-    availableToAgents: 'Disponible para los agentes',
+    availableSubtitle: 'Si está desactivado, este agente deja de ver y usar las herramientas de la app. La cuenta sigue conectada y los demás agentes la conservan.',
+    availableToAgents: 'Disponible para este agente',
     cancelConnection: 'Cancelar conexión',
     changeAfterConnect: 'Puedes cambiarlas después de conectar.',
     close: 'Cerrar',
     connected: 'Conectada',
     connectedOn: date => `Conectada el ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `No se pudo desconectar ${app}. Comprueba tu conexión y `,
     facetDescriptions: {
       destructive: 'Eliminación permanente',
@@ -774,7 +825,7 @@ export const es: ConnectionsCopy = {
     off: 'Desactivada',
     on: 'Activada',
     pageSummary: (on, total, app) =>
-      `${on} de ${total} herramientas activas. Los cambios se aplican a cada agente que use ${app}.`,
+      `${on} de ${total} ${total === 1 ? 'herramienta activa' : 'herramientas activas'}. Los cambios se aplican a cada agente que use ${app}.`,
     pageTitle: app => `Herramientas de ${app}`,
     permissionChipLabel: 'Permiso',
     searchAppTools: app => `Buscar en las herramientas de ${app}`,

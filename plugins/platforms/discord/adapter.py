@@ -19,13 +19,10 @@ import logging
 import math
 import os
 import re
-import struct
 import subprocess
 import tempfile
-import threading
 import time
 import traceback
-from collections import defaultdict
 from contextlib import nullcontext, suppress
 from typing import Callable, Dict, List, Optional, Any, Tuple
 from urllib.parse import quote, urljoin
@@ -33,6 +30,7 @@ from urllib.parse import quote, urljoin
 from agent.async_utils import (consume_detached_task_result as _consume_background_task_result)
 from agent.display import ToolPreview
 from agent.i18n import get_language, t
+from gateway.platforms.base import ea_t
 from agent.retry_utils import parse_retry_after_seconds
 
 logger = logging.getLogger(__name__)
@@ -110,7 +108,8 @@ _NATIVE_SLASH_COMMAND_SPECS: tuple = (
        # Choice labels are (key-or-literal, value); bare level names are identifiers, not prose.
        (("platform.discord.command.reasoning.choice_none", "none"), ("minimal", "minimal"), ("low", "low"),
         ("medium", "medium"), ("high", "high"), ("xhigh", "xhigh"), ("max", "max"),
-        ("platform.discord.command.reasoning.choice_ultra", "ultra"), ("platform.discord.command.reasoning.choice_reset", "reset"),
+        ("platform.discord.command.reasoning.choice_ultra", "ultra"),
+        ("platform.discord.command.reasoning.choice_reset", "reset"),
         ("platform.discord.command.reasoning.choice_show", "show"), ("platform.discord.command.reasoning.choice_hide", "hide"))),),
      "/reasoning {effort}", None),
     ("personality", "platform.discord.command.personality.description",
@@ -298,16 +297,18 @@ try:
 except ImportError:
     from ffmpeg_utils import resolve_ffmpeg_executable
 
+from plugins.platforms.discord.voice.receiver import VoiceReceiver
+
 from gateway.config import Platform, PlatformConfig, discord_channel_id_from_link
 from gateway.approval_actor import clarify_refusal, refusal_text, slash_confirm_refusal
 
 from gateway.platforms.helpers import (
-    MessageDeduplicator, ThreadParticipationTracker, convert_table_to_bullets, is_discord_channel_obfuscated,
-    numbered_clarify_choices, tag_safe_display_name,
-)
-from gateway.platforms.helpers import cancel_task, inline_document_text, skipped_attachment_notice
+    MessageDeduplicator, ThreadParticipationTracker, cancel_task, convert_table_to_bullets, inline_document_text,
+    is_discord_channel_obfuscated, numbered_clarify_choices, skipped_attachment_notice, tag_safe_display_name)
+from gateway.session import neutralize_untrusted_inline_text
 from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
+    build_auto_tts_output_path,
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice,
     cache_image_from_url, cache_image_from_bytes_async, cache_audio_from_url, cache_audio_from_bytes_async,
     cache_document_from_bytes_async, SUPPORTED_DOCUMENT_TYPES, _TEXT_INJECT_EXTENSIONS,
@@ -334,7 +335,7 @@ async def _read_url_image_with_redirect_guard(
     """Read an image URL while re-checking every redirect target for SSRF."""
     current_url = url
     for _ in range(_DISCORD_IMAGE_MAX_REDIRECTS + 1):
-        if not is_safe_url(current_url):
+        if not await asyncio.to_thread(is_safe_url, current_url):
             raise ValueError("Blocked unsafe image URL redirect")
         async with session.get(
             current_url, timeout=timeout, allow_redirects=False, **request_kwargs,
@@ -347,7 +348,7 @@ async def _read_url_image_with_redirect_guard(
                 if not location:
                     return status, b"", headers
                 next_url = urljoin(current_url, str(location))
-                if not is_safe_url(next_url):
+                if not await asyncio.to_thread(is_safe_url, next_url):
                     raise ValueError("Blocked redirect to private/internal address")
                 current_url = next_url
                 continue
@@ -612,36 +613,12 @@ def check_discord_requirements() -> bool:
 
 
 def _build_allowed_mentions(extra: Optional[dict] = None):
-    """Build Discord ``AllowedMentions`` denying @everyone/@here/roles by default (any LLM output
-    with ``@everyone`` would otherwise ping the server); user / replied-user pings stay on.
-
-    Override via ``discord.allow_mentions.*`` in config.yaml (``extra["allow_mentions"]``, per profile)
-    or env — a secondary multiplex profile never sees the default profile's env (#72348):
-
-        DISCORD_ALLOW_MENTION_EVERYONE      default false  — @everyone + @here
-        DISCORD_ALLOW_MENTION_ROLES         default false  — @role pings
-        DISCORD_ALLOW_MENTION_USERS         default true   — @user pings
-        DISCORD_ALLOW_MENTION_REPLIED_USER  default true   — reply-ping author
-    """
+    """Build Discord ``AllowedMentions`` for the live client, denying @everyone/@here/roles by
+    default (any LLM output with ``@everyone`` would otherwise ping the server); user /
+    replied-user pings stay on. Policy lives in ``allow_mentions_flags``."""
     if not DISCORD_AVAILABLE:
         return None
-    configured = (extra or {}).get("allow_mentions")
-    configured = configured if isinstance(configured, dict) else {}
-
-    def _b(name: str, key: str, default: bool) -> bool:
-        # Explicit (scoped) env → this profile's YAML → safe default; a scoped miss never reads
-        # another profile's bridged env, and an explicit ``=false`` beats ``everyone: true``.
-        raw = _extra_or_secret(configured, key, name, None)
-        if raw is None:
-            return default
-        return raw if isinstance(raw, bool) else str(raw).strip().lower() in {"true", "1", "yes", "on"}
-
-    return discord.AllowedMentions(
-        everyone=_b("DISCORD_ALLOW_MENTION_EVERYONE", "everyone", False),
-        roles=_b("DISCORD_ALLOW_MENTION_ROLES", "roles", False),
-        users=_b("DISCORD_ALLOW_MENTION_USERS", "users", True),
-        replied_user=_b("DISCORD_ALLOW_MENTION_REPLIED_USER", "replied_user", True),
-    )
+    return discord.AllowedMentions(**allow_mentions_flags(extra))
 
 
 def _discord_ready_timeout_seconds() -> float:
@@ -653,485 +630,6 @@ def _discord_ready_timeout_seconds() -> float:
         except ValueError:
             logger.warning("Ignoring invalid HERMES_GATEWAY_PLATFORM_CONNECT_TIMEOUT=%r", raw)
     return 30.0
-
-
-class VoiceReceiver:
-    """Captures voice audio from a Discord voice channel: hooks the VoiceClient socket, decrypts
-    RTP (NaCl + DAVE E2EE), decodes Opus per user; a polling loop delivers utterances on silence."""
-
-    SILENCE_THRESHOLD = 1.5    # seconds of silence → end of utterance
-    MIN_SPEECH_DURATION = 0.5  # minimum seconds to process (skip noise)
-    SAMPLE_RATE = 48000        # Discord native rate
-    CHANNELS = 2               # Discord sends stereo
-    REKEY_FAILURE_STREAK = 25  # consecutive NaCl failures → re-resolve creds
-
-    def __init__(self, voice_client, allowed_user_ids: set | None = None):
-        self._vc = voice_client
-        self._allowed_user_ids = allowed_user_ids or set()
-        self._running = False
-
-        # Decryption state, kept as ONE tuple (secret_key, dave_session,
-        # dave_protocol_version, dave_downgraded) so the receive thread
-        # reads a consistent generation in a single reference load while
-        # refreshes happen on other threads — two separate assignments
-        # could pair a new key with an old session for a packet.
-        self._creds: tuple = (b"", None, 0, False)
-        self._bot_ssrc: int = 0
-        # Monotonic deadline while DAVE plaintext passthrough is allowed
-        # (mirrors discord.py's set_passthrough_mode windows, see the
-        # voice-ws hook).  Replace-semantics: an upgrade's 10s grace
-        # SHORTENS a residual downgrade window, never extends it.
-        self._dave_passthrough_until: float = 0.0
-
-        # SSRC -> user_id mapping (populated from SPEAKING events)
-        self._ssrc_to_user: dict[int, int] = {}
-        # SSRC -> the speaker every packet in its buffer named on arrival (0 = none or they differ)
-        self._capture_speaker: dict[int, int] = {}
-        self._lock = threading.Lock()
-        self._buffers: dict[int, bytearray] = defaultdict(bytearray)
-        self._last_packet_time: dict[int, float] = {}
-        # Opus decoder per SSRC (each user needs own decoder state)
-        self._decoders: dict[int, object] = {}
-        # Pause flag: don't capture while bot is playing TTS
-        self._paused = False
-        # Debug logging counter (instance-level to avoid cross-instance races)
-        self._packet_debug_count = 0
-
-        # Decode-health counters (logged at teardown) and the NaCl failure
-        # streak used to detect stale credentials after a re-key.
-        self._decode_ok = 0
-        self._decode_failed = 0
-        self._dave_unmapped_dropped = 0
-        self._nacl_fail_streak = 0
-
-    # ------------------------------------------------------------------
-    # Lifecycle
-    # ------------------------------------------------------------------
-
-    def start(self):
-        """Start listening for voice packets."""
-        conn = self._vc._connection
-        self._resolve_credentials(conn)
-
-        self._install_speaking_hook(conn)
-        conn.add_socket_listener(self._on_packet)
-        self._running = True
-        logger.info("VoiceReceiver started (bot_ssrc=%d)", self._bot_ssrc)
-
-    def _resolve_credentials(self, conn) -> None:
-        """Read the current decryption state from the live connection.
-
-        Discord rotates the transport ``secret_key`` on every voice
-        (re)connect (op 4 SESSION_DESCRIPTION), and ``reinit_dave_session``
-        REPLACES ``conn.dave_session`` with a new object when none existed
-        yet — e.g. when DAVE finishes negotiating after this receiver
-        started.  Credentials must therefore be re-resolvable at runtime;
-        a one-time snapshot decrypts nothing after either event, silently.
-
-        ``dave_protocol_version`` rides along because a non-null session is
-        NOT proof frames are encrypted: after a downgrade transition the
-        session object survives with the protocol at 0 and senders emit
-        plaintext.
-        """
-        self._creds = (
-            bytes(conn.secret_key),
-            conn.dave_session,
-            int(getattr(conn, "dave_protocol_version", 0) or 0),
-            bool(getattr(conn, "dave_downgraded", False)),
-        )
-        self._bot_ssrc = conn.ssrc
-        # A receiver can start (or refresh) while a downgrade transition is
-        # already pending — upstream has passthrough enabled for up to 120s
-        # but we never saw the op 21.  Seed the window from the connection's
-        # physical pending-transition state; the entry is popped on execute,
-        # so this cannot re-grant after the transition completes.
-        pending = getattr(conn, "dave_pending_transitions", None) or {}
-        if 0 in pending.values() and time.monotonic() >= self._dave_passthrough_until:
-            self.note_dave_passthrough_window(120.0)
-
-    @property
-    def _secret_key(self) -> bytes:
-        return self._creds[0]
-
-    @property
-    def _dave_session(self):
-        return self._creds[1]
-
-    @property
-    def _dave_protocol_version(self) -> int:
-        return self._creds[2]
-
-    @property
-    def _dave_downgraded(self) -> bool:
-        return self._creds[3]
-
-    def note_dave_passthrough_window(self, seconds: float) -> None:
-        """Open a plaintext-passthrough grace window for unmapped SSRCs.
-
-        Mirrors discord.py's own ``set_passthrough_mode`` calls: a pending
-        downgrade transition allows plaintext for up to 120s, and a
-        confirmed upgrade-after-downgrade allows a 10s grace while senders
-        catch up.  Replace-semantics, matching upstream: each grant resets
-        the deadline, so an upgrade's short grace supersedes a residual
-        downgrade window instead of being swallowed by it.
-        """
-        self._dave_passthrough_until = time.monotonic() + seconds
-
-    def refresh_credentials(self, reason: str) -> None:
-        """Re-resolve decryption state from the live connection.
-
-        Cheap and idempotent (attribute reads plus one small copy), so
-        callers invoke it on every trigger — session description, DAVE
-        epoch prepare, a membership change in the channel, or a decrypt
-        failure streak — without needing to coalesce.
-        """
-        if not self._running:
-            return
-        try:
-            conn = self._vc._connection
-            self._resolve_credentials(conn)
-            self._nacl_fail_streak = 0
-            logger.info(
-                "VoiceReceiver credentials refreshed (%s; bot_ssrc=%d, dave=%s)",
-                reason,
-                self._bot_ssrc,
-                "on" if self._dave_session else "off",
-            )
-        except Exception as e:
-            logger.warning(
-                "VoiceReceiver credential refresh failed (%s): %s", reason, e
-            )
-
-    def stop(self):
-        """Stop listening and clean up."""
-        self._running = False
-        try:
-            self._vc._connection.remove_socket_listener(self._on_packet)
-        except Exception:
-            pass
-        with self._lock:
-            self._buffers.clear()
-            self._last_packet_time.clear()
-            self._decoders.clear()
-            self._ssrc_to_user.clear()
-            self._capture_speaker.clear()
-        logger.info(
-            "VoiceReceiver stopped (frames ok=%d, decrypt_failed=%d, "
-            "dave_unmapped_dropped=%d)",
-            self._decode_ok,
-            self._decode_failed,
-            self._dave_unmapped_dropped,
-        )
-
-    def pause(self):
-        self._paused = True
-
-    def resume(self):
-        self._paused = False
-
-    # --- SSRC -> user_id mapping via SPEAKING opcode hook ---
-
-    def map_ssrc(self, ssrc: int, user_id: int):
-        with self._lock:
-            self._ssrc_to_user[ssrc] = user_id
-
-    def _install_speaking_hook(self, conn):
-        """Wrap the voice websocket hook to capture SPEAKING events (op 5); ``conn.hook`` is
-        re-passed on each (re)connect, so wrap it on the state AND the live websocket."""
-        original_hook = conn.hook
-        receiver_self = self
-
-        async def wrapped_hook(ws, msg):
-            if isinstance(msg, dict) and msg.get("op") == 5:
-                data = msg.get("d", {})
-                ssrc = data.get("ssrc")
-                user_id = data.get("user_id")
-                if ssrc and user_id:
-                    logger.info("SPEAKING event: ssrc=%d -> user=%s", ssrc, user_id)
-                    receiver_self.map_ssrc(int(ssrc), int(user_id))
-            if original_hook:
-                await original_hook(ws, msg)
-            # Re-resolve decryption state after the events that change it.
-            # DiscordVoiceWebSocket.received_message dispatches the op (which
-            # is what updates conn.secret_key / conn.dave_session /
-            # conn.dave_protocol_version) BEFORE calling this hook, so the
-            # refresh reads the new values:
-            #   op 4  SESSION_DESCRIPTION — new transport key, and
-            #         reinit_dave_session() may replace conn.dave_session
-            #   op 24 DAVE_PREPARE_EPOCH  — epoch 1 recreates the MLS group
-            #   op 21 DAVE_PREPARE_TRANSITION with protocol_version 0 —
-            #         discord.py opens a 120s plaintext passthrough window
-            #         (set_passthrough_mode(True, 120)); mirror it so the
-            #         unmapped-SSRC gate doesn't drop legitimate plaintext
-            #   op 22 DAVE_EXECUTE_TRANSITION — the protocol version just
-            #         changed; refresh, plus a 10s grace mirroring the
-            #         upgrade path's set_passthrough_mode(True, 10)
-            if isinstance(msg, dict):
-                op = msg.get("op")
-                if op in (4, 24):
-                    receiver_self.refresh_credentials(f"voice ws op {op}")
-                elif op == 21:
-                    if (msg.get("d") or {}).get("protocol_version") == 0:
-                        # Pending downgrade: upstream enables plaintext
-                        # passthrough for up to 120s (set_passthrough_mode).
-                        receiver_self.note_dave_passthrough_window(120.0)
-                elif op == 22:
-                    # A transition may have executed; refresh and detect the
-                    # upgrade-after-downgrade EDGE (dave_downgraded flipping
-                    # True -> False) — the only case upstream grants the 10s
-                    # passthrough grace.  Same-version transitions and
-                    # unknown/duplicate ids change no state upstream, so no
-                    # edge fires and no window opens.
-                    was_downgraded = receiver_self._dave_downgraded
-                    receiver_self.refresh_credentials("voice ws op 22")
-                    if (
-                        was_downgraded
-                        and not receiver_self._dave_downgraded
-                        and receiver_self._dave_protocol_version > 0
-                    ):
-                        receiver_self.note_dave_passthrough_window(10.0)
-
-        # Set on connection state (for future reconnects)
-        conn.hook = wrapped_hook
-        try:
-            from discord.utils import MISSING
-            if hasattr(conn, 'ws') and conn.ws is not MISSING:
-                conn.ws._hook = wrapped_hook
-                logger.info("Speaking hook installed on live websocket")
-        except Exception as e:
-            logger.warning("Could not install hook on live ws: %s", e)
-
-    # --- Packet handler (called from SocketReader thread) ---
-
-    def _on_packet(self, data: bytes):
-        if not self._running or self._paused:
-            return
-
-        # One consistent credential generation for this packet — a refresh
-        # on another thread swaps the whole tuple, never half of it.
-        secret_key, dave_session, dave_pver, _dave_downgraded = self._creds
-
-        # Log first few raw packets for debugging
-        self._packet_debug_count += 1
-        if self._packet_debug_count <= 5:
-            logger.debug(
-                "Raw UDP packet: len=%d, first_bytes=%s",
-                len(data), data[:4].hex() if len(data) >= 4 else "short",
-            )
-        if len(data) < 16:
-            return
-        # RTP v2: top 2 bits 10 (rest varies); voice payload type (byte 1 & 0x7F) is 0x78.
-        if (data[0] >> 6) != 2 or (data[1] & 0x7F) != 0x78:
-            if self._packet_debug_count <= 5:
-                logger.debug("Skipped non-RTP: byte0=0x%02x byte1=0x%02x", data[0], data[1])
-            return
-        first_byte = data[0]
-        _, _, seq, _timestamp, ssrc = struct.unpack_from(">BBHII", data, 0)
-        if ssrc == self._bot_ssrc:
-            return
-        # Calculate dynamic RTP header size (RFC 9335 / rtpsize mode)
-        cc = first_byte & 0x0F  # CSRC count
-        has_extension = bool(first_byte & 0x10)  # extension bit
-        has_padding = bool(first_byte & 0x20)  # padding bit (RFC 3550 §5.1)
-        header_size = 12 + (4 * cc) + (4 if has_extension else 0)
-        if len(data) < header_size + 4:  # need at least header + nonce
-            return
-        # Read extension length from preamble (for skipping after decrypt)
-        ext_data_len = 0
-        if has_extension:
-            ext_preamble_offset = 12 + (4 * cc)
-            ext_words = struct.unpack_from(">H", data, ext_preamble_offset + 2)[0]
-            ext_data_len = ext_words * 4
-        if self._packet_debug_count <= 10:
-            with self._lock:
-                known_user = self._ssrc_to_user.get(ssrc, "unknown")
-            logger.debug(
-                "RTP packet: ssrc=%d, seq=%d, user=%s, hdr=%d, ext_data=%d",
-                ssrc, seq, known_user, header_size, ext_data_len,
-            )
-        # Speaker decided once on arrival, before any decrypt/decode (the roster may change
-        # meanwhile). SPEAKING may never be resent after a rejoin, hence the sole-speaker fallback.
-        with self._lock:
-            user_id = packet_speaker(self, ssrc)
-        header = bytes(data[:header_size])
-        payload_with_nonce = data[header_size:]
-        # --- NaCl transport decrypt (aead_xchacha20_poly1305_rtpsize) ---
-        if len(payload_with_nonce) < 4:
-            return
-        nonce = bytearray(24)
-        nonce[:4] = payload_with_nonce[-4:]
-        encrypted = bytes(payload_with_nonce[:-4])
-        try:
-            import nacl.secret
-            box = nacl.secret.Aead(secret_key)
-            decrypted = box.decrypt(encrypted, header, bytes(nonce))
-            self._nacl_fail_streak = 0
-        except Exception as e:
-            self._decode_failed += 1
-            self._nacl_fail_streak += 1
-            # Never go fully dark: after the first 10 warnings, keep emitting
-            # one every 250 failures so a deaf session stays diagnosable.
-            if self._packet_debug_count <= 10 or self._nacl_fail_streak % 250 == 0:
-                logger.warning(
-                    "NaCl decrypt failed: %s (hdr=%d, enc=%d, streak=%d)",
-                    e, header_size, len(encrypted), self._nacl_fail_streak,
-                )
-            # A sustained failure streak means the transport key rotated
-            # under us (voice reconnect / re-key) — re-read it from the live
-            # connection instead of staying deaf on a stale copy.  The
-            # refresh resets the streak, so this retries every
-            # REKEY_FAILURE_STREAK packets while the failure persists.
-            if self._nacl_fail_streak >= self.REKEY_FAILURE_STREAK:
-                self.refresh_credentials("decrypt-failure streak")
-            return
-        # Skip encrypted extension data to get the actual opus payload
-        if ext_data_len and len(decrypted) > ext_data_len:
-            decrypted = decrypted[ext_data_len:]
-        # Strip RTP padding (RFC 3550 §5.1): last payload byte is the count; leaving it corrupts DAVE/Opus.
-        if has_padding:
-            if not decrypted:
-                if self._packet_debug_count <= 10:
-                    logger.warning("RTP padding bit set but no payload (ssrc=%d)", ssrc)
-                return
-            pad_len = decrypted[-1]
-            if pad_len == 0 or pad_len > len(decrypted):
-                if self._packet_debug_count <= 10:
-                    logger.warning(
-                        "Invalid RTP padding length %d for payload size %d (ssrc=%d)",
-                        pad_len, len(decrypted), ssrc,
-                    )
-                return
-            decrypted = decrypted[:-pad_len]
-            if not decrypted:
-                return
-        # --- DAVE E2EE decrypt ---
-        if dave_session:
-            if user_id:
-                try:
-                    import davey
-                    decrypted = dave_session.decrypt(
-                        user_id, davey.MediaType.audio, decrypted
-                    )
-                except Exception as e:
-                    # Unencrypted passthrough — use NaCl-decrypted data as-is
-                    if "Unencrypted" not in str(e):
-                        if self._packet_debug_count <= 10:
-                            logger.warning("DAVE decrypt failed for ssrc=%d: %s", ssrc, e)
-                        return
-            elif (
-                dave_pver > 0
-                and time.monotonic() >= self._dave_passthrough_until
-            ):
-                # E2EE is actively on (protocol > 0, no passthrough window),
-                # so an unmapped SSRC's payload is still ciphertext.  Opus
-                # will happily "decode" it (producing shredded audio and
-                # poisoning decoder state), so drop the frame until a
-                # SPEAKING event maps the SSRC — bounded loss beats corrupt
-                # audio.  A non-null session alone is NOT this predicate: the
-                # session object survives protocol downgrades to 0 and
-                # passthrough transitions, where plaintext is legitimate and
-                # must fall through to opus below.
-                self._dave_unmapped_dropped += 1
-                if (
-                    self._packet_debug_count <= 10
-                    or self._dave_unmapped_dropped % 250 == 1
-                ):
-                    logger.debug(
-                        "Dropping DAVE frame for unmapped ssrc=%d (dropped=%d)",
-                        ssrc, self._dave_unmapped_dropped,
-                    )
-                return
-
-        # --- Opus decode -> PCM ---
-        try:
-            if ssrc not in self._decoders:
-                self._decoders[ssrc] = discord.opus.Decoder()
-            pcm = self._decoders[ssrc].decode(decrypted)
-            self._decode_ok += 1
-            with self._lock:
-                note_packet_speaker(self, ssrc, user_id)
-                self._buffers[ssrc].extend(pcm)
-                self._last_packet_time[ssrc] = time.monotonic()
-        except Exception as e:
-            with self._lock:
-                self._decoders.pop(ssrc, None)
-            logger.debug("Opus decode error for SSRC %s; reset decoder: %s", ssrc, e)
-            return
-
-    # --- Silence detection ---
-
-    def check_silence(self) -> list:
-        """Return list of (user_id, pcm_bytes) for completed utterances."""
-        now = time.monotonic()
-        completed = []
-        with self._lock:
-            ssrc_user_map = dict(self._ssrc_to_user)
-            ssrc_list = list(self._buffers.keys())
-            for ssrc in ssrc_list:
-                last_time = self._last_packet_time.get(ssrc, now)
-                silence_duration = now - last_time
-                buf = self._buffers[ssrc]
-                # 48kHz, 16-bit, stereo = 192000 bytes/sec
-                buf_duration = len(buf) / (self.SAMPLE_RATE * self.CHANNELS * 2)
-                if silence_duration >= self.SILENCE_THRESHOLD and buf_duration >= self.MIN_SPEECH_DURATION:
-                    captured = self._capture_speaker.pop(ssrc, 0)
-                    # SPEAKING mapping, else the speaker every packet in the buffer named.
-                    user_id = ssrc_user_map.get(ssrc) or captured
-                    if user_id:
-                        completed.append((user_id, bytes(buf)))
-                    self._buffers[ssrc] = bytearray()
-                    self._last_packet_time.pop(ssrc, None)
-                elif silence_duration >= self.SILENCE_THRESHOLD * 2:
-                    # Stale buffer with no valid user — discard
-                    self._buffers.pop(ssrc, None)
-                    self._last_packet_time.pop(ssrc, None)
-                    self._capture_speaker.pop(ssrc, None)
-        return completed
-
-    def flush_pending(self) -> list:
-        """Return buffered utterances that have not yet reached silence."""
-        completed = []
-        with self._lock:
-            ssrc_user_map = dict(self._ssrc_to_user)
-            for ssrc, buf in list(self._buffers.items()):
-                # 48kHz, 16-bit, stereo = 192000 bytes/sec
-                buf_duration = len(buf) / (self.SAMPLE_RATE * self.CHANNELS * 2)
-                if buf_duration >= self.MIN_SPEECH_DURATION:
-                    user_id = ssrc_user_map.get(ssrc) or self._capture_speaker.get(ssrc, 0)
-                    if user_id:
-                        completed.append((user_id, bytes(buf)))
-                self._buffers.pop(ssrc, None)
-                self._last_packet_time.pop(ssrc, None)
-                self._capture_speaker.pop(ssrc, None)
-        return completed
-
-    def discard_pending(self) -> None:
-        """Drop buffered PCM that no poll or flush has emitted yet."""
-        with self._lock:
-            self._buffers.clear()
-            self._last_packet_time.clear()
-            self._capture_speaker.clear()
-
-    # --- PCM -> WAV conversion (for Whisper STT) ---
-
-    @staticmethod
-    def pcm_to_wav(pcm_data: bytes, output_path: str, src_rate: int = 48000, src_channels: int = 2):
-        """Convert raw PCM to 16kHz mono WAV via ffmpeg into *output_path* (not stdout: ffmpeg
-        can't seek a pipe, so piped WAV carries placeholder RIFF sizes strict readers misreport)."""
-        from hermes_cli._subprocess_compat import windows_hide_flags
-        subprocess.run(
-            [
-                resolve_ffmpeg_executable(), "-y", "-loglevel", "error", "-f", "s16le",
-                "-ar", str(src_rate), "-ac", str(src_channels), "-i", "pipe:0", "-ar", "16000",
-                "-ac", "1", output_path,
-            ],
-            input=pcm_data,
-            check=True,
-            timeout=10,
-            # Capture stderr so a failure's CalledProcessError carries ffmpeg's real message.
-            stderr=subprocess.PIPE,
-            creationflags=windows_hide_flags(),
-        )
 
 
 from plugins.platforms.discord.adapter_config_readers import (
@@ -1148,10 +646,13 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in {"true", "1", "yes", "on"}
 
 
-from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders
+from plugins.platforms.discord import adapter_message_text as _msg_text
+from plugins.platforms.discord.adapter_media import DiscordMediaMixin, collect_media_by_origin, files_not_the_senders, replied_files_for_turn
+from plugins.platforms.discord.mention_policy import allow_mentions_flags, allowed_mentions_payload
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
-    multipart as _multipart, post_paced as _post_paced, read_bytes_limited as _standalone_read_response_bytes_limited)
+    attachment_warnings, forum_result, multipart as _multipart, post_paced as _post_paced,
+    read_bytes_limited as _standalone_read_response_bytes_limited)
 from plugins.platforms.discord.adapter_opus import load_opus_codec
 from plugins.platforms.discord.adapter_authorization import DiscordAuthorizationMixin, is_automated_message
 from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
@@ -1159,7 +660,7 @@ from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
-from plugins.platforms.discord.voice.speaker import note_packet_speaker, packet_speaker
+from plugins.platforms.discord.voice.grok_voice import DiscordVoiceCallTransport
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 
@@ -1228,6 +729,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._voice_mixers: dict[int, Any] = {}  # guild_id -> VoiceMixer
         self._ambient_pcm_cache: Optional[bytes] = None  # decoded ambient bed
         self._voice_fx_cfg: dict[str, Any] = self._load_voice_fx_config()
+        # Grok Voice in voice channels (voice.grok_live.discord): per-guild sessions. The gateway
+        # sets the hand-off callback, called from session threads: (guild_id, name, call_id, args_json).
+        # Grok Voice: the gateway injects the session owner (gateway/voice_realtime/calls.py)
+        # into _voice_live_calls and drives it through this transport.
+        self.voice_call_transport = DiscordVoiceCallTransport(self)
+        self._voice_live_calls: Any = None
         # Threads the bot participated in (no @mention needed there); persisted across restarts.
         self._threads = ThreadParticipationTracker("discord")
         self._semantic_thread_renames = SemanticThreadRenames()
@@ -3452,7 +2959,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             duck_gain=float(self._voice_fx_cfg.get("duck_gain", 0.06)),
             speech_gain=float(self._voice_fx_cfg.get("speech_gain", 1.0)),
         )
-        ambient = await asyncio.to_thread(self._get_ambient_pcm)
+        # The ambient bed is a voice_fx extra. A mixer installed solely for
+        # realtime supervisor speech (voice_fx disabled) stays silent-idle.
+        ambient = None
+        if self._voice_fx_cfg.get("enabled"):
+            ambient = await asyncio.to_thread(self._get_ambient_pcm)
         if ambient:
             mixer.set_ambient(ambient)
 
@@ -3477,6 +2988,27 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             return b""
         return b"\x00" * (_voice_mixer_module().BYTES_PER_MS * lead_ms)
 
+    async def _speak_on_mixer(self, guild_id: int, mixer: Any, pcm: bytes, playback_timeout: float) -> None:
+        """Speak ``pcm`` over the ambient bed and wait for it to drain, with the receiver paused
+        throughout: the mixer output loops back through the user's speakers as fresh input, so an
+        ack or reply heard by the receiver would start another turn. Pauses nest (ack + reply)."""
+        receiver = self._voice_receivers.get(guild_id)
+        if receiver:
+            receiver.pause()
+        try:
+            mixer.play_speech(self._lead_silence_bytes() + pcm,
+                              gain=float(self._voice_fx_cfg.get("speech_gain", 1.0)))
+            wait_start = time.monotonic()
+            while mixer.speech_active:
+                if time.monotonic() - wait_start > playback_timeout:
+                    logger.warning("Mixer speech playback timed out after %.1fs", playback_timeout)
+                    mixer.stop_speech()
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            if receiver:
+                receiver.resume()
+
     async def play_ack_in_voice(self, guild_id: int, phrase: Optional[str] = None) -> bool:
         """Speak a short ack over the ambient bed (first tool call of a turn); no-op without mixer/acks."""
         if not self._voice_fx_cfg.get("ack_enabled"):
@@ -3488,11 +3020,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             import random
             phrases = self._voice_fx_cfg.get("ack_phrases") or _default_voice_ack_phrases()
             phrase = random.choice(phrases)
-        import uuid as _uuid
-        audio_path = os.path.join(
-            tempfile.gettempdir(), "hermes_voice", f"ack_{_uuid.uuid4().hex[:12]}.mp3",
-        )
-        os.makedirs(os.path.dirname(audio_path), exist_ok=True)
+        audio_path = build_auto_tts_output_path(self.platform)
         try:
             from tools.tts_tool import text_to_speech_tool
             result_json = await asyncio.to_thread(
@@ -3506,10 +3034,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             pcm = await asyncio.to_thread(decode_to_pcm, actual)
             if not pcm:
                 return False
-            mixer.play_speech(
-                self._lead_silence_bytes() + pcm,
-                gain=float(self._voice_fx_cfg.get("speech_gain", 1.0)),
-            )
+            await self._speak_on_mixer(guild_id, mixer, pcm, await self._playback_timeout_for_audio(actual))
             self._reset_voice_timeout(guild_id)
             return True
         except Exception as e:
@@ -3528,9 +3053,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         mixers = getattr(self, "_voice_mixers", None)
         return bool(mixers) and mixers.get(guild_id) is not None
 
+    def voice_realtime_session(self, guild_id: int):
+        """The guild's live Grok Voice session, or None."""
+        calls = getattr(self, "_voice_live_calls", None)
+        return calls.session(guild_id) if calls is not None else None
+
     async def join_voice_channel(self, channel, *, text_channel_id: int | None = None, source: dict | None = None) -> bool:
         """Join a voice channel; returns True on success. ``text_channel_id`` stores the
-        transcription-routing binding so programmatic joins work without ``/voice join``."""
+        transcription-routing binding so programmatic joins work without ``/voice join``.
+        A receiver that cannot start leaves the channel and raises: a bot that cannot hear
+        must not report that it joined and is listening."""
         if not self._client or not DISCORD_AVAILABLE:
             return False
         guild_id = channel.guild.id
@@ -3546,26 +3078,54 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             self._voice_clients[guild_id] = vc
             self._reset_voice_timeout(guild_id)
             self._bind_voice_text_channel(guild_id, text_channel_id, source)
+            receiver = VoiceReceiver(vc, allowed_user_ids=self._allowed_user_ids)
             try:
-                receiver = VoiceReceiver(vc, allowed_user_ids=self._allowed_user_ids)
                 receiver.start()
-                self._voice_receivers[guild_id] = receiver
-                self._voice_listen_tasks[guild_id] = asyncio.ensure_future(
-                    self._voice_listen_loop(guild_id)
-                )
             except Exception as e:
-                logger.warning("Voice receiver failed to start: %s", e)
+                logger.warning("Voice receiver failed to start (guild=%d): %s", guild_id, e)
+                # The guild lock is held, so leave_voice_channel cannot run; undo this join here.
+                receiver.stop()
+                self._voice_clients.pop(guild_id, None)
+                self._cancel_voice_timeout(guild_id)
+                self._voice_text_channels.pop(guild_id, None)
+                self._voice_sources.pop(guild_id, None)
+                await vc.disconnect(force=True)
+                raise
+            self._voice_receivers[guild_id] = receiver
+            self._voice_listen_tasks[guild_id] = asyncio.ensure_future(self._voice_listen_loop(guild_id))
+
+            # Grok Voice speaks through the mixer, so it forces a mixer install even with the
+            # voice_fx extras off (the ambient bed stays fx-gated).
+            calls = getattr(self, "_voice_live_calls", None)
+            rt_cfg = await asyncio.to_thread(calls.load_config) if calls is not None else None
+
             # Mixer is best-effort; failure falls back to one-shot FFmpegPCMAudio playback.
-            if getattr(self, "_voice_fx_cfg", {}).get("enabled"):
+            if getattr(self, "_voice_fx_cfg", {}).get("enabled") or rt_cfg is not None:
                 try:
                     await self._install_voice_mixer(guild_id, vc)
                 except Exception as e:
                     logger.warning("Voice mixer failed to start: %s", e)
+
+            if calls is not None and rt_cfg is not None and self._voice_receivers.get(guild_id) is not None:
+                if self._voice_mixers.get(guild_id) is None:
+                    # Without the mixer the voice has no output path: it would connect but be
+                    # inaudible. Keep the classic pipeline instead of a silently mute bot.
+                    logger.warning("Grok Voice needs the voice mixer, which is not installed (guild=%d); "
+                                   "using the classic voice pipeline instead", guild_id)
+                else:
+                    calls.start(guild_id, rt_cfg)
+
             return True
 
     async def leave_voice_channel(self, guild_id: int) -> None:
         """Disconnect from the voice channel in a guild."""
         async with self._voice_locks.setdefault(guild_id, asyncio.Lock()):
+            # Stop Grok Voice first (its mic bridge is fed by the receiver we are about to stop);
+            # stop() joins worker threads, so keep it off the event loop.
+            calls = getattr(self, "_voice_live_calls", None)
+            if calls is not None and calls.has_session(guild_id):
+                await asyncio.to_thread(calls.stop, guild_id)
+
             receiver = self._voice_receivers.pop(guild_id, None)
             pending_inputs = []
             if receiver:
@@ -3612,16 +3172,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 decode_to_pcm = _voice_mixer_module().decode_to_pcm
                 pcm = await asyncio.to_thread(decode_to_pcm, audio_path)
                 if pcm:
-                    speech_gain = float(self._voice_fx_cfg.get("speech_gain", 1.0))
-                    mixer.play_speech(self._lead_silence_bytes() + pcm, gain=speech_gain)
-                    # Block until speech drains so callers serialise replies; ambient keeps playing.
-                    wait_start = time.monotonic()
-                    while mixer.speech_active:
-                        if time.monotonic() - wait_start > playback_timeout:
-                            logger.warning("Mixer speech playback timed out after %.1fs", playback_timeout)
-                            mixer.stop_speech()
-                            break
-                        await asyncio.sleep(0.05)
+                    await self._speak_on_mixer(guild_id, mixer, pcm, playback_timeout)
                     return True
                 logger.warning("Mixer decode failed for %s; falling back to legacy playback", audio_path)
             # Legacy one-shot path: pause receiver while playing (echo prevention).
@@ -3756,7 +3307,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         last_keepalive = time.monotonic()
         try:
             while receiver._running:
-                await asyncio.sleep(0.2)
+                calls = getattr(self, "_voice_live_calls", None)
+                rt = calls if calls is not None and calls.has_session(guild_id) else None
+                if rt is not None and rt.session(guild_id) is None:
+                    # Reconnects exhausted: reclaim threads and fall back to the classic
+                    # silence-detection + STT path.
+                    await asyncio.to_thread(rt.stop, guild_id)
+                    rt = None
+                # Grok Voice streams continuously into server-side VAD, so it polls fast; the
+                # classic path only needs silence granularity.
+                await asyncio.sleep(0.05 if rt is not None else 0.2)
                 now = time.monotonic()
                 if now - last_keepalive >= self._KEEPALIVE_INTERVAL:
                     last_keepalive = now
@@ -3766,6 +3326,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                             vc._connection.send_packet(b'\xf8\xff\xfe')
                     except Exception:
                         pass
+
+                if rt is not None:
+                    self.voice_call_transport.feed(guild_id, receiver)
+                    continue
+
                 completed = receiver.check_silence()
                 # Each utterance keeps the binding it was collected under, not one set during an earlier STT.
                 captured_for = self._voice_text_channels.get(guild_id)
@@ -3791,11 +3356,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         try:
             await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
             from speech.transcription.transcriber import transcribe_audio
-            result = await asyncio.to_thread(transcribe_audio, wav_path)
+            result = await asyncio.to_thread(transcribe_audio, wav_path, hands_free=True)
             if not result.get("success"):
                 return
             transcript = result.get("transcript", "").strip()
-            if not transcript or is_whisper_hallucination(transcript):
+            if not transcript or is_whisper_hallucination(transcript, result.get("model")):
                 return
             logger.info("Voice input from user %d (%d chars)", user_id, len(transcript))
             if getattr(self, "_voice_text_channels", {}).get(guild_id) != captured_for:
@@ -4944,13 +4509,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         is_thread_channel = isinstance(channel, discord.Thread)
         has_unverified = False
         try:
-            def _keep(msg) -> Optional[str]:
+            def _keep(msg, starter: bool = False) -> Optional[str]:
                 """Format ``[name] content`` or None to skip; shared filter for both scans.
                 Does NOT enforce the self-message partition — callers decide where to stop."""
                 nonlocal has_unverified
                 if msg.type not in {discord.MessageType.default, discord.MessageType.reply}:
                     return None
-                content = getattr(msg, "clean_content", msg.content) or ""
+                # Our own embeds are pickers and prompts, not something we said.
+                content = _msg_text.message_text(msg, embeds=msg.author != self._client.user)
                 if (
                     str(getattr(msg, "id", "")) in self._nonconversational_messages
                     or _looks_like_nonconversational_history_message(content)
@@ -4958,7 +4524,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     return None
                 # DISCORD_ALLOW_BOTS: for history, "mentions" counts as "all" (context, not response).
                 is_bot_author = is_automated_message(msg)
-                if (is_bot_author and msg.author != self._client.user and not include_other_bots):
+                if (is_bot_author and msg.author != self._client.user and not include_other_bots and not starter):
                     return None
                 if not content and msg.attachments:
                     content = "(attachment)"
@@ -4985,10 +4551,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     if is_authorized is False:
                         trust_tag = "[unverified] "
                         has_unverified = True
-                return f"{trust_tag}[{name}] {content}"
+                # One line per message, uncut: a line break in it could otherwise pose as another author or a heading.
+                return f"{trust_tag}[{name}] {neutralize_untrusted_inline_text(content, max_chars=0)}"
             # ── Primary window: recent channel activity since the last bot turn ──
             collected: list[tuple[str, str]] = []  # (message_id, line)
             seen_ids: set = set()
+            warm = _after_obj is not None  # a cached window already starts after our last turn
             # oldest_first=False explicitly — discord.py 2.x flips the default to True when `after=`
             # is given, selecting the *earliest* N messages (see test_fetch_channel_context_cache_*).
             async for msg in channel.history(
@@ -5004,6 +4572,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     continue
                 # Partition point: our own conversational message (needed for cold start).
                 if msg.author == self._client.user:
+                    warm = True
                     break
                 line = _keep(msg)
                 if line is None:
@@ -5036,6 +4605,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     reply_collected.append((mid, line))
                     if mid:
                         seen_ids.add(mid)
+            # Newest-first here, so the thread starter lands on top after the reverse below.
+            collected.extend(await _msg_text.thread_starter_rows(
+                channel, _keep, is_thread=is_thread_channel, warm=warm, known=seen_ids | {str(before.id)}))
             if not collected and not reply_collected:
                 return ""
             # history is newest-first; reverse each window, reply context (older) first.
@@ -5373,13 +4945,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 logger.warning("[%s] %s failed: %s", self.name, fail_log, e)
             return SendResult(success=False, error=str(e))
 
-    # Payload lives in plain content: embeds can be invisible/detached on web/mobile. Properties, not
-    # class constants: the wording comes from the catalog for the language active at send time.
+    # Payload lives in plain content (embeds can be invisible on web/mobile). Properties: wording is read per send.
     @property
     def _EA_HEADER(self) -> str:
-        return (f"⚠️ **{t('gateway.exec_approval.header')}**\n\n"
-                f"{t('platform.discord.approval.question')}\n\n"
-                f"**{t('platform.discord.approval.requested_command_label')}**\n")
+        return (f"⚠️ **{ea_t('gateway.exec_approval.header')}**\n\n"
+                f"{ea_t('platform.discord.approval.question')}\n\n"
+                f"**{ea_t('platform.discord.approval.requested_command_label')}**\n")
 
     _EA_CODE_OPEN = "```bash\n"
     _EA_CODE_CLOSE = "\n```\n"
@@ -5425,7 +4996,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             if mention_content:
                 content = f"{mention_content}\n{content}"
             embed = discord.Embed(
-                title=_truncate_discord_component_text(f"⚠️ {t('gateway.exec_approval.header')}", _DISCORD_EMBED_TITLE_LIMIT),
+                title=_truncate_discord_component_text(f"⚠️ {ea_t('gateway.exec_approval.header')}", _DISCORD_EMBED_TITLE_LIMIT),
                 color=discord.Color.orange(),
             )
             send_kwargs: dict[str, Any] = {"content": content, "embed": embed, "view": view}
@@ -5699,15 +5270,17 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         raw_bytes = await self._read_attachment_bytes(att, media_type="document")
         if raw_bytes is not None:
             return raw_bytes
-        if not is_safe_url(att.url):
+        if not await asyncio.to_thread(is_safe_url, att.url):
             raise ValueError(f"Blocked unsafe attachment URL (SSRF protection): {att.url}")
         import aiohttp
         from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
+        from gateway.platforms.helpers import ssrf_checked_aiohttp_get
+        from utils.url_safety import create_ssrf_safe_aiohttp_session
         _proxy = resolve_proxy_url(platform_env_var="DISCORD_PROXY")
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
-        async with aiohttp.ClientSession(**_sess_kw) as session:
-            async with session.get(
-                att.url, timeout=aiohttp.ClientTimeout(total=30), **_req_kw,
+        async with create_ssrf_safe_aiohttp_session(**_sess_kw) as session:
+            async with ssrf_checked_aiohttp_get(
+                session, att.url, first_hop_vetted=True, timeout=aiohttp.ClientTimeout(total=30), **_req_kw,
             ) as resp:
                 if resp.status != 200:
                     raise Exception(f"HTTP {resp.status}")
@@ -5856,19 +5429,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             parent_channel_id = self._get_parent_channel_id(message.channel)
         is_voice_linked_channel = False
         # Save stripped text now: create_thread() can clobber message.content (breaks /command detection).
-        raw_content = message.content.strip()
+        # A forward's or an alert's text is someone else's: it never acts as a command or answers a prompt.
+        borrowed_text = _msg_text.borrowed_text(message)
+        raw_content = borrowed_text or message.content.strip()
         normalized_content = raw_content
         mention_prefix = False
-        snapshot_attachments = []
-        if hasattr(message, "message_snapshots") and message.message_snapshots:
-            snapshot_text_parts = []
-            for snap in message.message_snapshots:
-                if getattr(snap, "content", None):
-                    snapshot_text_parts.append(snap.content.strip())
-                snapshot_attachments.extend(getattr(snap, "attachments", []) or [])
-            if snapshot_text_parts and not raw_content:
-                raw_content = "\n".join(snapshot_text_parts)
-                normalized_content = raw_content
         if self._self_is_explicitly_mentioned(message):
             mention_prefix = True
             if self._client.user:
@@ -5949,12 +5514,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                             notify_error,
                         )
                     return False
-        reference = getattr(message, "reference", None)
-        resolved_reference = getattr(reference, "resolved", None) if reference else None
-        referenced_attachments = list(getattr(resolved_reference, "attachments", None) or [])
-        others_files = files_not_the_senders(message, resolved_reference, snapshot_attachments, referenced_attachments)
-        all_attachments = list(message.attachments) + snapshot_attachments + referenced_attachments
-        if normalized_content.startswith("/"):
+        referenced = await _msg_text.replied_message(message)
+        referenced_attachments, replied_to_self = replied_files_for_turn(self._client, referenced)
+        forwarded_files, quoted_forward = _msg_text.snapshot_attachments(message), _msg_text.quoted_forward_files(referenced)
+        others_files = files_not_the_senders(message, referenced, forwarded_files + quoted_forward, referenced_attachments)
+        quoted_files = quoted_forward + referenced_attachments
+        all_attachments = list(message.attachments) + forwarded_files + quoted_files
+        if normalized_content.startswith("/") and not borrowed_text:
             msg_type = MessageType.COMMAND
         elif all_attachments:
             msg_type = self._attachment_message_type(all_attachments[0])
@@ -5994,8 +5560,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 or self._derive_auto_thread_name(message.content or "")
             ) if auto_threaded_channel is not None else None,
         )
-        media_urls, media_types, media_text_inlined, pending_text_injection = await self._collect_attachment_media(
-            all_attachments, others_files)
+        media_urls, media_types, media_text_inlined, pending_text_injection, media_origin = await collect_media_by_origin(
+            self._collect_attachment_media, message, forwarded_files, quoted_files, others_files)
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
         # ── History backfill ─────────────────────────────────────────
         # With require_mention, messages between bot turns never reach the transcript; fetch
@@ -6007,7 +5573,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             # Backfill on a gap: mention-gated channels, any thread (processing/restart gaps), any
             # reply (hydrate context around the referenced message). DMs/fresh auto-threads: nothing.
             _has_mention_gap = require_mention and not is_free_channel and not in_bot_thread
-            _is_reply = message.reference is not None
+            _is_reply = _msg_text.is_reply(message)
             if (_has_mention_gap or is_thread or _is_reply) and auto_threaded_channel is None:
                 _backfill_text = await self._fetch_channel_context(
                     message.channel, before=message,
@@ -6031,19 +5597,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         _chan_id = str(getattr(_chan, "id", ""))
         _skills = self._resolve_channel_skills(_chan_id, _parent_id or None)
         _channel_prompt = self._resolve_channel_prompt(_chan_id, _parent_id or None)
-        reply_to_id = None
-        reply_to_text = None
-        if message.reference:
-            reply_to_id = str(message.reference.message_id)
-            if message.reference.resolved:
-                reply_to_text = getattr(message.reference.resolved, "content", None) or None
+        reply_to_id = str(message.reference.message_id) if _msg_text.is_reply(message) else None
+        reply_to_text = _msg_text.message_text(referenced, clean=False) or None
         event = MessageEvent(
             text=event_text, message_type=msg_type, source=source, raw_message=message,
             message_id=str(message.id), media_urls=media_urls, media_types=media_types,
-            media_text_inlined=media_text_inlined,
+            media_text_inlined=media_text_inlined, media_origin=media_origin, typed_text="" if borrowed_text else normalized_content,
             reply_to_message_id=reply_to_id, reply_to_text=reply_to_text,
+            reply_to_is_own_message=replied_to_self,
             timestamp=message.created_at, auto_skill=_skills, channel_prompt=_channel_prompt,
-            channel_context=_channel_context,
+            channel_context=_channel_context, allow_gateway_control=not (borrowed_text or _msg_text.snapshot_attachments(message)),
         )
         if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
             event._bot_tag_debounce = True  # type: ignore[attr-defined]
@@ -6617,7 +6180,7 @@ def _define_discord_view_classes() -> None:
             # Don't pop: the gateway text-intercept needs the entry until the user types.
             try:
                 from approval.clarify_gateway import mark_awaiting_text
-                mark_awaiting_text(self.clarify_id)
+                mark_awaiting_text(self.clarify_id, literal=True)
             except Exception as exc:
                 logger.warning("Discord clarify mark_awaiting_text failed (id=%s): %s", self.clarify_id, exc)
             display_name = getattr(getattr(interaction, "user", None), "display_name", "user")
@@ -6753,6 +6316,9 @@ async def _standalone_send(
         json_headers = {**auth_headers, "Content-Type": "application/json"}
         media_files = media_files or []
         warnings = []
+        # Same mention policy as the live client (#115011): REST sends parse every mention when the
+        # key is absent, so a cron/hermes-send ``@everyone`` would ping the whole server.
+        mentions = allowed_mentions_payload(getattr(pconfig, "extra", None))
         if thread_id:
             url = _rest_url(f"channels/{thread_id}/messages")
         else:
@@ -6774,7 +6340,8 @@ async def _standalone_send(
                             {"id": str(idx), "filename": os.path.basename(path)}
                             for idx, path in enumerate(valid_media)
                         ]
-                        starter_message = {"content": (caption or message), "attachments": attachments_meta}
+                        starter_message = {"content": (caption or message), "attachments": attachments_meta,
+                                           "allowed_mentions": mentions}
                         try:
                             files = [(f"files[{idx}]", path, os.path.basename(path))
                                      for idx, path in enumerate(valid_media)]
@@ -6788,23 +6355,17 @@ async def _standalone_send(
                         # No media: JSON POST creates the thread with the text starter.
                         data, err = await _post_paced(
                             session, thread_url, _standalone_response_json_or_error, "Discord forum thread creation error",
-                            headers=json_headers, json={"name": thread_name, "message": {"content": message}}, **_req_kw)
+                            headers=json_headers, json={"name": thread_name, "message": {"content": message,
+                                                                                        "allowed_mentions": mentions}}, **_req_kw)
                     if err:  # paced: a 429 waits retry_after and retries instead of dropping the post
                         return err
-                thread_id_created = data.get("id")
-                starter_msg_id = (data.get("message") or {}).get("id", thread_id_created)
-                result = {
-                    "success": True, "platform": "discord", "chat_id": chat_id,
-                    "thread_id": thread_id_created, "message_id": starter_msg_id,
-                }
-                if warnings:
-                    result["warnings"] = warnings
-                return result
+                return forum_result(data, chat_id, len(valid_media), warnings)
             url = _rest_url(f"channels/{chat_id}/messages")
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), **_sess_kw) as session:
             if message.strip() or not media_files:
                 last_data, err = await _post_paced(session, url, _standalone_response_json_or_error, "Discord API error",
-                                                   headers=json_headers, json={"content": message}, **_req_kw)
+                                                   headers=json_headers, json={"content": message,
+                                                                               "allowed_mentions": mentions}, **_req_kw)
                 if err:  # paced: a 429 waits retry_after and retries, so a long split never floods (#152012)
                     return err
             # One multipart upload per file; a MEDIA:<path> caption rides as the attachment message's
@@ -6817,14 +6378,14 @@ async def _standalone_send(
                         try:
                             data, err = await _post_paced(session, url, _standalone_response_json_or_error,
                                                           "Discord API error", headers=json_headers,
-                                                          json={"content": caption}, **_req_kw)
+                                                          json={"content": caption, "allowed_mentions": mentions}, **_req_kw)
                             if not err:
                                 last_data, caption_pending = data, False
                         except Exception:
                             logger.warning("Discord caption-fallback send failed for missing media")
                     continue
                 try:
-                    payload = {"content": caption} if caption_pending else None
+                    payload = {"content": caption, "allowed_mentions": mentions} if caption_pending else None
                     caption_pending = False
                     files = [("files[0]", media_path, os.path.basename(media_path))]
                     data, err = await _post_paced(session, url, _standalone_response_json_or_error, "Discord API error",
@@ -6834,6 +6395,7 @@ async def _standalone_send(
                         logger.error(warning)
                         warnings.append(warning)
                         continue
+                    warnings.extend(attachment_warnings(data, 1))
                     last_data = data
                 except Exception as e:
                     warning = send_error(f"Failed to send media {media_path}: {describe_proxy_error(e, _proxy) or e}")["error"]

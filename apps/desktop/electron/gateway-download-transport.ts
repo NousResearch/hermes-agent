@@ -14,9 +14,11 @@ export async function downloadViaTokenToFile(url, token, ctx, finalizeGatewayDow
     throw new Error(`Unsupported Hermes backend URL protocol: ${parsed.protocol}`)
   }
 
-  const res: http.IncomingMessage = await withRetry(async () => {
+  const method = options.method ?? 'GET'
+
+  const res: http.IncomingMessage = await withRetry(async requestState => {
     const headers = options.gatewayDescriptor
-      ? await nativeGatewayHttpHeaders(options.gatewayDescriptor, url)
+      ? await nativeGatewayHttpHeaders(options.gatewayDescriptor, url, undefined, method)
       : options.bearer ? { Authorization: `Bearer ${options.bearer}` } : { 'X-Hermes-Session-Token': token }
 
     return new Promise<http.IncomingMessage>((resolve, reject) => {
@@ -24,7 +26,8 @@ export async function downloadViaTokenToFile(url, token, ctx, finalizeGatewayDow
       const timeoutMs = resolveTimeoutMs(options.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
       const req = client.request(parsed, {
-        agent: downloadAgentFor(parsed.protocol), method: 'GET', headers
+        agent: downloadAgentFor(parsed.protocol), method,
+        headers: options.body === undefined ? headers : { ...headers, 'Content-Type': 'application/json' }
       }, response => {
         req.setTimeout(0)
         resolve(response)
@@ -32,9 +35,10 @@ export async function downloadViaTokenToFile(url, token, ctx, finalizeGatewayDow
 
       req.on('error', reject)
       req.setTimeout(timeoutMs, () => req.destroy(new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`)))
-      req.end()
+      requestState.bodySent = true
+      req.end(options.body)
     })
-  }, { method: 'GET' })
+  }, { method })
 
   // Node does not follow redirects: never send a one-use grant to a new target.
   if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400) {

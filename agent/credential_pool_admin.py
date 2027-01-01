@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any, Optional, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from agent.credential_pool import PooledCredential
+    from agent.credential_pool import CredentialPool, PooledCredential
 
 
 def _cleared_status_copy(entry: PooledCredential) -> PooledCredential:
@@ -15,6 +15,7 @@ def _cleared_status_copy(entry: PooledCredential) -> PooledCredential:
     # The reset marker lets a live pool in another process tell "reset after my cooldown" from
     # "never had a status" — both read as bare None on disk (#89415).
     return replace(entry, **_CLEAR_STATUS, model_cooldowns=None, model_cooldown_kinds=None,
+                   model_cooldown_provider_dated=None,
                    status_cleared_at=time.time(),
                    extra={k: v for k, v in entry.extra.items() if k != "failure_reason"})
 
@@ -34,6 +35,18 @@ class CredentialPoolAdminMixin:
             self._replace_entry(entry, cleared)
             self._persist(status_cleared_ids=[cleared.id])
             return cleared
+
+    def set_extra(self: CredentialPool, credential_id: str, **values: Any) -> Optional[PooledCredential]:
+        """Merge ``values`` into the target's ``extra`` and persist; None when no row has that id."""
+        with self._lock:
+            entry = self._find(lambda e: e.id == credential_id)
+            if entry is None:
+                return None
+            updated = replace(entry, extra={**entry.extra, **values})
+            self._replace_entry(entry, updated)
+            self._persist()
+            return updated
+
     def reset_statuses(self) -> int:
         """Clear exhaustion state on every entry. Returns how many were cleared.
 
@@ -171,6 +184,7 @@ class CredentialPoolAdminMixin:
                 )
                 self._persisted_token_pairs = auth_mod._token_pairs_by_id(written)
                 self._borrowed_root_ids = set()
+                self._lent_ids = frozenset()
             else:
                 self._persist()
             # Callers print "Added" on return; a row the store did not keep

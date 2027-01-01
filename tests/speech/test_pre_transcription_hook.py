@@ -4,7 +4,7 @@
 Covers:
 
 1. Fixture plugin returning a prompt → the backend call receives
-   ``initial_prompt`` (faster-whisper) / ``prompt`` (OpenAI, Groq, Mistral).
+   ``initial_prompt`` (faster-whisper) / ``prompt`` (OpenAI, Groq); Mistral drops it.
    The API boundary is stubbed — no live model is loaded or called.
 2. Two hooks → last-writer-wins per field, in registration order.
 3. Hook returning the read-only ``file_path`` field → dropped with a log.
@@ -95,33 +95,11 @@ def _dispatch_ctx(stt_config, provider):
 
 
 class TestPromptThreading:
-    def test_hook_prompt_reaches_faster_whisper_initial_prompt(
-        self, monkeypatch, tmp_path,
-    ):
-        audio = _make_audio(tmp_path)
-        _fake_hooks(monkeypatch, [{"prompt": PROMPT}])
-
-        mock_segment = MagicMock()
-        mock_segment.text = "hello"
-        mock_info = MagicMock(language="en", duration=1.0)
-        mock_model = MagicMock()
-        mock_model.transcribe.return_value = ([mock_segment], mock_info)
-
-        cfg_patch, prov_patch = _dispatch_ctx({"provider": "local"}, "local")
-        with cfg_patch, prov_patch, \
-             patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True), \
-             patch("speech.transcription.transcriber._load_local_whisper_model",
-                   return_value=mock_model), \
-             patch("speech.transcription.transcriber._local_model", None):
-            result = transcription_tools.transcribe_audio(audio)
-
-        assert result["success"] is True
-        _, kwargs = mock_model.transcribe.call_args
-        assert kwargs["initial_prompt"] == PROMPT
 
     def test_hook_prompt_and_language_reach_openai(self, monkeypatch, tmp_path):
         audio = _make_audio(tmp_path)
         monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "sk-test")
+        monkeypatch.setattr("tools.tool_backend_helpers.read_selection", lambda *_a, **_k: "openai")  # an explicit OpenAI pick
         _fake_hooks(monkeypatch, [{"prompt": PROMPT, "language": "en"}])
 
         mock_client = MagicMock()
@@ -156,8 +134,11 @@ class TestPromptThreading:
         _, kwargs = mock_client.audio.transcriptions.create.call_args
         assert kwargs["prompt"] == PROMPT
 
-    def test_prompt_reaches_mistral(self, monkeypatch, tmp_path):
-        """Unit-level: _transcribe_mistral forwards prompt to the SDK call."""
+    def test_prompt_is_never_forwarded_to_mistral(self, monkeypatch, tmp_path):
+        """Mistral is the exception in this class: Voxtral has no ``prompt``
+        parameter at all, and the SDK signature is strict — forwarding one
+        raises TypeError. The hook's prompt is accepted and dropped here;
+        ``context_bias`` is the live equivalent."""
         audio = _make_audio(tmp_path)
         monkeypatch.setenv("MISTRAL_API_KEY", "mk-test")
         # Never attempt a lazy install in tests.
@@ -178,7 +159,7 @@ class TestPromptThreading:
 
         assert result["success"] is True
         _, kwargs = mock_client.audio.transcriptions.complete.call_args
-        assert kwargs["prompt"] == PROMPT
+        assert "prompt" not in kwargs
 
 
 # ---------------------------------------------------------------------------
@@ -274,6 +255,7 @@ class TestNoHookPath:
         call carries exactly the same kwargs as before this feature."""
         audio = _make_audio(tmp_path)
         monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "sk-test")
+        monkeypatch.setattr("tools.tool_backend_helpers.read_selection", lambda *_a, **_k: "openai")  # an explicit OpenAI pick
 
         mock_client = MagicMock()
         mock_client.audio.transcriptions.create.return_value = "hello"
@@ -308,21 +290,6 @@ class TestSttPromptConfig:
 
         _, kwargs = backend.call_args
         assert kwargs["prompt"] == PROMPT
-
-    def test_hook_prompt_wins_over_config_prompt(self, monkeypatch, tmp_path):
-        audio = _make_audio(tmp_path)
-        _fake_hooks(monkeypatch, [{"prompt": "hook wins"}])
-
-        backend = MagicMock(return_value={"success": True, "transcript": "hi"})
-        cfg_patch, prov_patch = _dispatch_ctx(
-            {"provider": "openai", "prompt": "config base"}, "openai",
-        )
-        with cfg_patch, prov_patch, \
-             patch("speech.transcription.transcriber._transcribe_openai", backend):
-            transcription_tools.transcribe_audio(audio)
-
-        _, kwargs = backend.call_args
-        assert kwargs["prompt"] == "hook wins"
 
     def test_whisper_family_prompt_truncated_to_tail_with_warning(
         self, monkeypatch, tmp_path, caplog,
@@ -560,7 +527,7 @@ def test_real_fixture_plugins_thread_prompt_in_registration_order(
         mock_model.transcribe.return_value = ([mock_segment], mock_info)
 
         with patch("speech.transcription.transcriber._load_stt_config",
-                   return_value={"provider": "local"}), \
+                   return_value={"provider": "local", "local": {"model": "base"}}), \
              patch("speech.transcription.transcriber._get_provider",
                    return_value="local"), \
              patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True), \

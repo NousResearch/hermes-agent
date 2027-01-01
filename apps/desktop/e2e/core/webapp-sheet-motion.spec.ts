@@ -375,7 +375,7 @@ async function openFirstRoutineDetail(page: Page) {
     window.location.hash = '#/cron'
   })
 
-  const editButton = page.getByRole('button', { name: 'Edit' })
+  const editButton = page.getByRole('button', { exact: true, name: 'Edit routine' })
   const firstRoutineRow = page.locator('.routines-row').first()
 
   await expect(editButton.or(firstRoutineRow)).toBeVisible({ timeout: 20_000 })

@@ -114,6 +114,19 @@ def test_env_lookup_reads_hermes_dotenv(tmp_path, monkeypatch):
     assert mod._info_url() == "https://api.hyperliquid-testnet.xyz/info"
 
 
+def test_env_lookup_reads_a_value_hermes_wrote_in_single_quotes(tmp_path, monkeypatch):
+    from hermes_cli.config import save_env_value
+
+    mod = load_module()
+    url = "https://hl.example/info?key=a1&net=main"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    save_env_value("HYPERLIQUID_API_URL", url)
+    monkeypatch.delenv("HYPERLIQUID_API_URL")
+
+    assert mod._env_lookup("HYPERLIQUID_API_URL") == url
+
+
 def test_user_dotenv_overrides_project_dotenv(tmp_path, monkeypatch):
     mod = load_module()
     project_dir = tmp_path / "project"

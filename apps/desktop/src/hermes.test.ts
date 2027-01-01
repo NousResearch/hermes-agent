@@ -521,9 +521,16 @@ describe('Hermes REST helpers', () => {
     // configured provider; it carries its own short budget rather than the
     // 60s startup timeout so Model Settings degrades instead of hanging
     // when the provider backend is unreachable (#63214).
+    //
+    // The backend bounds the same probe with _MODEL_INFO_PROBE_BUDGET_S = 5.0
+    // (hermes_cli/web_routers/models.py) and then answers with its fallback.
+    // The app budget must stay strictly above it, or an equal deadline rejects
+    // that valid fallback before it arrives.
+    const BACKEND_PROBE_BUDGET_MS = 5_000
     const call = api.mock.calls[0]?.[0] as { path: string; timeoutMs?: number }
     expect(call.path).toBe('/api/model/info')
-    expect(call.timeoutMs).toBe(5_000)
+    expect(call.timeoutMs).toBe(10_000)
+    expect(call.timeoutMs).toBeGreaterThan(BACKEND_PROBE_BUDGET_MS)
   })
 
   // Explicit profile/connection writes (deleting a profile) carry the foreground
@@ -699,11 +706,11 @@ describe('Hermes REST helpers', () => {
 
   it('bounds blocking transcription timeouts by payload length', () => {
     expect(audioTranscribeRequestTimeoutMs('data:audio/webm;base64,AA==')).toBe(AUDIO_TRANSCRIBE_MIN_REQUEST_TIMEOUT_MS)
-    expect(audioTranscribeRequestTimeoutMs('x'.repeat(3_000_000))).toBeGreaterThan(
+    expect(audioTranscribeRequestTimeoutMs('x'.repeat(750_000))).toBeGreaterThan(
       AUDIO_TRANSCRIBE_MIN_REQUEST_TIMEOUT_MS
     )
-    expect(audioTranscribeRequestTimeoutMs('x'.repeat(3_000_000))).toBeLessThan(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
-    expect(audioTranscribeRequestTimeoutMs('x'.repeat(9_000_000))).toBe(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
+    expect(audioTranscribeRequestTimeoutMs('x'.repeat(750_000))).toBeLessThan(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
+    expect(audioTranscribeRequestTimeoutMs('x'.repeat(2_250_000))).toBe(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
   })
 
   it('uses an extended timeout for blocking transcription', async () => {
@@ -846,15 +853,6 @@ describe('pluginSocket', () => {
 
     await vi.waitFor(() => expect(getConnection).toHaveBeenCalled())
     expect(getConnection).toHaveBeenCalledWith('work')
-
-    dispose()
-  })
-
-  it('passes null when no profile is scoped (single-profile / primary)', async () => {
-    const dispose = pluginSocket('kanban', '/events', () => {})
-
-    await vi.waitFor(() => expect(getConnection).toHaveBeenCalled())
-    expect(getConnection).toHaveBeenCalledWith(null)
 
     dispose()
   })

@@ -10,8 +10,9 @@ import type { EnvVarInfo } from '@/types/hermes'
 
 import { asText, includesQuery, redactedValue, withoutKey } from './helpers'
 import { Pill } from './primitives'
-import { useSettingsRequestScope } from './profile-scope'
+import { useCredentialScope } from './profile-scope'
 import type { EnvRowProps } from './types'
+import { useUnsavedProviderEdits } from './unsaved-provider-edits'
 
 // Shared filter used by every credential surface (Providers + Keys pages):
 // category gate first, then a free-text match across key name + description.
@@ -48,8 +49,11 @@ export function SettingsCategoryHeading({ count, icon: Icon, title }: CategoryHe
 // scope); undefined keeps the app-wide active profile. Request-shaped on
 // purpose: the API helpers treat an explicit `null` as "target the
 // primary/default backend", which is never what a settings page means.
-export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials {
-  const profile = useSettingsRequestScope(requestedProfile)
+export function useEnvCredentials(
+  requestedProfile?: string,
+  { onCredentialsChanged }: UseEnvCredentialsOptions = {}
+): UseEnvCredentials {
+  const profile = useCredentialScope(requestedProfile)
   const { t } = useI18n()
   const credentials = t.settings.credentials
   const toolsets = t.settings.toolsets
@@ -63,6 +67,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   // session. Tracked by name, not `is_set` — a stored `NAME=` with an empty value is unset yet
   // still exists and must stay listed.
   const [drafts, setDrafts] = useState<ReadonlySet<string>>(() => new Set())
+  useUnsavedProviderEdits(Object.values(edits).some(value => value.trim() !== ''))
   const [scopeToken, setScopeToken] = useState({ closed: false })
   // Per-key write counter: a reveal that resolves after a later save, removal or hide of the same
   // key would otherwise repaint the old (or deleted) value.
@@ -119,9 +124,23 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   }
 
   // Settings search caches its own GET /api/env; custom keys enter and leave it on every write.
-  function invalidateEnvConsumers() {
+  function invalidateEnvConsumers(requested: { closed: boolean }) {
     void queryClient.invalidateQueries({ queryKey: ['model-options'] })
     void queryClient.invalidateQueries({ queryKey: ['desktop-settings-search-env-vars'] })
+    // Env-backed account cards read their `logged_in` from the OAuth provider list. Re-read it
+    // here so Keys → Accounts never shows the state from before the key was saved. A failed
+    // refresh must never turn a successful write into an error toast. A write that landed after
+    // the target profile changed belongs to the previous profile: re-reading the accounts list
+    // then would repaint the new profile's cards from the old profile's write.
+    if (requested.closed) {
+      return
+    }
+
+    try {
+      void Promise.resolve(onCredentialsChanged?.()).catch(() => undefined)
+    } catch {
+      // The write already succeeded; the next mount re-reads the accounts list.
+    }
   }
 
   function markDraft(key: string, draft: boolean) {
@@ -168,7 +187,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
         clearLocalState(key, editKey)
       }
 
-      invalidateEnvConsumers()
+      invalidateEnvConsumers(requested)
       notify({ kind: 'success', title: toolsets.savedTitle, message: toolsets.savedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedSave(key))
@@ -200,7 +219,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
         clearLocalState(key)
       }
 
-      invalidateEnvConsumers()
+      invalidateEnvConsumers(requested)
       notify({ kind: 'success', message: toolsets.savedMessage(key), title: toolsets.savedTitle })
 
       return { ok: true }
@@ -266,7 +285,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
         clearLocalState(key, editKey)
       }
 
-      invalidateEnvConsumers()
+      invalidateEnvConsumers(requested)
       notify({ kind: 'success', title: toolsets.removedTitle, message: toolsets.removedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedRemove(key))
@@ -333,6 +352,11 @@ interface CategoryHeadingProps {
   count?: string
   icon: IconComponent
   title: string
+}
+
+interface UseEnvCredentialsOptions {
+  /** Re-read state that derives from env credentials (provider/account cards) after a write. */
+  onCredentialsChanged?: () => Promise<void> | void
 }
 
 interface UseEnvCredentials {

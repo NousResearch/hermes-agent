@@ -1,5 +1,5 @@
-import { atom, Button } from '@hermes/plugin-sdk'
-import { type ReactNode, useLayoutEffect, useRef } from 'react'
+import { atom, Button, host } from '@hermes/plugin-sdk'
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { canonicalApprovalPreview } from './canonical-group-approval'
 import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod } from './canonical-group-capabilities'
@@ -48,6 +48,34 @@ export function holdCanonicalRoomLive(binding: CanonicalGroupRoute & { roomId: s
       $canonicalRoomLive.set(open)
     }
   }
+}
+
+/** Tells the app what this open room needs: its live state for the row in the Bots list, dropped once
+ *  the room closes, and each approval that is new here, so a page expanded over the room gives the
+ *  layout back. A room is read again and again, so a request signals once. */
+export function useCanonicalRoomAttention(
+  binding: CanonicalGroupRoute & { roomId: string },
+  paneId: string | undefined,
+  pending: CanonicalPendingAction[] | undefined,
+  live: CanonicalRoomLive
+): void {
+  const signalled = useRef(new Set<string>())
+
+  useEffect(() => holdCanonicalRoomLive(binding), [binding])
+  useEffect(() => publishCanonicalRoomLive(binding, live))
+
+  useEffect(() => {
+    const seen = signalled.current.size
+
+    for (const { execution_generation, kind, member_id, request_id, task_id } of pending ?? []) {
+      if (kind === 'approval') {
+        signalled.current.add(JSON.stringify([member_id, task_id, execution_generation, request_id]))
+      }
+    }
+
+    // Absent on an older desktop.
+    if (paneId && signalled.current.size > seen) {host.paneNeedsUser?.(paneId)}
+  }, [paneId, pending])
 }
 
 /** Keep a log scrolled to its newest entry unless the reader scrolled up. Follows the content's size, so
@@ -149,11 +177,11 @@ export function CanonicalPendingCard({ action, avatar, busy, labels, methods, na
     <div className="grid min-w-0 flex-1 gap-1.5">
       <p className="text-xs text-foreground">{copy ? fill(labels[copy], { name }) : name}</p>
       {approval && <CanonicalApprovalDetails action={action} labels={labels} />}
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap justify-end gap-1.5">
         {offered && action.kind === 'discard' && <Button disabled={busy} onClick={onDiscard} size="sm" variant="secondary">{labels.discard}</Button>}
         {offered && action.kind === 'retry' && <Button disabled={busy} onClick={() => void onAct({ ...action })} size="sm" variant="secondary">{labels.retry}</Button>}
-        {offered && reviewable && choices.includes('once') && <Button disabled={busy} onClick={() => void onAct({ ...action }, 'once')} size="sm">{labels.allowOnce}</Button>}
         {denyOffered && choices.includes('deny') && <Button disabled={busy} onClick={() => void onAct({ ...action }, 'deny')} size="sm" variant="secondary">{labels.deny}</Button>}
+        {offered && reviewable && choices.includes('once') && <Button disabled={busy} onClick={() => void onAct({ ...action }, 'once')} size="sm">{labels.allowOnce}</Button>}
         {approval && !reviewable && <Button disabled={busy} onClick={onRefresh} size="sm" variant="secondary">{labels.refresh}</Button>}
       </div>
     </div>

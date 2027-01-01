@@ -17,7 +17,7 @@ from gateway.turn_context import TurnContext
 from hermes_cli.auth import AuthError
 from tests.gateway.test_pre_agent_fallback_notice import _RecordingAgent, _runner_with_real_runtime_resolution
 
-_FALLBACK = {"provider": "anthropic", "model": "claude-sonnet-5", "api_key": "k", "base_url": "u"}
+_FALLBACK = {"provider": "anthropic", "model": "claude-sonnet-5", "api_key": "backup-key", "base_url": "u"}
 
 
 def _primary_auth_fails(**kw):
@@ -167,26 +167,6 @@ class _AgentWithRoute(_RecordingAgent):
         self.base_url = kwargs.get("base_url")
 
 
-def test_a_route_swapped_to_another_endpoint_of_the_same_provider_drops_the_primary_failure():
-    """``/model --once`` keeps the backup's provider slug (``anthropic``) but moves the turn to another
-    endpoint: that endpoint is not the backup the failure names, so its failure is its own."""
-    runner = _runner_with_real_runtime_resolution()
-
-    def once_to_another_endpoint(_turn, _policy, model, runtime_kwargs):
-        return model, {**runtime_kwargs, "base_url": "https://other-gateway.test/v1", "api_key": "k2"}
-
-    agent = _run(runner, _ctx(_AgentWithRoute),
-                 patch("gateway.session_cli_turn.one_turn_route", side_effect=once_to_another_endpoint))
-    assert (agent.provider, agent.base_url) == ("anthropic", "https://other-gateway.test/v1")
-    assert agent._primary_auth_failure is None
-
-
-def test_the_backup_endpoint_that_runs_keeps_the_primary_failure():
-    agent = _run(_runner_with_real_runtime_resolution(), _ctx(_AgentWithRoute))
-    assert (agent.provider, agent.base_url) == ("anthropic", "u")
-    assert agent._primary_auth_failure is not None
-
-
 def test_a_different_account_on_the_backup_endpoint_does_not_inherit_the_primary_login_failure():
     """An explicit route can replace the backup API key without changing provider or URL.
 
@@ -196,7 +176,7 @@ def test_a_different_account_on_the_backup_endpoint_does_not_inherit_the_primary
     runner = _runner_with_real_runtime_resolution()
 
     def once_to_another_account(_turn, _policy, model, runtime_kwargs):
-        assert runtime_kwargs["api_key"] == "k"
+        assert runtime_kwargs["api_key"] == "backup-key"
         return model, {**runtime_kwargs, "api_key": "another-account-key"}
 
     agent = _run(runner, _ctx(_AgentWithRoute),

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $voiceSilenceMs } from '@/store/voice-prefs'
+import { fakeSharedMic } from '@/test/fake-shared-mic'
 
 import {
   bargeInTriggerLevels,
@@ -433,5 +434,185 @@ describe('barge capture on the audio clock', () => {
     await flushMicrotasks()
 
     expect(onUtterance).not.toHaveBeenCalled()
+  })
+})
+
+describe('monitorSpeechDuringPlayback — shared conversation mic', () => {
+  async function msToTrip(echoCancellation: boolean) {
+    const shared = fakeSharedMic({ audioTimeMs: () => captureClock, echoCancellation })
+    const getUserMedia = vi.spyOn(navigator.mediaDevices, 'getUserMedia')
+    let playing = false
+    const onSpeech = vi.fn()
+    const stop = monitorSpeechDuringPlayback({ isPlaying: () => playing, mic: shared.mic, onSpeech })
+
+    const feed = (ms: number, level: number) => {
+      for (let elapsed = 0; elapsed < ms; elapsed += 16) {
+        now += 16
+        captureClock = now
+        shared.emitLevel(level, now)
+      }
+    }
+
+    await flushMicrotasks()
+    feed(600, 0) // calibrate the quiet floor
+    playing = true
+    feed(700, 0) // past the playback-onset grace window
+    let speech = 0
+
+    while (!onSpeech.mock.calls.length && speech < 1_000) {
+      feed(16, 0.4)
+      speech += 16
+    }
+
+    stop()
+    expect(getUserMedia).not.toHaveBeenCalled()
+    expect(shared.mic.release).not.toHaveBeenCalled()
+
+    return speech
+  }
+
+  it('over speakers the reply’s own echo only mutes it for a moment, and a user who goes on talking barges in', async () => {
+    const shared = fakeSharedMic()
+    const onSpeech = vi.fn()
+    const onDoubt = vi.fn()
+    const silenced: boolean[] = []
+    let clock = 0
+
+    const levels = (level: number, ms: number) => {
+      for (let at = 0; at < ms; at += 20) {
+        clock += 20
+        shared.emitLevel(level, clock)
+      }
+    }
+
+    const arm = () => {
+      const stop = monitorSpeechDuringPlayback({
+        isPlaying: () => true,
+        mic: { ...shared.mic, audioTimeMs: () => clock },
+        onDoubt,
+        onSpeech,
+        onUtterance: vi.fn(),
+        silencePlayback: next => silenced.push(next)
+      })
+
+      // Both captures carry the reply: there is an echo path.
+      shared.emitTalk({ talkOver: false, talking: false, uncancelled: false })
+      levels(0, 700)
+
+      return stop
+    }
+
+    // The canceller slips; silenced, the reply leaves nothing to hear.
+    let stop = arm()
+    levels(0.4, 320)
+    expect(silenced).toEqual([true])
+    levels(0, 500)
+    expect(silenced).toEqual([true, false])
+    expect(onSpeech).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(onDoubt).toHaveBeenCalledTimes(1))
+    stop()
+
+    // The user talks on over the silence.
+    stop = arm()
+    levels(0.4, 800)
+    expect(onSpeech).toHaveBeenCalledTimes(1)
+    expect(onDoubt).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('judges a microphone the call moved to by its own sound: soft speech barges in, the reply does not', async () => {
+    const SOFT_SPEECH = 0.2
+    let switchMic: () => void = () => undefined
+    let playing = false
+    let clock = now
+    const shared = fakeSharedMic({
+      audioTimeMs: () => clock,
+      onSwitch: listener => ((switchMic = listener), () => undefined)
+    })
+    const onSpeech = vi.fn()
+    const silencePlayback = vi.fn()
+
+    const hear = (level: number, ms: number) => {
+      for (let elapsed = 0; elapsed < ms; elapsed += 16) {
+        clock += 16
+        shared.emitLevel(level, clock)
+      }
+    }
+
+    const callbacks = { isPlaying: () => playing, mic: shared.mic, onDoubt: vi.fn(), onSpeech, silencePlayback }
+    const stop = monitorSpeechDuringPlayback(callbacks)
+    await flushMicrotasks()
+
+    // A noisy laptop microphone without an echo path, and a reply that has begun.
+    hear(0.07, 600)
+    shared.emitTalk({ talkOver: false, talking: false, uncancelled: true })
+    playing = true
+    hear(0.07, 700)
+    switchMic()
+
+    // The echo canceller starts over on the new one: a burst of the reply, then its steady rest.
+    hear(0.3, 400)
+    hear(0.1, 1_500)
+    expect(onSpeech).not.toHaveBeenCalled()
+    expect(silencePlayback).not.toHaveBeenCalled()
+
+    // Whether the new one hears the reply is unknown again: silence it first, then barge in.
+    hear(SOFT_SPEECH, 240)
+    expect(silencePlayback).toHaveBeenLastCalledWith(true)
+    expect(onSpeech).not.toHaveBeenCalled()
+    hear(SOFT_SPEECH, 600)
+    expect(onSpeech).toHaveBeenCalledOnce()
+    stop()
+  })
+
+  it('mutes the reply ~200 ms into talk-over, barges in on half a second more of talking, and unmutes after a cough', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    try {
+      const shared = fakeSharedMic({ audioTimeMs: () => captureClock })
+      const silenced: boolean[] = []
+      const onSpeech = vi.fn()
+
+      const stop = monitorSpeechDuringPlayback({
+        isPlaying: () => true,
+        mic: shared.mic,
+        onSpeech,
+        silencePlayback: next => void silenced.push(next)
+      })
+
+      // One ~100 ms frame of the uncancelled capture (trusted: no echo path).
+      const talk = (talking: boolean, talkOver = false) => shared.emitTalk({ talkOver, talking, uncancelled: true })
+
+      await flushMicrotasks()
+      // A cough: ~200 ms over the voice, then quiet.
+      talk(true)
+      talk(true, true)
+      expect(silenced).toEqual([true])
+      talk(false)
+      talk(false)
+      vi.advanceTimersByTime(1_500)
+      expect(silenced).toEqual([true, false])
+      expect(onSpeech).not.toHaveBeenCalled()
+
+      // The user goes on talking: the barge-in trips while the reply is muted, and owns it from there.
+      talk(true, true)
+      talk(true)
+      talk(true)
+      expect(onSpeech).not.toHaveBeenCalled()
+      talk(true)
+      expect(onSpeech).toHaveBeenCalledWith(true)
+      // onSpeech stopped the muted reply; the answer to the barge-in is heard.
+      expect(silenced).toEqual([true, false, true, false])
+      vi.advanceTimersByTime(2_000)
+      expect(silenced).toEqual([true, false, true, false])
+      stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('interrupts echo-cancelled playback after ~180 ms of speech, keeping ~300 ms otherwise', async () => {
+    expect(await msToTrip(true)).toBeLessThanOrEqual(200)
+    expect(await msToTrip(false)).toBeGreaterThanOrEqual(240)
   })
 })

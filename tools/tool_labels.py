@@ -7,6 +7,8 @@ from typing import Any, Dict, List, Optional
 from tools.connectors.gateway.names import parse_connector_name
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 
+from agent.display import redact_preview_text  # redaction helper for label text/actions
+
 logger = logging.getLogger("tools.tool_labels")
 
 CONNECTOR_EMOJI = "🔗"
@@ -119,7 +121,7 @@ def label_for_tool_name(name: str, arguments: Any = None) -> Optional[ToolLabel]
         action = _action_phrase(connector.tool, connector.connector)
         alias = arguments.get("connector_alias") if isinstance(arguments, dict) else None
         if isinstance(alias, str) and alias.strip():
-            action = f"{action} ({alias.strip()})"
+            action = f"{action} ({redact_preview_text(alias.strip())})"
         return ToolLabel(kind="connector", app=app_title(connector.connector), action=action,
                          emoji=CONNECTOR_EMOJI, name=name, preview=_arg_preview(name, arguments))
     if name.startswith(MCP_TOOL_NAME_PREFIX):
@@ -135,6 +137,7 @@ def _bridge_labels(function_name: str, args: dict[str, Any]) -> list[ToolLabel]:
         queries = args.get("queries")
         queries = [queries] if isinstance(queries, str) else queries
         first = next((str(q) for q in queries if str(q or "").strip()), "") if isinstance(queries, list) else ""
+        first = redact_preview_text(first)
         return [ToolLabel(kind="tool", app="Searching tools", action=first,
                           emoji=SEARCH_EMOJI, name=function_name)]
     names = args.get("names")

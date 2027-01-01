@@ -18,6 +18,7 @@ from utils import safe_json_loads
 from utils.line_diff import unified_diff
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
+from agent.redact_partial_keys import mask_private_key_armor, mask_private_key_runs
 from tools.results import (
     shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_user_decline)
 
@@ -333,10 +334,10 @@ def redact_tool_args_for_display(tool_name: str, args: dict | None) -> dict | No
     if not isinstance(args, dict):
         return args
     if tool_name == "browser_type" and isinstance(args.get("text"), str):
-        return {**args, "text": redact_sensitive_text(args["text"], force=True)}
+        return {**args, "text": redact_preview_text(args["text"])}
     if tool_name == "browser_exec" and isinstance(args.get("code"), str):
         from agent.redact_browser_input import mask_typed_browser_text
-        return {**args, "code": redact_sensitive_text(mask_typed_browser_text(args["code"]), force=True)}
+        return {**args, "code": redact_preview_text(mask_typed_browser_text(args["code"]))}
     return args
 
 
@@ -345,7 +346,10 @@ def _delegate_task_goals(tasks: Any, *, per_goal_len: int) -> list[str]:
     if not isinstance(tasks, list):
         return []
     raw_goals = (task.get("goal") for task in tasks if isinstance(task, dict))
-    return [_tail_trunc(("?" if g is None else _oneline(str(g))) or "?", per_goal_len) for g in raw_goals]
+    return [
+        _tail_trunc(("?" if g is None else _oneline(redact_preview_text(g))) or "?", per_goal_len)
+        for g in raw_goals
+    ]
 
 
 def _browser_exec_step_label(args: dict, max_chars: int = 80) -> str | None:
@@ -372,7 +376,8 @@ def _delegate_action_preview(args: dict) -> str | None:
     """Shared ``list/steer/stop <id>`` preview for delegate_task, or None for spawn calls."""
     action = str(args.get("action") or "").strip().lower()
     if action in ("list", "steer", "stop"):
-        return f"{action} {str(args.get('subagent_id') or '').strip()}".strip()
+        sub_id = redact_preview_text(str(args.get("subagent_id") or "").strip())
+        return f"{action} {sub_id}".strip()
     return None
 
 
@@ -394,13 +399,17 @@ def _preview_delegate_task(args: dict, max_len: int) -> str | None:
                    else t("display.preview.delegate_parallel_tasks", count=len(tasks)))
         return _tail_trunc(preview, max_len)
     goal = args.get("goal", "")
-    return None if goal is None else _tail_trunc(_oneline(str(goal)), max_len) or None
+    if goal is None:
+        return None
+    return _tail_trunc(_oneline(redact_preview_text(goal)), max_len) or None
 
 
 def _preview_process_manage(args: dict, _max_len: int) -> str | None:
     action, sid, data, timeout_val = (args.get(k) for k in ("action", "session_id", "data", "timeout"))
-    parts = [str(action) if action else "", str(sid)[:16] if sid else "",
-             f'"{_oneline(str(data)[:20])}"' if data else "", f"{timeout_val}s" if timeout_val and action == "wait" else ""]
+    redacted_data = _oneline(redact_preview_text(data)) if data else ""
+    redacted_sid = redact_preview_text(sid)[:16] if sid else ""
+    parts = [str(action) if action else "", redacted_sid,
+             f'"{redacted_data[:20]}"' if data else "", f"{timeout_val}s" if timeout_val and action == "wait" else ""]
     return " ".join(p for p in parts if p) or None
 
 
@@ -413,14 +422,19 @@ def _preview_todo_list(args: dict, _max_len: int) -> str:
 def _preview_shell(key: str):
     def _build(args: dict, max_len: int) -> str | None:
         command = args.get(key)
-        # Sanitize before summarizing: the spinner sits under the approval prompt and must not hide what it does.
-        return None if command is None else _tail_trunc(
-            summarize_shell_command(sanitize_command_for_display(str(command))), max_len) or None
+        if command is None:
+            return None
+        # Redact the whole command first (a credential cut by the window could otherwise hide),
+        # then sanitize so the spinner under the approval prompt cannot hide what the command does.
+        redacted = redact_preview_text(command)
+        return _tail_trunc(summarize_shell_command(sanitize_command_for_display(redacted)), max_len) or None
     return _build
 
 
 def _preview_read_file(args: dict, max_len: int) -> str | None:
     path = args.get("path") or args.get("file") or args.get("filepath")
+    if path is not None:
+        path = redact_preview_text(path)
     label = (Path(str(path).replace("\\", "/")).name or str(path)) if path is not None else None
     return None if label is None else _tail_trunc(f"{label} {_read_file_line_label(args)}".strip(), max_len) or None
 
@@ -437,24 +451,30 @@ def _memory_first_op(args: dict) -> tuple[dict, str]:
 
 def _preview_memory(args: dict, _max_len: int) -> str:
     op, more = _memory_first_op(args)
-    action, target = op.get("action", ""), args.get("target", "")
+    action = op.get("action", "")
+    target = redact_preview_text(args.get("target", "") or "")
     if action == "add":
-        return f"+{target}: \"{_clip(_oneline(op.get('content') or op.get('new_text') or ''), 25)}\"{more}"
+        content = redact_preview_text(op.get("content") or op.get("new_text") or "")
+        return f"+{target}: \"{_clip(_oneline(content), 25)}\"{more}"
     if action in ("replace", "patch", "remove"):
-        old = _oneline(op.get("old_text") or "") or t("display.preview.missing_old_text")
+        old_raw = str(op.get("old_text") or "")
+        old = _oneline(redact_preview_text(old_raw))
+        old = old or t("display.preview.missing_old_text")
         return f"{'-' if action == 'remove' else '~'}{target}: \"{old[:20]}\"{more}"
     return action
 
 
 def _preview_send_message(args: dict, _max_len: int) -> str:
+    message = redact_preview_text(args.get("message", "") or "")
     return t("display.preview.send_message_to", target=args.get("target", "?"),
-             message=_tail_trunc(_oneline(args.get("message", "")), 20))
+             message=_tail_trunc(_oneline(message), 20))
 
 
 def _preview_skill_view(args: dict, max_len: int) -> str | None:
-    name = _oneline(str(args.get("name") or ""))
+    name = _oneline(redact_preview_text(args.get("name") or ""))
     file_path = args.get("file_path")
-    label = (f"{name} → {_oneline(str(file_path))}" if name else _oneline(str(file_path))) if file_path else name
+    path = _oneline(redact_preview_text(file_path)) if file_path else ""
+    label = f"{name} → {path}" if name and path else (name or path)
     return _tail_trunc(label, max_len) or None
 
 
@@ -463,7 +483,8 @@ def _preview_clarify(args: dict, max_len: int) -> str | None:
     first = questions[0] if isinstance(questions, list) and questions else None
     if not isinstance(first, dict):
         return None
-    return _tail_trunc(_oneline(str(first.get("question") or "")), max_len) or None
+    question = redact_preview_text(first.get("question") or "")
+    return _tail_trunc(_oneline(question), max_len) or None
 
 
 def _preview_bridge_call(tool_name: str):
@@ -472,7 +493,8 @@ def _preview_bridge_call(tool_name: str):
         if not labels:
             return _primary_arg_preview(tool_name, args, max_len)
         extra = f" +{len(labels) - 1}" if len(labels) > 1 else ""
-        return _tail_trunc(f"{labels[0].text}{extra}", max_len) or None
+        text = redact_preview_text(f"{labels[0].text}{extra}")
+        return _tail_trunc(text, max_len) or None
     return _build
 
 
@@ -484,17 +506,34 @@ _PREVIEW_BUILDERS = {
     "terminal": _preview_shell("command"), "execute_code": _preview_shell("code"),
     "read_file": _preview_read_file, "memory": _preview_memory, "send_message": _preview_send_message,
     "skill_view": _preview_skill_view, "clarify": _preview_clarify,
-    "session_search": lambda args, _m: t("display.preview.session_search_recall", query=_clip(_oneline(args.get("query", "")), 25)),
+    "session_search": lambda args, _m: t("display.preview.session_search_recall",
+                                           query=_clip(_oneline(redact_preview_text(args.get("query", "") or "")), 25)),
     "tool_call": _preview_bridge_call("tool_call"),
     "tool_search": _preview_bridge_call("tool_search"),
     "tool_describe": _preview_bridge_call("tool_describe"),
 }
 
 
+def redact_preview_text(value: object) -> str:
+    """Redact a preview source string: private-key armor lines, credential patterns, then key bodies."""
+    text = str(value)
+    without_armor = mask_private_key_armor(text)
+    redacted = redact_sensitive_text(without_armor, force=True)
+    return redacted if without_armor == text else mask_private_key_runs(redacted)
+
+
+# Raw characters read past the preview cap so a credential cut by the cap is masked whole.
+_PREVIEW_REDACT_LOOKAHEAD = 4096
+
+
 def build_tool_preview(tool_name: str, args: dict, max_len: int | None = None) -> str | None:
     """Build a short preview of a tool call's primary argument for display.
 
     *max_len* ``None`` defers to the global ``_tool_preview_max_len``; ``0`` means unlimited.
+    Every preview is passed through ``redact_preview_text`` before truncation.
+    An unlimited preview (``max_len=0``, e.g. ``prepare_tool_preview``) redacts the whole
+    primary argument, and a link target is extracted after masking, so a URL that contained a
+    credential becomes a dead (but safe) link.
     """
     if max_len is None:
         max_len = _tool_preview_max_len
@@ -502,14 +541,22 @@ def build_tool_preview(tool_name: str, args: dict, max_len: int | None = None) -
         return None
     args = redact_tool_args_for_display(tool_name, args) or args
     builder = _PREVIEW_BUILDERS.get(tool_name)
-    preview = builder(args, max_len) if builder is not None else _primary_arg_preview(tool_name, args, max_len)
+    # Redaction happens before any cut: builders redact their source strings before their own
+    # clips, the generic primary-argument path redacts the full value, and a builder still
+    # bounded by max_len gets a 4096-char lookahead window. The redact_preview_text pass below
+    # is the final backstop over the assembled preview (prompts/logs use the same masker;
+    # force=True because a preview is shown regardless of the redact-secrets preference).
+    scan_len = max_len + _PREVIEW_REDACT_LOOKAHEAD if max_len and max_len > 0 else 0
+    preview = builder(args, scan_len) if builder is not None else _primary_arg_preview(tool_name, args, scan_len)
     if not preview:
         return None
     from tools.user_device.descriptor import remote_device_name  # health: allow PLC0415 -- leaf descriptor helper
     if dev := remote_device_name(args):
         preview = f"[{dev}] {preview}"
-        if max_len > 0 and len(preview) > max_len:
-            preview = _tail_trunc(preview, max_len)
+    # Any credential or surviving private-key PEM/PGP header/block is masked here.
+    preview = redact_preview_text(preview)
+    if max_len and max_len > 0 and len(preview) > max_len:
+        preview = _tail_trunc(preview, max_len)
     return preview
 
 
@@ -518,7 +565,10 @@ def _primary_arg_preview(tool_name: str, args: dict, max_len: int) -> str | None
     if not key or key not in args:
         return None
     value = args[key]
-    preview = _oneline(str((value[0] if value else "") if isinstance(value, list) else value))
+    raw = (value[0] if value else "") if isinstance(value, list) else value
+    # Redact the whole value (≈19 ms per MB) before any cut: redaction shrinks text, so masking
+    # a truncated window can bring a half token at the window edge into the visible preview.
+    preview = _oneline(redact_preview_text(raw))
     return _tail_trunc(preview, max_len) if preview else None
 
 

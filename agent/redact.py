@@ -46,7 +46,7 @@ from agent.redact_headers import (
     _SECRET_HEADER_JSON_UNTERMINATED_RE, is_reference_value, json_header_value_is_credential,
     redact_authorization_headers, redact_cookie_assignments, redact_header_credentials,
 )
-from agent.redact_partial_keys import _redact_partial_private_keys
+from agent.redact_partial_keys import _mask_closed_blocks, _redact_partial_private_keys
 from agent.redact_hermes_home import _is_under_hermes_home
 from agent.redact_pattern_shape import _pattern_structure
 from agent.redact_secret_sources import redact_secret_source_values
@@ -651,6 +651,7 @@ def _redact_telegram_token(match: re.Match) -> str:
     return f"{boundary}{match.group('bot') or ''}{match.group('id')}:***"
 
 _PRIVATE_KEY_RE = re.compile(r"-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----")
+_PRIVATE_KEY_END_RE = re.compile(r"-----END[A-Z ]*PRIVATE KEY-----")
 # A base64-encoded PEM private key: kubeconfig's ``client-key-data`` and the ``*_b64``
 # fields around it (``kubectl config view --raw``, cloud-init, CI secrets). The name is
 # not reliable — kubeconfig writes ``client-key-data`` in YAML and JSON alike, and the
@@ -664,6 +665,7 @@ _B64_PEM_RE = re.compile(r"LS0tLS1CRUdJTi[A-Za-z0-9+/=]{60,}")
 _PGP_PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?-----END PGP PRIVATE KEY BLOCK-----"
 )
+_PGP_PRIVATE_KEY_END_RE = re.compile(r"-----END PGP PRIVATE KEY BLOCK-----")
 # Line ends may be CRLF (Windows writes .ppk that way) or a JSON-escaped ``\\n``.
 _PPK_EOL = r"(?:\r?\n|\\r\\n|\\n)"
 # Body lines may carry read_file's ``  4|`` line-number gutter.
@@ -990,8 +992,8 @@ def _redact_private_key_blocks(text: str) -> str:
     """Whole private-key blocks (PEM, base64 PEM, PGP, PuTTY, age). Runs before the
     flag/connection-string passes: those stop a value at whitespace, so masking
     ``AccountKey=-----BEGIN`` first would break the PEM header and leave the body visible."""
-    if "-----BEGIN" in text and "-----END" in text:  # no END, no match: skip the quadratic scan
-        text = _PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
+    if "-----BEGIN" in text and "-----END" in text:
+        text = _mask_closed_blocks(_PRIVATE_KEY_RE, _PRIVATE_KEY_END_RE, text)
     if "PRIVATE KEY-----" in text:
         text = _redact_partial_private_keys(text)
     if "LS0tLS1CRUdJTi" in text:
@@ -999,8 +1001,8 @@ def _redact_private_key_blocks(text: str) -> str:
             lambda m: "[REDACTED PRIVATE KEY]" if _is_b64_pem_key(m.group(0)) else m.group(0),
             text,
         )
-    if "END PGP PRIVATE KEY BLOCK" in text:  # no END, no match: skip the quadratic scan
-        text = _PGP_PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
+    if "END PGP PRIVATE KEY BLOCK" in text:
+        text = _mask_closed_blocks(_PGP_PRIVATE_KEY_RE, _PGP_PRIVATE_KEY_END_RE, text)
     if "Private-Lines:" in text:
         text = _PUTTY_PRIVATE_LINES_RE.sub(
             lambda m: m.group(1) + "[REDACTED PRIVATE KEY]" + m.group("eol"), text

@@ -5,7 +5,7 @@
  * session cap.
  */
 
-export type RealtimeSocketEngine = 'elevenlabs-live' | 'grok-live'
+export type RealtimeSocketEngine = 'elevenlabs-live' | 'grok-live' | 'openrouter-live'
 
 export interface RealtimeSocketVendor {
   label: string
@@ -70,6 +70,26 @@ export const REALTIME_SOCKET_VENDORS: Readonly<Record<RealtimeSocketEngine, Real
         item: { content: [{ text, type: 'output_text' }], interruptible: true, role: 'assistant', type: 'force_message' },
         type: 'conversation.item.create'
       }
+    ],
+    sessionLimitMs: null
+  },
+  // OpenRouter Realtime (public alpha): OpenAI-Realtime events over
+  // `wss://openrouter.ai/api/alpha/realtime?model=<id>`. The alpha has no client secret: the
+  // gateway hands the profile's OpenRouter key to this transport and it rides the subprotocol the
+  // OpenAI wire has always accepted (`openai-insecure-api-key.<key>`), since browsers cannot set
+  // the upgrade `Authorization` header the alpha documents. No `force_message`: Hermes' reply goes
+  // as `<system>`-tagged user text like ElevenLabs. The default model (fish-audio/realtime-1-mini)
+  // sends no caller transcript (`speech/voice/openrouter_live.py` leaves transcription off), so
+  // `userWordsSettled()` stays false while a turn is open and a delegation's `request` is the turn.
+  'openrouter-live': {
+    inputSampleRate: 24_000,
+    keepAliveMs: 45_000,
+    label: 'OpenRouter',
+    noteItem: text => messageItem('user', systemTagged(text)),
+    protocols: token => ['realtime', `openai-insecure-api-key.${token}`],
+    sayEvents: text => [
+      messageItem('user', systemTagged(`Say this to the user now, word for word, then stop: ${text}`)),
+      { type: 'response.create' }
     ],
     sessionLimitMs: null
   }

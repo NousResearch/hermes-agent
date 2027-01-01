@@ -22,6 +22,7 @@ from speech.transcription.settings import STT_MODEL_CATALOG
 from speech.voice.elevenlabs_live import ELEVENLABS_LIVE_MODELS
 from speech.voice.live_engines import VOICE_CHAT_MODES
 from speech.voice.live_auth import AUTH_MODES
+from speech.voice.openrouter_live import OPENROUTER_LIVE_MODELS
 from speech.wake_word.listener import _PROVIDER_PREFERENCE
 from utils import same_base_url_origin
 
@@ -210,6 +211,19 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "voice.elevenlabs_live.instructions": {
         "type": "string",
         "description": "Extra persona instructions appended for ElevenLabs Realtime",
+    },
+    "voice.openrouter_live.model": _select("OpenRouter Realtime voice model", *OPENROUTER_LIVE_MODELS),
+    "voice.openrouter_live.voice": {
+        "type": "string",
+        "description": "OpenRouter Realtime voice name (empty = the model's default)",
+    },
+    "voice.openrouter_live.language": {
+        "type": "string",
+        "description": "OpenRouter Realtime spoken language (Fish Audio: 'auto' or a BCP-47 tag such as 'pl')",
+    },
+    "voice.openrouter_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for OpenRouter Realtime",
     },
     "voice.gemini_live.turn_detection": _select(
         "Gemini Live end-of-speech turn detection sensitivity",

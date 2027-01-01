@@ -40,5 +40,9 @@ export const LIVE_ENGINES: Record<LiveEngineMode, LiveEngine> = {
   'grok-live': {
     create: (handlers, owner) => new RealtimeSocketLiveSession('grok-live', handlers, owner),
     prewarm: (owner, history) => prewarmLiveGrant('grok-live', owner, history)
+  },
+  'openrouter-live': {
+    create: (handlers, owner) => new RealtimeSocketLiveSession('openrouter-live', handlers, owner),
+    prewarm: (owner, history) => prewarmLiveGrant('openrouter-live', owner, history)
   }
 }

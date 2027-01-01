@@ -287,8 +287,22 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra', 'gemini'],
   // How the desktop voice conversation is wired — speech/voice/live.py owns the
   // full-duplex live branches (speech/voice/live_engines.py, delegating to Hermes).
-  'voice.voice_chat_mode': ['auto', 'chained', 'gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live'],
+  'voice.voice_chat_mode': [
+    'auto',
+    'chained',
+    'gpt-live',
+    'grok-live',
+    'gemini-live',
+    'elevenlabs-live',
+    'openrouter-live'
+  ],
   'voice.elevenlabs_live.model': ['eleven_realtime_v1_mini', 'eleven_realtime_v1_max'],
+  'voice.openrouter_live.model': [
+    'fish-audio/realtime-1-mini',
+    'qwen/qwen3.8-omni-flash-realtime',
+    'elevenlabs/realtime-v1-mini',
+    'x-ai/grok-voice'
+  ],
   'voice.gemini_live.model': [
     'gemini-3.8-live',
     'gemini-4-live',
@@ -420,6 +434,7 @@ export const FREE_INPUT_KEYS = new Set([
   'voice.gemini_live.model',
   'voice.gemini_live.voice',
   'voice.elevenlabs_live.voice',
+  'voice.openrouter_live.voice',
   'tts.openai.model',
   'tts.openai.voice',
   'tts.elevenlabs.voice_id',
@@ -899,6 +914,10 @@ export const SECTIONS: DesktopConfigSection[] = [
       'voice.elevenlabs_live.model',
       'voice.elevenlabs_live.voice',
       'voice.elevenlabs_live.instructions',
+      'voice.openrouter_live.model',
+      'voice.openrouter_live.voice',
+      'voice.openrouter_live.language',
+      'voice.openrouter_live.instructions',
       'tts.provider',
       'stt.enabled',
       'stt.echo_transcripts',

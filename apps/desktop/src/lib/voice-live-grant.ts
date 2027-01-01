@@ -28,7 +28,9 @@ export const GRANT_TTL_MS: Partial<Record<LiveEngineMode, number>> = {
   'gemini-live': 90_000,
   // xAI and ElevenLabs: the client secret is minted for 300 s.
   'elevenlabs-live': 240_000,
-  'grok-live': 240_000
+  'grok-live': 240_000,
+  // OpenRouter: the grant only carries the key and the built session (nothing expires upstream).
+  'openrouter-live': 240_000
 }
 
 const cache = new Map<string, CachedGrant>()

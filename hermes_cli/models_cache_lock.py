@@ -124,6 +124,15 @@ def _may_replace(current: object, observed: object) -> bool:
             and current == {**observed, "retry_at": current.get("retry_at")})
 
 
+def _replaces_codex_placeholder(current: object, observed: object, entry: Optional[dict]) -> bool:
+    """A timed-out picker can save offline hints while its background request is still running."""
+    if not entry or entry.get("fallback") or not (fp := entry.get("fp")):
+        return False
+    if not (_cache_entry_valid(current, fp) and current.get("fallback")):
+        return False
+    return observed is None or bool(_cache_entry_valid(observed, fp) and observed.get("fallback"))
+
+
 def _store_cache_entry(cache_key: str, entry: Optional[dict], *, observed: object = _UNCONDITIONAL) -> None:
     """Write one row into the disk cache (``None`` removes it), re-reading it under the thread +
     cross-process locks: a slow fetch worker or another process must never write back the snapshot it
@@ -133,7 +142,10 @@ def _store_cache_entry(cache_key: str, entry: Optional[dict], *, observed: objec
 
     def write_row() -> None:
         cache = models._load_provider_models_cache()
-        if not _may_replace(cache.get(cache_key), observed):
+        current = cache.get(cache_key)
+        if not _may_replace(current, observed) and not (
+            cache_key == "openai-codex" and _replaces_codex_placeholder(current, observed, entry)
+        ):
             return
         if entry is None:
             cache.pop(cache_key, None)

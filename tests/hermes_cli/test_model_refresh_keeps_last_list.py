@@ -505,3 +505,21 @@ def test_openrouter_live_answer_does_not_revive_a_cleared_catalog(monkeypatch):
     monkeypatch.setattr(models, "_fetch_live_catalog_index", cleared_during_fetch)
     models.fetch_openrouter_models(force_refresh=True)
     assert not models._openrouter_catalog_disk_path().exists()
+
+
+@pytest.mark.parametrize("intervening, expected", [
+    ("hints", ["verified"]), ("newer", ["newer"]), ("other-account", ["other"]), ("cleared", None),
+])
+def test_late_codex_catalog_only_overtakes_its_own_picker_hints(intervening, expected):
+    key = "openai-codex"
+    before = models._live_result_entry("account", CuratedFallbackModels(["old"]), None, at=1)
+    models._store_cache_entry(key, before)
+    current = {
+        "hints": models._live_result_entry("account", CuratedFallbackModels(["hint"]), None, at=2),
+        "newer": models._cache_entry("account", ["newer"]),
+        "other-account": models._live_result_entry("other", CuratedFallbackModels(["other"]), None),
+        "cleared": None,
+    }[intervening]
+    models._store_cache_entry(key, current)
+    models._store_cache_entry(key, models._cache_entry("account", ["verified"]), observed=before)
+    assert models._load_provider_models_cache().get(key, {}).get("models") == expected

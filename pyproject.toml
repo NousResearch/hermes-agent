@@ -248,7 +248,7 @@ fal = ["fal-client==0.14.1"]
 # version token (Sec-MS-GEC-Version) that they rotate; 7.2.x/7.3.x
 # report an old token and get 403'd. A range avoids silent outages
 # when they rotate again.
-edge-tts = ["edge-tts>=7.4.2,<8"]
+edge-tts = ["edge-tts==7.4.2"]
 # NeuTTS's upstream Python ceiling excludes the managed interpreter.
 # Keep dependency markers and PM gates together: bundles omit them, explicit
 # setup requests report unavailable rather than succeeding with an empty set.

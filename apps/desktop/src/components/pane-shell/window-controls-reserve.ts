@@ -56,7 +56,9 @@ function publish(zone: HTMLElement, reserve: null | Reserve) {
 export function watchWindowControlsReserve(): () => void {
   const sync = () => {
     const controls = $portalShell.get() ? document.querySelector<HTMLElement>('[data-window-controls]') : null
-    const zones = [...document.querySelectorAll<HTMLElement>('[data-tree-group][data-window-top]:not([data-pane-host])')]
+    const zones = [
+      ...document.querySelectorAll<HTMLElement>('[data-tree-group][data-window-top]:not([data-pane-host])')
+    ]
     const box = controls?.getBoundingClientRect()
 
     // Reads first, then writes: a write between two reads lays the page out again.

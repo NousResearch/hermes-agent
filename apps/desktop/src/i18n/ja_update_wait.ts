@@ -4,8 +4,7 @@ export const jaUpdateWait = {
     '実行中の作業が自動で中断されることはありません。今すぐ更新を開始すると、完了を待ってから再起動します。',
   windowsAppBody:
     'この作業が終わるまで最長 10 分間 Hermes は閉じ、その後更新して再び開きます。それでも実行中のものは停止されます。',
-  sourceAppBody:
-    'Hermes は閉じて、この作業が終わるまで（通常は最長 30 分）待ってから、更新して再び開きます。',
+  sourceAppBody: 'Hermes は閉じて、この作業が終わるまで（通常は最長 30 分）待ってから、更新して再び開きます。',
   sourceStopNote:
     '停止した場合、このアプリやターミナルで中断された返信は自動では再開しません。メッセージをもう一度送信してください。',
   sourceConfirmBody:
@@ -24,8 +23,7 @@ export const jaUpdateWait = {
   cancelUnavailable: '更新の適用がすでに始まっているため、キャンセルできません。',
   forceAction: '作業を停止して今すぐ更新',
   forceConfirmTitle: '実行中の作業を停止して今すぐ更新しますか？',
-  forceConfirmBody: (count: number) =>
-    `${count} 件の実行中タスクを中断し、バックエンドをすぐに再起動します。`,
+  forceConfirmBody: (count: number) => `${count} 件の実行中タスクを中断し、バックエンドをすぐに再起動します。`,
   forceConfirmAction: '停止して今すぐ更新',
   forcing: '実行中の作業を停止しています…',
   keepWaiting: '待機を続ける',

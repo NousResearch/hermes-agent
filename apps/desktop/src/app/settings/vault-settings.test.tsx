@@ -408,7 +408,9 @@ describe('VaultSettings', () => {
     await waitFor(() => expect(screen.getByText('Unlocked')).toBeTruthy())
     expect(screen.queryByPlaceholderText('Master password')).toBeNull()
     expect(screen.getByRole('button', { name: 'Lock' })).toBeTruthy()
-    expect(screen.getByText(/until you select Lock or Hermes stops running.*1Password sessions can expire sooner/)).toBeTruthy()
+    expect(
+      screen.getByText(/until you select Lock or Hermes stops running.*1Password sessions can expire sooner/)
+    ).toBeTruthy()
     await waitFor(() => expect(screen.getByText('GitHub via 1Password')).toBeTruthy())
     expect(screen.queryByRole('button', { name: 'Remove saved item' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Edit saved item' })).toBeNull()
@@ -489,7 +491,14 @@ describe('VaultSettings', () => {
         if (method === 'vault.sources') {
           return {
             sources: [
-              { name: 'bitwarden', display_name: 'Bitwarden', enabled: true, needs_unlock: true, unlocked, installed: true }
+              {
+                name: 'bitwarden',
+                display_name: 'Bitwarden',
+                enabled: true,
+                needs_unlock: true,
+                unlocked,
+                installed: true
+              }
             ]
           }
         }

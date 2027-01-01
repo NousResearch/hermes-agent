@@ -1,5 +1,5 @@
-import { translateNow } from '@/i18n'
-import { notify } from '@/store/notifications'
+import { subscribeRuntimeI18nLocale, translateNow } from '@/i18n'
+import { $notifications, notify } from '@/store/notifications'
 
 // Where a person gets help with a crash they cannot explain. Opening it sends nothing.
 export const CRASH_HELP_URL = 'https://github.com/NousResearch/hermes-agent/issues'
@@ -11,33 +11,49 @@ type CrashRecoveryNotice = Awaited<
 function showNotice(notice: CrashRecoveryNotice) {
   const desktop = window.hermesDesktop
   const renderer = notice.kind === 'renderer-recovered'
+  const id = `crash-recovery-${notice.kind}`
 
-  const message = renderer
-    ? [
-        translateNow('boot.crashNotice.rendererMessage', notice.reason),
-        notice.reason === 'killed' ? translateNow('boot.crashNotice.killedHint') : null
-      ]
-        .filter(Boolean)
-        .join(' ')
-    : translateNow('boot.crashNotice.uncleanMessage')
+  // The saved locale resolves asynchronously after the first render, so every
+  // string is resolved at emit time and re-emitted when the locale changes.
+  const emit = () => {
+    const message = renderer
+      ? [
+          translateNow('boot.crashNotice.rendererMessage', notice.reason),
+          notice.reason === 'killed' ? translateNow('boot.crashNotice.killedHint') : null
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : translateNow('boot.crashNotice.uncleanMessage')
 
-  notify({
-    id: `crash-recovery-${notice.kind}`,
-    kind: 'warning',
-    title: translateNow(renderer ? 'boot.crashNotice.rendererTitle' : 'boot.crashNotice.uncleanTitle'),
-    message,
-    detail: translateNow('boot.crashNotice.nextSteps'),
-    // Restoring the last chat clears transient notifications during startup.
-    persistent: true,
-    durationMs: 0,
-    action: {
-      label: translateNow('boot.crashNotice.openLogs'),
-      onClick: () => void desktop?.revealLogs?.().catch(() => undefined)
-    },
-    secondaryAction: {
-      label: translateNow('boot.crashNotice.getHelp'),
-      onClick: () => void desktop?.openExternal?.(CRASH_HELP_URL)
+    notify({
+      id,
+      kind: 'warning',
+      title: translateNow(renderer ? 'boot.crashNotice.rendererTitle' : 'boot.crashNotice.uncleanTitle'),
+      message,
+      detail: translateNow('boot.crashNotice.nextSteps'),
+      // Restoring the last chat clears transient notifications during startup.
+      persistent: true,
+      durationMs: 0,
+      action: {
+        label: translateNow('boot.crashNotice.openLogs'),
+        onClick: () => void desktop?.revealLogs?.().catch(() => undefined)
+      },
+      secondaryAction: {
+        label: translateNow('boot.crashNotice.getHelp'),
+        onClick: () => void desktop?.openExternal?.(CRASH_HELP_URL)
+      }
+    })
+  }
+
+  emit()
+
+  const unsubscribe = subscribeRuntimeI18nLocale(() => {
+    if (!$notifications.get().some(item => item.id === id)) {
+      unsubscribe()
+      return
     }
+
+    emit()
   })
 }
 

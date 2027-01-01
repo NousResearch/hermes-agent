@@ -67,6 +67,15 @@ describe('transformed final settlement', () => {
     ])
   })
 
+  it.each([
+    ['opens with the same words', ['The config file is updated. All tests pass.'], 'The config file is updated. All tests pass.'],
+    ['is only its beginning', [], 'The config file is updated.']
+  ])('keeps an earlier streamed answer when the final %s', (_label, later, text) => {
+    const earlier = 'The config file is updated. Two tests still fail.'
+
+    expect(streamThenComplete({ status: 'complete', text }, [earlier, ...later]).join()).toContain(earlier)
+  })
+
   // The connection dropped mid-reply and the model continued: the stream is the raw pieces, the final
   // is the agent's join of them (a newline at the cut; a resent sentence kept once).
   it.each([

@@ -133,12 +133,12 @@ const finalTail = (finalText: string, segments: Msg[]) => {
   return tail
 }
 
-// A shared opening this long (whitespace aside) means the tail is the final's own stream, not narration before it.
-const REPLY_OPENING_CHARS = 16
+// The agent drops a resent passage from 32 characters up; whitespace aside that is still at least this many.
+const MIN_RESENT_CHARS = 16
 
-// Whether the gateway's final text is the reply the tail streamed. After a dropped connection the agent
-// joins the pieces again: a newline where the stream had none, and a passage the model resent kept once.
-// The tail then is the final with that passage twice, so its two ends still cover the whole final.
+// Whether the gateway's final text holds everything the tail streamed. After a dropped connection the agent
+// joins the pieces again: a newline where the stream had none, and a passage the model resent kept once. So
+// whitespace is ignored, and streamed text may be missing only where it repeats what the final just said.
 const carriesTail = (finalText: string, tail: string) => {
   const final = finalText.replace(/\s+/g, '')
   const streamed = tail.replace(/\s+/g, '')
@@ -147,13 +147,30 @@ const carriesTail = (finalText: string, tail: string) => {
     return true
   }
 
-  let opening = 0
+  let said = 0
 
-  while (opening < final.length && final[opening] === streamed[opening]) {
-    opening++
+  for (let at = 0; at < streamed.length; ) {
+    if (streamed[at] === final[said]) {
+      at++
+      said++
+
+      continue
+    }
+
+    let resent = MIN_RESENT_CHARS
+
+    while (resent <= said && !streamed.startsWith(final.slice(said - resent, said), at)) {
+      resent++
+    }
+
+    if (resent > said) {
+      return false
+    }
+
+    at += resent
   }
 
-  return opening >= REPLY_OPENING_CHARS && streamed.endsWith(final.slice(opening))
+  return true
 }
 
 // Whether the streamed tail is a segment of its own: only when the gateway's final text does not

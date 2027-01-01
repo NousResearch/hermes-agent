@@ -10,9 +10,22 @@ from gateway.config import GatewayConfig, Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource, SessionStore, build_session_key
+from session_rules.refused_routes import refused_routes
 from tests.fixtures.storage_read import session_row
+from tests.fixtures.storage_seed import seed_messages
 
 pytestmark = pytest.mark.usefixtures("authority_cwd_in_tmp")  # symbolic profile ids are relative homes
+
+
+def _seed_refusal(persistence, session_id, model):
+    """A turn *model* refused and a fallback answered (#176778)."""
+    seed_messages(persistence, session_id, {"role": "user", "content": "hi", "display_metadata": {
+        "content_refused_routes": [["prov", model, ""], ["prov", "other", ""]]}})
+
+
+def _refusing_models(persistence, session_id):
+    return [route[1] for message in persistence.messages.read_conversation(session_id)
+            for route in refused_routes(message.as_openai_message())]
 
 
 def _event(text: str, source: SessionSource) -> MessageEvent:
@@ -39,7 +52,6 @@ async def test_reset_clears_a_persisted_override_after_restart(tmp_path, monkeyp
     runner = object.__new__(GatewayRunner)
     runner.config = SimpleNamespace(multiplex_profiles=False)
     runner.session_store = store
-    runner._session_db = None
     evicted = []
     runner._evict_cached_agent = lambda k, **_kw: evicted.append(k)
     runner._normalize_source_for_session_key = lambda s: s
@@ -55,9 +67,12 @@ async def test_reset_clears_a_persisted_override_after_restart(tmp_path, monkeyp
     assert evicted == [key]
     assert "pinned-model" in runner._pending_model_notes[key]
 
+    session_id = store.lookup_by_session_key(key).session_id
+    _seed_refusal(runner.persistence, session_id, "cfg-model")
     again = await runner._handle_model_command(_event("/model reset", source))
     assert again != reply and "cfg-model" in again  # nothing left to clear: the "none active" copy
     assert evicted == [key]
+    assert _refusing_models(runner.persistence, session_id) == ["other"]  # the default is asked again
 
 
 @pytest.mark.asyncio
@@ -98,9 +113,11 @@ async def test_owner_reset_returns_a_local_session_to_the_configured_default_rea
         await pick("reset")
         assert policy_for_source(runner, live.source).model == "cfg-b"
         revision = session_row(authority.persistence, sid)["runtime_revision"]
+        _seed_refusal(authority.persistence, sid, "cfg-b")
         again = await pick("reset")
         assert again["status"] == "noop" and "cfg-b" in again["note"]  # nothing to reset, nothing written
         assert session_row(authority.persistence, sid)["runtime_revision"] == revision
+        assert _refusing_models(authority.persistence, sid) == ["other"]  # the default is asked again
     finally:
         await owner.close()
         store.close_all_db_handles()

@@ -94,7 +94,9 @@ def select_turn_route(agent: Any, history: Any) -> None:
     """Turn start: back to the primary, unless it refused content still in *history*; then past every
     route that did."""
     load_refused_routes(agent, history)
-    if not (getattr(agent, "_fallback_activated", False) and primary_refused(agent)):
+    if getattr(agent, "_fallback_activated", False) and primary_refused(agent):
+        agent._fallback_index = 0  # as a restore would: an earlier fallback that failed once is eligible again
+    else:
         agent._restore_primary_runtime()
     leave_refused_route(agent)
 

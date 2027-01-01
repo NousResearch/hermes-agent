@@ -27,6 +27,7 @@ class _Models:
     def __init__(self, names, refusing, refusal):
         self.asked: list[str] = []
         self.bodies: list[str] = []
+        self.down: set[str] = set()  # answer 503
         self.servers = [ThreadingHTTPServer(("127.0.0.1", 0), self._handler(n, n in refusing, refusal)) for n in names]
         for server in self.servers:
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -60,6 +61,8 @@ class _Models:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["content-length"])).decode()
                 request = json.loads(body)
+                if name in models.down:
+                    return self._json({"error": {"message": "overloaded"}}, 503)
                 if not request.get("stream"):  # auxiliary call (session title)
                     message = {"role": "assistant", "content": "ok"}
                     return self._json({"id": "x", "object": "chat.completion", "created": 1, "model": name,
@@ -154,6 +157,18 @@ def test_every_model_that_refused_is_skipped(chat):
     c = chat(names=("primary", "second", "third"), refusing=("primary", "second"))
     assert c.say(f"please {TRIGGER}") == ["primary", "second", "third"]
     assert c.say("hi") == ["third"]
+
+
+def test_a_long_lived_agent_can_go_back_to_an_earlier_fallback(chat):
+    """Skipping the primary must not leave the chain at its end: a fallback that failed one turn is tried again."""
+    c = chat(names=("primary", "second", "third"))
+    agent = c.agent()
+    agent._api_max_retries = 1
+    assert c.say(f"please {TRIGGER}", agent) == ["primary", "second"]
+    c.models.down = {"second"}
+    assert c.say("hi", agent)[-1] == "third"
+    c.models.down = {"third"}
+    assert c.say("still there?", agent)[-1] == "second"
 
 
 def test_the_switch_is_announced_once(chat):

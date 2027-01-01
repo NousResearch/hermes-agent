@@ -818,15 +818,18 @@ class GatewayModelCommandsMixin:
         except Exception:
             logger.warning("Failed to clear persisted session model override", exc_info=True)
         shown = default_model or t("gateway.shared.unknown_value")
+        _store = getattr(self, "persistence", None)
+        sessions = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        entry = await sessions.lookup_by_session_key(session_key) if _store is not None else None
+        if entry is not None:  # also with no override to clear: a refusal may be holding the chat on a fallback
+            await asyncio.to_thread(forget_refusals, _store, entry.session_id, default_model)
         if previous is None:
             return t("gateway.model.reset_none", model=shown)
         from hermes_cli.model_switch import format_model_for_display
-        _store = getattr(self, "persistence", None)
         if _store is not None:  # the dashboard's session-model column (#34850)
             try:
                 entry = await self.async_session_store.get_or_create_session(source)
                 await _store.aio.sessions.update_model(entry.session_id, default_model, provider=default_provider or None)
-                await asyncio.to_thread(forget_refusals, _store, entry.session_id, default_model)
             except Exception:
                 logger.debug("Failed to persist model reset to DB", exc_info=True)
         if not hasattr(self, "_pending_model_notes"):

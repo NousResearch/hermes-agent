@@ -7,7 +7,9 @@
  * (`hermes.desktop.composerQueue.v1`), interrupted sends
  * (`hermes:composer-outbox:v1:*`) and unsettled pending submissions
  * (`hermes.desktop.pendingSubmissions.v2:*`) are keyed by session id and re-asserted
- * or probed at boot. When a session is removed from state.db (retention purge,
+ * or probed at boot. Unread markers (`hermes.desktop.unreadFinishedSessions`)
+ * are keyed the same way and, worse, are COUNTED: the profile rail paints
+ * every marker with no loaded row as an unread session. When a session is removed from state.db (retention purge,
  * manual delete, another surface pruning it), those keys go stale: nothing
  * ever drops them, so every boot re-requests the dead ids and the gateway
  * answers `404 {"detail":"Session not found"}` once per stale reference,
@@ -39,6 +41,7 @@ import { $sessions } from '@/store/session'
 import { isSessionNotFoundError, sessionRefusalReason } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
+import { $unreadFinishedMarkers, forgetSessionUnread } from '@/store/session-unread'
 
 import { canLocateChat, type ChatHolders, gatewayRefused, locateChats, rememberedAgent } from './locate-chats'
 import { forgetPinSyncState, unpinsAwaitingOwner } from './session-pin-sync'
@@ -332,6 +335,9 @@ function collectCandidates(): string[] {
   addUncovered(candidates, covered, Object.keys($queuedPromptsBySession.get()), true)
   // Fresh-chat keys are never session references (they expire with the outbox entry instead).
   addUncovered(candidates, covered, interruptedSendScopes(), true)
+  for (const ids of Object.values($unreadFinishedMarkers.get())) {
+    addUncovered(candidates, covered, ids)
+  }
 
   // An unsettled send is re-read from its owner on every gateway open; a settled one expires by itself.
   // Only a chat whose exact owner this window knows can be proven gone (pendingOwnerSaysGone).
@@ -377,6 +383,13 @@ function dropDeadId(id: string, ownerSaysGone: boolean): void {
   }
 
   dropInterruptedSends(id)
+
+  // Dead on every profile, so every bucket holding the id is stale.
+  for (const [profile, ids] of Object.entries($unreadFinishedMarkers.get())) {
+    if (ids.includes(id)) {
+      forgetSessionUnread([id], profile)
+    }
+  }
 
   if (ownerSaysGone) {
     dropPendingSubmissions([id])

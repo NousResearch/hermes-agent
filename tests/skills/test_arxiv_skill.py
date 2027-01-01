@@ -1,6 +1,8 @@
 """Tests for the arXiv skill's temporary-response helper."""
 import importlib.util
+import runpy
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -87,3 +89,21 @@ def test_main_separates_curl_options_from_parser_command(monkeypatch):
             ['python', '-m', 'json.tool'],
         )
     ]
+
+
+def test_cli_returns_curl_failure_status_without_traceback(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys,
+        'argv',
+        [str(SCRIPT), 'https://example.test/data.json', '--', 'python', '-m', 'json.tool'],
+    )
+    with patch.object(
+        fetch_and_parse.subprocess,
+        'run',
+        side_effect=subprocess.CalledProcessError(22, ['curl']),
+    ):
+        with pytest.raises(SystemExit) as error:
+            runpy.run_path(str(SCRIPT), run_name='__main__')
+
+    assert error.value.code == 22
+    assert 'Traceback' not in capsys.readouterr().err

@@ -1,0 +1,19 @@
+name: hakowire
+repo: https://github.com/IS77488/hakowire
+sha: faccc4501a44a886a051a568a320cbb800c03891
+title: "Hakowire Writing Workbench"
+description: "Long-form novel writing workbench for Hermes Desktop — file tree, editor and chat beside a continuity ledger, review, pacing, style passes and a reference library. Disclosure — registers two tools (hakowire_workspace, hakowire_draft) and two hooks (pre_llm_call, post_tool_call); workspaces are isolated per profile (~/Documents/hakowire-workspaces/ for default, ~/Documents/hakowire-workspaces/profiles/<profile>/ for named profiles); optional read-only access to Whiteboard snapshots and <profile_home>/state.db usage stats; all auxiliary LLM calls go through Hermes-managed agent.auxiliary_client.call_llm (no credential file reads, no browser login-copying scripts, no standalone HTTP server); dashboard backend exposes authenticated /api/plugins/hakowire/* routes on the local gateway."
+maintainer: IS77488
+tier: community
+category: desktop
+requires_hermes: ">=0.23.6"
+capabilities:
+  provides_tools:
+  - hakowire_workspace
+  - hakowire_draft
+  provides_hooks:
+  - pre_llm_call
+  - post_tool_call
+  provides_middleware: []
+  requires_env: []
+version: "1.0.1"

@@ -30,6 +30,15 @@ def _probe_state_db(home: Path) -> dict[str, Any]:
     return _check(probe.status, probe.detail)
 
 
+def _probe_state_db_cached(home: Path) -> dict[str, Any]:
+    """Dashboard-only cached variant; live readiness keeps using the uncached probe above."""
+    from persistence_assembly import profile_scope, storage_health
+
+    health = storage_health(profile_scope(home=home))
+    probe = health.probe_cached() if hasattr(health, "probe_cached") else health.probe()
+    return _check(probe.status, probe.detail)
+
+
 def _probe_config(home: Path) -> dict[str, Any]:
     from hermes_cli.config_backend import ConfigBackendUnavailable, config_exists, read_config_doc_readonly
     path = home / "config.yaml"

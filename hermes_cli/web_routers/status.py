@@ -78,6 +78,12 @@ _STATUS_ACTIVE_SESSIONS_TIMEOUT = 0.75
 _STATUS_ACTIVE_SESSIONS_TTL = 10.0
 _status_count_flights: dict[Path, threading.Lock] = {}  # one count in flight per state.db
 _status_counts: dict[Path, tuple[float, int]] = {}  # state.db path -> (monotonic time counted, count)
+_FTS_REBUILD_ABSENT_TTL = 60.0
+_fts_rebuild_absent_cache: dict[Path, tuple[tuple, float]] = {}  # profile dir -> (signature, expiry)
+_STATUS_LOCAL_READS_TTL = 60.0
+_STATUS_PRESSURE_TTL = 60.0
+_status_pressure_cache: dict[Path, dict[str, tuple[float, dict[str, Any]]]] = {}  # home -> collector -> (monotonic, result)
+_status_local_reads_cache: dict[str, tuple] = {}  # home -> (key, monotonic expiry, result)
 _GATEWAY_HEALTH_ROUTE_TIMEOUT = 1.0
 _HEALTHY_PLATFORM_STATES = {"connected", "running", "ok"}
 
@@ -270,26 +276,43 @@ async def _resolve_gateway_status(profile_dir: Optional[Path], health_url) -> di
     """
     local_runtime = (read_runtime_status(path=profile_dir / "gateway_state.json")
                      if profile_dir else read_runtime_status())
-    liveness = await run_in_threadpool(lambda: resolve_gateway_liveness(
-        profile_dir=profile_dir, runtime=local_runtime,
-        health_probe=_bounded_health_probe if health_url else None,
-        pid_probe=get_running_pid_cached, runtime_reader=read_runtime_status,
-        runtime_pid_probe=get_runtime_status_running_pid))
+    # Unscoped, the profile is the process's own home (a pooled ``hermes --profile X serve``).
+    own_home = profile_dir or get_process_hermes_home()
+
+    def _resolve_liveness_platforms_served():
+        liveness = resolve_gateway_liveness(
+            profile_dir=profile_dir, runtime=local_runtime,
+            health_probe=_bounded_health_probe if health_url else None,
+            pid_probe=get_running_pid_cached, runtime_reader=read_runtime_status,
+            runtime_pid_probe=get_runtime_status_running_pid)
+        try:
+            configured = _load_configured_gateway_platforms()
+        except Exception:  # health: allow BLE001 -- status route degrades to unknown platforms
+            configured = None
+        served = None
+        pid = local_liveness_pid(liveness)
+        if liveness.runtime is None and pid is not None:
+            # The PID rung answers before the multiplexer rung, and a served profile's gateway.lock is
+            # held by the multiplexer itself, so the ladder returns without its record while the
+            # profile's own gateway_state.json may be a retired standalone gateway's (#139080). The
+            # shared rule (also the messaging card's) picks the multiplexer record only when the lock
+            # holder IS the multiplexer and the profile's own record proves no live gateway.
+            try:
+                served = served_profile_runtime(own_home, local_runtime, gateway_pid=pid)
+            except Exception:  # health: allow BLE001 -- status route must never 500; traceback is logged
+                # A failed lookup keeps the profile's own record.
+                _log.warning("/api/status multiplexer record lookup failed", exc_info=True)
+        return liveness, configured, served
+
+    liveness, configured, served = await run_in_threadpool(_resolve_liveness_platforms_served)
     gateway_running = liveness.running
     remote_health_body: dict | None = liveness.health_body
-
-    try:
-        configured = await run_in_threadpool(_load_configured_gateway_platforms)
-    except Exception:
-        configured = None
 
     # Prefer the detailed health endpoint response (has full state) when the local runtime
     # status file is absent or stale (cross-container).
     runtime = local_runtime
     if runtime is None and remote_health_body and remote_health_body.get("gateway_state"):
         runtime = remote_health_body
-    # Unscoped, the profile is the process's own home (a pooled ``hermes --profile X serve``).
-    own_home = profile_dir or get_process_hermes_home()
     if liveness.runtime is not None:
         # Served by the multiplexer: its record is this profile's runtime, with the profile's own
         # adapters under ``<profile>:<platform>`` re-keyed to the standalone shape.
@@ -298,18 +321,8 @@ async def _resolve_gateway_status(profile_dir: Optional[Path], health_url) -> di
         served_name = profile_name_for_home(own_home)
         runtime = {**liveness.runtime,
                    "platforms": profile_platforms_from_multiplexer(liveness.runtime, served_name or "")}
-    elif local_liveness_pid(liveness) is not None:
-        # The PID rung answers before the multiplexer rung, and a served profile's gateway.lock is
-        # held by the multiplexer itself, so the ladder returns without its record while the
-        # profile's own gateway_state.json may be a retired standalone gateway's (#139080). The
-        # shared rule (also the messaging card's) picks the multiplexer record only when the lock
-        # holder IS the multiplexer and the profile's own record proves no live gateway.
-        try:
-            runtime = await run_in_threadpool(
-                served_profile_runtime, own_home, local_runtime, gateway_pid=local_liveness_pid(liveness)) or runtime
-        except Exception:  # health: allow BLE001 -- status route must never 500; traceback is logged
-            # A failed lookup keeps the profile's own record.
-            _log.warning("/api/status multiplexer record lookup failed", exc_info=True)
+    elif served is not None:
+        runtime = served or runtime
 
     gateway_state = None
     gateway_platforms: dict = {}
@@ -440,7 +453,13 @@ def _nous_session_validity() -> str:
         return "unknown"
 
 
-async def _component_health(gateway: dict[str, Any]) -> dict[str, Any]:
+def _probe_state_db_cached(home: Path) -> dict[str, Any]:
+    """Read-only storage probe for the dashboard; live readiness stays uncached."""
+    from gateway.readiness import _probe_state_db_cached as probe_cached
+    return probe_cached(home)
+
+
+async def _component_health(gateway: dict[str, Any], storage_check: Optional[dict] = None) -> dict[str, Any]:
     """Component-level health rollup: counts and status enums only (public payload — no
     messages, paths or other detail that could carry secrets). The storage probe reuses the
     gateway readiness state_db check (read-only, 1s-bounded) off-loop."""
@@ -453,8 +472,8 @@ async def _component_health(gateway: dict[str, Any]) -> dict[str, Any]:
             "state": gateway_state or ("running" if gateway_running else "stopped")},
         "dashboard": DASHBOARD_HEALTH.snapshot()}
     try:
-        from gateway.readiness import _probe_state_db
-        storage_check = await run_in_threadpool(_probe_state_db, get_hermes_home())
+        if storage_check is None:
+            storage_check = await run_in_threadpool(_probe_state_db_cached, get_hermes_home())
         components["storage"] = {"status": storage_check.get("status", "degraded")}
         # The one reason enum consumers key off; same latch as readiness and the session lists.
         if storage_check.get("detail") == "corrupt":
@@ -472,12 +491,50 @@ async def _component_health(gateway: dict[str, Any]) -> dict[str, Any]:
     return components
 
 
-async def _advisory_pressure(status: dict[str, Any], home: Path) -> None:
+def _cached_pressure_probe(home: Path, key: str, mod_name: str, fn_name: str) -> dict[str, Any]:
+    """Run one advisory pressure collector, caching only successful results."""
+    cached = _status_pressure_cache.get(home, {}).get(key)
+    now = time.monotonic()
+    if cached is not None and now - cached[0] < _STATUS_PRESSURE_TTL:
+        return cached[1]
+    try:
+        result = getattr(importlib.import_module(mod_name), fn_name)(home)
+    except Exception:  # health: allow BLE001 -- pressure is advisory, never fail status
+        _log.debug("/api/status %s pressure probe failed", key, exc_info=True)
+        _status_pressure_cache.get(home, {}).pop(key, None)
+        return {"pressure": "unknown"}
+    _status_pressure_cache.setdefault(home, {})[key] = (now, result)
+    return result
+
+
+def _status_env_probes(home: Path) -> dict[str, Any]:
+    """Run the status storage/memory/disk/FTS probes in one worker-thread call."""
+    try:
+        storage_check = _probe_state_db_cached(get_hermes_home())
+    except Exception:  # health: allow BLE001 -- status route degrades to unknown storage
+        storage_check = None
+    memory = _cached_pressure_probe(home, "memory", "gateway.memory_status", "collect_memory_status")
+    disk = _cached_pressure_probe(home, "disk", "gateway.disk_status", "collect_disk_status")
+    try:
+        fts = _fts_rebuild_status()
+    except Exception:  # health: allow BLE001 -- FTS progress is advisory, never fail status
+        fts = None
+    return {"storage": storage_check, "memory": memory, "disk": disk, "fts_rebuild": fts}
+
+
+async def _advisory_pressure(status: dict[str, Any], home: Path,
+                             probes: Optional[dict[str, Any]] = None) -> None:
     """Memory / disk pressure rollups + deferred FTS rebuild progress (coarse numbers/enums
     only; public payload). Deliberately NOT folded into components/overall: pressure is
     advisory, not a liveness verdict, and flipping ``overall`` on it would page NAS's
     availability sweep for a condition the valve is already handling. Read-only, never raise.
     """
+    if probes is not None:
+        status["memory"] = probes["memory"]
+        status["disk"] = probes["disk"]
+        if probes.get("fts_rebuild") is not None:
+            status["fts_rebuild"] = probes["fts_rebuild"]
+        return
     for key, mod_name, fn_name in (("memory", "gateway.memory_status", "collect_memory_status"),
                                    ("disk", "gateway.disk_status", "collect_disk_status")):
         try:
@@ -495,15 +552,37 @@ async def _advisory_pressure(status: dict[str, Any], home: Path) -> None:
         pass
 
 
+def _home_config_signature(home: Path) -> tuple:
+    signature = []
+    for name in ("config.yaml", ".env", "auth.json", "auth.lock"):
+        try:
+            stat = (home / name).stat()
+        except OSError:
+            signature.append(None)
+        else:
+            signature.append((stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    return tuple(signature)
+
+
 def _status_local_reads() -> dict[str, Any]:
     """The probe's synchronous local reads: the raw config.yaml stamp, the install method, the
     auth store and (first call only) git provenance. Run on a worker thread: on the event loop that
     also serves the session WebSocket they stalled every Desktop request behind the disk (#143561)."""
+    home = get_hermes_home()
+    signature = _home_config_signature(home)
+    key = (str(home), check_config_version, _nous_session_validity,
+           _dashboard_local_update_managed_externally, signature)
+    now = time.monotonic()
+    cached = _status_local_reads_cache.get(str(home))
+    if cached is not None and cached[0] == key and now < cached[1]:
+        return dict(cached[2])
     current_ver, latest_ver = check_config_version()
-    return {"version": get_version_info().base_version, "config_version": current_ver,
-            "latest_config_version": latest_ver,
-            "can_update_hermes": not _dashboard_local_update_managed_externally(),
-            "nous_session_valid": _nous_session_validity()}
+    result = {"version": get_version_info().base_version, "config_version": current_ver,
+              "latest_config_version": latest_ver,
+              "can_update_hermes": not _dashboard_local_update_managed_externally(),
+              "nous_session_valid": _nous_session_validity()}
+    _status_local_reads_cache[str(home)] = (key, now + _STATUS_LOCAL_READS_TTL, result)
+    return dict(result)
 
 
 #: What the Portal stamps on every agent it runs (``HERMES_HOSTING``).
@@ -534,16 +613,43 @@ def _hosted_webapp_move() -> Optional[dict[str, Optional[str]]]:
     return {"state": "starting" if coming_up else "down", "url": None}
 
 
+def _state_db_signature(profile_dir: Path) -> tuple:
+    signature = []
+    for name in ("state.db", "state.db-wal"):
+        try:
+            stat = (profile_dir / name).stat()
+        except OSError:
+            signature.append(None)
+        else:
+            signature.append((stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    return tuple(signature)
+
+
+def _fts_rebuild_absent(profile_dir: Path, signature: tuple) -> bool:
+    cached = _fts_rebuild_absent_cache.get(profile_dir)
+    return cached is not None and cached[0] == signature and time.monotonic() < cached[1]
+
+
+def _note_fts_rebuild_absent(profile_dir: Path, signature: tuple) -> None:
+    _fts_rebuild_absent_cache[profile_dir] = (signature, time.monotonic() + _FTS_REBUILD_ABSENT_TTL)
+
+
 def _fts_rebuild_status() -> Optional[dict[str, Any]]:
     """Deferred FTS rebuild progress of this home's state.db (read-only open), or None."""
     from persistence_assembly import open_persistence_reader, profile_scope, store_exists
     scope = profile_scope()
+    signature = _state_db_signature(scope.profile_dir)
+    if _fts_rebuild_absent(scope.profile_dir, signature):
+        return None
     if not store_exists(scope):
+        _note_fts_rebuild_absent(scope.profile_dir, signature)
         return None
     with open_persistence_reader(scope.profile_dir) as _store:
         _rebuild = _store.search.search_index_rebuild_status()
     if _rebuild is None:
+        _note_fts_rebuild_absent(scope.profile_dir, signature)
         return None
+    _fts_rebuild_absent_cache.pop(scope.profile_dir, None)
     return {"pending": True, "total": _rebuild.total, "indexed": _rebuild.indexed,
             "percent": min(100, int(100 * _rebuild.indexed / _rebuild.total))}
 
@@ -707,11 +813,13 @@ async def get_status(profile: Optional[str] = None,
         if request is not None and (relay := getattr(request.app.state, "session_relay", None)) is not None:
             status["session_relay"] = relay.snapshot()
 
-        components = await _component_health(gateway)
+        advisory_home = profile_dir if profile_dir else get_hermes_home()
+        probes = await run_in_threadpool(_status_env_probes, advisory_home)
+        components = await _component_health(gateway, probes["storage"])
         status["components"] = components
         status["overall"] = ("ok" if all(item.get("status") == "ok" for item in components.values())
                              else "degraded")
-        await _advisory_pressure(status, profile_dir if profile_dir else get_hermes_home())
+        await _advisory_pressure(status, advisory_home, probes)
 
         # Profile NAMES and ``gateway_mode`` are low-sensitivity product surface (Hermes Cloud
         # renders the profile list over a gated bind) so they survive the auth gate; the

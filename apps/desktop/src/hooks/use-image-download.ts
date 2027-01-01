@@ -1,19 +1,8 @@
 import { useCallback, useState } from 'react'
 
 import { useI18n } from '@/i18n'
+import { downloadBlob, downloadFilename, imageFilename } from '@/lib/download'
 import { notify, notifyError } from '@/store/notifications'
-
-export function imageFilename(src?: string): string {
-  if (!src) {
-    return 'image'
-  }
-
-  try {
-    return new URL(src, window.location.href).pathname.split('/').filter(Boolean).pop() || 'image'
-  } catch {
-    return src.split(/[\\/]/).filter(Boolean).pop() || 'image'
-  }
-}
 
 function isMissingIpcHandler(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
@@ -28,15 +17,8 @@ async function startBrowserDownload(src: string) {
     throw new Error(`Could not fetch image: ${response.status}`)
   }
 
-  const blobUrl = URL.createObjectURL(await response.blob())
-  const link = document.createElement('a')
-  link.href = blobUrl
-  link.download = imageFilename(src)
-  link.rel = 'noopener noreferrer'
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
-  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000)
+  const blob = await response.blob()
+  downloadBlob(blob, downloadFilename(src, blob.type))
 }
 
 /** Save an image to disk via the desktop IPC bridge, falling back to a browser
@@ -69,13 +51,13 @@ export function useImageDownload(src?: string) {
           await startBrowserDownload(src)
           notify({ kind: 'info', title: copy.downloadStarted, message: copy.restartToUseSaveImage })
         } catch (fallbackError) {
-          notifyError(fallbackError, copy.restartToSaveImages)
+          notifyError(fallbackError, copy.restartToSaveImages, { durationMs: 0 })
         }
 
         return
       }
 
-      notifyError(error, copy.imageDownloadFailed)
+      notifyError(error, copy.imageDownloadFailed, { durationMs: 0 })
     } finally {
       setSaving(false)
     }

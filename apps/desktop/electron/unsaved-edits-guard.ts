@@ -122,10 +122,11 @@ export interface UnloadGuardOptions {
   unsavedFiles: () => readonly string[]
 }
 
-const keptListeners = new WeakMap<BrowserWindow, () => void>()
+const keptListeners = new WeakMap<BrowserWindow, (() => void)[]>()
 
 /** Calls back when the user keeps `win` for its unsaved files, after anything else that was asked about the close. */
-export const onEditsKept = (win: BrowserWindow, listener: () => void): void => void keptListeners.set(win, listener)
+export const onEditsKept = (win: BrowserWindow, listener: () => void): void =>
+  void keptListeners.set(win, [...(keptListeners.get(win) ?? []), listener])
 
 /**
  * A close can wait for Hermes's own dialog, because it can be done again. A reload cannot: nothing says here
@@ -156,7 +157,7 @@ export function installUnsavedEditsUnloadGuard(win: BrowserWindow, options: Unlo
       })
       win.close()
     } else {
-      keptListeners.get(win)?.()
+      keptListeners.get(win)?.forEach(listener => listener())
     }
   }
 
@@ -189,7 +190,7 @@ export function installUnsavedEditsUnloadGuard(win: BrowserWindow, options: Unlo
       event.preventDefault()
     } else {
       options.onStay?.()
-      keptListeners.get(win)?.()
+      keptListeners.get(win)?.forEach(listener => listener())
     }
   })
 }

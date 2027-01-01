@@ -689,7 +689,7 @@ import {
 } from './translucency'
 import { tryReadUiPreferences, uiPreferencesPath, uiPreferencesRoot } from './ui-preferences'
 import { registerMachineUiPreferences } from './ui-preferences-ipc'
-import { confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, revealUnsavedWindow } from './unsaved-edits-guard'
+import { confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, onEditsKept, revealUnsavedWindow } from './unsaved-edits-guard'
 import {
   UPDATE_HANDOFF_DWELL_MS,
   UPDATE_WAIT_POLL_MS,
@@ -5868,7 +5868,7 @@ function buildApplicationMenu() {
             // `before-input-event` handler below intercept ⌘W and route it to the
             // renderer's close-active-tab. Clicking the item still closes the tab
             // (or window) via the same request.
-            click: () => sendClosePreviewRequested(),
+            click: () => sendClosePreviewRequested(focusedAppWindow() ?? mainWindow),
             label: 'Close'
           }
         : { role: 'quit' }
@@ -5889,7 +5889,7 @@ function buildApplicationMenu() {
       // No accelerator: ⌘R is claimed in `installPreviewShortcut`, which works
       // on every platform (this menu exists only on macOS). Declaring it here
       // too would fire the item and the input hook for one keypress.
-      { click: () => sendPreviewNavCommand('reload'), label: 'Reload' },
+      { click: () => sendPreviewNavCommand('reload', focusedAppWindow() ?? mainWindow), label: 'Reload' },
       { role: 'forceReload' },
       {
         label: 'Toggle Developer Tools',
@@ -5977,7 +5977,7 @@ function installDevToolsShortcut(window) {
     }
 
     event.preventDefault()
-    toggleDevTools(window)
+    if (!isAskingIn(window.webContents)) { toggleDevTools(window) }
   })
 }
 
@@ -16553,9 +16553,8 @@ function registerChatWindow(window: BrowserWindow) {
   chatWindows.add(window)
   appPrompts.addWindow(window)
   window.on('close', (event: Electron.Event) => {
-    // The tray's close-to-tray handler runs first (registered first) and
-    // absorbs the close into a hide — the work keeps running, so there is
-    // nothing to confirm.
+    // The tray's close-to-tray handler runs first (registered first) and absorbs
+    // the close into a hide — the work keeps running, so there is nothing to confirm.
     if (event.defaultPrevented) {
       return
     }
@@ -16569,6 +16568,7 @@ function registerChatWindow(window: BrowserWindow) {
     quitHold.hold(event)
   })
   guardDockedPages(window, () => quitInProgress || quitHold.isSettled(), appPrompts)
+  onEditsKept(window, quitHold.release)
   window.once('closed', () => {
     chatWindows.delete(window)
     quitIfNoSurfaceLeft()

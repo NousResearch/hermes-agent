@@ -300,7 +300,13 @@ const PAGE = `<title>Timetable</title><input id="from"><script>
 /** A chat that is still answering, with a page it opened in the in-app Browser beside it. */
 async function withPage(
   label: string,
-  body: (ctx: { app: ElectronApplication; one: Journey; page: Page; site: Page }) => Promise<void>
+  body: (ctx: {
+    app: ElectronApplication
+    finishReply: () => void
+    one: Journey
+    page: Page
+    site: Page
+  }) => Promise<void>
 ) {
   const server = http.createServer((_request, response) => response.end(PAGE))
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -321,7 +327,7 @@ async function withPage(
       await one.provider.streamStarted(marker, 1)
       // A page in the Browser is a window to Playwright too.
       const site = await findWindow(app, url)
-      await body({ app, one, page, site })
+      await body({ app, finishReply: () => hold.open(), one, page, site })
       hold.open()
     })
   } finally {
@@ -405,20 +411,48 @@ test('closing one of two windows asks about text in the page docked in it', asyn
   })
 })
 
+test('keeping the window after a second close takes that quit back, so a later one asks', async () => {
+  test.skip(process.platform === 'darwin', 'on macOS the app outlives its windows')
+  await withPage('close-twice', async ({ app, finishReply, one, page, site }) => {
+    await site.locator('#from').click()
+    await site.keyboard.type('Utrecht')
+    finishReply()
+    await editFile(one, page)
+    const question = page.getByRole('dialog').filter({ hasText: 'You have unsaved changes in 1 file.' })
+    const leave = question.getByRole('button', { name: 'Quit Without Saving' })
+
+    await closeWindow(app, page)
+    await expect(leave).toBeVisible()
+    // Asked for again after a moment, the quit goes ahead, but the window still asks about its own file.
+    await page.waitForTimeout(1_000)
+    await closeWindow(app, page)
+    await question.getByRole('button', { name: 'Keep Editing' }).click()
+    await expect(question).toHaveCount(0)
+
+    await quit(app)
+    await expect(leave).toBeVisible()
+    await question.getByRole('button', { name: 'Cancel' }).click()
+    await expect(page.locator('.cm-content').first()).toContainText('unsaved words')
+  })
+})
+
 test('a window too busy to show the question leaves it to the native box', async () => {
   await journey('quit-busy', async one => {
     const { app, hasExited, page } = await one.open()
     await editFile(one, page)
-    await page.evaluate(
-      () =>
-        void setTimeout(() => {
-          const until = performance.now() + 8_000
+    // Quitting a moment too soon would still find a window that can ask by itself.
+    const hangs = page.waitForEvent('console', message => message.text() === 'hanging')
+    void page
+      .evaluate(() => {
+        console.log('hanging')
+        const until = performance.now() + 8_000
 
-          while (performance.now() < until) {
-            /* hang */
-          }
-        }, 0)
-    )
+        while (performance.now() < until) {
+          /* hang */
+        }
+      })
+      .catch(() => undefined)
+    await hangs
     await quit(app)
     await hasExited()
     expect(one.nativeQuestions()).toEqual(['You have unsaved changes in 1 file.'])

@@ -7,6 +7,7 @@
 
 import type { BrowserWindow, Dialog, Event, IpcMain, IpcMainEvent, MessageBoxSyncOptions, WebContents } from 'electron'
 
+import { guestHoldsScreen } from './preview-guest-escape'
 import type { QuitPrompt } from './quit-guard'
 import { isOnScreen } from './unsaved-edits-guard'
 
@@ -47,7 +48,8 @@ export function createAppPrompts({ dialog, ipc, isLeaving }: AppPromptsOptions) 
 
   /** Null: the window cannot show it. */
   const askInApp = (win: BrowserWindow, prompt: QuitPrompt, onShown: () => void): null | Promise<boolean | null> => {
-    if (!hosts.has(win) || !isOnScreen(win)) {
+    // A page in full screen covers the whole window, and the dialog with it.
+    if (!hosts.has(win) || !isOnScreen(win) || guestHoldsScreen(win)) {
       return null
     }
 

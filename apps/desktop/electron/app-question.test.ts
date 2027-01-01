@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { APP_QUESTION_CHANNEL, APP_QUESTION_REPLY_CHANNEL, createAppPrompts, SHOWN_MS } from './app-question'
 import { installBrowserNavGestures } from './browser-nav-gestures'
 import { installFindShortcut } from './find-in-page'
+import { trackGuestFullscreen } from './preview-guest-escape'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { confirmQuit } from './unsaved-edits-guard'
 
@@ -14,7 +15,7 @@ afterEach(() => void vi.useRealTimers())
 
 const PROMPT = { buttons: ['Cancel', 'Quit Without Saving'], detail: '• notes.md', message: 'Unsaved' } as const
 
-function ask({ isChat = true, isLeaving = false, isVisible = true } = {}) {
+function ask({ hasVideo = false, isChat = true, isLeaving = false, isVisible = true } = {}) {
   const ipc = new EventEmitter()
   const mainFrame = {}
   const webContents = Object.assign(new EventEmitter(), { isDestroyed: () => false, mainFrame, send: vi.fn() })
@@ -22,10 +23,17 @@ function ask({ isChat = true, isLeaving = false, isVisible = true } = {}) {
   const win = Object.assign(new EventEmitter(), {
     focus: vi.fn(),
     isDestroyed: () => false,
+    isFullScreen: () => hasVideo,
     isMinimized: () => false,
     isVisible: () => isVisible,
     webContents
   })
+
+  if (hasVideo) {
+    const page = new EventEmitter()
+    trackGuestFullscreen(page as never, win as never)
+    page.emit('enter-html-full-screen')
+  }
 
   const showMessageBox = vi.fn(async () => ({ response: 0 }))
   const noteShown = vi.fn()
@@ -75,12 +83,15 @@ it.each([
   expect(one.ipc.listenerCount(APP_QUESTION_REPLY_CHANNEL)).toBe(0)
 })
 
-it.each([{ isChat: false }, { isVisible: false }])('goes straight to the native box: %o', async options => {
-  const one = ask(options)
-  await one.answer
-  expect(one.sent).toEqual([])
-  expect(one.showMessageBox).toHaveBeenCalledOnce()
-})
+it.each([{ isChat: false }, { isVisible: false }, { hasVideo: true }])(
+  'goes straight to the native box: %o',
+  async options => {
+    const one = ask(options)
+    await one.answer
+    expect(one.sent).toEqual([])
+    expect(one.showMessageBox).toHaveBeenCalledOnce()
+  }
+)
 
 it('takes the question back and uses the native box when the window never shows it', async () => {
   const one = ask()

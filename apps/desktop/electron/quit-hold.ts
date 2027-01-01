@@ -109,6 +109,8 @@ export function createQuitHold(options: QuitHoldOptions) {
     hasPages: () => pages().length > 0,
     /** True when the quit was stopped to ask; the confirm button quits again. */
     hold,
-    isSettled
+    isSettled,
+    /** A window stays after all, so the quit that was let go is off, and the next one asks again. */
+    release
   }
 }

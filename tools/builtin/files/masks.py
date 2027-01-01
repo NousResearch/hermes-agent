@@ -17,7 +17,7 @@ from functools import partial
 from itertools import groupby, zip_longest
 from typing import Callable, Iterable, NamedTuple, Optional
 
-from utils.line_diff import unified_diff
+from utils.line_diff import diff_text, unified_diff
 
 logger = logging.getLogger(__name__)
 
@@ -237,11 +237,11 @@ def shown_diff(old: list[str], new: list[str], fromfile: str, tofile: str, path:
     if not rows:
         return ""
     try:
-        return "".join(_hide_rows(rows, old, new, path))
+        return diff_text(_hide_rows(rows, old, new, path))
     except Exception:
         logger.exception("patch: could not hide secrets in the diff")
-        return "".join(row if i < 2 or row.startswith("@@") else row[0] + _ALL_HIDDEN + _split_end(row)[1]
-                       for i, row in enumerate(rows))
+        return diff_text(row if i < 2 or row.startswith("@@") else row[0] + _ALL_HIDDEN + _split_end(row)[1]
+                         for i, row in enumerate(rows))
 
 
 def shown_new_lines(lines: list[str], path: str) -> list[str]:

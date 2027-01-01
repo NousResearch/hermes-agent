@@ -2,6 +2,7 @@
 
 import json
 import time
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -430,8 +431,23 @@ def test_a_changed_key_shows_both_sides_hidden(tmp_path, mode):
     assert FAKE_KEY not in diff and OTHER_KEY not in diff
     assert diff.split("\n", 2)[2] == (
         "@@ -1,3 +1,3 @@\n name: demo\r\n-api_key: «redacted:sk-…»\r\n+api_key: «redacted:sk-…»\r\n"
-        " last: «redacted:sk-…»")
+        " last: «redacted:sk-…»\n\\ No newline at end of file\n")
     assert OTHER_KEY.encode() in target.read_bytes()
+
+
+@pytest.mark.parametrize("hiding_fails", [False, True])
+@pytest.mark.parametrize("mode", ["replace", "patch"])
+def test_a_hidden_last_line_without_newline_stays_a_row_of_its_own(tmp_path, monkeypatch, mode, hiding_fails):
+    target = tmp_path / "config.yaml"
+    target.write_bytes(f"name: demo\napi_key: {FAKE_KEY}".encode())
+    first, shown = "name: demo", "api_key: «redacted:sk-…»"
+    if hiding_fails:
+        monkeypatch.setattr("tools.builtin.files.masks._hide_rows", MagicMock(side_effect=RuntimeError("no view")))
+        first = shown = "***"
+
+    diff = _patch(target, f"api_key: {FAKE_KEY}", f"api_key: {OTHER_KEY}", mode)["diff"]
+    marker = "\\ No newline at end of file\n"
+    assert diff.split("\n", 2)[2] == f"@@ -1,2 +1,2 @@\n {first}\n-{shown}\n{marker}+{shown}\n{marker}"
 
 
 def test_diffs_of_added_and_deleted_files_hide_secrets(tmp_path):
@@ -441,7 +457,7 @@ def test_diffs_of_added_and_deleted_files_hide_secrets(tmp_path):
     assert FAKE_OPAQUE in target.read_text(encoding="utf-8")
 
     diff = _v4a(f"*** Delete File: {target}")["diff"]
-    assert FAKE_OPAQUE not in diff and "-SERVICE_API_TOKEN=" in diff and diff.endswith("-level: 1")
+    assert FAKE_OPAQUE not in diff and "-SERVICE_API_TOKEN=" in diff and diff.endswith("-level: 1\n\\ No newline at end of file\n")
 
 
 @pytest.mark.parametrize("mode", ["replace", "patch"])
@@ -505,7 +521,7 @@ def test_results_for_a_file_without_secrets_are_unchanged(tmp_path, mode):
     assert error.endswith("Matches:\n  L3: return 1\n  L6: return 1")
     diff = _patch(target, "def stop():", "def halt():", mode)["diff"]
     assert diff.split("\n", 2)[2] == (
-        "@@ -2,5 +2,5 @@\n     MAX_TOKENS = 100\n     return 1\n \n-def stop():\n+def halt():\n     return 1")
+        "@@ -2,5 +2,5 @@\n     MAX_TOKENS = 100\n     return 1\n \n-def stop():\n+def halt():\n     return 1\n\\ No newline at end of file\n")
 
 
 @pytest.mark.parametrize("mode", ["replace", "patch"])

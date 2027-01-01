@@ -8,9 +8,10 @@ instead (patience diff); that diff is as valid, only sometimes longer.
 import difflib
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from itertools import accumulate
 
+_NO_FINAL_NEWLINE = "\\ No newline at end of file"
 _MAX_WORK = 10_000_000  # line comparisons; about a second
 
 
@@ -121,3 +122,10 @@ def unified_diff(old: Sequence[str], new: Sequence[str], fromfile: str, tofile: 
             rows += ["-" + line for line in old[i1:i2]]
             rows += ["+" + line for line in new[j1:j2]]
     return [f"--- {fromfile}\n", f"+++ {tofile}\n", *rows] if rows else []
+
+
+def diff_text(rows: Iterable[str]) -> str:
+    """The rows of a unified diff as one text. A file's last line can lack a line end, which would glue the next
+    row to it (``-old+new``): it gets one, and below it the marker that ``diff -u`` and ``git diff`` write."""
+    # Not ``endswith("\n")``: splitlines() also ends lines at \r, \f, U+2028 and others, mid-file.
+    return "".join(f"{row}\n{_NO_FINAL_NEWLINE}\n" if row.splitlines() == [row] else row for row in rows)

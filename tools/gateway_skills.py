@@ -139,19 +139,24 @@ def _gateway_origin(config: Optional[ConnectorConfig] = None) -> Optional[str]:
     return origin if origin and is_managed_nous_gateway_url(f"{origin}/v1/skills") else None
 
 
-def token_flags() -> frozenset[str]:
-    """Gates on the cached access token, from config and the auth store only: no network, no OAuth refresh.
-    Guests get none, whatever their token carries: at general availability a guest token holds the gate too."""
+def account_claims() -> dict[str, Any]:
+    """The claims of the signed-in account's cached access token, from config and the auth store only: no
+    network, no OAuth refresh. Empty for a guest and for nobody."""
     state = _read_nous_provider_state()
     if is_guest_state(state):
-        return frozenset()
-    token = _read_user_token_override() or _clean(held_connectors_token(state))
-    if not token:
-        return frozenset()
-    claims = _decode_jwt_claims(token) or {}
-    flags = claims.get("flags")
+        return {}
+    claims = _decode_jwt_claims(_read_user_token_override() or _clean(held_connectors_token(state)))
     guest = claims.get("client_id") == ANON_CLIENT_ID or claims.get("account_tier") == ANON_ACCOUNT_TIER
-    if guest or claims.get("managed_tools") is not True or not isinstance(flags, list):
+    return {} if guest else claims
+
+
+def token_flags() -> frozenset[str]:
+    """The features the Portal has switched on for the signed-in account, from its cached access token. Every
+    surface that follows a rollout asks here (Desktop reads it as ``flags`` on ``GET /api/portal``). Guests get
+    none, whatever their token carries: at general availability a guest token holds the gate too."""
+    claims = account_claims()
+    flags = claims.get("flags")
+    if claims.get("managed_tools") is not True or not isinstance(flags, list):
         return frozenset()
     return frozenset(flag for flag in flags if isinstance(flag, str))
 

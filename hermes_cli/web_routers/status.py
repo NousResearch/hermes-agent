@@ -955,8 +955,12 @@ def _get_portal_status_sync():
     except Exception:
         _log.exception("portal features failed")
 
+    from tools.gateway_skills import token_flags  # health: allow PLC0415 -- pulls the connector client; only this read needs it
+
     model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
     return {
+        # What the Portal has switched on for this account: the one list a client gates rollout features on.
+        "flags": sorted(token_flags()),
         "logged_in": bool(auth.get("logged_in")), "portal_url": auth.get("portal_base_url"),
         "inference_url": auth.get("inference_base_url"),
         "provider": str((model_cfg or {}).get("provider") or ""),

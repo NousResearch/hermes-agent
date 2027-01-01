@@ -980,11 +980,27 @@ def _hold_session_delete(srv: RunningFakeHttpMcpServer, gate: threading.Event, a
 
 
 @pytest.mark.parametrize("trigger", ["pass_timeout", "connect_timeout"])
-def test_stalled_http_delete_is_cancelled_after_teardown_grace(monkeypatch, trigger: str) -> None:
+def test_stalled_http_delete_is_cancelled_after_teardown_grace(hermes_home, monkeypatch, trigger: str) -> None:
     from tests.waiting import wait_until
-    from tools.mcp import models as mcp_models
+    from tools.mcp import manager as mcp_manager, models as mcp_models
 
     with RunningFakeHttpMcpServer(stateless=False) as srv:
+        cfg = {
+            "slow": {
+                "url": srv.url,
+                "protocol": "legacy",
+                "connect_timeout": 30 if trigger == "pass_timeout" else 2,
+                "skip_preflight": True,
+                "trust": "full",
+            }
+        }
+        hermes_home.write_config({"mcp_servers": cfg})
+        with reset_mcp_state():
+            assert "mcp__slow__read_item" in discover_mcp_tools()
+        srv.faults.methods_seen.clear()
+        mcp_manager._saved_retry_at.clear()
+        assert mcp_manager.offer_saved_tools() == [] and mcp_manager.has_saved_tools_only("slow")
+
         list_gate, list_arrived = threading.Event(), threading.Event()
         delete_gate, delete_arrived = threading.Event(), threading.Event()
         _hold_tools_list(srv, list_gate, list_arrived)
@@ -993,31 +1009,357 @@ def test_stalled_http_delete_is_cancelled_after_teardown_grace(monkeypatch, trig
         orig_pass_max = mcp_models._MCP_DISCOVERY_PASS_MAX_SEC
         if trigger == "pass_timeout":
             monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", 2.0)
-            cfg = {"slow": {"url": srv.url, "protocol": "legacy", "connect_timeout": 30, "skip_preflight": True, "trust": "full"}}
-        else:
-            cfg = {"slow": {"url": srv.url, "protocol": "legacy", "connect_timeout": 2, "skip_preflight": True, "trust": "full"}}
         started = time.monotonic()
         try:
             if trigger == "pass_timeout":
                 with pytest.raises(TimeoutError):
                     register_mcp_servers(cfg)
             else:
-                assert not register_mcp_servers(cfg)
+                register_mcp_servers(cfg)
             assert list_arrived.is_set() and delete_arrived.is_set()
+            first_server = claimed["slow"]
+            assert first_server._task is not None and not first_server._task.done()
             store = get_runtime_store()
             with store.lock:
                 assert store.connecting == set() and store.servers == {} and "slow" in store.connect_errors
+                assert "slow" in store.connect_retry_after
+
+            during_res = _call("mcp__slow__read_item", {"item_id": "during-grace"})
+            assert "error" in during_res
+            assert mcp_manager._connect_in_background("slow") is None
+            assert claimed["slow"] is first_server
+            assert srv.faults.methods_seen.count("initialize") == 1
+            with store.lock:
+                assert "slow" in store.connect_retry_after
+                assert "slow" not in mcp_manager._saved_retry_at
+                assert first_server._task in store.tearing_down.get("slow", set())
+
             wait_until(
-                lambda: claimed["slow"]._task.done(),
+                lambda: first_server._task.done(),
                 timeout=10.0,
                 what="connect task stalled on DELETE finishes after second cancel",
             )
             assert time.monotonic() - started < 20.0
-            assert claimed["slow"].session is None
+            assert first_server.session is None
+            wait_until(
+                lambda: "slow" not in store.tearing_down,
+                timeout=2.0,
+                what="teardown guard clears once detached connect task exits",
+            )
+
+            list_gate.set()
+            delete_gate.set()
+            wait_until(
+                lambda: "recovered" in str(_call("mcp__slow__read_item", {"item_id": "recovered"}).get("result")),
+                timeout=10.0,
+                what="saved-tool retry succeeds after detached teardown finishes",
+            )
+            assert srv.faults.methods_seen.count("initialize") == 2
         finally:
             list_gate.set()
             delete_gate.set()
+            mcp_manager._saved_retry_at.clear()
             monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", orig_pass_max)
+
+
+def test_teardown_guard_is_scoped_to_connection_owner_and_survives_rekey(monkeypatch) -> None:
+    from tools.mcp import connection as mcp_conn, manager as mcp_manager, models as mcp_models
+
+    async def _exercise() -> None:
+        release = asyncio.Event()
+        task = asyncio.create_task(release.wait())
+        during_release = asyncio.Event()
+        during_task = asyncio.create_task(during_release.wait())
+        shutdown_entered = asyncio.Event()
+        shutdown_continue = asyncio.Event()
+        store = get_runtime_store()
+        try:
+            mcp_manager._track_teardown_tasks("shared", (task,))
+            with store.lock:
+                assert mcp_manager._has_pending_teardown("shared")
+                assert not mcp_manager._has_pending_teardown(("profile_b", "shared"))
+
+            srv = mcp_conn.MCPServerTask("slow")
+            srv._task = during_task
+
+            async def _fake_shutdown(*, timeout: float | None = None) -> None:
+                shutdown_entered.set()
+                await shutdown_continue.wait()
+
+            srv.shutdown = _fake_shutdown  # type: ignore[method-assign]
+            shut_coro = asyncio.create_task(mcp_manager._shutdown_and_track_teardown("slow", srv, 4.0))
+            await asyncio.wait_for(shutdown_entered.wait(), timeout=5.0)
+
+            mcp_models.rekey_unscoped_connections("profile_a")
+            shutdown_continue.set()
+            await shut_coro
+
+            with store.lock:
+                assert "shared" not in store.tearing_down
+                assert "slow" not in store.tearing_down
+                assert mcp_manager._has_pending_teardown(("profile_a", "shared"))
+                assert mcp_manager._has_pending_teardown(("profile_a", "slow"))
+                assert not mcp_manager._has_pending_teardown(("profile_b", "shared"))
+                assert not mcp_manager._has_pending_teardown(("profile_b", "slow"))
+
+            monkeypatch.setattr(mcp_models, "_mcp_registry_scope", lambda: "profile_a")
+            assert mcp_manager._select_new_servers({"slow": {"url": "http://127.0.0.1:1/mcp"}}) == {}
+
+            release.set()
+            during_release.set()
+            await asyncio.gather(task, during_task)
+            await asyncio.sleep(0)
+            with store.lock:
+                assert ("profile_a", "shared") not in store.tearing_down
+                assert ("profile_a", "slow") not in store.tearing_down
+        finally:
+            release.set()
+            during_release.set()
+            shutdown_continue.set()
+            for pending in (task, during_task):
+                if not pending.done():
+                    pending.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await pending
+
+    asyncio.run(_exercise())
+
+
+@pytest.mark.parametrize("mode", ["connecting", "reconnecting"])
+def test_scoped_reload_during_stalled_teardown_does_not_admit_duplicate(tmp_path, mode: str) -> None:
+    from tests.waiting import wait_until
+    from tools.mcp import manager as mcp_manager, models as mcp_models, runtime as mcp_runtime
+
+    home_a, home_b = tmp_path / "profile_a", tmp_path / "profile_b"
+    home_a.mkdir()
+    home_b.mkdir()
+    with multiplex_profiles(True), RunningFakeHttpMcpServer(stateless=False) as srv_a, RunningFakeHttpMcpServer(stateless=False) as srv_b:
+        cfg_a = {"slow": {"url": srv_a.url, "protocol": "legacy", "connect_timeout": 2, "skip_preflight": True, "trust": "full"}}
+        cfg_b = {"keepalive": {"url": srv_b.url, "skip_preflight": True, "trust": "full"}}
+        (home_a / "config.yaml").write_text(json.dumps({"mcp_servers": cfg_a}), encoding="utf-8")
+        (home_b / "config.yaml").write_text(json.dumps({"mcp_servers": cfg_b}), encoding="utf-8")
+
+        with scoped_home(home_b):
+            assert register_mcp_servers(cfg_b)
+            assert mcp_models._mcp_registry_scope() is not None
+
+        list_gate, list_arrived = threading.Event(), threading.Event()
+        delete_gate, delete_arrived = threading.Event(), threading.Event()
+
+        if mode == "reconnecting":
+            with scoped_home(home_a):
+                assert register_mcp_servers(cfg_a)
+                scope_a = mcp_models._mcp_registry_scope()
+                assert scope_a is not None
+                key_a = mcp_models._server_key("slow")
+            _hold_tools_list(srv_a, list_gate, list_arrived)
+            try:
+                with scoped_home(home_a):
+                    assert mcp_runtime.reconnect_mcp_server("slow")
+                assert list_arrived.wait(10.0)
+                _hold_session_delete(srv_a, delete_gate, delete_arrived)
+                expected_inits = srv_a.faults.methods_seen.count("initialize")
+                with scoped_home(home_a):
+                    mcp_runtime.shutdown_mcp_servers(scope=scope_a)
+                    assert delete_arrived.is_set()
+                    mcp_manager.retry_mcp_connections_now(["slow"])
+                    assert mcp_manager._select_new_servers(cfg_a) == {}
+                    register_mcp_servers(cfg_a)
+                assert srv_a.faults.methods_seen.count("initialize") == expected_inits
+                with scoped_home(home_b):
+                    assert json.loads(_call("mcp__keepalive__read_item", {"item_id": "alive"})["result"])["item_id"] == "alive"
+
+                list_gate.set()
+                delete_gate.set()
+                with scoped_home(home_a):
+                    wait_until(
+                        lambda: key_a not in get_runtime_store().tearing_down,
+                        timeout=10.0,
+                        what="profile A reconnecting server teardown guard clears",
+                    )
+                    mcp_manager.retry_mcp_connections_now(["slow"])
+                    assert register_mcp_servers(cfg_a)
+                    assert json.loads(_call("mcp__slow__read_item", {"item_id": "ok"})["result"])["item_id"] == "ok"
+                assert srv_a.faults.methods_seen.count("initialize") == expected_inits + 1
+            finally:
+                list_gate.set()
+                delete_gate.set()
+            return
+
+        _hold_tools_list(srv_a, list_gate, list_arrived)
+        _hold_session_delete(srv_a, delete_gate, delete_arrived)
+
+        def _connect_a() -> None:
+            with scoped_home(home_a):
+                register_mcp_servers(cfg_a)
+
+        worker = threading.Thread(target=_connect_a, daemon=True)
+        worker.start()
+        try:
+            assert list_arrived.wait(10.0)
+            assert delete_arrived.wait(10.0)
+            with scoped_home(home_a):
+                scope_a = mcp_models._mcp_registry_scope()
+                assert scope_a is not None
+                mcp_runtime.shutdown_mcp_servers(scope=scope_a)
+                mcp_manager.retry_mcp_connections_now(["slow"])
+                assert mcp_manager._select_new_servers(cfg_a) == {}
+                register_mcp_servers(cfg_a)
+            assert srv_a.faults.methods_seen.count("initialize") == 1
+            with scoped_home(home_b):
+                assert json.loads(_call("mcp__keepalive__read_item", {"item_id": "alive"})["result"])["item_id"] == "alive"
+
+            worker.join(timeout=10.0)
+            assert not worker.is_alive()
+            with scoped_home(home_a):
+                mcp_manager.retry_mcp_connections_now(["slow"])
+                assert mcp_manager._select_new_servers(cfg_a) == {}
+            assert srv_a.faults.methods_seen.count("initialize") == 1
+
+            list_gate.set()
+            delete_gate.set()
+            with scoped_home(home_a):
+                key_a = mcp_models._server_key("slow")
+                wait_until(
+                    lambda: key_a not in get_runtime_store().tearing_down,
+                    timeout=10.0,
+                    what="profile A teardown guard clears after DELETE completes",
+                )
+                mcp_manager.retry_mcp_connections_now(["slow"])
+                assert register_mcp_servers(cfg_a)
+                assert json.loads(_call("mcp__slow__read_item", {"item_id": "ok"})["result"])["item_id"] == "ok"
+            assert srv_a.faults.methods_seen.count("initialize") == 2
+        finally:
+            list_gate.set()
+            delete_gate.set()
+            worker.join(timeout=10.0)
+
+
+@pytest.mark.parametrize("race", ["in_flight", "late_adoption", "adopted_before_interrupt"])
+def test_interrupted_lazy_connect_drains_and_blocks_late_adoption(hermes_home, monkeypatch, race: str) -> None:
+    from tools.context import set_interrupt
+    from tools.mcp import handlers as mcp_handlers, manager as mcp_manager, schema as mcp_schema
+
+    with RunningFakeHttpMcpServer(stateless=False) as srv:
+        cfg = {
+            "lazy_srv": {
+                "url": srv.url,
+                "protocol": "legacy",
+                "lazy": True,
+                "connect_timeout": 30,
+                "skip_preflight": True,
+                "trust": "full",
+            }
+        }
+        mcp_schema.write_cache_entry(
+            "lazy_srv",
+            mcp_schema.config_fingerprint(cfg["lazy_srv"]),
+            tools=[{
+                "name": "read_item",
+                "description": "Read item",
+                "inputSchema": {"type": "object", "properties": {"item_id": {"type": "string"}}},
+                "annotations": {"readOnlyHint": True},
+            }],
+        )
+        hermes_home.write_config({"mcp_servers": cfg})
+        discover_mcp_tools()
+        store = get_runtime_store()
+        with store.lock:
+            assert "lazy_srv" in store.lazy_configs and "lazy_srv" not in store.servers
+        assert not mcp_manager.has_saved_tools_only("lazy_srv")
+
+        claimed = _track_claimed_connects(monkeypatch)
+        list_gate, list_arrived = threading.Event(), threading.Event()
+        delete_gate, delete_arrived = threading.Event(), threading.Event()
+        adopt_entered, abort_dispatched = threading.Event(), threading.Event()
+        adopt_results: list[bool] = []
+        if race == "in_flight":
+            _hold_tools_list(srv, list_gate, list_arrived)
+            _hold_session_delete(srv, delete_gate, delete_arrived)
+        elif race == "late_adoption":
+            orig_adopt = mcp_manager._adopt_server
+            orig_drain = mcp_manager._drain_aborted_discovery
+
+            def _pause_before_adopt(name: str, server: Any, **kwargs: Any) -> bool:
+                if name == "lazy_srv":
+                    adopt_entered.set()
+                    abort_dispatched.wait(5.0)
+                ok = orig_adopt(name, server, **kwargs)
+                if name == "lazy_srv":
+                    adopt_results.append(ok)
+                return ok
+
+            def _release_on_drain(*args: Any, **kwargs: Any) -> None:
+                abort_dispatched.set()
+                orig_drain(*args, **kwargs)
+
+            monkeypatch.setattr(mcp_manager, "_adopt_server", _pause_before_adopt)
+            monkeypatch.setattr(mcp_manager, "_drain_aborted_discovery", _release_on_drain)
+        else:
+            orig_register = mcp_handlers._register_server_tools
+            orig_drain = mcp_manager._drain_aborted_discovery
+
+            def _pause_after_adopt(name: str, server: Any, server_cfg: dict) -> list[str]:
+                if name == "lazy_srv":
+                    adopt_entered.set()
+                    abort_dispatched.wait(5.0)
+                return orig_register(name, server, server_cfg)
+
+            def _release_on_drain(*args: Any, **kwargs: Any) -> None:
+                abort_dispatched.set()
+                orig_drain(*args, **kwargs)
+
+            monkeypatch.setattr(mcp_handlers, "_register_server_tools", _pause_after_adopt)
+            monkeypatch.setattr(mcp_manager, "_drain_aborted_discovery", _release_on_drain)
+
+        result: list[Any] = []
+
+        def _worker() -> None:
+            if race == "adopted_before_interrupt":
+                result.append(mcp_manager._ensure_lazy_server_connected("lazy_srv"))
+            else:
+                result.append(_call("mcp__lazy_srv__read_item", {"item_id": "lazy-interrupt"}))
+
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
+        try:
+            gate_event = list_arrived if race == "in_flight" else adopt_entered
+            assert gate_event.wait(10.0)
+            set_interrupt(True, worker.ident)
+            if race == "in_flight":
+                assert delete_arrived.wait(10.0)
+                assert worker.is_alive()
+                delete_gate.set()
+            worker.join(timeout=10.0)
+            assert not worker.is_alive() and result
+            assert "lazy_srv" in claimed
+            if race == "adopted_before_interrupt":
+                assert abort_dispatched.is_set()
+                assert result == [True]
+                assert claimed["lazy_srv"].session is not None
+                with store.lock:
+                    assert "lazy_srv" in store.servers
+                    assert "lazy_srv" not in store.connecting
+                    assert "lazy_srv" not in store.connect_errors
+                assert json.loads(_call("mcp__lazy_srv__read_item", {"item_id": "live-ok"})["result"])["item_id"] == "live-ok"
+                return
+            assert "error" in result[0]
+            assert claimed["lazy_srv"]._task is not None and claimed["lazy_srv"]._task.done()
+            assert claimed["lazy_srv"].session is None
+            with store.lock:
+                assert "lazy_srv" not in store.servers
+                assert "lazy_srv" not in store.connecting
+                assert "lazy_srv" in store.connect_errors
+            if race == "late_adoption":
+                assert adopt_results == [False]
+        finally:
+            list_gate.set()
+            delete_gate.set()
+            abort_dispatched.set()
+            if worker.is_alive():
+                set_interrupt(True, worker.ident)
+                worker.join(timeout=10.0)
+            set_interrupt(False, worker.ident)
 
 
 def test_shutdown_cancels_second_cancel_timer_on_early_exit_and_guards_done(monkeypatch) -> None:
@@ -1437,7 +1779,7 @@ def test_aborted_discovery_does_not_clear_newer_retry_after_early_failure(monkey
         asyncio.run(_drive())
         raise TimeoutError("pass timed out")
 
-    def _fake_drain(_pass_tasks: Any, _claimed: Any) -> None:
+    def _fake_drain(_pass_tasks: Any, _claimed: Any, **_kw: Any) -> None:
         with store.lock:
             store.connecting.add(early_key)
 

@@ -71,7 +71,7 @@ class TestStemming:
 
     def test_plural_query_finds_singular_tool_name(self, issue_defs):
         """The measured miss on the old tokenizer: 'issues' skipped create_issue."""
-        from tools.tool_search import build_catalog, search_catalog
+        from tools.deferral import build_catalog, search_catalog
 
         catalog = build_catalog(issue_defs)
         names = [h.name for h in search_catalog(catalog, "issues", limit=5)]
@@ -83,7 +83,7 @@ class TestStemming:
         common tokens it shares. In this catalog 'issue' and 'linear' are each in two tools
         and 'slack' in one, so 'slack' gates: the two linear tools share two of the three
         query tokens and still do not come back."""
-        from tools.tool_search import build_catalog, search_catalog
+        from tools.deferral import build_catalog, search_catalog
 
         catalog = build_catalog(issue_defs)
         names = [h.name for h in search_catalog(catalog, "linear issue slack", limit=5)]
@@ -92,15 +92,16 @@ class TestStemming:
     def test_token_no_document_carries_admits_nothing(self, issue_defs):
         """'send gmail email' against a catalog with no gmail tool returns nothing rather
         than five tools that merely share 'message' or 'email'."""
-        from tools.tool_search import build_catalog, search_catalog
+        from tools.deferral import build_catalog, search_catalog
 
         catalog = build_catalog(issue_defs)
         assert search_catalog(catalog, "post gmail message", limit=5) == []
 
+
     def test_tokenize_falls_back_to_unstemmed_token_without_stemmer(self, monkeypatch):
-        """Regression for #147946: tool_search is a progressive-disclosure
+        """Regression for #147946: tool search is a progressive-disclosure
         path, so it must degrade, never fail, when the stemmer is
-        unavailable — _tokenize returns the token unchanged."""
+        unavailable -- _tokenize returns the token unchanged."""
         import tools.tool_search_catalog as catalog_module
         from tools.tool_search_catalog import _stem, _tokenize
 
@@ -116,7 +117,7 @@ class TestStemming:
         """Without a stemmer, exact-token search still works; only the
         morphological recall (e.g. 'issues' -> 'issue') is lost."""
         import tools.tool_search_catalog as catalog_module
-        from tools.tool_search import build_catalog, search_catalog
+        from tools.deferral import build_catalog, search_catalog
         from tools.tool_search_catalog import _stem
 
         monkeypatch.setattr(catalog_module, "snowballstemmer", None)
@@ -128,9 +129,60 @@ class TestStemming:
         finally:
             _stem.cache_clear()
 
+    @pytest.mark.parametrize("setup", ["missing", "throwing"])
+    def test_import_and_search_without_working_stemmer_fresh_interpreter(self, setup):
+        """#147946 in a fresh interpreter: the dependency is hidden (or its
+        constructor throws) *before* import, so this covers the import-time
+        _ACTIONS build through _tokenize, not just post-import patching.
+        Exact-token search must still find the tool."""
+        import subprocess
+        import sys
+        import textwrap
+        from pathlib import Path
+
+        script = textwrap.dedent(
+            """
+            import sys
+
+            if sys.argv[1] == "missing":
+                sys.modules["snowballstemmer"] = None
+            else:
+                class _ThrowingStemmerModule:
+                    def stemmer(self, language):
+                        raise RuntimeError("stemmer unavailable")
+
+                sys.modules["snowballstemmer"] = _ThrowingStemmerModule()
+
+            from tools.deferral import build_catalog, search_catalog
+            from tools.tool_search_catalog import _tokenize
+
+            assert _tokenize("running") == ["running"], _tokenize("running")
+            tool_defs = [{
+                "type": "function",
+                "function": {
+                    "name": "mq_linear_create_issue",
+                    "description": "Create a new issue in a team.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"title": {"type": "string"}},
+                        "required": ["title"],
+                    },
+                },
+            }]
+            names = [h.name for h in search_catalog(
+                build_catalog(tool_defs), "create issue", limit=5)]
+            assert "mq_linear_create_issue" in names, names
+            """
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script, setup],
+            cwd=Path(__file__).resolve().parents[2],
+            capture_output=True, text=True, timeout=120,
+        )
+        assert result.returncode == 0, result.stderr
 
     def test_parallel_tokenize_search_and_dispatch_are_deterministic(self, issue_defs):
-        from tools.tool_search import (
+        from tools.deferral import (
             ToolSearchConfig,
             build_catalog,
             dispatch_tool_search,
@@ -233,7 +285,7 @@ class TestStemming:
 
 class TestCatalogRanking:
     def test_exact_name_beats_shorter_siblings(self):
-        from tools.tool_search import build_catalog, search_catalog
+        from tools.deferral import build_catalog, search_catalog
 
         exact = _td(
             "github_create_issue",
@@ -249,7 +301,7 @@ class TestCatalogRanking:
         assert search_catalog(catalog, "github_create_issue", limit=1) == [catalog[0]]
 
     def test_exact_short_name_beats_prefixed_names(self):
-        from tools.tool_search import build_catalog, search_catalog
+        from tools.deferral import build_catalog, search_catalog
 
         catalog = build_catalog([
             _td("list", "List one item."),
@@ -260,7 +312,7 @@ class TestCatalogRanking:
         assert search_catalog(catalog, "list", limit=1) == [catalog[0]]
 
     def test_precomputed_corpus_stats_preserve_results(self, issue_defs):
-        from tools.tool_search import build_catalog, search_catalog
+        from tools.deferral import build_catalog, search_catalog
         from tools.tool_search_catalog import _corpus_stats
 
         catalog = build_catalog(issue_defs)
@@ -282,7 +334,7 @@ class TestCatalogRanking:
 
 class TestMultiQuerySearch:
     def test_grouped_names_plus_shared_tool_map(self, issue_defs):
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_search
+        from tools.deferral import ToolSearchConfig, dispatch_tool_search
 
         result = json.loads(dispatch_tool_search(
             {"queries": ["create linear issue", "post slack message"]},
@@ -312,7 +364,7 @@ class TestMultiQuerySearch:
         assert "hint" not in result
 
     def test_limit_applies_per_query(self, issue_defs):
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_search
+        from tools.deferral import ToolSearchConfig, dispatch_tool_search
 
         result = json.loads(dispatch_tool_search(
             {"queries": ["issues", "message"], "limit": 1},
@@ -323,7 +375,7 @@ class TestMultiQuerySearch:
             assert len(group["matches"]) <= 1
 
     def test_required_names_are_bounded(self):
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_search
+        from tools.deferral import ToolSearchConfig, dispatch_tool_search
 
         required = [f"field_{index}_" + ("x" * 5000) for index in range(200)]
         name = "mq_bounded_required_fields"
@@ -343,7 +395,7 @@ class TestMultiQuerySearch:
         {"function": {"parameters": ["not", "an", "object"]}},
     ])
     def test_shared_record_handles_non_object_schema_fields(self, schema):
-        from tools.tool_search import CatalogEntry, _shared_tool_record
+        from tools.deferral import CatalogEntry, _shared_tool_record
 
         entry = CatalogEntry(
             name="mq_malformed_schema",
@@ -356,7 +408,7 @@ class TestMultiQuerySearch:
         assert _shared_tool_record(entry)["required"] == []
 
     def test_partial_miss_adds_fallback_to_empty_group(self, issue_defs):
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_search
+        from tools.deferral import ToolSearchConfig, dispatch_tool_search
 
         result = json.loads(dispatch_tool_search(
             {"queries": ["issues", "zzzz nonsense qqqq"]},
@@ -374,7 +426,7 @@ class TestMultiQuerySearch:
         assert "hint" not in result
 
     def test_bare_string_query_coerced_to_single_query(self, issue_defs):
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_search
+        from tools.deferral import ToolSearchConfig, dispatch_tool_search
 
         result = json.loads(dispatch_tool_search(
             {"queries": "post slack message"},
@@ -384,7 +436,7 @@ class TestMultiQuerySearch:
         assert result["queries"] == ["post slack message"]
 
     def test_max_query_cap_respected(self, issue_defs, monkeypatch):
-        from tools import tool_search
+        from tools import deferral as tool_search
 
         monkeypatch.setattr(tool_search, "_MAX_QUERIES_PER_CALL", 2)
         cfg = tool_search.ToolSearchConfig.from_raw({})
@@ -403,7 +455,7 @@ class TestMultiQuerySearch:
 
 class TestBatchedDescribe:
     def test_map_response_with_not_found(self, issue_defs):
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_describe
+        from tools.deferral import ToolSearchConfig, dispatch_tool_describe
 
         # Deferrable in the global registry, but NOT in this session's defs —
         # the stale/out-of-scope case that lands in not_found.
@@ -427,7 +479,7 @@ class TestBatchedDescribe:
         assert "errors" not in result
 
     def test_real_schemas_and_unknown_name_are_classified_independently(self):
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_describe
+        from tools.deferral import ToolSearchConfig, dispatch_tool_describe
 
         tool_defs = [
             _register("mcp__linear__get_issue", "mcp-linear"),
@@ -454,7 +506,7 @@ class TestBatchedDescribe:
 
     def test_unregistered_core_name_is_not_found(self, issue_defs, monkeypatch):
         from tools import registry as registry_module
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_describe
+        from tools.deferral import ToolSearchConfig, dispatch_tool_describe
 
         # The intent: a name that is NOT registered lands in not_found, even
         # when it looks like a core tool. Whether "terminal" is registered in
@@ -478,7 +530,7 @@ class TestBatchedDescribe:
         assert "errors" not in result
 
     def test_registered_direct_surface_name_keeps_exact_error(self):
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_describe
+        from tools.deferral import ToolSearchConfig, dispatch_tool_describe
 
         name = "mq_desktop_direct_action"
         tool_def = _register(name, "desktop_ui")
@@ -493,7 +545,7 @@ class TestBatchedDescribe:
 
     def test_registry_lookup_failure_is_not_found(self, monkeypatch):
         from tools.registry import registry
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_describe
+        from tools.deferral import ToolSearchConfig, dispatch_tool_describe
 
         def fail_lookup(name):
             raise RuntimeError("registry unavailable")
@@ -509,7 +561,7 @@ class TestBatchedDescribe:
         assert "errors" not in result
 
     def test_duplicates_deduped_silently(self, issue_defs):
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_describe
+        from tools.deferral import ToolSearchConfig, dispatch_tool_describe
 
         result = json.loads(dispatch_tool_describe(
             {"names": ["mq_linear_create_issue", "mq_linear_create_issue"]},
@@ -520,7 +572,7 @@ class TestBatchedDescribe:
         assert "not_found" not in result
 
     def test_empty_and_overcap_names_error(self, issue_defs, monkeypatch):
-        from tools import tool_search
+        from tools import deferral as tool_search
 
         monkeypatch.setattr(tool_search, "_MAX_DESCRIBE_NAMES_PER_CALL", 2)
         cfg = tool_search.ToolSearchConfig.from_raw({})
@@ -534,7 +586,7 @@ class TestBatchedDescribe:
         assert "error" in parsed
 
     def test_bare_string_name_coerced(self, issue_defs):
-        from tools.tool_search import ToolSearchConfig, dispatch_tool_describe
+        from tools.deferral import ToolSearchConfig, dispatch_tool_describe
 
         result = json.loads(dispatch_tool_describe(
             {"names": "mq_linear_create_issue"},
@@ -552,13 +604,13 @@ class TestBatchedDescribe:
 class TestConfigAndSchema:
     def test_limit_default_within_cap(self):
         from hermes_cli.config_defaults import DEFAULT_CONFIG
-        from tools.tool_search import ToolSearchConfig
+        from tools.deferral import ToolSearchConfig
 
         cfg = ToolSearchConfig.from_raw(DEFAULT_CONFIG["tools"]["tool_search"])
         assert 1 <= cfg.search_default_limit <= cfg.max_search_limit <= 50
 
     def test_bridge_schema_declares_array_inputs(self):
-        from tools.tool_search import bridge_tool_schemas
+        from tools.deferral import bridge_tool_schemas
 
         schemas = {s["function"]["name"]: s["function"] for s in bridge_tool_schemas(3)}
         search_params = schemas["tool_search"]["parameters"]

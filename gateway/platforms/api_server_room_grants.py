@@ -1,10 +1,13 @@
 """RoomLink room-member grants and capability HTTP handlers."""
 
-import asyncio
+from __future__ import annotations
+
 import sqlite3
 import time
 import uuid
 from typing import Any, Optional
+
+from persistence import STORE_FAILURES
 
 try:
     from aiohttp import web
@@ -69,12 +72,17 @@ def _local_target(claims: dict[str, Any] | None, _api_request_profile) -> tuple[
 
 def _local_room_catalog(self, profile: str, installation_id: str) -> tuple[dict, dict]:
     """Return ``(execution_policy, catalog)`` for this gateway's *profile*."""
-    from gateway.hosted_room_peer import PROTOCOL_VERSION, catalog_mapping
+    from gateway.hosted_room_peer import PROTOCOL_VERSION, catalog_mapping, served_room_link_endpoint
     from gateway.hosted_room_execution_policy import execution_policy_mapping
     with self._profile_scope(profile):
         execution_policy = execution_policy_mapping(target_profile=profile)
+    endpoint = served_room_link_endpoint(profile)
+    # The digest rooms pinned covers link_modes: with an address it stays "direct" as it always was, or
+    # every room joined before saved-machine links would need its bots added again after an update.
+    # groups.capabilities' ``saved_machine_link`` feature says relay works too.
     catalog = catalog_mapping(
-        installation_id=installation_id, protocol_versions=(PROTOCOL_VERSION,), link_modes=("direct",),
+        installation_id=installation_id, protocol_versions=(PROTOCOL_VERSION,), endpoint=endpoint,
+        link_modes=("direct",) if endpoint["available"] else ("relay",),
         persistent_process=True, text=True, attachments=False, target_profile=profile,
         execution_policy=execution_policy)
     return execution_policy, catalog
@@ -114,14 +122,20 @@ def _decode_request_grant(self, request: web.Request, *, permission: str) -> dic
     return decode_room_grant(self._room_grant_secret(), token, permission=permission)
 
 
+def _room_store():
+    """A handle on the active home's store; its ``'shared'`` placement is the install's hosted-room file."""
+    from persistence_assembly import open_persistence, profile_scope
+    return open_persistence(profile_scope())
+
+
 def _room_grant_claims(self, request: web.Request, *, permission: str) -> dict[str, Any]:
     claims = _decode_request_grant(self, request, permission=permission)
     from gateway import hosted_rooms
-    db_path = hosted_rooms.default_db_path()
-    if hosted_rooms.room_grant_is_revoked(db_path, claims=claims):
-        raise RoomGrantReauthorizationRequired("room grant is revoked")
-    if not hosted_rooms.peer_room_grant_is_current(db_path, claims=claims):
-        raise RoomGrantReauthorizationRequired("room grant is no longer current")
+    with _room_store() as store:
+        if hosted_rooms.room_grant_is_revoked(store, placement="shared", claims=claims):
+            raise RoomGrantReauthorizationRequired("room grant is revoked")
+        if not hosted_rooms.peer_room_grant_is_current(store, placement="shared", claims=claims):
+            raise RoomGrantReauthorizationRequired("room grant is no longer current")
     return claims
 
 
@@ -152,7 +166,7 @@ async def _handle_room_member_invitation(
     try:
         profile, _ = _local_target(None, _api_request_profile)
         invitation = _issue_invitation(self, body, profile)
-    except (OSError, RuntimeError, sqlite3.Error, TypeError, ValueError) as exc:
+    except (OSError, RuntimeError, sqlite3.Error, *STORE_FAILURES, TypeError, ValueError) as exc:
         return _json_error(_openai_error, str(exc), code="invalid_room_invitation", status=400)
     return web.json_response({"object": "hermes.room_member.invitation", **invitation}, status=201)
 
@@ -177,8 +191,8 @@ def _issue_invitation(self, body: dict[str, Any], profile: str) -> dict[str, Any
         execution_policy_digest=execution_policy["policy_digest"], issued_at=time.time(),
         ttl_seconds=ttl, status_ttl_seconds=status_ttl)
     claims = decode_room_grant(self._room_grant_secret(), token, permission="status")
-    hosted_rooms.reserve_peer_room(
-        hosted_rooms.default_db_path(), claims=claims, expires_at=_hard_expiry(claims))
+    with _room_store() as store:
+        hosted_rooms.reserve_peer_room(store, placement="shared", claims=claims, expires_at=_hard_expiry(claims))
     return {"grant": token, "target_profile": profile, "catalog": catalog,
             "expires_at": float(claims["expires_at"]), "status_expires_at": float(claims["status_expires_at"])}
 
@@ -252,9 +266,10 @@ async def _handle_room_member_grant_revoke(
         # verify signature/scope/horizon directly (not _room_grant_claims) and upsert the id.
         claims = _decode_request_grant(self, request, permission="status")
         _local_target(claims, _api_request_profile)
-        hosted_rooms.revoke_room_grant_scope(
-            hosted_rooms.default_db_path(), claims=claims, expires_at=_hard_expiry(claims))
-    except (sqlite3.Error, OSError):
+        with _room_store() as store:
+            hosted_rooms.revoke_room_grant_scope(
+                store, placement="shared", claims=claims, expires_at=_hard_expiry(claims))
+    except (sqlite3.Error, OSError, *STORE_FAILURES):
         # This gateway's own store or secret failed: nothing was revoked and nothing is known about
         # the grant. "Invalid" here would tell a home it owes nothing, so answer a retryable fault.
         return _json_error(
@@ -287,8 +302,9 @@ async def _handle_room_member_run_close(self, request: web.Request) -> web.Respo
             or type(generation) is not int or generation < 1):
         return _json_error(_openai_error, "Run close takes task_id and execution_generation.",
                            code="invalid_room_run_close", status=400)
+    from gateway.platforms.api_server_drain import drain_gate
     try:
-        outcome, record = await asyncio.to_thread(
+        outcome, record = await drain_gate(self).to_thread(
             self._run_idempotency_store.find_or_close, room_run_scope(claims), f"room:{task_id}:{generation}")
     except (sqlite3.Error, OSError):
         return _json_error(

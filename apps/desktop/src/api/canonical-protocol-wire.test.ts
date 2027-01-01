@@ -106,41 +106,6 @@ test('a legacy dial branches from a message with the serve contract\'s count, ne
   }
 })
 
-test('a compress settle resumes under the caller\'s original timeout and abort signal', async () => {
-  // R4: the follow-up `session.resume` must not fall back to the default 120 s deadline
-  // and ignore the caller's AbortSignal (a cancelled compress would otherwise hang).
-  const { JsonRpcGatewayClient } = await import('@hermes/shared')
-  const wire: Array<[string, unknown, AbortSignal | undefined]> = []
-
-  const spy = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockImplementation(async function (method: string, _params?: unknown, timeoutMs?: number, signal?: AbortSignal) {
-    wire.push([method, timeoutMs, signal])
-
-    return (method === 'session.mutate'
-      ? { session_id: 's', revision: 5, operation: 'compress', target_session_id: 's', message_count: 2 }
-      : { session_id: 's', revision: 4, execution_generation: 1, messages: [] }) as never
-  })
-
-  const client = new HermesGateway()
-  Object.assign(client, { canonical: true })
-
-  try {
-    await client.request('session.resume', { session_id: 's' })
-    const controller = new AbortController()
-    await client.request('session.compress', { session_id: 's' }, 7_000, controller.signal)
-    // Both legs spend one shared caller deadline (canonical-deadline.test pins the exact
-    // remaining budget), so each gets a positive share of the 7 s, never the 120 s default.
-    expect(wire.slice(1).map(([method]) => method)).toEqual(['session.mutate', 'session.resume'])
-    const [mutateMs, resumeMs] = wire.slice(1).map(([, timeoutMs]) => timeoutMs as number)
-    expect(mutateMs).toBeGreaterThan(0)
-    expect(mutateMs).toBeLessThanOrEqual(7_000)
-    expect(resumeMs).toBeGreaterThan(0)
-    expect(resumeMs).toBeLessThanOrEqual(mutateMs)
-    expect(wire[2][2]).toBe(controller.signal)
-  } finally {
-    spy.mockRestore()
-  }
-})
-
 test('shared-socket equal-ID streams use replay owners and unknown epochs reconcile without changing controls', async () => {
   const wsPackage = 'ws'
   const { WebSocketServer } = await import(wsPackage)

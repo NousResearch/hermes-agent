@@ -48,6 +48,7 @@ describe('session tab keyboard focus ownership', () => {
     tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }))
     tabs[1]!.focus()
     expect(document.activeElement).toBe(tabs[1])
+    tabs[1]!.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'ArrowRight' }))
 
     transcript.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0, clientX: 40, clientY: 40 }))
     expect(document.activeElement).toBe(editor)
@@ -80,11 +81,11 @@ describe('session tab keyboard focus ownership', () => {
     first.editor.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Tab' }))
     second.tab.focus()
     expect(document.activeElement).toBe(second.tab)
-    expect(getActiveComposer()).toBe('tile:second')
+    expect(getActiveComposer('focus')).toBe('tile:second')
 
     second.tab.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Tab', shiftKey: true }))
     first.tab.focus()
     expect(document.activeElement).toBe(first.tab)
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
   })
 })

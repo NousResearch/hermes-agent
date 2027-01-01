@@ -22,6 +22,7 @@ from hermes_cli.process_identity import release_process_group_once_empty, spawn_
 from hermes_constants import get_hermes_home
 
 from .method_ctx import bind_module
+from hermes_cli._startup_fast import project_root_str
 
 
 def _prepend_tool_paths(env: dict[str, str]) -> dict[str, str]:
@@ -64,7 +65,7 @@ class _SlashWorker:
         # (gateway/GitHub/infra) are still stripped (#29157). Global-remote / multi-profile sessions: the
         # worker must resolve config/skills/state against the session's profile home, not the gateway's
         # launch HERMES_HOME (#40677).
-        from tools.environments.local import served_profile_child_env
+        from terminal_backends.local import served_profile_child_env
         from agent.secret_scope import is_multiplex_active
 
         # The worker runs the agent → needs provider credentials; tier-1 secrets (gateway/GitHub/
@@ -77,12 +78,12 @@ class _SlashWorker:
             target_home=profile_home or (_hermes_home if is_multiplex_active() else None),
             inherit_credentials=True))
         # Internal slash workers must import the same checkout as their parent; -P keeps their cwd off sys.path.
-        module_root = str(Path(__file__).resolve().parent.parent)
+        module_root = project_root_str()
         env["PYTHONPATH"] = os.pathsep.join(
             part for part in (module_root, env.get("PYTHONPATH", "")) if part
         )
         # spawn_owned: the worker leads its own process group (otherwise it inherits the gateway's
-        # pgid and mcp_tool's orphan sweep, racing the spawn, killpg()s the TUI parent itself), and
+        # pgid and tools.mcp's orphan sweep, racing the spawn, killpg()s the TUI parent itself), and
         # that group dies with this process however it dies: SIGKILL/OOM of the gateway used to leave
         # a quick command's shell, and anything else the worker started in its group, running forever.
         # errors="replace": bytes invalid in the system locale (GBK Windows) must not raise

@@ -590,7 +590,7 @@ def _captured_git(branch, root, checkout, *, replace=False):
     if (name := (branch or "").strip()) or replace:
         fields["git_branch"] = name or None
     if (repo := (root or "").strip()) or replace:
-        fields["git_repo_root"] = repo or None
+        fields["git_repo_root"] = path_text(repo) or None
         fields["git_worktree_root"] = (path_text((checkout or "").strip()) or None) if repo else None
     return fields
 

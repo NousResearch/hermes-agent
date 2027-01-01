@@ -27,6 +27,25 @@ def _require_generation(value: int | None) -> int:
     return value
 
 
+def test_checkout_and_async_probe_use_the_stored_folder_text(tmp_path):
+    db = StoreHolder(tmp_path / "state.db")
+    try:
+        create_session(db, "s", "desktop", cwd="/old")
+        folder = "/repo/caf\udce9"
+        generation = _require_generation(update_session_cwd(
+            db, "s", folder, "branch", "/repo", git_worktree_root=folder,
+        ))
+        row = get_session(db, "s")
+        assert row and row["cwd"] == row["git_worktree_root"] == "/repo/caf\ufffdDCE9"
+        assert publish_session_git_metadata(
+            db, "s", folder, generation, "next", "/repo", git_worktree_root="/repo/caf\ufffd",
+        )
+        row = get_session(db, "s")
+        assert row and row["git_branch"] == "next" and row["git_worktree_root"] is None
+    finally:
+        db.close()
+
+
 def test_delayed_probe_cannot_overwrite_newer_a_b_a_claim(tmp_path):
     first, second = _open_pair(tmp_path)
     release_old = threading.Event()

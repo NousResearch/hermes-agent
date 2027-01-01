@@ -204,10 +204,19 @@ async def test_invalid_stored_identity_is_refused_without_restoring(tmp_path, re
 
 
 @pytest.mark.asyncio
-async def test_plugin_wake_retires_again_without_a_viewer(retired_target, monkeypatch):
+@pytest.mark.parametrize("restart", [False, True])
+async def test_plugin_wake_retires_again_without_a_viewer(retired_target, monkeypatch, restart):
     from gateway import session_retirement
 
     runner, authority, sid, key, ctx = retired_target
+    if restart:
+        from gateway.run_runtime import _retire_profile_authority
+        from gateway.session_authority import initialize_session_authority
+
+        assert await _retire_profile_authority(authority, hand_off=True)
+        authority = await initialize_session_authority(
+            runner, profile_id=authority.profile_id, instance_id="successor", persistence=authority.persistence)
+        assert sid not in authority.sessions and sid not in authority.retired_routes
     replies = []
 
     async def turn(event):
@@ -218,7 +227,9 @@ async def test_plugin_wake_retires_again_without_a_viewer(retired_target, monkey
     monkeypatch.setattr(session_retirement, "RESTORED_IDLE_S", 0.05)
     assert await asyncio.to_thread(ctx.inject_message, "FOLLOW_UP", session_key=key) is True
     # A resume or read RPC would arm the timer itself and mask a missed retirement.
-    await async_wait_until(lambda: replies, timeout=10, what="the viewerless plugin turn to run")
+    await async_wait_until(
+        lambda: [row.status for row in _plugin_rows(authority, sid, "FOLLOW_UP")] == ["terminal"],
+        timeout=10, what="one terminal plugin turn without a viewer")
     await async_wait_until(lambda: sid not in authority.sessions, timeout=5,
                            what="the restored conversation to retire after the turn")
     assert replies == ["FOLLOW_UP"]

@@ -22,7 +22,7 @@ from gateway.delivery import prime_revived_egress
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_authorities import authority_for_home, require_serving
-from gateway.session_retirement import touch_restored
+from gateway.session_retirement import restore_local_for_wake
 
 logger = logging.getLogger("gateway.run")
 
@@ -391,7 +391,6 @@ class GatewayPluginInjectionMixin:
         async with self._plugin_injection_scope(source, plugin_home):
             if source.chat_id not in authority.sessions:
                 from gateway.session_local_adoption import adopt_before_restore
-                from gateway.session_local_recovery import restore_local_session
                 from persistence.core.errors import AuthorityRefusal
                 try:
                     await adopt_before_restore(authority, source.chat_id)
@@ -402,8 +401,7 @@ class GatewayPluginInjectionMixin:
                         return False
                     require_serving(authority)
                     authority._require_admission_open()
-                    restore_local_session(authority, source.chat_id)
-                    touch_restored(authority, source.chat_id)
+                    restore_local_for_wake(authority, source.chat_id)
                 except AuthorityRefusal as exc:
                     logger.warning("Plugin message injection could not restore local session: plugin=%s "
                                    "session=%s (%s)", plugin_id, entry.session_key, exc.reason)

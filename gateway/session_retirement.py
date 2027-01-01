@@ -109,6 +109,17 @@ def restore_retired(authority, session_id):
     touch_restored(authority, session_id)
 
 
+def restore_local_for_wake(authority, session_id):
+    """A plugin can be the first to restore a closed chat after restart, before any local retirement."""
+    from gateway.session_local_recovery import restore_local_session
+    # A viewer may have restored the chat while adoption ran off-loop.
+    cold = session_id not in authority.sessions
+    restore_local_session(authority, session_id)
+    if cold:
+        authority.retired_routes[session_id] = authority.sessions[session_id].route
+    touch_restored(authority, session_id)
+
+
 def touch_restored(authority, session_id):
     """A conversation retirement let go is back in memory (a rename, a read, a wake): it retires
     again once ``RESTORED_IDLE_S`` pass with no authorize on it and nothing pinning it. A viewer's

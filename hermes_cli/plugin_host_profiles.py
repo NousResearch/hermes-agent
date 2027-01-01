@@ -80,6 +80,22 @@ def is_hosted_profile(profile: Any) -> bool:
     return type(profile).__module__ == __name__
 
 
+def _fingerprint(plugin_dir: Path) -> str:
+    """Files' metadata only, for a tree with links or special files, which HostedRevision cannot freeze."""
+    digest = hashlib.sha256(f"{_CACHE_VERSION}|{sys.executable}".encode())
+    try:
+        from hermes_cli import __version__
+        digest.update(str(__version__).encode())
+    except Exception:
+        pass
+    for path in sorted(plugin_dir.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts or ".git" in path.parts:
+            continue
+        stat = path.stat()
+        digest.update(f"{path.relative_to(plugin_dir)}|{stat.st_size}|{stat.st_mtime_ns}".encode())
+    return digest.hexdigest()
+
+
 class HostedRevision:
     """Pin Python and manifests for a held proxy. Other resources are copied on
     first use and a detected change aborts the call to avoid mixing revisions.
@@ -88,10 +104,11 @@ class HostedRevision:
     def __init__(self, directory: Path):
         import stat
         from hermes_cli import __version__
-        from hermes_cli.plugins_revision import _MANIFESTS
+        from hermes_cli.plugins_revision import _MANIFESTS, UnfreezablePluginLayout
         from providers.plugin_reload import _SKIP_DIRS
 
         self._address: str | None = None
+        self._served_by: int | None = None  # the host process that has this revision loaded
         self._directory = directory
         self._sources: dict[Path, bytes] = {}
         self._resources: dict[Path, os.stat_result] = {}
@@ -101,12 +118,12 @@ class HostedRevision:
             for name in dirs:
                 path = Path(root, name)
                 if path.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(path)):
-                    raise OSError(f"Cannot freeze linked provider directory: {path}")
+                    raise UnfreezablePluginLayout(f"Cannot freeze linked provider directory: {path}")
             for name in sorted(files):
                 path = Path(root, name)
                 info = path.lstat()
                 if not stat.S_ISREG(info.st_mode):
-                    raise OSError(f"Cannot freeze provider file: {path}")
+                    raise UnfreezablePluginLayout(f"Cannot freeze provider file: {path}")
                 relative = path.relative_to(directory)
                 if name.endswith(".py") or name in _MANIFESTS:
                     body = self._sources[relative] = path.read_bytes()
@@ -155,6 +172,15 @@ class HostedRevision:
             self._restore(target)
             return _extract(target, module_name)
 
+    def call(self, host: Any, directory: str, module_name: str, *request: Any) -> Any:
+        """Run one profile call. A host that has not loaded this revision yet must find the plugin still
+        installed: the private copy outlives an uninstall, and a restarted host may not revive it."""
+        if not (host.alive and host.pid == self._served_by) and not Path(directory).is_dir():
+            raise FileNotFoundError(f"Plugin is no longer installed: {Path(directory) / '__init__.py'}")
+        value = host.profile_call(self.for_call(directory, module_name), module_name, *request)
+        self._served_by = host.pid
+        return value
+
     def for_call(self, directory: str, module_name: str) -> str:
         """Freeze once per proxy generation. Concurrent first calls use the same atomic rename."""
         from providers.plugin_reload import _snapshot
@@ -186,7 +212,7 @@ def forget_hosted_profiles(plugin_dir: Path) -> None:
 def _cached_extraction(plugin_dir: Path, module_name: str, archive: HostedRevision | None = None) -> dict[str, Any]:
     from hermes_constants import mkdir_under_hermes_home
     cache = _cache_file(plugin_dir)
-    fingerprint = (archive or HostedRevision(plugin_dir)).digest
+    fingerprint = archive.digest if archive is not None else _fingerprint(plugin_dir)
     try:
         cached = json.loads(cache.read_text(encoding="utf-8-sig"))
         if cached.get("fingerprint") == fingerprint and cached.get("module_name") == module_name:
@@ -309,8 +335,9 @@ def _host_call(plugin_dir: str, module_name: str, profile: str, attr: str,
         host = user_plugin_host()
         if host is None:
             raise PluginHostUnavailable("plugins.isolation is no longer 'host'; restart Hermes")
-        address = archive.for_call(plugin_dir, module_name) if archive else plugin_dir
-        value = host.profile_call(address, module_name, profile, attr, args, kwargs, manifest)
+        request = (profile, attr, args, kwargs, manifest)
+        value = (archive.call(host, plugin_dir, module_name, *request) if archive
+                 else host.profile_call(plugin_dir, module_name, *request))
         return native_result(attr, value, profile)
     return call
 

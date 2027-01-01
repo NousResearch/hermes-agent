@@ -67,6 +67,7 @@ def source_digest(root: Any) -> str:
 class ReloadResult(Enum):
     ACTIVATED = "activated"
     REJECTED = "rejected"
+    INELIGIBLE = "ineligible"  # needs ordinary discovery: the update is not a like-for-like tool replacement
     UNREADABLE = "unreadable"
 
 
@@ -77,26 +78,28 @@ class ReloadFailure:
     version: tuple[int, str]
     delay: float
     retry_at: float
+    ineligible: bool = False
 
     def blocks(self, version: tuple[int, str]) -> bool:
         return self.version == version and time.monotonic() < self.retry_at
 
     @classmethod
-    def record(cls, version: tuple[int, str], previous: ReloadFailure | None, *, transient: bool) -> ReloadFailure:
+    def record(cls, version: tuple[int, str], previous: ReloadFailure | None,
+               result: ReloadResult) -> ReloadFailure:
         # An incompatible contract or failed register() can have side effects. Only
         # an explicit request or a different publication may try that code again.
         # A preflight error on a manual retry must not re-enable a rejected registration.
         if previous is not None and previous.version == version and not previous.delay:
             return previous
-        if not transient:
-            return cls(version, 0, float("inf"))
+        if result is not ReloadResult.UNREADABLE:
+            return cls(version, 0, float("inf"), ineligible=result is ReloadResult.INELIGIBLE)
         prior = previous.delay if previous is not None and previous.version == version else 0
         delay = min(900, 2 * prior) if prior else 60
         return cls(version, delay, time.monotonic() + delay)
 
 
 def scan_publication(
-    manager: PluginManager, staged: dict[str, dict[str, bytes] | str] | None = None,
+    manager: PluginManager, staged: dict[str, tuple[dict[str, bytes], bool] | None] | None = None,
 ) -> tuple[dict, dict[str, PluginManifest]]:
     """Stage the winning manifests without changing the live manager."""
     from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins
@@ -132,33 +135,21 @@ def publication_id(record: Any) -> tuple[int, str] | None:
     return None
 
 
-def published_sources(root: Path, record: dict, version: tuple[int, str]) -> dict[str, bytes]:
-    """Pin lazy imports on first activation. A discarded bytecode cache is recoverable."""
-    import base64
-    import json
+def installed_sources(root: Path, version: tuple[int, str]) -> tuple[dict[str, bytes], bool] | None:
+    """The package's code as it is on disk now, and whether the tree is still the published one.
 
-    checksum = record.get("source_archive")
-    if checksum:
-        try:
-            cache = root / "__pycache__"
-            archive = cache / "hermes-sources.json"
-            directory = cache.lstat()
-            if (not stat.S_ISDIR(directory.st_mode) or getattr(directory, "st_reparse_tag", 0)
-                    or not stat.S_ISREG(archive.lstat().st_mode)):
-                raise OSError("Published source cache must be a regular file in a private directory")
-            data = archive.read_bytes()
-        except FileNotFoundError:
-            data = b""
-        if data and hashlib.sha256(data).hexdigest() == checksum:
-            return {key: base64.b64decode(value, validate=True) for key, value in json.loads(data).items()}
-
+    Plugins write data into their own directory and users edit installed code; backups and profile clones drop
+    caches. All of those load as they are, they only lose hot replacement. None: links, native extensions or
+    unreadable files need the ordinary filesystem importer."""
     from pm.store import tree_digest
 
     sources: dict[str, bytes] = {}
-    reload_revision(root, sources=sources)
-    if tree_digest(root) != version[1]:
-        raise ImportError("Plugin changed while recovering its published sources")
-    return sources
+    try:
+        reload_revision(root, sources=sources)
+        attested = tree_digest(root) == version[1]
+    except OSError:
+        return None
+    return (sources, attested) if "__init__.py" in sources else None
 
 
 class UnfreezablePluginLayout(OSError):
@@ -233,6 +224,9 @@ def activate_published(manager: Any, key: str) -> bool | None:
             return True
         with manager._discovery_lock:
             current = manager._plugins.get(key)
+            failure = current.reload_failure if current is not None else None
+            if failure is not None and failure.version == version and failure.ineligible:
+                return None  # the running handlers keep their own modules, so a full discovery is safe
             return current is not None and current.enabled and not current.error and current.publication == version
     except (OSError, ValueError):
         return False

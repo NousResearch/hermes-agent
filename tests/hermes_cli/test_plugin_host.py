@@ -713,9 +713,13 @@ def test_hosted_category_plugin_with_native_extension_loads_on_first_activation(
                                   capture="register_context_engine", base_ref="agent.context_engine:ContextEngine")
 
     try:
+        (box / "words.py").write_text(
+            f"WORD = 'one'\nwith open({str(tmp_path / 'imports')!r}, 'a') as log:\n    log.write('x')\n", encoding="utf-8")
         first = load()
         assert first.name == "native:one"
         assert first.compress([]) == ["one"]
+        assert load().name == "native:one"
+        assert (tmp_path / "imports").read_text() == "x"  # another instance of a version is not another import
         # A broken update on the fallback path must not evict the previous working module.
         (box / "words.py").write_text("WORD = 'bad'\n", encoding="utf-8")
         retained = load()

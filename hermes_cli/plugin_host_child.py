@@ -540,9 +540,14 @@ class HostRuntime:
             return result
 
     def _pick_instance(self, params: dict[str, Any], path: Path, name: str, previous: Any) -> tuple[Any, Any]:
+        from providers.plugin_reload import tree_fingerprint
+
         candidate = result = None
         try:
-            candidate = _load_category_package(path, name)
+            if previous is not None and _unfrozen_tree(previous) == (params.get("load"), tree_fingerprint(path)):
+                candidate = previous  # one import per version, however often Hermes asks for an instance
+            else:
+                candidate = _load_category_package(path, name, load=params.get("load"))
             replacing = previous is not None and candidate is not previous
             result = self._build_instance(params, candidate, replacing=replacing)
         except Exception:
@@ -1034,14 +1039,22 @@ async def _on_behalf_of(awaitable: Any, origin: Optional[int]) -> Any:
     return await awaitable
 
 
-def _load_category_package(path: Path, name: str) -> types.ModuleType:
+def _unfrozen_tree(module: Any) -> Any:
+    """The (load, files) a package was imported from when it could not be frozen; None for a frozen one."""
+    return vars(module).get("__plugin_tree__")
+
+
+def _load_category_package(path: Path, name: str, *, load: Any = None) -> types.ModuleType:
     from hermes_cli.plugins_loader import load_package
     from hermes_cli.plugins_revision import UnfreezablePluginLayout
+    from providers.plugin_reload import tree_fingerprint
 
     try:
         return load_package(path, name, category=True)
     except UnfreezablePluginLayout:
+        tree = load, tree_fingerprint(path)  # read first: a tree that moves during the import is imported again
         module = load_package(path, name, category=False)
+        vars(module)["__plugin_tree__"] = tree
         # Per-load category namespaces are never reused; ensure release_package() evicts them.
         loader = getattr(module, "__loader__", None)
         if hasattr(loader, "revision"):

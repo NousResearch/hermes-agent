@@ -57,7 +57,12 @@ def published_plugin_records(home: Path) -> dict:
         (state / "publication.json").lstat()
     except FileNotFoundError:
         if data == read_bytes_or_none(metadata):
-            return _metadata_records(data)
+            try:
+                return _metadata_records(data)
+            except ValueError:
+                # Publications replace the file atomically, so this is damage, not a write in progress. It
+                # attests nothing: plugins load from disk unmanaged, while install/update/remove still refuse.
+                return {}
     raise BlockingIOError("Plugin publication in progress; retry the reload.")
 
 

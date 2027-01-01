@@ -332,7 +332,7 @@ def test_staged_publication_preserves_a_concurrent_sibling_install_record(
     (target / "code.py").write_text("old code")
     (home / "config.yaml").write_text("plugins:\n  enabled: [example]\n")
     metadata = target.parent / ".install-metadata.json"
-    old = {"revision": "old", "published_digest": tree_digest(target), "generation": 7, "source_archive": "b" * 64}
+    old = {"revision": "old", "published_digest": tree_digest(target), "generation": 7}
     metadata.write_text(json.dumps({"example": old}))
     staged = tmp_path / "staged"
     staged.mkdir()

@@ -29,7 +29,7 @@ from registration_lifecycle import replacement_coordinator
 from hermes_cli.plugin_sdk import LegacyNotices, legacy_entry, registration
 from hermes_cli.plugins_discovery import ENTRY_POINTS_GROUP, _select_entry_point_group, gate_manifest
 from hermes_cli.plugins_manifest import PluginManifest, manifest_key, portable_mcp_server_name, validate_config_schema
-from hermes_cli.plugins_revision import publication_id, published_sources
+from hermes_cli.plugins_revision import installed_sources, publication_id
 from hermes_cli.plugins_state import _plugin_settings_entry
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -157,7 +157,7 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     return outcome[0]
 
 
-def _evict_modules(module_name: str) -> None:
+def _evict_modules(module_name: str, *, forget_checks: bool = True) -> None:
     """Drop ``module_name`` and every ``module_name.*`` submodule from ``sys.modules``.
 
     ``sys.modules`` is process-global, so any concurrent import — another profile's plugin
@@ -176,8 +176,9 @@ def _evict_modules(module_name: str) -> None:
     for name in list(sys.modules):  # snapshot first — never iterate the live mapping
         if name == module_name or name.startswith(prefix):
             sys.modules.pop(name, None)
-    from tools.registry import forget_checks_of
-    forget_checks_of(module_name)
+    if forget_checks:
+        from tools.registry import forget_checks_of
+        forget_checks_of(module_name)
 
 
 def _home_module_suffix(scope_key: str) -> str:
@@ -290,13 +291,13 @@ class _FrozenPackage:
     def _path(self, relative: str) -> str:
         # Absolute keys survive invalidate_caches(). __file__ still names the installed file.
         key = str(self.directory / f".{self.name}" / relative)
-        sys.path_importer_cache[key] = self
+        sys.path_importer_cache[key] = _FrozenPath(self, relative)
         self.paths.add(key)
         return key
 
     def discard(self) -> None:
         for key in self.paths:
-            if sys.path_importer_cache.get(key) is self:
+            if getattr(sys.path_importer_cache.get(key), "package", None) is self:
                 sys.path_importer_cache.pop(key, None)
 
     def find_spec(self, fullname: str, target: Any = None) -> importlib.machinery.ModuleSpec | None:
@@ -317,7 +318,32 @@ class _FrozenPackage:
             spec = importlib.machinery.ModuleSpec(fullname, None, is_package=True)
             spec.submodule_search_locations = [self._path(relative)]
             return spec
+        if relative and (self.directory / relative).is_dir():  # data only (importlib.resources): no code to pin
+            return importlib.machinery.PathFinder.find_spec(fullname, [str((self.directory / relative).parent)])
         return None
+
+
+class _FrozenPath:
+    """One directory of a frozen package on ``sys.path_importer_cache``. ``pkgutil`` lists its modules from here."""
+
+    def __init__(self, package: _FrozenPackage, relative: str):
+        self.package = package
+        self.prefix = f"{relative}/" if relative else ""
+
+    def find_spec(self, fullname: str, target: Any = None) -> importlib.machinery.ModuleSpec | None:
+        return self.package.find_spec(fullname, target)
+
+    def iter_modules(self, prefix: str = "") -> list[tuple[str, bool]]:
+        found: dict[str, bool] = {}
+        for key in self.package.sources:
+            if not key.startswith(self.prefix):
+                continue
+            head, _, rest = key.removeprefix(self.prefix).partition("/")
+            if rest == "__init__.py":
+                found[head] = True
+            elif not rest and head.endswith(".py") and head != "__init__.py":
+                found.setdefault(head.removesuffix(".py"), False)
+        return [(prefix + name, is_package) for name, is_package in sorted(found.items())]
 
 
 def _versioned_package(plugin_dir: Path, base_name: str, expected_revision: str | None) -> types.ModuleType:
@@ -637,7 +663,7 @@ def adopt_published_for(plugin_dir: Path) -> None:
 
 class PluginLoaderMixin:
     _publication_index: dict | None
-    _staged_sources: dict[str, dict[str, bytes] | str]
+    _staged_sources: dict[str, tuple[dict[str, bytes], bool] | None]
     legacy_notices: LegacyNotices
     _plugins_reloaded_listeners: list[Callable]
 
@@ -975,17 +1001,17 @@ class PluginLoaderMixin:
         registration_start = len(self._registration_order)
         base_module_name = self._policy_module_name(manifest)
         in_host = self._runs_in_plugin_host(manifest)
-        managed_package = (
-            self._managed_package(manifest, (self._publication_index or {}).get(plugin_key))
+        pinned = (
+            self._pinned_package(manifest)
             if (not in_host and plugin_key not in self._predeclared_modules
                 and manifest.source in {"user", "project", "bundled"}
                 and not self._is_manifest_only_language_pack(manifest))
             else None
         )
-        if managed_package is not None:
+        if pinned is not None:
             from uuid import uuid4
 
-            version = managed_package[2]
+            version = pinned[1]
             module_name = f"{base_module_name}__attempt_{uuid4().hex}__rev_{version[0]}_{version[1][:16]}"
         else:
             module_name = base_module_name
@@ -1008,7 +1034,7 @@ class PluginLoaderMixin:
                 if module is None and manifest.source in {"user", "project", "bundled"}:
                     if self._is_manifest_only_language_pack(manifest):
                         return True  # pure pack: locales/ is the whole plugin, no register() to run
-                    module = self._initial_package(manifest, module_name, loaded)
+                    module = self._initial_package(manifest, module_name, loaded, pinned)
                 elif module is None:
                     module = self._load_entrypoint_module(manifest)
                 register_fn = None
@@ -1032,7 +1058,7 @@ class PluginLoaderMixin:
                     self.legacy_notices.report(plugin_key, manifest.source)
                 return True
             finally:
-                if managed_package is not None and ctx._load_abandoned:
+                if pinned is not None and ctx._load_abandoned:
                     _evict_modules(module_name)
 
         try:
@@ -1068,7 +1094,7 @@ class PluginLoaderMixin:
         # outlive the load attempt (#78050).
         if not loaded.enabled:
             self._predeclared_tools.pop(plugin_key, None)
-            if managed_package is not None:
+            if pinned is not None:
                 _evict_modules(module_name)
         self._plugins[plugin_key] = loaded
 
@@ -1233,15 +1259,14 @@ class PluginLoaderMixin:
         return self._directory_module_name(manifest)
 
     @staticmethod
-    def _managed_package(manifest: PluginManifest, record: Any) -> tuple[Path, dict, tuple[int, str]] | None:
+    def _managed_package(manifest: PluginManifest, record: Any) -> tuple[Path, tuple[int, str]] | None:
         if (manifest.source == "user" and manifest.kind == "standalone" and manifest.path
-                and isinstance(record, dict) and record.get("source_archive") is not False
                 and Path(manifest.path) == Path(get_hermes_home()) / "plugins" / manifest.name
                 and (version := publication_id(record)) is not None):
-            return Path(manifest.path), record, version
+            return Path(manifest.path), version
         return None
 
-    def _stage_managed_sources(self, staged: dict[str, dict[str, bytes] | str], winners: dict[str, PluginManifest],
+    def _stage_managed_sources(self, staged: dict[str, tuple[dict[str, bytes], bool] | None], winners: dict[str, PluginManifest],
                                index: dict, disabled: set[str], enabled: set[str] | None) -> None:
         keys = frozenset(winners)
         for key, manifest in winners.items():
@@ -1250,27 +1275,25 @@ class PluginLoaderMixin:
                     or gate_manifest(manifest, disabled, enabled, keys).action != "load"
                     or hermes_fit_error(manifest) or self._runs_in_plugin_host(manifest)):
                 continue
-            try:
-                staged[key] = published_sources(*package)
-            except (OSError, ImportError, ValueError) as exc:
-                # Pin the failure too. A teardown callback can change the directory
-                # before activation. Only the publication index invalidates the batch.
-                staged[key] = str(exc)
+            # A teardown callback can change the directory before activation. Only the
+            # publication index invalidates the batch.
+            staged[key] = installed_sources(*package)
 
-    def _initial_package(self, manifest: PluginManifest, name: str, loaded: LoadedPlugin) -> types.ModuleType:
-        """Only managed user packages have an installation receipt."""
+    def _pinned_package(self, manifest: PluginManifest) -> tuple[Path, tuple[int, str], dict[str, bytes], bool] | None:
+        """``(directory, version, sources, still as published)`` of a package an install receipt covers, else None."""
         key = manifest_key(manifest)
         package = self._managed_package(manifest, (self._publication_index or {}).get(key))
         if package is None:
+            return None
+        pinned = self._staged_sources[key] if key in self._staged_sources else installed_sources(*package)
+        return None if pinned is None else (*package, *pinned)
+
+    def _initial_package(self, manifest: PluginManifest, name: str, loaded: LoadedPlugin,
+                         pinned: tuple[Path, tuple[int, str], dict[str, bytes], bool] | None) -> types.ModuleType:
+        if pinned is None:
             return self._load_directory_module(manifest, module_name=name)
-        directory, record, version = package
-        sources = self._staged_sources.get(key)
-        if isinstance(sources, str):
-            # The normal per-plugin error path records this failure and cleans its ledger.
-            raise ImportError(sources)
-        if sources is None:
-            sources = published_sources(directory, record, version)
-        loaded.publication = version
+        directory, version, sources, attested = pinned
+        loaded.publication = version if attested else None
         return _import_frozen(directory, name, sources)
 
     def _load_directory_module(

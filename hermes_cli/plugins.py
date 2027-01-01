@@ -22,7 +22,6 @@ import sys
 import threading
 import types
 from contextlib import contextmanager, suppress
-from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -56,7 +55,7 @@ from hermes_cli.plugins_loader import (
     PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _FrozenPackage, _MODULE_NAMESPACE_LOCK, _NS_PARENT,
     _evict_modules, _plugin_home_scope, _serialized_replacement, evict_home_modules, in_plugin_load_worker,
 )
-from hermes_cli.plugins_revision import ReloadFailure, ReloadResult, scan_publication
+from hermes_cli.plugins_revision import ReloadFailure, scan_publication
 from hermes_cli.plugins_dispatch import (
     HERMES_EVENT_NAMESPACE, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
     SYSTEM_PROMPT_SECTION_POSITIONS, _EVENT_EMIT_DEPTH_CAP, _EVENT_PENDING_CAP,
@@ -74,6 +73,7 @@ from hermes_cli.plugins_state import (
 )
 # PluginContext lives in plugins_context.py; this facade stays its public import path.
 from hermes_cli.plugins_context import PluginContext, _UNSET, _ignore_after_abandoned_load
+from hermes_cli import plugins_tool_reload
 
 
 def get_bundled_plugins_dir() -> Path:
@@ -241,77 +241,6 @@ SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_
 _env_enabled = env_var_enabled  # imported by plugins/memory
 
 
-def _retire_tool_module(module: types.ModuleType, entries: dict) -> None:
-    """Release frozen sources only after the last outstanding registry handler is gone."""
-    import weakref
-
-    name, retired = module.__name__, weakref.ref(module)
-    remaining = len(entries)
-
-    def release():
-        nonlocal remaining
-        with _MODULE_NAMESPACE_LOCK:
-            remaining -= 1
-            if remaining == 0 and retired() is not None and sys.modules.get(name) is retired():
-                _evict_modules(name)
-
-    for entry in entries.values():
-        weakref.finalize(entry.handler, release).atexit = False
-
-
-class _ToolReloadContext(PluginContext):
-    """Collect registrations on the real context without exposing a half-installed tool set."""
-
-    def __init__(self, manifest: PluginManifest, manager: PluginManager, entries: dict):
-        super().__init__(manifest, manager)
-        self.entries = entries
-        self.pending: dict[str, PluginRegistration] = {}
-        self.refused = False
-        self.closed = False
-
-    @staticmethod
-    def _same_contract(previous, bound: dict) -> bool:
-        # Dynamic callbacks must keep their identity across imports.
-        return (previous.toolset == bound["toolset"] and previous.schema == bound["schema"]
-                and previous.check_fn is bound["check_fn"] and previous.is_async == bound["is_async"]
-                and previous.requires_env == (bound["requires_env"] or [])
-                and previous.emoji == bound["emoji"]
-                and previous.description == (bound["description"] or bound["schema"].get("description", ""))
-                and previous.strict_args == bound["strict_args"] and previous.validate_args is bound["validate_args"]
-                and previous.default_platforms == bound["default_platforms"])
-
-    def _stage_registration(self, method, *args, **kwargs):
-        from inspect import signature
-
-        if self.closed or method.__name__ != "register_tool":
-            self.refused = True
-            raise ValueError("Hot replacement requires a tool-only plugin")
-        call = signature(method).bind(self, *args, **kwargs)
-        call.apply_defaults()
-        bound = call.arguments
-        # Freeze only contract data. A plugin may reuse its lists before publish runs.
-        bound.update(schema=deepcopy(bound["schema"]), requires_env=list(bound["requires_env"] or ()))
-        if (platforms := bound["default_platforms"]) is not None:
-            bound["default_platforms"] = frozenset(map(str, platforms))
-        previous = self.entries.get(name := bound["name"])
-        if (previous is None or name in self.pending or bound["override"]
-                or not self._same_contract(previous, bound) or not callable(bound["handler"])):
-            self.refused = True
-            raise ValueError("A changed tool interface requires a fresh activation")
-
-        def publish():
-            actual = method(*call.args, **call.kwargs)
-            if actual is None:
-                raise ValueError("Tool replacement was refused")
-            handle.release = actual.dispose
-            handle.publish = None
-
-        handle = PluginRegistration("tool", name, lambda: None, plugin_key=self.plugin_id, publish=publish)
-        self.pending[name] = handle
-        self._staged.append(handle)
-        return handle
-
-
 @dataclass
 class LoadedPlugin:
     """Runtime state for a single loaded plugin."""
@@ -393,7 +322,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # before the first.
         self._reload_requests: dict = {}
         self._publication_index: dict | None = None
-        self._staged_sources: dict[str, dict[str, bytes] | str] = {}
+        self._staged_sources: dict[str, tuple[dict[str, bytes], bool] | None] = {}
         self.tree_signature: Optional[tuple] = None
         # True once a discovery re-applied plugin secret sources for this home: the per-home snapshot and
         # the installed scope may then hold plugin-supplied names, and a later discovery that finds NO
@@ -571,181 +500,10 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         return registered is not None and bool(registered[1](**kwargs))
 
     def can_reload_tools(self, key: str) -> bool:
-        """Memory-only eligibility check. Hosted and mixed registrations need a full activation."""
-        with self._discovery_lock:
-            old = self._plugins.get(key)
-            if not old or not old.enabled or old.error or old.deferred or old.module is None or old.publication is None:
-                return False
-            manifest = old.manifest
-            if (not old.tools_registered or manifest.source != "user" or manifest.kind != "standalone"
-                    or manifest.portable or not manifest.path or Path(key).name != key or manifest.name != key
-                    or manifest.requires_plugins or manifest.python_dependencies or manifest.provides_locales
-                    or manifest.provides_model_providers):
-                return False
-            return all(r.kind in {"tool", "tool_override_policy"} for r in self._ownership_ledger.get(key, ()))
+        return plugins_tool_reload.can_reload_tools(self, key)
 
     def reload_changed_plugins(self, keys: set[str], *, automatic: bool = False) -> set[str]:
-        """Replace approved directory tool sets, keeping unrelated registrations and active calls."""
-        from hermes_cli.plugins_revision import publication_versions
-
-        if not keys or not self._sweep_finished or in_plugin_load_worker() or env_var_enabled("HERMES_SAFE_MODE"):
-            return set()
-        from concurrent.futures import Future
-
-        switched = set()
-        notify = set()
-        with _plugin_home_scope(self.owner_home):
-            versions = publication_versions(self.owner_home)
-            manifests = resolve_manifest_winners(self._collect_directory_manifests())
-            for key in sorted(keys & versions.keys() & manifests.keys()):
-                # Share one attempt per receipt without blocking discovery during imports.
-                request = (key, versions[key])
-                attempt = Future()
-                with self._discovery_lock:
-                    active = self._plugins.get(key)
-                    if active is None or active.publication == versions[key]:
-                        continue
-                    failure = active.reload_failure
-                    if automatic and failure is not None and failure.blocks(versions[key]):
-                        continue
-                    pending = self._reload_requests.setdefault(request, attempt)
-                    if pending is attempt:
-                        # Generation numbers restart on reinstall. Order by admission, not magnitude.
-                        active.latest_reload = versions[key]
-                if pending is not attempt:
-                    if pending.result():
-                        switched.add(key)
-                    continue
-                result = ReloadResult.REJECTED
-                try:
-                    result = self._replace_tool_plugin(key, manifests, versions[key])
-                    if result is ReloadResult.ACTIVATED:
-                        switched.add(key)
-                        notify.add(key)
-                except (Exception, SystemExit):
-                    logger.warning("Plugin %s could not be replaced, keeping its current activation", key,
-                                   exc_info=_PLUGINS_DEBUG)
-                finally:
-                    with self._discovery_lock:
-                        if key not in switched and self._plugins.get(key) is active and active.latest_reload == versions[key]:
-                            active.reload_failure = ReloadFailure.record(
-                                versions[key], active.reload_failure, transient=result is ReloadResult.UNREADABLE,
-                            )
-                        self._reload_requests.pop(request)
-                    attempt.set_result(key in switched)
-        if notify:
-            self._notify_plugins_reloaded(sorted(notify))
-        return switched
-
-    def _replace_tool_plugin(self, key: str, manifests: dict, version: tuple[int, str]) -> ReloadResult:
-        from dataclasses import replace
-        from uuid import uuid4
-
-        from hermes_cli.plugins_cmd import _scan_plugin_tree
-        from hermes_cli.plugins_loader import hermes_fit_error, load_package, run_with_load_deadline
-        from hermes_cli.plugins_revision import publication_versions, reload_revision
-        from pm.store import tree_digest
-        from tools.registry import registry
-
-        manifest = manifests[key]
-        root = self.owner_home / "plugins" / key
-        with self._discovery_lock:
-            if not self.can_reload_tools(key):
-                return ReloadResult.REJECTED
-            old = self._plugins[key]
-            if old.publication == version or old.module is None:
-                return ReloadResult.REJECTED
-            if replace(old.manifest, version=manifest.version, description=manifest.description) != manifest:
-                return ReloadResult.REJECTED
-            prior = list(self._ownership_ledger[key])
-            entries = {name: registry.snapshot_registration(name, scope=self.scope_key)
-                       for name in old.tools_registered}
-            previous_name = old.module.__name__
-            if any(e is None or registry._plugin_owner_of(e.handler) != previous_name for e in entries.values()):
-                return ReloadResult.REJECTED
-            # A failed register() can leave module globals mutated. Never reuse that module on retry.
-            module_name = f"{self._policy_module_name(manifest)}__attempt_{uuid4().hex}"
-
-        def approved() -> bool:
-            return (not root.is_symlink() and root.resolve(strict=True) == self.owner_home.resolve() / "plugins" / key
-                    and Path(manifest.path).resolve(strict=True) == root.resolve()
-                    and not self._runs_in_plugin_host(manifest) and not hermes_fit_error(manifest)
-                    and gate_manifest(manifest, _get_disabled_plugins(), _get_enabled_plugins(),
-                                      frozenset(manifests)).action == "load"
-                    and tree_digest(root) == version[1] and publication_versions(self.owner_home).get(key) == version)
-
-        # Retry only I/O that failed before executing candidate code. Even an
-        # OSError from import/register may follow an irreversible side effect.
-        try:
-            if not approved():
-                return ReloadResult.REJECTED
-            revision = reload_revision(root)
-            _scan_plugin_tree(root, key, force=False)
-        except OSError:
-            return ReloadResult.UNREADABLE
-        ctx = _ToolReloadContext(manifest, self, entries)
-
-        def prepare():
-            module = load_package(root, module_name, category=True, expected_revision=revision)
-            try:
-                module.register(ctx)
-                return module
-            except BaseException:
-                _evict_modules(module.__name__)
-                raise
-            finally:
-                ctx.closed = True
-                if ctx._load_abandoned:
-                    _evict_modules(module.__name__)
-
-        candidate = run_with_load_deadline(key, ctx, prepare)
-        loaded = LoadedPlugin(manifest=manifest, module=candidate, enabled=True, publication=version)
-        try:
-            if (ctx.refused or ctx.pending.keys() != entries.keys() or not all(r.active for r in ctx.pending.values())
-                    or not approved()):
-                return ReloadResult.REJECTED
-            if self._publish_tool_replacement(key, old, loaded, ctx, prior):
-                return ReloadResult.ACTIVATED
-            return ReloadResult.REJECTED
-        finally:
-            if self._plugins.get(key) is not loaded:
-                _evict_modules(candidate.__name__)
-
-    def _publish_tool_replacement(self, key: str, old: LoadedPlugin, loaded: LoadedPlugin,
-                                  ctx: _ToolReloadContext, prior: list[PluginRegistration]) -> bool:
-        from tools.registry import registry
-
-        # Use the registrars' lock order. No import, register() or plugin teardown runs inside this
-        # section: the old ledger consists solely of policy and scoped tool leases.
-        with self._discovery_lock:
-            if (old.module is None or loaded.module is None or self._plugins.get(key) is not old
-                    or any(not r.active for r in prior)
-                    or len(self._ownership_ledger[key]) != len(prior)):
-                return False
-            start = len(self._registration_order)
-            # Consult profile permissions before taking the tools lock. The candidate has its own
-            # module namespace, so its policy cannot change how the previous handlers are treated.
-            self._track_tool_override_policy(loaded.manifest, loaded.module.__name__)
-            with replacement_coordinator.transaction(), registry._lock:
-                try:
-                    if any(registry.snapshot_registration(n, scope=self.scope_key) is not e
-                           for n, e in ctx.entries.items()):
-                        raise RuntimeError("The active tool changed while staging its replacement")
-                    self._publish_staged_registrations(ctx)
-                    self._attribute_registrations(loaded, key, start)
-                except BaseException:
-                    self._dispose_registrations([r for r in self._registration_order[start:] if r.plugin_key == key])
-                    raise
-                self._plugins[key] = loaded
-                self._dispose_registrations(prior)
-                # Plugins may keep the returned handles in module globals. A disposed handle
-                # no longer needs its bound lease, which would pin the old registry handler.
-                for registration in prior:
-                    registration.release = lambda: None
-                _retire_tool_module(old.module, ctx.entries)
-                ctx.entries.clear()
-                ctx.pending.clear()
-        return True
+        return plugins_tool_reload.reload_changed_plugins(self, keys, automatic=automatic)
 
     def _unload_scoped(self, plugin: str | PluginManifest | LoadedPlugin | None = None) -> bool:
         from tools.registry import registry
@@ -778,7 +536,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             for registration in prior:
                 registration.release = lambda: None
             if entries:
-                _retire_tool_module(module, entries)
+                plugins_tool_reload.retire_tool_module(module, entries)
             else:
                 _evict_modules(module.__name__)
         return found
@@ -814,7 +572,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             safe_mode = env_var_enabled("HERMES_SAFE_MODE")
             # A concurrent publication must leave the previous sweep callable and eligible
             # for another rescan. Safe mode still tears down without scanning plugins.
-            staged: dict[str, dict[str, bytes] | str] = {}
+            staged: dict[str, tuple[dict[str, bytes], bool] | None] = {}
             candidate = scan_publication(self, staged) if force and not safe_mode else None
             if force:
                 self.unload()  # the ledger owns teardown of process-global registries

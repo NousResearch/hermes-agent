@@ -366,7 +366,6 @@ def test_unpinned_install_and_force_reinstall_keep_tracking_head(monkeypatch, tm
     target, _manifest, _name = _install_plugin_core(repo.as_uri(), force=True)
     assert _git(target, "rev-parse", "HEAD") == next_head
     assert _git(target, "status", "--porcelain") == ""
-    assert _metadata(home)["demo"]["source_archive"]
     assert _metadata(home)["demo"]["published_digest"] == tree_digest(target)
     assert _metadata(home)["demo"]["revision"] == next_head
     assert _metadata(home)["demo"]["pinned"] is False

@@ -1,8 +1,6 @@
 """The first activation has the same isolation guarantees as every later generation."""
 
-import base64
 import gc
-import hashlib
 import json
 import sys
 from importlib.machinery import PathFinder
@@ -11,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import plugins, plugins_loader
-from hermes_cli.plugins_revision import activate_published, published_sources, reconcile_publications
+from hermes_cli.plugins_revision import activate_published, installed_sources, reconcile_publications
 from pm.store import tree_digest
 from tools.registry import registry
 
@@ -82,6 +80,24 @@ def active(tmp_path, monkeypatch):
         manager.unload()
 
 
+@pytest.mark.parametrize("damaged", [b"{broken", b'{"reload_alpha": "\xff"}', b"[]"], ids=["json", "utf8", "shape"])
+def test_a_damaged_install_index_does_not_stop_plugins_from_loading(active, damaged):
+    """The index only attests versions. Losing it must cost hot replacement, never the plugins themselves."""
+    manager, root = active
+    (root / ".install-metadata.json").write_bytes(damaged)
+    (root / "reload_alpha" / "helper.py").write_text("VERSION = 22\n", encoding="utf-8")
+
+    manager.discover_and_load(force=True)
+    assert registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({}) == 22
+
+    fresh = plugins.PluginManager()
+    try:
+        fresh.discover_and_load()
+        assert {k for k, p in fresh._plugins.items() if p.enabled and not p.error} == {"reload_alpha", "reload_beta"}
+    finally:
+        fresh.unload()
+
+
 @pytest.mark.parametrize("broken", [False, True])
 def test_first_generation_lazy_import(active, broken):
     manager, root = active
@@ -142,13 +158,12 @@ def test_force_reload_pins_managed_sources_before_unload_callbacks(active):
 
 
 @pytest.mark.parametrize("fault", ["drift", "native", "repaired_during_unload"])
-def test_force_reload_isolates_unreadable_package_from_healthy_update(active, tmp_path, fault):
+def test_force_reload_runs_unattested_code_as_staged_beside_a_healthy_update(active, fault):
     manager, root = active
-    marker = tmp_path / "executed"
     alpha = root / "reload_alpha"
     if fault == "native":
         (alpha / "extension.pyd").write_bytes(b"unsupported native extension")
-    _publish(root, "reload_alpha", 2, f"    from pathlib import Path\n    Path({str(marker)!r}).touch()\n")
+    _publish(root, "reload_alpha", 2)
     if fault != "native":
         helper = alpha / "helper.py"
         original = helper.read_bytes()
@@ -164,14 +179,14 @@ def test_force_reload_isolates_unreadable_package_from_healthy_update(active, tm
     manager.discover_and_load(force=True)
     beta = registry.get_entry("reload_beta_one")
     assert beta is not None and beta.handler({}) == 2
-    assert registry.get_entry("reload_alpha_one") is None
-    assert not marker.exists()
-    assert [p.manifest.name for p in manager.failed_loads()] == ["reload_alpha"]
+    # Code that is not the published code runs as it was when the sweep staged it, without hot replacement.
+    assert registry.get_entry("reload_alpha_one").handler({}) == (2 if fault == "native" else 999)
+    assert manager._plugins["reload_alpha"].publication is None
+    assert manager.failed_loads() == []
     if fault == "repaired_during_unload":
         manager.discover_and_load(force=True)
-        repaired = registry.get_entry("reload_alpha_one")
-        assert repaired is not None and repaired.handler({}) == 2
-        assert marker.exists()
+        assert registry.get_entry("reload_alpha_one").handler({}) == 2
+        assert manager._plugins["reload_alpha"].publication is not None
 
 
 def test_publication_during_failed_staging_preserves_both_live_plugins(active, monkeypatch):
@@ -181,13 +196,13 @@ def test_publication_during_failed_staging_preserves_both_live_plugins(active, m
     assert alpha is not None and beta is not None
     (root / "reload_alpha" / "helper.py").write_text("VERSION = 999\n")
 
-    def publish_during_staging(directory, record, version):
+    def publish_during_staging(directory, version):
         # A real receipt change during a local read failure invalidates the entire scan.
         if directory == root / "reload_alpha":
             _publish(root, "reload_beta", 2)
-        return published_sources(directory, record, version)
+        return installed_sources(directory, version)
 
-    monkeypatch.setattr(plugins_loader, "published_sources", publish_during_staging)
+    monkeypatch.setattr(plugins_loader, "installed_sources", publish_during_staging)
     with pytest.raises(BlockingIOError):
         manager.discover_and_load(force=True)
     assert registry.get_entry("reload_alpha_one") is alpha
@@ -215,23 +230,83 @@ def test_reject_changed_env(active):
     assert registry.get_entry("reload_alpha_one").handler({}) == 1
 
 
-def test_archive_and_discarded_cache_use_the_same_generation(tmp_path):
-    _publish(tmp_path, "example", 1)
-    root = tmp_path / "example"
-    contents = {p.name: p.read_bytes() for p in root.glob("*.py")}
-    version = (1, tree_digest(root))
-    archive = root / "__pycache__" / "hermes-sources.json"
-    archive.parent.mkdir()
-    archive.write_text(json.dumps({k: base64.b64encode(v).decode() for k, v in contents.items()}))
-    record = {"source_archive": hashlib.sha256(archive.read_bytes()).hexdigest()}
-    assert published_sources(root, record, version) == contents
-    archive.write_text("{}")
-    assert published_sources(root, record, version) == contents
-    archive.unlink()
-    assert published_sources(root, record, version) == contents
-    (root / "helper.py").write_text("VERSION = 2")
-    with pytest.raises(ImportError):
-        published_sources(root, record, version)
+def _tools_after_start(root: Path) -> tuple[plugins.PluginManager, dict]:
+    """A new process: load everything under *root* and call each tool once."""
+    manager = plugins.PluginManager()
+    try:
+        manager.discover_and_load()
+        names = sorted(manager._plugin_tool_names)
+        return manager, {n: registry.get_entry(n, scope=manager.scope_key).handler({}) for n in names}
+    finally:
+        manager.unload()
+
+
+@pytest.mark.parametrize("change, value", [("data", 1), ("edit", 101), ("linked_readme", 1), ("native", 1)])
+def test_a_changed_plugin_directory_still_loads_its_current_code(active, change, value):
+    """Plugins store state in their directory and users patch installed code; a restart runs what is there."""
+    _manager, root = active
+    directory = root / "reload_alpha"
+    if change == "data":
+        (directory / "state.json").write_text("{}", encoding="utf-8")
+    elif change == "edit":
+        (directory / "helper.py").write_text("VERSION = 101\n", encoding="utf-8")
+    elif change == "linked_readme":
+        (directory / "README.zh.md").symlink_to("plugin.yaml")
+    else:
+        (directory / "extension.so").write_bytes(b"never imported")
+    restarted, tools = _tools_after_start(root)
+    assert tools["reload_alpha_one"] == value
+    assert tools["reload_beta_one"] == 1
+    assert restarted.failed_loads() == []
+
+
+def test_a_managed_plugin_can_list_its_modules_and_read_packaged_data(active):
+    _manager, root = active
+    directory = root / "reload_alpha"
+    (directory / "parts" / "nested").mkdir(parents=True)
+    (directory / "parts" / "__init__.py").write_text("", encoding="utf-8")
+    (directory / "parts" / "one.py").write_text("", encoding="utf-8")
+    (directory / "parts" / "nested" / "__init__.py").write_text("", encoding="utf-8")
+    (directory / "data").mkdir()
+    (directory / "data" / "words.txt").write_text("hello", encoding="utf-8")
+    _publish(root, "reload_alpha", 2)
+    source = (directory / "__init__.py").read_text(encoding="utf-8").replace(
+        "    from .helper import VERSION\n    return VERSION\n",
+        "    import pkgutil\n    from importlib.resources import files\n    from . import parts\n"
+        "    return ([m.name for m in pkgutil.iter_modules(parts.__path__)],\n"
+        "            [m.name for m in pkgutil.walk_packages(parts.__path__, parts.__name__ + '.')] != [],\n"
+        "            files(__package__ + '.data').joinpath('words.txt').read_text())\n")
+    (directory / "__init__.py").write_text(source, encoding="utf-8")
+    index = root / ".install-metadata.json"
+    records = json.loads(index.read_bytes())
+    records["reload_alpha"]["published_digest"] = tree_digest(directory)
+    index.write_text(json.dumps(records), encoding="utf-8")
+    _restarted, tools = _tools_after_start(root)
+    assert tools["reload_alpha_one"] == (["nested", "one"], True, "hello")
+
+
+def test_a_hot_replacement_is_scanned_like_an_install(active, monkeypatch):
+    from hermes_cli import plugins_cmd
+
+    manager, root = active
+
+    def block(*_args, **_kwargs):
+        raise plugins_cmd.PluginOperationError("blocked by the scan")
+
+    monkeypatch.setattr(plugins_cmd, "_scan_plugin_tree", block)
+    _publish(root, "reload_alpha", 2)
+    assert manager.reload_changed_plugins({"reload_alpha"}) == set()
+    assert registry.get_entry("reload_alpha_one").handler({}) == 1
+
+
+def test_a_receipt_only_vouches_for_the_plugin_in_its_own_home(active, tmp_path):
+    manager, root = active
+    manifest = manager._plugins["reload_alpha"].manifest
+    record = json.loads((root / ".install-metadata.json").read_bytes())["reload_alpha"]
+    assert manager._managed_package(manifest, record) is not None
+    elsewhere = plugins.PluginManifest(name="reload_alpha", key="reload_alpha", source="user",
+                                       path=str(tmp_path / "other" / "plugins" / "reload_alpha"))
+    assert manager._managed_package(elsewhere, record) is None
 
 
 def test_first_install_waits_for_commit_even_without_an_index(tmp_path, monkeypatch):

@@ -192,7 +192,8 @@ def test_watcher_retries_failed_registration_only_on_request_or_update(active, t
     reconcile_publications(manager, audit=True)
     assert calls.read_text().splitlines() == ["attempt"]
     assert _live_tool("reload_alpha_one") is previous
-    assert activate_published(manager, "reload_alpha") is False
+    # A new kind of registration needs full discovery; a failing candidate must not get one.
+    assert activate_published(manager, "reload_alpha") is (None if "register_hook" in failure else False)
     now += 3600
     reconcile_publications(manager, audit=False)
     assert calls.read_text().splitlines() == ["attempt", "attempt"]
@@ -349,6 +350,52 @@ def test_new_calling_or_availability_contract_requires_fresh_activation(active, 
     _publish(root, "reload_alpha", 2, options=options)
     assert manager.reload_changed_plugins({"reload_alpha"}) == set()
     assert registry.get_entry("reload_alpha_one") is old
+    # A requested update is not stuck behind a restart: discovery installs it, and a held handler keeps its code.
+    assert activate_published(manager, "reload_alpha") is None
+    manager.discover_and_load(force=True)
+    assert registry.get_entry("reload_alpha_one").handler({}) == 2
+    assert old.handler({}) == 1
+
+
+def test_an_update_that_imports_badly_after_a_contract_change_reports_a_failure(active):
+    manager, root = active
+    old = registry.get_entry("reload_alpha_one")
+    _publish(root, "reload_alpha", 2, "    ctx.register_tool('extra', 'reload_alpha', {}, handler=None)\n")
+    assert activate_published(manager, "reload_alpha") is False
+    assert registry.get_entry("reload_alpha_one") is old
+
+
+def test_data_written_after_an_update_does_not_block_its_activation(active):
+    manager, root = active
+    _publish(root, "reload_alpha", 2)
+    (root / "reload_alpha" / "state.json").write_text("{}", encoding="utf-8")
+    assert activate_published(manager, "reload_alpha") is None
+    manager.discover_and_load(force=True)
+    assert registry.get_entry("reload_alpha_one").handler({}) == 2
+
+
+def test_the_last_handler_can_be_collected_while_the_check_cache_is_locked(active):
+    """The garbage collector runs on whichever thread is allocating, whatever that thread has locked."""
+    from tools import registry as registry_module
+
+    manager, root = active
+    old = registry.get_entry("reload_alpha_one"), registry.get_entry("reload_alpha_two")
+    name = manager._plugins["reload_alpha"].module.__name__
+    _publish(root, "reload_alpha", 2)
+    assert manager.reload_changed_plugins({"reload_alpha"}) == {"reload_alpha"}
+    held = [old]
+    del old
+
+    def collect():
+        with registry_module._check_fn_cache_lock:
+            held.clear()
+            gc.collect()
+
+    worker = threading.Thread(target=collect, daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive()
+    assert name not in sys.modules
 
 
 def test_parallel_activation_runs_register_only_once(active, tmp_path):

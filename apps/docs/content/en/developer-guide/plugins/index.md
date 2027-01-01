@@ -3560,19 +3560,22 @@ def handler(args, **kwargs):
 
 Restart the dashboard and gateway once after upgrading the host. Install or update the
 plugin through the package manager. A managed release has a generation and content digest.
-For eligible Python packages the installer also prepares a disposable source archive.
-The first import pins those bytes, including modules imported later by an old handler.
-Removing the cache does not remove the installation. Recovery verifies the installed tree.
+At startup Hermes reads the package's Python files once and runs exactly those bytes,
+including modules an old handler imports later. If the directory no longer matches the
+published digest, because the plugin stored data there or a user edited it, the plugin
+loads as it is on disk, and its next update uses full discovery instead of hot replacement.
+Packages with native extensions or linked files use the ordinary importer.
 
 An active, in-process, standalone user plugin that registers only tools can replace their
 implementation without changing an open conversation's tool definitions. Keep the same
 tool names, schemas, availability, argument checks, platform scope and dependencies.
-A change that requires new permissions, a different environment, or mixed registrations
-requires a fresh activation. Check both the backend and gateway outcome.
+Any other update, including one to a tool with its own `check_fn`, goes through full plugin
+discovery when it is requested, and open conversations see the new tool definitions in their
+next session. A candidate that fails to import or register leaves the running version in place.
 
 An explicit update requests activation. A background check after startup catches missed
-notifications. Editing an installed file does not publish a new generation. Use a fresh
-install to publish it. A failed replacement keeps the previous registrations.
+notifications. Editing an installed file does not publish a new generation: the edit
+takes effect at the next restart or forced reload. A failed replacement keeps the previous registrations.
 If the host cannot read the candidate during preflight, automatic checks retry after
 one minute and double the delay up to 15 minutes. Once import or registration fails,
 the running manager waits for an explicit activation request or another published

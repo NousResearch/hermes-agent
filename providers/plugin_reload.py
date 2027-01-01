@@ -220,7 +220,7 @@ def _candidate(plugin_dir: Path, base_name: str, live: tuple[str, str] | None, v
     """
     from hermes_cli.config import load_config_readonly
     from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
-    from hermes_cli.plugins_revision import reload_revision
+    from hermes_cli.plugins_revision import UnfreezablePluginLayout, reload_revision
 
     stamp = tree_fingerprint(plugin_dir)
     if live and not verify and live[0] == stamp:
@@ -231,13 +231,19 @@ def _candidate(plugin_dir: Path, base_name: str, live: tuple[str, str] | None, v
     if isolation_mode(config) == ISOLATION_HOST:
         from hermes_cli.plugin_host_profiles import HostedRevision
 
-        archive = HostedRevision(long_root(plugin_dir))
+        try:
+            archive = HostedRevision(long_root(plugin_dir))
+        except UnfreezablePluginLayout:  # a linked README is enough; serve it from its own directory
+            return stamp, name, config, None
         name = f"{base_name}_{archive.digest}"
     elif name in _frozen_packages:
         # Re-enabling or restoring a tree can reuse the same timestamps as a different release.
-        current = reload_revision(long_root(plugin_dir), skip_dirs=_SKIP_DIRS)
-        if current != _frozen_revision(_frozen_packages[name]):
-            name = f"{name}_{current}"
+        try:
+            current = reload_revision(long_root(plugin_dir), skip_dirs=_SKIP_DIRS)
+            if current != _frozen_revision(_frozen_packages[name]):
+                name = f"{name}_{current}"
+        except UnfreezablePluginLayout:
+            pass  # links: known by their files' metadata, as the import itself named them
     return stamp, name, config, archive
 
 

@@ -569,6 +569,61 @@ def test_a_recalled_plugin_is_withdrawn_even_when_its_code_is_missing(plugin, mo
     assert providers.get_provider_profile("demo-provider") is None
 
 
+@pytest.mark.platforms("posix")  # a file symlink
+def test_a_hosted_provider_with_a_linked_readme_loads_updates_and_answers(plugin):
+    from hermes_cli.plugins import get_plugin_manager
+    from providers import get_provider_profile, refresh_bound_home
+
+    (plugin.parents[1] / "config.yaml").parent.mkdir(parents=True, exist_ok=True)
+    (plugin.parents[1] / "config.yaml").write_text("plugins:\n  isolation: host\n")
+    _write(plugin, 1)
+    (plugin / "README.md").write_text("x")
+    (plugin / "README.zh.md").symlink_to("README.md")
+    for version in (1, 2):
+        (plugin / "__init__.py").write_text(
+            "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+            "class Profile(ProviderProfile):\n"
+            f"    def build_extra_body(self, **kwargs):\n        return {{'version': {version}}}\n"
+            f"register_provider(Profile(name='demo-provider', base_url='https://demo.example/{version}'))\n")
+        refresh_bound_home()
+        profile = get_provider_profile("demo-provider")
+        assert profile is not None and profile.base_url.endswith(f"/{version}")
+    try:
+        assert profile.build_extra_body(session_id="s") == {"version": 2}
+    finally:
+        if host := get_plugin_manager()._running_plugin_host():
+            host.shutdown()
+
+
+def test_the_update_watch_refreshes_each_profiles_own_provider(tmp_path, monkeypatch):
+    from gateway.run_profile_reconcile import _watch_plugin_updates
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from providers import get_provider_profile
+
+    homes = (tmp_path / "a", tmp_path / "b")
+    monkeypatch.setenv("HERMES_HOME", str(homes[0]))
+    _reset_providers()
+
+    def served(home: Path) -> str:
+        token = set_hermes_home_override(str(home))
+        try:
+            return get_provider_profile("demo-provider").create_client().version
+        finally:
+            reset_hermes_home_override(token)
+
+    try:
+        for home in homes:
+            _write(home / "plugins" / "demo-provider", 1)
+            assert served(home) == "v1"
+        _write(homes[1] / "plugins" / "demo-provider", 2)
+        # Discovery's own periodic check would hide a watch that refreshed the wrong home.
+        monkeypatch.setattr("providers._STAMP_CHECK_INTERVAL", 10**6, raising=False)
+        _watch_plugin_updates(homes, True, False)
+        assert (served(homes[0]), served(homes[1])) == ("v1", "v2")
+    finally:
+        _reset_providers()
+
+
 def test_held_hosted_revision_rejects_changed_resources_before_first_call(tmp_path):
     from hermes_cli.plugin_host_profiles import HostedRevision
 

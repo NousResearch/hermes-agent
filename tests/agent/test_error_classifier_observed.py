@@ -86,11 +86,23 @@ OBSERVED = [
     ("dashscope-compat-token-throttle-sse-no-code", "custom", openai.APIError(
         _DASHSCOPE_THROTTLE["message"], _REQUEST, body=_DASHSCOPE_THROTTLE),
      FailoverReason.rate_limit, True, True),
-    # Spent allowances share the "allocated quota exceeded" wording.
+    # The throttle's other documented wording is OpenAI's out-of-credits text plus the "#token-limit" link.
+    ("dashscope-compat-token-throttle-openai-wording", "custom", _status(openai.RateLimitError, 429, {"error": {
+        "message": "You exceeded your current quota, please check your plan and billing details. For details, see: "
+                   "https://help.aliyun.com/zh/model-studio/error-code#token-limit",
+        "type": "insufficient_quota", "param": None, "code": "insufficient_quota"}}),
+     FailoverReason.rate_limit, True, True),
+    # The throttle wording outranks `insufficient_quota` only, not another billing code.
+    ("dashscope-throttle-wording-insufficient-credits", "custom", _status(openai.RateLimitError, 429, {
+        "error": {**_DASHSCOPE_THROTTLE, "code": "insufficient_credits"}}),
+     FailoverReason.billing, False, True),
+    # Spent allowances share the "allocated quota exceeded" wording, some with the throttle's advice too.
     *((f"dashscope-{w.split()[0].lower()}-quota-spent", "custom", _status(openai.RateLimitError, 429, {"error": {
         "type": "insufficient_quota", "code": "insufficient_quota", "message": w}}), FailoverReason.billing, False, True)
       for w in ("Free allocated quota exceeded.", "week allocated quota exceeded", "month allocated quota exceeded",
-                "month allocated quota exceeded, please increase your quota limit.")),
+                "Allocated quota exceeded, please contact your administrator.",
+                *(f"{window} allocated quota exceeded, please increase your quota limit."
+                  for window in ("Free", "hour", "week", "month")))),
     ("openrouter-upstream-dashscope-throttle", "openrouter", _status(openai.RateLimitError, 429, {"error": {
         "message": "Provider returned error", "code": 429, "metadata": {
             "provider_name": "Alibaba", "raw": json.dumps({"error": _DASHSCOPE_THROTTLE})}}}),

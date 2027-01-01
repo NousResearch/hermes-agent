@@ -15,9 +15,11 @@ from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.retry_utils import http_date_timestamp, parse_retry_after_seconds
 
 
-# DashScope's per-minute token throttle, in full: "Free/hour/week/month allocated quota exceeded" are spent allowances.
+# DashScope's per-minute token throttle, in both documented wordings. "Free/hour/week/month allocated quota exceeded" are
+# spent allowances, and the second wording is OpenAI's out-of-credits text: only the "#token-limit" link tells them apart.
 _DASHSCOPE_TOKEN_THROTTLE_RE = re.compile(
-    r"(?<!free )(?<!hour )(?<!week )(?<!month )allocated quota exceeded, please increase your quota limit")
+    r"(?<!free )(?<!hour )(?<!week )(?<!month )allocated quota exceeded, please increase your quota limit"
+    r"|you exceeded your current quota, please check your plan and billing details\.[^\n]*/error-code#token-limit")
 
 # "tpm"/"rpm" (tokens/requests per minute) as the thing that ran out. A plan or credit wall that only quotes its
 # allowance ("plan quota is exhausted; the plan TPM is 1000") must not match (port of can1357/oh-my-pi#13256).

@@ -433,3 +433,35 @@ def test_a_build_without_a_search_feature_opens_and_a_capable_one_adds_the_index
         assert conn.execute("SELECT value FROM state_meta WHERE key = 'k'").fetchone() == ("v",)
         assert conn.execute("SELECT deferred_total, deferred_indexed FROM pj.projection_state").fetchone() == (5, 0)
     assert indexes() == {"search_msg", "search_trigram"}
+
+
+# ------------------------------------------------------------------ a registry sweep
+
+def test_a_sweep_waits_for_a_holder_still_closing(home: Path, monkeypatch: pytest.MonkeyPatch):
+    """Hold the last release inside ``holder.close`` and sweep meanwhile; a sweep that waits is let go after a second."""
+    holder = _registry.acquire(home / "state.db")
+    closing_now, let_go, close = threading.Event(), threading.Event(), holder.close
+    seen: list[bool] = []
+
+    def slow_close() -> None:
+        closing_now.set()
+        let_go.wait(30)
+        close()
+
+    def sweep() -> None:
+        _registry.close_all_under(home)
+        seen.append(holder.closed)
+
+    monkeypatch.setattr(holder, "close", slow_close)
+    releasing = threading.Thread(target=_registry.release, args=(holder,))
+    sweeping = threading.Thread(target=sweep)
+    releasing.start()
+    try:
+        assert closing_now.wait(30)
+        sweeping.start()
+        sweeping.join(1.0)
+    finally:
+        let_go.set()
+    releasing.join(30)
+    sweeping.join(30)
+    assert seen == [True]

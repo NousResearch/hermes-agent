@@ -4,7 +4,8 @@ One shared ``StoreHolder`` per resolved ``state.db`` path per process, refcounte
 through the same writer connections and in-process locks. When the ``state.db`` at the path is replaced (restore,
 recovery swap) the current generation is retired: it stays alive, fenced, for the handles that hold it, and the next
 ``acquire`` opens the new file. A holder closes on its last release, or on a sweep (``close_all`` at shutdown,
-``close_all_under`` before a profile delete), outside the registry lock.
+``close_all_under`` before a profile delete), outside the registry lock. A sweep returns only once every holder in its
+scope has closed, one whose last release was already closing it included.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ _PROBE_LIVE = sql_registry.declare(
 
 
 class _Generation:
-    __slots__ = ("holder", "identity", "path", "refcount", "retired")
+    __slots__ = ("closed", "holder", "identity", "path", "refcount", "retired")
 
     def __init__(self, path: Path, holder: StoreHolder, identity: Optional[tuple[int, int]]) -> None:
         self.path = path
@@ -49,11 +50,13 @@ class _Generation:
         self.refcount = 1
         self.identity = identity
         self.retired = False
+        self.closed = threading.Event()
 
 
 _lock = threading.Lock()
 _generations: dict[Path, _Generation] = {}
 _retired: dict[int, _Generation] = {}
+_closing: set[_Generation] = set()          # dropped from the two maps above, their holders still closing
 _path_locks: dict[Path, threading.Lock] = {}
 
 
@@ -78,6 +81,17 @@ def _close_quietly(holder: StoreHolder) -> None:
         holder.close()
     except Exception:  # health: allow BLE001 -- a teardown failure must not stop the sweep
         logger.debug("closing sqlite-v2 holder %s failed", holder.db_path, exc_info=True)
+
+
+def _close_generation(generation: _Generation) -> None:
+    """Close the holder of a generation the caller moved to ``_closing``, and wake the sweeps waiting for it."""
+    try:
+        with _path_lock(generation.path):
+            _close_quietly(generation.holder)
+    finally:
+        with _lock:
+            _closing.discard(generation)
+        generation.closed.set()
 
 
 def acquire(db_path: Path | str) -> StoreHolder:
@@ -120,9 +134,9 @@ def release(holder: Optional[StoreHolder]) -> bool:
                 _retired.pop(id(holder), None)
             elif _generations.get(generation.path) is generation:
                 del _generations[generation.path]
+            _closing.add(generation)
     if last:
-        with _path_lock(generation.path):
-            _close_quietly(holder)
+        _close_generation(generation)
     return True
 
 
@@ -132,37 +146,43 @@ def release_or_close(holder: StoreHolder) -> None:
         _close_quietly(holder)
 
 
-def _sweep(selected: list[_Generation]) -> int:
+def _sweep(selected: list[_Generation], closing: list[_Generation]) -> int:
+    """Close ``selected`` and wait for ``closing``, the holders in scope that another caller is closing."""
     for generation in selected:
         generation.retired = True
     for generation in selected:
-        with _path_lock(generation.path):
-            _close_quietly(generation.holder)
+        _close_generation(generation)
+    for generation in closing:
+        generation.closed.wait()
     return len(selected)
 
 
 def close_all() -> int:
     """Close every shared holder regardless of references (gateway shutdown); returns how many closed."""
     with _lock:
+        closing = list(_closing)
         selected = list(_generations.values()) + list(_retired.values())
         _generations.clear()
         _retired.clear()
+        _closing.update(selected)
         for generation in selected:
             generation.holder._closed_by_close_all = True
-    return _sweep(selected)
+    return _sweep(selected, closing)
 
 
 def close_all_under(directory: Path | str) -> int:
     """Force-close every shared holder whose store lies under ``directory`` (profile delete); returns how many."""
     root = _resolve(directory)
     with _lock:
+        closing = [g for g in _closing if g.path == root or root in g.path.parents]
         selected = [g for g in list(_generations.values()) + list(_retired.values())
                     if g.path == root or root in g.path.parents]
         for generation in selected:
             if _generations.get(generation.path) is generation:
                 del _generations[generation.path]
             _retired.pop(id(generation.holder), None)
-    return _sweep(selected)
+        _closing.update(selected)
+    return _sweep(selected, closing)
 
 
 @contextlib.contextmanager

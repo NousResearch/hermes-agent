@@ -788,7 +788,8 @@ def fetch_full_commit_graph(repo_root: Path, *extra_refspecs: str, **run_kwargs)
         fetch_filter = "blob:none"
     try:
         run_git(
-            ["git"], ["fetch", "--quiet", *(["--unshallow"] if shallow else []),
+            ["git"], ["fetch", "--quiet", "--no-prune", "--no-prune-tags",
+             *(["--unshallow"] if shallow else []),
              *([f"--filter={fetch_filter}"] if fetch_filter else []),
              "--no-tags", "origin", "refs/tags/v*:refs/tags/v*", *extra_refspecs],
             cwd=str(repo_root), check=True, capture_output=True, text=True,

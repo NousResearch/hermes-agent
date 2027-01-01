@@ -813,6 +813,9 @@ export interface SessionInfo {
    *  The sidebar paints it as the muted provisional row under its agent; it is
    *  never part of session history and disappears with its unsent tab. */
   provisional?: boolean
+  /** Client-only marker for a search hit in an agent's own Bot Chat. No list shows that chat; a search may,
+   *  and its row only opens it, as the agent's card does. */
+  bot_chat?: boolean
 }
 
 export type TimelineDisplayMetadata =

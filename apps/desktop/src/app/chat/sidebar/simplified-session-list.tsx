@@ -1211,10 +1211,49 @@ function ProvisionalSessionRow({
   )
 }
 
+/** A search hit in an agent's own Bot Chat: it opens that chat and nothing else. Pin, archive, rename and
+ *  delete belong to ordinary chats, so the row has no menu and is not dragged. */
+function BotChatResultRow({
+  onResumeSession,
+  row,
+  selected
+}: {
+  onResumeSession: (id: string, row?: SessionInfo) => void
+  row: SessionInfo
+  selected: boolean
+}) {
+  const title = sessionTitle(row)
+
+  return (
+    <div className="portal-session-item" data-session-key={sessionRowKey(row)}>
+      <div
+        aria-current={selected ? 'page' : undefined}
+        className="portal-session-row"
+        onClick={() => {
+          recordIaAction(OPEN_METRIC.search)
+          recordIaAction('ia.search.selected')
+          onResumeSession(row.id, row)
+        }}
+      >
+        <SessionRowMark row={row} state="idle" />
+        <RowButton aria-current={selected ? 'page' : undefined} aria-label={title} className="portal-session-open">
+          <span className="portal-session-title" data-slot="session-title">
+            {title}
+          </span>
+        </RowButton>
+      </div>
+    </div>
+  )
+}
+
 /** Every list row: an ordinary stored chat gets the full row, while a draft's
- *  provisional row stays a light, history-free placeholder. Memoised: a row reads its own live
+ *  provisional row stays a light, history-free placeholder and a Bot Chat found by a search only opens. Memoised: a row reads its own live
  *  status, so a list re-rendering for one chat leaves the others alone. */
 const SessionRow = memo(function SessionRow(props: SessionRowProps) {
+  if (props.row.bot_chat) {
+    return <BotChatResultRow onResumeSession={props.onResumeSession} row={props.row} selected={props.selected} />
+  }
+
   return props.row.provisional ? (
     <ProvisionalSessionRow
       onDeleteSession={props.onDeleteSession}

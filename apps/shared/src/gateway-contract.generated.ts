@@ -5540,6 +5540,8 @@ export interface CanonicalSessionInfo {
   release_date?: string | null
   update_behind?: unknown | null
   update_command?: string | null
+  update_upstream_sha?: string | null
+  update_upstream_date?: string | null
   branch?: string | null
   project?: ProjectRef | null
   system_prompt?: string | null
@@ -6071,6 +6073,8 @@ export interface CanonicalSnapshotInfo {
   release_date?: string | null
   update_behind?: unknown | null
   update_command?: string | null
+  update_upstream_sha?: string | null
+  update_upstream_date?: string | null
   branch?: string | null
   project?: ProjectRef | null
   system_prompt?: string | null

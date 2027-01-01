@@ -63,6 +63,22 @@ def _completion(text: str, word: str, display: str, meta) -> Completion:
     return Completion(text, start_position=-len(word), display=display, display_meta=meta)
 
 
+def _relative_or_absolute(path: str, start: str | None = None) -> str:
+    """Relative path when it can be expressed, otherwise the absolute path.
+
+    Windows ``os.path.relpath`` raises ``ValueError`` across drives. A usable
+    path on another drive should still complete; only an unrepresentable path
+    is skipped by the caller.
+    """
+    try:
+        return os.path.relpath(path, start) if start is not None else os.path.relpath(path)
+    except ValueError:
+        absolute = os.path.abspath(path)
+        if not absolute or absolute == path and not os.path.isabs(path):
+            raise
+        return absolute
+
+
 def _prefix_completions(
     rows: Iterable[tuple[str, Any]], partial: str, *, skip_exact: bool = True):
     """A Completion per ``(name, meta)`` whose name starts with the case-folded *partial*."""
@@ -214,7 +230,7 @@ def _dir_completions(
         try:
             display = text_for(full_path) + suffix
         except ValueError:
-            # Windows: os.path.relpath raises across mounts/drive letters (#31915).
+            # Windows: a path that cannot be shown relative or absolute (#31915).
             continue
         yield _completion(
             display, word, entry + suffix,
@@ -225,9 +241,9 @@ def _dir_completions(
 def _path_completions(word: str, limit: int = 30):
     """Path completions for *word*, keeping the user's style (~, absolute, relative)."""
     if word.startswith("~"):
-        text_for = lambda fp: "~/" + os.path.relpath(fp, os.path.expanduser("~"))
+        text_for = lambda fp: "~/" + _relative_or_absolute(fp, os.path.expanduser("~"))
     else:
-        text_for = str if os.path.isabs(word) else os.path.relpath
+        text_for = str if os.path.isabs(word) else _relative_or_absolute
     yield from _dir_completions(os.path.expanduser(word), word, limit, text_for)
 
 
@@ -370,7 +386,7 @@ class SlashCommandCompleter(Completer):
                     expanded = "./"
                 # `@folder:` = dirs only, `@file:` = files only (else `@folder:` lists dotfiles).
                 yield from _dir_completions(
-                    expanded, word, limit, lambda fp: f"{prefix}{os.path.relpath(fp)}",
+                    expanded, word, limit, lambda fp: f"{prefix}{_relative_or_absolute(fp)}",
                     want_dir=(prefix == "@folder:"))
                 return
         yield from self._fuzzy_file_completions(word, word[1:], limit)

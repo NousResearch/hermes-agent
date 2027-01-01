@@ -125,15 +125,16 @@ class TestGetProjectFilesWindowsCrossMount:
     """
 
     @staticmethod
-    def _install_cross_mount_fakes(monkeypatch, bad_path):
-        import subprocess as _subprocess
+    def _install_cross_mount_fakes(monkeypatch, bad_path, neighbor=None):
+        import hermes_cli.commands_completion as commands_mod
 
         class FakeProc:
             returncode = 0
-            stdout = bad_path + "\n"
+            stdout = bad_path + (f"\n{neighbor}" if neighbor else "") + "\n"
             stderr = ""
 
-        monkeypatch.setattr(_subprocess, "run", lambda *a, **kw: FakeProc())
+        monkeypatch.setattr(commands_mod.shutil, "which", lambda name: "/fake/rg" if name == "rg" else None)
+        monkeypatch.setattr(commands_mod.subprocess, "run", lambda *a, **kw: FakeProc())
 
         original_relpath = os.path.relpath
         original_isabs = os.path.isabs
@@ -149,41 +150,56 @@ class TestGetProjectFilesWindowsCrossMount:
         )
 
     def test_cross_drive_path_is_skipped(self, monkeypatch, tmp_path):
-        cwd = str(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        cwd = os.getcwd()
+        neighbor = os.path.join(cwd, "real.txt")
         cross_drive_path = "D:\\other\\file.txt" if os.sep != "/" else "/mnt/other/file.txt"
-        self._install_cross_mount_fakes(monkeypatch, cross_drive_path)
-        completer = SlashCommandCompleter()
-        completer._file_cache_cwd = cwd
-        files = completer._get_project_files()
+        self._install_cross_mount_fakes(monkeypatch, cross_drive_path, neighbor)
+        files = SlashCommandCompleter()._get_project_files()
         assert cross_drive_path not in files
+        assert "real.txt" in files
 
     def test_unc_device_path_is_skipped(self, monkeypatch, tmp_path):
-        cwd = str(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        cwd = os.getcwd()
+        neighbor = os.path.join(cwd, "real.txt")
         unc_device_path = "\\\\.\\nul"
-        self._install_cross_mount_fakes(monkeypatch, unc_device_path)
-        completer = SlashCommandCompleter()
-        completer._file_cache_cwd = cwd
-        files = completer._get_project_files()
+        self._install_cross_mount_fakes(monkeypatch, unc_device_path, neighbor)
+        files = SlashCommandCompleter()._get_project_files()
         assert unc_device_path not in files
+        assert "real.txt" in files
 
 
 class TestExplicitAtPathCrossMount:
-    """@file:/@folder: listings must not crash when relpath raises ValueError."""
+    """@file:/@folder: listings keep a usable cross-drive path and skip the rest."""
 
-    def test_cross_drive_explicit_file_path_is_skipped(self, monkeypatch, tmp_path):
-        entry_name = "cross.txt"
-        (tmp_path / entry_name).write_text("x")
+    @pytest.mark.parametrize("prefix,want_dir", (("@file:", False), ("@folder:", True)))
+    def test_cross_drive_entry_keeps_later_neighbor(self, monkeypatch, tmp_path, prefix, want_dir):
+        bad_name = "across.txt" if not want_dir else "across"
+        good_name = "zebra.txt" if not want_dir else "zebra"
+        if want_dir:
+            (tmp_path / bad_name).mkdir()
+            (tmp_path / good_name).mkdir()
+        else:
+            (tmp_path / bad_name).write_text("x")
+            (tmp_path / good_name).write_text("y")
         search_dir = str(tmp_path)
         original_relpath = os.path.relpath
 
         def patched_relpath(path, start=None):
-            if os.path.basename(str(path)) == entry_name:
+            if os.path.basename(str(path)) == bad_name:
                 raise ValueError("path is on mount 'X:', start on mount 'Y:'")
             return original_relpath(path, start) if start is not None else original_relpath(path)
 
         monkeypatch.setattr(os.path, "relpath", patched_relpath)
         completer = SlashCommandCompleter()
-        word = f"@file:{search_dir}/"
-        completions = list(completer._context_completions(word))
+        completions = list(completer._context_completions(f"{prefix}{search_dir}/"))
+        texts = [c.text for c in completions]
         names = _display_names(completions)
-        assert entry_name not in names
+        assert any(bad_name in name for name in names)
+        assert any(good_name in name for name in names)
+        bad_texts = [text for text in texts if bad_name in text]
+        good_texts = [text for text in texts if good_name in text]
+        assert bad_texts and good_texts
+        assert all(text.startswith(prefix) for text in bad_texts + good_texts)
+        assert all(os.path.isabs(text[len(prefix):].rstrip("/")) for text in bad_texts)

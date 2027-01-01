@@ -386,3 +386,23 @@ def test_a_pm_command_that_would_sync_is_refused_before_the_pm_runtime_starts(tm
     assert started == ([] if refused else [argv])
     assert ("HERMES_INSTALL_STATE_DIR" in capsys.readouterr().err) is refused
     assert _entries(named) == []
+
+
+def test_plugin_records_rolled_back_while_they_are_read_are_not_used(tmp_path, monkeypatch):
+    """The rollback restores the index before it drops the journal: the journal check alone would miss it."""
+    from pm import environments
+
+    monkeypatch.delenv("HERMES_INSTALL_STATE_DIR", raising=False)
+    index = tmp_path / "plugins" / ".install-metadata.json"
+    index.parent.mkdir()
+    index.write_text('{"example": {"generation": 2}}', encoding="utf-8")
+
+    def rolled_back(journal):
+        index.write_text('{"example": {"generation": 1}}', encoding="utf-8")
+        return False
+
+    with monkeypatch.context() as during:
+        during.setattr(environments, "_publication_pending", rolled_back)
+        with pytest.raises(BlockingIOError):
+            environments.published_plugin_records(tmp_path)
+    assert environments.published_plugin_records(tmp_path) == {"example": {"generation": 1}}

@@ -55,6 +55,7 @@ from hermes_cli.plugins_discovery import (
 from hermes_cli.plugins_loader import (
     PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _FrozenPackage, _MODULE_NAMESPACE_LOCK, _NS_PARENT,
     _evict_modules, _plugin_home_scope, _serialized_replacement, evict_home_modules, in_plugin_load_worker,
+    retire_package,
 )
 from hermes_cli.plugins_revision import ReloadFailure, scan_publication
 from hermes_cli.plugins_dispatch import (
@@ -541,7 +542,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         for module, handlers, prior in frozen_tool_retirements:
             for registration in prior:
                 registration.release = lambda: None
-            plugins_tool_reload.retire_package(module, handlers)
+            retire_package(module, handlers)
         return found
 
     def tree_changed(self) -> bool:

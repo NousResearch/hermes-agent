@@ -10,8 +10,6 @@ import logging
 import sys
 import threading
 import types
-import weakref
-from collections import deque
 from concurrent.futures import Future
 from copy import deepcopy
 from dataclasses import replace
@@ -25,7 +23,8 @@ from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plu
 from hermes_cli.plugins_ledger import PluginRegistration
 from hermes_cli.plugins_loader import (
     _evict_modules, _load_error_text, _plugin_home_scope, hermes_fit_error, imported_by_name, in_plugin_load_worker,
-    load_package, missing_python_dependencies, revision_package_name, run_with_load_deadline,
+    load_package, missing_python_dependencies, retire_package, revision_package_name,
+    run_with_load_deadline,
 )
 from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.plugins_revision import (
@@ -38,33 +37,6 @@ if TYPE_CHECKING:
     from hermes_cli.plugins import LoadedPlugin, PluginManager
 
 logger = logging.getLogger("hermes_cli.plugins")
-
-
-_RETIRED: deque[str] = deque()  # module names whose cached availability checks are still to be forgotten
-
-
-def retire_package(module: types.ModuleType, handlers: list) -> None:
-    """Release a replaced or unloaded package, but only after the last outstanding registry handler is gone."""
-    if not handlers:
-        _evict_modules(module.__name__)
-        return
-    from tools.registry import forget_checks_of
-
-    while _RETIRED:
-        forget_checks_of(_RETIRED.popleft())
-    name, retired, held = module.__name__, weakref.ref(module), [None] * len(handlers)
-
-    def release():
-        # The garbage collector may run this inside any lock this thread holds, so it takes none.
-        held.pop()
-        if held:
-            return
-        if retired() is not None and sys.modules.get(name) is retired():
-            _evict_modules(name, forget_checks=False)
-        _RETIRED.append(name)
-
-    for handler in handlers:
-        weakref.finalize(handler, release).atexit = False
 
 
 class _ToolReloadContext(PluginContext):

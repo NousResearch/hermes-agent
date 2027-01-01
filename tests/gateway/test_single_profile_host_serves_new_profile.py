@@ -371,3 +371,37 @@ async def test_watcher_drains_background_tasks_on_exit(standalone_host, monkeypa
         for task in workers:
             task.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_the_update_watch_runs_one_pass_at_a_time_over_every_served_home(standalone_host, monkeypatch):
+    """A pass runs plugin code: one that hangs must not pile up a thread per tick."""
+    from gateway import run_profile_reconcile as reconcile
+
+    runner, home, _ = standalone_host
+    work = home / "profiles" / "work"
+    runner._served_profile_homes = {"work": work}
+    passes, ticks, hanging = [], [], asyncio.Event()
+    to_thread = asyncio.to_thread
+
+    async def record(fn, *args, **kwargs):
+        if fn is reconcile._watch_plugin_updates:
+            passes.append(args)
+            await hanging.wait()
+        elif fn is not reconcile._release_retired_homes:
+            return await to_thread(fn, *args, **kwargs)
+
+    async def after_tick():
+        ticks.append(len(passes))
+        if len(ticks) == 5:
+            hanging.set()
+        if len(passes) == 11 or len(ticks) == 200:
+            runner._running = False
+        return False
+
+    monkeypatch.setattr(asyncio, "to_thread", record)
+    monkeypatch.setattr(runner, "_multiplex_for_added_profile", after_tick)
+    await asyncio.wait_for(runner._profile_reconcile_watcher(0), 30)
+    assert max(ticks[:5]) == 1
+    assert {homes for homes, _multiplex, _audit in passes} == {(home, work)}
+    assert [audit for _homes, _multiplex, audit in passes] == [True, *[False] * 9, True]

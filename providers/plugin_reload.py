@@ -300,7 +300,10 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
         # outer import publishes on completion.
         if importer != threading.get_ident():
             scan.waited = True
-            if not done.wait(_IMPORT_WAIT_SECONDS):
+            if module_name not in _overdue and not done.wait(_IMPORT_WAIT_SECONDS):
+                with _in_flight_lock:
+                    if module_name in _in_flight:
+                        _overdue.add(module_name)
                 logger.warning("Provider plugin %s is still importing on another thread after %ss; continuing "
                                "without it for this lookup", plugin_dir.name, _IMPORT_WAIT_SECONDS)
         return
@@ -309,6 +312,7 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
     finally:
         with _in_flight_lock:
             del _in_flight[module_name]
+            _overdue.discard(module_name)
         done.set()
 
 
@@ -322,6 +326,8 @@ def _clear_incomplete(layer, base_name: str, plugin_dir: Path) -> None:
 # Versioned module name (per home, plugin and tree) -> (set when its import finished, importing thread).
 _in_flight: dict[str, tuple[threading.Event, int]] = {}
 _in_flight_lock = threading.Lock()
+# Imports a scan gave up waiting for: every later lookup scans again until they end, and must not wait as well.
+_overdue: set[str] = set()
 # How long a scan waits for another thread's import of the same tree. Plugin imports take well under a
 # second; the bound only matters in the lock-order cycle described in :func:`import_into_layer`.
 _IMPORT_WAIT_SECONDS = 10.0

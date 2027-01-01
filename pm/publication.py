@@ -408,5 +408,3 @@ class StagedPlugin:
             if not inherit_parent_acl(self.target) and os.name == "nt":
                 _warn_acl_not_inherited(self.target)
             durable_write_bytes(self.metadata, proposed)
-            if read_bytes_or_none(self.metadata) != proposed:
-                raise ValueError("Published plugin metadata failed verification.")

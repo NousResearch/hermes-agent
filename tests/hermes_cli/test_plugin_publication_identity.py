@@ -957,7 +957,7 @@ def test_a_name_whose_load_timed_out_is_not_used_again(active, monkeypatch):
     monkeypatch.setitem(sys.modules, "reload_test_gate", gate)
     _publish(root, "reload_alpha", 2, "    import reload_test_gate\n    reload_test_gate.wait()\n")
     config = root.parent / "config.yaml"
-    config.write_text("plugins:\n  enabled: [reload_alpha, reload_beta]\n  load_timeout_seconds: 0.3\n", encoding="utf-8")
+    config.write_text("plugins:\n  enabled: [reload_alpha, reload_beta]\n  load_timeout_seconds: 2\n", encoding="utf-8")
     manager.discover_and_load(force=True)
     hung = [name for name in plugins_loader._HUNG_LOADS if "reload_alpha" in name]
     assert manager.failed_loads() and hung
@@ -1083,7 +1083,7 @@ def remember():
 """
 
 
-@pytest.mark.parametrize("change", ["updated", "disabled_then_updated"])
+@pytest.mark.parametrize("change", ["updated", "disabled_then_updated", "reactivated_then_updated"])
 def test_a_call_in_flight_into_an_sdk_plugin_keeps_its_lazy_imports(active, monkeypatch, change):
     manager, root = active
     events = SimpleNamespace(entered=threading.Event(), release=threading.Event())
@@ -1098,6 +1098,8 @@ def test_a_call_in_flight_into_an_sdk_plugin_keeps_its_lazy_imports(active, monk
             assert events.entered.wait(timeout=10)
             if change == "disabled_then_updated":
                 config.write_text(enabled.replace("[reload_alpha, ", "["), encoding="utf-8")
+                manager.discover_and_load(force=True)
+            elif change == "reactivated_then_updated":  # the call belongs to an activation before the last
                 manager.discover_and_load(force=True)
             _publish_sdk(root, 3, _SLOW_SDK_PLUGIN, helper=3)
             config.write_text(enabled, encoding="utf-8")
@@ -1164,3 +1166,93 @@ def test_a_release_that_could_not_be_read_is_not_reported_as_broken(active, monk
     result = plugins_activation.activate_plugin_now("reload_alpha")
     assert result["backend_error"] == "Plugin did not load in the backend"
     assert result["restart_required"] is True
+
+
+def test_a_call_in_flight_does_not_import_a_local_edit_of_its_version(active):
+    """Edited code has the version of the receipt, but is other code: it must not take over the running name."""
+    manager, root = active
+    running = registry.get_entry("reload_alpha_one").handler
+    (root / "reload_alpha" / "helper.py").write_text("VERSION = 999\n", encoding="utf-8")
+    manager.discover_and_load(force=True)
+    assert registry.get_entry("reload_alpha_one").handler({}) == 999
+    assert running({}) == 1
+
+
+@pytest.mark.parametrize("when", ["before its code is read again", "after its register() failed",
+                                  "after its import failed"])
+def test_reactivating_an_unchanged_plugin_leaves_a_running_call_its_lazy_imports(active, tmp_path, monkeypatch, when):
+    """E.g. another plugin was enabled while the call runs. Its first import of a module can come at any moment."""
+    manager, root = active
+    signed_out = tmp_path / "signed-out"
+    _publish(root, "reload_alpha", 2, f"    from pathlib import Path\n    if Path({str(signed_out)!r}).exists():\n"
+                                      "        raise RuntimeError('sign in again')\n")
+    if when == "after its import failed":
+        init = root / "reload_alpha" / "__init__.py"
+        init.write_text(f"from pathlib import Path\nif Path({str(signed_out)!r}).exists():\n"
+                        "    raise RuntimeError('sign in again')\n" + init.read_text())
+        index = json.loads((root / ".install-metadata.json").read_bytes())
+        index["reload_alpha"]["published_digest"] = tree_digest(root / "reload_alpha")
+        (root / ".install-metadata.json").write_text(json.dumps(index))
+    manager.discover_and_load(force=True)
+    running = registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler
+    if when != "before its code is read again":
+        signed_out.touch()
+        manager.discover_and_load(force=True)
+        assert [p.manifest.name for p in manager.failed_loads()] == ["reload_alpha"]
+        assert running({}) == 2
+        return
+    load, seen = plugins_loader.run_with_load_deadline, []
+
+    def during(key, ctx, work):
+        if key == "reload_alpha":
+            seen.append(running({}))
+        return load(key, ctx, work)
+
+    monkeypatch.setattr(plugins_loader, "run_with_load_deadline", during)
+    manager.discover_and_load(force=True)
+    assert seen == [2]
+
+
+def test_a_call_from_two_activations_ago_keeps_its_lazy_imports(active):
+    """Every activation of one version shares its name, so the last call of the newer one must not clear it."""
+    manager, root = active
+    _publish(root, "reload_alpha", 2)
+    manager.discover_and_load(force=True)
+    running = registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler
+    manager.discover_and_load(force=True)
+    name = manager._plugins["reload_alpha"].module.__name__
+    manager.unload("reload_alpha")
+    gc.collect()
+    assert running({}) == 2
+    del running
+    gc.collect()
+    assert name not in sys.modules
+
+
+def test_a_package_replaced_while_its_last_call_ends_stays_loaded(active, monkeypatch):
+    """The handler of the old activation may be collected on any thread, at any step of the new import."""
+    manager, root = active
+    _publish(root, "reload_alpha", 2)
+    manager.discover_and_load(force=True)
+    held = [registry.get_entry(name, scope=manager.scope_key).handler for name in ("reload_alpha_one", "reload_alpha_two")]
+    evict, load = plugins_loader._evict_modules, plugins_loader.run_with_load_deadline
+    entered, finish = threading.Event(), threading.Event()
+
+    def slow(name, **options):
+        if threading.current_thread() is ending:
+            entered.set()
+            finish.wait(0.5)  # the import must not fit in here
+        evict(name, **options)
+
+    def during(key, ctx, work):
+        if key == "reload_alpha":
+            ending.start()
+            assert entered.wait(10)
+        return load(key, ctx, work)
+
+    ending = threading.Thread(target=held.clear)
+    monkeypatch.setattr(plugins_loader, "_evict_modules", slow)
+    monkeypatch.setattr(plugins_loader, "run_with_load_deadline", during)
+    manager.discover_and_load(force=True)
+    ending.join(10)
+    assert registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({}) == 2

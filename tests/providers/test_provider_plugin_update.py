@@ -144,7 +144,8 @@ def test_publication_started_during_import_does_not_publish_staged_profile(plugi
     assert get_provider_profile("demo-provider").create_client().version == "v2"
 
 
-def test_a_scan_that_waited_for_a_discarded_import_does_not_count_the_release_as_seen(plugin, monkeypatch):
+@pytest.mark.parametrize("next_look", ["update watch", "ordinary lookup"])
+def test_a_scan_that_waited_for_a_discarded_import_does_not_count_the_release_as_seen(plugin, monkeypatch, next_look):
     """Two threads scan while another plugin's install commits: the importer drops what it staged, and the
     thread that waited for it must not record that release as loaded."""
     import threading
@@ -163,6 +164,7 @@ def test_a_scan_that_waited_for_a_discarded_import_does_not_count_the_release_as
 
     _write(plugin, 1)
     receipts(demo_provider=1)
+    os.utime(plugin.parent, ns=(10**12, 10**12))  # an update leaves the folder above as it was
     assert get_provider_profile("demo-provider").create_client().version == "v1"
     _write(plugin, 2)
     with (plugin / "__init__.py").open("a") as stream:
@@ -188,7 +190,10 @@ def test_a_scan_that_waited_for_a_discarded_import_does_not_count_the_release_as
     events.release.set()
     second.join(20)
     assert not first.is_alive() and not second.is_alive()
-    refresh_published_home()  # the next watch tick
+    if next_look == "update watch":
+        refresh_published_home()
+    else:  # a one-off CLI process has no watch
+        monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 0)
     assert get_provider_profile("demo-provider").create_client().version == "v2"
 
 
@@ -1137,3 +1142,206 @@ def test_the_update_watch_takes_a_new_release_of_a_companion_provider(tmp_path, 
         assert get_provider_profile("demo-provider").create_client().version == "v2"
     finally:
         _reset_providers()
+
+
+def test_an_uninstalled_hosted_provider_does_not_come_back_with_a_restarted_host(plugin):
+    """Its private copy outlives the uninstall. The running host finishes with it, a new one must not load it."""
+    from hermes_cli.plugins import get_plugin_manager
+    from providers import get_provider_profile
+    from tests.hermes_cli.plugin_host_support import kill_host_and_wait
+
+    (plugin.parents[1]).mkdir(parents=True, exist_ok=True)
+    (plugin.parents[1] / "config.yaml").write_text("plugins:\n  isolation: host\n")
+    _write(plugin, 1)
+    (plugin / "__init__.py").write_text(
+        "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+        "class Profile(ProviderProfile):\n"
+        "    def build_extra_body(self, **kwargs):\n        return {'served': True}\n"
+        "register_provider(Profile(name='demo-provider', base_url='https://demo.example/v1'))\n")
+    held = get_provider_profile("demo-provider")
+    try:
+        assert held.build_extra_body(session_id="s") == {"served": True}
+        shutil.rmtree(plugin)
+        assert held.build_extra_body(session_id="s") == {"served": True}
+        kill_host_and_wait(get_plugin_manager()._running_plugin_host())
+        with pytest.raises(FileNotFoundError, match="no longer installed"):
+            held.build_extra_body(session_id="s")
+    finally:
+        if host := get_plugin_manager()._running_plugin_host():
+            host.shutdown()
+
+
+_TWIN = ("from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+         "register_provider(ProviderProfile(name={name!r}, base_url='https://demo.invalid/v1'))\n")
+
+
+def _twins(home: Path) -> tuple[Path, Path]:
+    """Two folders that load under one label; only the second publishes ``demo-provider``."""
+    first, second = home / "plugins" / "model-providers" / "demo-provider", home / "plugins" / "demo-provider"
+    for folder, name in ((first, "demo-other"), (second, "demo-provider")):
+        folder.mkdir(parents=True)
+        (folder / "plugin.yaml").write_text("name: demo-provider\nkind: model-provider\nversion: 1.0\n", encoding="utf-8")
+        (folder / "__init__.py").write_text(_TWIN.format(name=name), encoding="utf-8")
+    return first, second
+
+
+def test_a_folder_whose_rewritten_code_fails_no_longer_answers_for_its_twins_logins(tmp_path, monkeypatch):
+    """Same size and times as the code that loaded, so only the failed import tells that the names it had are stale."""
+    from providers import refresh_bound_home, user_provider_package
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("plugins:\n  isolation: in_process\n", encoding="utf-8")
+    first, second = _twins(tmp_path)
+    _reset_providers()
+    try:
+        refresh_bound_home()
+        assert user_provider_package("demo-provider") == second
+        init = first / "__init__.py"
+        before = init.stat()
+        broken = "raise RuntimeError('broken')\n"
+        init.write_text(broken + "#" * (before.st_size - len(broken)), encoding="utf-8")
+        os.utime(init, ns=(before.st_atime_ns, before.st_mtime_ns))
+        refresh_bound_home()
+        with pytest.raises(PermissionError, match="is not loaded"):
+            user_provider_package("demo-provider")
+    finally:
+        _reset_providers()
+
+
+def test_a_folder_with_a_refused_profile_does_not_answer_for_its_twins_logins(tmp_path, monkeypatch):
+    """What a hosted folder registered leaves the refused profile out, and that one may use the same name."""
+    from providers import refresh_bound_home, user_provider_package
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("plugins:\n  isolation: host\n", encoding="utf-8")
+    first, _second = _twins(tmp_path)
+    with (first / "__init__.py").open("a", encoding="utf-8") as stream:
+        stream.write("class Local(ProviderProfile):\n    def create_client(self, **kwargs):\n        return None\n"
+                     "register_provider(Local(name='demo-provider', base_url='acp://demo'))\n")
+    _reset_providers()
+    try:
+        refresh_bound_home()
+        with pytest.raises(PermissionError, match="is not loaded"):
+            user_provider_package("demo-provider")
+    finally:
+        _reset_providers()
+
+
+def test_a_copy_made_while_an_install_finished_is_never_run(plugin, monkeypatch):
+    """It can hold files of two releases. Dropping what it registered would be too late for what its code did."""
+    from providers import get_provider_profile, plugin_reload, refresh_bound_home
+
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
+    runs = plugin.parents[1] / "runs"
+    _write(plugin, 1)
+    _receipt(plugin, 1)
+    live = get_provider_profile("demo-provider")
+    _write(plugin, 2)
+    (plugin / "__init__.py").write_text(f"open({str(runs)!r}, 'a').write('x')\n" + (plugin / "__init__.py").read_text())
+    _receipt(plugin, 2)
+    copy = plugin_reload._snapshot
+
+    def copy_during_install(*args):
+        made = copy(*args)
+        _receipt(plugin, 3)
+        return made
+
+    with monkeypatch.context() as during:
+        during.setattr(plugin_reload, "_snapshot", copy_during_install)
+        refresh_bound_home()
+    assert get_provider_profile("demo-provider") is live and not runs.exists()
+    refresh_bound_home()
+    assert get_provider_profile("demo-provider").create_client().version == "v2" and runs.read_text() == "x"
+
+
+def test_a_scan_that_meets_a_plugin_while_its_folder_is_swapped_keeps_it_serving(plugin, monkeypatch):
+    """An update moves the old folder away before the new one takes its place. That is no removal."""
+    import providers
+
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
+    _write(plugin, 1)
+    _receipt(plugin, 1)
+    live = providers.get_provider_profile("demo-provider")
+    journal, away = _journal(plugin), plugin.with_name(".previous-demo")
+    listed = providers._user_plugins_dir
+
+    def swap_starts():  # after the scan saw no install, before it lists the folders
+        journal.write_text("{}")
+        plugin.rename(away)
+        return listed()
+
+    with monkeypatch.context() as during:
+        during.setattr(providers, "_user_plugins_dir", swap_starts)
+        providers.refresh_bound_home()
+    assert {profile.name: profile for profile in providers.list_providers()}["demo-provider"] is live
+    away.rename(plugin)
+    journal.unlink()
+    providers.refresh_bound_home()
+    assert providers.get_provider_profile("demo-provider").create_client().version == "v1"
+
+
+def test_a_profile_whose_install_index_cannot_be_read_does_not_stop_the_watch_for_the_others(tmp_path, monkeypatch):
+    from gateway.run_profile_reconcile import _watch_plugin_updates
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from providers import get_provider_profile
+
+    homes = (tmp_path / "a", tmp_path / "b")
+    monkeypatch.setenv("HERMES_HOME", str(homes[0]))
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
+    _reset_providers()
+
+    def served(home: Path) -> str:
+        token = set_hermes_home_override(str(home))
+        try:
+            return get_provider_profile("demo-provider").create_client().version
+        finally:
+            reset_hermes_home_override(token)
+
+    try:
+        for home in homes:
+            _write(home / "plugins" / "demo-provider", 1)
+            _receipt(home / "plugins" / "demo-provider", 1)
+            assert served(home) == "v1"
+        index = homes[0] / "plugins" / ".install-metadata.json"
+        index.unlink()
+        index.mkdir()
+        _write(homes[1] / "plugins" / "demo-provider", 2)
+        _receipt(homes[1] / "plugins" / "demo-provider", 2)
+        _watch_plugin_updates(homes, True, False)
+        assert (served(homes[0]), served(homes[1])) == ("v1", "v2")
+    finally:
+        _reset_providers()
+
+
+def test_an_update_whose_import_hangs_does_not_block_every_lookup(plugin, monkeypatch):
+    """Its code may wait for the network. Lookups give up on it once and keep the version that works."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    import providers
+    import hermes_cli.auth  # mirrors the profiles after a scan, which looks them up again
+    from providers import get_provider_profile, plugin_reload, refresh_published_home
+
+    events = SimpleNamespace(entered=threading.Event(), release=threading.Event())
+    monkeypatch.setitem(sys.modules, "provider_test_events", events)
+    monkeypatch.setattr(plugin_reload, "_IMPORT_WAIT_SECONDS", 2)
+    _write(plugin, 1)
+    _receipt(plugin, 1)
+    assert get_provider_profile("demo-provider").create_client().version == "v1"
+    _write(plugin, 2)
+    with (plugin / "__init__.py").open("a") as stream:
+        stream.write("from provider_test_events import entered, release\nentered.set()\nrelease.wait(60)\n")
+    _receipt(plugin, 2)
+    importing = threading.Thread(target=refresh_published_home, daemon=True)
+    importing.start()
+    assert events.entered.wait(10)
+    providers._bound_home_layer()[0].stamp_checked_at = None  # the periodic check is due
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            served = pool.submit(get_provider_profile, "demo-provider").result(20)
+            assert served.create_client().version == "v1"
+        finally:
+            events.release.set()
+    importing.join(20)
+    assert get_provider_profile("demo-provider").create_client().version == "v2"

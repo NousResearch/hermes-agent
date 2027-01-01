@@ -1108,9 +1108,6 @@ def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str]
             sources = decode(pinned["sources"])
             manifest = manifest or loaded_manifest(Path(path), {Path(name): body for name, body in sources.items()})
             module = load_pinned_package(Path(path), module_name, sources, str(pinned["code"]))
-        elif module_name.startswith("_hermes_user_provider_"):
-            # A held provider may import a sibling for the first time after a replacement.
-            module = _load_category_package(Path(path), module_name)
         else:
             module = _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
         publish_profiles(module, captured.append, read_secret=read_secret, host=host, manifest=manifest)

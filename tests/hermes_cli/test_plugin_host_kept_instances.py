@@ -140,3 +140,41 @@ def test_non_frozen_declarative_category_package_evicted_after_keep_unload_and_d
     finally:
         runtime.loop.call_soon_threadsafe(runtime.loop.stop)
         runtime.channel.close("test done")
+
+
+def test_an_unload_during_the_factory_leaves_no_instance_behind(tmp_path, monkeypatch):
+    import io
+    import sys
+    import threading
+    from types import SimpleNamespace
+
+    from hermes_cli.plugin_host_child import HostRuntime
+
+    events = SimpleNamespace(entered=threading.Event(), release=threading.Event())
+    monkeypatch.setitem(sys.modules, "host_test_events", events)
+    plugin_dir = tmp_path / "slow_engine"
+    plugin_dir.mkdir()
+    (plugin_dir / "plugin.yaml").write_text("name: slow_engine\nversion: '1.0'\n", encoding="utf-8")
+    (plugin_dir / "words.py").write_text("WORD = 'slow'\n", encoding="utf-8")
+    (plugin_dir / "__init__.py").write_text(_ENGINE.replace(
+        "    ctx.register_hook(\"post_tool_call\", late_import)\n",
+        "    from host_test_events import entered, release\n    entered.set()\n    release.wait(30)\n"), encoding="utf-8")
+    key, results = "register_context_engine:slow_engine", []
+    runtime = HostRuntime(io.BytesIO(), io.BytesIO())
+    try:
+        loading = threading.Thread(daemon=True, target=lambda: results.append(runtime.op_load_instance({
+            "plugin_key": key, "path": str(plugin_dir), "module_name": "_hermes_user_context_engine.slow_engine",
+            "capture": "register_context_engine", "base": "agent.context_engine:ContextEngine", "load": 1,
+            "name": "slow_engine"})))
+        loading.start()
+        assert events.entered.wait(10)
+        runtime.op_unload({"plugin_key": key, "keep": False})
+        events.release.set()
+        loading.join(10)
+        assert results == [None]
+        assert key not in runtime.instance_modules and not runtime.refs
+        assert not [name for name in list(sys.modules) if name.startswith("_hermes_user_context_engine.slow_engine")]
+    finally:
+        events.release.set()
+        runtime.loop.call_soon_threadsafe(runtime.loop.stop)
+        runtime.channel.close("test done")

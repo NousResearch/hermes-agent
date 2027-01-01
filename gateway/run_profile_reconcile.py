@@ -151,6 +151,8 @@ def _watch_plugin_updates(homes: tuple[Path, ...], multiplex: bool, audit: bool)
                     reconcile_publications(manager, audit=audit)
                 if check_providers and providers is not None:
                     providers.refresh_published_home()  # needs no tool manager
+        except BlockingIOError:
+            logger.debug("An install is in progress in %s; checking its plugins again at the next tick", home)
         except (Exception, ConfigBackendUnavailable):
             logger.warning("Plugin revision check failed for %s; retaining the active version", home, exc_info=True)
 

@@ -19,6 +19,7 @@ import sys
 import threading
 import types
 import weakref
+from collections import deque
 from contextlib import contextmanager, suppress
 from functools import wraps
 from pathlib import Path
@@ -182,6 +183,68 @@ def _evict_modules(module_name: str, *, forget_checks: bool = True) -> None:
     if forget_checks:
         from tools.registry import forget_checks_of
         forget_checks_of(module_name)
+
+
+class _RunningCalls:
+    """What still holds the package under one name: an entry for each handler of any of its retired activations."""
+
+    def __init__(self) -> None:
+        self.handlers: list[None] = []
+        self.retired: Callable[[], types.ModuleType | None] = lambda: None  # the last one retired
+
+
+_RUNNING: dict[str, _RunningCalls] = {}
+# Held to remove a retired package or to put another under its name. Finalizers run at any point of any thread, this
+# lock included, so they never wait for it.
+_RETIRE_LOCK = threading.Lock()
+_IDLE: deque[tuple[str, _RunningCalls]] = deque()  # the finalizer found the lock taken
+_RETIRED: deque[str] = deque()  # module names whose cached availability checks are still to be forgotten
+
+
+def retire_package(module: types.ModuleType, handlers: list) -> None:
+    """Release a replaced or unloaded package, but only after the last outstanding registry handler is gone. One of an
+    earlier activation counts too: a version keeps its name, and the call finds its modules under that."""
+    _finish_retirements()
+    name = module.__name__
+    with _RETIRE_LOCK:
+        running = _RUNNING.setdefault(name, _RunningCalls())
+        running.retired = weakref.ref(module)
+        running.handlers.extend([None] * len(handlers))
+    for handler in handlers:
+        weakref.finalize(handler, _handler_gone, name, running).atexit = False
+    _remove_idle(name, running)
+    _finish_retirements()
+
+
+def _handler_gone(name: str, running: _RunningCalls) -> None:
+    running.handlers.pop()
+    _remove_idle(name, running)
+
+
+def _remove_idle(name: str, running: _RunningCalls) -> None:
+    if running.handlers:
+        return
+    if not _RETIRE_LOCK.acquire(blocking=False):
+        _IDLE.append((name, running))
+        return
+    try:
+        if running.handlers or _RUNNING.get(name) is not running:
+            return
+        del _RUNNING[name]
+        if (module := running.retired()) is not None and sys.modules.get(name) is module:
+            _evict_modules(name, forget_checks=False)
+    finally:
+        _RETIRE_LOCK.release()
+    _RETIRED.append(name)
+
+
+def _finish_retirements() -> None:
+    from tools.registry import forget_checks_of
+
+    for _ in range(len(_IDLE)):
+        _remove_idle(*_IDLE.popleft())
+    while _RETIRED:
+        forget_checks_of(_RETIRED.popleft())
 
 
 def _home_module_suffix(scope_key: str) -> str:
@@ -489,14 +552,23 @@ def load_pinned_package(plugin_dir: Path, base_name: str, files: dict[str, bytes
     return _import_frozen(directory, revision_package_name(directory, base_name, revision), sources)
 
 
-def _import_frozen(directory: Path, name: str, sources: dict[str, bytes]) -> types.ModuleType:
+def _import_frozen(directory: Path, name: str, sources: dict[str, bytes], *, again: bool = False) -> types.ModuleType:
+    """*again*: import it anew over the package loaded under *name*. That one is replaced in one step: a call still
+    running in it may import a module for the first time at any moment, and finds the same code under the name. If
+    the new import fails, the package is back as it was."""
     # The per-name import lock prevents another caller observing a half-initialized candidate.
     from importlib._bootstrap import _ModuleLockManager  # ty: ignore[missing-module-member] -- CPython import lock also detects cross-thread cycles
 
     with _ModuleLockManager(name):
-        if (current := sys.modules.get(name)) is not None:
+        current = sys.modules.get(name)
+        if current is not None and not again:
             return current
         _ensure_parents(name)
+        replaced = {} if current is None else {
+            key: module for key, module in sys.modules.copy().items() if key == name or key.startswith(name + ".")}
+        previous = vars(current).get("__plugin_archive__") if current is not None else None
+        paths = {key: finder for key in previous.paths if (finder := sys.path_importer_cache.get(key)) is not None
+                 } if isinstance(previous, _FrozenPackage) else {}
         archive = _FrozenPackage(directory, name, sources)
         try:
             spec = archive.find_spec(name)
@@ -504,7 +576,15 @@ def _import_frozen(directory: Path, name: str, sources: dict[str, bytes]) -> typ
                 raise ImportError(f"Cannot load plugin {name}")
             module = importlib.util.module_from_spec(spec)
             vars(module)["__plugin_archive__"] = archive
-            sys.modules[name] = module
+            with _RETIRE_LOCK:
+                sys.modules[name] = module
+                for child in replaced.keys() - {name}:
+                    sys.modules.pop(child, None)
+            _finish_retirements()
+            if current is not None:
+                from tools.registry import forget_checks_of
+
+                forget_checks_of(name)
             _EarlierName.record(name)
             # A level or handler the user set on the plugin's own name applies to every version of it.
             logging.getLogger(name).parent = logging.getLogger(_stable_name(name))
@@ -516,7 +596,13 @@ def _import_frozen(directory: Path, name: str, sources: dict[str, bytes]) -> typ
             spec.loader.exec_module(module)
         except BaseException:
             _evict_modules(name)
+            if replaced:
+                sys.path_importer_cache.update(paths)
+                sys.modules.update(replaced)
+                _EarlierName.record(name)
             raise
+        if isinstance(previous, _FrozenPackage):
+            previous.discard()
         return module
 
 
@@ -1141,11 +1227,10 @@ class PluginLoaderMixin:
                 and not self._is_manifest_only_language_pack(manifest))
             else None
         )
-        module_name, kept = base_module_name, False
+        module_name, kept, running = base_module_name, False, False
         if pinned is not None:
             module_name, kept = _activation_name(base_module_name, *pinned[:3])
-            if not kept:
-                _evict_modules(module_name)
+            running = not kept and module_name in sys.modules
             self._settle_unloaded_packages(base_module_name, module_name)
         self._track_tool_override_policy(manifest, module_name)
         ctx = PluginContext(manifest, self)
@@ -1166,7 +1251,7 @@ class PluginLoaderMixin:
                 if module is None and manifest.source in {"user", "project", "bundled"}:
                     if self._is_manifest_only_language_pack(manifest):
                         return True  # pure pack: locales/ is the whole plugin, no register() to run
-                    module = self._initial_package(manifest, module_name, loaded, pinned)
+                    module = self._initial_package(manifest, module_name, loaded, pinned, kept)
                 elif module is None:
                     module = self._load_entrypoint_module(manifest)
                 register_fn = None
@@ -1229,7 +1314,8 @@ class PluginLoaderMixin:
         if not loaded.enabled:
             self._predeclared_tools.pop(plugin_key, None)
             # A failed setup() costs a kept package nothing, and a library without register() stays importable.
-            if pinned is not None and not kept and loaded.load_failed:
+            # So does one whose earlier activation may still run a call: it finds its own code under the name.
+            if pinned is not None and not kept and loaded.load_failed and not (running and not ctx._load_abandoned):
                 _evict_modules(module_name)
         self._plugins[plugin_key] = loaded
 
@@ -1426,8 +1512,6 @@ class PluginLoaderMixin:
     @staticmethod
     def _settle_unloaded_packages(base_name: str, current: str) -> None:
         """Every unloaded SDK package but *current* was replaced: it goes once its last handler does."""
-        from hermes_cli.plugins_tool_reload import retire_package
-
         for name in tuple(_EarlierName.loaded.get(_stable_name(base_name), ())):
             module = sys.modules.get(name)
             archive = vars(module).get("__plugin_archive__") if module is not None else None
@@ -1438,12 +1522,13 @@ class PluginLoaderMixin:
                 retire_package(module, [handler for ref in archive.handlers if (handler := ref()) is not None])
 
     def _initial_package(self, manifest: PluginManifest, name: str, loaded: LoadedPlugin,
-                         pinned: tuple[Path, tuple[int, str], dict[str, bytes], bool] | None) -> types.ModuleType:
+                         pinned: tuple[Path, tuple[int, str], dict[str, bytes], bool] | None,
+                         kept: bool = False) -> types.ModuleType:
         if pinned is None:
             return self._load_directory_module(manifest, module_name=name)
         directory, version, sources, attested = pinned
         loaded.publication = version if attested else None
-        module = _import_frozen(directory, name, sources)
+        module = _import_frozen(directory, name, sources, again=not kept)
         archive = vars(module).get("__plugin_archive__")
         if isinstance(archive, _FrozenPackage) and archive.version is None:
             from hermes_cli.plugin_sdk import _declaration

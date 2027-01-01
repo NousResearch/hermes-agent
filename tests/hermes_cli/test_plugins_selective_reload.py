@@ -998,3 +998,54 @@ def test_a_call_in_flight_finishes_on_its_own_version(active, monkeypatch, chang
         finally:
             events.release.set()
         assert call.result(timeout=10) == 2
+
+
+def test_an_update_that_starts_to_override_needs_the_operators_grant(active):
+    """A hot replacement would publish it without asking; full discovery checks the grant."""
+    manager, root = active
+    previous = _live_tool("reload_alpha_one")
+    _publish(root, "reload_alpha", 2, options=", override=True")
+    reconcile_publications(manager, audit=False)
+    assert _live_tool("reload_alpha_one") is previous
+    assert activate_published(manager, "reload_alpha") is None
+
+
+@pytest.mark.parametrize("why", ["needs_full_discovery", "another_install_is_running"])
+def test_only_a_release_that_failed_is_reported_as_broken(active, monkeypatch, why):
+    from hermes_cli.plugins_activation import failed_activation
+    from pm import paths
+    from pm.environments import install_state_dir
+
+    manager, root = active
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+    _publish(root, "reload_alpha", 2, "    ctx.register_hook('post_tool_call', lambda **kwargs: None)\n"
+             if why == "needs_full_discovery" else "    raise RuntimeError('broken')\n")
+    reconcile_publications(manager, audit=False)
+    assert manager._plugins["reload_alpha"].reload_failure is not None
+    if why == "another_install_is_running":
+        assert "previous version is still running" in failed_activation("reload_alpha")
+        state = install_state_dir(paths.repo_root())
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "publication.json").write_text("{}", encoding="utf-8")
+    assert failed_activation("reload_alpha") == "Plugin did not load in the backend"
+
+
+def test_safe_mode_runs_no_update(active, monkeypatch):
+    manager, root = active
+    previous = _live_tool("reload_alpha_one")
+    monkeypatch.setenv("HERMES_SAFE_MODE", "1")
+    _publish(root, "reload_alpha", 2)
+    assert manager.reload_changed_plugins({"reload_alpha"}) == set()
+    assert _live_tool("reload_alpha_one") is previous
+
+
+def test_the_gateways_update_watch_replaces_an_updated_tool(active, monkeypatch):
+    from gateway.run_profile_reconcile import _watch_plugin_updates
+    from hermes_constants import hermes_home_key
+
+    manager, root = active
+    home = root.parent
+    monkeypatch.setattr(plugins, "_plugin_managers_by_home", {hermes_home_key(home): manager})
+    _publish(root, "reload_alpha", 2)
+    _watch_plugin_updates((home,), False, False)
+    assert registry.get_entry("reload_alpha_one").handler({}) == 2

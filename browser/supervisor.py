@@ -21,12 +21,12 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from browser import session_cdp
+from browser.session_cdp import _LoopUnavailable, _redact_cdp_error_text, _schedule
 from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
     DialogSupervisionMixin, PendingDialog,
 )
-from browser.supervisor_frame_discovery import FrameAttacher
-from browser.supervisor_frames import FrameInfo, FrameTrackingMixin
+from browser.supervisor_frames import FrameAttacher, FrameInfo, FrameTrackingMixin
 from hermes_constants import hermes_home_key
 
 # ``websockets`` costs ~22 ms at import and is only needed once a supervisor connects.
@@ -42,33 +42,6 @@ logger = logging.getLogger(__name__)
 # once its process exits; leave enough room for the former without leaking a
 # supervisor thread and warnings forever for the latter.
 MAX_POST_ATTACH_RECONNECT_FAILURES = 5
-
-
-def _redact_cdp_error_text(exc: object) -> str:
-    """Redact CDP endpoint credentials from an exception's (or URL's) string form.
-    ``websockets`` bakes the raw URL (``?token=`` / ``user:pass@``) into its exception
-    messages, so every egress point turning one into log/re-raise text MUST route through
-    here; falls back to a fixed sentinel if redaction itself raises (err toward masking)."""
-    try:
-        from agent.redaction.cdp_path import redact_cdp_url
-
-        return redact_cdp_url(str(exc))
-    except Exception:
-        return "<error redacted>"
-
-
-class _LoopUnavailable(RuntimeError):
-    """The supervisor loop refused new work (closed / shutting down)."""
-
-
-def _schedule(coro, loop, *, timeout: float):
-    """Run ``coro`` on the supervisor loop from a sync caller and wait for its result."""
-    from agent.async_utils import safe_schedule_threadsafe
-
-    fut = safe_schedule_threadsafe(coro, loop)
-    if fut is None:
-        raise _LoopUnavailable("Browser supervisor loop unavailable")
-    return fut.result(timeout=timeout)
 
 
 def _touch_activity(task_id: str) -> None:
@@ -742,14 +715,13 @@ class _SupervisorRegistry:
         raw = session_cdp.get_cdp_override_raw()
         if not raw:
             return self._drop_idle_tab(task_id, saved)
-        # health: allow PLC0415 -- tools.browser_cdp_tool imports this module, so this is call-time only
-        from tools.browser_cdp_tool import _cdp_call, _run_async
         try:
             # A slow /json/version probe is not a changed endpoint: raise instead of falling back to the raw
             # value below, which would read as another browser and drop the tab the user is looking at.
             if session_cdp.resolve_cdp_override(raw, raise_on_timeout=True) != saved[1]:
                 return self._drop_idle_tab(task_id, saved)
-            infos = _run_async(_cdp_call(saved[1], "Target.getTargets", {}, None, 1.0)).get("targetInfos") or []
+            infos = session_cdp._run_async(session_cdp._cdp_call(
+                saved[1], "Target.getTargets", {}, None, 1.0)).get("targetInfos") or []
         except TimeoutError:  # incl. asyncio.TimeoutError, and BEFORE OSError: TimeoutError subclasses it
             # A slow browser is not a closed one: dropping the selection would erase the user's tab AND
             # silently send the next fill to the Desktop preview. Keep it; the retry finds the tab.

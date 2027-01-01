@@ -201,7 +201,6 @@ def test_timed_out_idle_probe_preserves_the_saved_tab(monkeypatch):
     from browser import session_cdp
     from browser import supervisor as supervisor_mod
     from browser.supervisor import SUPERVISOR_REGISTRY
-    from tools import browser_cdp_tool
 
     class _Clock:
         now = 1_000.0
@@ -244,12 +243,12 @@ def test_timed_out_idle_probe_preserves_the_saved_tab(monkeypatch):
         def _slow_probe(*args, **kwargs):
             raise TimeoutError("slow browser")
 
-        real_cdp_call = browser_cdp_tool._cdp_call
-        monkeypatch.setattr(browser_cdp_tool, "_cdp_call", _slow_probe)
+        real_cdp_call = session_cdp._cdp_call
+        monkeypatch.setattr(session_cdp, "_cdp_call", _slow_probe)
         assert executors._preview_is_default_vault_target(agent, "task") is False  # unknown ≠ gone
         assert "task" in SUPERVISOR_REGISTRY._idle_tabs
 
-        monkeypatch.setattr(browser_cdp_tool, "_cdp_call", real_cdp_call)
+        monkeypatch.setattr(session_cdp, "_cdp_call", real_cdp_call)
         again = SUPERVISOR_REGISTRY.get_or_start("task", cdp.url, start_timeout=5)
         assert again is not sup and again._driven_target_id == "T-own"
         cdp.attached.clear()  # the fresh attach picks the first page; the fill must move to ours
@@ -542,7 +541,6 @@ def test_http_discovery_timeout_preserves_the_idle_tab(monkeypatch):
     from browser import session_cdp
     from browser import supervisor as supervisor_mod
     from browser.supervisor import SUPERVISOR_REGISTRY
-    from tools import browser_cdp_tool
 
     saved = "ws://127.0.0.1:9333/devtools/browser/abc"
     monkeypatch.setattr(bs, "_active_sessions", {})
@@ -580,7 +578,7 @@ def test_http_discovery_timeout_preserves_the_idle_tab(monkeypatch):
     async def _targets(*_args, **_kwargs):
         return {"targetInfos": [{"targetId": "T-own", "type": "page"}]}
 
-    monkeypatch.setattr(browser_cdp_tool, "_cdp_call", _targets)
+    monkeypatch.setattr(session_cdp, "_cdp_call", _targets)
     assert SUPERVISOR_REGISTRY.has_live_idle_tab("task") is True
     assert executors._preview_is_default_vault_target(agent, "task") is False
 

@@ -1,13 +1,17 @@
 """User-supplied CDP endpoints (live ``/browser connect``, ``BROWSER_CDP_URL``, ``browser.cdp_url``),
-dialog-policy config and the per-task CDP supervisor lifecycle."""
+dialog-policy config, the per-task CDP supervisor lifecycle, the raw CDP transport both the tool and the
+supervisor call, and the supervisor loop's sync bridge."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import threading
 from typing import Any, Optional
 
-from agent.proxy_bypass import loopback_request_kwargs
+from agent.async_utils import safe_schedule_threadsafe
+from agent.proxy_bypass import loopback_connect_kwargs, loopback_request_kwargs
 from agent.redaction.cdp_path import redact_cdp_url
 
 logger = logging.getLogger(__name__)
@@ -19,6 +23,29 @@ _live_overrides_lock = threading.Lock()
 # Per-profile count of live-endpoint publishes. A session records the value it saw before resolving its
 # endpoint; ``get_session_info`` closes one whose profile published in between.
 _live_generations: dict[str, int] = {}
+
+
+class _LoopUnavailable(RuntimeError):
+    """The supervisor loop refused new work (closed / shutting down)."""
+
+
+def _redact_cdp_error_text(exc: object) -> str:
+    """Redact CDP endpoint credentials from an exception's (or URL's) string form.
+    ``websockets`` bakes the raw URL (``?token=`` / ``user:pass@``) into its exception
+    messages, so every egress point turning one into log/re-raise text MUST route through
+    here; falls back to a fixed sentinel if redaction itself raises (err toward masking)."""
+    try:
+        return redact_cdp_url(str(exc))
+    except Exception:
+        return "<error redacted>"
+
+
+def _schedule(coro, loop, *, timeout: float):
+    """Run ``coro`` on the supervisor loop from a sync caller and wait for its result."""
+    fut = safe_schedule_threadsafe(coro, loop)
+    if fut is None:
+        raise _LoopUnavailable("Browser supervisor loop unavailable")
+    return fut.result(timeout=timeout)
 
 
 def _is_discovery_timeout(exc: BaseException, requests_mod: Any) -> bool:
@@ -193,3 +220,59 @@ def stop_cdp_supervisor(task_id: str) -> None:
         SUPERVISOR_REGISTRY.stop(task_id)
     except Exception as exc:  # health: allow BLE001 -- teardown must never abort on a supervisor error
         logger.debug("CDP supervisor stop for task=%s failed (non-fatal): %s", task_id, exc)
+
+
+def _run_async(coro):
+    """Run an async coroutine from a sync handler, safe inside or outside a loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop and loop.is_running():
+        import concurrent.futures
+        import contextvars
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
+    return asyncio.run(coro)
+
+
+async def _cdp_call(ws_url: str, method: str, params: dict[str, Any], target_id: Optional[str],
+                    timeout: float) -> dict[str, Any]:
+    """Make a single CDP call. With ``target_id``, ``Target.attachToTarget(flatten=True)`` multiplexes a
+    page-level session over the browser-level WebSocket; without it ``method`` runs at browser level."""
+    # health: allow PLC0415 -- deferred: the import costs ~30 ms and only a raw CDP call needs it
+    import websockets
+    # max_size=None: CDP responses (e.g. DOM.getDocument) can be large, ping_interval=None: CDP
+    # servers don't expect pings.
+    async with websockets.connect(ws_url, max_size=None, open_timeout=timeout, close_timeout=5,
+                                  ping_interval=None, **loopback_connect_kwargs(ws_url)) as ws:
+        next_id = 1
+
+        async def _send(req: dict[str, Any], what: str) -> dict[str, Any]:
+            nonlocal next_id
+            call_id, next_id = next_id, next_id + 1
+            await ws.send(json.dumps({"id": call_id, **req}))
+            deadline = asyncio.get_running_loop().time() + timeout
+            while True:  # ignore events / out-of-order responses
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError(f"Timed out {what}")
+                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=remaining))
+                if msg.get("id") == call_id:
+                    return msg
+
+        req: dict[str, Any] = {"method": method, "params": params or {}}
+        if target_id:
+            msg = await _send({"method": "Target.attachToTarget", "params": {"targetId": target_id, "flatten": True}},
+                              f"attaching to target {target_id}")
+            if "error" in msg:
+                raise RuntimeError(f"Target.attachToTarget failed: {msg['error']}")
+            session_id = msg.get("result", {}).get("sessionId")
+            if not session_id:
+                raise RuntimeError("Target.attachToTarget did not return a sessionId")
+            req["sessionId"] = session_id
+
+        msg = await _send(req, f"waiting for response to {method}")
+        if "error" in msg:
+            raise RuntimeError(f"CDP error: {msg['error']}")
+        return msg.get("result", {})

@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from agent.auxiliary_client import get_text_auxiliary_client
 from agent.title_generator import generate_title
 
 MAIN, FAST = "glm-5.3", "glm-4.5-flash"
@@ -34,7 +35,7 @@ def provider(tmp_path, monkeypatch):
         def do_POST(self):
             model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
             asked.append(model)
-            if model == FAST:
+            if model == FAST or refusal.get("both"):
                 return self._send(refusal["status"], {"error": {"message": refusal["message"]}})
             self._send(200, {"id": "1", "object": "chat.completion", "created": 1, "model": model, "choices": [{
                 "index": 0, "finish_reason": "stop",
@@ -67,3 +68,12 @@ def test_an_account_out_of_money_is_not_asked_twice(provider):
     refusal.update(status=402, message="Insufficient balance")
     assert generate_title("my kitchen tap drips all night", main_runtime=runtime) is None
     assert MAIN not in asked
+
+
+def test_a_short_outage_of_both_models_leaves_the_provider_to_other_tasks(provider):
+    asked, refusal, runtime = provider
+    refusal.update(status=502, message="Bad gateway", both=True)
+    assert generate_title("my kitchen tap drips all night", main_runtime=runtime) is None
+    assert MAIN in asked
+    client, model = get_text_auxiliary_client("compression", main_runtime=runtime)
+    assert client is not None and model == MAIN

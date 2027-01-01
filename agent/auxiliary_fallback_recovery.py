@@ -27,8 +27,8 @@ def main_model_after_fast(
     if not failed_model or not _task_prefers_fast_model(task):
         return None, None, ""
     target = _main_route_target(_normalize_main_runtime(main_runtime), None)
-    found = _try_main_provider_route(*target) if target[1] != failed_model else None
-    if found is None:
+    found = _try_main_provider_route(*target)
+    if found is None or failed_model in (target[1], found[1]):  # configured and sent names can differ
         return None, None, ""
     client, model, provider = found
     logger.info("Auxiliary %s: fast model %s failed, asking the main model %s", task, failed_model, model)

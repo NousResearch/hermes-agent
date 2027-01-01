@@ -1,8 +1,11 @@
+import '../chat/composer/held-key'
+
 import { useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 
 import { closeActiveTab } from '@/app/chat/close-tab'
+import { heldFromOldChats } from '@/app/contrib/hooks/hold-old-chats'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
@@ -56,6 +59,7 @@ import {
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { openForTyping } from '@/lib/open-for-typing'
+import { $appQuestion } from '@/store/app-question'
 import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
 import {
@@ -134,7 +138,7 @@ import { handleWindowPaste } from '../chat/composer/paste-to-focus'
 import { editVisiblePreview } from '../chat/right-rail/preview-edit-shortcut'
 import { handlePreviewScrollKey } from '../chat/right-rail/preview-scroll-keys'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
-import { openSession, promoteSessionToMain } from '../open-session'
+import { openChatOfClosedPage, openSession, promoteSessionToMain } from '../open-session'
 import {
   $workspaceIsPage,
   AGENTS_ROUTE,
@@ -169,7 +173,14 @@ function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolea
   return event.key === 'Escape' && !isTopEscapeLayer(ESCAPE_PRIORITY.subagentPopover - 1)
 }
 
+/** An IME composition; or Tab in the question whether to quit, which the gate for that question lets through. */
+const keysBelongElsewhere = (event: KeyboardEvent) => event.isComposing || $appQuestion.get() !== null
+
 function handlePreComboKey(event: KeyboardEvent): boolean {
+  if (heldFromOldChats(event)) {
+    return true
+  }
+
   if (switcherActive()) {
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -488,7 +499,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // closeActiveTab via IPC (see use-desktop-integrations); this binding is
     // the Win/Linux path where ⌘W reaches the renderer directly.
     'view.closeTab': () => void closeActiveTab((id, owner) => promoteSessionToMain(id, navigate, owner)),
-    'view.reopenTab': reopenLastClosedTile,
+    'view.reopenTab': () => reopenLastClosedTile(chat => openChatOfClosedPage(chat, navigate)),
     'view.findInPage': () => {
       const view = appViewForPath(location.pathname)
 
@@ -746,7 +757,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // navigated away mid-word — unmounting the composer and destroying the
       // unsent draft (#41079). The draft stash below makes navigation safe;
       // this makes the IME keystroke not navigate at all.
-      if (event.isComposing) {
+      if (keysBelongElsewhere(event)) {
         return
       }
 

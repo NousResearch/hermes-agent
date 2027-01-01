@@ -12,6 +12,7 @@ import { PageBreadcrumb } from '../redesign/page-breadcrumb'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 
+import { openRoutineChat } from './routine-chat'
 import { $otherMachines } from './routine-machines'
 import {
   deliveryTargets,
@@ -97,8 +98,10 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
   )
 }
 
-/** Run now (Run routine while paused; Stop while a run is live), Pause or Resume, and Edit, each with
- *  its tooltip on hover and on keyboard focus (rev 1406:23973). */
+/** Run now (Run routine while paused; Stop while a run is live), Pause or Resume, Ask agent to edit and
+ *  Edit, each with its tooltip on hover and on keyboard focus (rev 1406:23973). Ask agent to edit opens
+ *  a chat with the routine's own agent on its machine, holding an unsent request that names this job's
+ *  id, so a same-named routine of another agent is never the one changed. */
 function RoutineHeaderActions({ actions, job }: { actions: RoutineActions; job: CronJob }) {
   const { t } = useI18n()
   const c = t.cron
@@ -136,6 +139,15 @@ function RoutineHeaderActions({ actions, job }: { actions: RoutineActions; job: 
           </Button>
         </Tip>
       )}
+      <Tip label={copy.actions.askToEditHint}>
+        <Button
+          onClick={() => openRoutineChat(job, copy.editInChatPrompt(routineTitle(job), job.id))}
+          variant="secondary"
+        >
+          <Codicon name="comment-discussion" />
+          {copy.actions.askToEdit}
+        </Button>
+      </Tip>
       <Tip label={c.edit}>
         <Button
           aria-label={c.edit}
@@ -184,7 +196,7 @@ function RoutineSummary({ job }: { job: CronJob }) {
     <PageCard aria-label={routineTitle(job)} as="section" className="routines-summary">
       <div className="routines-summary-instruction">
         <h2>{copy.instruction}</h2>
-        <p data-folded={long && !expanded ? '' : undefined}>{instruction}</p>
+        <p data-folded={long && !expanded ? '' : undefined} data-selectable-text="true">{instruction}</p>
         {long && (
           <Button aria-expanded={expanded} onClick={() => setExpanded(!expanded)} size="inline" variant="textStrong">
             {expanded ? t.common.collapse : t.common.expand}

@@ -58,7 +58,8 @@ def _post_setup_chromium() -> bool:
     Docker image (its baked build) own their payloads, so a miss there is a failure to report, not a
     silent success."""
     import pm
-    from hermes_cli.browser_runtime import baked_marker_present, chromium_executable, chromium_missing_hint
+    from hermes_cli.browser_runtime import (
+        baked_marker_present, chromium_executable, chromium_missing_hint, resolved_chromium_executable)
     from hermes_constants import is_termux
 
     _ensure_browser_use_cli()
@@ -69,7 +70,7 @@ def _post_setup_chromium() -> bool:
             _print_warning(f"    Chromium install failed: {exc}")
             _info_lines("Retry with: hermes tools post-setup chromium")
             return False
-    found = chromium_executable()
+    found = resolved_chromium_executable()
     if found is None:
         _print_warning(f"    {chromium_missing_hint()}")
         return False
@@ -401,9 +402,9 @@ def _module_installed(module_name: str) -> bool:
 def _chromium_installed() -> bool:
     """Everything ``_run_post_setup("chromium")`` provides is present: browser-harness and a Chromium, so
     "Run setup" flips to installed only when re-running it would be a no-op."""
-    from hermes_cli.browser_runtime import chromium_executable
+    from hermes_cli.browser_runtime import resolved_chromium_executable
 
-    return _browser_harness_installed() and chromium_executable() is not None
+    return _browser_harness_installed() and resolved_chromium_executable() is not None
 
 
 def _browser_harness_installed() -> bool:

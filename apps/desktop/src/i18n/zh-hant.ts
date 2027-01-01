@@ -46,6 +46,10 @@ export const zhHantOverrides = {
       editor: '檔案編輯器（固定按鍵）'
     },
     actions: {
+      'browser.reload': '瀏覽器頁面：重新載入',
+      'browser.hardReload': '瀏覽器頁面：忽略快取重新載入',
+      'browser.address': '瀏覽器頁面：前往網址列',
+      'browser.print': '瀏覽器頁面：列印為 PDF',
       'editor.save': '儲存檔案',
       'editor.comment': '註解或取消註解行',
       'editor.indent': '增加縮排',
@@ -75,6 +79,7 @@ export const zhHantOverrides = {
   },
 
   catalog: {
+    tierLabels: { official: '官方', verified: '已驗證', community: '社群' },
     searchCategories: '搜尋分類',
     noCategoryMatches: (query: string) => `沒有符合「${query}」的分類。`,
     clearSearch: '清除搜尋',
@@ -325,6 +330,7 @@ export const zhHantOverrides = {
   tips: zhHantChat.tips,
   ui: zhHantCommon.ui,
   pageDescriptions: {
+    inbox: '你的智能體傳來的結果，最新的在最前面。',
     library: '你的智能體產生或儲存的圖片、檔案與連結，全都集中在這裡。',
     agent: '這個智能體可以做什麼、知道什麼，以及何時自主工作。',
     providers: '此智慧體所依賴的 AI 服務。使用帳號登入或新增金鑰。',

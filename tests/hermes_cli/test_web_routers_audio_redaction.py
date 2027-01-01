@@ -42,7 +42,7 @@ def _raise(*_a, **_k):
 
 def test_transcribe_failed_result_is_redacted(client, monkeypatch):
     monkeypatch.setattr("speech.voice.mode.transcribe_recording",
-                        lambda _p: {"success": False, "error": _LEAK})
+                        lambda _p, **_kw: {"success": False, "error": _LEAK})
     resp = client.post("/api/audio/transcribe", json=_AUDIO)
     assert resp.status_code == 400
     _assert_redacted(resp.json()["detail"])

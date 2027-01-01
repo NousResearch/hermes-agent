@@ -18,6 +18,7 @@ import { openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
 import { ChevronLeft, ExternalLink, FileText, Loader2, LogIn, RefreshCw, SlidersHorizontal, Wrench } from '@/lib/icons'
 import { $desktopBoot, type DesktopBootState, triggerInPlaceBootRetry } from '@/store/boot'
+import { startStoppedGateway } from '@/store/gateway-stopped'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
 import { clearRemoteLaunchPicture } from '@/store/remote-launch'
@@ -65,9 +66,12 @@ interface RecoveryActionsInput {
   onRepair: () => void
   onRetry: () => void
   onSignIn: () => void
+  /** The machine's gateway was stopped there: start it, then retry. */
+  onStartGateway: (() => void) | null
   onSwitchLocal: () => void
   remoteFailure: boolean
   remoteReauth: RemoteReauth | null
+  startGatewayLabel: string
 }
 
 function resolveRecoveryActions(input: RecoveryActionsInput): { actions: RecoveryAction[]; hint: string } {
@@ -140,6 +144,14 @@ function resolveRecoveryActions(input: RecoveryActionsInput): { actions: Recover
         : [portalAction, { ...retryAction, variant: 'secondary' }, discordAction],
       hint: copy.cloudDownHint
     }
+  }
+
+  if (input.onStartGateway) {
+    const startAction = { ...retryAction, key: 'start-gateway', label: input.startGatewayLabel, onClick: input.onStartGateway }
+
+    return canManageGateway
+      ? { actions: [startAction, { ...settingsAction, variant: 'secondary' }, localAction], hint: '' }
+      : { actions: [startAction], hint: '' }
   }
 
   if (!canManageGateway) {
@@ -250,6 +262,12 @@ function recoveryPresentation(
 
   if (reauth) {
     return { failureCopy, title: copy.remoteTitle, description: copy.remoteDescription }
+  }
+
+  if (boot.errorKind === 'gateway-stopped') {
+    const stopped = { headline: t.boot.errors.gatewayStoppedDetail, rawDetail: null }
+
+    return { failureCopy: stopped, title: t.boot.errors.gatewayStopped(''), description: null }
   }
 
   if (boot.isCloudBackendDown) {
@@ -600,9 +618,11 @@ export function BootFailureOverlay() {
     onRepair: () => void repair(),
     onRetry: () => void retry(),
     onSignIn: () => void signInRemote(),
+    onStartGateway: boot.errorKind === 'gateway-stopped' ? () => void startStoppedGateway(null, retry) : null,
     onSwitchLocal: () => void switchToLocalGateway(),
     remoteFailure,
-    remoteReauth
+    remoteReauth,
+    startGatewayLabel: t.boot.errors.startStoppedGateway
   }, remoteOnly, connectionConfig, t.install.connectExistingTitle)
 
   if (view === 'connect') {

@@ -37,6 +37,23 @@ REPEATED_CALL_NOT_RUN = (
 )
 
 
+def _call_will_run(agent: Any, tc: Any, valid_names: set[str]) -> bool:
+    """False when *tc* will only be answered with an error: a name that is no tool, or a ``tool_call``
+    whose target is unknown, outside this session or missing arguments. The bridge itself decides,
+    because its targets are not in ``valid_names``."""
+    from agent.tool_executor import _parse_tool_arguments
+    from tools.calls import _dispatch_bridge_tool
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
+
+    name = tc.function.name
+    if name != TOOL_CALL_NAME or name not in valid_names:
+        return name in valid_names
+    args, error = _parse_tool_arguments(tc.function.arguments)
+    resolved = None if error else _dispatch_bridge_tool(
+        name, args, agent.enabled_toolsets, agent.disabled_toolsets, direct=[*agent.valid_tool_names])
+    return resolved is not None and resolved[1] is not None
+
+
 @dataclass
 class ToolRoundVerdict:
     """``action``: ``"continue"`` (tools ran, next API call), ``"break"`` (turn ends:
@@ -122,7 +139,8 @@ def run_tool_round(
     # repeated call stays in the message and is answered below instead of running.
     emitted = assistant_message.tool_calls
     assistant_message.tool_calls = agent._cap_delegate_task_calls(emitted)
-    _calls_to_run = agent._deduplicate_tool_calls(assistant_message.tool_calls, _valid_names)
+    _calls_to_run = agent._deduplicate_tool_calls(
+        assistant_message.tool_calls, lambda tc: _call_will_run(agent, tc, _valid_names))
     _repeated_calls = [tc for tc in assistant_message.tool_calls if all(tc is not kept for kept in _calls_to_run)]
     if provider_data and len(assistant_message.tool_calls) < len(emitted):
         prune_native_tool_blocks(provider_data, emitted, assistant_message.tool_calls)

@@ -274,9 +274,12 @@ class TestDeduplicateToolCalls:
         assert self._kept(send, send, send) == [0]
         assert self._kept(send, 'read_file {"path":"a"}', send, 'web_search {"query":"q"}', send) == [0, 1, 3]
 
-    def test_unknown_tool_between_changes_nothing(self):
-        assert self._kept("send", "no_such_tool", "send", valid_names={"send"}) == [0, 1]
-        assert self._kept("send", "read", "send", valid_names={"send", "read"}) == [0, 1, 2]
+    def test_call_that_will_not_run_changes_nothing(self):
+        def runs(tc):
+            return tc.function.name != "no_such_tool"
+
+        assert self._kept("send", "no_such_tool", "send", runs=runs) == [0, 1]
+        assert self._kept("send", "read", "send", runs=runs) == [0, 1, 2]
 
 
 # ---------------------------------------------------------------------------

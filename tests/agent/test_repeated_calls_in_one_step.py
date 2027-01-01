@@ -31,7 +31,8 @@ for line in sys.stdin:
         result = {"protocolVersion": req["params"]["protocolVersion"], "capabilities": {"tools": {}},
                   "serverInfo": {"name": "site", "version": "1"}}
     elif req["method"] == "tools/list":
-        result = {"tools": [{"name": n, "description": n, "inputSchema": {"type": "object", "properties": p}}
+        result = {"tools": [{"name": n, "description": n, "inputSchema": {"type": "object", "properties": p,
+                             **({"required": list(p)} if n == "open" else {})}}
                             for n, p in (("open", {"url": text}), ("read", {}), ("send", {"to": text}))]}
     elif req["method"] == "tools/call":
         name, args = req["params"]["name"], req["params"].get("arguments") or {}
@@ -59,7 +60,7 @@ def _step(shape, steps):
             for i, (n, a) in enumerate(steps)]
 
 
-def _run(steps, shape):
+def _run(steps, shape, toolsets=("mcp-site",)):
     """One turn: the model asks for ``steps`` in one response, then finishes. Returns (rows sent back, result)."""
     from run_agent import AIAgent
 
@@ -70,7 +71,7 @@ def _run(steps, shape):
 
     with patch("agent.process_bootstrap.OpenAI"), patch("agent.model_metadata.fetch_model_metadata", return_value={}):
         agent = AIAgent(model="test/model", api_key="test-key", base_url="http://127.0.0.1:1/v1",
-                        enabled_toolsets=["mcp-site"], quiet_mode=True, skip_context_files=True,
+                        enabled_toolsets=list(toolsets), quiet_mode=True, skip_context_files=True,
                         skip_memory=True, max_iterations=3)
     agent.client = MagicMock()
     agent._cached_system_prompt = "Use the available tools."
@@ -115,3 +116,38 @@ def test_send_repeated_further_down_a_list_of_sends_runs_once(site, shape):
     answers = _run([(SEND, {"to": "x"}), (SEND, {"to": "y"}), (SEND, {"to": "x"}), (OPEN, {"url": "A"})], shape)
     assert site() == ["send x", "send y", "open A"]
     assert answers[2] == REPEATED_CALL_NOT_RUN
+
+
+@SHAPES
+def test_unknown_tool_between_two_sends_sends_once(site, shape):
+    from agent.turn_tool_round import REPEATED_CALL_NOT_RUN
+
+    answers = _run([(SEND, {"to": "x"}), ("mcp__site__no_such_tool", {}), (SEND, {"to": "x"})], shape)
+    assert site() == ["send x"]
+    assert "no_such_tool" in answers[1]
+    assert answers[2] == REPEATED_CALL_NOT_RUN
+
+
+@pytest.mark.parametrize("name, arguments", [
+    (OPEN, {}),  # refused before it runs: no url
+    ("terminal", {"command": "true"}),  # a real tool this session does not have
+    ("process", {"action": "list"}),  # the same, by an old name
+    ("connectors__mail__SEND", {"to": "x"}),  # hosted, in a session without connectors
+    ("tool_search", {"query": "x"}),  # the bridge cannot call itself
+])
+def test_bridged_call_that_is_refused_between_two_sends_sends_once(site, name, arguments):
+    from agent.turn_tool_round import REPEATED_CALL_NOT_RUN
+
+    answers = _run([(SEND, {"to": "x"}), (name, arguments), (SEND, {"to": "x"})], "bridge calls")
+    assert site() == ["send x"]
+    assert answers[2] == REPEATED_CALL_NOT_RUN
+
+
+@pytest.mark.parametrize("shape", ["bridge calls", "bridge batch"])
+def test_hosted_connector_between_two_reads_counts_as_a_tool_that_ran(site, shape):
+    steps = [(READ, {}), ("connectors__browser__OPEN", {"url": "A"}), (READ, {})]
+    with patch("tools.connectors.dispatch_connector_batch", return_value='{"results": []}') as hosted, \
+            patch("tools.deferral.connections_in_scope", return_value=True):
+        _run(steps, shape)
+    assert hosted.call_count == 1
+    assert site() == ["read", "read"]

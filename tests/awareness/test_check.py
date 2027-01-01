@@ -110,6 +110,21 @@ def test_a_broken_account_is_told_once_and_stops_nothing(apps, verdicts, fire):
     assert _subjects(fire()) == ["missed?"]
 
 
+def test_a_broken_account_is_in_the_summary_when_no_alert_may_tell_it(apps, verdicts, fire, monkeypatch):
+    consent.set_watching("mcp:mail", True)
+    clock = {"now": real_now().replace(hour=6, minute=0, second=0, microsecond=0)}
+    monkeypatch.setattr(check, "hermes_now", lambda: clock["now"])
+    save_config({"mcp_servers": {"mail": {"command": "x"}}, "tools": {"connectors": {"watch": ["mcp:mail"]}},
+                 "awareness": {"max_alerts_per_day": 0}})
+    fire()
+    apps.down.add("mcp:mail")
+    assert [fire(), fire(), fire()] == [None, None, None]
+    clock["now"] = clock["now"].replace(hour=12)
+    data = fire()
+    assert data["items"] == [] and [p["account"] for p in data["problems"]] == ["mcp:mail"]
+    assert fire() is None
+
+
 def test_a_slow_account_neither_starves_nor_breaks_the_others(apps, verdicts, fire, monkeypatch):
     consent.set_watching("mcp:mail", True)
     consent.set_watching("mcp:mail2", True)

@@ -145,14 +145,15 @@ def _context(mode: str, batch: list[dict[str, Any]], problems: list[dict[str, An
     return f"{fenced(json.dumps(data, ensure_ascii=False, indent=1))}\n{json.dumps({'wakeAgent': True})}"
 
 
-def _digest_due(now: datetime, day: str, set_to: Limits) -> bool:
-    """Once a day after the set time, when something waits from before it; what comes later waits for tomorrow."""
+def _digest_due(now: datetime, day: str, set_to: Limits, untold: bool) -> bool:
+    """Once a day after the set time, when something waits from before it; what comes later waits for tomorrow.
+    *untold*: a failure no alert may tell, so the summary has to, even with nothing else in it."""
     due_at = datetime.combine(now.date(), set_to.digest_at, now.tzinfo)
     tried = store.runs("digest", day)
     if now < due_at or tried.get("ok") or tried.get("open") or tried.get("failed", 0) >= _DIGEST_TRIES:
         return False
     oldest = store.items("digest", 1)
-    return bool(oldest) and oldest[0]["happened_at"] < due_at.timestamp()
+    return untold or bool(oldest) and oldest[0]["happened_at"] < due_at.timestamp()
 
 
 def _decide(run_id: str, now: datetime, day: str) -> str:
@@ -161,10 +162,12 @@ def _decide(run_id: str, now: datetime, day: str) -> str:
     if not may_alert:
         store.move_now_to_digest()
     batch = store.items("now", _ALERT_ITEMS)
-    problems = store.untold_failures() if may_alert else []
+    problems = store.untold_failures()
     mode = "alert"
-    if not batch and _digest_due(now, day, set_to):
+    if not batch and _digest_due(now, day, set_to, bool(problems) and not may_alert):
         mode, batch = "digest", store.items("digest", _ALL)  # all of it: what is left out today only piles up
+    elif not may_alert:
+        problems = []
     if not batch and not problems:
         return SILENT
     context = _context(mode, batch, problems)

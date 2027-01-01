@@ -39,6 +39,7 @@ from agent.credential_pool.providers import (
     _norm_url,
     custom_provider_pool_key_candidates,
 )
+from agent.credential_pool_plugin import in_refresh_hook
 from agent.credential_pool_selection import seen_in_store
 from agent.credential_sources import adopt_claude_code_login_enabled
 from hermes_cli.auth import (
@@ -670,7 +671,8 @@ def hydrate_pool_rows(
 
 def load_pool(provider: str) -> CredentialPool:
     provider = (provider or "").strip().lower()
-    if uses_single_use_refresh_grants(provider):
+    reads_only = in_refresh_hook()  # a hosted hook's read would wait here for the lock its own refresh holds
+    if uses_single_use_refresh_grants(provider) and not reads_only:
         # One-time heal for installs that forked this grant across profiles
         # before the clone-strip / root write-through existed (#100339).
         auth_mod.heal_forked_single_use_oauth_grants(provider)
@@ -705,7 +707,7 @@ def load_pool(provider: str) -> CredentialPool:
     pool._persisted_token_pairs = auth_mod._token_pairs_by_id(raw_entries)
     pool._store_seen = seen_in_store(raw_entries) if _profile_owns_pool_provider(provider) else None  # rows it owns
     pool._lent_ids = lent_row_ids(provider, entries, read_tokens) if pool._store_seen is None else frozenset()
-    if changed:
+    if changed and not reads_only:  # the next load saves it
         pool._persist_loaded(sorted(disk_ids - {entry.id for entry in entries}), reordered=reordered)
     # Remember the root's borrowed rows so a later ``add_entry`` in this
     # profile leaves them out of the profile's own store (#100339).

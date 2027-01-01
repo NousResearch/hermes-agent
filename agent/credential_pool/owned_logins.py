@@ -33,6 +33,12 @@ from hermes_sdk.models import OwnedLogin
 
 logger = logging.getLogger(__name__)
 
+# The operations that take no auth-store lock.
+READS = frozenset({"open", "open_external", "logins", "find_reference", "current", "reference"})
+CHANGE_IN_REFRESH = ("refresh_credential cannot change logins: Hermes holds the login store until it has saved the "
+                     "refreshed login. If that login is dead, raise AuthError with relogin_required=True and Hermes "
+                     "signs it out. Make any other change outside refresh_credential")
+
 # The row key `hermes auth logout --sub` matches by default (``OAuthPKCEConfig.subject_extra_keys``).
 _SUBJECT = "sub"
 

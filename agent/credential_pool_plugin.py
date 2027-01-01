@@ -26,7 +26,7 @@ import logging
 import threading
 import time
 from dataclasses import fields, replace
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Tuple
 
 from hermes_cli.auth import _OAUTH_GRANT_DEAD_CODES
 from hermes_cli.auth_constants import AuthError
@@ -39,6 +39,30 @@ logger = logging.getLogger(__name__)
 _UNREADABLE_EXPIRY_WARNED: set[tuple[str, str]] = set()
 
 _EXPIRY_SKEW_MS = 120_000
+
+
+# Set while a ``refresh_credential`` hook runs, in its context and in every copy of it: a hosted hook's service calls
+# run on other threads, in a copy of the caller's context.
+_REFRESH_HOOK: contextvars.ContextVar[Optional[threading.Event]] = contextvars.ContextVar("refresh_hook", default=None)
+
+
+def call_refresh_hook(hook: Callable[[Any], Any], entry: PooledCredential) -> Any:
+    """``hook(entry)``. The caller holds the auth-store lock and saves the result (see :func:`in_refresh_hook`)."""
+    running = threading.Event()
+    running.set()
+    token = _REFRESH_HOOK.set(running)
+    try:
+        return hook(entry)
+    finally:
+        running.clear()  # work the hook left behind keeps the context
+        _REFRESH_HOOK.reset(token)
+
+
+def in_refresh_hook() -> bool:
+    """Whether this runs for a ``refresh_credential`` hook that has not returned, on its thread or another one. There
+    the auth-store lock cannot be had, and the refresh saves its own result over a change to the login."""
+    running = _REFRESH_HOOK.get()
+    return running is not None and running.is_set()
 
 
 def external_process_pool_key(provider: str) -> Optional[str]:

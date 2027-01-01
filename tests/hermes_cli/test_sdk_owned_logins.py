@@ -23,7 +23,7 @@ from agent.runtime_scope import bind_state, scope_for_profile
 from hermes_cli import plugins
 from hermes_cli.auth import _auth_store_lock, _merge_disk_cooldown_state, get_auth_status
 from hermes_cli.auth_commands import auth_list_command, auth_refresh_command, auth_remove_command
-from hermes_cli.auth_constants import AuthError
+from hermes_cli.auth_constants import AUTH_LOCK_TIMEOUT_SECONDS, AuthError
 from hermes_cli.auth_plugin_providers import plugin_auth_handler
 from hermes_cli.model_switch_providers import expired_oauth_pools
 from hermes_cli.models_detect import saved_provider_is_gone, stored_login_status
@@ -492,8 +492,7 @@ def test_a_sign_out_waiting_for_a_refresh_stands(
     with ThreadPoolExecutor(1) as other_thread:  # joined on the way out, also when an assertion fails
 
         def refresh(entry: PooledCredential) -> dict[str, str]:
-            context = contextvars.copy_context()
-            signing_out.append(other_thread.submit(context.run, homes.call, "sign_out", login["id"], "paused"))
+            signing_out.append(other_thread.submit(homes.call, "sign_out", login["id"], "paused"))
             assert at_the_lock.wait(30), "the sign-out never asked for the store lock"
             return {"access_token": "at-2", "refresh_token": "rt-2"}  # saved before the lock is released
 
@@ -523,7 +522,7 @@ def test_a_sign_out_during_a_refresh_stands(
         if outcome == "rotated elsewhere":
             peer = load_pool("acme-plan")
             peer._adopt(peer.entries()[0], access_token="at-2", refresh_token="rt-2")
-        assert homes.call("sign_out", login["id"], "paused")
+        assert contextvars.Context().run(homes.call, "sign_out", login["id"], "paused")  # not the hook's own call
         if outcome == "refused":
             raise AuthError("refused", provider="acme-plan", relogin_required=True)
         if outcome != "rotated":
@@ -537,6 +536,95 @@ def test_a_sign_out_during_a_refresh_stands(
     assert chat.select() is None
     assert homes.call("reinstate", login["id"])
     assert chat.select().access_token == tokens[0]
+
+
+# A package with an OAuth and a CLI provider, whose refresh runs the handle calls that the login's label lists.
+_REFRESHING = _PACKAGE.replace("PROVIDER", "acme-plan").replace("AUTH_TYPE", "oauth_external").replace(
+    '"acme-plan" == "once-plan"', "True").replace(
+    "import os\n", "import json\nimport os\nimport time\nfrom hermes_sdk.models import AuthError\n").replace(
+    """        raise AssertionError("managing logins refreshed a token")
+""", """        if entry.label == "dead":
+            raise AuthError("the grant is gone", provider="acme-plan", code="gone", relogin_required=True)
+        told, started = [], time.monotonic()
+        for opener, call, args, kwargs in json.loads(entry.label):
+            try:
+                handle = getattr(services, opener)("acme-plan" if opener == "logins" else "acme-cli")
+                told.append(json.dumps(plain(getattr(handle, call)(*args, **kwargs))))
+            except Exception as exc:
+                told.append(f"{type(exc).__name__}: {exc}")
+        return {"access_token": "at-2", "refresh_token": "rt-2", "told": told, "took": time.monotonic() - started}
+""") + """
+
+@plugin.model_provider
+def build_cli(services):
+    return ProviderProfile(name="acme-cli", auth_type="external_process")
+"""
+
+
+def _refresh_with(homes: Homes, label: str, home: Path | None = None) -> dict[str, Any]:
+    """Refresh the one OAuth login, saved with *label*, as a chat does after a 401, and return its stored row."""
+    homes.add_package("acme", _REFRESHING, home)
+    homes.save_row("acme-plan", home, label=label, refresh_token="rt-old")
+    with bind_state(scope_for_profile(home or homes.root), secrets={}, terminal=False):
+        chat = load_pool("acme-plan")
+        homes.save_row("acme-cli", home, access_token="dir:/x", base_url="process://acme-cli")  # the store moved on
+        chat.try_refresh_matching(credential_id="old", api_key_hint="at-old")
+    [row] = homes.rows(home or homes.root)
+    return row
+
+
+@_both_modes(())
+def test_a_refresh_hook_is_refused_login_changes_at_once_and_its_result_is_saved(homes: Homes) -> None:
+    changes = [["logins", "sign_out", ["old", "no"], {}], ["logins", "remove", ["old"], {}],
+               ["logins", "reinstate", ["old"], {}], ["logins", "add", ["at-new"], {"label": "new"}],
+               ["external_logins", "sign_out", ["old", "no"], {}],
+               ["external_logins", "record_login_dir", ["old", "/y"], {}]]
+    row = _refresh_with(homes, json.dumps(changes))
+    assert [told.partition(":")[0] for told in row["told"]] == ["RuntimeError"] * len(changes), row["told"]
+    assert all("relogin_required=True" in told for told in row["told"])
+    assert row["took"] < AUTH_LOCK_TIMEOUT_SECONDS
+    assert (row["access_token"], row["refresh_token"], row["last_status"]) == ("at-2", "rt-2", "ok")
+    [cli] = homes.rows(homes.root, "acme-cli")
+    assert cli.get("last_status") is None and "login_dir" not in cli
+    assert homes.call("sign_out", "old", "paused") is True  # the refresh is over
+
+
+@pytest.mark.parametrize(("homes", "named"), [
+    ((mode, (), ()), named) for mode in ("in_process", "host") for named in (False, True)
+], indirect=["homes"], ids=["in_process", "in_process-named", "host", "host-named"])
+def test_a_refresh_hook_reads_its_logins_without_waiting(homes: Homes, named: bool) -> None:
+    reads = [["logins", "logins", [], {}], ["logins", "find_reference", ["at-old"], {}],
+             ["external_logins", "current", [], {}], ["external_logins", "reference", ["old"], {}]]
+    row = _refresh_with(homes, json.dumps(reads), homes.work if named else None)
+    logins, found, current, reference = map(json.loads, row["told"])
+    assert [login["id"] for login in logins] == [found["id"]] == [current[0]["id"]] == ["old"]
+    assert current[1] == reference == "dir:/x"
+    assert row["took"] < AUTH_LOCK_TIMEOUT_SECONDS
+    assert row["access_token"] == "at-2"
+
+
+@_both_modes(())
+def test_a_refresh_hook_that_reports_a_dead_login_signs_it_out(homes: Homes) -> None:
+    row = _refresh_with(homes, "dead")
+    assert (row["last_status"], row["last_error_reason"], row["access_token"]) == ("dead", "gone", "at-old")
+    assert homes.call("logins")[0]["state"] == "signed_out"
+
+
+def test_work_a_refresh_hook_left_running_may_change_logins_once_it_returned(
+    homes: Homes, refreshing: tuple[Any, Any, list[str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    login, chat, _ = refreshing
+    left: list[contextvars.Context] = []
+
+    def refresh(entry: PooledCredential) -> dict[str, str]:
+        left.append(contextvars.copy_context())
+        with ThreadPoolExecutor(1) as thread, pytest.raises(RuntimeError, match="relogin_required=True"):
+            thread.submit(left[0].run, homes.call, "sign_out", login["id"], "paused").result(30)
+        return {"access_token": "at-2", "refresh_token": "rt-2"}
+
+    monkeypatch.setattr(providers.get_provider_profile("acme-plan"), "refresh_credential", refresh)
+    assert chat.try_refresh_matching(credential_id=login["id"], api_key_hint="at-1").access_token == "at-2"
+    assert left[0].run(homes.call, "sign_out", login["id"], "paused") is True
 
 
 @pytest.mark.parametrize("explicit", [True, False])

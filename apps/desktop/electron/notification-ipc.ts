@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, Notification } from 'electron'
+import { app, BrowserWindow, ipcMain, Notification } from 'electron'
 
 import { createEventDeduper } from './event-dedupe'
 import { resolveNotificationAction } from './notification-actions'
@@ -37,6 +37,12 @@ export function requestAttention(window: BrowserWindow | null | undefined): void
       window.flashFrame(false)
     }
   })
+}
+
+function bounceDockOnce(window: BrowserWindow | null | undefined): void {
+  if (window && !window.isDestroyed() && !window.isFocused()) {
+    app.dock?.bounce('informational') // Bounce level 'informational' triggers one bounce only.
+  }
 }
 
 export function registerNativeNotifications({
@@ -190,7 +196,12 @@ export function registerNativeNotifications({
       }
 
       // The toast is transient; flash the taskbar/dock entry until the window is focused.
-      requestAttention(targetWindow())
+      // On macOS the user can choose a single Dock bounce, or none.
+      if (platform === 'darwin' && payload?.dockBounce === 'once') {
+        bounceDockOnce(targetWindow())
+      } else if (platform !== 'darwin' || payload?.dockBounce !== 'off') {
+        requestAttention(targetWindow())
+      }
 
       // Peers share the actual outcome, including pending/failed Linux delivery.
       const result = await Promise.resolve(notification.show())

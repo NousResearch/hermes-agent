@@ -353,6 +353,41 @@ describe('dispatchNativeNotification throttle', () => {
   })
 })
 
+it('honours a peer’s Dock choice even before its storage event arrives', async () => {
+  const key = 'hermes.desktop.dockBounce'
+  const original = localStorage.getItem(key)
+  const platform = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel')
+
+  try {
+    // Another window opted out. A change to a different preference here must not undo it.
+    localStorage.setItem(key, 'off')
+    setNativeNotifyKind('input', false)
+    dispatchNativeNotification({ kind: 'approval', sessionId: freshSession(), title: 'Approve', silent: true })
+    dispatchPluginNativeNotification('dock-bounce', { title: 'Plugin' })
+    await sendTestNativeNotification('Hermes', 'Test')
+    expect(notify.mock.calls.map(([payload]) => payload.dockBounce)).toEqual(['off', 'off', 'off'])
+    expect(notify.mock.calls[0][0].silent).toBe(true)
+
+    for (const [value, dockBounce] of [
+      ['once', 'once'],
+      ['persistent', 'persistent'],
+      ['invalid', 'persistent']
+    ]) {
+      localStorage.setItem(key, value)
+      await sendTestNativeNotification('Hermes', 'Test')
+      expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ dockBounce }))
+    }
+  } finally {
+    setNativeNotifyKind('input', true)
+    platform.mockRestore()
+    if (original === null) {
+      localStorage.removeItem(key)
+    } else {
+      localStorage.setItem(key, original)
+    }
+  }
+})
+
 describe('sendTestNativeNotification', () => {
   it('fires regardless of focus or active session', () => {
     setWindowState({ focused: true, hidden: false })

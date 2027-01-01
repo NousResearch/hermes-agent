@@ -6,10 +6,13 @@ import { I18nProvider } from '@/i18n'
 import { de } from '@/i18n/de'
 import { en } from '@/i18n/en'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
+import { _resetLocalAgentForTests, followLocalAgent } from '@/store/local-agent'
 import { $notifications } from '@/store/notifications'
+import { $newChatRoute } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
+import { fakeLocalAgent } from '@/test/fake-local-agent'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 // Collect the component graph before the behavioral test deadline starts.
@@ -139,6 +142,55 @@ afterEach(() => {
 })
 
 describe('GatewaySettings', () => {
+  it.each([
+    [true, 'connection', 'saved-b', true],
+    [true, 'connection', 'local', false],
+    [false, 'connection', 'saved-b', true]
+  ])('offers the added local agent (redesign=%s, page=%s, on=%s)', async (redesign, subpage, active, canOpen) => {
+    $shellChoice.set(redesign)
+    machineRegistry.render = redesign
+    activeId.value = active
+    $connection.set({ connectionId: active, mode: active === 'local' ? 'local' : 'remote' } as any)
+    onTestFinished(() => {
+      machineRegistry.render = false
+      activeId.value = 'saved-b'
+      _resetLocalAgentForTests()
+      $connection.set(null)
+      $newChatRoute.set(null)
+    })
+    const saved = {
+      connections: [{ headerNames: [], id: 'local', kind: 'local', label: 'This device' }],
+      launchMode: 'primary',
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 1
+    }
+    registry.value = saved
+    Object.assign(window.hermesDesktop, {
+      connections: { list: vi.fn().mockResolvedValue(saved), onChanged: vi.fn(() => () => {}) },
+      localAgent: fakeLocalAgent({ status: 'ready' }).bridge,
+      remoteOnlyBackend: true
+    })
+    followLocalAgent()
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+
+    render(<GatewaySettings subpage={subpage} />)
+    const row = (await screen.findByText('This computer is ready')).closest('[data-slot="settings-row"]') as HTMLElement
+    const open = within(row).queryByRole('button', { name: 'Open' })
+    expect(Boolean(open)).toBe(canOpen)
+
+    if (redesign) {
+      const cloud = screen.getByRole('button', { name: new RegExp(en.settings.gateway.cloudTitle), pressed: false })
+      fireEvent.click(cloud)
+      expect(cloud.getAttribute('aria-pressed')).toBe('true')
+    }
+
+    if (open) {
+      fireEvent.click(open)
+      await waitFor(() => expect($newChatRoute.get()).toEqual({ connectionId: 'local', profile: 'default' }))
+    }
+  })
+
   it('keeps Saved connections and Advanced on the redesign overview and links Web access', async () => {
     $shellChoice.set(true)
     machineRegistry.render = true

@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { routeSessionId } from '@/app/routes'
@@ -12,17 +13,23 @@ import { $gateway, activeGatewayConnectionId } from '@/store/gateway'
 import { $dirtyPreviewUrls } from '@/store/preview-edit'
 import { isMainWindow, isPeerInstanceWindow, reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
 
-function restartOnSaved(registry: DesktopConnectionsRegistry): void {
+function restartOnSaved(registry: DesktopConnectionsRegistry, stays?: string): void {
   // The open chat went with its gateway. Any other page can stay.
-  if (routeSessionId(window.location.hash.slice(1))) {
+  if (!stays && routeSessionId(window.location.hash.slice(1))) {
     window.history.replaceState(null, '', '#/')
   }
 
-  const saved = registry.connections.filter(row => row.kind !== 'local')
+  const remotes = registry.connections.filter(row => row.kind !== 'local')
+  // With an agent that can be added, Electron lists the local row only while it is usable.
+  const saved = window.hermesDesktop?.localAgent
+    ? [...remotes, ...registry.connections.filter(row => row.kind === 'local')]
+    : remotes
   const find = (id: null | string) => saved.find(row => row.id === id)
   // Where the user is already heading comes first. Full Desktop shares the list and can leave it without a
   // primary that Light can use.
-  const next = find($pendingConnectionId.get()) ?? ($opening.get() ? undefined : (find(registry.primary) ?? saved[0]))
+  const next =
+    find($pendingConnectionId.get()) ??
+    ($opening.get() ? undefined : (find(stays ?? null) ?? find(registry.primary) ?? saved[0]))
 
   if (next) {
     restartOnConnection(next.id)
@@ -77,10 +84,19 @@ export function followSavedGateways(): () => void {
 
   let checking = false
   const hasUnsavedEdits = () => Object.keys($dirtyPreviewUrls.get()).length > 0
+  const listsLocal = (registry: DesktopConnectionsRegistry | null) =>
+    Boolean(registry?.connections.some(row => row.id === LOCAL_CONNECTION_ID))
+  let heldLocal = Boolean(window.hermesDesktop.localAgent) && listsLocal($connectionsRegistry.get())
+  // Much of a window assumes This device is always there, and its socket closes before the list says it is gone.
+  const lostLocal = (registry: DesktopConnectionsRegistry | null) =>
+    heldLocal && Boolean(registry) && !listsLocal(registry)
+  const mustLeave = (registry: DesktopConnectionsRegistry | null) => lostLocal(registry) || isGone(registry)
 
   const check = async () => {
+    heldLocal ||= Boolean(window.hermesDesktop.localAgent) && listsLocal($connectionsRegistry.get())
+
     // The restart asks about unsaved edits, and staying would leave this window split between two gateways.
-    if (checking || !isGone($connectionsRegistry.get()) || hasUnsavedEdits()) {
+    if (checking || !mustLeave($connectionsRegistry.get()) || hasUnsavedEdits()) {
       return
     }
 
@@ -91,10 +107,10 @@ export function followSavedGateways(): () => void {
       const registry = await refreshConnectionsRegistry()
 
       // An edit may have begun during that read; saving or discarding it checks again.
-      if (registry && isGone(registry) && !hasUnsavedEdits()) {
+      if (registry && mustLeave(registry) && !hasUnsavedEdits()) {
         // The page is on its way out. A second navigation on top of this one can crash it.
         stop()
-        restartOnSaved(registry)
+        restartOnSaved(registry, isGone(registry) ? undefined : (activeGatewayConnectionId() ?? undefined))
       }
     } catch (error) {
       console.warn('[connections] Could not leave a removed gateway', error)

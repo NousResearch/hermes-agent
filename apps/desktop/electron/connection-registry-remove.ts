@@ -173,7 +173,9 @@ function registryAfterRemoval(registry: ConnectionRegistry, id: string): Connect
   // Light cannot use the shared store's local fallback. Persist the replacement
   // in the same write so the window and the next launch see the same agent.
   const remaining = availableConnections(next)
-  const fallback = remaining.lastUsed || remaining.connections[0]?.id
+  const remotes = remaining.connections.filter(connection => connection.kind !== 'local')
+  const lastRemote = remotes.find(connection => connection.id === remaining.lastUsed)?.id
+  const fallback = lastRemote || remotes[0]?.id
 
   if (!fallback) {
     return next

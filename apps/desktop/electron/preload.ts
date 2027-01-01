@@ -7,6 +7,7 @@ import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop
 import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
+import type { LocalAgentBridge, LocalAgentState } from './local-agent/types'
 import type { PageKeyEvent } from './preview-guest-keys'
 import type { PreviewLeaveEvent } from './preview-guest-leave-question'
 import type { PreviewPermissionEvent } from './preview-guest-permissions'
@@ -576,6 +577,21 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:gateway-service:changed', listener)
     }
   } satisfies GatewayServiceBridge,
+  ...(launchFlags?.localAgent === true
+    ? {
+        localAgent: {
+          act: action => ipcRenderer.invoke('hermes:local-agent:act', action),
+          onChanged: callback => {
+            const listener = (_event: unknown, state: LocalAgentState) => callback(state)
+            ipcRenderer.on('hermes:local-agent:changed', listener)
+
+            return () => ipcRenderer.removeListener('hermes:local-agent:changed', listener)
+          },
+          autostart: () => ipcRenderer.invoke('hermes:local-agent:autostart'),
+          setAutostart: enabled => ipcRenderer.invoke('hermes:local-agent:set-autostart', enabled === true)
+        } satisfies LocalAgentBridge
+      }
+    : {}),
   setDisableF12: blocked => ipcRenderer.send('hermes:devtools:disable-f12', blocked),
   setF12ShortcutActive: active => ipcRenderer.send('hermes:f12ShortcutActive', Boolean(active)),
   setF11ShortcutActive: active => ipcRenderer.send('hermes:f11ShortcutActive', Boolean(active)),

@@ -1,0 +1,129 @@
+import { afterEach, expect, test, vi } from 'vitest'
+
+import type { ConnectionRegistry } from '../connection-registry'
+
+import type { LocalAgentRouting } from './routing'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.resetModules()
+})
+
+async function light(primary: string, remotes = ['lab', 'home']) {
+  vi.stubGlobal('__HERMES_INSTALL_STAMP__', { payload: 'light', updateMechanism: 'electron-updater' })
+  const stamp = await import('../install-stamp')
+  const routes = await import('../desktop-remote-route')
+  const routing = await import('./routing')
+  const { normalizeRegistry } = await import('../connection-registry')
+  const { createFirstRunSetupGate } = await import('../first-run-setup-gate')
+  const { runPrimaryBackendStartup } = await import('../primary-backend-startup')
+  const hideChoice = vi.fn()
+  const gate = createFirstRunSetupGate({ stuckAfterMs: 0, hideChoice })
+  const disk = {
+    config: { mode: 'local' } as Record<string, any>,
+    registry: normalizeRegistry({
+      version: 2,
+      primary,
+      launchMode: 'primary',
+      lastUsed: primary,
+      connections: [
+        { id: 'local', kind: 'local', label: 'This device' },
+        ...remotes.map(id => ({ id, kind: 'remote', label: id, url: `https://${id}.example` }))
+      ]
+    })
+  }
+  const io: LocalAgentRouting = {
+    readRegistry: () => disk.registry,
+    writeRegistry: next => void (disk.registry = next),
+    readConfig: () => disk.config,
+    writeConfig: next => void (disk.config = next),
+    route: registry => routes.resolveDesktopRemoteRoute({ config: disk.config, registry }),
+    assertCanChange: () => undefined,
+    announce: vi.fn(),
+    resumeSetup: gate.openAddedAgent,
+    clearFailure: vi.fn(),
+    primaryIsRemote: () => null,
+    teardownPrimary: vi.fn(async () => undefined),
+    resetPrimary: vi.fn(async () => undefined),
+    applyPrimary: vi.fn(),
+    pool: new Map<string, { remote?: boolean }>([
+      ['conn:local::work', {}],
+      ['work', {}],
+      ['conn:lab::work', { remote: true }]
+    ])
+  }
+  const boots = (registry: ConnectionRegistry = disk.registry) => io.route(registry)?.connectionId ?? 'local'
+  const add = () => {
+    const fallback = routing.currentRemote(io)
+    stamp.setAddedLocalAgent({ fallback })
+
+    return fallback
+  }
+  const open = () => routing.openAsPrimary(io, () => stamp.setAddedLocalAgent({ fallback: '' }))
+  const remove = (fallback: string) => {
+    stamp.setAddedLocalAgent(null)
+
+    return routing.leaveRemoved(io, fallback)
+  }
+  const start = () =>
+    runPrimaryBackendStartup({
+      assertCurrentAttempt: () => undefined,
+      connectRemote: async id => id,
+      ensureLocalRuntime: async () => 'runtime',
+      prepareLocalBackend: () => ({ kind: 'python' }),
+      resolveRemote: async () => io.route(routes.availableConnections(disk.registry))?.connectionId ?? null,
+      waitForDecision: gate.wait,
+      waitForLocalStart: async () => undefined
+    })
+
+  return { add, boots, disk, gate, hideChoice, io, open, remove, routes, stamp, start }
+}
+
+test('adding from Settings keeps the remote in front without rewriting the shared list', async () => {
+  const app = await light('local')
+  app.disk.registry = { ...app.disk.registry, launchMode: 'last-used', lastUsed: 'home' }
+  const before = app.disk.registry
+
+  expect(app.add()).toBe('home')
+  expect(app.boots()).toBe('home')
+  expect(app.disk.registry).toBe(before)
+  expect(app.routes.availableConnections(before).connections.map(row => row.id)).toContain('local')
+  expect(app.stamp.installShape()).toBe('bundled')
+})
+
+test('opening setup’s new agent continues the waiting boot and hides setup', async () => {
+  const app = await light('local', [])
+  const boot = app.start()
+  await vi.waitFor(() => expect(app.gate.hasWaiter()).toBe(true))
+  app.add()
+  await app.open()
+
+  await expect(boot).resolves.toEqual({ kind: 'local', backend: 'runtime' })
+  expect(app.hideChoice).toHaveBeenCalledOnce()
+  expect(app.io.teardownPrimary).not.toHaveBeenCalled()
+})
+
+test('opening as primary outranks a saved route, and removing returns to a saved remote', async () => {
+  const app = await light('lab')
+  app.disk.config = { mode: 'remote', remote: { url: 'https://lab.example', authMode: 'token' } }
+  app.add()
+  await app.open()
+
+  expect(app.boots()).toBe('local')
+  expect(app.io.teardownPrimary).toHaveBeenCalledWith({ soft: true })
+  expect(app.io.applyPrimary).toHaveBeenCalledOnce()
+
+  await app.remove('')
+  expect(app.boots()).toBe('lab')
+  expect(app.io.resetPrimary).toHaveBeenCalledOnce()
+  expect([...app.io.pool.keys()]).toEqual(['conn:lab::work'])
+  expect(app.io.announce).toHaveBeenLastCalledWith({ connectionId: 'local', reason: 'removed' })
+})
+
+test('removing an agent that was never primary leaves the live remote alone', async () => {
+  const app = await light('local')
+  await app.remove(app.add())
+
+  expect(app.io.resetPrimary).not.toHaveBeenCalled()
+  expect(app.boots()).toBe('lab')
+})

@@ -169,7 +169,9 @@ export function useMachineLabel(owner: string | null) {
 export function savedConnectionFilter(registry: DesktopConnectionsRegistry | null) {
   const saved = registry && new Set(registry.connections.map(connection => connection.id))
 
-  return (id: null | string | undefined) => !saved || !id || id === 'local' || saved.has(id)
+  const localRemovable = Boolean(globalThis.window?.hermesDesktop?.localAgent)
+
+  return (id: null | string | undefined) => !saved || !id || (id === 'local' && !localRemovable) || saved.has(id)
 }
 
 /** The machines the sidebar gives a section: the saved ones, or in a second window its own machine

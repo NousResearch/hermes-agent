@@ -4,7 +4,7 @@ import path from 'node:path'
 import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 
 import { LOCAL_CONNECTION_ID } from './connection-registry'
-import { isLightVariant } from './install-stamp'
+import { addedLocalAgent, isRemoteOnly } from './install-stamp'
 import { profileNameFromDeleteRequest } from './profile-delete-routing'
 import { profileRenameFromRequest, type ProfileRenameRequest } from './profile-rename-routing'
 import type { WindowConnectionRoute } from './window-connection-route'
@@ -165,7 +165,9 @@ export function createDesktopProfilePreferences(
       const route = requireDesktopProfileRoute(read().defaultRoute)
 
       // Ignore, but don't rewrite, a local preference saved by a full build.
-      return isLightVariant() && route.connectionId === LOCAL_CONNECTION_ID ? null : route
+      const remoteFirst = isRemoteOnly() || Boolean(addedLocalAgent()?.fallback)
+
+      return remoteFirst && route.connectionId === LOCAL_CONNECTION_ID ? null : route
     } catch {
       return null
     }

@@ -71,8 +71,8 @@ def _independent_aux_login(monkeypatch):
     """
     target = aux._main_route_target
 
-    def without_chat_key(runtime, task):
-        return target({**runtime, "api_key": ""}, task)
+    def without_chat_key(runtime, *args, **kwargs):
+        return target({**runtime, "api_key": ""}, *args, **kwargs)
 
     monkeypatch.setattr(aux, "_main_route_target", without_chat_key)
 

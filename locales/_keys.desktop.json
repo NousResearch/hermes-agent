@@ -2422,6 +2422,7 @@
     "keybinds.actions.nav.artifacts",
     "keybinds.actions.nav.back",
     "keybinds.actions.nav.capabilities",
+    "keybinds.actions.nav.chats",
     "keybinds.actions.nav.commandCenter",
     "keybinds.actions.nav.commandPalette",
     "keybinds.actions.nav.cron",

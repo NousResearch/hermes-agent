@@ -9,7 +9,7 @@ import { isSessionRemovalPending } from '@/store/session-removal'
 import { $sessionTiles, focusOpenSession, type SessionTile, type SessionTileWorkspaceScope } from '@/store/session-states'
 import { sameSessionOwner, tileWorkspaceMode } from '@/store/session-tile-identity'
 
-import { type ParsedSessionRouteOwner, routeSessionId, sessionRoute } from '../../routes'
+import { chatAddressFor, type ParsedSessionRouteOwner, routeSessionId, sessionRoute } from '../../routes'
 
 /** The identity of a session tab, without the live tile object: a page visit can outlive a
  *  reconnect (runtime rebind) or a compression (stored-id rotation), so the remembered copy must be
@@ -130,6 +130,17 @@ export function shareChatReturn(tracker: { current: ChatReturn | null }): () => 
 
 /** The tab Chats would front now, or null when it would show the main chat. Changes no focus. */
 export const chatReturnTile = (): SessionTile | null => (shared?.current ? returnTile(shared.current) : null)
+
+/** Where Chats goes, from its rail button or its shortcut: the remembered chat, else the selected one,
+ *  else a new chat. Fronts the tab it returns. The classic shell has no rail to remember a chat, so
+ *  there it is the selected one as it was addressed. */
+export function returnToChats(chat = shared?.current ?? null): { route: string; tile: SessionTile | null } {
+  const { route, tile } = restoreChat(chat)
+  const selected = $selectedStoredSessionId.get()
+  const fallback = chat && selected ? sessionRoute(selected) : chatAddressFor(selected)
+
+  return { route: route ?? fallback, tile }
+}
 
 function restoreTile(chat: ChatReturn): SessionTile | null {
   const live = returnTile(chat)

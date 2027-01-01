@@ -827,6 +827,7 @@
   "keybinds.actions.nav.agents": ["ja","zh-hant"],
   "keybinds.actions.nav.artifacts": ["ja","zh-hant"],
   "keybinds.actions.nav.capabilities": ["ja","zh-hant"],
+  "keybinds.actions.nav.chats": ["ja","zh-hant"],
   "keybinds.actions.nav.commandCenter": ["ja","zh-hant"],
   "keybinds.actions.nav.commandPalette": ["ja","zh-hant"],
   "keybinds.actions.nav.cron": ["ja","zh-hant"],

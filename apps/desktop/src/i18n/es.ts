@@ -684,6 +684,7 @@ export const esOverrides = {
       'keybinds.openPanel': 'Abrir atajos de teclado',
       'nav.commandPalette': 'Abrir paleta de comandos',
       'nav.commandCenter': 'Abrir Centro de comandos',
+      'nav.chats': 'Abrir chats',
       'nav.settings': 'Abrir configuración',
       'nav.profiles': 'Abrir perfiles',
       'nav.capabilities': 'Abrir skills',

@@ -11,10 +11,11 @@ import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
 import { $terminalOnScreen, toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
-import { appViewForPath, isOverlayView } from '@/app/routes'
+import { appViewForPath, isNewChatRoute, isOverlayView, routeSessionId } from '@/app/routes'
 import { settingsEntryRoute } from '@/app/settings/last-page'
 import { focusSettingsPageSearch } from '@/app/settings/page-search-focus'
 import { goBack, historyForward } from '@/app/shell/history-position'
+import { navigateToSessionVisit } from '@/app/shell/session-history'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { restoreExpandedPane } from '@/components/pane-shell/tree/expanded-pane'
@@ -137,6 +138,7 @@ import { handleComposerFocusChord } from '../chat/composer/focus-chord'
 import { handleWindowPaste } from '../chat/composer/paste-to-focus'
 import { editVisiblePreview } from '../chat/right-rail/preview-edit-shortcut'
 import { handlePreviewScrollKey } from '../chat/right-rail/preview-scroll-keys'
+import { returnToChats } from '../chat/sidebar/chat-return'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
 import { openChatOfClosedPage, openSession, promoteSessionToMain } from '../open-session'
 import {
@@ -406,6 +408,19 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       toggleCommandPalette()
     },
     'nav.commandCenter': deps.toggleCommandCenter,
+    'nav.chats': () => {
+      if (isNewChatRoute(location.pathname) || routeSessionId(location.pathname)) {
+        return
+      }
+
+      const { route, tile } = returnToChats()
+
+      if (tile) {
+        navigateToSessionVisit(navigate, route, tile)
+      } else {
+        void navigate(route)
+      }
+    },
     'nav.settings': () => navigate(settingsEntryRoute(location)),
     'nav.profiles': () => navigate(PROFILES_ROUTE),
     'nav.capabilities': () => navigateToWorkspacePage(navigate, CAPABILITIES_ROUTE),

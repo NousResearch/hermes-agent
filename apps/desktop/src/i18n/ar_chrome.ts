@@ -68,6 +68,7 @@ export const arChrome = {
       'keybinds.openPanel': 'فتح اختصارات لوحة المفاتيح',
       'nav.commandPalette': 'فتح لوحة الأوامر',
       'nav.commandCenter': 'فتح مركز الأوامر',
+      'nav.chats': 'فتح المحادثات',
       'nav.settings': 'فتح الإعدادات',
       'nav.profiles': 'فتح الملفات الشخصية',
       'nav.capabilities': 'فتح المهارات',

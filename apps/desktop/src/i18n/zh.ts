@@ -478,6 +478,7 @@ export const zhOverrides = {
       'keybinds.openPanel': '打开键盘快捷键',
       'nav.commandPalette': '打开命令面板',
       'nav.commandCenter': '打开命令中心',
+      'nav.chats': '打开对话',
       'nav.settings': '打开设置',
       'nav.profiles': '打开配置',
       'nav.capabilities': '打开技能',

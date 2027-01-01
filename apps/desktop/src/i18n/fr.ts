@@ -681,6 +681,7 @@ export const frOverrides = {
       'keybinds.openPanel': 'Ouvrir les raccourcis clavier',
       'nav.commandPalette': 'Ouvrir la palette de commandes',
       'nav.commandCenter': 'Ouvrir le centre de commandes',
+      'nav.chats': 'Ouvrir les discussions',
       'nav.settings': 'Ouvrir les paramètres',
       'nav.profiles': 'Ouvrir les profils',
       'nav.capabilities': 'Ouvrir les skills',

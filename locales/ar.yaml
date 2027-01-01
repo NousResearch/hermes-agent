@@ -4169,3 +4169,7 @@ commands:
   platforms_messaging_only: "يعمل `/platforms {action}` على محوّل بوابة قيد التشغيل: أرسله من محادثة مراسلة."
   backup_usage: "الاستخدام: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — لقطات لحالة إعدادات Hermes\n/backup export [profile] [-o output.tar.gz] — تصدير ملف شخصي إلى أرشيف قابل للمشاركة\n/backup import <archive.tar.gz> [--name <name>] — استيراد أرشيف ملف شخصي مشترك كملف شخصي جديد"
   reload_usage: "الاستخدام: /reload <mcp|skills>\n/reload mcp — إعادة تحميل خوادم MCP من الإعدادات\n/reload skills — إعادة فحص ~/.hermes/skills/ بحثًا عن المهارات المثبّتة أو المحذوفة حديثًا"
+local_models:
+  engine_in_use: "يشغّل Hermes آخر على هذا الجهاز النموذج المحلي، لذلك لا يمكن تحديث المحرّك الآن. أغلق ذلك الـ Hermes (نافذة طرفية مثلًا) ثم حاول مجددًا."
+  restart_failed: "تعذّر تشغيل الخادم المحلي من جديد. شغّله من صفحة النماذج المحلية."
+  stop_failed: "تعذّر إيقاف الخادم المحلي. أنهِ عملية llama-server ثم حاول مجددًا."

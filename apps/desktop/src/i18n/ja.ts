@@ -181,6 +181,9 @@ export const jaOverrides = {
 
   notifications: {
     region: '通知',
+    providerAuth: {
+      signInExpired: provider => `${provider} のサインインの有効期限が切れました。もう一度サインインしてください。`
+    },
     hide: '非表示',
     show: '表示',
     more: count => `他 ${count} 件の通知`,

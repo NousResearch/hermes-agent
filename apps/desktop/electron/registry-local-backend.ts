@@ -1,5 +1,5 @@
 import { forgetFailedDescriptor } from './backend-descriptor-cache'
-import { backendScopePrefix, LOCAL_CONNECTION_ID, resolveRegistryLocalRoute } from './connection-registry'
+import { backendScopePrefix, LOCAL_CONNECTION_ID, type RegistryLocalRoute, resolveRegistryLocalRoute } from './connection-registry'
 import { assertNotPassiveSpawn } from './host-backend-singleton'
 
 /**
@@ -21,11 +21,31 @@ export interface RegistryLocalBackendDeps<TEntry extends RegistryLocalPoolEntry>
   backendPool: Map<string, TEntry>
   delegate: (profile: unknown, opts: { passive: boolean }) => Promise<any>
   dialForcedLocal: (profileKey: string, entry: TEntry, opts: { forceLocal: true; poolKey: string }) => Promise<any>
-  globalRemote: () => boolean
+  /** The agent's v1 route is, or was left on, another machine without a saved remote of its own. */
+  globalRemote: (profileKey: string) => boolean
   localProfileExists: (rawProfile: string) => boolean
   logSpawnFailure: (label: string, error: unknown) => void
   newEntry: () => TEntry
   profileRemoteOverride: (profileKey: string) => boolean
+}
+
+export function registryLocalRoute(
+  deps: Pick<RegistryLocalBackendDeps<any>, 'globalRemote' | 'localProfileExists' | 'profileRemoteOverride'>,
+  profile: unknown,
+  opts: { authHost?: boolean; thisDeviceOnly?: boolean }
+): RegistryLocalRoute {
+  const rawProfile = String(profile ?? '').trim()
+  const profileKey = rawProfile || 'default'
+
+  // Pass the raw profile, not profileKey: profileKey collapses null to
+  // 'default' and would refuse an unprofiled enumeration as a concrete dial.
+  return resolveRegistryLocalRoute(rawProfile || null, {
+    authHost: opts.authHost,
+    globalRemote: deps.globalRemote(profileKey),
+    profileRemoteOverride: deps.profileRemoteOverride(profileKey),
+    ...(rawProfile ? { localProfileExists: deps.localProfileExists(rawProfile) } : {}),
+    ...(opts.thisDeviceOnly ? { thisDeviceOnly: true } : {})
+  })
 }
 
 /**
@@ -40,20 +60,11 @@ export function ensureRegistryLocalBackend<TEntry extends RegistryLocalPoolEntry
   profile: unknown,
   opts: { authHost?: boolean; passive: boolean; thisDeviceOnly?: boolean }
 ): Promise<any> {
-  const rawProfile = String(profile ?? '').trim()
-  const profileKey = rawProfile || 'default'
+  const profileKey = String(profile ?? '').trim() || 'default'
 
   deps.assertCanStart(profileKey)
 
-  // Pass the raw profile, not profileKey: profileKey collapses null to
-  // 'default' and would refuse an unprofiled enumeration as a concrete dial.
-  const localRoute = resolveRegistryLocalRoute(rawProfile || null, {
-    authHost: opts.authHost,
-    globalRemote: deps.globalRemote(),
-    profileRemoteOverride: deps.profileRemoteOverride(profileKey),
-    ...(rawProfile ? { localProfileExists: deps.localProfileExists(rawProfile) } : {}),
-    ...(opts.thisDeviceOnly ? { thisDeviceOnly: true } : {})
-  })
+  const localRoute = registryLocalRoute(deps, profile, opts)
 
   if (localRoute.refuse) {
     throw new Error(localRoute.refuse)

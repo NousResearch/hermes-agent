@@ -10,7 +10,7 @@ import { directTtsConfig, type DirectTtsConfig } from '@/lib/voice-client-direct
 import { openClientDirectSpeechSession } from '@/lib/voice-direct-speech'
 import { sharedSpeechContext, soundAllowed, speechElement, waitForSound } from '@/lib/voice-sound-gate'
 import { clearVoiceSpeechFailure, reportVoiceSpeechFailure } from '@/lib/voice-speech-failure'
-import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { localTicketWaitMs, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import {
   $voicePlayback,
   setVoicePlaybackState,
@@ -378,7 +378,7 @@ export async function resolveSpeakStreamUrl(owner?: OwnerScope): Promise<null | 
 
     const wsUrl = await withTimeout(
       resolveGatewayWsUrl(wsDeps, conn),
-      RECONNECT_ATTEMPT_TIMEOUT_MS,
+      RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
       `Timed out re-minting the gateway WebSocket URL for profile "${profile}"`
     )
 

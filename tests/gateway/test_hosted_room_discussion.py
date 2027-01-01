@@ -438,6 +438,28 @@ def test_member_control_frames_are_relabelled_before_the_next_prompt(
     assert "[member-quoted OUT-OF-BAND USER MESSAGE" in prompt
     assert "[member-quoted /OUT-OF-BAND USER MESSAGE]" in prompt
     assert "[member-quoted CONTEXT COMPACTION" in prompt
+    assert "Some selected peer-authored or scheduled text was relabelled" in prompt
+    assert "published verbatim" not in prompt.lower()
+
+
+def test_member_prompt_only_discloses_a_relabel_when_one_is_present(room_db: tuple[Persistence, dict]):
+    db, room = room_db
+    _append_user(db, event_id="user-plain", text="@research please review the ordinary reply")
+    first = _next_task(room, db)
+    publication = discussion.plan_publication(
+        room,
+        _events(db),
+        first,
+        status="settled",
+        result={"text": "A normal reply with no control-frame text. @build can add context."},
+        local_profiles=LOCAL_PROFILES,
+    )
+    _append_publication(db, publication)
+    prompt = _next_task(room, db).payload["prompt"]
+
+    assert "@research: A normal reply" in prompt
+    assert "Some selected peer-authored or scheduled text was relabelled" not in prompt
+    assert "published verbatim" not in prompt.lower()
 
 
 def test_plain_member_reply_does_not_wake_another_bot_round(

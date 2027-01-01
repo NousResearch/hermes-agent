@@ -2,6 +2,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { mirrorOrbAppearanceToPortal } from '@/plugins/hermes-bots/data'
+import { setPrimaryGatewayConnectionId } from '@/store/gateway'
+import { keepRoute } from '@/store/gateway-kept-routes'
 
 import {
   $portalAgentAvatars,
@@ -12,16 +14,19 @@ import {
 import {
   persistPortalAgentAppearance,
   syncAllProfileAvatarsFromGateway,
+  syncBackgroundProfileAvatars,
   syncProfileAvatarFromGateway
 } from './portal-agent-avatar-sync'
 import { $profileColors } from './profile'
 
 const gatewayRequest = vi.hoisted(() => vi.fn())
+const releaseRoute = vi.hoisted(() => vi.fn())
 
 vi.mock('@/store/gateway', async original => ({
   ...(await original<Record<string, unknown>>()),
   requestGatewayForAgent: gatewayRequest,
-  requestGatewayForProfile: gatewayRequest
+  requestGatewayForProfile: gatewayRequest,
+  retainGatewayForAgent: async () => releaseRoute
 }))
 
 const PHOTO = `data:image/png;base64,${btoa('not-a-160px-face-raster')}`
@@ -48,6 +53,7 @@ function configureMeta(): Record<string, unknown> {
 
 beforeEach(() => {
   calls = []
+  releaseRoute.mockClear()
   $portalAgentAvatars.set({})
   $portalAgentPhotos.set({})
   $profileColors.set({})
@@ -317,5 +323,47 @@ describe('portal agent appearance sync', () => {
 
     // The stale row (color #6d28d9) must not win over that newer intent.
     expect($portalAgentAvatars.get()['conn-a:writer']?.color).toBe('#00f279')
+  })
+
+  it.each([
+    ['kept', 'kept-conn', () => keepRoute('kept-conn', 'default')],
+    [
+      'primary',
+      'primary-conn',
+      () => {
+        setPrimaryGatewayConnectionId('primary-conn', 'local')
+
+        return () => setPrimaryGatewayConnectionId(null)
+      }
+    ]
+  ])('rereads a background machine when its %s socket reconnects, not on each one-off socket', async (_, id, hold) => {
+    const drop = hold()
+    const lists = () => calls.filter(call => call.method === 'profiles.list').map(call => call.profile)
+
+    try {
+      await syncBackgroundProfileAvatars(id, 'default')
+      await syncBackgroundProfileAvatars(id, 'writer')
+      await syncBackgroundProfileAvatars(id, 'default')
+    } finally {
+      drop()
+    }
+
+    expect(lists()).toEqual(['default', 'default'])
+  })
+
+  it('reads a machine without a lasting socket once, holding the one-off socket until the photos arrive', async () => {
+    let photoAtRelease: null | string | undefined
+    releaseRoute.mockImplementation(() => {
+      photoAtRelease = $portalAgentPhotos.get()['solo-conn:writer']
+    })
+    gatewayRequest.mockRejectedValueOnce(new Error('offline'))
+
+    await syncBackgroundProfileAvatars('solo-conn', 'writer')
+    await syncBackgroundProfileAvatars('solo-conn', 'writer')
+    await syncBackgroundProfileAvatars('solo-conn', 'writer')
+    releaseRoute.mockReset()
+
+    expect(photoAtRelease).toBe(PHOTO)
+    expect(calls.filter(call => call.method === 'profiles.list')).toHaveLength(1)
   })
 })

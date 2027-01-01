@@ -1086,3 +1086,207 @@ def test_flush_drops_unterminated_think_tail(tag):
     assert chunker.feed(f"The spoken part. {tag}half-formed reas") == []
     assert chunker.flush() == ["The spoken part."]
 
+
+# ── OpenAI-compatible WAV fallback (#174289) ─────────────────────────────
+
+
+def _build_wav(
+    pcm: bytes,
+    *,
+    sample_rate: int = 22050,
+    channels: int = 1,
+    bits_per_sample: int = 16,
+    audio_format: int = 1,
+    extra_before: bytes = b"",
+    extra_after: bytes = b"",
+    data_size_override: int | None = None,
+    subformat_guid: bytes | None = None,
+) -> bytes:
+    import struct
+
+    block_align = channels * (bits_per_sample // 8)
+    byte_rate = sample_rate * block_align
+    fmt_body = struct.pack(
+        "<HHIIHH", audio_format, channels, sample_rate, byte_rate, block_align, bits_per_sample
+    )
+    if audio_format == 0xFFFE:
+        guid = subformat_guid or (
+            b"\x01\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71"
+        )
+        fmt_body += struct.pack("<HHI", 22, bits_per_sample, 0) + guid
+    fmt_chunk = b"fmt " + struct.pack("<I", len(fmt_body)) + fmt_body
+    data_size = len(pcm) if data_size_override is None else data_size_override
+    data_chunk = b"data" + struct.pack("<I", data_size) + pcm
+    if len(pcm) % 2 == 1 and extra_after:
+        data_chunk += b"\x00"
+    riff_body = b"WAVE" + fmt_chunk + extra_before + data_chunk + extra_after
+    return b"RIFF" + struct.pack("<I", len(riff_body)) + riff_body
+
+
+def _patch_openai_speech_chunks(monkeypatch, headers, chunks):
+    class _Speech:
+        class with_streaming_response:
+            @staticmethod
+            def create(**kw):
+                return _FakeSpeechResponse(headers, chunks)
+
+    class _Client:
+        def __init__(self, **kw):
+            self.audio = MagicMock(speech=_Speech())
+
+    import openai
+    monkeypatch.setattr(openai, "OpenAI", _Client)
+
+
+def test_openai_streamer_unwraps_wav_and_updates_sample_rate(monkeypatch):
+    import struct
+
+    pcm = struct.pack("<8h", 100, -200, 300, -400, 500, -600, 700, -800)
+    wav = _build_wav(pcm, sample_rate=22050)
+    _patch_openai_speech_chunks(monkeypatch, {"content-type": "audio/wav"}, [wav])
+    streamer = ts.OpenAIStreamer({}, {"api_key": "sk-x"})
+
+    seen_rates = []
+    out = bytearray()
+    for chunk in streamer.stream("Hola mundo."):
+        seen_rates.append(streamer.sample_rate)
+        out.extend(chunk)
+
+    assert bytes(out) == pcm
+    assert seen_rates and all(r == 22050 for r in seen_rates)
+
+
+def test_openai_streamer_unwraps_wav_across_tiny_chunks(monkeypatch):
+    import struct
+
+    pcm = struct.pack("<12h", *range(-6, 6))
+    wav = _build_wav(pcm, sample_rate=22050)
+    tiny = [wav[i : i + 3] for i in range(0, len(wav), 3)]
+    _patch_openai_speech_chunks(monkeypatch, {"content-type": "application/octet-stream"}, tiny)
+    streamer = ts.OpenAIStreamer({}, {"api_key": "sk-x"})
+
+    out = b"".join(streamer.stream("Split chunks."))
+    assert out == pcm
+    assert streamer.sample_rate == 22050
+
+
+def test_openai_streamer_unwraps_wav_skips_extra_and_trailing_chunks(monkeypatch):
+    import struct
+
+    pcm = struct.pack("<6h", 10, 20, 30, 40, 50, 60)
+    # Odd-sized JUNK chunk verifies RIFF 1-byte word-alignment padding is skipped.
+    junk = b"JUNK" + struct.pack("<I", 3) + b"abc\x00"
+    trailing = b"LIST" + struct.pack("<I", 8) + b"INFOTEST"
+    wav = _build_wav(pcm, sample_rate=16000, extra_before=junk, extra_after=trailing)
+    _patch_openai_speech_chunks(monkeypatch, {"content-type": "audio/wav"}, [wav])
+    streamer = ts.OpenAIStreamer({}, {"api_key": "sk-x"})
+
+    out = b"".join(streamer.stream("Extra chunks."))
+    assert out == pcm
+    assert streamer.sample_rate == 16000
+
+
+def test_openai_streamer_unwraps_streaming_wav_unknown_data_size(monkeypatch):
+    import struct
+
+    pcm = struct.pack("<6h", 11, -22, 33, -44, 55, -66)
+    wav = _build_wav(pcm, sample_rate=22050, data_size_override=0xFFFFFFFF)
+    chunks = [wav[:20], wav[20:50], wav[50:]]
+    _patch_openai_speech_chunks(monkeypatch, {"content-type": "audio/wav"}, chunks)
+    streamer = ts.OpenAIStreamer({}, {"api_key": "sk-x"})
+
+    out = b"".join(streamer.stream("Live WAV."))
+    assert out == pcm
+    assert streamer.sample_rate == 22050
+
+
+def test_openai_streamer_unwraps_stereo_wav_to_mono(monkeypatch):
+    import struct
+
+    stereo = struct.pack("<6h", 100, 300, -200, -400, 500, -500)
+    expected_mono = struct.pack("<3h", 200, -300, 0)
+    wav = _build_wav(stereo, sample_rate=22050, channels=2)
+    chunks = [wav[i : i + 5] for i in range(0, len(wav), 5)]
+    _patch_openai_speech_chunks(monkeypatch, {"content-type": "audio/wav"}, chunks)
+    streamer = ts.OpenAIStreamer({}, {"api_key": "sk-x"})
+
+    out = b"".join(streamer.stream("Stereo."))
+    assert out == expected_mono
+    assert streamer.sample_rate == 22050
+
+
+def test_openai_streamer_unwraps_extensible_pcm_wav(monkeypatch):
+    import struct
+
+    pcm = struct.pack("<4h", 1, -1, 2, -2)
+    wav = _build_wav(pcm, sample_rate=22050, audio_format=0xFFFE)
+    _patch_openai_speech_chunks(monkeypatch, {"content-type": "audio/wav"}, [wav])
+    streamer = ts.OpenAIStreamer({}, {"api_key": "sk-x"})
+
+    out = b"".join(streamer.stream("Extensible."))
+    assert out == pcm
+    assert streamer.sample_rate == 22050
+
+
+@pytest.mark.parametrize(
+    ("audio_format", "bits_per_sample"),
+    [(3, 32), (1, 8), (6, 8)],
+)
+def test_openai_streamer_rejects_unsupported_wav_format(monkeypatch, audio_format, bits_per_sample):
+    wav = _build_wav(b"\x00" * 16, sample_rate=22050, audio_format=audio_format, bits_per_sample=bits_per_sample)
+    _patch_openai_speech_chunks(monkeypatch, {"content-type": "audio/wav"}, [wav])
+    streamer = ts.OpenAIStreamer({}, {"api_key": "sk-x"})
+
+    with pytest.raises(ValueError, match="WAV"):
+        list(streamer.stream("Bad wav."))
+
+
+def test_openai_streamer_passes_through_short_raw_pcm(monkeypatch):
+    raw = b"\x01\x00\x02\x00"
+    _patch_openai_speech_chunks(
+        monkeypatch, {"content-type": "audio/pcm", "x-audio-sample-rate": "44100"}, [raw]
+    )
+    streamer = ts.OpenAIStreamer({}, {"api_key": "sk-x"})
+
+    assert b"".join(streamer.stream("Short.")) == raw
+    assert streamer.sample_rate == 44100
+
+
+def test_openai_streamer_wav_drives_playback_header_rate(monkeypatch):
+    import struct
+    import wave
+    from speech.synthesis import speaker as sp
+
+    pcm = struct.pack("<10h", *range(10))
+    wav = _build_wav(pcm, sample_rate=22050)
+    _patch_openai_speech_chunks(monkeypatch, {"content-type": "audio/wav"}, [wav])
+    streamer = ts.OpenAIStreamer({}, {"api_key": "sk-x"})
+
+    captured = []
+
+    def _fake_play(path):
+        with wave.open(path, "rb") as wf:
+            captured.append((wf.getframerate(), wf.readframes(wf.getnframes())))
+
+    monkeypatch.setattr(sp._StreamerPlayback, "_device_usable", lambda self: False)
+    with patch("speech.voice.mode.play_audio_file", side_effect=_fake_play):
+        playback = sp._StreamerPlayback(streamer, threading.Event(), sp._FailureNotice(None))
+        playback.speak("One sentence.")
+        playback.finish()
+
+    assert captured == [(22050, pcm)]
+
+
+def test_openai_streamer_unwraps_large_single_chunk_wav(monkeypatch):
+    # A full-sentence WAV (>64 KiB) in one chunk must succeed because only header bytes count.
+    pcm = b"\x01\x00" * 40000
+    wav = _build_wav(pcm, sample_rate=22050)
+    _patch_openai_speech_chunks(monkeypatch, {"content-type": "audio/wav"}, [wav])
+    streamer = ts.OpenAIStreamer({}, {"api_key": "sk-x"})
+
+    out = b"".join(streamer.stream("Long sentence."))
+    assert out == pcm
+    assert streamer.sample_rate == 22050
+
+
+

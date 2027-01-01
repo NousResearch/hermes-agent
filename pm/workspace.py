@@ -1082,21 +1082,180 @@ def _conjuncts(marker: str) -> frozenset[str]:
     return frozenset(ungroup(term) for term in terms)
 
 
+def _matching_fork_entries(
+    forks: Mapping[tuple[str, tuple[str, ...]], list],
+    name: str,
+    markers: Sequence[str],
+    *,
+    allow_coarser: bool = False,
+) -> list[tuple[tuple[str, ...], list]]:
+    """Fork entries for *name* in *forks* matching *markers* (exact key first, then narrowed)."""
+    if not markers:
+        return []
+    key = (name, tuple(markers))
+    if key in forks:
+        return [(key[1], forks[key])]
+    wanted = [_conjuncts(marker) for marker in markers]
+    narrowed = [
+        (fork_markers, pins)
+        for (fork_name, fork_markers), pins in forks.items()
+        if fork_name == name
+        and any(core <= _conjuncts(fm) for core in wanted for fm in fork_markers)
+    ]
+    if narrowed or not allow_coarser:
+        return narrowed
+    return [
+        (fork_markers, pins)
+        for (fork_name, fork_markers), pins in forks.items()
+        if fork_name == name and fork_markers
+        and any(_conjuncts(fm) <= core for core in wanted for fm in fork_markers)
+    ]
+
+
 def _seed_fork_pins(forks: Mapping[tuple[str, tuple[str, ...]], list], name: str, markers: Sequence[str]) -> list:
     """The seed's pins for the fork core's *markers* name, or ``[]`` when no seed fork matches.
 
     A generation solves only its host (``_solve_only_for``), so each seed fork is core's fork
     with the host terms ANDed on: a seed fork matches when it holds every term of a core marker.
     """
-    if not markers:
+    return [pin for _, pins in _matching_fork_entries(forks, name, markers) for pin in pins]
+
+
+def _target_fork_pins(
+    forks: Mapping[tuple[str, tuple[str, ...]], list],
+    name: str,
+    target: Mapping[str, str],
+) -> list:
+    """Pins for *name* in *forks* whose markers apply to *target* (including unforked pins)."""
+    from packaging.markers import Marker
+
+    return [
+        pin
+        for (fork_name, fork_markers), pins in forks.items()
+        if fork_name == name
+        and (not fork_markers or any(Marker(marker).evaluate(target) for marker in fork_markers))
+        for pin in pins
+    ]
+
+
+def _recorded_fork_pins(
+    recorded_forks: Mapping[tuple[str, tuple[str, ...]], list],
+    name: str,
+    seed_markers: Sequence[str],
+) -> list:
+    """Recorded core pins matching *seed_markers* (exact, host-narrowed, or split)."""
+    if not seed_markers:
         return []
-    exact = forks.get((name, tuple(markers)))
+    exact = recorded_forks.get((name, tuple(seed_markers)))
     if exact is not None:
         return exact
-    wanted = [_conjuncts(marker) for marker in markers]
-    return [pin for (seed_name, seed_markers), pins in forks.items() if seed_name == name
-            and any(core <= _conjuncts(seed) for core in wanted for seed in seed_markers)
-            for pin in pins]
+    seed_terms = [_conjuncts(marker) for marker in seed_markers]
+    return [
+        pin
+        for (rec_name, rec_markers), pins in recorded_forks.items()
+        if rec_name == name and rec_markers
+        and any(
+            (rec_terms := _conjuncts(rec)) <= s_terms or s_terms <= rec_terms
+            for rec in rec_markers
+            for s_terms in seed_terms
+        )
+        for pin in pins
+    ]
+
+
+def _aligned_fork_pins(
+    name: str,
+    seeded_forks: Mapping[tuple[str, tuple[str, ...]], list],
+    recorded_pins: Mapping[str, list],
+    recorded_forks: Mapping[tuple[str, tuple[str, ...]], list],
+    *,
+    markers: Sequence[str] = (),
+) -> list[tuple[list, list]]:
+    """Pair each forked seed entry for *name* (scoped to *markers* when given) with its recorded pins."""
+    seed_entries = (
+        _matching_fork_entries(seeded_forks, name, markers, allow_coarser=True)
+        if markers
+        else [(m, pins) for (n, m), pins in seeded_forks.items() if n == name]
+    )
+    if not any(m for m, _ in seed_entries):
+        return []
+    recorded_is_forked = any(m for (n, m) in recorded_forks if n == name)
+    aligned: list[tuple[list, list]] = []
+    for s_markers, s_pins in seed_entries:
+        matched = _recorded_fork_pins(recorded_forks, name, s_markers)
+        if not matched and not recorded_is_forked:
+            matched = recorded_pins[name]
+        if not matched:
+            return []
+        aligned.append((s_pins, matched))
+    return aligned
+
+
+def _pins_diverged_from_recorded(prior: Sequence, before: Sequence) -> bool:
+    """Whether none of the seed's *prior* pins is one of the recorded core lock's *before* pins."""
+    return all(p not in before for p in prior)
+
+
+def _target_selects_upgrade_scope(
+    seeded_forks: Mapping[tuple[str, tuple[str, ...]], list],
+    name: str,
+    markers: Sequence[str],
+    target: Mapping[str, str],
+) -> bool:
+    """Whether *target* selects every seed fork of *name* an upgrade scoped to *markers* reaches.
+
+    An unforked upgrade (no *markers*) reaches every seed fork, so a sibling fork the installing
+    interpreter never selects still decides between ``==`` and ``<=``.
+    """
+    from packaging.markers import Marker
+
+    entries = _matching_fork_entries(seeded_forks, name, markers, allow_coarser=True)
+    scope = [m for m, _ in entries] or [m for (n, m) in seeded_forks if n == name]
+    return all(not m or any(Marker(marker).evaluate(target) for marker in m) for m in scope)
+
+
+def _seed_diverged_from_recorded(
+    name: str,
+    markers: Sequence[str],
+    prior: Sequence,
+    seeded_forks: Mapping[tuple[str, tuple[str, ...]], list],
+    built_from: tuple[Mapping[str, list], Mapping[tuple[str, tuple[str, ...]], list]] | None,
+    target: Mapping[str, str] | None,
+) -> bool:
+    """Whether *seed_lock* pinned *name* off ``core-uv.lock`` (or owned *name* without core)."""
+    if built_from is None:
+        return False
+    recorded_pins, recorded_forks = built_from
+    if name not in recorded_pins:
+        return True
+
+    if markers:
+        key = (name, tuple(markers))
+        if (exact_before := recorded_forks.get(key)) and (exact_prior := seeded_forks.get(key)):
+            return _pins_diverged_from_recorded(exact_prior, exact_before)
+
+    if target is not None and _target_selects_upgrade_scope(seeded_forks, name, markers, target):
+        target_prior = _target_fork_pins(seeded_forks, name, target)
+        target_before = _target_fork_pins(recorded_forks, name, target)
+        if target_prior and target_before:
+            return _pins_diverged_from_recorded(target_prior, target_before)
+
+    if aligned := _aligned_fork_pins(name, seeded_forks, recorded_pins, recorded_forks, markers=markers):
+        return all(_pins_diverged_from_recorded(s_pins, b_pins) for s_pins, b_pins in aligned)
+
+    if markers:
+        matched_before = _seed_fork_pins(recorded_forks, name, markers)
+        matched_prior = _seed_fork_pins(seeded_forks, name, markers)
+        if matched_before and matched_prior:
+            return _pins_diverged_from_recorded(matched_prior, matched_before)
+        if matched_before and not any(m for (n, m) in seeded_forks if n == name):
+            return _pins_diverged_from_recorded(prior, matched_before)
+        if matched_prior and not any(m for (n, m) in recorded_forks if n == name):
+            return _pins_diverged_from_recorded(matched_prior, recorded_pins[name])
+        if aligned := _aligned_fork_pins(name, seeded_forks, recorded_pins, recorded_forks):
+            return all(_pins_diverged_from_recorded(s_pins, b_pins) for s_pins, b_pins in aligned)
+
+    return _pins_diverged_from_recorded(prior, recorded_pins[name])
 
 
 CORE_LOCK_RECORD = "core-uv.lock"
@@ -1132,8 +1291,12 @@ def core_lock_upgrades(core_lock: Path, seed_lock: Path, *, python: Path | None 
     only a plugin brings is not core's to pin, and one a plugin moved above core's pin stays
     where the plugin needs it. Path, git and URL sources follow core's manifest already.
     When the seed's generation recorded the core lock it was built from, only a pin core moved
-    since then counts, so a plugin holding a package below core's pin keeps it. A fork the
-    installing *python* never selects is skipped: ``-P`` unpins the name in every fork.
+    since then counts, so a plugin holding a package below core's pin keeps it. A moved pin is
+    exact (``==``) where the seed matched that record, and a ceiling (``<=``) where the seed
+    already diverged from it or the record did not pin the package, so a plugin's bound stays
+    valid within core's manifest ranges while an uncapped pin converges onto core's version
+    (#173951); PEP 440 local versions stay exact. A fork the installing
+    *python* never selects is skipped: ``-P`` unpins the name in every fork.
     """
     import tomllib
 
@@ -1166,7 +1329,9 @@ def core_lock_upgrades(core_lock: Path, seed_lock: Path, *, python: Path | None 
         if all(version > pinned for pinned in prior):
             # A name core forks by platform carries each fork's markers, or the exact pins clash.
             joined = " or ".join(f"({marker})" for marker in markers)
-            upgrades.append(f"{name}=={version}" + (f"; {joined}" if joined else ""))
+            diverged = _seed_diverged_from_recorded(name, markers, prior, forks, built_from, target)
+            op = "<=" if diverged and version.local is None else "=="
+            upgrades.append(f"{name}{op}{version}" + (f"; {joined}" if joined else ""))
     return upgrades
 
 
@@ -1185,9 +1350,10 @@ def lock_and_sync(
     """Prepare a fresh generation using explicit inputs and a prepared engine.
 
     The caller selects the seed; uv retains its compatible versions except the
-    *upgrade* requirements (``uv lock -P``), which bind like core pins unless the
-    seed has no core-uv.lock and they conflict: then they become ceilings. Repair
-    copies the recorded build inputs and never reads current manifests.
+    *upgrade* requirements (``uv lock -P``), which bind as given (exact pins, or
+    ceilings for pins that already diverged from core-uv.lock) unless the seed has no
+    core-uv.lock and they conflict: then they become ceilings. Repair copies the
+    recorded build inputs and never reads current manifests.
     Resolver conflicts remain distinct from download/build failures.
     """
     if root.exists() or root.is_symlink():
@@ -1216,5 +1382,8 @@ def lock_and_sync(
         # A seed without core-uv.lock cannot tell a core bump from a plugin cap holding a pin below
         # core's (#157146): core's pin becomes a ceiling, so it moves as far as the plugins allow.
         (root / "uv.lock").write_bytes(seed_lock.read_bytes())
-        environment.sync(root, extras=extras, frozen=False,
-                         upgrade=[requirement.replace("==", "<=", 1) for requirement in upgrade])
+        ceilings = [
+            requirement.replace("==", "<=", 1) if "+" not in requirement.split(";", 1)[0] else requirement
+            for requirement in upgrade
+        ]
+        environment.sync(root, extras=extras, frozen=False, upgrade=ceilings)

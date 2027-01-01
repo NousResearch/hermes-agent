@@ -172,7 +172,14 @@ package past both the previous environment's pin and the core lock that
 environment was built from (a security release of a transitive, say), the
 package moves to core's version for the installing interpreter's fork
 (`uv lock -P name==version`), and a plugin that cannot accept it is disabled by
-an update like any other plugin that no longer builds. Pins core did not move,
+an update like any other plugin that no longer builds. That upgrade is exact
+only where the previous environment matched the core lock it was built from.
+Where the previous environment had already diverged from that lock (a plugin
+held the package below or above core's pin), or held a package that lock did
+not pin, core's version is passed as a ceiling (`name<=version`; PEP 440 local
+versions stay exact), so a plugin's bounds stay valid until core's own
+requirements exclude them and any uncapped pin converges onto core's version.
+Pins core did not move,
 packages core's lock does not pin, and conflicts between plugins keep the
 incumbent environment's versions.
 An environment built before PM recorded core's lock beside its seed (no

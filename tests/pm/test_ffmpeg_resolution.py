@@ -7,6 +7,7 @@ from pm import paths, update
 from pm.lock import Lockfile
 from pm.package import InstallError
 from pm.packages import Ffmpeg
+from pm.defaults import default_packages
 from pm.store import Store
 
 
@@ -199,3 +200,14 @@ def test_stage_leaves_non_btbn_targets_untouched(tmp_path, target):
 
     assert (staged / "doc/readme.html").is_file()
     assert (staged / "include/x.h").is_file()
+
+
+def test_ffmpeg_failure_does_not_block_updates():
+    package = Ffmpeg()
+    assert package.optional is True
+    assert package.default is True
+
+
+def test_ffmpeg_remains_in_default_install_closure():
+    assert default_packages(["ffmpeg"], target="darwin-arm64", declined_names=frozenset()) == ["ffmpeg"]
+    assert default_packages(["ffmpeg"], target="darwin-arm64", declined_names=frozenset({"ffmpeg"})) == []

@@ -121,11 +121,25 @@ def test_browser_tools_are_a_default_the_user_can_decline_and_restore(install_sp
     assert "chromium" in _bare_install(install_spy)
 
 
-def test_a_failed_default_download_does_not_fail_the_install(install_spy, capsys):
-    install_spy["fail"] = {"chromium"}
-    assert "chromium" in _bare_install(install_spy)
+@pytest.mark.parametrize("failed", ["chromium", "ffmpeg"])
+def test_a_failed_default_download_does_not_fail_the_install(install_spy, capsys, failed):
+    if failed == "ffmpeg" and "ffmpeg" not in pm.cli._lockfile().names():
+        pytest.skip("this checkout's lock does not pin ffmpeg")
+    install_spy["fail"] = {failed}
+    names = _bare_install(install_spy)
+    assert failed in names
+    # The required closure and the venv sync went ahead despite the failure.
+    assert "python" in names
     assert install_spy["sync_extras"] == ["all"]
-    assert "hermes pm install chromium" in capsys.readouterr().out
+    assert f"hermes pm install {failed}" in capsys.readouterr().out
+
+
+def test_musl_has_no_pm_ffmpeg_default():
+    """FFmpeg has no musl build (its ``gaps``): a default claimed there would warn on every install."""
+    from pm.defaults import default_packages
+
+    names = pm.cli._lockfile().names()
+    assert "ffmpeg" not in default_packages(names, target="linux-x64-musl", declined_names=frozenset())
 
 
 def test_termux_has_no_pm_browser_default():

@@ -298,7 +298,7 @@ def _split_without(names) -> tuple[list[str], list[str], list[str]]:
 def _install_defaults(names: list[str], *, verify: bool) -> None:
     """Install the optional defaults; a failure warns and never fails the install.
 
-    They are the browser and computer-use tools, not what Hermes needs to run:
+    They are the browser, computer-use and media (FFmpeg) tools, not what Hermes needs to run:
     a Chromium download that fails behind a proxy must not abort an install
     whose required closure and venv are fine.
     """

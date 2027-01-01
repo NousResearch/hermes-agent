@@ -1580,9 +1580,9 @@ class Services:
     _curated_memory: Callable[[CuratedMemory], str] = field(default=_unavailable_memory, repr=False)
     _cli_prefix: Callable[[], str] = field(default=_unavailable_prefix, repr=False)
     _shared_directory: Callable[[], Path] = field(default=_unavailable_shared_directory, repr=False)
+    _skill_discovery: Callable[[], SkillDiscovery] = field(default=_unavailable_skill_discovery, repr=False)
+    _resolve_skill: Callable[[str], SkillResolution] = field(default=_unavailable_skill_resolution, repr=False)
     state: StateService = field(default_factory=_unavailable_state, kw_only=True)
-    _skill_discovery: Callable[[], SkillDiscovery] = field(default=_unavailable_skill_discovery, repr=False, kw_only=True)
-    _resolve_skill: Callable[[str], SkillResolution] = field(default=_unavailable_skill_resolution, repr=False, kw_only=True)
 
     @property
     def media(self) -> MediaService:

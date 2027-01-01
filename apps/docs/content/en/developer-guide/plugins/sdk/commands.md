@@ -31,6 +31,11 @@ Give two or more options on the same command the same `exclusive_group` name
 to require exactly one of those options. Group members cannot be individually
 required. Neither required options nor group members may declare defaults.
 
+`inherited=True` lets an optional, non-negatable boolean flag also appear
+at any descendant command level. Declare it only once; its aliases work at
+the same levels. One or more occurrences give `True`; omission gives `False`.
+An inherited flag cannot be required or part of an exclusive group.
+
 `one_or_more=True` consumes at least one value for a positional, or at least
 one value after a named option. It is supported only on commands without
 subcommands and cannot be combined with `optional`, `flag` or `repeat`.
@@ -56,6 +61,7 @@ CliArgument(
     required: bool = False,
     exclusive_group: str | None = None,
     one_or_more: bool = False,
+    inherited: bool = False,
 )
 ```
 

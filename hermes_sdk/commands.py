@@ -84,6 +84,11 @@ class CliArgument:
     to require exactly one of those options. Group members cannot be individually
     required. Neither required options nor group members may declare defaults.
 
+    `inherited=True` lets an optional, non-negatable boolean flag also appear
+    at any descendant command level. Declare it only once; its aliases work at
+    the same levels. One or more occurrences give `True`; omission gives `False`.
+    An inherited flag cannot be required or part of an exclusive group.
+
     `one_or_more=True` consumes at least one value for a positional, or at least
     one value after a named option. It is supported only on commands without
     subcommands and cannot be combined with `optional`, `flag` or `repeat`.
@@ -106,6 +111,7 @@ class CliArgument:
     required: bool = False
     exclusive_group: str | None = None
     one_or_more: bool = False
+    inherited: bool = False
 
     def __post_init__(self) -> None:
         key = self.dest
@@ -144,6 +150,13 @@ class CliArgument:
     def _validate_cardinality(self) -> None:
         if type(self.required) is not bool or type(self.one_or_more) is not bool:
             raise TypeError("CLI required and one_or_more must be booleans")
+        if type(self.inherited) is not bool:
+            raise TypeError("CLI inherited must be a boolean")
+        if self.inherited:
+            if self.flag is not True or self.negatable or self.required or self.exclusive_group is not None:
+                raise ValueError("inherited requires a plain optional boolean flag")
+            if self.name in _HOST_OPTIONS:
+                raise ValueError(f"Hermes reads {self.name} itself; choose another name")
         if self.exclusive_group is not None and (
             not isinstance(self.exclusive_group, str) or not self.exclusive_group.strip()
         ):

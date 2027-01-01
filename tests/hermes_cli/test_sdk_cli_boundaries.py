@@ -110,6 +110,93 @@ def test_declared_argument_shapes_use_the_real_cli(activate, monkeypatch, capsys
     assert values("confirm", "--confirmed")["confirmed"] is True
 
 
+_INHERITED_FLAG = """
+import os
+from hermes_sdk import CliArgument, Plugin
+
+plugin = Plugin()
+
+def show(ctx, args):
+    return repr((os.getpid(), args))
+
+plugin.cli_command('skill-layers', arguments=(
+    CliArgument('--json', flag=True, inherited=True, aliases=('-j',)),
+    CliArgument('--verbose', flag=True),
+))(show)
+plugin.cli_command('skill-layers list', arguments=(CliArgument('--all', flag=True),))(show)
+plugin.cli_command('skill-layers reports daily')(show)
+"""
+
+
+def test_inherited_flag_placement_uses_the_real_cli(activate, monkeypatch, capsys):
+    activate(**{"skill-layers": _INHERITED_FLAG})
+    hosted = isolation_mode() == "host"
+
+    def values(*argv):
+        pid, args = ast.literal_eval(_run(capsys, monkeypatch, "skill-layers", *argv))
+        assert (pid != os.getpid()) == hosted
+        return args
+
+    assert values("--json", "list") == {"json": True, "verbose": False, "all": False}
+    assert values("list", "--json") == {"json": True, "verbose": False, "all": False}
+    assert values("--json", "list", "--json") == {"json": True, "verbose": False, "all": False}
+    assert values("list") == {"json": False, "verbose": False, "all": False}
+    assert values("--verbose", "list", "--all") == {"json": False, "verbose": True, "all": True}
+    assert values("--json") == {"json": True, "verbose": False}
+    assert values("--json", "reports", "daily") == {"json": True, "verbose": False}
+    assert values("reports", "--json", "daily") == {"json": True, "verbose": False}
+    assert values("reports", "daily", "-j") == {"json": True, "verbose": False}
+    assert values("reports", "daily") == {"json": False, "verbose": False}
+
+    for misplaced, error in (("--verbose", "--verbose"), ("--json=true", "explicit argument"),
+                             ("--no-json", "--no-json")):
+        argv = ("skill-layers", "list", misplaced)
+        monkeypatch.setattr(sys, "argv", ["hermes", *argv])
+        parser, _ = main._build_cli_parser()
+        with pytest.raises(SystemExit) as stop:
+            parser.parse_args(argv)
+        assert stop.value.code == 2
+        assert error in capsys.readouterr().err
+
+
+def test_inherited_flag_values_use_the_offline_test_host():
+    namespace = {}
+    exec(_INHERITED_FLAG, namespace)
+    with TestHost(namespace["plugin"]) as host:
+        # TestHost takes the command path separately and already parses the whole lineage.
+        for argv, enabled in (([], False), (["--json"], True), (["--json", "-j"], True)):
+            _, args = ast.literal_eval(host.run_command("skill-layers list", argv))
+            assert args == {"json": enabled, "verbose": False, "all": False}
+        _, args = ast.literal_eval(host.run_command("skill-layers reports daily", ["-j"]))
+        assert args == {"json": True, "verbose": False}
+
+
+@pytest.mark.parametrize("name, kwargs, message", [
+    ("format", {}, "inherited"),
+    ("--format", {}, "inherited"),
+    ("--format", {"flag": True, "negatable": True}, "inherited"),
+    ("--format", {"flag": True, "required": True}, "inherited"),
+    ("--format", {"flag": True, "exclusive_group": "output"}, "inherited"),
+    ("--format", {"flag": True, "choices": ("json",)}, "Flags cannot declare values"),
+    ("--format", {"flag": True, "default": False}, "Flags cannot declare values"),
+    ("--format", {"flag": True, "kind": int}, "Flags cannot declare values"),
+    ("--format", {"flag": True, "repeat": True}, "cannot be repeated"),
+    ("--format", {"flag": True, "one_or_more": True}, "cannot combine"),
+    ("--format", {"flag": True, "optional": True}, "only on a positional"),
+    ("-p", {"flag": True}, "Hermes reads -p"),
+    ("--profile", {"flag": True}, "Hermes reads --profile"),
+    ("--format", {"flag": True, "aliases": ("--resume",)}, "Hermes reads --resume"),
+])
+def test_invalid_inherited_flag_declarations_are_refused(name, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        CliArgument(name, inherited=True, **kwargs)
+
+
+def test_inherited_must_be_boolean():
+    with pytest.raises(TypeError, match="inherited must be a boolean"):
+        CliArgument("--format", flag=True, inherited=1)
+
+
 @pytest.mark.parametrize("argv, message", [
     (("desk", "approve", "123"), "--scope"),
     (("desk", "-s", "test", "resolve", "c1", "--path", "x", "--take", "local"), "--revision"),

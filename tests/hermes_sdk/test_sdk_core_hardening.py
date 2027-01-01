@@ -512,9 +512,10 @@ def test_cli_argument_validation_and_tuple_defaults() -> None:
 
 
 @pytest.mark.parametrize("order", ["parent_first", "child_first", "include"])
-def test_plugin_cli_inherited_option_collision(order: str) -> None:
+@pytest.mark.parametrize("inherited", [False, True])
+def test_plugin_cli_inherited_option_collision(order: str, inherited: bool) -> None:
     plugin = Plugin()
-    parent_args = (CliArgument("--dry-run", flag=True),)
+    parent_args = (CliArgument("--dry-run", flag=True, inherited=inherited),)
     child_args = (CliArgument("--dry_run", flag=True),)
     if order == "parent_first":
         plugin.cli_command("yard", arguments=parent_args)(lambda c, a: None)
@@ -530,6 +531,19 @@ def test_plugin_cli_inherited_option_collision(order: str) -> None:
         group.cli_command("yard sub", arguments=(CliArgument("dry_run"),))(lambda c, a: None)
         with pytest.raises(ValueError, match="parent command"):
             plugin.include(group)
+
+
+def test_plugin_cli_inherited_alias_cannot_be_redeclared() -> None:
+    plugin = Plugin()
+    plugin.cli_command("yard", arguments=(
+        CliArgument("--dry-run", flag=True, inherited=True, aliases=("-n",)),
+    ))(lambda c, a: None)
+    before = plugin.extensions
+    with pytest.raises(ValueError, match="parent command"):
+        plugin.cli_command("yard sub", arguments=(CliArgument("--name", aliases=("-n",)),))(
+            lambda c, a: None
+        )
+    assert plugin.extensions == before
 
 
 def test_plugin_owns_models_and_tool_available() -> None:

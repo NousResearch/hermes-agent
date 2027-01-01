@@ -53,15 +53,17 @@ def add_actions(parser: argparse.ArgumentParser, actions: Sequence[Mapping[str, 
     by_path = {tuple(action["path"]): action for action in actions}
     if len(by_path) != len(actions):
         raise ValueError(f"Duplicate CLI command under {parser.prog}")
-    _add_level(parser, by_path, (), ())
+    _add_level(parser, by_path, (), (), ())
 
 
 def _add_level(parser: argparse.ArgumentParser, by_path: Mapping[tuple[str, ...], Mapping[str, Any]],
-               path: tuple[str, ...], inherited: tuple[str, ...]) -> None:
+               path: tuple[str, ...], parent_destinations: tuple[str, ...],
+               inherited_flags: tuple[Mapping[str, Any], ...]) -> None:
     action = by_path.get(path)
     depth = len(path)
     children = list(dict.fromkeys(p[depth] for p in by_path if len(p) > depth and p[:depth] == path))
-    destinations = list(inherited)
+    destinations = list(parent_destinations)
+    flags_for_children = list(inherited_flags)
     groups: dict[str, argparse._MutuallyExclusiveGroup] = {}
     for field in action["fields"] if action is not None else ():
         if children and not field["name"].startswith("-"):
@@ -75,6 +77,12 @@ def _add_level(parser: argparse.ArgumentParser, by_path: Mapping[tuple[str, ...]
         if dest in destinations:
             raise ValueError(f"{parser.prog}: {field['name']} repeats an argument of a parent command")
         destinations.append(dest)
+        if field.get("inherited"):
+            flags_for_children.append(field)
+    # argparse merges a subparser's namespace into its parent. An omitted
+    # inherited flag must not overwrite True from an earlier level.
+    for field in inherited_flags:
+        _add_field(parser, field, suppress_default=True)
     if action is not None:
         handler = action["handler"] if action.get("terminal") else _without_terminal(action["handler"])
         parser.set_defaults(_plugin_action=handler, _plugin_arguments=tuple(destinations))
@@ -87,10 +95,11 @@ def _add_level(parser: argparse.ArgumentParser, by_path: Mapping[tuple[str, ...]
         _add_level(commands.add_parser(word, aliases=child.get("aliases", ()) if child is not None else (),
                                        help=literal_help(description),
                                        description=literal_description(description)),
-                   by_path, (*path, word), tuple(destinations))
+                   by_path, (*path, word), tuple(destinations), tuple(flags_for_children))
 
 
-def _add_field(parser: argparse.ArgumentParser | argparse._MutuallyExclusiveGroup, field: Mapping[str, Any]) -> str:
+def _add_field(parser: argparse.ArgumentParser | argparse._MutuallyExclusiveGroup, field: Mapping[str, Any],
+               *, suppress_default: bool = False) -> str:
     name = field["name"]
     options: dict[str, Any] = {"help": argparse.SUPPRESS if field.get("hidden") else literal_help(field["help"])}
     if name.startswith("-"):  # argparse would name the value after a long alias of a short option
@@ -114,6 +123,8 @@ def _add_field(parser: argparse.ArgumentParser | argparse._MutuallyExclusiveGrou
             options["nargs"] = "?"
         elif field.get("one_or_more"):
             options["nargs"] = "+"
+    if suppress_default:
+        options["default"] = argparse.SUPPRESS
     return parser.add_argument(name, *field.get("aliases", ()), **options).dest
 
 

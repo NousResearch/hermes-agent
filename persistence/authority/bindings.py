@@ -300,7 +300,7 @@ class SessionBindingRepository(Protocol):
         ...
 
     def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str, require_current_target: bool = False) -> int:
-        """Stamp ``ended_at`` and ``reason`` on the open ``target_id`` while ``session_id`` has no queued, started or unknown admission and neither id a live worker; a sweep that read ``target_id`` earlier passes ``require_current_target`` so a conversation a hand-off retired or moved meanwhile is not stamped; returns the rows stamped."""
+        """Stamp ``ended_at`` and ``reason`` on the open ``target_id`` while ``session_id`` has no queued, started or unknown admission and neither id a live worker; a sweep that read ``target_id`` earlier passes ``require_current_target`` so a conversation a hand-off retired or moved meanwhile is not stamped. An already-ended row a reaper stamped (``ws_orphan_reap``/``startup_orphan_reap``) takes an explicit close's *reason* instead — its ``ended_at`` kept, nothing bumped — and still returns 0, so that close's finalization does not repeat; returns the rows stamped."""
         ...
 
     def bind_api(self, *, epoch: int, binding: NewApiBinding, gate: AdmissionGate = None, walked_from: SessionId | None = None) -> None:

@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
+import { jsonRpcErrorReason, LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
 import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid, type ReplySegment } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
@@ -853,7 +853,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
-          renderSlashOutput(slashErrorText(err))
+          // `command.dispatch` has no `/model`: its bare reason code hid why the owner refused the switch.
+          const refused = jsonRpcErrorReason(slashExecError) === 'model_resolution_failed'
+          renderSlashOutput(slashErrorText(refused ? slashExecError : err))
         }
       }
 

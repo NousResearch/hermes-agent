@@ -779,6 +779,11 @@ def local_session_info(authority, ref):
             notices.append(t('cli.startup.switching_to_fallback', reason=requested, provider='nous', model=GUEST_MODEL))
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
+    if live.local_pick is not None:  # messages wait for this model: the composer must not show the previous one
+        from hermes_cli.providers import LLAMACPP_PROVIDER_ID
+        picked = live.local_pick[0]
+        if picked['model'] != 'reset':
+            info.update(model=picked['model'], provider=LLAMACPP_PROVIDER_ID)
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
     # The owning profile's approvals.mode: a profile setting every chat of the profile shows, and the
     # field a re-publish carries when the mode changes (``session_approval_mode``).

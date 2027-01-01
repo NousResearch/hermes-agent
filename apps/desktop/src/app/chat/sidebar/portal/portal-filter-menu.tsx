@@ -22,9 +22,11 @@ import { type DesktopActionVia } from '@/store/desktop-metrics'
 import {
   $sidebarOrdering,
   $sidebarShowArchived,
+  $sidebarShowRoutines,
   $sidebarStatusFilter,
   setSidebarOrdering,
   setSidebarShowArchived,
+  setSidebarShowRoutines,
   type SidebarOrdering,
   toggleSidebarStatusFilter
 } from '@/store/layout'
@@ -58,6 +60,7 @@ function OptionGlyph({ option }: { option: FilterOption }) {
 export function resetPortalSidebarFilters(via?: DesktopActionVia): void {
   $sidebarStatusFilter.set([])
   setSidebarShowArchived(false)
+  setSidebarShowRoutines(false)
   applySidebarHideMessagingChange(false, via)
 
   if (effectivePortalOrdering($sidebarOrdering.get()) !== 'updated') {
@@ -70,9 +73,10 @@ export function usePortalFilterCustomized(): boolean {
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
+  const showRoutines = useStore($sidebarShowRoutines)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
 
-  return isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+  return isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging, showRoutines)
 }
 
 /** Redesign sidebar filter & sort menu (HADESK-247): reuses the shared sidebar sort/status/archived
@@ -83,6 +87,7 @@ export function PortalFilterMenu() {
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
+  const showRoutines = useStore($sidebarShowRoutines)
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const customized = usePortalFilterCustomized()
@@ -167,6 +172,16 @@ export function PortalFilterMenu() {
             <Codicon aria-hidden className="text-muted-foreground" name="archive" size="0.8125rem" />
             {f.archived}
           </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={showRoutines}
+            onSelect={event => {
+              keepOpen(event)
+              setSidebarShowRoutines(!showRoutines)
+            }}
+          >
+            <Codicon aria-hidden className="text-muted-foreground" name="watch" size="0.8125rem" />
+            {t.sidebar.nav.cron}
+          </DropdownMenuCheckboxItem>
         </DropdownMenuGroup>
 
         {messagingEligible ? (
@@ -204,10 +219,11 @@ export function PortalActiveFilterBar() {
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
+  const showRoutines = useStore($sidebarShowRoutines)
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
 
-  if (!isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)) {
+  if (!isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging, showRoutines)) {
     return null
   }
 
@@ -231,6 +247,10 @@ export function PortalActiveFilterBar() {
 
   if (showArchived) {
     parts.push(f.archived)
+  }
+
+  if (showRoutines) {
+    parts.push(t.sidebar.nav.cron)
   }
 
   if (hideMessaging) {

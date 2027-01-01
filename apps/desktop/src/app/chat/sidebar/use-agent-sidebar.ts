@@ -16,6 +16,7 @@ import {
   $sessionsLimit,
   $sidebarOrdering,
   $sidebarShowArchived,
+  $sidebarShowRoutines,
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
@@ -221,6 +222,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const ordering = useStore($sidebarOrdering)
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
+  const showRoutines = useStore($sidebarShowRoutines)
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const archivedSessions = useStore($archivedSessions)
@@ -383,9 +385,9 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   ])
 
   // Archived chats stay out of the resting list unless the Archived filter or search is active;
-  // routine runs stay out of the per-agent chats unless search is active (Classic parity:
-  // Routines owns run history). Both remain in `all`, so a pinned run keeps its Pinned row and
-  // search can still find one to open.
+  // routine runs stay out of the per-agent chats unless the Routines filter or search is active
+  // (Classic parity: Routines owns run history). Both remain in `all`, so a pinned run keeps its
+  // Pinned row and search can still find one to open.
   const rows = useMemo(() => {
     const visible = searchRows.filter(
       row =>
@@ -394,7 +396,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         !isDelegatedSubagent(row) &&
         (showArchived
           ? Boolean(row.archived)
-          : isSearching || (!row.archived && normalizeSessionSource(row.source) !== 'cron')) &&
+          : isSearching || (!row.archived && (showRoutines || normalizeSessionSource(row.source) !== 'cron'))) &&
         !removed.has(row.id) &&
         !removed.has(sessionRowKey(row))
     )
@@ -422,6 +424,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     removed,
     searchRows,
     showArchived,
+    showRoutines,
     statusFilter,
     statusOrArchivedFiltering
   ])
@@ -701,6 +704,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     turnActivity: resolvedTurnActivity,
     statusFilter,
     showArchived,
+    showRoutines,
     hideMessaging,
     messagingEligible,
     dotStates,

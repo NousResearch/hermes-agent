@@ -185,7 +185,7 @@ function projectSessionFilter(
  *  object while nothing about this agent changed: the sidebar renders for every answer of every
  *  agent, and only the agent it is about may draw again. */
 interface AgentSessionsProps
-  extends Pick<Sidebar, 'dotStates' | 'hideMessaging' | 'loadMore' | 'ordering' | 'showArchived' | 'statusFilter' | 'turnActivity'> {
+  extends Pick<Sidebar, 'dotStates' | 'hideMessaging' | 'loadMore' | 'ordering' | 'showArchived' | 'showRoutines' | 'statusFilter' | 'turnActivity'> {
   agent: SimplifiedAgent
   agentProjects: AgentPortalProjects
   /** Every listed agent, for the projects' share controls. */
@@ -248,6 +248,7 @@ export const AgentSessions = memo(function AgentSessions({
   resolvedMap,
   sessions,
   showArchived,
+  showRoutines,
   statusFilter,
   turnActivity
 }: AgentSessionsProps) {
@@ -322,7 +323,7 @@ export const AgentSessions = memo(function AgentSessions({
   }
 
   const looseClusterCount = countStoredClusters(looseSessions)
-  const view = [ordering, showArchived, hideMessaging, ...statusFilter].join(' ')
+  const view = [ordering, showArchived, showRoutines, hideMessaging, ...statusFilter].join(' ')
 
   return (
     <div className="portal-agent-sessions">

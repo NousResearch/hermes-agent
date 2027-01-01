@@ -67,6 +67,7 @@ const SIDEBAR_CARD_ROWS_STORAGE_KEY = 'hermes.desktop.sidebarCardRows'
 const SIDEBAR_SHOW_ALL_SESSIONS_STORAGE_KEY = 'hermes.desktop.sidebarShowAllSessions'
 const SIDEBAR_STATUS_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarStatusFilter'
 const SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY = 'hermes.desktop.sidebarShowArchived'
+const SIDEBAR_SHOW_ROUTINES_STORAGE_KEY = 'hermes.desktop.sidebarShowRoutines'
 const SIDEBAR_HIDE_MESSAGING_STORAGE_KEY = 'hermes.desktop.sidebarHideMessaging'
 const SIDEBAR_PROJECT_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProjectFilter'
 const SIDEBAR_PROFILE_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProfileFilter'
@@ -379,6 +380,9 @@ function sameRowMeta(a: SidebarRowMeta[], b: SidebarRowMeta[]): boolean {
 // Archived sessions are a separate backend query (`archived: 'only'`), so this
 // flag both filters the list and drives the fetch.
 export const $sidebarShowArchived = persistentAtom(SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY, false, Codecs.bool)
+
+// Lists routine runs (`source: 'cron'`) among their agent's chats. Off by default: Routines owns run history.
+export const $sidebarShowRoutines = persistentAtom(SIDEBAR_SHOW_ROUTINES_STORAGE_KEY, false, Codecs.bool)
 
 // Hides external messaging-app conversations from the Chats sidebar without
 // archiving, changing unread state, or disconnecting any platform (HADESK-611).
@@ -921,6 +925,10 @@ export function setSidebarOrdering(ordering: SidebarOrdering) {
 
 export function setSidebarShowArchived(show: boolean) {
   $sidebarShowArchived.set(show)
+}
+
+export function setSidebarShowRoutines(show: boolean) {
+  $sidebarShowRoutines.set(show)
 }
 
 export function setSidebarHideMessaging(hide: boolean) {

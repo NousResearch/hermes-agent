@@ -474,6 +474,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     turnActivity,
     statusFilter,
     showArchived,
+    showRoutines,
     hideMessaging,
     dotStates,
     filtering,
@@ -799,6 +800,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                   resolvedMap={resolvedProjectsByAgent.get(key)}
                   sessions={sessions}
                   showArchived={showArchived}
+                  showRoutines={showRoutines}
                   statusFilter={statusFilter}
                   turnActivity={turnActivity && (turnActivityByAgent.get(key) ?? NO_TURNS)}
                 />

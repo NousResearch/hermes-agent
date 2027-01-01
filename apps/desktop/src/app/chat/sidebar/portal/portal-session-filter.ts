@@ -38,10 +38,12 @@ export function isPortalFilterViewCustomized(
   statusFilter: readonly SessionStatusBucket[],
   showArchived: boolean,
   ordering: SidebarOrdering,
-  hideMessaging = false
+  hideMessaging = false,
+  showRoutines = false
 ): boolean {
   return (
     hasPortalSessionFilter(statusFilter, showArchived, hideMessaging) ||
+    showRoutines ||
     effectivePortalOrdering(ordering) !== 'updated'
   )
 }

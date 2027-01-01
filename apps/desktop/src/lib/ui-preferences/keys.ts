@@ -56,6 +56,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.sidebarRowMeta',
   'hermes.desktop.sidebarShowAllSessions',
   'hermes.desktop.sidebarShowArchived',
+  'hermes.desktop.sidebarShowRoutines',
   'hermes.desktop.sidebarSortKey',
   // Status bar.
   'hermes.desktop.statusbarHidden.v2',

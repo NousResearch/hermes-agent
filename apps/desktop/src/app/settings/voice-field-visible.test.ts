@@ -15,7 +15,7 @@ describe('voiceFieldVisible', () => {
   it('always shows top-level + non-provider keys', () => {
     const config = cfg()
 
-    for (const key of ['tts.provider', 'stt.enabled', 'stt.provider', 'voice.auto_tts', 'voice.record_key']) {
+    for (const key of ['tts.provider', 'stt.enabled', 'stt.provider', 'voice.auto_tts']) {
       expect(voiceFieldVisible(key, config)).toBe(true)
     }
   })
@@ -41,12 +41,6 @@ describe('voiceFieldVisible', () => {
     expect(voiceFieldVisible('stt.openai.model', unset)).toBe(false)
   })
 
-  it('shows OpenAI STT models including gpt-transcribe once that provider is selected', () => {
-    const config = cfg({ stt: { enabled: true, provider: 'openai', openai: {} } })
-    expect(voiceFieldVisible('stt.openai.model', config)).toBe(true)
-    expect(voiceFieldVisible('stt.local.model', config)).toBe(false)
-  })
-
   it('hides every STT provider sub-field when STT is disabled', () => {
     const config = cfg({ stt: { enabled: false, provider: 'local', local: {} } })
     expect(voiceFieldVisible('stt.local.model', config)).toBe(false)
@@ -55,8 +49,21 @@ describe('voiceFieldVisible', () => {
     expect(voiceFieldVisible('stt.provider', config)).toBe(true)
   })
 
-  it('tracks a provider switch', () => {
-    expect(voiceFieldVisible('tts.openai.voice', cfg({ tts: { provider: 'openai', openai: {} } }))).toBe(true)
-    expect(voiceFieldVisible('tts.edge.voice', cfg({ tts: { provider: 'openai', openai: {} } }))).toBe(false)
+  it('keeps every speech-to-text option that takes effect', () => {
+    const local = cfg({ stt: { enabled: true, provider: 'local_command' } })
+    expect(voiceFieldVisible('stt.local.model', local)).toBe(true)
+
+    // Unset: the local model decides whether local can run, and Nous serves it when it cannot.
+    const unset = cfg({ stt: { enabled: true } })
+    expect(voiceFieldVisible('stt.local.model', unset, { sttAuto: 'nous' })).toBe(true)
+    expect(voiceFieldVisible('stt.openai.model', unset, { sttAuto: 'nous' })).toBe(true)
+    expect(voiceFieldVisible('stt.openai.streaming_model', unset, { sttAuto: 'nous' })).toBe(false)
+    expect(voiceFieldVisible('stt.openai.model', unset, { sttAuto: 'none' })).toBe(false)
+    expect(voiceFieldVisible('stt.local.model', unset, { sttAuto: 'none' })).toBe(true)
+
+    // A pick is never overridden by what autodetect would run, and shared options stay.
+    const groq = cfg({ stt: { enabled: true, provider: 'groq' } })
+    expect(voiceFieldVisible('stt.openai.model', groq, { sttAuto: 'nous' })).toBe(false)
+    expect(voiceFieldVisible('stt.language', groq)).toBe(true)
   })
 })

@@ -3,9 +3,8 @@ import type { CSSProperties } from 'react'
 import { cn } from '@/lib/utils'
 
 /**
- * The oversized display lettering of an empty chat — the Collapse face that
- * writes "HERMES AGENT" across a fresh draft, and a bot's name across its own
- * empty chat.
+ * The oversized display lettering of a bot's empty chat: its name, fitted to
+ * the column. Hermes' own empty chat is titled with the wing instead (`Wing`).
  *
  * The doubled children are load-bearing, not a typo: `.fit-text` sizes the
  * visible span from a container query and needs the `aria-hidden` twin laid
@@ -36,10 +35,12 @@ export function Wordmark({
       )}
       style={{ '--fit-min': fitMin, width } as CSSProperties}
     >
-      <span>
+      <span className="fit-text-visible">
         <span>{text}</span>
       </span>
-      <span aria-hidden="true">{text}</span>
+      <span aria-hidden="true" className="fit-text-measure">
+        {text}
+      </span>
     </p>
   )
 }

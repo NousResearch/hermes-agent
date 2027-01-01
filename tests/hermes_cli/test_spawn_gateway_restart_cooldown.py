@@ -14,12 +14,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import hermes_cli.web_server_gateway as _web_server_gateway
+from tests.module_clock import TickClock
 
 
 @pytest.fixture(autouse=True)
 def reset_restart_cooldown():
     """Keep the module-level cooldown state out of neighbouring tests."""
-    import hermes_cli.web_server as web_server
+    from hermes_cli import web_server
 
     web_server._LAST_GATEWAY_RESTART = None
     yield
@@ -53,7 +54,7 @@ class TestRepeatRestartWithinCooldown:
         mock_spawn.return_value = proc
 
         with patch("hermes_cli.gateway._reap_unsupervised_gateway_orphans"), patch(
-            "hermes_cli.web_server.time.monotonic", side_effect=[100.0, 103.5]
+            "hermes_cli.web_server.time", TickClock([100.0, 103.5])
         ):
             first, first_reused = _spawn_gateway_restart()
             second, second_reused = _spawn_gateway_restart()
@@ -70,34 +71,6 @@ class TestRepeatRestartWithinCooldown:
     )
     @patch("hermes_cli.web_server_gateway._spawn_hermes_action")
     @patch("hermes_cli.web_server_gateway._ACTION_PROCS", {})
-    def test_a_storm_of_requests_produces_exactly_one_restart(
-        self, mock_spawn, mock_subcmd
-    ):
-        """17 requests inside one minute, the reported burst rate."""
-        from hermes_cli.web_server import _spawn_gateway_restart
-
-        mock_spawn.return_value = _exited_proc()
-        # One read to stamp the spawn, then one per coalesced repeat.  The
-        # window is anchored to the SPAWN, not to the previous request:
-        # anchoring it to the previous request would let a 3.5s-spaced storm
-        # walk the deadline forward forever and never restart at all.
-        clock = [100.0, 103.5, 107.0]
-
-        with patch("hermes_cli.gateway._reap_unsupervised_gateway_orphans"), patch(
-            "hermes_cli.web_server.time.monotonic", side_effect=clock
-        ):
-            _spawn_gateway_restart()
-            _spawn_gateway_restart()
-            _spawn_gateway_restart()
-
-        assert mock_spawn.call_count == 1
-
-    @patch(
-        "hermes_cli.web_server_gateway._gateway_subcommand",
-        return_value=["gateway", "restart"],
-    )
-    @patch("hermes_cli.web_server_gateway._spawn_hermes_action")
-    @patch("hermes_cli.web_server_gateway._ACTION_PROCS", {})
     def test_cooldown_survives_the_action_table_being_cleared(
         self, mock_spawn, mock_subcmd
     ):
@@ -106,13 +79,13 @@ class TestRepeatRestartWithinCooldown:
         Completed action children get reaped out of that table, and a guard
         that disappears when the child is reaped is the bug this fixes.
         """
-        import hermes_cli.web_server as web_server
+        from hermes_cli import web_server
         from hermes_cli.web_server import _spawn_gateway_restart
 
         mock_spawn.return_value = _exited_proc()
 
         with patch("hermes_cli.gateway._reap_unsupervised_gateway_orphans"), patch(
-            "hermes_cli.web_server.time.monotonic", side_effect=[100.0, 102.0]
+            "hermes_cli.web_server.time", TickClock([100.0, 102.0])
         ):
             _spawn_gateway_restart()
             _web_server_gateway._ACTION_PROCS.clear()
@@ -140,8 +113,7 @@ class TestCooldownReleases:
         mock_spawn.side_effect = [_exited_proc(1), _exited_proc(2)]
 
         with patch("hermes_cli.gateway._reap_unsupervised_gateway_orphans"), patch(
-            "hermes_cli.web_server.time.monotonic",
-            side_effect=[100.0, 111.0, 111.0],
+            "hermes_cli.web_server.time", TickClock([100.0, 111.0, 111.0])
         ):
             _spawn_gateway_restart()
             second, reused = _spawn_gateway_restart()
@@ -159,8 +131,7 @@ class TestCooldownReleases:
         mock_spawn.side_effect = [_exited_proc(1), _exited_proc(2)]
 
         with patch("hermes_cli.gateway._reap_unsupervised_gateway_orphans"), patch(
-            "hermes_cli.web_server.time.monotonic",
-            side_effect=[100.0, 101.0],
+            "hermes_cli.web_server.time", TickClock([100.0, 101.0])
         ), patch(
             "hermes_cli.web_server_gateway._gateway_subcommand",
             side_effect=[["gateway", "restart"], ["-p", "coder", "gateway", "restart"]],

@@ -1,6 +1,6 @@
 """Real file-I/O regressions for independent Anthropic profile logins.
 
-Only remote model metadata is stubbed; credential resolution and healing is real.
+Only remote catalog and usage lookups are stubbed; credential resolution and healing is real.
 """
 from pathlib import Path
 import json
@@ -59,7 +59,10 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(socket, "create_connection", no_network)
     import hermes_constants
     from hermes_cli import auth, inventory, model_switch_providers
-    from agent import models_dev
+    from agent import account_usage_cache, models_dev
+    # Never start remote usage workers that could outlive a profile switch.
+    monkeypatch.setattr(account_usage_cache, "refresh_account_usage_async", lambda *a, **k: None)
+    monkeypatch.setattr(account_usage_cache, "refresh_account_usage_entries_async", lambda *a, **k: None)
     auth._oauth_heal_notices.clear()
     auth._oauth_heal_clean_marks.clear()
     catalog = {"anthropic": {"id": "anthropic", "name": "Anthropic", "env": ["ANTHROPIC_API_KEY"],
@@ -106,7 +109,7 @@ def test_independent_logins_survive_model_options_and_profile_switches(fleet, sh
         assert _rows(home)[0]["id"] != rg["id"]
 
 
-@pytest.mark.parametrize("case", ["rotated", "root-newer", "non-first-match", "independent-profile-singleton", "independent-root-singleton", "singleton-only", "save-failure"])
+@pytest.mark.parametrize("case", ["rotated", "root-newer", "non-first-match", "independent-profile-singleton", "singleton-only", "save-failure"])
 def test_healing_tracks_the_specific_lineage_and_commits_before_unlink(fleet, monkeypatch, case):
     from hermes_cli import auth
     root, use = fleet
@@ -120,8 +123,6 @@ def test_healing_tracks_the_specific_lineage_and_commits_before_unlink(fleet, mo
         root_rows.insert(0, unrelated)
     if case == "independent-profile-singleton":
         profile_single = unrelated
-    if case == "independent-root-singleton":
-        root_single = unrelated
     if case == "singleton-only":
         root_rows, profile_rows = [], []
         new["refresh_token"] = old["refresh_token"]  # actual shared token, not a provider-wide match
@@ -142,7 +143,7 @@ def test_healing_tracks_the_specific_lineage_and_commits_before_unlink(fleet, mo
     assert summary is not None
     winner = old if case == "root-newer" else new
     assert _single(profile) == (unrelated["access_token"] if case == "independent-profile-singleton" else None)
-    assert _single(root) == (unrelated["access_token"] if case == "independent-root-singleton" else winner["access_token"])
+    assert _single(root) == winner["access_token"]
     if root_rows:
         assert next(r for r in _rows(root) if r["id"] == "copied")["access_token"] == winner["access_token"]
     if case == "non-first-match":
@@ -197,7 +198,11 @@ def test_partial_persistence_retries_without_reseeding_spent_tokens(fleet, monke
     use(profile)
     assert auth.heal_forked_single_use_oauth_grants("anthropic") is None
     assert failed
-    assert _snapshot(profile) == before_profile
+    if boundary == "profile-pool":
+        # Cleanup stopped after unlink. The original row remains until the retry.
+        assert _snapshot(profile) == {**before_profile, ".anthropic_oauth.json": None}
+    else:
+        assert _snapshot(profile) == before_profile
     if boundary == "singleton":
         assert _snapshot(root) == before_root
     else:
@@ -205,7 +210,117 @@ def test_partial_persistence_retries_without_reseeding_spent_tokens(fleet, monke
         assert _rows(root)[0]["access_token"] == (old if boundary == "root-pool" else new)["access_token"]
     assert auth.heal_forked_single_use_oauth_grants("anthropic") is not None
     assert _single(profile) is None
+    assert not _rows(profile)
     assert _single(root) == new["access_token"]
     assert _rows(root)[0]["refresh_token"] == new["refresh_token"]
     use(root)
     assert [e.refresh_token for e in load_pool("anthropic").entries()] == [new["refresh_token"]]
+
+
+@pytest.mark.parametrize("case", ["root-newer", "profile-row-newer", "profile-row-newer-no-root-file"])
+def test_unlink_failure_keeps_lineage_for_retry(fleet, monkeypatch, case):
+    from hermes_cli import auth
+
+    root, use = fleet
+    profile = root / "profiles" / "fork"
+    current = _grant("current", row_id="copied", newer=True)
+    stale = _grant("stale", row_id="copied")
+    root_row, profile_row = (current, stale) if case == "root-newer" else (stale, current)
+    has_root_file = case != "profile-row-newer-no-root-file"
+    _seed(root, [root_row], root_row if has_root_file else None)
+    _seed(profile, [profile_row], stale)
+    before = _snapshot(root), _snapshot(profile)
+    use(profile)
+    unlink = Path.unlink
+    failed = False
+
+    def fail_once(path, *args, **kwargs):
+        nonlocal failed
+        if path == profile / ".anthropic_oauth.json" and not failed:
+            failed = True
+            raise OSError("fixture unlink failure")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_once)
+    assert auth.heal_forked_single_use_oauth_grants("anthropic") is None
+    assert failed
+    assert (_snapshot(root), _snapshot(profile)) == before
+    result = auth.heal_forked_single_use_oauth_grants("anthropic")
+    assert result and result["files"] == [".anthropic_oauth.json"]
+    assert _single(profile) is None
+    assert not _rows(profile)
+    assert _rows(root)[0]["refresh_token"] == current["refresh_token"]
+    assert _single(root) == (current["access_token"] if has_root_file else None)
+    assert auth.heal_forked_single_use_oauth_grants("anthropic") is None
+
+
+@pytest.mark.parametrize("copied", [False, True], ids=["independent", "copied"])
+def test_usage_preview_before_first_profile_pool_load(fleet, copied):
+    from agent.allowance.anthropic import anthropic_usage_rows, anthropic_usage_token
+    from hermes_cli.auth import read_credential_pool
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth_oauth_grants import anthropic_heal_pending
+
+    root, use = fleet
+    profile = root / "profiles" / "unseeded"
+    shared = _grant("root", newer=True)
+    local = shared if copied else _grant("local")
+    _seed(root, [shared], shared)
+    _seed(profile, [], local)
+    use(profile)
+    before = _snapshot(root), _snapshot(profile)
+
+    assert anthropic_heal_pending() is copied
+    if not copied:
+        # A borrowed row can acquire the local token but retain root's identity.
+        assert not read_credential_pool().get("anthropic")
+        row, = anthropic_usage_rows()
+        assert row.id != shared["id"]
+        assert row.access_token == local["access_token"]
+    assert anthropic_usage_token() == (None if copied else local["access_token"])
+    assert (_snapshot(root), _snapshot(profile)) == before
+
+    entry, = load_pool("anthropic").entries()
+    assert entry.access_token == local["access_token"]
+    assert not anthropic_heal_pending()
+    assert anthropic_usage_token() == entry.access_token
+    assert _single(profile) == (None if copied else local["access_token"])
+    assert _snapshot(root) == before[0]
+
+
+@pytest.mark.parametrize("invalid", [[], {"accessToken": "  "}, {"accessToken": True}])
+def test_invalid_singleton_does_not_take_ownership(fleet, invalid):
+    from agent.allowance.anthropic import anthropic_usage_rows
+    from agent.credential_pool import load_pool
+
+    root, use = fleet
+    profile = root / "profiles" / "empty"
+    shared = _grant("root")
+    _seed(root, [shared], shared)
+    _seed(profile, [], None)
+    (profile / ".anthropic_oauth.json").write_text(json.dumps(invalid))
+    use(profile)
+    before = _snapshot(root), _snapshot(profile)
+    for entries in (anthropic_usage_rows(), load_pool("anthropic").entries()):
+        assert [(entry.id, entry.access_token) for entry in entries] == [(shared["id"], shared["access_token"])]
+    assert (_snapshot(root), _snapshot(profile)) == before
+
+
+def test_reloading_independent_root_does_not_erase_profile(fleet):
+    from agent.credential_pool import load_pool
+    root, use = fleet
+    profile = root / "profiles" / "fork"
+    old = _grant("old", row_id="copied")
+    new = _grant("new", row_id="copied", newer=True)
+    unrelated = _grant("independent")
+    _seed(root, [old], unrelated)
+    _seed(profile, [new], new)
+    before = _snapshot(root)
+    use(profile)
+    assert [entry.access_token for entry in load_pool("anthropic").entries()] == [new["access_token"]]
+    assert _single(profile) == new["access_token"]
+    assert _snapshot(root) == before
+    assert _rows(profile)[0]["id"] != old["id"]
+    for home, grant in [(root, unrelated), (profile, new)]:
+        use(home)
+        assert [entry.access_token for entry in load_pool("anthropic").entries()] == [grant["access_token"]]

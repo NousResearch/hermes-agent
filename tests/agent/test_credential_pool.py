@@ -519,8 +519,12 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
     ],
 )
 @pytest.mark.parametrize("source", ["manual:device_code", "device_code"])
-def test_dead_credential_retention_policy(tmp_path, monkeypatch, settings, age_hours, retained, source):
+@pytest.mark.parametrize("resumed", [False, True], ids=["live", "resumed"])
+def test_dead_credential_retention_policy(tmp_path, monkeypatch, settings, age_hours, retained, source, resumed):
+    from contextlib import nullcontext
+
     from agent.credential_pool import load_pool
+    from hermes_cli.runtime_provider import frozen_runtime_config
 
     home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -536,10 +540,10 @@ def test_dead_credential_retention_policy(tmp_path, monkeypatch, settings, age_h
 
     with (home / "config.yaml").open("w", encoding="utf-8") as config:
         YAML().dump({"credential_pool": settings}, config)
-    pool = load_pool("openai-codex")
-    assert {entry.id for entry in pool.entries()} == {"old", "active"}
-
-    selected = pool.select()
+    with frozen_runtime_config({}) if resumed else nullcontext():
+        pool = load_pool("openai-codex")
+        assert {entry.id for entry in pool.entries()} == {"old", "active"}
+        selected = pool.select()
 
     assert selected is not None and selected.id == "active"
     persisted = json.loads((home / "auth.json").read_text())["credential_pool"]["openai-codex"]

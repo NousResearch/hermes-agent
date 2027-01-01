@@ -28,7 +28,14 @@ def _load_config_safe() -> Optional[dict]:
 
 def dead_manual_prune_settings() -> tuple[bool, float]:
     """Resolve this profile's pruning policy, retaining historical defaults for bad values."""
-    settings = (_load_config_safe() or {}).get("credential_pool")
+    from hermes_cli.config import load_config_readonly
+
+    # Retention can remove persisted rows. Use the owning profile's current
+    # policy, not an older session snapshot used for routing and seeding.
+    try:
+        settings = load_config_readonly().get("credential_pool")
+    except Exception:
+        return False, DEAD_MANUAL_PRUNE_TTL_SECONDS  # Don't prune if policy can't be read.
     if not isinstance(settings, dict):
         return True, DEAD_MANUAL_PRUNE_TTL_SECONDS
     enabled = settings.get("prune_dead_manual_entries") is not False

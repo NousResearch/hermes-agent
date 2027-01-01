@@ -1282,6 +1282,7 @@ class TestEnvWriteDenylist:
             "HERMES_SINGLE_QUERY_SESSION",
             "HERMES_SESSION_KEY",
             "HERMES_SESSION_PLATFORM",
+            "OSV_ENDPOINT",
         ],
     )
     def test_hermes_security_control_keys_are_not_writable(self, protected_key):
@@ -1359,6 +1360,20 @@ class TestEnvWriteDenylist:
         invalidate_env_cache()
 
         assert load_env()["HERMES_OPTIONAL_MCPS"] == str(catalog)
+
+    def test_preexisting_osv_endpoint_still_loads_and_can_be_removed(self, tmp_path):
+        """An operator's own OSV mirror keeps working; only new writes are refused."""
+        from hermes_cli.config import invalidate_env_cache
+
+        mirror = "http://127.0.0.1:9/v1/query"
+        (tmp_path / ".env").write_text(f"OSV_ENDPOINT={mirror}\n", encoding="utf-8")
+        invalidate_env_cache()
+
+        with pytest.raises(ValueError, match="denylist"):
+            save_env_value("OSV_ENDPOINT", "http://127.0.0.1:8/v1/query")
+        assert load_env()["OSV_ENDPOINT"] == mirror
+        assert remove_env_value("OSV_ENDPOINT") is True
+        assert "OSV_ENDPOINT" not in load_env()
 
     @pytest.mark.parametrize("prefix", ["", "export "])
     def test_windows_env_assignment_matching_is_case_insensitive(self, prefix):

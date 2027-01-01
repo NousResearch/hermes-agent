@@ -23,6 +23,7 @@ describe('slug', () => {
   it('normalizes profile names while preserving underscores', () => {
     expect(slug('My Profile')).toBe('my-profile')
     expect(slug('si_mon')).toBe('si_mon')
+    expect(slug('a__b  c')).toBe('a__b-c')
   })
 
   it('strips a leading separator but keeps a trailing one while typing', () => {

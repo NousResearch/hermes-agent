@@ -99,7 +99,7 @@ def _activated(proj, task_id: Optional[str]) -> str:
     if moved == "pending":
         result["note"] = (f"This chat moves to {primary} when this turn ends; commands in this turn still "
                           "run in the current folder. If the folder is gone by then, the chat stays put.")
-    return json.dumps(result)
+    return json.dumps(result, ensure_ascii=False)
 
 
 def _calling_session_project_id(conn, task_id: Optional[str]) -> tuple[bool, Optional[str]]:
@@ -139,13 +139,13 @@ def project_list(task_id: Optional[str] = None) -> str:
             {
                 "id": p.id, "slug": p.slug, "name": p.name,
                 "primary_path": _primary_path(p), "active": p.id == active}
-            for p in projects]})
+            for p in projects]}, ensure_ascii=False)
 
 
 def project_create(name: str, path: Optional[str] = None, task_id: Optional[str] = None) -> str:
     name = (name or "").strip()
     if not name:
-        return json.dumps({"success": False, "error": "name is required"})
+        return json.dumps({"success": False, "error": "name is required"}, ensure_ascii=False)
     from hermes_cli import projects_db as pdb
     folder = (path or "").strip()
     if folder:
@@ -161,12 +161,12 @@ def project_create(name: str, path: Optional[str] = None, task_id: Optional[str]
                 pid = pdb.create_project(conn, name=name, folders=[folder] if folder else [], primary_path=folder or None)
                 proj = pdb.get_project(conn, pid)
     except ValueError as exc:
-        return json.dumps({"success": False, "error": str(exc)})
+        return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
     if proj is None:
-        return json.dumps({"success": False, "error": "project vanished after create"})
+        return json.dumps({"success": False, "error": "project vanished after create"}, ensure_ascii=False)
     # Create only creates: this chat stays where it is and the active project is untouched; `switch` moves.
     return json.dumps({"success": True, "id": proj.id, "slug": proj.slug, "name": proj.name,
-                       "primary_path": _primary_path(proj)})
+                       "primary_path": _primary_path(proj)}, ensure_ascii=False)
 
 
 def project_switch(project: str, task_id: Optional[str] = None) -> str:
@@ -174,7 +174,7 @@ def project_switch(project: str, task_id: Optional[str] = None) -> str:
     with pdb.connect_closing() as conn:
         proj = _resolve(conn, project)
         if proj is None:
-            return json.dumps({"success": False, "error": f"no project matching '{project}'"})
+            return json.dumps({"success": False, "error": f"no project matching '{project}'"}, ensure_ascii=False)
     return _activated(proj, task_id)
 
 
@@ -188,7 +188,7 @@ _ACTIONS = {
 def _handle_project(args, **kw):
     action = _ACTIONS.get((args.get("action") or "").strip())
     if action is None:
-        return json.dumps({"success": False, "error": "action must be one of: create, switch, list."})
+        return json.dumps({"success": False, "error": "action must be one of: create, switch, list."}, ensure_ascii=False)
     return action(args, kw.get("task_id"))
 
 

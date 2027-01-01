@@ -25,6 +25,7 @@ from typing import Any, Dict, List, NamedTuple, Optional
 
 from agent.compaction.stubs import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
 from agent.message_metadata import stamp_message_timestamp
+from agent.message_sanitization import _sanitize_surrogates
 from agent.redact_secret_sources import redact_secret_source_values
 from agent.redaction.tool_results import mask_key_shapes
 from tools.builtin.files.v4a import PatchShape, patch_shape
@@ -601,11 +602,12 @@ def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _redact_secret_source_content(content: Any, *, key_shapes: bool = False) -> Any:
-    """Scrub applied secret-source values from a result's text before it becomes provider context:
+    """Scrub applied secret-source values and lone surrogates from a result's text before it becomes provider context:
     not every tool runs its output through ``redact_sensitive_text`` (MCP, web, plugin tools).
     ``key_shapes`` also masks known key formats there (``agent/redaction/tool_results.py``)."""
     def scrub(text: str) -> str:
-        text = redact_secret_source_values(text)
+        # A literal half surrogate pair (from a window title or chat name) fails every later UTF-8 request.
+        text = _sanitize_surrogates(redact_secret_source_values(text))
         return mask_key_shapes(text) if key_shapes else text
 
     if isinstance(content, str):

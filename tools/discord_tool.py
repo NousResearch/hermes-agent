@@ -228,7 +228,7 @@ def _reset_capability_cache() -> None:
 
 # ── action implementations ───────────────────────────────────────────────────
 def _listing(key: str, items: list[dict[str, Any]]) -> str:
-    return json.dumps({key: items, "count": len(items)})
+    return json.dumps({key: items, "count": len(items)}, ensure_ascii=False)
 
 
 def _member_summary(m: dict[str, Any], *, full: bool) -> dict[str, Any]:
@@ -284,7 +284,7 @@ def _server_info(token: str, guild_id: str, **_kwargs: Any) -> str:
         "owner_id": g.get("owner_id"), "member_count": g.get("approximate_member_count"),
         "online_count": g.get("approximate_presence_count"), "features": g.get("features", []),
         "premium_tier": g.get("premium_tier"), "premium_subscription_count": g.get("premium_subscription_count"),
-        "verification_level": g.get("verification_level")})
+        "verification_level": g.get("verification_level")}, ensure_ascii=False)
 
 
 def _list_channels(token: str, guild_id: str, **_kwargs: Any) -> str:
@@ -304,7 +304,7 @@ def _list_channels(token: str, guild_id: str, **_kwargs: Any) -> str:
         group.sort(key=lambda c: c["position"])
     result: list[dict[str, Any]] = [{"category": None, "channels": groups[None]}] if groups[None] else []
     result += [{"category": {"id": c["id"], "name": c["name"]}, "channels": groups[c["id"]]} for c in cats]
-    return json.dumps({"channel_groups": result, "total_channels": sum(len(g["channels"]) for g in result)})
+    return json.dumps({"channel_groups": result, "total_channels": sum(len(g["channels"]) for g in result)}, ensure_ascii=False)
 
 
 def _channel_info(token: str, channel_id: str, **_kwargs: Any) -> str:
@@ -314,7 +314,7 @@ def _channel_info(token: str, channel_id: str, **_kwargs: Any) -> str:
         "id": ch["id"], "name": ch.get("name"), "type": _channel_type_name(ch["type"]),
         "guild_id": ch.get("guild_id"), "topic": ch.get("topic"), "nsfw": ch.get("nsfw", False),
         "position": ch.get("position"), "parent_id": ch.get("parent_id"),
-        "rate_limit_per_user": ch.get("rate_limit_per_user", 0), "last_message_id": ch.get("last_message_id")})
+        "rate_limit_per_user": ch.get("rate_limit_per_user", 0), "last_message_id": ch.get("last_message_id")}, ensure_ascii=False)
 
 
 def _list_roles(token: str, guild_id: str, **_kwargs: Any) -> str:
@@ -334,7 +334,7 @@ def _member_info(token: str, guild_id: str, user_id: str, **_kwargs: Any) -> str
     _validate_snowflake(guild_id, "guild_id")
     _validate_snowflake(user_id, "user_id")
     m = _discord_request("GET", f"/guilds/{guild_id}/members/{user_id}", token)
-    return json.dumps(_member_summary(m, full=True))
+    return json.dumps(_member_summary(m, full=True), ensure_ascii=False)
 
 
 def _search_members(token: str, guild_id: str, query: str, limit: int = 20, **_kwargs: Any) -> str:
@@ -388,7 +388,7 @@ def _create_thread(
     else:
         body["type"] = 11  # PUBLIC_THREAD
     thread = _discord_request("POST", path, token, body=body)
-    return json.dumps({"success": True, "thread_id": thread["id"], "name": thread.get("name")})
+    return json.dumps({"success": True, "thread_id": thread["id"], "name": thread.get("name")}, ensure_ascii=False)
 
 
 def _mutation(method: str, path: str, message: str):
@@ -399,7 +399,7 @@ def _mutation(method: str, path: str, message: str):
         for field in path_id_fields:
             _validate_snowflake(kw[field], field)
         _discord_request(method, path.format(**kw), token)
-        return json.dumps({"success": True, "message": message.format(**kw)})
+        return json.dumps({"success": True, "message": message.format(**kw)}, ensure_ascii=False)
     return _action
 
 

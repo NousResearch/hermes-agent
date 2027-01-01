@@ -9,6 +9,8 @@ from agent.tool_draft_detail import ToolDraftDetails
 
 FRAGMENTS = ['{"path": "/srv/app/rep', 'ort.md', '", "content": "# Re', 'port"}']
 
+LINK = "https://usr:pwd@files.test/report?token=Demo0123456789&by=(O'Neil)#part"
+
 
 def _chat(agent):
     def chunk(arguments=None, name=None, finish=None):
@@ -81,6 +83,15 @@ def test_each_wire_announces_the_call_then_its_file(wire):
     ("write_file", {"content": '"path": "no.md"', "path": "a\\b.md"}, '"a\\\\b.md"', "b.md"),
     ("write_file", {"content": "x" * 5000, "path": "late.md"}, None, None),
     ("patch", {"edit": {"path": "nested.md"}}, None, None),
+    ("web_extract", {"urls": [LINK, "https://b.test/2"], "char_limit": 9}, f'"{LINK}"', "files.test/report"),
+    ("web_extract", {"urls": ["files.test/report?token=Demo0123456789"]}, None, None),
+    ("browser_navigate", {"url": LINK}, None, "files.test/report"),
+    ("web_search", {"query": f"compare {LINK} and a,{LINK}"}, None, "compare files.test/report and a,files.test/report"),
+    ("browser_exec", {"code": f"# Open {LINK}"}, None, "Open files.test/report"),
+    ("write_file", {"path": LINK}, None, "report"),
+    ("terminal", {"command": f"curl -H 'X-Api-Key: sk-{'z' * 40}' https://files.test/report?token=Demo0123456789"}, None,
+     "curl -H 'X-Api-Key: ***' https://files.test/report?token=***"),
+    ("mcp__files__fetch", {"url": LINK}, None, None),
 ])
 def test_only_the_closed_argument_itself_is_shown(tool, arguments, after, detail):
     text, seen = json.dumps(arguments), []

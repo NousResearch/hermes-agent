@@ -6,11 +6,14 @@ A call's short argument (path, goal, query) is complete seconds before its long 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Hashable
 from pathlib import PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 from agent.display import _PRIMARY_ARGS, build_tool_preview
+from agent.redact import redact_sensitive_text
 
 # A call whose short argument has not closed by here leads with its long one; it keeps the plain label.
 _SCAN_CHARS = 4096
@@ -75,8 +78,29 @@ class _ArgumentScan:
         return text if wanted and text.strip() else None
 
 
+# One link up to the next space or the next link, quotes and brackets included: its query can hold those too.
+_SCHEME = r"[a-z][a-z0-9+.-]{0,15}://"
+_LINK_RE = re.compile(rf"{_SCHEME}(?:(?!{_SCHEME})\S)*", re.IGNORECASE)
+
+
+def _host_and_path(link: str) -> str:
+    """What a finished row shows of a link. Its user name, password, query and fragment can each grant access."""
+    try:
+        url = urlsplit(link)
+        return f"{url.hostname or ''}{url.path if url.path != '/' else ''}"
+    except ValueError:
+        return ""
+
+
 def _detail(tool: str, argument: str, value: str) -> str:
-    """The finished row's preview of this one argument; a file is named by its last path part."""
+    """The finished row's preview of this one argument, with links cut to host and path and secrets masked
+    before the preview is shortened; a file is named by its last path part."""
+    if argument in ("url", "urls") and not re.match(r"https?://", value.strip(), re.IGNORECASE):
+        return ""  # the finished row names no target either
+    if tool != "terminal":  # its finished row shows the command as written
+        value = _LINK_RE.sub(lambda link: _host_and_path(link.group()), value)
+    value = redact_sensitive_text(value, force=True, command=tool == "terminal", redact_url_credentials=True,
+                                  keep_phone_numbers=True)
     if argument == "path":
         value = PurePosixPath(value.replace("\\", "/")).name or value
     return build_tool_preview(tool, {argument: value}, max_len=_PREVIEW_CHARS) or ""

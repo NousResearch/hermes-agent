@@ -47,6 +47,8 @@ export type MachineVersion =
       blocker?: DesktopMachineUpdateBlocker
       /** This device's answer came from the app's own updater, so its update is the app's. */
       viaApp?: true
+      /** That update did not start last time and was rolled back: only the machine's own Update tries it again. */
+      failedStart?: true
     }
 
 export type KnownMachineVersion = Extract<MachineVersion, { state: 'known' }>
@@ -78,7 +80,8 @@ export function machineVersionFrom(status: DesktopUpdateStatus, cloud: boolean):
     current: cleanVersion(status.currentVersion),
     state: 'known',
     target: behind ? cleanVersion(status.latestTag ?? status.sourceVersion) : null,
-    updatable: !cloud && status.supported !== false
+    updatable: !cloud && status.supported !== false,
+    ...(status.failedStart ? { failedStart: true } : {})
   }
 }
 
@@ -412,7 +415,8 @@ export interface MachineBehind {
   target: null | string
 }
 
-/** The machines an update is waiting on that the app can update (Hermes Cloud updates its own). */
+/** The machines an update is waiting on that the app can update (Hermes Cloud updates its own), but for one
+ *  whose update did not start: that is not offered unasked. */
 export const $machinesBehind = computed([$machineVersions, $connectionsRegistry], (versions, registry) =>
   (registry?.connections ?? []).flatMap((row): MachineBehind[] => {
     if (isAgentToolsOnlyConnection(row)) {
@@ -421,7 +425,7 @@ export const $machinesBehind = computed([$machineVersions, $connectionsRegistry]
 
     const version = versions[row.id]
 
-    return version?.state === 'known' && version.behind && version.updatable
+    return version?.state === 'known' && version.behind && version.updatable && !version.failedStart
       ? [{ current: version.current, id: row.id, label: row.label, target: version.target }]
       : []
   })
@@ -430,8 +434,8 @@ export const $machinesBehind = computed([$machineVersions, $connectionsRegistry]
 export interface UpdateAllPlan {
   /** Every saved machine, with the version the dialog names for it. */
   rows: { connection: DesktopRegistryConnection; version: MachineVersion | undefined }[]
-  /** The ones it updates: behind, and updatable from the app (never a Hermes Cloud one, or an SSH
-   *  one the updater refuses). An
+  /** The ones it updates: behind, and updatable from the app (never a Hermes Cloud one, an SSH
+   *  one the updater refuses, or one whose update did not start last time). An
    *  up-to-date machine is skipped, and one that could not be checked is left as is. */
   run: DesktopRegistryConnection[]
 }
@@ -449,7 +453,12 @@ export function updateAllPlan(
   return {
     rows,
     run: rows.flatMap(({ connection, version }) =>
-      version?.state === 'known' && version.behind && version.updatable && !version.blocker && !isCloudMachineRow(connection)
+      version?.state === 'known' &&
+      version.behind &&
+      version.updatable &&
+      !version.blocker &&
+      !version.failedStart &&
+      !isCloudMachineRow(connection)
         ? [connection]
         : []
     )

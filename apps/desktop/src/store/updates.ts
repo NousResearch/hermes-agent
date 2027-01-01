@@ -588,7 +588,8 @@ export function startActiveUpdate(target?: UpdateTarget): void {
  * handle "already current" — open the overlay for the active target and let its
  * check answer, and only apply when there's something to install. On
  * multi-target installs an update waiting on EITHER the client or the backend
- * triggers the everything-flow.
+ * triggers the everything-flow. A version that did not start last time is never
+ * installed from here: Updates still offers it.
  */
 export function requestActiveUpdate(): void {
   if (cloudOwnsUpdates(activeUpdateTarget())) {
@@ -600,8 +601,7 @@ export function requestActiveUpdate(): void {
     const backendStatus = cloudOwnsUpdates('backend') ? null : $backendUpdateStatus.get()
 
     const anyBehind =
-      (clientStatus?.behind ?? 0) > 0 ||
-      clientStatus?.updateAvailable ||
+      (!clientStatus?.failedStart && ((clientStatus?.behind ?? 0) > 0 || clientStatus?.updateAvailable)) ||
       (backendStatus?.behind ?? 0) > 0 ||
       backendStatus?.updateAvailable
 
@@ -615,7 +615,7 @@ export function requestActiveUpdate(): void {
   const target = activeUpdateTarget()
   const status = target === 'backend' ? $backendUpdateStatus.get() : $updateStatus.get()
 
-  if ((status?.behind ?? 0) > 0 || status?.updateAvailable) {
+  if (!status?.failedStart && ((status?.behind ?? 0) > 0 || status?.updateAvailable)) {
     startActiveUpdate(target)
 
     return
@@ -1796,9 +1796,10 @@ async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<vo
     //    leave the app stale — the exact failure this flow exists to prevent.
     //    `checkUpdates()` resolves with an error-status rather than rejecting,
     //    so fall back to the pre-flow snapshot when the live check can't answer.
+    //    A version that did not start is only tried again when the user asks for it.
     const clientStatus = await resolveEverythingClientStatus(cachedClientStatus, saveGenAtStart)
 
-    if ((clientStatus?.behind ?? 0) > 0 || clientStatus?.updateAvailable) {
+    if (!clientStatus?.failedStart && ((clientStatus?.behind ?? 0) > 0 || clientStatus?.updateAvailable)) {
       $updateOverlayTarget.set('client')
       $updateOverlayOpen.set(true)
       await applyUpdates()

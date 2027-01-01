@@ -1,6 +1,9 @@
 """Sender authentication for the email gateway."""
 
+import base64
+import binascii
 import logging
+import quopri
 import re
 import string
 from dataclasses import dataclass
@@ -92,6 +95,7 @@ _POOL = re.compile(r"([a-zA-Z][a-zA-Z0-9._-]*)\{([0-9]{1,6})\.\.([0-9]{1,6})\}([
 _MAX_PINS = 1024
 _MAX_PIN_LENGTH = 1024
 _MAX_FIELDS = 8
+_WORD = re.compile(r"=\?(?:utf-8|us-ascii)\?([bq])\?([!-~]+)\?=", re.ASCII | re.IGNORECASE)
 
 
 def parse_receiver_ids(value: object) -> frozenset[str]:
@@ -155,6 +159,7 @@ def parse_receiver_ids(value: object) -> frozenset[str]:
 class ReceiverPolicy:
     """Optional capabilities scoped to a subset of the account's exact pins."""
     split: frozenset[str] = frozenset()
+    encoded: frozenset[str] = frozenset()
 
     @classmethod
     def from_config(cls, extra: dict, pins: frozenset[str]) -> "ReceiverPolicy":
@@ -162,6 +167,12 @@ class ReceiverPolicy:
             raw = extra.get(key)
             if not raw:
                 return frozenset()
+            if key == "allow_encoded_auth_results":
+                if raw is True:
+                    return pins
+                if not isinstance(raw, list):
+                    logger.warning("[Email] Expected a boolean or receiver list for %s", key)
+                    return frozenset()
             ids = parse_receiver_ids(raw)
             if ids and ids <= pins:
                 return ids
@@ -170,6 +181,7 @@ class ReceiverPolicy:
 
         return cls(
             split=select("split_authserv_ids"),
+            encoded=select("allow_encoded_auth_results"),
         )
 
     def needs_wire_order(self, msg: Message) -> bool:
@@ -182,16 +194,46 @@ class ReceiverPolicy:
         # Filtering can hide a boundary, but a visible boundary is conclusive.
         if first is None or name.lower() != "authentication-results":
             return False
-        head = _parse_stamp(str(first))
+        head = _parse_stamp(str(first), self.encoded)
         if not head or head[0] not in self.split:
             return False
-        second = _parse_stamp(str(raw))
+        second = _parse_stamp(str(raw), self.encoded)
         return second is None or second[0] == head[0]
 
 
-def _parse_stamp(raw: str) -> list[str] | None:
+def _decode_stamp(text: str) -> Optional[str]:
+    """Decode a wholly encoded stamp once. Never decode fragments inside cleartext."""
+    parts = []
+    for word in text.split():
+        match = _WORD.fullmatch(word)
+        if not match or len(word) > 75:
+            return None
+        encoding, payload = match.groups()
+        if "?" in payload:
+            return None
+        if encoding.lower() == "b":
+            try:
+                part = base64.b64decode(payload, validate=True)
+            except binascii.Error:
+                return None
+        else:
+            if re.search(r"=(?![0-9a-fA-F]{2})", payload):
+                return None
+            part = quopri.decodestring(payload, header=True)
+        if any(c < 32 or c > 126 for c in part):
+            return None
+        parts.append(part.decode("ascii"))
+    return "".join(parts)
+
+
+def _parse_stamp(raw: str, encoded_ids: frozenset[str]) -> list[str] | None:
     # Unfold continuation lines without merging distinct spaces inside quoted IDs.
     stamp = re.sub(r"\r?\n(?=[ \t])", "", raw).strip()
+    encoded = stamp.startswith("=?")
+    if encoded:
+        if not encoded_ids or (decoded := _decode_stamp(stamp)) is None:
+            return None
+        stamp = decoded
     clauses = _ar_clauses(stamp)
     if not clauses or not clauses[0].isascii():
         return None
@@ -201,6 +243,8 @@ def _parse_stamp(raw: str) -> list[str] | None:
         clauses[0] = f"{versioned[1]} {versioned[2]}".lower()
     else:
         clauses[0] = clauses[0].strip().lower()
+    if encoded and clauses[0] not in encoded_ids:
+        return None
     return clauses
 
 
@@ -219,7 +263,7 @@ def _verify_sender_authentication(
     pins = parse_receiver_ids(authserv_id) if isinstance(authserv_id, str) else authserv_id
     if not pins:
         return False, _MISSING_AUTHSERV_REASON
-    head = _parse_stamp(str(top))
+    head = _parse_stamp(str(top), policy.encoded)
     if not head:
         return False, "invalid or unsupported Authentication-Results"
     receiver, *clauses = head
@@ -232,7 +276,7 @@ def _verify_sender_authentication(
         for index, (name, raw) in enumerate(fields, 2):
             if name.lower() != "authentication-results":
                 break
-            following = _parse_stamp(str(raw))
+            following = _parse_stamp(str(raw), policy.encoded)
             if not following:
                 return False, "invalid split Authentication-Results"
             if following[0] != receiver:
@@ -245,7 +289,7 @@ def _verify_sender_authentication(
         # Diagnostic only. Never use a later field to authorize the sender.
         name, raw = next(fields, ("", ""))
         if name.lower() == "authentication-results":
-            other = _parse_stamp(str(raw))
+            other = _parse_stamp(str(raw), policy.encoded)
             if other and other[0] == receiver:
                 return False, "repeated receiver fields; review split_authserv_ids and inbound header stripping"
     return result

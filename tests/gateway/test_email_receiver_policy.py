@@ -1,5 +1,6 @@
 """Offline delivery through the email adapter's raw message parser and sender gate."""
 
+from base64 import b64encode
 from email.parser import BytesHeaderParser
 
 import pytest
@@ -309,6 +310,7 @@ def test_split_preflight_preserves_header_boundaries_and_rejects_before_body(mon
     ("different", 1, True, False),
     ("visible", 1, False, True),
     ("adjacent", 2, True, False),
+    ("encoded", 2, True, False),
     ("separated", 2, False, True),
     ("oversize", 2, False, False),
     ("missing", 2, False, False),
@@ -324,6 +326,7 @@ def test_receiver_preflight(mode, expected_fetches, accepted, consumed, pins):
 
     adapter = EmailAdapter(PlatformConfig(enabled=True, extra={
         "authserv_id": pins, "split_authserv_ids": ["split.test"],
+        "allow_encoded_auth_results": ["split.test"],
     }))
     first = b"Authentication-Results: split.test; spf=none\r\n"
     last = b"Authentication-Results: split.test; dkim=pass header.d=example.com\r\n"
@@ -333,6 +336,8 @@ def test_receiver_preflight(mode, expected_fetches, accepted, consumed, pins):
         first = b"Authentication-Results: plain.test; dmarc=pass\r\n"
     elif mode == "single":
         first = b""
+    elif mode == "encoded":
+        first = b"Authentication-Results: =?UTF-8?Q?split.test=3B_spf=3Dnone?=\r\n"
     prefix = b"From: user@example.com\r\n" + first
     if mode == "different":
         prefix = prefix.replace(b"spf=none", b"dmarc=pass")
@@ -403,6 +408,48 @@ def test_rotating_zero_padded_receivers(deliver, host):
     assert deliver(*fields, authserv_id=pool, split_authserv_ids=pool)[0]
     for unexpected in ("2", "002", "01", "11"):
         assert not deliver(f"stl-mx-{unexpected}.example.net; dmarc=pass", authserv_id=pool)[0]
+
+
+def test_wholly_encoded_receiver_stamp_requires_explicit_opt_in(deliver):
+    # Post.lu (#133811). Adjacent encoded words concatenate without folding whitespace.
+    q = "=?utf-8?Q?mx.test=3B_spf=3Dpass_?=\r\n =?utf-8?Q?smtp.mail=3Duser=40example.com?="
+    b = "=?US-ASCII?B?" + b64encode(b"mx.test; dkim=pass header.i=@example.com").decode() + "?="
+    for field in (q, b):
+        assert not deliver(field)[0]
+        assert not deliver(field, allow_encoded_auth_results="false")[0]
+        assert deliver(field, allow_encoded_auth_results=True)[0]
+        assert not deliver(field, authserv_id="other.test", allow_encoded_auth_results=True)[0]
+
+
+def test_encodings_and_multiple_relays_compose_without_combining_fields(deliver):
+    policy = {"authserv_id": ["backup.test", "mx.test"], "allow_encoded_auth_results": True}
+    field = "=?UTF-8?Q?backup.test=3B_dkim=3Dpass_header.i=3D=40example.com?="
+    assert deliver(field, **policy)[0]
+    assert not deliver("mx.test; dkim=none", field, **policy)[0]
+    assert not deliver(field, authserv_id="mx.test", allow_encoded_auth_results=True)[0]
+
+
+@pytest.mark.parametrize("field", [
+    "mx.test; =?utf-8?Q?dmarc=3Dpass?=",
+    "=?utf-8?Q?mx.test=3B_?= dmarc=pass",
+    "=?utf-8?B?%%%?=",
+    "=?utf-8?Q?mx.test=3B_dmarc=3Dpass=0A?=",
+    "=?utf-8?Q?mx.test=3B_dmarc=3Dpass=XY?=",
+    "=?unknown?Q?mx.test=3B_dmarc=3Dpass?=",
+])
+def test_decoding_is_atomic_and_never_retries_a_lower_field(deliver, field):
+    assert not deliver(field, "mx.test; dmarc=pass", allow_encoded_auth_results=True)[0]
+
+
+@pytest.mark.parametrize("selection, expected", [
+    (["mx.test"], True), (["other.test"], False), (["mx.test", "unknown.test"], False),
+    ("mx.test", False), (False, False), (True, True),
+])
+def test_encoded_policy_is_scoped_to_the_decoded_receiver(deliver, selection, expected):
+    field = "=?UTF-8?Q?mx.test=3B_dkim=3Dpass_header.i=3D=40example.com?="
+    policy = dict(authserv_id=["mx.test", "other.test"], allow_encoded_auth_results=selection)
+    assert deliver(field, **policy)[0] is expected
+    assert deliver("mx.test; dmarc=pass", **policy)[0]
 
 
 @pytest.mark.parametrize("language", ["en", "zh-Hans"])

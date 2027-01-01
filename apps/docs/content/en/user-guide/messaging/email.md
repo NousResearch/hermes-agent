@@ -214,6 +214,8 @@ platforms:
 
 To expand numbered hosts at startup, use an explicit YAML range entry, for example `authserv_id: [{range: "mx{02..10}.example.net"}]`. Use the same entry in `split_authserv_ids` only when the receiver supports split results. A plain string never expands. Use at most six digits per endpoint and equal widths for padded ranges. Each list expands to at most 1,024 names.
 
+**Encoded results.** Leave `platforms.email.allow_encoded_auth_results` off unless the receiver writes a wholly encoded field and removes inbound copies in both plain and encoded form. Set this option to a YAML list of pinned receiver IDs to enable decoding only for those receivers. Boolean `true` enables it for every pinned receiver. Hermes decodes a complete sequence of RFC 2047 Q or B words labeled UTF-8 or US-ASCII once, accepts printable ASCII output only, and still checks the receiver ID. It never decodes embedded fragments.
+
 If the receiver supplies no usable result, ask the administrator to publish a verified stamp. A DKIM signature alone is insufficient. Disabling authentication trusts an unverified From address for replies and session identity.
 
 :::warning

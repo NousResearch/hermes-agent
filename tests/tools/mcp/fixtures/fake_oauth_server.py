@@ -33,6 +33,9 @@ class OAuthServerConfig:
     refresh_grant: bool = True  # list the refresh_token grant in the server metadata
     form_encoded_by_default: bool = False  # as GitHub: JSON only for a request that accepts application/json
     serve_metadata: bool = True  # answer the authorization-server metadata URLs, else 404
+    secret_methods: list[str] | None = None  # listed in the metadata; the first is the only one accepted
+    refuses_loopback_ip: bool = False  # registers localhost callbacks only
+    drops_code_exchange: bool = False  # closes the connection instead of answering it
     requests: list[dict[str, Any]] = field(default_factory=list)
     _device_poll_count: int = 0
     _refresh_count: int = 0
@@ -110,6 +113,8 @@ class RunningFakeOAuthServer:
                     }
                     if not parent.config.refresh_grant:
                         doc["grant_types_supported"].remove("refresh_token")
+                    if parent.config.secret_methods:
+                        doc["token_endpoint_auth_methods_supported"] = parent.config.secret_methods
                     if parent.config.scopes_supported is not None:
                         doc["scopes_supported"] = parent.config.scopes_supported
                     if parent.config.advertise_device_endpoint:
@@ -165,6 +170,9 @@ class RunningFakeOAuthServer:
                     if parent.config.refuses_refresh_grant and "refresh_token" in parsed.get("grant_types", []):
                         self._send(400, {"error": "invalid_client_metadata"})
                         return
+                    if parent.config.refuses_loopback_ip and "//127.0.0.1" in parsed["redirect_uris"][0]:
+                        self._send(400, {"error": "invalid_redirect_uri"})
+                        return
                     self._send(201, {
                         "client_id": parent.config.client_id,
                         "client_name": parsed.get("client_name", "Hermes"),
@@ -188,6 +196,13 @@ class RunningFakeOAuthServer:
 
                 if path == "/token":
                     grant = parsed.get("grant_type", "")
+                    sent_as = "client_secret_post" if "client_secret" in parsed else "client_secret_basic"
+                    if parent.config.secret_methods and sent_as != parent.config.secret_methods[0]:
+                        self._send(401, {"error": "invalid_client"})
+                        return
+                    if parent.config.drops_code_exchange and grant == "authorization_code":
+                        self.close_connection = True
+                        return
                     if grant == "authorization_code":
                         granted = parent.config.granted_scope
                         self._send(200, {

@@ -1,11 +1,12 @@
-"""Sign-in at servers that refuse the refresh_token grant, or whose authorization-server metadata only the
-MCP host publishes. Real loopback servers and the sign-in the dashboard and desktop app run."""
+"""Sign-in at servers that refuse the refresh_token grant, the 127.0.0.1 callback or the client secret in the
+request body, or whose authorization-server metadata only the MCP host publishes. Real loopback servers and the sign-in the dashboard and desktop app run."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -41,8 +42,8 @@ def _servers(**config):
         yield mcp_srv, oauth_srv
 
 
-def _sign_in(home, mcp_srv) -> dict:
-    started = start_flow(str(home.path), "srv", {"url": mcp_srv.url, "auth": "oauth"},
+def _sign_in(home, mcp_srv, oauth=None) -> dict:
+    started = start_flow(str(home.path), "srv", {"url": mcp_srv.url, "auth": "oauth", "oauth": oauth or {}},
                          reconnect_live=False, persist_config=False, url_timeout=15.0)
     assert httpx.get(started["auth_url"], follow_redirects=True).status_code == 200
     wait_until(lambda: poll_flow(started["session_id"], "srv").get("status") in ("approved", "error"),
@@ -124,3 +125,39 @@ def test_an_unreachable_sign_in_server_is_not_replaced_by_the_mcp_hosts_copy(her
         mcp_srv2.faults.well_known = {**mcp_srv.faults.well_known, "oauth-protected-resource": {
             "resource": mcp_srv2.url, "authorization_servers": [issuer]}}
         assert _metadata_found_before_a_refresh(mcp_srv2, issuer) is None
+
+
+@pytest.mark.parametrize("server, oauth, callbacks", [
+    ({"secret_methods": ["client_secret_basic"]}, {"client_id": "own", "client_secret": "s3"}, []),
+    ({"secret_methods": ["client_secret_post", "client_secret_basic"]}, {"client_id": "own", "client_secret": "s3"}, []),
+    ({"refuses_loopback_ip": True}, {}, ["127.0.0.1", "localhost"]),
+    ({}, {}, ["127.0.0.1"]),
+])
+def test_sign_in_and_its_renewal_follow_what_the_server_accepts(hermes_home, server, oauth, callbacks) -> None:
+    with _servers(**server) as (mcp_srv, oauth_srv):
+        assert _sign_in(hermes_home, mcp_srv, oauth)["status"] == "approved"
+        sent = {path: [r["body"] for r in oauth_srv.config.requests if r["path"] == path]
+                for path in ("/register", "/authorize", "/token")}
+        assert [urlsplit(body["redirect_uris"][0]).hostname for body in sent["/register"]] == callbacks
+        used = sent["/authorize"][0]["redirect_uri"]
+        assert sent["/token"][0]["redirect_uri"] == used
+        assert urlsplit(used).hostname == (callbacks or ["127.0.0.1"])[-1]
+
+        async def renew():  # as a restarted process does: from the files and the config alone
+            get_manager().evict("srv")
+            provider = get_manager().get_or_build_provider("srv", mcp_srv.url, oauth)
+            await provider._initialize()
+            async with httpx.AsyncClient() as client:
+                request = await provider._refresh_token()
+                await provider._hermes_release_refresh_fence()
+                return await client.post(str(request.url), content=request.content, headers=dict(request.headers))
+        assert asyncio.run(renew()).status_code == 200
+
+
+def test_a_lost_code_exchange_ends_the_sign_in_with_its_own_error(hermes_home) -> None:
+    """The code is used up: a second sign-in page only led to "callback port is already in use"."""
+    with _servers(drops_code_exchange=True) as (mcp_srv, oauth_srv):
+        ended = _sign_in(hermes_home, mcp_srv)
+        assert ended["status"] == "error"
+        assert oauth_srv.issuer in ended["error_message"]
+        assert [r["path"] for r in oauth_srv.config.requests].count("/token") == 1

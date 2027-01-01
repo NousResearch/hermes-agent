@@ -303,4 +303,16 @@ describe('a turn that starts ahead of a message sent here', () => {
 
     expect(chat.shown()).toEqual(['Answer, continued', 'Mine'])
   })
+
+  it('records how long a stopped hidden turn ran', async () => {
+    const chat = await sentAndWaiting()
+
+    chat.listed({ display_kind: 'hidden', input_id: 'peer-hidden' })
+    chat.turn('message.start', { turn_id: 't2' })
+    chat.turn('message.interim', { text: 'Draft' })
+    await chat.h.cancelRun()
+
+    expect(chat.shown()).toEqual(['Draft', 'Mine'])
+    expect(chat.h.state().messages[2].durationS).toBeGreaterThan(0)
+  })
 })

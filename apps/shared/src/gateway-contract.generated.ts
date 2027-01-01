@@ -2239,6 +2239,25 @@ export interface BotDeliveryRow {
   error?: string | null
 }
 export type BotDeliveryState = 'queued' | 'claimed' | 'working' | 'waiting_on_you' | 'failed'
+/** Fetch the current Hermes Mail workspace view for the signed-in user. */
+export interface HermesMailStatusParams {
+  profile?: string | null
+}
+/** Response from ``hermes_mail.status`` or ``hermes_mail.control``. */
+export interface HermesMailControlResult {
+  available: boolean
+  view?: Record<string, unknown> | null
+  links?: Record<string, unknown> | null
+  expires_at?: string | null
+  sync_state?: Record<string, unknown> | null
+  error_code?: string | null
+  error_message?: string | null
+}
+/** Dispatch a typed Hermes Mail control action on behalf of the signed-in user. */
+export interface HermesMailControlParams {
+  profile?: string | null
+  action: Record<string, unknown>
+}
 export interface I18nLanguagesResult {
   languages: LanguageOption[]
 }
@@ -7568,6 +7587,10 @@ export interface RpcMethods {
   'handoff.request': { params: HandoffRequestParams; result: HandoffRequestResult }
   /** Poll the handoff row for this session. */
   'handoff.state': { params: HandoffStateParams; result: HandoffStateResult }
+  /** Run a human-initiated Hermes Mail action (claim, settings, approve/discard, release/block, compose, calendar, trust codes). */
+  'hermes_mail.control': { params: HermesMailControlParams; result: HermesMailControlResult }
+  /** Read the signed-in user's Hermes Mail status, inboxes, approvals, held mail, and claimability. */
+  'hermes_mail.status': { params: HermesMailStatusParams; result: HermesMailControlResult }
   /** Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog. */
   'i18n.catalog': { params: I18nCatalogParams; result: I18nCatalogResult }
   /** Every language some layer supplies (bundled ∪ user overlay ∪ plugin packs), en first. */
@@ -8035,6 +8058,8 @@ export const RPC_METHODS = [
   'handoff.fail',
   'handoff.request',
   'handoff.state',
+  'hermes_mail.control',
+  'hermes_mail.status',
   'i18n.catalog',
   'i18n.languages',
   'image.attach',

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import queue
 import re
@@ -22,6 +23,42 @@ from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAM
 from terminal_backends.local import served_model_cli_env
 
 MIN_CODEX_VERSION = (0, 125, 0)
+
+# Handshake budget for ``initialize``. A single cold start fits in 10s; several
+# workers starting together can pass it. ``agent.codex_app_server_initialize_timeout`` raises
+# the budget. Unset, non-numeric, non-positive, non-finite, or above
+# ``threading.TIMEOUT_MAX`` keeps 10s.
+_CODEX_INIT_TIMEOUT_DEFAULT = 10.0
+
+
+def _initialize_timeout() -> float:
+    """Seconds to wait for the app-server ``initialize`` reply.
+
+    Reads ``agent.codex_app_server_initialize_timeout``. A finite positive number no
+    larger than ``threading.TIMEOUT_MAX`` wins; anything else, including a failed
+    ordinary config read, keeps the 10s default.
+
+    ``ConfigBackendUnavailable`` is a ``SystemExit`` and is deliberately not caught
+    here: ``suppress(Exception)`` cannot swallow it, and serving the 10s default
+    instead of the selected backend's config is the silent failure that class
+    exists to prevent (``hermes_cli/config_backend.py``).
+    """
+    with contextlib.suppress(Exception):
+        from hermes_cli.config import load_config_readonly
+        agent_cfg = load_config_readonly().get("agent")
+        value = (
+            agent_cfg.get("codex_app_server_initialize_timeout")
+            if isinstance(agent_cfg, dict)
+            else None
+        )
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and 0 < float(value) <= threading.TIMEOUT_MAX
+        ):
+            return float(value)
+    return _CODEX_INIT_TIMEOUT_DEFAULT
 
 
 @dataclass
@@ -162,16 +199,22 @@ class CodexAppServerClient:
 
     def initialize(
         self, client_name: str = "hermes", client_title: str = "Hermes Agent",
-        client_version: str = "0.1", capabilities: Optional[dict] = None, timeout: float = 10.0,
+        client_version: str = "0.1", capabilities: Optional[dict] = None,
+        timeout: Optional[float] = None,
     ) -> dict:
-        """Send ``initialize`` + ``initialized``; return the server's InitializeResponse."""
+        """Send ``initialize`` + ``initialized``; return the server's InitializeResponse.
+
+        ``timeout=None`` reads ``agent.codex_app_server_initialize_timeout`` (default 10s).
+        An explicit timeout is used as given.
+        """
         if self._initialized:
             raise RuntimeError("already initialized")
         params = {
             "clientInfo": {"name": client_name, "title": client_title, "version": client_version},
             "capabilities": capabilities or {},
         }
-        result = self.request("initialize", params, timeout=timeout)
+        budget = _initialize_timeout() if timeout is None else timeout
+        result = self.request("initialize", params, timeout=budget)
         self.notify("initialized")
         self._initialized = True
         return result

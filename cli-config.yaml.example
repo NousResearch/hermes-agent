@@ -1355,6 +1355,12 @@ agent:
   # underneath this wrapper — this is the Hermes-level loop.
   # api_max_retries: 3
 
+  # Codex app-server initialize handshake budget (seconds). The app-server
+  # runtime waits this long for the initialize reply at startup. A single cold
+  # start fits in the 10s default; several workers starting together on a slow
+  # host can pass it. Non-positive or non-numeric values keep the default.
+  # codex_app_server_initialize_timeout: 10
+
   # zstd-compress requests to the official ChatGPT Codex endpoint on Python 3.14+,
   # like the official Codex client. The endpoint rejects some valid zstd bodies
   # with a bare HTTP 400; Hermes then resends that request once as plain JSON.

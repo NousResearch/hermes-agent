@@ -266,9 +266,11 @@ export function planLaunchSwitches(
 
 /** Apply {@link planLaunchSwitches} to the browser's command line, logging each switch. */
 export function applyLaunchSwitches(
-  commandLine: { appendSwitch(name: string, value?: string): void },
+  commandLine: Pick<Electron.CommandLine, 'appendSwitch' | 'getSwitchValue'>,
   cfg: DesktopLaunchConfig,
-  argv: readonly string[]
+  argv: readonly string[],
+  platform = process.platform,
+  chromeVersion = process.versions.chrome
 ): void {
   for (const planned of planLaunchSwitches(cfg, argv, DEFAULT_JS_FLAGS)) {
     if (planned.value === undefined) {
@@ -280,5 +282,28 @@ export function applyLaunchSwitches(
     console.log(
       `[hermes] desktop launch switch: --${planned.name}${planned.value === undefined ? '' : `=${planned.value}`}`
     )
+  }
+
+  // macOS background clicks can carry a timestamp older than the document.
+  // Chromium 152 crashes measuring the resulting route change (crbug.com/585428860).
+  // Retest on Electron upgrades. Blink removed the feature gate (chromium@22a28b9019a4)
+  // before it fixed the timestamp check (chromium@f0d47039c89f).
+  if (platform !== 'darwin' || !chromeVersion?.startsWith('152.')) {
+    return
+  }
+
+  const feature = 'SoftNavigationDetection'
+  const disabled = commandLine.getSwitchValue('disable-features')
+  const enabled = commandLine.getSwitchValue('enable-features')
+  // Chromium accepts Feature<Study on both lists, .Group and :params only on
+  // the enable list, and a leading * to request the engine default.
+  const includesFeature = (list: string, suffix: RegExp) =>
+    list.split(',').some(item => {
+      const name = item.split(suffix, 1)[0]?.trim()
+      return name === feature || name === `*${feature}`
+    })
+
+  if (!includesFeature(disabled, /</) && !includesFeature(enabled, /[<.:]/)) {
+    commandLine.appendSwitch('disable-features', disabled ? `${disabled},${feature}` : feature)
   }
 }

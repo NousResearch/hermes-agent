@@ -5,6 +5,68 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { applyLaunchSwitches, planLaunchSwitches, readDesktopLaunchConfig } from './renderer-heap-flags'
 
+function launchCommandLine(initial: Record<string, string> = {}) {
+  const switches = new Map(Object.entries(initial))
+
+  return {
+    getSwitchValue: (name: string) => switches.get(name) ?? '',
+    appendSwitch: (name: string, value = '') => switches.set(name, value)
+  }
+}
+
+describe('soft navigation crash prevention', () => {
+  it('turns off Blink soft navigation measurement on macOS Chromium 152 before the renderer starts', () => {
+    const commandLine = launchCommandLine()
+    applyLaunchSwitches(commandLine, readDesktopLaunchConfig(''), [], 'darwin', '152.0.7977.169')
+
+    expect(commandLine.getSwitchValue('disable-features')).toBe('SoftNavigationDetection')
+  })
+
+  it('preserves the effective feature list, including launcher precedence over packaged config', () => {
+    const config = readDesktopLaunchConfig('desktop:\n  electron_flags:\n    - --disable-features=One,Two\n')
+    const packaged = launchCommandLine()
+    applyLaunchSwitches(packaged, config, [], 'darwin', '152.0')
+    expect(packaged.getSwitchValue('disable-features')).toBe('One,Two,SoftNavigationDetection')
+
+    const launched = launchCommandLine({ 'disable-features': 'Three,Four' })
+    applyLaunchSwitches(launched, config, ['--disable-features=Three,Four'], 'darwin', '152.0')
+    expect(launched.getSwitchValue('disable-features')).toBe('Three,Four,SoftNavigationDetection')
+  })
+
+  it('respects explicit choices without duplicating a feature or matching a longer name', () => {
+    const config = readDesktopLaunchConfig('')
+    const disabled = launchCommandLine({ 'disable-features': 'Other,SoftNavigationDetection' })
+    applyLaunchSwitches(disabled, config, [], 'darwin', '152.0')
+    expect(disabled.getSwitchValue('disable-features')).toBe('Other,SoftNavigationDetection')
+
+    const related = launchCommandLine({ 'enable-features': 'SoftNavigationDetectionIncludeReplaceState' })
+    applyLaunchSwitches(related, config, [], 'darwin', '152.0')
+    expect(related.getSwitchValue('disable-features')).toBe('SoftNavigationDetection')
+  })
+
+  it.each([
+    'SoftNavigationDetection',
+    'SoftNavigationDetection<Study',
+    'SoftNavigationDetection.Group:mode/on',
+    'SoftNavigationDetection :mode/on',
+    '*SoftNavigationDetection'
+  ])('preserves an explicit --enable-features entry for %s', entry => {
+    const commandLine = launchCommandLine({ 'enable-features': `Other,${entry}`, 'disable-features': 'Unrelated' })
+    applyLaunchSwitches(commandLine, readDesktopLaunchConfig(''), [], 'darwin', '152.0')
+    expect(commandLine.getSwitchValue('disable-features')).toBe('Unrelated')
+  })
+
+  it.each([
+    ['linux', '152.0'],
+    ['win32', '152.0'],
+    ['darwin', '160.0']
+  ] as const)('leaves the effective feature list alone on %s Chromium %s', (platform, chrome) => {
+    const commandLine = launchCommandLine({ 'disable-features': 'Other' })
+    applyLaunchSwitches(commandLine, readDesktopLaunchConfig(''), [], platform, chrome)
+    expect(commandLine.getSwitchValue('disable-features')).toBe('Other')
+  })
+})
+
 describe('renderer heap flags', () => {
   it('reads both launch keys from config.yaml and plans a well-formed js-flags switch', () => {
     const cfg = readDesktopLaunchConfig(
@@ -54,20 +116,16 @@ describe('renderer heap flags', () => {
 
   it('gives every window the default collection flag, and lets a user value replace it', () => {
     const jsFlags = (yaml: string, argv: string[] = []) => {
-      const applied = new Map<string, string | undefined>()
-      applyLaunchSwitches(
-        { appendSwitch: (name, value) => applied.set(name, value) },
-        readDesktopLaunchConfig(yaml),
-        argv
-      )
+      const commandLine = launchCommandLine()
+      applyLaunchSwitches(commandLine, readDesktopLaunchConfig(yaml), argv)
 
-      return applied.get('js-flags')?.split(' ')
+      return commandLine.getSwitchValue('js-flags').split(' ').filter(Boolean)
     }
 
     expect(jsFlags('')).toHaveLength(1)
     expect(jsFlags('desktop:\n  renderer_max_old_space_mb: 2048\n')).toEqual([
       '--max-old-space-size=2048',
-      ...(jsFlags('') ?? [])
+      ...jsFlags('')
     ])
     expect(jsFlags('desktop:\n  electron_flags: ["--js-flags=--heap_growing_percent=0"]\n')).toEqual([
       '--heap_growing_percent=0'
@@ -97,24 +155,24 @@ describe('renderer heap flags', () => {
     expect(flags('desktop:', '# memory', '  electron_flags:', optOut)).toEqual(['--js-flags=--heap-growing-percent=0'])
     expect(flags('desktop:', '  electron_flags: # memory', optOut)).toEqual(['--js-flags=--heap-growing-percent=0'])
     // The list ends at the next key, even when a comment sits between them.
-    expect(flags('desktop:', '  electron_flags:', optOut, '  # other list', '  extra_args:', '    - --not-a-flag')).toEqual([
-      '--js-flags=--heap-growing-percent=0'
-    ])
+    expect(
+      flags('desktop:', '  electron_flags:', optOut, '  # other list', '  extra_args:', '    - --not-a-flag')
+    ).toEqual(['--js-flags=--heap-growing-percent=0'])
     // A `#` inside quotes or inside a word is part of the value, not a comment.
     expect(flags('desktop:', '  electron_flags:', '    - "--user-agent=a #b"  # ua', '    - --foo=a#b')).toEqual([
       '--user-agent=a #b',
       '--foo=a#b'
     ])
 
-    const applied = new Map<string, string | undefined>()
+    const commandLine = launchCommandLine()
     applyLaunchSwitches(
-      { appendSwitch: (name, value) => applied.set(name, value) },
+      commandLine,
       readDesktopLaunchConfig(
         ['desktop:', '  electron_flags:', `${optOut}  # off`, '', '  renderer_max_old_space_mb: 2048'].join('\n')
       ),
       []
     )
-    expect(applied.get('js-flags')).toBe('--heap-growing-percent=0 --max-old-space-size=2048')
+    expect(commandLine.getSwitchValue('js-flags')).toBe('--heap-growing-percent=0 --max-old-space-size=2048')
   })
 
   it('reads the renderer_accessibility opt-out for packaged launches (#118271)', () => {
@@ -153,7 +211,9 @@ describe('renderer heap flags', () => {
     expect(warn).toHaveBeenCalledTimes(1)
 
     // Nor is a commented-out key.
-    readDesktopLaunchConfig('desktop:\n#  electron_flags: [--disable-gpu]\n  # renderer_max_old_space_mb: 2048\n  font_family: ""\n')
+    readDesktopLaunchConfig(
+      'desktop:\n#  electron_flags: [--disable-gpu]\n  # renderer_max_old_space_mb: 2048\n  font_family: ""\n'
+    )
     expect(warn).toHaveBeenCalledTimes(1)
 
     warn.mockRestore()

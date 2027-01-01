@@ -434,7 +434,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # `hermes browser close-profile` (kills that profile's browser tree, unsaved tabs lost) so a new session
         # can copy it. No effect on macOS/Linux: only the password/autofill DBs lock there, and are skipped.
         "real_profile_autoclose": False,
-        # WHOSE identity: the browser (chrome / chromium / brave / brave-origin / edge; empty = OS default)
+        # WHOSE identity: the browser (chrome / chromium / brave / brave-origin / edge / thorium — Linux only; empty = OS default)
         # and its profile directory (e.g. "Profile 2"; empty = last used). A choice that can't be used never
         # falls back to another identity: the session gets a fresh, signed-out browser.
         "real_profile_browser": "",

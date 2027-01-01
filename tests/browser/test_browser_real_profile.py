@@ -659,6 +659,39 @@ class TestChannelIdentity:
                           return_value=Mock(stdout="google-chrome.desktop\n")):
             assert bc._detect_default_linux() == "chrome"
 
+    def test_linux_thorium_default_resolves(self, tmp_path, monkeypatch):
+        """Thorium is a Chromium fork and must resolve to its own key, not None."""
+        import hermes_cli.browser_connect as bc
+        with patch.object(bc.subprocess, "run",
+                          return_value=Mock(stdout="thorium-browser.desktop\n")):
+            assert bc._detect_default_linux() == "thorium"
+        entry = bc._BROWSER_BY_KEY["thorium"]
+        assert entry.label == "Thorium"
+        assert entry.linux_config == "thorium"
+        assert "thorium-browser" in entry.linux_exec
+        # Its profile is the `thorium` dir under $XDG_CONFIG_HOME.
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+        assert bc.real_profile_data_dir("thorium", "Linux") == str(tmp_path / "thorium")
+
+    def test_thorium_is_linux_only(self):
+        """Thorium is Linux-only; other platforms fail closed.
+
+        The Linux executable lookup is controlled so the positive arm does not
+        depend on Thorium being installed on the test runner. Until mac/win
+        identities are filled in AND tested, a pinned Thorium there must not
+        resolve to a launchable browser — otherwise real-profile mode would
+        drive an unverified (potentially wrong) profile.
+        """
+        import hermes_cli.browser_connect as bc
+        with patch.object(bc.shutil, "which",
+                          side_effect=lambda name: "/usr/bin/thorium-browser"
+                          if name in ("thorium-browser", "thorium") else None):
+            assert bc.chromium_executable("thorium", system="Linux") == "/usr/bin/thorium-browser"
+        for system in ("Darwin", "Windows"):
+            assert bc.chromium_executable("thorium", system=system) is None, (
+                f"{system} Thorium now resolves an executable; add that "
+                f"platform's identity and a test for it in the same change")
+
     def test_linux_flatpak_beta_not_stable(self):
         import hermes_cli.browser_connect as bc
         with patch.object(bc.subprocess, "run",

@@ -57,8 +57,8 @@ class _Browser:
     linux_exec: tuple[str, ...] | None = None
 
 
-# Launch-candidate order (chrome, chromium, brave, brave-origin, edge) is the tuple
-# order. ``brave-origin`` is Brave's standalone paid build: same Chromium core but a
+# Launch-candidate order (chrome, chromium, brave, brave-origin, edge, thorium) is the
+# tuple order. ``brave-origin`` is Brave's standalone paid build: same Chromium core but a
 # fully distinct install identity (Brave-Origin product path, ``BraveOHTML`` ProgId,
 # ``com.brave.Browser.origin`` bundle id) that installs side-by-side with Brave. Its
 # profile is NOT under Brave-Browser and must never be conflated with the ``brave``
@@ -111,6 +111,24 @@ _BROWSERS = (
         ("/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable",
          "/opt/microsoft/msedge/microsoft-edge", "/opt/microsoft/msedge/msedge"),
         "microsoft-edge", linux_exec=("microsoft-edge", "microsoft-edge-stable")),
+    # Thorium: ungoogled Chromium fork. LINUX-ONLY for now — the empty mac/win
+    # fields below are deliberate, not an oversight: only the Linux install
+    # layout has been exercised (binary under /opt/chromium.org/thorium,
+    # ``thorium-browser.desktop``, profile dir ``thorium`` in $XDG_CONFIG_HOME).
+    # Neither the macOS nor the Windows default-browser map lists Thorium, so a
+    # Thorium default there does not resolve to this key. An explicit
+    # ``browser.real_profile_browser: thorium`` pin does reach this entry, and
+    # chromium_executable() finds no mac/win binary, so the launch fails closed
+    # rather than driving an unverified profile. Populate those fields only
+    # alongside a test for that platform.
+    _Browser(
+        "thorium", "Thorium", "",
+        ("Thorium",), (), (),
+        ("Thorium", "User Data"),
+        ("thorium-browser", "thorium"),
+        ("/usr/bin/thorium-browser", "/opt/chromium.org/thorium/thorium-browser",
+         "/opt/chromium.org/thorium/thorium"),
+        "thorium", linux_exec=("thorium-browser", "thorium")),
 )
 _BROWSER_BY_KEY = {b.key: b for b in _BROWSERS}
 
@@ -146,7 +164,8 @@ _LINUX_DESKTOP_MAP = (
     # ORDER MATTERS: ``brave-origin.desktop`` contains the bare ``brave`` fragment,
     # so the substring scan must hit the Origin entry first (#95549).
     ("brave-origin", "brave-origin"), ("brave", "brave"),
-    ("microsoft-edge", "edge"), ("com.microsoft.edge", "edge"), ("msedge", "edge"))
+    ("microsoft-edge", "edge"), ("com.microsoft.edge", "edge"), ("msedge", "edge"),
+    ("thorium", "thorium"))
 
 _LINUX_CHANNEL_FRAGMENTS = (
     "google-chrome-beta", "google-chrome-unstable", "google-chrome-canary",
@@ -585,8 +604,8 @@ def list_real_profile_candidates(system: str | None = None) -> dict:
         if resolved is None:
             error = (
                 "Your default browser is not a supported Chromium browser. Pick one below, or "
-                "set a Chromium browser (Chrome, Edge, Brave, Brave Origin, Chromium) as your "
-                "system default.")
+                "set a Chromium browser (Chrome, Edge, Brave, Brave Origin, Chromium, Thorium on "
+                "Linux) as your system default.")
         elif resolved == UNSUPPORTED_CHANNEL:
             error = (
                 "Your default browser is a pre-release Chromium channel (Beta / Dev / Canary), "

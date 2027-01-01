@@ -1191,11 +1191,11 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       }
     }
 
+    // The gateway keeps a turn's first 600 characters (`history_brief`): send the newest 600.
+    const newest = (text: string) => Array.from(text.replace(/\s+/g, ' ').trim()).slice(-600).join('')
+
     const cleaned = turns
-      .map(turn => ({
-        ...turn,
-        content: [{ ...turn.content[0], text: turn.content[0].text.replace(/\s+/g, ' ').trim().slice(0, 1_200) }]
-      }))
+      .map(turn => ({ ...turn, content: [{ ...turn.content[0], text: newest(turn.content[0].text) }] }))
       .filter(turn => turn.content[0].text.length > 0)
 
     return cleaned.length > 0 ? cleaned.slice(-24) : this.seedHistory

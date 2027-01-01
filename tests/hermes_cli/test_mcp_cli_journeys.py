@@ -5,12 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from unittest.mock import ANY, Mock
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
 import cli
 from hermes_cli import curses_ui
+from hermes_cli.gateway_client import GatewayClientError
 from hermes_cli.gateway_session_store import GatewaySessionStore
 
 from hermes_cli.mcp_config import (
@@ -83,6 +86,53 @@ def _ns(**kw) -> argparse.Namespace:
     return argparse.Namespace(**defaults)
 
 
+def test_cli_list_reports_the_selected_gateways_snapshot(hermes_home, capsys, monkeypatch) -> None:
+    hermes_home.write_config({
+        "mcp_servers": {name: {"command": "server"} for name in ("ready", "parked", "cached", "new")}
+    })
+    endpoint = object()
+    owner = SimpleNamespace(state="ready", endpoint=endpoint)
+
+    def discover(home):
+        assert home == hermes_home.path.resolve()
+        return owner
+
+    rpc = AsyncMock(return_value={"servers": [
+        {"name": "ready", "status": "connected"}, {"name": "parked", "status": "failed"},
+        {"name": "cached", "status": "lazy"},
+    ]})
+
+    @asynccontextmanager
+    async def connect(discovered):
+        assert discovered is endpoint
+        yield SimpleNamespace(rpc=rpc)
+
+    monkeypatch.setattr("hermes_cli.gateway_runtime.discover_gateway_endpoint", discover)
+    monkeypatch.setattr("hermes_cli.gateway_client.connect_gateway", connect)
+    cmd_mcp_list(_ns(as_json=True))
+    assert {row["name"] for row in json.loads(capsys.readouterr().out)} == {"ready", "parked", "cached", "new"}
+    rpc.assert_not_awaited()
+
+    cmd_mcp_list(_ns(as_json=False))
+    rpc.assert_awaited_once_with("mcp.servers.status")
+    rows = [line.split() for line in capsys.readouterr().out.splitlines()]
+    assert ["ready", "server", "all", "connected", "enabled"] in rows
+    assert ["parked", "server", "all", "failed", "enabled"] in rows
+    assert ["cached", "server", "all", "lazy", "enabled"] in rows
+    assert ["new", "server", "all", "unavailable", "enabled"] in rows
+
+    # Discovery can succeed just before the gateway disconnects.
+    rpc.reset_mock()
+    rpc.side_effect = GatewayClientError("Gateway disconnected")
+    cmd_mcp_list(_ns(as_json=False))
+    rpc.assert_awaited_once_with("mcp.servers.status")
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.out + captured.err
+    rows = [line.split() for line in captured.out.splitlines()]
+    for name in ("ready", "parked", "cached", "new"):
+        assert [name, "server", "all", "unavailable", "enabled"] in rows
+
+
 def test_cli_add_list_get_disable_enable_test_remove_preserves_yaml_comments(
     hermes_home, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -104,6 +154,7 @@ def test_cli_add_list_get_disable_enable_test_remove_preserves_yaml_comments(
         cmd_mcp_list(_ns(as_json=False))
         human_list = capsys.readouterr().out
         assert "demo" in human_list
+        assert "unavailable" in human_list
 
         cmd_mcp_get(_ns(name="demo", as_json=True))
         got = json.loads(capsys.readouterr().out)
@@ -114,6 +165,7 @@ def test_cli_add_list_get_disable_enable_test_remove_preserves_yaml_comments(
 
         cmd_mcp_test(_ns(name="demo", as_json=True))
         probed = capsys.readouterr().out
+        assert "separate connection" in probed and "same profile" in probed
         assert "read_item" in probed or "Connected" in probed or "ok" in probed.lower()
 
         cmd_mcp_disable(_ns(name="demo", as_json=True))

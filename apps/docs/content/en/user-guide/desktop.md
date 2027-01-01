@@ -517,6 +517,8 @@ On Linux, **Window…** requires X11 or XWayland, `xprop`, and `xwininfo`. Herme
 
 Talk to Hermes and hear it back, the same [voice mode](./features/voice-mode.md) available elsewhere. On macOS the OS will prompt once for microphone access.
 
+The packaged Windows app, Microsoft Store included, asks once too ("Let Hermes Agent access your microphone?"), and **No** is the preselected answer. Windows does not ask again after that: dictation then says that Windows is blocking the microphone. Open Windows **Settings → Privacy & security → Microphone**, turn on **Hermes Agent**, and try again; no restart is needed. Use that page rather than the registry: on current Windows 11 the `ConsentStore` values can read `Allow` while Windows still refuses the app.
+
 ### HUD mode
 
 **⌘/Ctrl+Shift+H** (or the titlebar button) detaches the chat into a chrome-free, always-on-top floating bar that sits over whatever you are working in. The app window steps aside; the HUD keeps your live conversation and a composer. Where you park it is context — the bar's position tells Hermes which app and screen you're asking about, so "this", "here", and "that page" resolve to what's underneath it.

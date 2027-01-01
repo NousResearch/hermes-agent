@@ -972,7 +972,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     from cron.bot_chat_provenance import declare_delivered_reports
     from session_rules.bot_chat_cron import cron_notice_view
     from session_rules.reply_media import auto_media_lines
-    from session_rules.typed_ask import typed_ask_view
+    from session_rules.typed_ask import job_prompt_view, typed_ask_view
     from session_rules.turns import (
         describe_skill_invocation, is_compaction_summary_message, is_compression_continuation_marker,
         steer_display_text, withheld_prompt_text,
@@ -1000,7 +1000,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         message = _with_tool_call_labels(without_voice_transcript(message))  # model-only speech stays off display
         # Unwrap compaction before cutting the image turn's injected context, while the
         # original parts are still available.
-        sent = (typed_ask_view(project_compaction_message_for_display(message))
+        sent = (job_prompt_view(message) or typed_ask_view(project_compaction_message_for_display(message))
                 if message.get("role") == "user" else None)
         if coerce is not None:
             message = coerce(message)

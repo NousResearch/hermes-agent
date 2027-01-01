@@ -998,6 +998,10 @@ def _(rid, params: dict) -> dict:
         # A rewind replays what the transcript shows: re-expand a skill invocation or
         # `/work fix it` sends nine literal chars.
         text = _expand_skill_invocation_for_replay(text, str(session.get("session_key") or ""))
+        from session_rules.typed_ask import job_prompt_replay  # bodies run on server.py's globals
+        row_id = params.get("truncate_before_row_id")
+        text = job_prompt_replay(text, next((m for m in list(session.get("history") or ())
+                                             if row_id is not None and _message_row_id(m) == row_id), None))
     turn_isolation = _session_uses_compute_host(session, _load_dashboard_process_isolation_config())
     if internal_hosted_submit and turn_isolation:
         return _err(rid, 4121, "hosted room turns do not support isolated compute workers yet")

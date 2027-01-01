@@ -152,6 +152,7 @@ export function ArtworkPicker({
   resetThemeLabel?: string
   onResetTheme?: () => void
 }) {
+  const { t } = useI18n()
   const copy = useFirstTimeCopy().splash.theme
   const { renderedMode } = useTheme()
   const choice = useStore($artworkChoice)
@@ -239,7 +240,7 @@ export function ArtworkPicker({
                 return (
                   <label className="discovery-artwork" data-artwork="none" key={NO_ARTWORK}>
                     <input
-                      aria-label="No background"
+                      aria-label={t.settings.appearance.noBackground}
                       checked={noArtworkSelected}
                       className="sr-only"
                       disabled={disabled}
@@ -262,7 +263,7 @@ export function ArtworkPicker({
                       </span>
                     )}
                     <span aria-hidden className="discovery-artwork-none-label">
-                      No background
+                      {t.settings.appearance.noBackground}
                     </span>
                   </label>
                 )
@@ -302,7 +303,7 @@ export function ArtworkPicker({
         </fieldset>
         {scrollEdges.left && (
           <button
-            aria-label="Scroll backgrounds left"
+            aria-label={t.settings.appearance.scrollBackgroundsLeft}
             className="discovery-artworks-nav"
             data-dir="prev"
             onClick={() => scrollTrack(-1)}
@@ -313,7 +314,7 @@ export function ArtworkPicker({
         )}
         {scrollEdges.right && (
           <button
-            aria-label="Scroll backgrounds right"
+            aria-label={t.settings.appearance.scrollBackgroundsRight}
             className="discovery-artworks-nav"
             data-dir="next"
             onClick={() => scrollTrack(1)}

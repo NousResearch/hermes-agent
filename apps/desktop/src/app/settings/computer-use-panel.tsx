@@ -140,7 +140,7 @@ export function ComputerUsePanel({ onConfiguredChange, profile }: ComputerUsePan
     return (
       <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
         <Loader2 className="size-3.5 animate-spin" />
-        Checking Computer Use status…
+        {t.settings.computerUse.checkingStatus}
       </div>
     )
   }
@@ -152,7 +152,7 @@ export function ComputerUsePanel({ onConfiguredChange, profile }: ComputerUsePan
   if (!status.platform_supported) {
     return (
       <p className="px-1 text-xs text-muted-foreground">
-        Computer Use isn&apos;t supported on this platform ({status.platform}).
+        {t.settings.computerUse.unsupportedOnPlatform(status.platform)}
       </p>
     )
   }
@@ -160,7 +160,7 @@ export function ComputerUsePanel({ onConfiguredChange, profile }: ComputerUsePan
   if (!status.installed) {
     return (
       <p className="px-1 text-xs text-muted-foreground">
-        Install the cua-driver backend below to drive this machine.
+        {t.settings.computerUse.installBackend}
         {status.can_grant && ' Then grant Accessibility and Screen Recording here.'}
       </p>
     )
@@ -174,8 +174,7 @@ export function ComputerUsePanel({ onConfiguredChange, profile }: ComputerUsePan
         <div className="min-w-0">
           {status.can_grant ? (
             <p className="text-[0.72rem] text-muted-foreground">
-              Grants attach to CuaDriver&apos;s own identity (com.trycua.driver), not Hermes — so the dialog is
-              attributed to the process that drives your Mac.
+              {t.settings.computerUse.grantsNote}
             </p>
           ) : (
             <p className="text-[0.72rem] text-muted-foreground">{PLATFORM_NOTE[status.platform] ?? ''}</p>
@@ -184,7 +183,7 @@ export function ComputerUsePanel({ onConfiguredChange, profile }: ComputerUsePan
         </div>
         <Button onClick={() => void refresh()} size="sm" variant="text">
           <RefreshCw className="size-3.5" />
-          Recheck
+          {t.settings.computerUse.recheck}
         </Button>
       </div>
 
@@ -228,7 +227,7 @@ export function ComputerUsePanel({ onConfiguredChange, profile }: ComputerUsePan
       {status.ready ? (
         <div className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
           <Check className="size-3.5" />
-          Computer Use is ready. Ask the agent to capture an app and click around.
+          {t.settings.computerUse.readyNote}
         </div>
       ) : (
         status.can_grant && (

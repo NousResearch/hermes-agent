@@ -195,6 +195,10 @@ export const ruRedesign: RedesignOverlay = {
       selectedDesc: current => `Ещё не активен: чаты продолжают использовать ${current}, пока этот выбор не сохранён.`,
       providerDesc: name => `${name} добавляет собственные воспоминания в каждый чат поверх встроенного слоя.`
     },
+    memoryProvider: {
+      configDesc: (label: string, profile: string) =>
+        `Каждая настройка ${label} для агента ${profile}. Пустые поля используют разрешённый хост или встроенное значение по умолчанию.`
+    },
     about: {
       channel: {
         backendTitle: 'Канал обновлений компьютера',

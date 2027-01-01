@@ -470,6 +470,76 @@ export const ruOverrides = {
   },
   settings: {
     memoryLayers: ruMemoryLayers,
+    memoryProvider: {
+      waitingForConsent: 'Ожидание согласия в браузере…',
+      leaveBlank: 'Оставьте пустым, чтобы сохранить текущее значение',
+      set: 'задано',
+      loadFailed: (error: string) => `Не удалось загрузить настройки провайдера памяти: ${error}`,
+      loadingSettings: 'Загрузка настроек провайдера памяти…',
+      settingsFor: (label: string) => `Настройки ${label}`,
+      fullConfig: 'Полная конфигурация…',
+      savedTitle: (label: string) => `${label} — сохранено`,
+      savedMessage: 'Конфигурация провайдера памяти обновлена.',
+      saveFailed: (label: string) => `Не удалось сохранить настройки ${label}`,
+      configTitle: (label: string) => `${label} — полная конфигурация`,
+      configDesc: (label: string, profile: string) =>
+        `Каждая настройка ${label} для профиля ${profile}. Пустые поля используют разрешённый хост или встроенное значение по умолчанию.`,
+      configReference: (label: string) => `Справочник конфигурации ${label}`,
+      saveChanges: 'Сохранить изменения'
+    },
+    customEndpoints: {
+      active: 'Активна',
+      apiKeySet: 'API-ключ задан',
+      use: 'Использовать',
+      editTitle: 'Изменить конечную точку',
+      addTitle: 'Добавить конечную точку',
+      fields: {
+        name: 'Название',
+        providerId: 'ID провайдера',
+        endpointUrl: 'URL конечной точки',
+        defaultModel: 'Модель по умолчанию',
+        context: 'Контекст',
+        apiKey: 'API-ключ',
+        apiKeyNewPlaceholder: 'Оставьте пустым, чтобы сохранить текущий ключ',
+        apiKeyPlaceholder: 'Необязательно',
+        useNewChats: 'Использовать для новых чатов',
+        discoverModels: 'Обнаружить модели'
+      },
+      test: 'Проверить',
+      save: 'Сохранить',
+      newEndpoint: 'Новая конечная точка',
+      apiMode: 'Режим API',
+      autoDetect: 'Определить автоматически',
+      couldNotLoad: 'Не удалось загрузить пользовательские конечные точки',
+      endpointSaved: 'Пользовательская конечная точка сохранена.',
+      saveFailed: 'Не удалось сохранить',
+      endpointReachable: 'Конечная точка доступна.',
+      endpointReachableTransport: transport => `Конечная точка доступна (маршрут ${transport} отвечает).`,
+      endpointReachableModels: (reachable, count) =>
+        `${reachable} ${RU_PLURAL(count, 'Найдена', 'Найдено', 'Найдено')} ${count} ${RU_NOUN(count, 'модель', 'модели', 'моделей')}.`,
+      endpointValidationFailed: 'Не удалось проверить конечную точку.',
+      validationFailed: 'Проверка не удалась',
+      activationFailed: 'Не удалось активировать',
+      deleteConfirm: name => `Удалить «${name}»?`,
+      deleteFailed: 'Не удалось удалить',
+      title: 'Пользовательские конечные точки',
+      deleteEndpoint: 'Удалить конечную точку',
+      emptyDescription: 'У каждого агента свои эндпоинты. Добавьте ниже эндпоинт, совместимый с OpenAI.',
+      emptyTitle: 'Нет пользовательских конечных точек',
+      namePlaceholder: 'Axet Proxy',
+      contextPlaceholder: 'Авто'
+    },
+    computerUse: {
+      accessibility: 'Универсальный доступ',
+      screenRecording: 'Запись экрана',
+      driverHealth: 'Состояние драйвера',
+      checkingStatus: 'Проверяем статус Computer Use…',
+      unsupportedOnPlatform: (platform: string) => `Computer Use не поддерживается на этом платформе (${platform}).`,
+      installBackend: 'Установите backend cua-driver ниже, чтобы управлять этой машиной.',
+      grantsNote: 'Разрешения привязаны к собственной учётной записи CuaDriver (com.trycua.driver), а не Hermes — поэтому диалог относится к процессу, который управляет вашим Mac.',
+      recheck: 'Проверить снова',
+      readyNote: 'Computer Use готов. Попросите агента захватить приложение и покликать по нему.'
+    },
     personalities: ruPersonalities,
     // Window plans (Nous subscription with included usage). Other billing strings: overlay-gaps.json.
     billing: {
@@ -512,6 +582,10 @@ export const ruOverrides = {
       modelMain: 'Основная модель',
       modelAuxiliary: 'Вспомогательные модели',
       modelMoa: 'Совместная работа агентов',
+      modelAuxiliaryDescription: 'Зрение, сжатие, веб-извлечение и фоновые задачи',
+      advancedDelegationDescription: 'Модели, провайдеры и правила маршрутизации для делегированных субагентов',
+      modelMoaDescription: 'Объединение нескольких опорных моделей с пресетом-агрегатором',
+      reasoningDescription: 'Насколько основательно основная модель думает перед ответом.',
       modelFallbacks: 'Резервные модели',
       chatBehavior: 'Поведение',
       chatAttachments: 'Вложения',
@@ -554,6 +628,7 @@ export const ruOverrides = {
       billingPlans: 'Тарифы'
     },
     closeSettings: 'Закрыть настройки',
+    noMatchingAgents: 'Нет подходящих агентов',
     exportConfig: 'Экспорт конфигурации',
     importConfig: 'Импорт конфигурации',
     resetToDefaults: 'Сбросить к значениям по умолчанию',
@@ -582,7 +657,11 @@ export const ruOverrides = {
       about: 'О программе',
       billing: 'Оплата',
       notifications: 'Уведомления',
-      plugins: 'Плагины'
+      vault: 'Пароли и входы',
+      plugins: 'Плагины',
+      backupDescription: 'Резервная копия или перенос настроек Hermes и агентов',
+      apiKeysDescription: 'Учётные данные инструментов, ключи провайдеров и пользовательские переменные окружения',
+      pluginsDescription: 'Настройка установленных десктопных и агентских плагинов'
     },
     plugins: ruPluginSettings.plugins,
     notifications: ruNotifications,
@@ -594,7 +673,11 @@ export const ruOverrides = {
       safety: 'Безопасность',
       memory: 'Память и контекст',
       voice: 'Голос',
-      advanced: 'Дополнительно'
+      advanced: 'Дополнительно',
+      moreModelSettings: 'Дополнительные настройки моделей',
+      moreModelSettingsDescription: 'Специализированные модели для фоновых задач, делегирования и синтеза.',
+      moreSettings: 'Другие настройки',
+      moreSettingsDescription: 'Дополнительные инструменты и конфигурация плагинов для всего рабочего пространства.'
     },
     searchPlaceholder: {
       about: 'О Hermes Desktop',
@@ -618,6 +701,11 @@ export const ruOverrides = {
         introSplashTitle: 'Экран приветствия',
         embedsTitle: 'Предпросмотр ссылок'
       },
+      fromVSCodeMarketplace: 'Из маркетплейса VS Code',
+      noThemesMatch: (query: string) => `Установленные темы не соответствуют «${query}».`,
+      noBackground: 'Без фона',
+      scrollBackgroundsLeft: 'Прокрутить фоны влево',
+      scrollBackgroundsRight: 'Прокрутить фоны вправо',
       chatTextScaleTitle: 'Размер текста чата',
       chatTextScaleDesc:
         'Масштабирует текст беседы и поле ввода относительно масштаба интерфейса. Размер боковых панелей и элементов управления не меняется.',

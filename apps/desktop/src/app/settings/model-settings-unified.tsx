@@ -56,7 +56,8 @@ export function fallbackBadgeForProfile(
   queryClient: QueryClient,
   profileName: string,
   currentScope: string | undefined,
-  currentConfig: HermesConfigRecord | undefined
+  currentConfig: HermesConfigRecord | undefined,
+  badge: { count: (count: number) => string; none: string }
 ): string | undefined {
   const normalized = normalizeProfileKey(profileName)
   const activeKey = currentScope ? normalizeProfileKey(currentScope) : undefined
@@ -72,7 +73,7 @@ export function fallbackBadgeForProfile(
 
   const count = countConfiguredFallbacks(getNested(record, 'fallback_providers'))
 
-  return count > 0 ? `${count} fb` : 'no fb'
+  return count > 0 ? badge.count(count) : badge.none
 }
 
 export function FallbackModelsSection({
@@ -95,13 +96,18 @@ export function FallbackModelsSection({
   title: string
   value: unknown
 }) {
+  const { t } = useI18n()
   const configured = countConfiguredFallbacks(value)
 
   return (
     <SettingsGroup
       description={description}
       id={id ?? undefined}
-      meta={configured > 0 ? `${configured} configured` : 'None'}
+      meta={
+        configured > 0
+          ? t.settings.model.fallbackConfiguredCount(configured)
+          : t.settings.model.fallbackNone
+      }
       title={title}
     >
       <FallbackModelsField
@@ -116,9 +122,12 @@ export function FallbackModelsSection({
   )
 }
 
-function auxiliarySummary(auxiliary: AuxiliaryModelsResponse | null): string {
+function auxiliarySummary(
+  auxiliary: AuxiliaryModelsResponse | null,
+  copy: { auto: string; custom: (count: number) => string }
+): string {
   if (!auxiliary) {
-    return 'Auto'
+    return copy.auto
   }
 
   const custom = auxiliary.tasks.filter(task => {
@@ -127,12 +136,12 @@ function auxiliarySummary(auxiliary: AuxiliaryModelsResponse | null): string {
     return Boolean(provider && provider !== 'auto' && provider !== 'main')
   }).length
 
-  return custom > 0 ? `${custom} custom` : 'Auto'
+  return custom > 0 ? copy.custom(custom) : copy.auto
 }
 
-function delegationSummary(config: HermesConfigRecord | undefined): string {
+function delegationSummary(config: HermesConfigRecord | undefined, inheritsMain: string): string {
   if (!config) {
-    return 'Inherits main'
+    return inheritsMain
   }
 
   const backend = asText(getNested(config, 'delegation.backend'))
@@ -143,19 +152,19 @@ function delegationSummary(config: HermesConfigRecord | undefined): string {
 
   const model = asText(getNested(config, 'delegation.model'))
 
-  return model || 'Inherits main'
+  return model || inheritsMain
 }
 
-function moaSummary(moa: MoaConfigResponse | null): string {
+function moaSummary(moa: MoaConfigResponse | null, off: string): string {
   if (!moa) {
-    return 'Off'
+    return off
   }
 
   const activeName = moa.active_preset || moa.default_preset
   const preset = activeName ? moa.presets[activeName] : undefined
 
   if (!preset || preset.enabled === false) {
-    return 'Off'
+    return off
   }
 
   return activeName
@@ -173,28 +182,29 @@ export function MoreModelSettingsSection({
   onOpenSubpage: (page: ModelSettingsSubpage) => void
 }) {
   const { t } = useI18n()
+  const m = t.settings.model
 
   return (
     <SettingsGroup
-      description="Specialized models for background tasks, delegation, and synthesis."
-      title="More model settings"
+      description={t.settings.sections.moreModelSettingsDescription}
+      title={t.settings.sections.moreModelSettings}
     >
       <SettingsCard data-slot="more-model-settings-card">
         <SettingsLinkRow
-          description="Vision, compression, web extraction, and background tasks"
-          meta={auxiliarySummary(auxiliary)}
+          description={t.settings.subpages.modelAuxiliaryDescription}
+          meta={auxiliarySummary(auxiliary, { auto: m.auxiliaryAuto, custom: m.auxiliaryCustomCount })}
           onClick={() => onOpenSubpage('auxiliary')}
           title={t.settings.subpages.modelAuxiliary}
         />
         <SettingsLinkRow
-          description="Model, provider, and routing rules for delegated subagents"
-          meta={delegationSummary(config)}
+          description={t.settings.subpages.advancedDelegationDescription}
+          meta={delegationSummary(config, m.inheritsMain)}
           onClick={() => onOpenSubpage('delegation')}
           title={t.settings.subpages.advancedDelegation}
         />
         <SettingsLinkRow
-          description="Combine multiple reference models and an aggregator preset"
-          meta={moaSummary(moa)}
+          description={t.settings.subpages.modelMoaDescription}
+          meta={moaSummary(moa, t.common.off)}
           onClick={() => onOpenSubpage('moa')}
           title={t.settings.subpages.modelMoa}
         />
@@ -209,7 +219,7 @@ export function AdvancedGlobalLinks() {
   const navigate = useNavigate()
 
   return (
-    <SettingsGroup description="Additional workspace-wide tools and plugin configuration." title="More settings">
+    <SettingsGroup description={t.settings.sections.moreSettingsDescription} title={t.settings.sections.moreSettings}>
       <SettingsCard data-slot="advanced-global-links">
         <SettingsLinkRow
           description={t.pageDescriptions.behavior}
@@ -217,17 +227,17 @@ export function AdvancedGlobalLinks() {
           title={t.settings.sections.chat}
         />
         <SettingsLinkRow
-          description="Back up or transfer your Hermes setup and agents"
+          description={t.settings.nav.backupDescription}
           onClick={() => void navigate(`${SETTINGS_ROUTE}?tab=backup`)}
           title={t.settings.nav.backup}
         />
         <SettingsLinkRow
-          description="Tool credentials, provider keys, and custom environment variables"
+          description={t.settings.nav.apiKeysDescription}
           onClick={() => void navigate(`${SETTINGS_ROUTE}?tab=keys`)}
           title={t.settings.nav.apiKeys}
         />
         <SettingsLinkRow
-          description="Configure installed desktop and agent plugins"
+          description={t.settings.nav.pluginsDescription}
           onClick={() => void navigate(`${SETTINGS_ROUTE}?tab=plugins`)}
           title={t.settings.nav.plugins}
         />
@@ -343,13 +353,13 @@ function MainModelActionControl({
             onActivateApiKey()
           }
         }}
-        placeholder={`Paste ${selectedProviderRow?.key_env ?? 'API key'}`}
+        placeholder={m.pasteApiKey(selectedProviderRow?.key_env ?? m.apiKeyFallback)}
         type="password"
         value={apiKeyDraft}
       />
       <Button disabled={!apiKeyDraft.trim() || activating} onClick={onActivateApiKey} size="sm">
         {activating && <Loader2 className="size-3.5 animate-spin" />}
-        {activating ? 'Activating...' : 'Activate'}
+        {activating ? m.activating : m.activate}
       </Button>
     </div>
   )
@@ -364,6 +374,8 @@ function MainModelSetupNote({
   selectedProviderRow?: ModelOptionProvider
   setupIsApiKey: boolean
 }) {
+  const { t } = useI18n()
+
   if (!needsSetup || setupIsApiKey || !selectedProviderRow) {
     return null
   }
@@ -371,8 +383,8 @@ function MainModelSetupNote({
   return (
     <p className="mt-2 text-xs text-muted-foreground">
       {selectedProviderRow.auth_type === 'api_key'
-        ? `${selectedProviderRow.name} needs an API key — set it up to choose a model.`
-        : `${selectedProviderRow.name} signs in through your browser — Hermes runs the flow for you.`}
+        ? t.settings.model.needsApiKeyNote(selectedProviderRow.name)
+        : t.settings.model.browserSignInNote(selectedProviderRow.name)}
     </p>
   )
 }

@@ -698,6 +698,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   settings: {
     subpages: Record<string, string>
     closeSettings: string
+    noMatchingAgents: string
     exportConfig: string
     importConfig: string
     resetToDefaults: string
@@ -731,6 +732,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       notifications: string
       vault: string
       plugins: string
+      backupDescription: string
+      apiKeysDescription: string
+      pluginsDescription: string
     }
     plugins: {
       title: string
@@ -892,6 +896,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         introSplashTitle: string
         embedsTitle: string
       }
+      fromVSCodeMarketplace: string
+      noThemesMatch: (query: string) => string
+      noBackground: string
+      scrollBackgroundsLeft: string
+      scrollBackgroundsRight: string
       title: string
       intro: string
       colorMode: string
@@ -1048,6 +1057,22 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     uninstallSection: UninstallSectionTranslations
     backup: BackupTransferTranslations
     memoryLayers: MemoryLayersTranslations
+    memoryProvider: {
+      waitingForConsent: string
+      leaveBlank: string
+      set: string
+      loadFailed: (error: string) => string
+      loadingSettings: string
+      settingsFor: (label: string) => string
+      fullConfig: string
+      savedTitle: (label: string) => string
+      savedMessage: string
+      saveFailed: (label: string) => string
+      configTitle: (label: string) => string
+      configDesc: (label: string, profile: string) => string
+      configReference: (label: string) => string
+      saveChanges: string
+    }
     personalities: PersonalitiesTranslations
     customEndpoints: {
       active: string
@@ -1094,6 +1119,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       accessibility: string
       screenRecording: string
       driverHealth: string
+      checkingStatus: string
+      unsupportedOnPlatform: (platform: string) => string
+      installBackend: string
+      grantsNote: string
+      recheck: string
+      readyNote: string
     }
     about: {
       updates: string

@@ -795,6 +795,10 @@ export const en: Translations = {
       modelMain: 'Main model',
       modelAuxiliary: 'Auxiliary models',
       modelMoa: 'Mixture of Agents',
+      modelAuxiliaryDescription: 'Vision, compression, web extraction, and background tasks',
+      advancedDelegationDescription: 'Model, provider, and routing rules for delegated subagents',
+      modelMoaDescription: 'Combine multiple reference models and an aggregator preset',
+      reasoningDescription: 'How hard the main model thinks before responding.',
       modelFallbacks: 'Fallback models',
       chatBehavior: 'Behavior',
       chatAttachments: 'Attachments',
@@ -837,6 +841,7 @@ export const en: Translations = {
       billingPlans: 'Plans'
     },
     closeSettings: 'Close settings',
+    noMatchingAgents: 'No matching agents',
     exportConfig: 'Export config',
     importConfig: 'Import config',
     resetToDefaults: 'Reset to defaults',
@@ -874,7 +879,10 @@ export const en: Translations = {
       billing: 'Billing',
       notifications: 'Notifications',
       vault: 'Passwords & Logins',
-      plugins: 'Plugins'
+      plugins: 'Plugins',
+      backupDescription: 'Back up or transfer your Hermes setup and agents',
+      apiKeysDescription: 'Tool credentials, provider keys, and custom environment variables',
+      pluginsDescription: 'Configure installed desktop and agent plugins'
     },
     plugins: {
       title: 'Desktop plugins',
@@ -1052,7 +1060,11 @@ export const en: Translations = {
       safety: 'Safety',
       memory: 'Memory & Context',
       voice: 'Voice',
-      advanced: 'Advanced'
+      advanced: 'Advanced',
+      moreModelSettings: 'More model settings',
+      moreModelSettingsDescription: 'Specialized models for background tasks, delegation, and synthesis.',
+      moreSettings: 'More settings',
+      moreSettingsDescription: 'Additional workspace-wide tools and plugin configuration.'
     },
     searchPlaceholder: {
       about: 'About Hermes Desktop',
@@ -1075,6 +1087,11 @@ export const en: Translations = {
         introSplashTitle: 'Welcome screen',
         embedsTitle: 'Link previews'
       },
+      fromVSCodeMarketplace: 'From the VS Code Marketplace',
+      noThemesMatch: (query: string) => `No installed themes match "${query}".`,
+      noBackground: 'No background',
+      scrollBackgroundsLeft: 'Scroll backgrounds left',
+      scrollBackgroundsRight: 'Scroll backgrounds right',
       chatTextScaleTitle: 'Chat Text Size',
       chatTextScaleDesc:
         'Scales conversation text and the message editor relative to UI Scale. Sidebars and controls stay the same size.',
@@ -1249,6 +1266,23 @@ export const en: Translations = {
     uninstallSection: enUninstallSection,
     backup: enBackupTransfer,
     memoryLayers: enMemoryLayers,
+    memoryProvider: {
+      waitingForConsent: 'Waiting for browser consent…',
+      leaveBlank: 'Leave blank to keep current value',
+      set: 'set',
+      loadFailed: (error: string) => `Memory provider settings failed to load: ${error}`,
+      loadingSettings: 'Loading memory provider settings...',
+      settingsFor: (label: string) => `${label} settings`,
+      fullConfig: 'Full config…',
+      savedTitle: (label: string) => `${label} saved`,
+      savedMessage: 'Memory provider configuration updated.',
+      saveFailed: (label: string) => `Failed to save ${label} settings`,
+      configTitle: (label: string) => `${label} — full configuration`,
+      configDesc: (label: string, profile: string) =>
+        `Every ${label} option for the ${profile} profile. Blank fields fall back to the resolved host or built-in default.`,
+      configReference: (label: string) => `${label} configuration reference`,
+      saveChanges: 'Save changes'
+    },
     personalities: enPersonalities,
     customEndpoints: {
       active: 'Active',
@@ -1294,7 +1328,13 @@ export const en: Translations = {
     computerUse: {
       accessibility: 'Accessibility',
       screenRecording: 'Screen Recording',
-      driverHealth: 'Driver health'
+      driverHealth: 'Driver health',
+      checkingStatus: 'Checking Computer Use status…',
+      unsupportedOnPlatform: (platform: string) => `Computer Use isn't supported on this platform (${platform}).`,
+      installBackend: 'Install the cua-driver backend below to drive this machine.',
+      grantsNote: "Grants attach to CuaDriver's own identity (com.trycua.driver), not Hermes — so the dialog is attributed to the process that drives your Mac.",
+      recheck: 'Recheck',
+      readyNote: 'Computer Use is ready. Ask the agent to capture an app and click around.'
     },
     about: {
       updates: 'Updates',

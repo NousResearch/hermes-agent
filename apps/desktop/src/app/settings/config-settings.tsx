@@ -381,6 +381,7 @@ function useModelSectionCallbacks({
   searchParams: URLSearchParams
   setSearchParams: SetURLSearchParams
 }) {
+  const { t } = useI18n()
   const openModelSubpage = useCallback(
     (page: ModelSettingsSubpage) => {
       const next = new URLSearchParams(searchParams)
@@ -395,9 +396,12 @@ function useModelSectionCallbacks({
   const modelBadgeForProfile = useCallback(
     (profileName: string) =>
       activeSectionId === 'model'
-        ? fallbackBadgeForProfile(queryClient, profileName, scopeProfile, config ?? undefined)
+        ? fallbackBadgeForProfile(queryClient, profileName, scopeProfile, config ?? undefined, {
+            count: t.settings.model.fallbackBadge,
+            none: t.settings.model.fallbackBadgeNone
+          })
         : undefined,
-    [activeSectionId, config, queryClient, scopeProfile]
+    [activeSectionId, config, queryClient, scopeProfile, t]
   )
 
   return { modelBadgeForProfile, openModelSubpage }

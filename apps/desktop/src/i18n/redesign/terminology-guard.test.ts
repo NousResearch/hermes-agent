@@ -269,7 +269,8 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'shell.modelMenu.localSetup.text',
     'preview.web.remoteLoopback',
     'prompts.vaultUnlockDesc',
-    'prompts.vaultSaveDesc'
+    'prompts.vaultSaveDesc',
+    'settings.computerUse.installBackend'
   ),
   // Hermes Cloud calls what it hosts "machines" in both shells: the product's own noun.
   ...keep(

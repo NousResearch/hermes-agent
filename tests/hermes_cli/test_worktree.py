@@ -859,6 +859,11 @@ def test_discard_at_exit_keeps_a_worktree_holding_another_with_unsaved_work(git_
     assert os.path.join(".worktrees", "subagent-1") in discard(outer)
     assert (inner / "report.md").read_text(encoding="utf-8") == "an hour of work"
 
+    detached, inner = add("detached")
+    subprocess.run(["git", "checkout", "-q", "--detach"], cwd=inner, check=True, capture_output=True)
+    discard(detached)
+    assert inner.exists()  # its commits may be on no branch
+
     clean, _ = add("clean")  # nothing unsaved inside: Discard still discards
     discard(clean)
     assert not clean.exists()

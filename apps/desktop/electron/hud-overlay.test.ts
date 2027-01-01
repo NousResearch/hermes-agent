@@ -1,8 +1,33 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 
 import { test } from 'vitest'
 
-import { applyHudElectronOverlay } from './hud-overlay'
+import { applyHudElectronOverlay, yieldHudToWindow } from './hud-overlay'
+
+test('a yielded HUD floats again once the app window loses focus', () => {
+  let onTop = true
+
+  const hud = {
+    isDestroyed: () => false,
+    isAlwaysOnTop: () => onTop,
+    setAlwaysOnTop(flag: boolean) {
+      onTop = flag
+    }
+  }
+
+  const front = new EventEmitter()
+
+  yieldHudToWindow(hud, front, 'darwin')
+  yieldHudToWindow(hud, front, 'darwin')
+
+  assert.equal(onTop, false)
+  assert.equal(front.listenerCount('blur'), 1)
+
+  front.emit('blur')
+
+  assert.equal(onTop, true)
+})
 
 test('macOS uses the floating window level and all-spaces visibility', () => {
   const calls: string[] = []

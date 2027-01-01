@@ -31,6 +31,40 @@ export function applyHudElectronOverlay(win: HudElectronOverlayWindow, platform:
   }
 }
 
+interface YieldableHudWindow extends HudElectronOverlayWindow {
+  isDestroyed(): boolean
+  isAlwaysOnTop(): boolean
+}
+
+/**
+ * Lets an app window sit in front of an open HUD. The HUD stays open and stops
+ * floating until that window loses focus. Call this before activating the
+ * window: macOS also fronts a window whose level changes.
+ *
+ * @param hud The HUD window, if one exists.
+ * @param front The app window that is about to take focus.
+ * @param platform The process.platform value, used to float the HUD again.
+ * @returns Nothing.
+ */
+export function yieldHudToWindow(
+  hud: YieldableHudWindow | null | undefined,
+  front: { once(event: 'blur', listener: () => void): unknown } | null | undefined,
+  platform: string
+): void {
+  // Not on top means an earlier call already yielded and is still waiting.
+  if (!hud || !front || hud.isDestroyed() || !hud.isAlwaysOnTop()) {
+    return
+  }
+
+  hud.setAlwaysOnTop(false)
+
+  front.once('blur', () => {
+    if (!hud.isDestroyed()) {
+      applyHudElectronOverlay(hud, platform)
+    }
+  })
+}
+
 /**
  * Ask the running compositor to treat the HUD as an overlay. Hyprland is the
  * first adapter (float + pin). Sway/niri hang off this same function later.

@@ -359,7 +359,7 @@ import { startHudGameOverlayWatch } from './hud-game-overlay'
 import { applyHudResetBounds, defaultHudBounds } from './hud-geometry'
 import { registerHudIpc } from './hud-ipc'
 import { installHudModifierTap } from './hud-modifier'
-import { applyHudElectronOverlay, promoteHudOverlay } from './hud-overlay'
+import { applyHudElectronOverlay, promoteHudOverlay, yieldHudToWindow } from './hud-overlay'
 import { snapHudBounds } from './hud-snap'
 import { createHudSnapShortcut } from './hud-snap-shortcut'
 import { buildHudWindowUrl } from './hud-url'
@@ -16334,9 +16334,13 @@ app.whenReady().then(async () => {
     // window when only secondary session windows remain open.
     // #130810: a dock/taskbar activate is explicit, so restore with
     // activation (restore + show + focus), not the ambient showInactive path.
+    // An open HUD stays open (only it holds a recording, call or attachment)
+    // but steps down so the app window comes in front of it.
     if (!mainWindow || mainWindow.isDestroyed()) {
       createWindow()
+      yieldHudToWindow(hudWindow, mainWindow, process.platform)
     } else {
+      yieldHudToWindow(hudWindow, mainWindow, process.platform)
       activateWindow(mainWindow)
     }
   })

@@ -169,6 +169,18 @@ CRON_SESSION_READ_ONLY_SURFACE = {'layer': 'gateway', 'code': 'cron_session_read
 RUN_JOB_FLAGS = ('_model_unreachable', '_session_storage_busy', '_quota_hold_seconds')
 
 
+def _frozen_request(policy):
+    """The session's frozen cron request, or None when the stored policy is corrupt
+    (unparseable, not an object, or missing the fields every reader needs)."""
+    try:
+        data = json.loads(policy.request_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not {'extra_prompt', 'request_id', 'cron_job'} <= set(data):
+        return None
+    return data
+
+
 async def operation(authority, name, params, actor=None):
     actor = _actor(authority, actor)
     from gateway.session_authorities import require_serving
@@ -205,8 +217,8 @@ async def operation(authority, name, params, actor=None):
         from gateway.config import Platform
         from gateway.session_local_recovery import local_adapter_map
         policy = local_adapter_map(authority)[Platform.LOCAL].policies[sid]
-        frozen = json.loads(policy.request_json)
-        if frozen['extra_prompt'] != params['extra_prompt']:
+        frozen = _frozen_request(policy)
+        if frozen is None or frozen['extra_prompt'] != params['extra_prompt']:
             raise AuthorityRefusal('admission_conflict')
         state['job'] = frozen['cron_job']
         # The receipt a firer whose submit answer was lost polls, exactly as if it had arrived.
@@ -343,7 +355,9 @@ def refuses_input(authority, ref, row, policy=None):
         policy = _local_cron_policy(authority, source)
         if policy is None:
             return False
-    data = json.loads(policy.request_json)
+    data = _frozen_request(policy)
+    if data is None:  # a corrupt frozen policy cannot prove this row is its own fire
+        return True
     return (row['payload'] != {'text': data['extra_prompt'] or ''}
             or row['request_id'] != data['request_id']
             or source is None
@@ -353,7 +367,9 @@ def refuses_input(authority, ref, row, policy=None):
 async def execute(authority, ref, row, policy):
     from cron.scheduler import run_job
     from gateway.run import _profile_runtime_scope
-    data = json.loads(policy.request_json)
+    data = _frozen_request(policy)
+    if data is None:
+        raise AuthorityRefusal('admission_conflict')
     if refuses_input(authority, ref, row, policy):
         # A cron session only runs its own frozen fire; anything else typed into it fails with a
         # descriptor the viewer can render (and offer a new chat for), never a generic failure.

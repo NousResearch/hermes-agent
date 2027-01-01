@@ -545,7 +545,13 @@ def _session_servers(authority, sid, ready):
     from gateway.session_persistence import authority_persistence
     from tools.toolsets import enabled_mcp_server_names
     policy = restore_policy(authority_persistence(authority).bindings.receipt(sid).policy)
-    return sorted(set(policy.toolsets) & enabled_mcp_server_names(json.loads(policy.config_json)) & set(ready))
+    try:
+        config = json.loads(policy.config_json)
+    except (TypeError, ValueError):
+        config = None
+    if not isinstance(config, dict):  # corrupt frozen config names no servers; the reload already ran
+        return []
+    return sorted(set(policy.toolsets) & enabled_mcp_server_names(config) & set(ready))
 
 
 @answers_client

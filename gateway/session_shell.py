@@ -45,7 +45,13 @@ async def shell_exec(connection, ref, params):
     # The frozen terminal policy chose a sandbox (docker, ssh, ...): the owner's host shell is not
     # that backend, so refuse rather than run on the host behind the session's back.
     # The refusal names the backend so the client can say where the command would have run.
-    backend = str(json.loads(policy.terminal_json).get('TERMINAL_ENV') or '').strip().lower()
+    try:
+        terminal = json.loads(policy.terminal_json)
+    except (TypeError, ValueError):
+        terminal = None
+    if not isinstance(terminal, dict):  # corrupt frozen policy: no backend can be trusted
+        raise AuthorityRefusal('unsupported_terminal_backend', field='terminal.backend', detail='')
+    backend = str(terminal.get('TERMINAL_ENV') or '').strip().lower()
     if backend not in _LOCAL_BACKENDS:
         raise AuthorityRefusal('unsupported_terminal_backend', field='terminal.backend', detail=backend)
     from approval.detection.patterns import detect_dangerous_command, detect_hardline_command

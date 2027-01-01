@@ -588,6 +588,8 @@ cronjob_manage(
 ```python
 cronjob_manage(action="create", ...)
 cronjob_manage(action="list")
+cronjob_manage(action="output")                     # 最近保存的运行输出（仅成功运行）
+cronjob_manage(action="output", job_id="...", limit=3)
 cronjob_manage(action="update", job_id="...")
 cronjob_manage(action="pause", job_id="...")
 cronjob_manage(action="resume", job_id="...")
@@ -597,6 +599,8 @@ cronjob_manage(action="remove", job_id="...")
 ```
 
 对于 `update`，传入 `skills=[]` 可删除所有已附加的 skill。
+
+`action="output"` 从 cron 输出目录（`~/.hermes/cron/output/<job_id>/`）读取最近成功运行的已保存输出，最新的在前。`job_id` 只读取指定任务；`limit` 范围为 1–20（默认 5）。这是已保存的运行输出，不是投递回执：静默运行、失败运行以及状态/诊断文档会被跳过，符合条件的投递也可能已另行镜像到对话中。过长的报告会在结果中被截断（`truncated: true`），并附带已保存文件的 `path` 以便读取完整内容；任务名有歧义时返回 `success: false` 及匹配的任务列表。
 
 ## Cron 任务可用的工具集
 

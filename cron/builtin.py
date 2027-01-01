@@ -35,10 +35,20 @@ def run_builtin(job: dict, cancel_event: Any = None) -> tuple[bool, str]:
     return True, redact_sensitive_text(_module(job).run_check(job, cancel_event))
 
 
+def _data_use(job: dict) -> list[str]:
+    return sorted(_module(job).run_data_use(str(job.get("execution_id") or ""))) if job.get("builtin") else []
+
+
 def builtin_turn_fields(job: dict) -> dict[str, Any]:
     """``run_conversation`` arguments for this run: its prompt carries the apps' data-use requirements."""
-    requires = _module(job).run_data_use(str(job.get("execution_id") or "")) if job.get("builtin") else ()
-    return {"persist_user_display_metadata": {DATA_USE: sorted(requires)}} if requires else {}
+    requires = _data_use(job)
+    return {"persist_user_display_metadata": {DATA_USE: requires}} if requires else {}
+
+
+def builtin_mirror_fields(job: dict) -> dict[str, Any]:
+    """``mirror_to_session`` arguments for the message this run wrote: the chat's next turn sends it to a model too."""
+    requires = _data_use(job)
+    return {"data_use": requires} if requires else {}
 
 
 def _module(job: dict) -> Any:

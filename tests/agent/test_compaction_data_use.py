@@ -4,6 +4,7 @@ from agent.compaction.context_compressor import ContextCompressor
 from agent.message_metadata import data_use_requirement, stamp_data_use
 from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import Text
+from tools.connectors.data_use import session_data_use
 
 
 def _conversation():
@@ -44,3 +45,15 @@ def test_a_summary_merged_into_the_previous_user_turn_keeps_its_requirement_on_t
     assert [m["role"] for m in body["messages"]] == ["system", "user", "assistant", "user"]
     assert "Read the mail." in body["messages"][1]["content"] and "data_use" not in body["messages"][1]
     assert body.get("provider") == provider
+
+
+def test_the_first_message_of_a_run_sets_the_floor_for_the_auxiliary_calls_of_its_turn(fake_llm, monkeypatch):
+    """A scheduled alert about a mail has no history: the mark is only on the message that starts the run."""
+    fake_llm.push(Text("Sign today."))
+    agent = AIAgent(api_key="x", base_url=fake_llm.base_url, provider="nous", model="fake-model",
+                    api_mode="chat_completions", quiet_mode=True, skip_context_files=True, skip_memory=True)
+    seen = []
+    build = agent._build_api_kwargs
+    monkeypatch.setattr(agent, "_build_api_kwargs", lambda *args, **kwargs: seen.append(session_data_use()) or build(*args, **kwargs))
+    agent.run_conversation("mail", persist_user_display_metadata={"data_use": ["no_training"]})
+    assert seen and set(seen) == {frozenset({"no_training"})}

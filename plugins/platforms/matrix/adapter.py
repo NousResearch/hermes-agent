@@ -88,6 +88,9 @@ from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redac
 from plugins.platforms.matrix.rooms.membership import is_joined_member, room_member_count
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
+from plugins.platforms.matrix.photo_batch import (
+    PHOTO_BATCH_DELAY_SECONDS, InFlightPhotos, cancel_pending_batches, enqueue_matrix_event,
+    flush_matrix_batch_now, inbound_batch_thread_bucket, pop_matrix_batch_events)
 from plugins.platforms.matrix import crypto_backend as _crypto_backend
 
 logger = logging.getLogger(__name__)
@@ -747,9 +750,11 @@ class MatrixAdapter(BasePlatformAdapter):
         if self._proxy_url:
             logger.info("Matrix: proxy configured — %s", safe_proxy_url_for_log(self._proxy_url))
         self._max_media_bytes = _env_number("MATRIX_MAX_MEDIA_BYTES", 100 * 1024 * 1024, int)
-        # Text batching merges client-side splits (~4000 chars) of one long message.
+        # Text and photo-burst batching merge multi-event bursts (client splits, multi-image sends).
         self._text_batch_delay_seconds = float(os.getenv("HERMES_MATRIX_TEXT_BATCH_DELAY_SECONDS", "0.6"))
         self._text_batch_split_delay_seconds = float(os.getenv("HERMES_MATRIX_TEXT_BATCH_SPLIT_DELAY_SECONDS", "2.0"))
+        self._photo_batch_delay_seconds = PHOTO_BATCH_DELAY_SECONDS
+        self._in_flight_photos = InFlightPhotos()
         self._approval_reaction_map = {
             "✅": "once", "🌀": "session", "♾️": "always", "♾": "always", "\u267e\ufe0f": "always",
             "\u267e": "always", "❌": "deny", "❎": "deny"}
@@ -1236,6 +1241,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 await self._sync_task
             except (asyncio.CancelledError, Exception):
                 pass
+        await cancel_pending_batches(self)
         for tasks in (self._invite_join_tasks.values(), self._reaction_redaction_tasks):
             pending = list(tasks)
             for task in pending:
@@ -1887,6 +1893,7 @@ class MatrixAdapter(BasePlatformAdapter):
             self._clock_skew_warned = True
 
     async def _on_room_message(self, event: Any) -> None:
+        arrival_seq = self._in_flight_photos.next_seq()
         room_id = str(getattr(event, "room_id", ""))
         sender = str(getattr(event, "sender", ""))
         # DEBUG-level proof the callback fires at all (silent-inbound troubleshooting).
@@ -1905,39 +1912,50 @@ class MatrixAdapter(BasePlatformAdapter):
         if any(pattern.search(sender or "") for pattern in self._ignored_user_patterns):
             logger.debug("Matrix: ignoring sender %s in %s due to configured ignore pattern", sender, room_id)
             return
-        if not await self._is_allowed_matrix_room_event(room_id):
-            logger.info("Matrix: ignoring message from unauthorized room %s", room_id)
-            return
-        event_id = str(getattr(event, "event_id", ""))
-        if self._is_duplicate_event(event_id):
-            return
-        # Startup grace: ignore old messages replayed by the initial sync.
-        event_ts = _matrix_event_timestamp_seconds(event)
-        catch_up = self._catch_up.take_exemption(event_id)
-        if event_ts and event_ts < self._startup_ts - _STARTUP_GRACE_SECONDS and not catch_up:
-            self._catch_up.count_skip(self._startup_ts - event_ts)
-            self._note_late_grace_drop(event_ts)
-            return
-        if not catch_up:  # first live message closes the E2EE backlog window (a slow decrypt may undercount)
-            self._catch_up.flush_backlog()
-        content = getattr(event, "content", None)
-        if content is None:
-            return
-        if isinstance(content, dict):
-            source_content, msgtype = content, content.get("msgtype", "")
-        else:
-            source_content = content.serialize() if hasattr(content, "serialize") else {}
-            msgtype = str(content.msgtype) if hasattr(content, "msgtype") else ""
-        relates_to = source_content.get("m.relates_to", {})
-        if relates_to.get("rel_type") == "m.replace":  # skip edits
-            return
-        # m.notice is the conventional bot-response msgtype; ignoring it prevents bot-to-bot loops.
-        if msgtype == "m.notice" and not self._process_notices:
-            return
-        if msgtype in ("m.image", "m.audio", "m.video", "m.file"):
-            await self._handle_media_message(room_id, sender, event_id, event_ts, source_content, relates_to, msgtype)
-        elif msgtype in ("m.text", "m.notice"):
-            await self._handle_text_message(room_id, sender, event_id, event_ts, source_content, relates_to)
+        batch_bucket = (
+            inbound_batch_thread_bucket(event, process_notices=self._process_notices)
+            if self._text_batch_delay_seconds > 0 else None
+        )
+        with self._in_flight_photos.track(
+            room_id, sender, enabled=batch_bucket is not None, thread_bucket=batch_bucket or "", seq=arrival_seq
+        ):
+            if not await self._is_allowed_matrix_room_event(room_id):
+                logger.info("Matrix: ignoring message from unauthorized room %s", room_id)
+                return
+            event_id = str(getattr(event, "event_id", ""))
+            if self._is_duplicate_event(event_id):
+                return
+            # Startup grace: ignore old messages replayed by the initial sync.
+            event_ts = _matrix_event_timestamp_seconds(event)
+            catch_up = self._catch_up.take_exemption(event_id)
+            if event_ts and event_ts < self._startup_ts - _STARTUP_GRACE_SECONDS and not catch_up:
+                self._catch_up.count_skip(self._startup_ts - event_ts)
+                self._note_late_grace_drop(event_ts)
+                return
+            if not catch_up:  # first live message closes the E2EE backlog window (a slow decrypt may undercount)
+                self._catch_up.flush_backlog()
+            content = getattr(event, "content", None)
+            if content is None:
+                return
+            if isinstance(content, dict):
+                source_content, msgtype = content, content.get("msgtype", "")
+            else:
+                source_content = content.serialize() if hasattr(content, "serialize") else {}
+                msgtype = str(content.msgtype) if hasattr(content, "msgtype") else ""
+            relates_to = source_content.get("m.relates_to", {})
+            if relates_to.get("rel_type") == "m.replace":  # skip edits
+                return
+            # m.notice is the conventional bot-response msgtype; ignoring it prevents bot-to-bot loops.
+            if msgtype == "m.notice" and not self._process_notices:
+                return
+            if msgtype in ("m.image", "m.audio", "m.video", "m.file"):
+                await self._handle_media_message(
+                    room_id, sender, event_id, event_ts, source_content, relates_to, msgtype,
+                    arrival_seq=arrival_seq)
+            elif msgtype in ("m.text", "m.notice"):
+                await self._handle_text_message(
+                    room_id, sender, event_id, event_ts, source_content, relates_to,
+                    arrival_seq=arrival_seq)
 
     async def _resolve_message_context(
         self, room_id: str, sender: str, event_id: str, body: str, source_content: dict,
@@ -2065,7 +2083,8 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _handle_text_message(
         self, room_id: str, sender: str, event_id: str, event_ts: float, source_content: dict,
-        relates_to: dict) -> None:
+        relates_to: dict, *, arrival_seq: Optional[int] = None) -> None:
+        seq = self._in_flight_photos.next_seq() if arrival_seq is None else arrival_seq
         body = source_content.get("body", "") or ""
         if not body:
             return
@@ -2088,73 +2107,88 @@ class MatrixAdapter(BasePlatformAdapter):
         if msg_event is None:
             return
         if msg_event.message_type == MessageType.TEXT and self._text_batch_delay_seconds > 0:
-            self._enqueue_text_event(msg_event)
+            enqueue_matrix_event(self, msg_event, seq=seq)
         else:
             await self.handle_message(msg_event)
 
+    def _pop_text_batch(self, key: Any) -> Optional[MessageEvent]:
+        events = pop_matrix_batch_events(self, key)
+        return events[0] if events else None
+
+    def _flush_text_batch_now(self, key: Any) -> Any:
+        return flush_matrix_batch_now(self, key)
+
     async def _handle_media_message(
         self, room_id: str, sender: str, event_id: str, event_ts: float, source_content: dict,
-        relates_to: dict, msgtype: str, mention_claimed: bool = False) -> None:
-        body = source_content.get("body", "") or ""
-        url = source_content.get("url", "")
-        if url and not str(url).startswith("mxc://"):
-            logger.warning("[Matrix] Rejecting inbound media %s with non-MXC URL", event_id)
-            return
-        content_info = source_content.get("info", {})
-        if not isinstance(content_info, dict):
-            content_info = {}
-        event_mimetype = content_info.get("mimetype", "")
-        try:
-            event_size_int = int(content_info.get("size") or 0)
-        except (TypeError, ValueError):
-            event_size_int = 0
-        if event_size_int and event_size_int > self._max_media_bytes:
-            logger.warning(
-                "[Matrix] Rejecting oversized inbound media %s (%d > %d bytes)", event_id, event_size_int,
-                self._max_media_bytes)
-            return
-        file_content = source_content.get("file", {})  # encrypted media carries file.url
-        if not url and isinstance(file_content, dict):
-            url = file_content.get("url", "") or ""
+        relates_to: dict, msgtype: str, mention_claimed: bool = False,
+        *, arrival_seq: Optional[int] = None) -> None:
+        batch_photo = msgtype == "m.image" and self._text_batch_delay_seconds > 0
+        photo_thread_bucket = _thread_root(relates_to) or ""
+        with self._in_flight_photos.track(
+            room_id, sender, enabled=batch_photo and arrival_seq is None,
+            thread_bucket=photo_thread_bucket, seq=arrival_seq
+        ) as photo_seq:
+            body = source_content.get("body", "") or ""
+            url = source_content.get("url", "")
             if url and not str(url).startswith("mxc://"):
-                logger.warning("[Matrix] Rejecting inbound encrypted media %s with non-MXC URL", event_id)
+                logger.warning("[Matrix] Rejecting inbound media %s with non-MXC URL", event_id)
                 return
-        is_encrypted_media = bool(file_content and isinstance(file_content, dict) and file_content.get("url"))
-        msg_type, media_type, is_voice_message = self._classify_inbound_media(msgtype, event_mimetype, source_content)
-        # Gate (require_mention / allowed rooms) BEFORE the download: an unmentioned or
-        # non-allowlisted room must not pull media onto the host only to drop it.
-        # First await: mark a voice that may park in-flight so a concurrent bare mention waits for it.
-        gate = self._parked_voices.begin(room_id, sender) if self._voice_may_park(
-            room_id, body, source_content, relates_to, mention_claimed) else None
-        try:
-            ctx = await self._resolve_message_context(
-                room_id, sender, event_id, body, source_content, relates_to, mention_claimed=mention_claimed,
-                voice_gate=gate)
-        finally:
-            if gate is not None:
-                self._parked_voices.release(room_id, sender, gate)
-        if ctx is None:
-            return
-        # Cache locally so downstream tools get a real file path.
-        cached_path = None
-        if url:
+            content_info = source_content.get("info", {})
+            if not isinstance(content_info, dict):
+                content_info = {}
+            event_mimetype = content_info.get("mimetype", "")
             try:
-                cached_path = await self._download_and_cache_media(
-                    url, event_id, file_content if is_encrypted_media else None, msg_type, media_type,
-                    is_voice_message, body)
-            except MatrixMediaTooLarge as e:
-                logger.warning("[Matrix] Rejecting oversized inbound media %s: %s", event_id, e)
+                event_size_int = int(content_info.get("size") or 0)
+            except (TypeError, ValueError):
+                event_size_int = 0
+            if event_size_int and event_size_int > self._max_media_bytes:
+                logger.warning(
+                    "[Matrix] Rejecting oversized inbound media %s (%d > %d bytes)", event_id, event_size_int,
+                    self._max_media_bytes)
                 return
-            except Exception as e:
-                logger.warning("[Matrix] Failed to cache media: %s", e)
-        # Unencrypted media may fall back to the HTTP download URL when caching failed.
-        http_url = self._mxc_to_http(url) if url and not is_encrypted_media else ""
-        media_urls = [cached_path] if cached_path else ([http_url] if http_url else None)
-        msg_event = await self._build_inbound_event(
-            room_id, sender, event_id, body, source_content, relates_to, ctx=ctx, message_type=msg_type,
-            media_urls=media_urls, media_types=[media_type] if media_urls else None, media_msgtype=msgtype)
-        if msg_event is not None:
-            await self.handle_message(msg_event)
+            file_content = source_content.get("file", {})  # encrypted media carries file.url
+            if not url and isinstance(file_content, dict):
+                url = file_content.get("url", "") or ""
+                if url and not str(url).startswith("mxc://"):
+                    logger.warning("[Matrix] Rejecting inbound encrypted media %s with non-MXC URL", event_id)
+                    return
+            is_encrypted_media = bool(file_content and isinstance(file_content, dict) and file_content.get("url"))
+            msg_type, media_type, is_voice_message = self._classify_inbound_media(msgtype, event_mimetype, source_content)
+            # Gate (require_mention / allowed rooms) BEFORE the download: an unmentioned or
+            # non-allowlisted room must not pull media onto the host only to drop it.
+            # First await: mark a voice that may park in-flight so a concurrent bare mention waits for it.
+            gate = self._parked_voices.begin(room_id, sender) if self._voice_may_park(
+                room_id, body, source_content, relates_to, mention_claimed) else None
+            try:
+                ctx = await self._resolve_message_context(
+                    room_id, sender, event_id, body, source_content, relates_to, mention_claimed=mention_claimed,
+                    voice_gate=gate)
+            finally:
+                if gate is not None:
+                    self._parked_voices.release(room_id, sender, gate)
+            if ctx is None:
+                return
+            cached_path = None
+            if url:
+                try:
+                    cached_path = await self._download_and_cache_media(
+                        url, event_id, file_content if is_encrypted_media else None, msg_type, media_type,
+                        is_voice_message, body)
+                except MatrixMediaTooLarge as e:
+                    logger.warning("[Matrix] Rejecting oversized inbound media %s: %s", event_id, e)
+                    return
+                except Exception as e:
+                    logger.warning("[Matrix] Failed to cache media: %s", e)
+            http_url = self._mxc_to_http(url) if url and not is_encrypted_media else ""
+            media_urls = [cached_path] if cached_path else ([http_url] if http_url else [])
+            msg_event = await self._build_inbound_event(
+                room_id, sender, event_id, body, source_content, relates_to, ctx=ctx, message_type=msg_type,
+                media_urls=media_urls, media_types=[media_type] if media_urls else [], media_msgtype=msgtype)
+            if msg_event is not None:
+                if batch_photo:
+                    enqueue_matrix_event(self, msg_event, seq=photo_seq)
+                else:
+                    await self.handle_message(msg_event)
 
     @staticmethod
     def _classify_inbound_media(

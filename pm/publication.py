@@ -6,7 +6,6 @@ while the install lock is held. The stdlib boot journal owns crash recovery.
 from __future__ import annotations
 
 import base64
-import bisect
 import hashlib
 import io
 import json
@@ -259,9 +258,9 @@ def _set_names(plugins, key: str, names: list[str]) -> None:
     for index in reversed(range(len(current))):
         if current[index] not in names:
             _rt_remove(current, index)
-    for name in names:
+    for index, name in enumerate(names):
         if name not in current:
-            bisect.insort(current, name)
+            current.insert(index, name)
     _give_following(plugins, key, rest)
 
 

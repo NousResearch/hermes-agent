@@ -108,8 +108,8 @@ def test_a_plugins_text_setting_stays_text(tmp_path, monkeypatch):
     plugin = tmp_path / "plugins" / "dreamy"
     plugin.mkdir(parents=True)
     (plugin / "plugin.yaml").write_text(
-        "name: dreamy\nconfig_schema:\n  mode: {type: str}\n  batch: {type: int}\n  loose: {}\n", encoding="utf-8")
+        "name: dreamy\nconfig_schema:\n  mode: {type: str}\n  batch: {type: int}\n  loose: {}\n  pick: {choices: [\"off\", auto]}\n", encoding="utf-8")
     (plugin / "__init__.py").write_text("def register(ctx): pass\n", encoding="utf-8")
-    for key, typed in (("mode", "off"), ("batch", "5"), ("loose", "off")):
+    for key, typed in (("mode", "off"), ("batch", "5"), ("loose", "off"), ("pick", "off")):
         cfg.set_config_value(f"plugins.entries.dreamy.settings.{key}", typed)
-    assert _read(tmp_path, "plugins", "entries", "dreamy", "settings") == {"mode": "off", "batch": 5, "loose": False}
+    assert _read(tmp_path, "plugins", "entries", "dreamy", "settings") == {"mode": "off", "batch": 5, "loose": False, "pick": "off"}

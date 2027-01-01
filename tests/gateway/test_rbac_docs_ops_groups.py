@@ -31,24 +31,6 @@ SERVE_SENTENCE = (
     "active: without a login verified=False means deny, with no fallback to local:owner."
 )
 
-MATRIX_SURFACES = (
-    "TUI-RPC",
-    "TUI second paths",
-    "ACP",
-    "Cron",
-    "Subagents",
-    "Tickets",
-    "CLI/Batch",
-    "Messaging",
-    "api_server",
-    "Hosted Rooms",
-    "Proxy/Forward",
-    "Control Socket",
-    "Shell Hooks",
-)
-OPEN_ITEMS = ("B6", "V4", "V1/V2", "D1-1", "D1-2", "R36")
-
-
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
@@ -247,24 +229,24 @@ def test_kanban_worker_note_for_subjects_local():
     assert "expired" not in lowered
 
 
-def test_coverage_matrix_matches_the_audit():
-    text = _read(EN_PAGE)
-    flat = _flat(EN_PAGE)
-    matrix = _section(flat, "## Coverage matrix and open items", "### Open items")
-    open_items = flat[flat.index("### Open items"):]
-    assert "| Surface | Identity source | Policy test | Bypass test |" in matrix
-    for keyword in MATRIX_SURFACES:
-        assert keyword in matrix, f"coverage matrix is missing {keyword}"
-    for keyword in OPEN_ITEMS:
-        assert keyword in open_items, f"open items table is missing {keyword}"
-    lowered = matrix.lower()
-    for invented in ("graphql", "grpc"):
-        assert invented not in lowered
-    # Identical surface set in both languages.
+def test_page_keeps_the_coverage_matrix_in_the_pr():
+    en_text = _read(EN_PAGE)
+    en_flat = _flat(EN_PAGE)
     zh = _read(ZH_PAGE)
-    for keyword in ("TUI-RPC", "Hosted Rooms", "Shell Hooks", "R36"):
-        assert keyword in zh
-    assert text.count("| Surface |") >= 1
+    # The per-surface coverage matrix and the open-items table live in the audit
+    # report and the pull request description, not in the user guide.
+    assert "| Policy test |" not in en_text
+    assert "Bypass test" not in en_text
+    assert "### Open items" not in en_text
+    assert "| 绕过测试 |" not in zh
+    assert "### 未决项" not in zh
+    # The page points the reader at both instead.
+    assert "coverage matrix" in en_flat.lower()
+    assert "pull request" in en_flat
+    assert "覆盖矩阵" in zh
+    for invented in ("graphql", "grpc"):
+        assert invented not in en_flat.lower()
+    assert en_text.count("| Surface |") >= 1
 
 
 def test_positioned_as_generic_authorization_policy():

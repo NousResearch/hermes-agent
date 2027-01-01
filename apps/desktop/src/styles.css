@@ -3153,7 +3153,7 @@ button[data-slot='aui_msg-reactions'] svg {
 .tool-trail[data-tool-trail-instant] [data-slot='tool-glyph'],
 :root[data-renderer-animations-paused] .tool-trail__reel,
 :root[data-renderer-animations-paused] .tool-trail__row,
-:root[data-renderer-animations-paused] [data-slot='tool-glyph'] {
+:root[data-renderer-animations-paused] .tool-glyph {
   transition: none;
   animation: none;
 }

@@ -308,7 +308,7 @@ function ToolGlyph({
 
   return node ? (
     <span
-      className={cn(TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')}
+      className={cn('tool-glyph', TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')}
       data-slot="tool-glyph"
     >
       {node}

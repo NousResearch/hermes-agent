@@ -42,6 +42,28 @@ const dial = (connectTimeoutMs = 1000) => {
 // Regression for #41566: the overlay showed the same sentence for an auth rejection, a TLS failure and a
 // silent host, so users verified the gateway with curl and still could not tell what the app hit.
 describe('JsonRpcGatewayClient.connect failure classes', () => {
+  it('settles an explicit close without waiting for a socket event or timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const { client, pending, socket } = dial()
+      const result = rejection(pending)
+      client.close()
+
+      expect(vi.getTimerCount()).toBe(0)
+      expect((await result).message).toBe('WebSocket closed')
+      expect(client.connectionState).toBe('closed')
+
+      const next = client.connect('ws://gateway.test/api/ws')
+      socket.dispatchEvent(new CloseEvent('close', { code: 1000 }))
+      expect(client.connectionState).toBe('connecting')
+      client.invalidate('switching backend')
+      expect((await rejection(next)).message).toBe('switching backend')
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a handshake close carries its code and reason, distinct from a timeout', async () => {
     const closed = dial()
     closed.socket.dispatchEvent(new CloseEvent('close', { code: 4403, reason: 'token_mismatch' }))

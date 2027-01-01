@@ -243,6 +243,7 @@ const replaySessionGone = (error: unknown): boolean => {
 
 export class JsonRpcGatewayClient {
   private socket: WebSocketLike | null = null
+  private cancelConnect: ((reason: GatewayTransportError) => void) | null = null
   private state: ConnectionState = 'idle'
   private lastClose: SocketCloseInfo | null = null
   private readonly channel: JsonRpcRequestChannel
@@ -544,6 +545,15 @@ export class JsonRpcGatewayClient {
         socket.removeEventListener('open', onOpen)
         socket.removeEventListener('error', onError)
         socket.removeEventListener('close', onClose)
+        if (this.cancelConnect === cancel) {
+          this.cancelConnect = null
+        }
+      }
+
+      const cancel = (reason: GatewayTransportError) => {
+        settled = true
+        cleanup()
+        reject(reason)
       }
 
       const onOpen = () => {
@@ -603,6 +613,7 @@ export class JsonRpcGatewayClient {
         )
       }
 
+      this.cancelConnect = cancel
       socket.addEventListener('open', onOpen, { once: true })
       socket.addEventListener('error', onError, { once: true })
       socket.addEventListener('close', onClose, { once: true })
@@ -677,7 +688,11 @@ export class JsonRpcGatewayClient {
     // Drop the generation BEFORE closing: a synchronous `close` event from
     // the socket must hit the identity guard and not run the default
     // closed-path a second time on top of whatever the owner redialed.
-    this.dropSocket(new GatewayTransportError('disconnected', message))
+    // A local close need not deliver a socket event. Keep peer closes on
+    // the handshake listener so their close code and reason reach the caller.
+    const error = new GatewayTransportError('disconnected', message)
+    this.cancelConnect?.(error)
+    this.dropSocket(error)
 
     try {
       socket.close()

@@ -1,4 +1,11 @@
+import type { BackendTransitionKind } from '@/store/backend-transition'
+
 import type { ComposerBusyAction } from './busy-submit-state'
+
+// A lost socket can pause a reply too. Only a planned restart can promise
+// to hold a send while the machine is unreachable.
+export const queueableReplyPause = (paused: boolean, unusable: boolean, transition: BackendTransitionKind | null) =>
+  paused && (!unusable || transition === 'restarting')
 
 /*
  * A reply paused for its automatic continuation (store/paused-replies.ts) holds a send in the chat's

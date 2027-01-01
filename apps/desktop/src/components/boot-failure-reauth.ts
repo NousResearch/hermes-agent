@@ -1,4 +1,5 @@
 import type { DesktopAuthProvider, DesktopConnectionConfig } from '@/global'
+import { sshAttachMessage } from '@/lib/boot-copy'
 import { deriveRemoteAuthProviderShape } from '@/lib/desktop-remote-auth'
 import { shellCopy } from '@/lib/shell-copy'
 
@@ -100,6 +101,7 @@ function isGatewaySocketFailure(raw: string): boolean {
 interface SshFailureCopy {
   sshErrAuth?: string
   sshErrHostKey?: string
+  sshErrInteractiveAuth?: string
   sshErrNotInstalled?: string
   sshErrPlatform?: string
   sshErrTimeout?: string
@@ -111,6 +113,7 @@ interface SshFailureCopy {
 // First match wins: the more specific SSH causes come before the generic timeout/update/reach shapes.
 const SSH_FAILURE_COPY: readonly [readonly string[], keyof SshFailureCopy][] = [
   [['host key'], 'sshErrHostKey'],
+  [['tailscale ssh requires an interactive browser check'], 'sshErrInteractiveAuth'],
   [['auth'], 'sshErrAuth'],
   [['not installed', 'not found'], 'sshErrNotInstalled'],
   [['unsupported'], 'sshErrPlatform'],
@@ -148,7 +151,7 @@ export function sshBootFailureHeadline(
   copy: Parameters<typeof sshFailureMessage>[2],
   errorKind?: null | string
 ): string {
-  return isSshGatewayAttachErrorKind(errorKind) ? String(error || '') : sshFailureMessage(config, error, copy)
+  return isSshGatewayAttachErrorKind(errorKind) ? sshAttachMessage(String(error || '')) : sshFailureMessage(config, error, copy)
 }
 
 // True when the boot error is the app's own timeout or unreachable-gateway

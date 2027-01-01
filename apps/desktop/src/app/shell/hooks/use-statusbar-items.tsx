@@ -8,7 +8,7 @@ import { tileOwnerRoute } from '@/app/chat/session-tile-owner'
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
 import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
 import type { CommandCenterSection } from '@/app/command-center'
-import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
+import { $terminalOnScreen, toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
 import { useFocusedApprovalOwner } from '@/app/shell/approval-owner'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
@@ -30,6 +30,7 @@ import { statusBarGatewayHealth } from '@/lib/gateway-health-pill'
 import {
   Activity,
   AlertCircle,
+  BarChart3,
   Clock,
   Command,
   Globe,
@@ -245,7 +246,7 @@ export function useStatusbarItems({
   // What the button paints and flips is whether the terminal is ON SCREEN —
   // the takeover store alone stays true behind a stacked sibling tab or a
   // minimized zone, which lit the button for a pane the user couldn't see.
-  const terminalShowing = useStore($paneVisible('terminal'))
+  const terminalShowing = useStore($terminalOnScreen)
   const sessionsShowing = useStore($paneVisible('sessions'))
   const profileRailVisible = useStore($profileRailVisible)
   const simplifiedAgents = usePortalShell()
@@ -334,10 +335,8 @@ export function useStatusbarItems({
   const focusedUsage = useStoreSelector($focusedSessionState, state => state?.usage ?? null)
   const focusedStateCwd = useStoreSelector($focusedSessionState, state => state?.cwd?.trim() || '')
 
-  // Runtime slices carry the stored id they were bound for. During a primary
-  // tab switch the runtime id can lag a frame behind the new selection — the
-  // slice still describes the PREVIOUS chat. Gate live cwd on ownership so we
-  // never paint session A's workspace while the tab already shows session B.
+  // Selection can lead the runtime handoff. Neither the workspace nor the
+  // context meter should describe the previous chat during that gap.
   const focusedStateStoredId = useStoreSelector($focusedSessionState, state => state?.storedSessionId?.trim() || null)
 
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
@@ -368,23 +367,16 @@ export function useStatusbarItems({
   // Lineage match is a pure derivation of ($sessions + the two ids). Select it
   // so a session-list write only re-renders when the answer actually flips —
   // not on every title/archive refresh of an unrelated row.
-  const liveCwdSharesFocusLineage = useStoreSelector($sessions, sessions => {
-    if (!focusedStoredSessionId || !focusedStateStoredId) {
-      return false
-    }
-
-    return idsShareLineage(focusedStoredSessionId, focusedStateStoredId, sessions)
-  })
-
-  const liveCwdBelongsToFocus =
-    Boolean(focusedStateCwd) &&
-    (!focusedStoredSessionId ||
+  const runtimeBelongsToFocus = useStoreSelector(
+    $sessions,
+    sessions =>
+      !focusedStoredSessionId ||
       !focusedStateStoredId ||
-      focusedStateStoredId === focusedStoredSessionId ||
-      liveCwdSharesFocusLineage)
+      idsShareLineage(focusedStoredSessionId, focusedStateStoredId, sessions)
+  )
 
   const currentCwd = (
-    (liveCwdBelongsToFocus ? focusedStateCwd : '') ||
+    (runtimeBelongsToFocus ? focusedStateCwd : '') ||
     focusedRowCwd ||
     (primaryFocused ? primaryCwd : '') ||
     ''
@@ -417,45 +409,39 @@ export function useStatusbarItems({
   // screen. Gated on the gauge being shown — the bar itself is unmounted while
   // toggled off, so this covers the rest.
   const contextItemHidden = useStore($statusbarHiddenIds).includes('context-usage')
+  const contextSessionId = runtimeBelongsToFocus ? activeSessionId : null
 
   const { breakdown: contextBreakdown, loading: contextBreakdownLoading } = useContextBreakdown({
     busy,
     compressions: currentUsage.compressions,
     enabled: !contextItemHidden,
     requestGateway,
-    sessionId: activeSessionId
+    sessionId: contextSessionId
   })
 
-  const compactConversation = useCompactConversation({ busy, sessionId: activeSessionId })
+  const compactConversation = useCompactConversation({ busy, sessionId: contextSessionId })
 
-  // The breakdown wins whenever we have one, for two reasons: it reports the
-  // MEASURED occupancy once the backend has it (falling back to the estimate
-  // only before that), and it is keyed to the session it describes. The global
-  // `$currentUsage` is neither — a resumed session reports no context fields,
-  // and the store merges rather than replaces, so the PREVIOUS session's gauge
-  // numbers survive the switch. Mid-turn useContextBreakdown returns null (the
-  // snapshot is pre-turn), so the streamed usage carries the gauge.
-  //
-  // An agentless breakdown (no resident agent) knows no window: it carries
-  // categories for the popover but zeroed header figures. The header then
-  // stays this session's own streamed reading — never the merged global,
-  // which can still hold the previous session's numbers.
+  // Stored totals merge into `$currentUsage` and can leave another chat's
+  // context fields behind. Only the focused runtime can bridge a pending
+  // breakdown or a live turn. An agentless breakdown still sizes the prompt,
+  // but its zeroed window must not displace a real reading.
   const gaugeUsage = useMemo<UsageStats>(() => {
-    if (!contextBreakdown) {
-      return currentUsage
+    const live = (contextSessionId && focusedUsage) || EMPTY_USAGE
+
+    if (!contextBreakdown || (!contextBreakdown.context_max && live.context_used)) {
+      return live
     }
 
-    const reading = contextBreakdown.context_max > 0 ? contextBreakdown : (focusedUsage ?? EMPTY_USAGE)
+    const estimateOnly = !contextBreakdown.context_max && !contextBreakdown.context_used
 
     return {
-      ...currentUsage,
-      context_estimated: reading.context_estimated,
-      context_source: reading.context_source,
-      context_max: reading.context_max,
-      context_percent: reading.context_percent,
-      context_used: reading.context_used
+      ...EMPTY_USAGE,
+      ...contextBreakdown,
+      compressions: currentUsage.compressions,
+      context_estimated: estimateOnly || contextBreakdown.context_estimated,
+      context_used: estimateOnly ? contextBreakdown.estimated_total : contextBreakdown.context_used
     }
-  }, [contextBreakdown, currentUsage, focusedUsage])
+  }, [contextBreakdown, contextSessionId, currentUsage.compressions, focusedUsage])
 
   const contextUsage = useMemo(() => usageContextLabel(gaugeUsage), [gaugeUsage])
   const contextBar = useMemo(() => contextBarLabel(gaugeUsage), [gaugeUsage])
@@ -511,7 +497,7 @@ export function useStatusbarItems({
   const approvalModeItem = useApprovalModeStatusbarItem(useFocusedApprovalOwner(), gatewayState, activeSocket)
 
   const systemResourcesItem = useSystemResourcesStatusbarItem()
-  const promptCacheItem = usePromptCacheStatusbarItem(currentUsage.cache_warm_until)
+  const promptCacheItem = usePromptCacheStatusbarItem(currentUsage.cache_warm_until, currentUsage.cache_miss)
 
   const gatewayMenuContent = useMemo(
     () => (close: () => void) => (
@@ -813,6 +799,7 @@ export function useStatusbarItems({
             usage={gaugeUsage}
           />
         ),
+        rowIcon: <BarChart3 className="size-3" />,
         toggleLabel: copy.toggleContextUsage,
         variant: 'menu'
       },
@@ -840,6 +827,7 @@ export function useStatusbarItems({
         hidden: !sessionStartedAt,
         id: 'session-timer',
         label: copy.focusedSince,
+        rowIcon: <Clock className="size-3" />,
         title: copy.focusedSinceTitle,
         toggleLabel: copy.toggleSessionTimer,
         variant: 'text'

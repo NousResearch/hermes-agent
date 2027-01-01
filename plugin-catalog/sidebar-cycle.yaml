@@ -1,13 +1,12 @@
 name: sidebar-cycle
 repo: https://github.com/devseunggwan/hermes-sidebar-cycle
-sha: c42f19eeb48159e02f0e2d8c1615523529b35507
-description: 'Step through Hermes Desktop sidebar sessions in on-screen order with Ctrl+Cmd+] / Ctrl+Cmd+[ (rebindable), wrapping at both ends. SDK-only: session-row
-  slot markers for order, host.state for the focused session, host.openSession for navigation.'
+sha: d82414dab69f71aacadde91be95cdc2ab724bdff
+description: "Move through Hermes Desktop sidebar sessions in on-screen order: Ctrl+Cmd+] / Ctrl+Cmd+[ step with wrap-around, Cmd+1-9 jumps to the Nth one (Ctrl on Windows/Linux; fixed chords). Session-row slot markers for order, host.state for the focused session, host.openSession for navigation, and its own keydown listener for the keys. Disclosure — listens for its shortcut keys across the Hermes Desktop window; the keys are fixed and do not appear in Settings → Keyboard Shortcuts. Cmd+1-9 (Ctrl+1-9 on Windows and Linux) work only after you clear Hermes's own shortcuts on those keys. No network calls, file access or telemetry."
 maintainer: devseunggwan
 tier: community
 category: desktop
 requires_hermes: '>=0.21.5'
-version: '0.1.0'
+version: '0.3.0'
 docs_url: https://github.com/devseunggwan/hermes-sidebar-cycle
 platforms: []
 capabilities:

@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from itertools import chain
 from typing import Any, Dict, Optional, Tuple
@@ -26,14 +27,13 @@ _personalities_memo: Optional[
 
 
 def _personalities_from_cli_config() -> dict[str, Any]:
-    """``available_personalities(load_cli_config())`` memoised on config path+signature:
-    load_cli_config() is a full YAML parse + deep merge and the completer runs per keystroke.
+    """``available_personalities(load_config())`` memoised on config path+signature: the completer runs
+    per keystroke. (Never ``load_cli_config()``: it resets ``TERMINAL_CWD`` to the launch directory.)
     Falls back to a fresh load when the file cannot be stat'ed."""
     global _personalities_memo
-    from cli import load_cli_config
+    from hermes_cli.config import get_config_path, load_config
     from hermes_cli.personality import available_personalities
     try:
-        from hermes_cli.config import get_config_path
         from hermes_cli.config_backend import config_cache_version
         cfg_path = get_config_path()
         sig = (str(cfg_path), *config_cache_version(cfg_path))
@@ -41,7 +41,7 @@ def _personalities_from_cli_config() -> dict[str, Any]:
         sig = (None, None, None, None, None)
     memo = _personalities_memo
     if memo is None or memo[0] != sig:
-        memo = (sig, available_personalities(load_cli_config()))
+        memo = (sig, available_personalities(load_config()))
         _personalities_memo = memo
     return memo[1]
 
@@ -199,10 +199,10 @@ def _dir_completions(
         entries = os.listdir(search_dir)
     except OSError:
         return
-    prefix_lower = prefix.lower()
+    prefix_lower = _name_key(prefix)
     count = 0
     for entry in sorted(entries):
-        if not entry.lower().startswith(prefix_lower):
+        if not _name_key(entry).startswith(prefix_lower):
             continue
         full_path = os.path.join(search_dir, entry)
         is_dir = os.path.isdir(full_path)
@@ -235,14 +235,19 @@ _STATIC_CONTEXT_REFS = (
     ("@url:", "Fetch web content"))
 
 
+def _name_key(text: str) -> str:
+    """NFC + lowercase: macOS stores many names decomposed (NFD) while keyboards type them composed."""
+    return unicodedata.normalize("NFC", text).lower()
+
+
 def _score_path(filepath: str, query: str) -> int:
     """Score a file path against a fuzzy query. Higher = better; 0 = no match; 1 = empty query."""
     if not query:
         return 1
-    lower_file = os.path.basename(filepath).lower()
-    lower_q = query.lower()
+    lower_file = _name_key(os.path.basename(filepath))
+    lower_q = _name_key(query)
     for score, hit in ((100, lower_file == lower_q), (80, lower_file.startswith(lower_q)),
-                       (60, lower_q in lower_file), (40, lower_q in filepath.lower())):
+                       (60, lower_q in lower_file), (40, lower_q in _name_key(filepath))):
         if hit:
             return score
     # Abbreviation: query chars in order in the filename ("fo" ~ "file_operations"); bonus when
@@ -378,8 +383,8 @@ class SlashCommandCompleter(Completer):
             return self._file_cache
         files: list[str] = []
         for cmd in (
-            ["rg", "--files", "--sortr=modified", cwd],
-            ["rg", "--files", cwd],
+            ["rg", "--files", "--color=never", "--sortr=modified", cwd],
+            ["rg", "--files", "--color=never", cwd],
             ["fd", "--type", "f", "--base-directory", cwd]):
             if not shutil.which(cmd[0]):
                 continue

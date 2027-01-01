@@ -103,13 +103,22 @@ describe('duplicating a bot', () => {
     expect(uiMeta?.created).toBeUndefined()
   })
 
-  it('duplicates the look of a bot that never had a pointer', async () => {
-    $botMeta.set({ painter: { color: '#38bdf8', shape: 'cloud', title: 'Painter' } })
+  it('writes a duplicate to its new route without copying local deletion history', async () => {
+    const bot = {
+      connectionId: 'vera',
+      name: 'ops',
+      remoteSource: true,
+      route: { connectionId: 'vera', mode: 'remote', profile: 'ops', targetProfile: 'ops' },
+      sourceScoped: true
+    } as RosterRow
+    const original = { color: '#f97316', localClearedTitle: 'Old', localDeletionRevision: 5 }
+    $botMeta.set({ 'vera::ops': original })
+    hostMock.requestProfile.mockResolvedValue({ ok: true })
 
-    const name = await duplicateBot({ name: 'painter' } as RosterRow, [{ name: 'painter' } as RosterRow])
+    await duplicateBot(bot, [bot])
 
-    expect($botMeta.get()[name]).toMatchObject({ shape: 'cloud', title: 'Painter (copy)' })
-    expect($botMeta.get()[name].chat).toBeUndefined()
+    expect($botMeta.get()['vera::ops']).toEqual(original)
+    expect($botMeta.get()['vera::ops-2']).toEqual({ color: '#f97316' })
   })
 
   it('walks past taken suffixes to the first free slot', async () => {

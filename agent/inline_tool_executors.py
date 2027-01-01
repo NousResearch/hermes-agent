@@ -5,13 +5,19 @@ bypass the tool registry. Each executor is ``fn(agent, args, ctx) -> result``; t
 table replaces two hand-maintained if/elif chains (``invoke_tool`` and
 ``execute_tool_calls_sequential``) that had drifted apart. Tool modules are imported
 lazily at call time so ``patch("tools.x.y")`` in tests keeps working.
+
+:func:`tool_route` is the single owner of "which handler runs tool name N on agent A"
+(inline, context engine, memory provider or registry) for every executor and planner.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
+import weakref
 from dataclasses import dataclass
+from enum import Enum
 from importlib import import_module
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -73,6 +79,7 @@ def emit_terminal_post_tool_call(
     error_type: Optional[str] = None,
     error_message: Optional[str] = None,
     middleware_trace: Optional[list] = None,
+    cancellation: Optional[dict] = None,
 ) -> None:
     """Emit the one terminal ``post_tool_call`` hook for a tool_call_id (best-effort)."""
     try:
@@ -87,6 +94,7 @@ def emit_terminal_post_tool_call(
             error_type=error_type,
             error_message=error_message,
             middleware_trace=list(middleware_trace or []),
+            cancellation=cancellation,
         )
     except Exception:
         pass
@@ -148,9 +156,55 @@ def _tool(
     return _exec
 
 
+# The in-app Browser bridge: one pane per chat, shared by its agent and its workers, so one request at a time.
+_PREVIEW_CALLBACKS = ("read_preview_callback", "drive_preview_callback")
+_PREVIEW_STOPPED = json.dumps({"success": False, "error": "Stopped before this reached the in-app browser; nothing was done."})
+# session id -> its pane's lock. Keyed by the chat, not by an agent, which a model switch rebuilds while workers
+# keep running; the entry lives as long as someone waits on it or holds it.
+_preview_locks: weakref.WeakValueDictionary[str, Any] = weakref.WeakValueDictionary()
+_preview_locks_guard = threading.Lock()
+
+
+def _preview_session(agent) -> str:
+    return getattr(agent, "_preview_session_id", None) or str(getattr(agent, "session_id", "") or "")
+
+
+def share_preview_bridge(parent, child) -> None:
+    """Give a worker the chat's in-app Browser bridge."""
+    child._preview_session_id = _preview_session(parent)
+    for attr in _PREVIEW_CALLBACKS:
+        setattr(child, attr, getattr(parent, attr, None))
+
+
+def _gui_callback(agent, callback_attr: str):
+    callback = getattr(agent, callback_attr, None)
+    if callback is None or callback_attr not in _PREVIEW_CALLBACKS:
+        return callback
+    from tools.context import browser_caller_stopped, call_abandoned, is_interrupted
+
+    def stopped() -> bool:
+        abandoned = call_abandoned.get()
+        return (bool(getattr(agent, "_interrupt_requested", False)) or is_interrupted()
+                or (abandoned is not None and abandoned.is_set()))
+
+    def one_at_a_time(*args, **kwargs):
+        with _preview_locks_guard:
+            lock = _preview_locks.setdefault(_preview_session(agent), threading.Lock())
+        while not lock.acquire(timeout=0.1):
+            if stopped():
+                return _PREVIEW_STOPPED
+        token = browser_caller_stopped.set(stopped)
+        try:
+            return _PREVIEW_STOPPED if stopped() else callback(*args, **kwargs)
+        finally:
+            browser_caller_stopped.reset(token)
+            lock.release()
+    return one_at_a_time
+
+
 def _callback_tool(module: str, func: str, callback_attr: str, *arg_specs: _ArgSpec) -> InlineToolExecutor:
-    """Executor for a GUI-callback tool: mapped args plus ``callback=getattr(agent, callback_attr, None)``."""
-    return _tool(module, func, *arg_specs, callback=lambda agent, ctx: getattr(agent, callback_attr, None))
+    """Executor for a GUI-callback tool: mapped args plus ``callback=_gui_callback(agent, callback_attr)``."""
+    return _tool(module, func, *arg_specs, callback=lambda agent, ctx: _gui_callback(agent, callback_attr))
 
 
 def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
@@ -172,18 +226,41 @@ def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
     )
 
 
+def _review_seen_memory(agent, ctx: InlineToolContext) -> Optional[dict[str, list[str]]]:
+    """The saved entries a background review was shown, which are all it may change; None for a normal turn."""
+    prompt = getattr(agent, "_cached_system_prompt", None)
+    if getattr(agent, "_memory_write_origin", None) != "background_review" or not prompt:
+        return None
+    from agent.memory_delta import _known_entries  # health: allow PLC0415 -- only a review fork needs it
+    return _known_entries(prompt, ctx.messages or [])
+
+
 def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
+    from tools.memory_tool_store import (
+        consume_last_committed_scope_version,
+        mask_memory_reply,
+        reset_last_committed_scope_version,
+    )
+
+    reset_last_committed_scope_version()
     result = _call_tool(
         "tools.memory_tool", "memory_tool", args,
         (
             ("action", "action"), ("target", "target"), ("content", "content"),
             ("old_text", "old_text"), ("new_text", "new_text"), ("operations", "operations"),
         ),
-        store=agent._memory_store,
+        store=agent._memory_store, seen=_review_seen_memory(agent, ctx),
     )
+    captured_version = consume_last_committed_scope_version()
     # Mirror built-in memory writes to external providers; gating lives in
     # MemoryManager.notify_memory_tool_write.
     if agent._memory_manager:
+        store = agent._memory_store
+        scope_version = captured_version
+        if scope_version is None:
+            committed_version = getattr(store, "committed_version", None)
+            if callable(committed_version):
+                scope_version = committed_version(str(args.get("target") or "memory"))
         agent._memory_manager.notify_memory_tool_write(
             result,
             args,
@@ -191,8 +268,9 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
                 task_id=ctx.effective_task_id,
                 tool_call_id=ctx.tool_call_id,
             ),
+            scope_version=scope_version,
         )
-    return result
+    return mask_memory_reply(result)
 
 
 _read_preview = _callback_tool(
@@ -229,17 +307,23 @@ def _preview_is_default_vault_target(agent, task_id: str) -> bool:
 
     # A plugin backend (e.g. Camofox) holding the task's live page owns the fill: browser_vault's own
     # backend selection already picks it, so an omitted target must NOT be forced to preview over it.
+    # A supervisor attached on demand by a dialog/frame probe is not a page this task drove (only
+    # browser_exec / a targeted browser_cdp sets ``has_driven_page``), so it must not steal preview either.
+    # A supervisor that closed its socket on idle still holds this task's tab (``_idle_tabs``): the fill
+    # belongs to that tab, not to preview — but only while that tab is still THERE: the browser closing,
+    # the override changing or the tab being closed must not pin the fill away from preview forever.
     # Fall to preview only when nothing else owns the page.
-    return (not session_for_task(task_id) and SUPERVISOR_REGISTRY.get(task_id) is None
+    supervisor = SUPERVISOR_REGISTRY.get(task_id)
+    return (not session_for_task(task_id) and not (supervisor is not None and supervisor.has_driven_page)
+            and not SUPERVISOR_REGISTRY.has_live_idle_tab(task_id)
             and backend_for_task(task_id) is None)
 
 
 def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     # The preview transport is the agent's GUI callback, which registry dispatch never forwards.
     import tools.browser_vault_tool  # registers the real handler
-    from tools.calls import _approval_observability
+    from tools.calls import _approval_observability, dispatch_registry
     from tools.context import CallIds
-    from tools.registry import registry
 
     task_id = ctx.effective_task_id or "default"
     if "target" not in args and (args.get("action") in ("fill", "save_login", "enter_code")
@@ -248,11 +332,14 @@ def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     # A plugin may override browser_vault: give its handler (and the approval prompts it raises)
     # the same session/turn identity the registry path in tools.calls._execute_tool binds. No
     # turn_origin: a plugin fork never holds an inline tool (plugin_session_fork.fork_tool_allowlist).
-    ids = tool_hook_ids(agent, ctx.effective_task_id, ctx.tool_call_id)
-    with _approval_observability(CallIds(**ids)):
-        return registry.dispatch("browser_vault", args, task_id=ctx.effective_task_id,
-                                 session_id=ids["session_id"], conversation_id=ids["conversation_id"],
-                                 preview_callback=getattr(agent, "drive_preview_callback", None))
+    ids = CallIds(**tool_hook_ids(agent, ctx.effective_task_id, ctx.tool_call_id))
+    with _approval_observability(ids, "browser_vault"):
+        return dispatch_registry("browser_vault", args, ids, {
+            "task_id": ctx.effective_task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id,
+            # Only the chat's own agent fills saved logins into the pane; a worker gets no credential path there.
+            "preview_callback": (None if getattr(agent, "_delegate_depth", 0)
+                                 else _gui_callback(agent, "drive_preview_callback")),
+        })
 
 
 def _manage_connections(agent, args: dict, ctx: InlineToolContext) -> Any:
@@ -346,7 +433,10 @@ def _serve_video_read(agent, args: dict, ctx: InlineToolContext) -> Any:
             and _is_openai_api_origin(getattr(agent, "base_url", None))
             and model_reads_video(getattr(agent, "model", None))):
         return "Unknown video_id."
-    return serve(args, ctx.messages)
+    # A turn rebuilt from the session DB holds its video as text; the request carried these parts instead.
+    clips: dict = getattr(agent, "_clip_replay", None) or {}
+    replayed = [{"role": "user", "content": parts} for parts in clips.get("parts", {}).values() if parts]
+    return serve(args, [*(ctx.messages or ()), *replayed])
 
 
 # Order is the historical if/elif order of ``execute_tool_calls_sequential``.
@@ -379,6 +469,7 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
         "tools.drive_preview_tool", "drive_preview_tool", "drive_preview_callback",
         ("action", "action", ""), ("ref", "ref"), ("selector", "selector"), ("text", "text"),
         ("key", "key"), ("submit", "submit"), ("amount", "amount"), ("to", "to"), ("limit", "max"),
+        ("full", "full"), ("allow_shortcut", "allow_shortcut"),
     ),
     "annotate_preview": _callback_tool(
         "tools.annotate_preview_tool", "annotate_preview_tool", "drive_preview_callback",
@@ -401,17 +492,16 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "manage_connections": _manage_connections,
     "manage_catalog": _manage_catalog,
     "setup_mcp": _setup_mcp_shim,
-    "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args),
+    "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args, request_id=ctx.tool_call_id),
     # Reserved: only GPT-6.3 Astra's client video_read items produce this call (agent/transports/video_read.py).
     "video_read": _serve_video_read,
 }
 
 
 def _coerced(name: str, executor: InlineToolExecutor) -> InlineToolExecutor:
+    # The hosted allowlist is not repeated here: every executor path reaches this table only
+    # through ``tool_executor._dispatch_authorized_once``, which refuses first.
     def _exec(agent, args: dict, ctx: InlineToolContext) -> Any:
-        from tools.context import hosted_tool_refusal
-        if refusal := hosted_tool_refusal(name):  # the table is an execution primitive: same allowlist
-            return json.dumps({"error": refusal}, ensure_ascii=False)
         return call_with_arg_checks(
             registry.get_entry(name), coerce_tool_args(name, args), lambda checked: executor(agent, checked, ctx))
     return _exec
@@ -421,49 +511,82 @@ INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     name: _coerced(name, executor) for name, executor in _RAW_INLINE_TOOL_EXECUTORS.items()
 }
 
-# ``invoke_tool`` (concurrent path) consults the memory manager right after these three
-# names and before the remaining inline tools; ``message_agent`` falls through to the
-# registry there (Bot Mode DM is only injected into the sequential path's schema).
-INVOKE_TOOL_PRE_MEMORY_MANAGER_NAMES = frozenset({"todo_list", "session_search", "memory"})
+class ToolRoute(str, Enum):
+    """Which handler runs a tool name on an agent. Values are the ``pre_registry_route`` kinds."""
+
+    INLINE = "inline"
+    CONTEXT_ENGINE = "context_engine"
+    MEMORY_PROVIDER = "memory_provider"
+    REGISTRY = "registry"
 
 
-def resolve_invoke_tool_executor(agent, function_name: str) -> Optional[InlineToolExecutor]:
-    """Inline executor for ``invoke_tool`` (concurrent path), or None for registry dispatch.
+# Routes whose handler is an agent's provider rather than the schema owner the registry knows:
+# the registry's parallel safety and side-effect facts do not transfer to them.
+PROVIDER_ROUTES = frozenset({ToolRoute.CONTEXT_ENGINE, ToolRoute.MEMORY_PROVIDER})
 
-    Precedence: todo_list/session_search/memory, then memory-manager tools, then the
-    remaining inline tools (``message_agent`` excluded).
-    """
-    if function_name in INVOKE_TOOL_PRE_MEMORY_MANAGER_NAMES:
-        return INLINE_TOOL_EXECUTORS[function_name]
-    if is_memory_provider_tool(agent, function_name):
-        return lambda agent, args, ctx: agent._memory_manager.handle_tool_call(
-            function_name, args,
-            caller_gsk=(getattr(agent, "_gateway_session_key", "") or ""),
-        )
-    if function_name == "message_agent":
-        return None
-    return INLINE_TOOL_EXECUTORS.get(function_name)
+
+def tool_route(agent: Any, function_name: str) -> ToolRoute:
+    """The one answer to "which handler runs ``function_name`` on ``agent``", read by the sequential
+    and concurrent executors, the batch planner, invalid-args recovery and plugin forks alike.
+    Precedence: agent-level tools, then the agent's context-engine tools, then its claimed
+    memory-provider tools, then the registry. Executors differ only in scheduling and display."""
+    if function_name in INLINE_TOOL_EXECUTORS:
+        return ToolRoute.INLINE
+    if agent is not None and is_context_engine_tool(agent, function_name):
+        return ToolRoute.CONTEXT_ENGINE
+    if agent is not None and is_memory_provider_tool(agent, function_name):
+        return ToolRoute.MEMORY_PROVIDER
+    return ToolRoute.REGISTRY
+
+
+def _context_engine_executor(name: str) -> InlineToolExecutor:
+    return lambda agent, args, ctx: agent.context_compressor.handle_tool_call(name, args, messages=ctx.messages)
+
+
+def _memory_provider_executor(name: str) -> InlineToolExecutor:
+    # Memory-provider tools (hindsight_retain, honcho_search, ...) are not in the registry.
+    return lambda agent, args, ctx: agent._memory_manager.handle_tool_call(
+        name, args, caller_gsk=(getattr(agent, "_gateway_session_key", "") or ""))
+
+
+_ROUTE_EXECUTORS: dict[ToolRoute, Callable[[str], InlineToolExecutor]] = {
+    ToolRoute.INLINE: INLINE_TOOL_EXECUTORS.__getitem__,
+    ToolRoute.CONTEXT_ENGINE: _context_engine_executor,
+    ToolRoute.MEMORY_PROVIDER: _memory_provider_executor,
+}
+
+
+def resolve_tool_executor(agent: Any, function_name: str) -> tuple[ToolRoute, Optional[InlineToolExecutor]]:
+    """``(route, executor)`` for one call; the executor is None for ``REGISTRY`` (the caller
+    dispatches through ``tools.calls.handle_function_call``)."""
+    route = tool_route(agent, function_name)
+    make = _ROUTE_EXECUTORS.get(route)
+    return route, (make(function_name) if make is not None else None)
 
 
 def is_memory_provider_tool(agent, function_name: str) -> bool:
-    """``function_name`` is served by the agent's memory provider (both paths, before the registry)."""
+    """Claim fact: the agent's memory provider serves ``function_name`` (read by :func:`tool_route`).
+    Only names in the agent's published claim set count; an agent without one claims nothing."""
     memory_manager = getattr(agent, "_memory_manager", None)
-    return bool(memory_manager) and memory_manager.has_tool(function_name)
+    claimed = getattr(agent, "_memory_provider_tool_names", None)
+    if not memory_manager or not isinstance(claimed, (set, frozenset)):
+        return False
+    return function_name in claimed and memory_manager.has_tool(function_name)
 
 
 def is_context_engine_tool(agent, function_name: str) -> bool:
-    """``function_name`` is served by the agent's context engine (sequential path, before the registry)."""
+    """Claim fact: the agent's context engine serves ``function_name`` (read by :func:`tool_route`)."""
     names = getattr(agent, "_context_engine_tool_names", None)
     return bool(names) and function_name in names
 
 
 def pre_registry_route(function_name: str, agent: Any = None) -> Optional[str]:
     """Which seam dispatches ``function_name`` instead of its tool-registry handler on some path
-    (``tools.calls.handle_function_call``, the sequential path, ``invoke_tool``), or None when every
-    path reaches the registry handler: ``alias``, ``bridge``, ``inline``, ``connector``, and with
-    ``agent`` also ``context_engine`` / ``memory_provider``. Each test is the one the dispatcher
-    runs, so a registration under such a name never runs its own handler there."""
-    from tools.calls import _AGENT_LOOP_TOOLS, _LEGACY_TOOL_ALIASES
+    (``tools.calls.handle_function_call`` or the agent executors), or None when every path reaches
+    the registry handler: ``alias``, ``bridge``, ``connector`` (registry-side seams), or the
+    :func:`tool_route` kind (``inline``, and with ``agent`` also ``context_engine`` /
+    ``memory_provider``). A registration under such a name never runs its own handler there."""
+    from tools.calls import _LEGACY_TOOL_ALIASES
     from tools.connectors import is_connector_name
     from tools.deferral import is_bridge_tool
 
@@ -471,12 +594,9 @@ def pre_registry_route(function_name: str, agent: Any = None) -> Optional[str]:
         return "alias"
     if is_bridge_tool(function_name):
         return "bridge"
-    if function_name in INLINE_TOOL_EXECUTORS or function_name in _AGENT_LOOP_TOOLS:
-        return "inline"
+    route = tool_route(agent, function_name)
+    if route is ToolRoute.INLINE:
+        return route.value
     if is_connector_name(function_name):
         return "connector"
-    if agent is not None and is_context_engine_tool(agent, function_name):
-        return "context_engine"
-    if agent is not None and is_memory_provider_tool(agent, function_name):
-        return "memory_provider"
-    return None
+    return None if route is ToolRoute.REGISTRY else route.value

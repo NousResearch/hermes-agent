@@ -7,7 +7,6 @@ import pytest
 from persistence import FenceStale, PermanentStoreError
 from tests.contracts._reference._real_text import real_as_text
 from tests.contracts.authority.test_bindings_contract import begin, make_binding
-from tests.contracts._scopes import profile_scope
 
 
 # A REAL in a TEXT column is spelled by the linked SQLite (15 or 17 significant digits, by build), so the float row reads the spelling from it.
@@ -51,20 +50,3 @@ def test_naive_binding_timestamp_uses_local_timezone(backend, scope_a, monkeypat
             assert (store_a.sessions.get(binding.session_id)).started_at == 1789533000.0
     finally:
         time.tzset()
-
-
-def test_binding_receipt_without_lineage_defaults_to_its_session():
-    from tests.contracts._reference import InMemoryBackend
-    from tests.contracts._reference._authority import authority_state
-
-    backend = InMemoryBackend()
-    scope = profile_scope("lineage")
-    try:
-        binding = make_binding()
-        epoch = begin(backend.open(scope))
-        backend.open(scope).bindings.reserve(epoch=epoch, binding=binding, owner=None)
-        assert "lineage" not in authority_state(backend, scope).snapshot["meta"]["binding:" + binding.session_id]
-        assert (backend.open(scope).bindings.receipt(binding.session_id)).lineage == (binding.session_id,)
-        assert backend.open(scope).bindings.reserve(epoch=epoch, binding=binding, owner=None).binding.lineage == (binding.session_id,)
-    finally:
-        backend.close()

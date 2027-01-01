@@ -58,7 +58,7 @@ def _unstamped(rows):
 
 
 def _carrier(role, row=None, force_user_leading=False):
-    from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+    from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
     row = row or {"role": role, "content": "ASSISTANT TEXT" if role == "assistant" else "earlier ask"}
     if role == "assistant":
         row["tool_calls"] = [{"id": "c1", "type": "function", "function": {"name": "t", "arguments": "{}"}}]
@@ -78,13 +78,6 @@ def _repair_assistants(first, second):
     return _merge_consecutive_assistants([{"role": "user", "content": "u"}, first, second])[0][-1:]
 
 
-def _micro(first, second):
-    from types import SimpleNamespace
-    from agent.micro_compaction import MicroCompactionMixin
-    return MicroCompactionMixin._merge_adjacent_user_turns(
-        SimpleNamespace(_flush_scan_cursor_invalidated=False), [first, second, {"role": "assistant", "content": "x"}])[:1]
-
-
 def _carrier_fold(role):
     def fold(carrier_turn, inflight):  # a wrapped stamped turn becomes the carrier and absorbs the next ask
         compressor, carrier = _carrier(role, carrier_turn)
@@ -101,7 +94,6 @@ _FOLDS = {
     "repair-stamped-then-text": (_repair_users, lambda: _stamped("IMAGE ASK"), _NEXT),
     "repair-both-stamped": (_repair_users, lambda: _stamped("FIRST ASK"), lambda: _stamped("SECOND ASK")),
     "repair-assistants": (_repair_assistants, lambda: _stamped("IMAGE ASK", "assistant"), lambda: {"role": "assistant", "content": "OTHER TEXT"}),
-    "micro": (_micro, lambda: _stamped("IMAGE ASK"), _NEXT),
     "carrier-user": (_carrier_fold("user"), lambda: _stamped("IMAGE ASK"), _NEXT),
     "carrier-assistant": (_carrier_fold("assistant"), lambda: _stamped("IMAGE ASK", "assistant"), _NEXT),
 }
@@ -132,14 +124,14 @@ def test_a_wrapped_turn_restated_by_the_next_compaction_keeps_its_typed_ask(forc
 
 
 def _summary():
-    from agent.context_compressor import SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from agent.compaction.context_compressor import SUMMARY_PREFIX, _SUMMARY_END_MARKER
     return {"role": "user", "content": f"{SUMMARY_PREFIX}\nold work\n{_SUMMARY_END_MARKER}", "_compressed_summary": True}
 
 
 def test_a_restated_wrapped_turn_restated_again_keeps_its_typed_ask():
     """A turn already restated by one compaction (header row) is wrapped by the next with the summary first,
     so the next restatement rebuilds a plain row from the task text: it must keep the turn's stamp."""
-    from agent.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER
+    from agent.compaction.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER
 
     stamped = _stamped("IMAGE ASK")
     stamped["content"] = f"{_INFLIGHT_TASK_REPLAY_HEADER}\n{stamped['content']}"

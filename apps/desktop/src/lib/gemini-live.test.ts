@@ -2,10 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
+import { $bargeInEnabled } from '@/store/voice-prefs'
 
 import { GeminiLiveSession } from './gemini-live'
 import { GeminiCaptionFilter } from './gemini-live-captions'
 import { float32ToPcm16, resampleLinear } from './live-pcm'
+import { fakeGainParam } from './pcm-player.fixture'
 import type { VoiceLiveHandlers } from './voice-live'
 
 class FakeWebSocket {
@@ -236,7 +238,7 @@ describe('GeminiLiveSession', () => {
     )
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-1', name: 'ask_hermes', response: { status: 'working', scheduling: 'SILENT' } }]
+        functionResponses: [{ id: 'call-1', name: 'ask_hermes', response: { status: 'working' }, scheduling: 'SILENT' }]
       }
     })
 
@@ -252,7 +254,9 @@ describe('GeminiLiveSession', () => {
     })
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-2', name: 'steer_hermes', response: { status: 'steered', scheduling: 'SILENT' } }]
+        functionResponses: [
+          { id: 'call-2', name: 'steer_hermes', response: { status: 'steered' }, scheduling: 'SILENT' }
+        ]
       }
     })
 
@@ -266,7 +270,9 @@ describe('GeminiLiveSession', () => {
     expect(handlers.onDelegation).toHaveBeenLastCalledWith('call-1', expect.any(Array), { action: 'cancel' })
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-3', name: 'cancel_hermes', response: { status: 'cancelled', scheduling: 'SILENT' } }]
+        functionResponses: [
+          { id: 'call-3', name: 'cancel_hermes', response: { status: 'cancelled' }, scheduling: 'SILENT' }
+        ]
       }
     })
 
@@ -684,7 +690,7 @@ function audioRig() {
       return processor
     }
     createGain() {
-      const gain = { value: 1 }
+      const gain = fakeGainParam()
 
       if (this.sampleRate === 24_000) {
         voiceGains.push(gain)
@@ -707,7 +713,8 @@ function audioRig() {
   }
 
   /** The voice is audible (its output gain is up). */
-  const voiceAudible = () => voiceGains.length > 0 && voiceGains.every(gain => gain.value > 0)
+  // Its output gain is the first one made.
+  const voiceAudible = () => voiceGains.length > 0 && voiceGains[0].value > 0
 
   /** One ~100 ms mic frame (16 kHz) with these levels on each capture; the clock moves on. */
   const hear = (cancelled: number, uncancelled: number) => {
@@ -774,6 +781,20 @@ describe('Gemini Live talk-over', () => {
 
     return { handlers, rig, session, ws }
   }
+
+  it('keeps the reply audible when local barge-in is disabled during a call', async () => {
+    const { rig, session } = await talkingVoice(0)
+
+    try {
+      $bargeInEnabled.set(false)
+      rig.hear(0, 0.2)
+      rig.hear(0, 0.2)
+      expect(rig.voiceAudible()).toBe(true)
+    } finally {
+      $bargeInEnabled.set(true)
+      session.close()
+    }
+  })
 
   it('over headphones the voice goes quiet ~200 ms into talk-over, and comes back after a cough', async () => {
     const { rig, session } = await talkingVoice(0)

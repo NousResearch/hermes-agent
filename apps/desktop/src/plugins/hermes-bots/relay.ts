@@ -11,6 +11,8 @@ import { host, LruCache } from '@hermes/plugin-sdk'
 
 import { botHandle, clearBotAttention, noteBotAttention } from './data'
 import { RELAY_DELIVER_TIMEOUT_MS, RELAY_REPLY_WAIT_MS } from './relay-budget'
+import { rpcMethodMissing } from './rpc-errors'
+import { sha256Hex } from './sha256-hex'
 import { ID, isRelayedBrowserSecondaryWindow } from './shared'
 import type { ProfileRoute, RosterRow } from './types'
 
@@ -34,6 +36,7 @@ import type { ProfileRoute, RosterRow } from './types'
 // conflates a transient fetch failure with an empty connection') runs this loop
 // on fake timers and expects the next roster.sync 60 s after the first.
 const RELAY_ROSTER_INTERVAL_MS = 60_000
+const RELAY_CLEAR_MAX_TICKS = 8
 // Backstop cadence only (#93594): the push path below carries envelope latency,
 // so the interval poll exists for older backends that cannot signal
 // `bot_relay.outbox.pending`. On a shell with that door, the tick must not
@@ -54,10 +57,18 @@ const RELAY_PUSH_DEBOUNCE_MS = 250
 const RELAY_FOLLOW_UP_MIN_MS = 2_000
 const RELAY_FOLLOW_UP_MAX_MS = 10_000
 
+/** A successful clear is remembered as null until peers return. */
+interface ClearRetry {
+  delayTicks: number
+  skipTicks: number
+}
+
 /** Everything the two loops mutate. */
 interface RelayLifecycle {
   disposed: boolean
   drainBusy: boolean
+  /** This Desktop's relay identity; '' until a fetch answers one (a failed fetch is asked again). */
+  ownerId: string
   /** A push landing while a drain is ALREADY running would be lost forever —
    *  the gateway signature is monotone (one event per new envelope, never
    *  re-broadcast) — so remember it and re-schedule after the drain finishes. */
@@ -72,12 +83,14 @@ interface RelayLifecycle {
   rosterGeneration: number
   /** Id of the sole connection whose roster clear went out; null once the peer set relays again. */
   rosterClearedFor: null | string
+  rosterClears: Map<string, ClearRetry | null>
   rosterTimer: null | ReturnType<typeof setInterval>
 }
 
 const relay: RelayLifecycle = {
   disposed: false,
   drainBusy: false,
+  ownerId: '',
   drainRerun: false,
   drainTimer: null,
   followUpDelayMs: RELAY_FOLLOW_UP_MIN_MS,
@@ -87,6 +100,7 @@ const relay: RelayLifecycle = {
   rosterBusy: false,
   rosterGeneration: 0,
   rosterClearedFor: null,
+  rosterClears: new Map(),
   rosterTimer: null
 }
 
@@ -170,6 +184,9 @@ interface RelayAgentRow {
   connection_label: string
   description: string
   handle: string
+  /** Hash of the answering machine's install id: lets a gateway tell two Desktops naming ONE
+   *  machine from two Desktops whose registries merely share a connection id. */
+  install?: string
   profile: string
   title: string
 }
@@ -322,6 +339,48 @@ function peerCount(connections: RelayConnection[]): number {
   return new Set(connections.map(connection => connection.id)).size
 }
 
+/** Read registered connection ids without triggering `host.profileRoutes()`'s
+ *  profile inventory fetch or disk/remote enumeration. Returns `null` on older
+ *  shells without `host.connections` (or on read error) so callers fall back
+ *  to `relayConnections()`. */
+async function registeredConnectionIds(): Promise<string[] | null> {
+  if (typeof host.connections !== 'function') {
+    return null
+  }
+
+  try {
+    const rows = await host.connections()
+
+    if (!Array.isArray(rows)) {
+      return null
+    }
+
+    return [...new Set(rows.map(row => String(row?.id || '').trim()).filter(Boolean))]
+  } catch {
+    return null
+  }
+}
+
+async function canSkipEmptyRelaySync(): Promise<boolean> {
+  if (relayRouteRetentions.size !== 0 || relayAgentsCache.size !== 0) {
+    return false
+  }
+
+  const ids = await registeredConnectionIds()
+
+  return Boolean(ids && (ids.length === 0 || (ids.length === 1 && ids[0] === relay.rosterClearedFor)))
+}
+
+async function canSkipEmptyRelayDrain(): Promise<boolean> {
+  if (relayRouteRetentions.size !== 0 || drainedRelayRoutes.size !== 0 || relayRoutesWithoutOwner.size !== 0) {
+    return false
+  }
+
+  const ids = await registeredConnectionIds()
+
+  return Boolean(ids && ids.length < 2)
+}
+
 /** Human label per connection id, from the registry — the only place that has one.
  *  A `host.profileRoutes()` route carries identity alone, so without this the roster a
  *  peer gateway shows its bots ("@chii on 127-0-0-1-9119", bots/roster_probe.py) and
@@ -343,6 +402,100 @@ async function connectionLabels(): Promise<Map<string, string>> {
   } catch {
     return new Map()
   }
+}
+
+/** This Desktop's relay identity. The gateway keeps a roster per publishing Desktop and hands
+ *  each Desktop back only the envelopes addressed through it: connection ids are registry-local
+ *  — every Desktop calls its own machine `local` — so without this a second Desktop on the same
+ *  gateway erased the first's roster and could claim, and then deliver to its OWN machine, a
+ *  message addressed to the other's. '' on a shell without the door. */
+async function relayOwnerId(): Promise<string> {
+  if (!relay.ownerId && typeof host.relayOwnerId === 'function') {
+    relay.ownerId = await host.relayOwnerId()
+  }
+
+  return relay.ownerId
+}
+
+/** Routes whose gateway refused `desktop` — a backend older than the field. They are asked
+ *  without it, the single-Desktop behaviour they implement, until the route leaves the relay set
+ *  or the relay restarts. */
+const relayRoutesWithoutOwner = new Set<string>()
+
+/** Trace the final outcome, not a refused compatibility probe. The host writes only changes
+ *  (including recovery) to desktop.log. Neither a raw connection id nor an RPC message is safe. */
+async function mailboxRequest<T>(
+  route: ProfileRoute,
+  method: 'bot_relay.outbox.drain' | 'bot_relay.roster.sync' | 'bot_relay.reply',
+  params: Record<string, unknown> = {}
+): Promise<T> {
+  const trace = (outcome: string) => {
+    try {
+      const connection = host.safeConnectionId?.(route.connectionId) ?? '-'
+      const profile = /^[\w.-]+$/.test(route.profile) ? route.profile : '-'
+
+      host.traceIdentityChange?.('bot-relay', `${method} ${connection}/${profile}`, outcome)
+    } catch {
+      // A closed log bridge must never turn a claimed envelope into a lost drain response.
+    }
+  }
+
+  try {
+    const result = method === 'bot_relay.reply'
+      ? await host.requestProfile<T>(route, method, params)
+      : await relayOwnedRequest<T>(route, method, params)
+
+    trace('ok')
+
+    return result
+  } catch (error: any) {
+    if (!rpcMethodMissing(error)) {
+      const reason = error?.data?.reason
+      const known = ['invalid_params', 'profile_mismatch', 'relay_busy', 'permission_denied', 'runtime_draining']
+
+      trace(`failed code=${Number.isSafeInteger(error?.code) ? error.code : 'transport'}${known.includes(reason) ? ` ${reason}` : ''}`)
+    }
+
+    throw error
+  }
+}
+
+/** `bot_relay.roster.sync` / `bot_relay.outbox.drain`, naming this Desktop. Every call that
+ *  writes or reads the gateway's per-Desktop state goes through here, so none can forget to. */
+async function relayOwnedRequest<T>(
+  route: ProfileRoute,
+  method: 'bot_relay.outbox.drain' | 'bot_relay.roster.sync',
+  params: Record<string, unknown> = {}
+): Promise<T> {
+  const routeKey = JSON.stringify(route)
+  const desktop = relayRoutesWithoutOwner.has(routeKey) ? '' : await relayOwnerId()
+
+  if (!desktop) {
+    return host.requestProfile<T>(route, method, params)
+  }
+
+  try {
+    return await host.requestProfile<T>(route, method, { ...params, desktop })
+  } catch (error: any) {
+    // The params were refused (4000 on the legacy door, 4001 `invalid_params` on the session
+    // authority's; its other 4001s are about the profile, not the request). Only a gateway that
+    // predates `desktop` then accepts the same request without it.
+    if (error?.code !== 4000 && !(error?.code === 4001 && error?.data?.reason === 'invalid_params')) {
+      throw error
+    }
+
+    const res = await host.requestProfile<T>(route, method, params)
+
+    relayRoutesWithoutOwner.add(routeKey)
+
+    return res
+  }
+}
+
+/** The machine a connection reaches, as its peers may see it: a hash, so the install id itself
+ *  is never copied onto other gateways. */
+async function relayInstallKey(installId: string): Promise<string> {
+  return installId ? sha256Hex(`${installId}\0bot_relay`, 32) : ''
 }
 
 /** The agents living on one connection, as relay roster rows.
@@ -368,6 +521,7 @@ async function relayAgentsOn(
     // This connection's default is @hermes only while it has no real 'hermes' profile.
     const hermesTaken = profiles.some(profile => profile?.name === 'hermes')
     const label = labels.get(connection.id) || connection.id
+    const install = await relayInstallKey(String(res?.install_id || ''))
 
     const rows = profiles
       .map(profile => ({
@@ -379,7 +533,8 @@ async function relayAgentsOn(
         connection_id: connection.id,
         connection_label: label,
         title: String(profile?.ui_meta?.['hermes-bots']?.title || profile?.display_name || ''),
-        description: String(profile?.description || '')
+        description: String(profile?.description || ''),
+        ...(install ? { install } : {})
       }))
       .filter(row => row.profile)
 
@@ -417,6 +572,27 @@ function rosterTrace(rows: RelayAgentRow[], installId: string): string {
 const RELAY_AGENTS_CACHE_MAX = 32
 const relayAgentsCache = new LruCache<string, RelayAgentRow[]>(RELAY_AGENTS_CACHE_MAX)
 
+async function clearRelayRoster(route: ProfileRoute, retry: ClearRetry | null | undefined): Promise<ClearRetry | null> {
+  if (retry === null) {
+    return null
+  }
+
+  if (retry && retry.skipTicks > 0) {
+    return { ...retry, skipTicks: retry.skipTicks - 1 }
+  }
+
+  try {
+    await mailboxRequest(route, 'bot_relay.roster.sync', { agents: [] })
+
+    return null
+  } catch {
+    // A cold socket gets the next tick. A parked profile backs off independently.
+    const delayTicks = retry ? Math.min(2 * retry.delayTicks, RELAY_CLEAR_MAX_TICKS) : 1
+
+    return { delayTicks, skipTicks: delayTicks - 1 }
+  }
+}
+
 /** Push every gateway the union roster of agents on the OTHER connections. */
 async function syncRelayRosters() {
   if (relay.disposed || relay.rosterBusy || !relayBotModeOn()) {
@@ -428,6 +604,10 @@ async function syncRelayRosters() {
   const isCurrent = () => !relay.disposed && relay.rosterGeneration === generation && relayBotModeOn()
 
   try {
+    if (await canSkipEmptyRelaySync()) {
+      return
+    }
+
     const connections = await relayConnections()
 
     if (!isCurrent()) {
@@ -446,40 +626,31 @@ async function syncRelayRosters() {
 
     const labels = await connectionLabels()
 
+    // Fetched on this side of the fence, before the pushes fan out.
+    await relayOwnerId()
+
     if (!isCurrent()) {
       return
     }
 
     if (peerCount(connections) < 2) {
-      // Nothing to relay — but the gateways that remain still hold the last
-      // pushed roster, so a departed machine's agents would stay in every
-      // bot's prompt (and as message_agent targets) until a second connection
-      // reappears. Push the now-empty roster once per sole connection so it
-      // forgets it — a replacement sole connection has never been told. An
-      // empty route list (registry not loaded yet) must not spend the clear.
-      if (peerCount(connections) === 1 && connections[0].id !== relay.rosterClearedFor) {
-        const cleared = await Promise.all(
-          connections.map(async connection => {
-            if (!isCurrent()) {
-              return false
-            }
+      // Each profile owns its own roster. Keep only the current routes, and don't
+      // let a late response from a stopped relay spend the new generation's clear.
+      if (connections.length) {
+        const clears = new Map<string, ClearRetry | null>()
+        await Promise.all(
+          connections.map(async ({ route }) => {
+            if (isCurrent()) {
+              const key = JSON.stringify(route)
 
-            try {
-              await host.requestProfile(connection.route, 'bot_relay.roster.sync', { agents: [] })
-
-              return true
-            } catch {
-              // An older backend without the relay RPCs, but also a socket that is not up yet —
-              // requestProfile throws for both. Either way this gateway still holds the departed
-              // machine's agents, so the clear is NOT spent and the next tick tries again.
-              return false
+              clears.set(key, await clearRelayRoster(route, relay.rosterClears.get(key)))
             }
           })
         )
 
-        // Spend it only once every gateway has actually forgotten.
-        if (isCurrent() && cleared.every(Boolean)) {
-          relay.rosterClearedFor = connections[0].id
+        if (isCurrent()) {
+          relay.rosterClears = clears
+          relay.rosterClearedFor = [...clears.values()].every(value => value === null) ? connections[0].id : null
         }
       }
 
@@ -487,6 +658,7 @@ async function syncRelayRosters() {
     }
 
     relay.rosterClearedFor = null
+    relay.rosterClears.clear()
 
     const agentsByConnection = new Map<string, RelayAgentRow[]>()
     // One profiles.list per connection: its routes share a socket and answer one profile set.
@@ -541,11 +713,9 @@ async function syncRelayRosters() {
         }
 
         try {
-          await host.requestProfile(connection.route, 'bot_relay.roster.sync', {
-            agents: others
-          })
+          await mailboxRequest(connection.route, 'bot_relay.roster.sync', { agents: others })
         } catch {
-          // Older backend without the relay RPCs — skip this connection.
+          // Retry this route next tick without blocking its siblings.
         }
       })
     )
@@ -563,6 +733,13 @@ function forgetDepartedRelayRoutes(connections: RelayConnection[]) {
   for (const key of [...drainedRelayRoutes]) {
     if (!live.has(key)) {
       drainedRelayRoutes.delete(key)
+    }
+  }
+
+  // A returning route may be an updated gateway: offer it the identity again.
+  for (const key of [...relayRoutesWithoutOwner]) {
+    if (!live.has(key)) {
+      relayRoutesWithoutOwner.delete(key)
     }
   }
 }
@@ -609,6 +786,10 @@ async function drainRelayOutboxes() {
   relay.drainBusy = true
 
   try {
+    if (await canSkipEmptyRelayDrain()) {
+      return
+    }
+
     const connections = await relayConnections()
 
     if (generation !== relay.rosterGeneration) {return}
@@ -652,11 +833,7 @@ async function drainRelayOutboxes() {
       }
 
       try {
-        const res = await host.requestProfile<{ envelopes?: RelayEnvelope[] }>(
-          sender.route,
-          'bot_relay.outbox.drain',
-          {}
-        )
+        const res = await mailboxRequest<{ envelopes?: RelayEnvelope[] }>(sender.route, 'bot_relay.outbox.drain')
 
         if (generation !== relay.rosterGeneration) {return}
 
@@ -906,7 +1083,7 @@ async function deliverRelayEnvelope(
     if (generation !== relay.rosterGeneration) {return}
 
     try {
-      await host.requestProfile(sender.route, 'bot_relay.reply', {
+      await mailboxRequest(sender.route, 'bot_relay.reply', {
         id: envelopeId,
         ...payload
       })
@@ -1011,6 +1188,7 @@ function scheduleRelayPushDrain() {
 export function startBotRelay() {
   relay.disposed = false
   relay.rosterClearedFor = null
+  relay.rosterClears.clear()
 
   // A relayed Webapp session pop-out tab connects only to its pinned gateway
   // through the hub's /api/relay/<id> proxy and must not start the hub-wide
@@ -1061,6 +1239,7 @@ export function stopBotRelay() {
   relay.drainRerun = false
   routesWithOutboxWork.clear()
   drainedRelayRoutes.clear()
+  relayRoutesWithoutOwner.clear()
   relayDeliveriesInLane.clear()
   // Queued deliveries check `disposed` before they run; forget the lane tails
   // so a restart starts every target fresh instead of behind stale chains.

@@ -9,7 +9,8 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
-import { $connection, $gatewayState, $sessions } from '@/store/session'
+import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
+import { $connection, $gatewayState, $sessions, $unreadFinishedSessionIds } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $subagentsBySession } from '@/store/subagents'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -21,6 +22,7 @@ import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
 import { PortalAgentProjects } from './portal-agent-projects'
+import { PortalChatTabMark } from './portal-live-mark'
 import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
 import { clearTypeTransitions } from './portal-type-label'
 
@@ -59,6 +61,7 @@ beforeEach(() => {
   $portalProjectExpanded.set({})
   $sessions.set([])
   $subagentsBySession.set({})
+  $unreadFinishedSessionIds.set([])
 })
 
 afterEach(() => {
@@ -70,6 +73,7 @@ afterEach(() => {
   $portalProjectExpanded.set({})
   $sessions.set([])
   $subagentsBySession.set({})
+  $unreadFinishedSessionIds.set([])
   $fleetRoster.set(null)
   $connection.set(null)
   $gatewayState.set('idle')
@@ -77,7 +81,7 @@ afterEach(() => {
 })
 
 describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
-  it('shows a dominant glyph + count roll-up on a collapsed project row without any arc, and hides it when expanded', () => {
+  it('shows a dominant glyph + count roll-up on a collapsed project row and hides it when expanded', () => {
     const running = makeCwdSession('/repo', {
       connection_id: 'studio',
       id: 'proj-running',
@@ -94,7 +98,11 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
 
     $sessions.set([running, waiting])
     publishSessionState('rt-proj-running', { ...createClientSessionState('proj-running'), busy: true })
-    publishSessionState('rt-proj-waiting', { ...createClientSessionState('proj-waiting'), busy: true, needsInput: true })
+    publishSessionState('rt-proj-waiting', {
+      ...createClientSessionState('proj-waiting'),
+      busy: true,
+      needsInput: true
+    })
 
     const project = {
       createdAt: 1,
@@ -134,7 +142,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const collapsedBtn = collapsed.container.querySelector<HTMLElement>('[data-slot="portal-project-row"]')!
 
     expect(collapsedBtn.dataset.working).toBe('true')
-    expect(collapsedBtn.querySelector('.arc-border.arc-row')).toBeNull()
     const rollup = collapsedBtn.querySelector<HTMLElement>('[data-slot="collapsed-live-rollup"]')!
     expect(rollup).not.toBeNull()
     expect(rollup.dataset.state).toBe('needs-input')
@@ -147,7 +154,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const expandedBtn = expanded.container.querySelector<HTMLElement>('[data-slot="portal-project-row"]')!
 
     expect(expandedBtn.dataset.working).toBeUndefined()
-    expect(expandedBtn.querySelector('.arc-border.arc-row')).toBeNull()
     expect(expandedBtn.querySelector('[data-slot="collapsed-live-rollup"]')).toBeNull()
     expect(expandedBtn.getAttribute('aria-label')).toBeNull()
   })
@@ -169,7 +175,11 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
 
     $sessions.set([running, waiting])
     publishSessionState('rt-agent-running', { ...createClientSessionState('agent-running'), busy: true })
-    publishSessionState('rt-agent-waiting', { ...createClientSessionState('agent-waiting'), busy: true, needsInput: true })
+    publishSessionState('rt-agent-waiting', {
+      ...createClientSessionState('agent-waiting'),
+      busy: true,
+      needsInput: true
+    })
 
     const mountGroups = (expanded: boolean, sessions: (typeof running)[]) =>
       render(
@@ -202,7 +212,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const heading = collapsed.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
 
     expect(heading.dataset.working).toBe('true')
-    expect(heading.querySelector('.arc-border.arc-row')).toBeNull()
     const rollup = heading.querySelector<HTMLElement>('[data-slot="collapsed-live-rollup"]')!
     expect(rollup).not.toBeNull()
     expect(rollup.dataset.state).toBe('needs-input')
@@ -214,7 +223,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const expandedHeading = expanded.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
 
     expect(expandedHeading.dataset.working).toBeUndefined()
-    expect(expandedHeading.querySelector('.arc-border.arc-row')).toBeNull()
     expect(expandedHeading.querySelector('[data-slot="collapsed-live-rollup"]')).toBeNull()
   })
 })
@@ -351,6 +359,56 @@ describe('PortalSidebarLiveRegion (HADESK-284 § 6)', () => {
     expect(region.firstChild).not.toBe(firstAnnouncement)
   })
 
+  it('leaves an approval to the chat on screen that speaks it, and still announces any other need for input', () => {
+    const chat = makeCwdSession('/repo', { id: 'live-9', profile: 'default', title: 'Cleanup' })
+    // Compressed since it was opened: the open chat may still go by its first id.
+    chat._lineage_root_id = 'first-9'
+
+    $sessions.set([chat])
+    publishSessionState('rt-live-9', { ...createClientSessionState('live-9'), busy: true })
+
+    // The chat is open: its approval stack (and that stack's own live region) is on screen.
+    const { container } = render(
+      <>
+        <section data-approval-stack="" data-session-id="rt-live-9" data-stored-session-id="first-9" />
+        <PortalSidebarLiveRegion sessions={[chat]} />
+      </>
+    )
+
+    const region = container.querySelector<HTMLElement>('[data-slot="sidebar-live-region"]')!
+    const stack = container.querySelector<HTMLElement>('[data-approval-stack]')!
+
+    const ask = (approval: boolean) =>
+      act(() => {
+        if (approval) {
+          setApprovalRequest({ command: 'rm -rf build', description: '', requestId: 'a1', sessionId: 'rt-live-9' })
+        }
+
+        publishSessionState('rt-live-9', { ...createClientSessionState('live-9'), busy: true, needsInput: true })
+      })
+
+    const answer = () =>
+      act(() => {
+        clearAllPrompts()
+        publishSessionState('rt-live-9', { ...createClientSessionState('live-9'), busy: true })
+      })
+
+    // An approval card in the open chat is announced by the card's own region, so the sidebar stays quiet.
+    ask(true)
+    expect(region.textContent).toBe('')
+    answer()
+
+    // A question that is not an approval card has no other voice: the sidebar speaks it.
+    ask(false)
+    expect(region.textContent).toBe('Cleanup: Needs your input')
+    answer()
+
+    // The same chat kept in an inactive tab speaks nothing itself, so the sidebar announces its approval.
+    stack.setAttribute('data-pane-hidden', '')
+    ask(true)
+    expect(region.textContent).toBe('Cleanup: Needs your input')
+  })
+
   it('announces every chat that changed together, the ones that need input first', () => {
     const chats = [
       makeCwdSession('/repo', { connection_id: 'studio', id: 'live-a', profile: 'default', title: 'Audit A' }),
@@ -392,5 +450,50 @@ describe('PortalSidebarLiveRegion (HADESK-284 § 6)', () => {
 
     expect(region.textContent).toContain('Deploy C: Needs your input')
     expect(announced()).toEqual(['Deploy C: Needs your input', 'Audit A: all tasks done', 'Audit B: all tasks done'])
+  })
+})
+
+describe('chat tab live mark', () => {
+  const chat = (id: string, title: string) =>
+    makeCwdSession('/repo', { connection_id: 'studio', id, profile: 'default', title })
+
+  const markFor = (id: string) => {
+    const { container } = render(<PortalChatTabMark storedSessionId={id} />)
+
+    return container.querySelector<HTMLElement>('.portal-row-mark')
+  }
+
+  it('keeps an idle tab unmarked so the strip stays quiet', () => {
+    $sessions.set([chat('tab-idle', 'Idle chat')])
+
+    expect(markFor('tab-idle')).toBeNull()
+  })
+
+  it('leads a working tab with the sidebar row’s running glyph', () => {
+    $sessions.set([chat('tab-working', 'Working chat')])
+    publishSessionState('rt-tab-working', { ...createClientSessionState('tab-working'), busy: true })
+
+    expect(markFor('tab-working')?.dataset.state).toBe('working')
+  })
+
+  it('leads a tab waiting on the user with the attention glyph', () => {
+    $sessions.set([chat('tab-waiting', 'Waiting chat')])
+    publishSessionState('rt-tab-waiting', {
+      ...createClientSessionState('tab-waiting'),
+      busy: true,
+      needsInput: true
+    })
+
+    expect(markFor('tab-waiting')?.dataset.state).toBe('needs-input')
+  })
+
+  it('leads a tab whose turn finished unread with the unread dot', () => {
+    $sessions.set([chat('tab-unread', 'Unread chat')])
+    $unreadFinishedSessionIds.set(['tab-unread'])
+
+    const mark = markFor('tab-unread')
+
+    expect(mark?.dataset.state).toBe('unread')
+    expect(mark?.querySelector('.portal-indicator-dot--unread')).not.toBeNull()
   })
 })

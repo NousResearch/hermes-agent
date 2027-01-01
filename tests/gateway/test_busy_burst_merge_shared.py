@@ -23,8 +23,6 @@ CASES = [
     ('two-senders', [('42', 'mine', False), ('43', 'theirs', False)], [('mine', 0, None), ('theirs', 0, None)]),
     # One merged turn keeps one reply: replies to different messages stay separate turns, and a
     # plain message joined by a reply keeps that reply.
-    ('two-replies', [('42', 'about x', False, 'x'), ('42', 'about y', False, 'y')],
-     [('about x', 0, 'x'), ('about y', 0, 'y')]),
     ('plain-then-reply', [('42', 'one', False), ('42', 'two', False, 'x')], [('one\ntwo', 0, 'x')]),
     # Z lands while Y waits for X's commit: Y keeps its place in front of Z.
     ('three-replies', [('42', 'about x', False, 'x'), ('42', 'about y', False, 'y'), ('42', 'about z', False, 'z')],

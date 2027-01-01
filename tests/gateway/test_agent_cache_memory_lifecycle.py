@@ -74,7 +74,7 @@ class TestAgentCacheMemoryLifecycle:
     def test_release_clients_lets_queued_writes_finish_before_shutdown(self, monkeypatch):
         """Soft release must not cancel the retired agent's queued memory writes: on main the worker
         finished them in the background, and shutdown_all()'s bounded drain alone would abandon them."""
-        import agent.memory_manager as mm
+        import agent.memory_manager.manager as mm
         from tests.waiting import wait_until
 
         monkeypatch.setattr(mm, "_SYNC_DRAIN_TIMEOUT_S", 0.0)

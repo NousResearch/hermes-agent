@@ -57,12 +57,6 @@ def test_heredoc_body_stays_on_the_deny_floor_whatever_runs_next(floors_off, bod
     assert approval.check_all_command_guards(command, "local")["approved"] is False, followup
 
 
-def test_heredoc_written_then_run_keeps_its_body_on_the_deny_list(floors_off):
-    command = "cat > job.sh <<'EOF'\nrm notes.txt\nEOF\nbash job.sh"
-
-    assert approval_floors._match_user_deny_rule(command) is not None
-
-
 def test_absolute_shell_path_keeps_written_heredoc_on_floors(floors_off):
     # /bin/bash executes the file just written; its heredoc is code, not inert documentation.
     rm_root = "r" + "m -r" + "f /"

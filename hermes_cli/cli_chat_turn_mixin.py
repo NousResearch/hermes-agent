@@ -21,28 +21,29 @@ from rich.panel import Panel
 from typing import Optional
 
 from agent.i18n import t
+from agent.turn_failure_copy import classify_turn_outcome, kept_answer_text
+from hermes_cli.goals.no_reply import ended_without_reply, failed_turn_reason
 
 from hermes_cli.cli_abandoned_turn import (
     AbandonedTurn, adopt_turn_state, defer_message, deliver_leftover_steer, stamp_settled_session,
     wait_for_abandoned_turn,
 )
 from hermes_cli.cli_agent_setup_mixin import _retire_agent
+from hermes_cli.cli_stream_output import seal_worker
 
 
 def _program_outcome(result):
     """OSC 7501 (state, msg) for a finished turn. No result = the monitor gave up on a still-running
-    agent, so claim no outcome (None reads as idle); a cancelled turn is idle per the spec. A failure
-    that kept answer text is done, as the TUI reports it; ``done`` carries no msg, never the reply."""
+    agent, so claim no outcome (None reads as idle); a cancelled turn is idle per the spec. A failed or
+    cut-off turn that kept answer text is done, as the TUI reports it; ``done`` carries no msg, never the
+    reply. A ``failed`` result's text is Hermes's own copy unless it is also ``partial``."""
     if not result:
         return None
-    if result.get("interrupted"):
+    outcome = classify_turn_outcome(result)
+    if outcome == "interrupted":
         return ("idle", "")
-    if result.get("failed"):
-        error = str(result.get("error") or "")
-        text = result.get("final_response")
-        kept = bool(result.get("partial") and isinstance(text, str) and text.strip()
-                    and text.strip() != error.strip())
-        return ("done", "") if kept else ("error", error)
+    if outcome == "unfinished":
+        return ("done", "") if kept_answer_text(result) else ("error", str(result.get("error") or ""))
     return ("done", "")
 
 
@@ -207,14 +208,13 @@ class CLIChatTurnMixin:
         keeps the last known-good chain instead of reading as "chain removed"."""
         from cli import logger
         try:
-            from gateway.run import GatewayRunner
             from hermes_cli.config_effective import load_user_config_effective
-            from hermes_cli.fallback_config import get_fallback_chain
+            from hermes_cli.fallback_config import apply_fallback_chain_to_agent, get_fallback_chain
             self._fallback_model = get_fallback_chain(load_user_config_effective(fail_closed=True))
         except Exception as e:
             logger.debug("fallback chain sync skipped (keeping current chain): %s", e)
             return
-        GatewayRunner._apply_fallback_chain_to_agent(agent, self._fallback_model)
+        apply_fallback_chain_to_agent(agent, self._fallback_model)
 
     def chat(self, message, images: list | None = None, voice_input: bool = False) -> Optional[str]:
         """Run one user turn; returns the agent's response, or None on error.
@@ -234,7 +234,8 @@ class CLIChatTurnMixin:
         set_secret_capture_callback(self._secret_capture_callback)
         # Reset per turn; only a real interrupt flips it, so early returns leave it False.
         self._last_turn_interrupted = False
-        self._last_turn_failed = False
+        self._last_turn_failed = self._last_turn_no_reply = False
+        self._last_turn_failure = ""
         if getattr(self, "_abandoned_turn", None) is not None:
             waited = wait_for_abandoned_turn(self)
             # The TUI still shows a turn running while the wait is up, so anything typed then sits in
@@ -304,7 +305,8 @@ class CLIChatTurnMixin:
                 self._prompt_start_time = time.time()
                 self._prompt_duration = 0.0
                 # Daemon: closing the terminal tab (SIGHUP) must not be kept alive by it.
-                agent_thread = threading.Thread(target=self._chat_run_agent, args=(turn, message), daemon=True)
+                agent_thread = threading.Thread(
+                    target=self._chat_run_agent_then_wake, args=(turn, message), daemon=True)
                 agent_thread.start()
                 interrupt_msg = self._chat_monitor_agent_thread(turn, agent_thread)
                 self._chat_settle_turn(turn)
@@ -368,12 +370,14 @@ class CLIChatTurnMixin:
             _img_provider = (_split_model_config_default(self.provider)[1]
                              if isinstance(self.provider, dict) else str(self.provider or ""))
             cfg, requested = load_config(), (self.requested_provider or "").strip()
+            live_base_url = (getattr(self, "base_url", "") or "").strip() or None
             modes["image"] = decide_image_input_mode(
-                _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested)
+                _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested, base_url=live_base_url)
             api_mode = str(getattr(getattr(self, "agent", None), "api_mode", "") or "")
             for kind in ("audio", "video") if (audio or video) else ():
                 modes[kind] = decide_media_input_mode(
-                    kind, _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested, api_mode=api_mode)
+                    kind, _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested,
+                    api_mode=api_mode, base_url=live_base_url)
         except Exception as _img_exc:
             logging.debug("image_routing decision failed, defaulting to text: %s", _img_exc)
         native_audio = audio if modes["audio"] == "native" else []
@@ -434,9 +438,13 @@ class CLIChatTurnMixin:
             staged_user_message = stamp_message_timestamp({"role": "user", "content": message})
             from agent.completion_notices.rendering import TimelineNotification
             if isinstance(message, TimelineNotification):
+                from session_rules.display_kinds import notice_presentation
+                # A watch match's queued title is its whole text (the CLI prints it): store none, so a
+                # client derives the one-line title rather than repeating the notice as its label.
+                title = {"display_text": message.display_text} if message.display_text != str(message) else {}
                 staged_user_message.update(content=str(message), display_kind=message.display_kind,
-                                           display_metadata={"display_text": message.display_text,
-                                                             "notification_category": message.notification_category})
+                                           display_metadata=notice_presentation({
+                                               **title, "notification_category": message.notification_category}))
             agent._pending_cli_user_message = staged_user_message
             self.conversation_history.append(staged_user_message)
 
@@ -509,6 +517,14 @@ class CLIChatTurnMixin:
         # A spoken turn: auxiliary.voice_chat route + the brief-reply note (agent/voice_turn_route.py).
         turn.voice_input = bool(voice_input and isinstance(message, str))
 
+    def _chat_run_agent_then_wake(self, turn, message):
+        """Agent-thread body: run the turn, then wake the monitor with a None so the reply's last line
+        prints now, not at the monitor's next poll."""
+        try:
+            self._chat_run_agent(turn, message)
+        finally:
+            self._interrupt_queue.put(None)  # ty: ignore[missing-attribute]
+
     def _chat_run_agent(self, turn, message):
         """Agent-thread body: bind per-thread callbacks/approval key, prepend one-shot notes, run the turn."""
         from cli import (
@@ -533,6 +549,7 @@ class CLIChatTurnMixin:
             _approval_session_token = None
         agent_message = message
         self.agent._voice_turn_pending = turn.voice_input
+        self.agent._typed_turn_pending = getattr(self, "_typed_turn", False)  # ty: ignore[missing-attribute]
         self.agent._client_surface_pending = (self._voice_realtime_turn_surface(message)  # ty: ignore[missing-attribute]
                                               if getattr(self, "_voice_rt_ctrl", None) is not None else None)
         # One-shot /model and /reload skills notes; _prepend_note_to_message also handles
@@ -598,6 +615,8 @@ class CLIChatTurnMixin:
                 self._pending_one_turn_model_restore = _one_turn_model_restore
             elif _one_turn_model_restore:
                 self._restore_model_runtime_snapshot(_one_turn_model_restore)
+            from hermes_cli.cli_model_switch_mixin import _follow_refused_persistent
+            _follow_refused_persistent(self, turn.result)
             # Credit notices paint cleanly above the prompt here, not behind streamed output.
             self._flush_credit_notices()
             # Safety refusal: take the whole refused turn (user row + any tool rounds + the refusal)
@@ -661,6 +680,7 @@ class CLIChatTurnMixin:
                 self._invalidate(min_interval=0.15)
                 continue
             if not interrupt_msg:
+                agent_thread.join(timeout=0.05)  # None = the agent thread's wake as it ends
                 continue
             # With a clarify question active, Enter routes to the clarify queue; anything
             # landing here is a race — don't interrupt, park it as the next turn.
@@ -716,7 +736,12 @@ class CLIChatTurnMixin:
             cleanup_stale_async_clients()
         except Exception:
             pass
-        self._flush_stream()
+        abandoned = getattr(self, "_abandoned_turn", None)
+        if abandoned is not None and abandoned.turn is turn:
+            # Never waits for the worker: its box closes now, or when the paint it is in the middle of ends.
+            seal_worker(self, abandoned.thread)
+        else:
+            self._flush_stream()  # ty: ignore[missing-attribute]
         if turn.use_streaming_tts and turn.text_queue is not None:
             turn.text_queue.put(None)  # end-of-text sentinel
             if turn.tts_thread is not None:
@@ -849,7 +874,11 @@ class CLIChatTurnMixin:
                     image_parts.extend(part_images or [])
                 else:
                     text_parts.append(part)
+            from hermes_cli.cli_loops_mixin import AutomaticPrompt
             combined = "\n".join(text_parts)
+            if any(isinstance(part, AutomaticPrompt) for part in text_parts):
+                human = "\n".join(part for part in text_parts if not isinstance(part, AutomaticPrompt))
+                combined = AutomaticPrompt(combined, human_text=human)
             payload = (combined, image_parts) if image_parts else combined
             preview = combined[:50] + ("..." if len(combined) > 50 else "")
             if len(all_parts) > 1:
@@ -872,8 +901,12 @@ class CLIChatTurnMixin:
         if result.get("unsaved"):
             self._unsaved_reply = (self.session_id, result["unsaved"])
             warning = warning or result.get("warning")
+        if result.get("compression_exhausted"):  # the chat stays; the gateway says when it paused its /loop
+            warning = warning or result.get("warning")
         if warning:
             _cprint(f"\n⚠ {warning}")
+        if result.get("steer_notice"):  # a recovered queued correction a stalled turn had taken
+            _cprint(f"\n⚠ {result['steer_notice']}")
 
     def _chat_resolve_interrupt(self, turn, agent_thread, interrupt_msg, response):
         """Return ``(pending_message, show_marker)``; clears a stale agent interrupt flag.
@@ -883,11 +916,14 @@ class CLIChatTurnMixin:
         """
         pending_message = None
         _show_interrupt_marker = False
-        _interrupted_this_turn = bool(turn.result and turn.result.get("interrupted"))
+        outcome = classify_turn_outcome(turn.result)
+        _interrupted_this_turn = outcome == "interrupted"
         # Post-turn hooks (e.g. goal continuation) skip themselves on a user-cancelled turn.
         self._last_turn_interrupted = _interrupted_this_turn
-        # ... and on a failed one (a refused turn, a provider error): nothing to judge.
-        self._last_turn_failed = bool(turn.result and turn.result.get("failed"))
+        # ... and on a failed or cut-off one (a refused turn, a provider error, no result): nothing to judge.
+        self._last_turn_failed = outcome == "unfinished"
+        self._last_turn_no_reply = ended_without_reply(turn.result)
+        self._last_turn_failure = failed_turn_reason(turn.result)
         if _interrupted_this_turn:
             pending_message = turn.result.get("interrupt_message") or interrupt_msg
             _show_interrupt_marker = bool(response and pending_message)
@@ -948,6 +984,7 @@ class CLIChatTurnMixin:
             )
             already_streamed = (
                 (self._stream_started and self._stream_box_opened) or _interrupted_streamed
+                or bool(turn.result and turn.result.get("shown_before_card"))  # its box printed above the job card
             ) and not is_error_response
             modern = getattr(self, "_modern_layout", False)
             # A gateway refusal is Hermes's own copy (quoted user text, a /discard line to copy):
@@ -1035,8 +1072,10 @@ def print_reply_box(cli, response, *, mode=None):
         if _word and mode in ("raw", "strip"):
             from cli import _terminal_width_for_streaming, realign_markdown_tables
             from hermes_cli.cli_modern_layout import wrap_answer_rows
+            from agent.markdown_tables import mark_line_breaks
+            from hermes_cli.cli_render import math_as_unicode
             _strip = mode == "strip"
-            _text = "\n".join(wrap_answer_rows(response, _terminal_width_for_streaming(), strip=_strip))
+            _text = "\n".join(wrap_answer_rows(mark_line_breaks(math_as_unicode(response)) if _strip else response, _terminal_width_for_streaming(), strip=_strip))
             if _strip:  # the strip path always re-padded tables; keep that
                 _text = realign_markdown_tables(_text, _terminal_width_for_streaming())
             ChatConsole().print(_render_final_assistant_content(_text, mode="raw"),

@@ -8,17 +8,10 @@
  * surface.
  */
 
-import { forgetSessionUnread, host, queryClient } from '@hermes/plugin-sdk'
+import { forgetBotChatUnread, forgetSessionUnread, host, queryClient } from '@hermes/plugin-sdk'
 
 import { isBackfilledFacePng } from './avatar-image'
-import {
-  $focusedBotOwner,
-  $openBotChat,
-  $selectedBot,
-  clearSelectedRosterBot,
-  focusedRosterOwner,
-  rosterWatermarks
-} from './bot-state'
+import { $focusedBotOwner, $openBotChat, $selectedBot, clearSelectedRosterBot, focusedRosterOwner } from './bot-state'
 import { ensureBotProfile } from './canonical-chat'
 import {
   $botMeta,
@@ -35,6 +28,8 @@ import {
   ROSTER_KEY,
   saveBotMeta
 } from './data'
+import { reconcileTitle, replaysCachedMetadata } from './labels'
+import { botUnreadConnection, botUnreadKey, botUnreadProfile, rosterWatermarks } from './remote-roster'
 import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './routing'
 import { getPluginCtx } from './shared'
 import type { BotMeta, RosterRow } from './types'
@@ -284,29 +279,50 @@ interface ReconciledServerRow {
   server: BotMeta | null
 }
 
-/** Fold one roster row's server metadata over its local record; null when the
- *  row cannot correct anything (retained/fenced/absent). */
+/** Whether the row says its profile has no avatar. A thin row from another machine's inventory
+ *  carries no `has_avatar` at all, and that silence is not an answer. */
+function reportsNoAvatar(bot: RosterRow): boolean {
+  return bot.remoteSource && typeof bot.has_avatar !== 'boolean' ? false : !bot.has_avatar
+}
+
 function reconcileRowImage(
   merged: BotMeta & { chat?: unknown; pet?: unknown },
   mine: Partial<BotMeta>,
   server: BotMeta | null,
-  hasAvatar: boolean
+  noAvatar: boolean
 ): void {
-  if (server?.imageKind === 'shape' && !hasAvatar) {
+  if (server?.imageKind === 'shape' && noAvatar) {
     delete merged.image
   } else if (mine.image) {
     merged.image = mine.image
   }
 }
 
+// Deletion revisions remain on profiles.list until the next write. Replaying
+// the same deletion must not erase a pin or section saved locally since then.
+function dropDeletedRecordState(merged: BotMetaSnapshot[string], bot: RosterRow, server: BotMeta | null): void {
+  const revision = Number(bot.ui_meta_revisions?.['hermes-bots'])
+  if (server) {
+    delete merged.localDeletionRevision
+  } else if (revision > (merged.localDeletionRevision ?? 0)) {
+    merged.localDeletionRevision = revision
+    delete merged.pinned
+    delete merged.sectionId
+    delete merged.sectionName
+  }
+}
+
+/** Fold one roster row's server metadata over its local record; null when the
+ *  row cannot correct anything (retained/fenced/absent). */
 function reconcileServerRow(
   bot: RosterRow,
   next: BotMetaSnapshot,
   fetchedAt: number
 ): null | ReconciledServerRow {
   // A row retained from an earlier paint (its source did not answer this
-  // fetch) is as old as that paint: it cannot correct anything.
-  if (bot.retained || bot.sourceReachable === false) {
+  // fetch) is as old as that paint: it cannot correct anything. Neither can a
+  // sleeping or signed-out machine's row, which repeats its last answer.
+  if (bot.retained || bot.sourceReachable === false || replaysCachedMetadata(bot)) {
     return null
   }
 
@@ -337,13 +353,16 @@ function reconcileServerRow(
   // The name is the backend's: a local title it does not carry is stale or
   // another bot's (a restored record, a legacy name-keyed one), never this
   // bot's identity.
-  if (title) {
+  if (bot.remoteSource) {
+    reconcileTitle(merged, mine, title || '')
+  } else if (title) {
     merged.title = title
   } else {
     delete merged.title
   }
 
-  reconcileRowImage(merged, mine, server, Boolean(bot.has_avatar))
+  dropDeletedRecordState(merged, bot, server)
+  reconcileRowImage(merged, mine, server, reportsNoAvatar(bot))
   // Legacy canonical-chat pointers (meta.chat) are dead: identity is the
   // profile's "Bot Chat" registry row, resolved by name. Drop the key on sight
   // so old ui_meta can never look meaningful again.
@@ -380,7 +399,7 @@ function mirrorServerRowAppearance(bot: RosterRow, server: BotMeta, mine: Partia
     appearance.shape = server.shape
   }
 
-  if (server.imageKind === 'shape' && !bot.has_avatar) {
+  if (server.imageKind === 'shape' && reportsNoAvatar(bot)) {
     appearance.image = null
   } else {
     const preservedImage =
@@ -512,22 +531,18 @@ export async function duplicateBot(source: RosterRow, roster: RosterRow[]) {
   const meta = $botMeta.get()[botMetaKey(bot)]
 
   if (meta) {
-    const { chat, created, ...look } = meta
+    const { chat, created, localClearedTitle, localDeletionRevision, ...look } = meta
     await saveBotMeta(
       {
         ...bot,
         name,
-        // TODO(bot-mode-types): botConnectionRoute() returns null for an unrouted bot, so this
-        // synthesized row can carry `route: null`, which RosterRow['route'] (ProfileRoute |
-        // undefined) does not admit. Benign at runtime — every read of it is optional-chained —
-        // but the assertion below is covering for a domain type that is too narrow.
-        route: ownerRoute,
-        sourceScoped: Boolean(ownerRoute)
-      } as RosterRow,
-      {
-        ...look,
-        title: meta.title ? `${meta.title} (copy)` : ''
-      }
+        targetProfile: name,
+        route: ownerRoute ? { ...ownerRoute, profile: name, targetProfile: name } : undefined,
+        sourceScoped: Boolean(ownerRoute),
+        ui_meta: undefined,
+        ui_meta_revisions: undefined
+      },
+      meta.title ? { ...look, title: `${meta.title} (copy)` } : look
     )
   }
 
@@ -540,6 +555,22 @@ interface CliExecResult {
   code?: number
   hint?: string
   output?: string
+}
+
+function forgetBotUnread(bot: RosterRow) {
+  // The marker may be filed under either end of the compression lineage.
+  const ids = [bot.canonical_session?.id, bot.canonical_session?.resolved_id]
+  const profile = botUnreadProfile(bot)
+  const connection = botUnreadConnection(bot)
+
+  if (connection) {
+    forgetBotChatUnread(profile, connection)
+  }
+
+  // Only the active gateway can own a raw live-edge marker.
+  if (!bot.remoteSource) {
+    forgetSessionUnread(ids, profile)
+  }
 }
 
 /** Permanently delete a bot's Hermes profile, then remove plugin-local state
@@ -598,10 +629,8 @@ export async function deleteBot(bot: RosterRow) {
     /* profile is deleted; stale local appearance is harmless if storage fails */
   }
 
-  // Both ids: the marker may have been filed under either tip of the chat's
-  // compression lineage.
-  forgetSessionUnread([bot.canonical_session?.id, bot.canonical_session?.resolved_id], bot.name)
-  rosterWatermarks.delete(botSelectionKey(bot))
+  forgetBotUnread(bot)
+  rosterWatermarks.delete(botUnreadKey(bot))
   avatarFetchInflight.delete(botMetaKey(bot))
   avatarFaceOnly.delete(botMetaKey(bot))
   avatarValidated.delete(botMetaKey(bot))

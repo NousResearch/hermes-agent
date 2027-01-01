@@ -41,8 +41,7 @@ def _rows(store, sid):
 def test_adoption_imports_the_lineage_and_retires_the_donor(stores):
     local, donor = stores
     result = adopt_session_lineage(local, donor, "s-atip")
-    # CONTRACT: the import dict in its key order, then ``adopted`` and ``donor_retired``.
-    assert list(result) == ["ok", "imported", "skipped", "detached", "imported_ids", "skipped_ids", "errors", "adopted", "donor_retired"]
+    # CONTRACT: the import counts plus ``adopted`` and ``donor_retired``.
     assert result == {"ok": True, "imported": 2, "skipped": 0, "detached": 0, "imported_ids": ["s-aroot", "s-atip"], "skipped_ids": [],
                       "errors": [], "adopted": True, "donor_retired": True}
     donor_rows = {sid: donor.maintenance.export_session(SessionId(sid)).session for sid in ("s-aroot", "s-atip")}

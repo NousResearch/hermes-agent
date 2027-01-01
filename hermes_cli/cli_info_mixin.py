@@ -103,22 +103,37 @@ class BannerPlan(NamedTuple):
     banner_kw: dict | None  # build_welcome_banner's common kwargs; None → the compact banner
 
 
+def startup_info(cli) -> dict:
+    """Before the first agent exists, show the opened session's model without changing launch flags."""
+    from hermes_cli.gateway_tools_notify import gateway_store
+    store = gateway_store(cli)
+    snapshot = (store.current or {}) if store is not None else {}
+    if snapshot and snapshot.get("stored_session_id") == cli.session_id and getattr(cli, "agent", None) is None:
+        info = snapshot.get("info") or {}
+        if info.get("provider") == "auto":  # a routing policy, not a provider name
+            return {**info, "provider": None}
+        return info
+    return {}
+
+
 def banner_plan(cli, console) -> BannerPlan:
     """The welcome banner's plan. The compact banner (``banner_kw`` None) is for a narrow terminal,
     ``display.compact``, or a gateway session with no snapshot yet."""
-    from agent.context_pin import agent_context_marker
+    from agent.compaction.context_accounting import agent_context_marker
+    from agent.compaction.ui.display import context_snapshot
     from hermes_cli.gateway_tools_notify import gateway_store
     store = gateway_store(cli)
     inventory = store.banner_inventory() if store is not None else None
     agent = getattr(cli, "agent", None)
-    compressor = getattr(agent, "context_compressor", None)
-    ctx_len = compressor.context_length if compressor is not None else None
+    meter = context_snapshot(agent) if agent is not None else None
+    ctx_len = (meter.context_window or None) if meter is not None else None
     if cli.compact or shutil.get_terminal_size().columns < 80 or (store is not None and inventory is None):
         return BannerPlan(store, inventory, ctx_len, None)
+    info = startup_info(cli)
     return BannerPlan(store, inventory, ctx_len, dict(
-        console=console, model=cli.model, cwd=os.getenv("TERMINAL_CWD", os.getcwd()),
+        console=console, model=info.get("model") or cli.model, cwd=os.getenv("TERMINAL_CWD", os.getcwd()),
         enabled_toolsets=cli.enabled_toolsets, session_id=cli.session_id, context_length=ctx_len,
-        provider=cli.provider, context_marker=agent_context_marker(agent) if agent is not None else ""))
+        provider=info.get("provider") or cli.provider, context_marker=agent_context_marker(agent) if agent is not None else ""))
 
 
 class CLIInfoMixin:
@@ -127,11 +142,13 @@ class CLIInfoMixin:
 
     def _show_gateway_banner(self, build_welcome_banner, inventory, banner_kw):
         """Main's banner from the gateway session's snapshot (the TUI banner's data): the CLI
-        enumerates nothing. The canonical id shows as main's 8-character label (display only)."""
+        enumerates nothing, MCP servers included (the gateway connects them; a local probe would
+        run plugin discovery). The canonical id shows as main's 8-character label (display only)."""
         from hermes_cli.gateway_session_store import session_label
         build_welcome_banner(
             tools=inventory["tools"], get_toolset_for_tool=inventory["get_toolset_for_tool"],
             availability=inventory["availability"], skills_by_category=inventory["skills_by_category"],
+            mcp_status=inventory["mcp_status"],
             **{**banner_kw, "cwd": inventory["cwd"] or banner_kw["cwd"],
                "context_length": inventory["context_length"] or banner_kw["context_length"],
                "session_id": session_label(self.session_id)})
@@ -222,6 +239,9 @@ class CLIInfoMixin:
                     daemon=True).start()
             else:
                 self._show_tool_availability_warnings()
+
+        if warning := startup_info(self).get("config_warning"):
+            self._console_print(_escape(warning))  # ty: ignore[missing-attribute]  # HermesCLI supplies the printer
 
         # Low context warning — tied to the runtime guard so guidance cannot drift.
         from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
@@ -753,7 +773,7 @@ class CLIInfoMixin:
     def _show_context_breakdown(self, cmd_original: str = ""):
         """`/context [all]` — 5×20 glyph grid (cell ≈ 1% of the window) plus an estimated
         per-category table; `all` appends per-skill / per-toolset costs. Read-only: same chars/4
-        engine as the desktop popover (agent.context_breakdown) — no provider calls, no cache impact."""
+        engine as the desktop popover (agent.compaction.ui.display) — no provider calls, no cache impact."""
         from hermes_cli.gateway_side import connection_for
         if (connection := connection_for(self)) is not None:
             return self._show_gateway_context_breakdown(connection)
@@ -764,7 +784,7 @@ class CLIInfoMixin:
         args = cmd_original.split(maxsplit=1)[1].strip().lower() if " " in cmd_original else ""
         expanded = args in {"all", "full", "details"}
 
-        from agent.context_breakdown import (
+        from agent.compaction.ui.display import (
             compute_context_details, compute_session_context_breakdown,
             render_context_breakdown_lines)
         try:
@@ -796,7 +816,7 @@ class CLIInfoMixin:
     def _show_gateway_context_breakdown(self, connection):
         """Main's ``/context`` grid and table over the gateway agent's own breakdown
         (``session.context_breakdown``): the session's prompt, tools and transcript live there."""
-        from agent.context_breakdown import render_context_breakdown_lines
+        from agent.compaction.ui.display import render_context_breakdown_lines
         from agent.context_file_sources import render_context_file_lines
         from hermes_cli.gateway_client import GatewayClientError
         try:
@@ -852,10 +872,11 @@ class CLIInfoMixin:
         input_tokens = getattr(agent, "session_input_tokens", 0) or 0
         output_tokens = getattr(agent, "session_output_tokens", 0) or 0
         reasoning_tokens = getattr(agent, "session_reasoning_tokens", 0) or 0
-        compressor = agent.context_compressor
-        last_prompt = max(0, compressor.last_prompt_tokens)
-        ctx_len = compressor.context_length
-        pct = min(100, (last_prompt / ctx_len * 100)) if ctx_len else 0
+        from agent.compaction.ui.display import context_snapshot
+        meter = context_snapshot(agent)
+        last_prompt = meter.prompt_tokens if meter is not None else 0
+        ctx_len = meter.context_window if meter is not None else 0
+        pct = meter.percent if meter is not None else 0
         elapsed = format_duration_compact((datetime.now() - self.session_start).total_seconds())
 
         def _label_row(key: str, value: str) -> None:
@@ -875,13 +896,12 @@ class CLIInfoMixin:
         _label_row("cli.usage.label_api_calls", f"{calls:>10,}")
         _label_row("cli.usage.label_session_duration", f"{elapsed:>10}")
         print(f"  {'─' * 40}")
-        from agent.context_breakdown import context_display_source
-        mark = "~" if context_display_source(compressor) != "provider_usage" else ""
-        from agent.context_pin import agent_context_suffix
+        mark = "~" if meter is not None and meter.estimated else ""
+        from agent.compaction.context_accounting import agent_context_suffix
         pin_suffix = agent_context_suffix(agent)  # " (pinned)" / " (fallback)"
-        print(f"  {t('cli.usage.label_current_context'):<17} {mark}{last_prompt:,} / {ctx_len:,} ({mark}{pct:.0f}%){pin_suffix}")
+        print(f"  {t('cli.usage.label_current_context'):<17} {mark}{last_prompt:,} / {ctx_len:,} ({mark}{pct}%){pin_suffix}")
         print(f"  {t('cli.usage.label_messages'):<17} {len(self.conversation_history)}")
-        print(f"  {t('cli.usage.label_compressions'):<17} {compressor.compression_count}")
+        print(f"  {t('cli.usage.label_compressions'):<17} {meter.compression_count if meter is not None else 0}")
         from agent.prompt_cache_clock import render_prompt_cache_state
         if cache_state := render_prompt_cache_state(getattr(agent, "prompt_cache_warm_until", None)):
             print(f"  {t('cli.usage.label_prompt_cache'):<17} {cache_state}")

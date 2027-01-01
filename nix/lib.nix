@@ -237,6 +237,7 @@ let
       (repoRoot + "/package.json")
       (repoRoot + "/pnpm-lock.yaml")
       (repoRoot + "/pnpm-workspace.yaml")
+      (repoRoot + "/apps/desktop/scripts/novnc-1.7.0.patch")
     ]
     ++ map (d: repoRoot + "/${d}/package.json") workspaceMemberDirs
   );

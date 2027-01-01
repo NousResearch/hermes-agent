@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -12,7 +12,7 @@ import { ComboboxInput } from './combobox-input'
 import { CONTROL_TEXT, EMPTY_SELECT_VALUE, FIELD_DESCRIPTIONS, FIELD_LABELS, FREE_INPUT_KEYS } from './constants'
 import { FallbackModelsField } from './fallback-models-field'
 import { fieldCopyForSchemaKey } from './field-copy'
-import { fieldDisplayValue, schemaSelectOptions } from './helpers'
+import { applyListEdit, fieldDisplayValue, schemaSelectOptions } from './helpers'
 import { ListRow, ToggleRow } from './primitives'
 import { SearchableSelect } from './searchable-select'
 
@@ -35,12 +35,29 @@ export interface ConfigFieldProps {
   labelOverride?: string
 }
 
-export function parseListFieldDraft(raw: string): string[] {
-  return raw
-    .split(',')
-    .map(item => item.trim())
-    .filter(Boolean)
+/** The entries typed in a comma-separated list field. An entry of *known* that itself holds a comma
+ *  (an approval rule like `git push, then tag`) stays one entry while its text is intact. */
+export function parseListFieldDraft(raw: string, known: readonly string[] = []): string[] {
+  const whole = known.filter(item => item.includes(',')).sort((a, b) => b.length - a.length)
+  const entries: string[] = []
+  let rest = raw.trim()
+
+  while (rest) {
+    const kept = whole.find(item => rest.startsWith(item) && /^\s*(,|$)/.test(rest.slice(item.length)))
+    const entry = kept ?? rest.split(',', 1)[0]
+
+    if (entry.trim()) {
+      entries.push(entry.trim())
+    }
+
+    rest = rest.slice(entry.length).replace(/^\s*,?\s*/, '')
+  }
+
+  return entries
 }
+
+const listEntries = (value: unknown): string[] =>
+  Array.isArray(value) ? value.map(String) : parseListFieldDraft(String(value ?? ''))
 
 /**
  * One generic config row: label + description resolved from the i18n field
@@ -222,6 +239,7 @@ export function ConfigField({
   if (typeof value === 'object' && value !== null) {
     return wideRow(
       <Textarea
+        aria-label={label}
         className={cn('min-h-28 resize-y bg-background font-mono', CONTROL_TEXT)}
         onChange={e => {
           try {
@@ -242,6 +260,7 @@ export function ConfigField({
   return isLong
     ? wideRow(
         <Textarea
+          aria-label={label}
           className={cn('min-h-24 resize-y bg-background', CONTROL_TEXT)}
           onChange={e => onChange(e.target.value)}
           placeholder={c.notSet}
@@ -264,12 +283,21 @@ function ListField({
   placeholder
 }: {
   value: unknown
-  onChange: (value: unknown) => void
+  /** The page's onChange may return whether it accepted the edit, when it has to ask first. */
+  onChange: (value: unknown) => void | Promise<boolean>
   placeholder: string
 }) {
   const normalizedValue = Array.isArray(value) ? value.join(', ') : String(value ?? '')
   const [draft, setDraft] = useState(normalizedValue)
   const focusedRef = useRef(false)
+  // The value the edit in progress started from.
+  const editedFrom = useRef<unknown>(value)
+  // The saved value can change while a confirmation is open.
+  const savedRef = useRef(normalizedValue)
+
+  useLayoutEffect(() => {
+    savedRef.current = normalizedValue
+  }, [normalizedValue])
 
   useEffect(() => {
     if (!focusedRef.current) {
@@ -277,11 +305,47 @@ function ListField({
     }
   }, [normalizedValue])
 
+  /** Save the user's edit, never text they left alone: the list can gain an entry (an "Always allow"
+   *  answered in a chat) while the field has focus, and an edit is then applied to the list as it is now. */
   const commitDraft = () => {
-    const parsed = parseListFieldDraft(draft)
-    setDraft(parsed.join(', '))
-    onChange(parsed)
+    const before = listEntries(editedFrom.current)
+
+    if (draft === before.join(', ')) {
+      setDraft(normalizedValue)
+
+      return
+    }
+
+    const typed = parseListFieldDraft(draft, before)
+    const now = listEntries(value)
+
+    const next = applyListEdit(now, before, typed)
+
+    setDraft(next.join(', '))
+
+    // A refused edit (the user cancelled a confirmation) leaves the saved value unchanged, so
+    // nothing re-syncs the draft: put it back here instead of showing a value that was never kept.
+    void onChange(next)?.then(accepted => {
+      if (!accepted) {
+        setDraft(savedRef.current)
+      }
+    })
   }
+
+  // Leaving by keyboard never blurs the field: hand over what was typed.
+  const leaveRef = useRef<() => void>(() => {})
+
+  useLayoutEffect(() => {
+    leaveRef.current = () => {
+      if (focusedRef.current) {
+        commitDraft()
+      }
+    }
+  })
+
+  // A layout cleanup, so the edit reaches the page before the page's own save-on-leave
+  // (use-save-on-leave.ts, a passive cleanup) runs.
+  useLayoutEffect(() => () => leaveRef.current(), [])
 
   return (
     <Input
@@ -293,9 +357,13 @@ function ListField({
       onChange={e => setDraft(e.target.value)}
       onFocus={() => {
         focusedRef.current = true
+        editedFrom.current = value
       }}
       onKeyDown={e => {
         if (e.key === 'Enter') {
+          // The blur can open a dialog that takes focus; without this the same keypress then
+          // lands on its default button and answers the question.
+          e.preventDefault()
           e.currentTarget.blur()
         }
       }}

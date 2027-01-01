@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from hermes_cli.auth_constants import jwt_expiring
 from hermes_constants import get_hermes_home
 from tools.tool_backend_helpers import managed_nous_tools_enabled
 
@@ -16,6 +18,8 @@ logger = logging.getLogger(__name__)
 _DEFAULT_TOOL_GATEWAY_DOMAIN = "nousresearch.com"
 _DEFAULT_TOOL_GATEWAY_SCHEME = "https"
 _NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120
+# sha256 of every bearer a managed gateway answered 401 in this process; never the token itself.
+_REFUSED_BEARERS: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -82,28 +86,44 @@ def peek_nous_access_token() -> Optional[str]:
     return _read_user_token_override() or _clean(held_connectors_token(_read_nous_provider_state()))
 
 
+def reject_nous_access_token(token: Optional[str]) -> None:
+    """A managed gateway answered *token* 401: no reader hands it out again in this process."""
+    if token := _clean(token):
+        _REFUSED_BEARERS.add(hashlib.sha256(token.encode()).hexdigest())
+
+
+def _live(token: Optional[str], skew_seconds: int = 0) -> Optional[str]:
+    """*token* unless it is known dead: a JWT whose own ``exp`` falls within *skew_seconds*, or a
+    bearer a gateway refused. An opaque token (a custom endpoint's override) has no exp to read."""
+    if not token or hashlib.sha256(token.encode()).hexdigest() in _REFUSED_BEARERS or jwt_expiring(token, skew_seconds):
+        return None
+    return token
+
+
 def read_nous_access_token() -> Optional[str]:
     """Read a Nous Subscriber OAuth access token from auth store or env override.
 
     A read: with no Nous identity there is no bearer and the answer is None. The free-tier identity
     is created by the boot bootstrap or the first hosted connector action, never on a token-read
     path (NS-845 Q1.2). A retired free-tier credential IS replaced here, once: that is the explicit
-    dead-credential rule, shared with inference.
+    dead-credential rule, shared with inference. Every answer passes :func:`_live`: a dead override
+    reads as no token (it cannot be refreshed), and a failed refresh keeps only a token still live.
     """
     if explicit := _read_user_token_override():
-        return explicit
+        return _live(explicit)
     nous_provider = _read_nous_provider_state() or {}
     if not nous_provider:
         return None
     from hermes_cli.anon_auth import held_connectors_token
 
-    if fresh_token := _clean(held_connectors_token(nous_provider, skew_seconds=_NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS)):
+    held = _clean(held_connectors_token(nous_provider, skew_seconds=_NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS))
+    if fresh_token := _live(held, _NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS):
         return fresh_token
-    cached_token = peek_nous_access_token()
     try:
         from hermes_cli.auth import resolve_nous_access_token
 
-        if refreshed_token := _clean(resolve_nous_access_token(refresh_skew_seconds=_NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS)):
+        if refreshed_token := _live(_clean(resolve_nous_access_token(
+                refresh_skew_seconds=_NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, stale_access_token=held))):
             return refreshed_token
     except Exception as exc:
         # Same dead-credential rule as inference (one place decides it: anon_auth): a retired free-tier
@@ -111,9 +131,9 @@ def read_nous_access_token() -> Optional[str]:
         from hermes_cli.anon_auth import AnonCredentialDead
 
         if isinstance(exc, AnonCredentialDead):
-            return _replace_dead_guest_token(nous_provider, str(exc.code or "anon_credential_dead"))
+            return _live(_replace_dead_guest_token(nous_provider, str(exc.code or "anon_credential_dead")))
         logger.debug("Nous access token refresh failed: %s", exc)
-    return cached_token
+    return _live(_clean(held_connectors_token(nous_provider, skew_seconds=0, dead=lambda token: _live(token) is None)))
 
 
 def _replace_dead_guest_token(dead_state: dict, code: str = "anon_credential_dead") -> Optional[str]:

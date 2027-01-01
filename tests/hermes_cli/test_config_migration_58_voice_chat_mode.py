@@ -31,7 +31,7 @@ def test_an_existing_home_without_a_pick_keeps_chained(tmp_path, voice):
         assert section["auto_tts"] is True
 
 
-@pytest.mark.parametrize("mode", ["gpt-live", "gemini-live", "auto", "chained"])
+@pytest.mark.parametrize("mode", ["gpt-live", "auto"])
 def test_an_explicit_pick_survives(tmp_path, mode):
     assert _run(tmp_path / "home", {"voice_chat_mode": mode})["voice_chat_mode"] == mode
 

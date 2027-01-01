@@ -66,6 +66,11 @@ export const enProjects: Translations['sidebar']['projects'] = {
   lowDiskRepo: 'Repository',
   lowDiskCreateAnyway: 'Create anyway',
   lowDiskCreating: 'Creating…',
+  gitInitTitle: 'Initialize Git in this folder?',
+  gitInitBody:
+    'This folder isn\'t a Git repository yet. Hermes can initialize one here with an empty first commit so it can create the worktree. Your files stay as they are and are not committed. The new worktree will start empty: it will not contain the files that are in this folder now.',
+  gitInitFolder: 'Folder',
+  gitInitConfirm: 'Initialize Git',
   worktreeProjectLabel: 'Project',
   worktreeProjectPlaceholder: 'Search projects…',
   worktreeProjectNone: 'No projects with a folder',
@@ -91,5 +96,18 @@ export const enProjects: Translations['sidebar']['projects'] = {
   reorder: label => `Reorder ${label}`,
   toggle: (label, open) => `${open ? 'Show' : 'Hide'} ${label} sessions`,
   showAllCount: count => `Show all ${count} sessions`,
-  back: 'All projects'
+  back: 'All projects',
+  shareAgents: 'Share with agents…',
+  shareAgentsTitle: name => `Share “${name}”`,
+  shareAgentsHint: 'Choose which agents here can see this project.',
+  shareAgentsRequired: 'Keep at least one agent attached.',
+  shareAgentsSave: 'Save',
+  sharedWith: agents => `Shared with ${agents}`,
+  deleteSharedTitle: name => `Delete “${name}”?`,
+  deleteSharedBody:
+    'This project is shared with more than one agent. Remove it from this agent only, or delete it for every agent.',
+  removeFromAgent: agent => `Remove from ${agent}`,
+  deleteForAllAgents: 'Delete for all agents',
+  createShareAgents: 'Share with agents',
+  createShareHint: 'Optional — checked agents see this project too.'
 }

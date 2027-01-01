@@ -1,0 +1,10 @@
+diff --git a/core/util/browser.js b/core/util/browser.js
+--- a/core/util/browser.js
++++ b/core/util/browser.js
+@@ -150,3 +150,5 @@
+     return true;
+ }
+-supportsWebCodecsH264Decode = await _checkWebCodecsH264DecodeSupport();
++_checkWebCodecsH264DecodeSupport().then((result) => {
++    supportsWebCodecsH264Decode = result;
++});

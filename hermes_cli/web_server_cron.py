@@ -84,6 +84,16 @@ def _validate_dashboard_cron_effective_job(job: dict[str, Any]) -> None:
         raise HTTPException(status_code=400, detail="agent cron jobs require a prompt, skill, or script")
 
 
+def _validate_dashboard_cron_inbox(job: dict[str, Any]) -> None:
+    """Refuse an ``inbox`` target on a script-only job, as the agent tool does: a ``no_agent`` fire
+    writes no run session for the Inbox to file, so every fire would fail delivery. Checked on the
+    job as it will be stored, since either field may be the one a save changes."""
+    from cron.inbox import script_job_error
+    error = script_job_error(bool(job.get("no_agent")), job.get("deliver"), job.get("failure_deliver"))
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+
+
 def _validate_dashboard_cron_security(
     profile: str, effective: dict[str, Any], updates: Optional[dict[str, Any]] = None,
 ) -> None:
@@ -195,8 +205,28 @@ def _cron_profile_home(profile: Optional[str]) -> tuple[str, Path]:
     return canon, home
 
 
+def _uses_external_scheduler(heartbeat_age: Optional[float]) -> bool:
+    """Whether the scoped home is configured to use an external scheduler and nothing here shows the
+    built-in ticker in its place: it runs whenever the host has several profiles
+    (``effective_cron_scheduler``), and a recent stamp shows it standing in for an unavailable provider.
+    Never loads the provider: listing jobs must not run plugin code or reach its service."""
+    from cron.scheduler_provider import cron_registry_profile_count
+    from hermes_cli.config import cfg_get, load_config
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.cron import _ticker_age_is_fresh
+    from plugins.cron_providers import _BUILTIN_PROVIDER_NAMES
+    try:
+        name = str(cfg_get(load_config(), "cron", "provider", default="") or "").strip()
+    except (ConfigBackendUnavailable, OSError, ValueError, TypeError, AttributeError):
+        _log.debug("Could not determine cron.provider for the jobs list", exc_info=True)
+        return False  # resolve_cron_scheduler() runs the built-in ticker here too
+    return (name not in _BUILTIN_PROVIDER_NAMES and not _ticker_age_is_fresh(heartbeat_age)
+            and cron_registry_profile_count() <= 1)
+
+
 def _annotate_cron_job(
     job: dict[str, Any], profile: str, home: Path, heartbeat_age: Optional[float] = None,
+    external_scheduler: bool = False,
 ) -> dict[str, Any]:
     return {
         **job,
@@ -207,7 +237,9 @@ def _annotate_cron_job(
         # Seconds since this profile's ticker last iterated (None = never/unknown): a
         # `next_run_at` parked in the past is only explained by a scheduler that stopped
         # ticking, so the dashboard can date it (#114309).
-        "scheduler_heartbeat_age_s": heartbeat_age}
+        "scheduler_heartbeat_age_s": heartbeat_age,
+        # Configured to use an external scheduler. Whether that holds the next run is not known here.
+        "external_scheduler": external_scheduler}
 
 
 @contextlib.contextmanager
@@ -239,10 +271,11 @@ def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args,
         else:
             result = getattr(cron_jobs, func_name)(*args, **kwargs)
         heartbeat_age = cron_jobs.get_ticker_heartbeat_age()
+        external = isinstance(result, (list, dict)) and bool(result) and _uses_external_scheduler(heartbeat_age)
     if isinstance(result, list):
-        return [_annotate_cron_job(j, profile_name, home, heartbeat_age) for j in result]
+        return [_annotate_cron_job(j, profile_name, home, heartbeat_age, external) for j in result]
     if isinstance(result, dict):
-        return _annotate_cron_job(result, profile_name, home, heartbeat_age)
+        return _annotate_cron_job(result, profile_name, home, heartbeat_age, external)
     return result
 
 
@@ -317,6 +350,7 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, dr
             repeat = normalize_repeat_value(repeat)
         _validate_dashboard_cron_effective_job(
             {"prompt": body.prompt, "skills": skills, "script": script, "no_agent": no_agent})
+        _validate_dashboard_cron_inbox({"no_agent": no_agent, "deliver": _cron_optional_text(body.deliver)})
         _validate_dashboard_cron_security(profile_name, {
             "prompt": body.prompt,
             "provider": _cron_optional_text(body.provider),

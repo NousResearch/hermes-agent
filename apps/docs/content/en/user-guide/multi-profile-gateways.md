@@ -270,7 +270,12 @@ running:
   refuses it (`profile_runs_elsewhere`);
 - the dashboard's cron, session, file and Webapp requests for it answer `409`,
   and the Kanban dispatcher leaves cards assigned to it in `ready`
-  (`skipped_nonspawnable`).
+  (`skipped_nonspawnable`);
+- `hermes profile rename` and `hermes profile create` with a clone option
+  refuse it (`409` from the dashboard), because the marker would not follow the
+  renamed or copied home. Setting the default agent's display name still works.
+  Deleting a marked agent leaves its marker, so `hermes profile rename` also
+  refuses a new name that is still marked.
 
 The default agent can be marked too. The host gateway runs as the default
 agent, so it then refuses to start; stop it before marking `default`. A
@@ -318,7 +323,15 @@ until that is fixed. The one exception is a process that is denied the folder.
 The plugin keeps the folder out of the backend it runs, so such a process
 applies none of these refusals, and that backend keeps running its own
 agent. To run the agent on this host again,
-turn it off in the plugin. If the plugin is no longer installed or no longer
+turn it off in the plugin.
+
+Hermes refuses to remove a plugin while a marker of any agent names it. It
+refuses to disable one for the agent whose marker names it, and for the default
+agent while any marker does. Turn the agent off in the plugin first.
+`hermes plugins remove <name> --force` and `hermes plugins disable <name>
+--force` go ahead anyway and leave the marker in place.
+
+If the plugin is no longer installed or no longer
 loads, the refusal names the marker file: deleting that file lets Hermes run
 the agent on this host again. Do not delete it while the plugin still runs
 the agent.
@@ -497,7 +510,8 @@ no API server is enabled); it serves three kinds of agent-prefixed paths:
   credential without starting a listener).
 - **Every other inbound-port platform runs in shared-listener mode.** A
   secondary that configures Twilio SMS, LINE, Teams, BlueBubbles, Microsoft
-  Graph, WhatsApp Cloud, WeCom callback or Feishu webhook mode gets its **own**
+  Graph, WhatsApp Cloud, WeCom callback, Feishu webhook mode or an SDK plugin platform
+  that declares a webhook gets its **own**
   adapter instance built without a port; the default listener forwards
   `/p/<profile>/<the adapter's usual path>` to it. See
   [Inbound-port platforms under the multiplexer](#inbound-port-platforms-under-the-multiplexer).
@@ -942,6 +956,18 @@ multiplexing off the routes are ignored. If an explicit route matches but its
 target agent is not installed (or was deleted), the gateway rejects that ingress and logs the route and target. It does not run
 the default agent. Traffic that matches no route keeps the historical
 default-agent behavior.
+
+Route edits apply without a restart. `hermes config set gateway.profile_routes
+'<json list>'` asks the running gateway to re-read the default agent's
+`config.yaml` at once, and a hand edit is picked up on the next change check
+(about every 30 seconds). The next inbound message is routed by the new table,
+and no adapter reconnects. The table it routes by now is recorded under `profile_routes` in
+the default agent's `gateway_state.json` (one object per route, only the
+fields that are set), so a tool can tell a saved route from an active one by
+comparing the two. A `config.yaml` that fails to parse keeps the last good
+table. A message already waiting behind a running turn when its chat changes agent
+is not handed to the new agent: it stays saved with the old one and the chat is
+told, the same as when the route changes across a restart.
 
 Cron jobs owned by a routed agent deliver through the shared bot too, but
 only to targets an enabled route with a `chat_id`/`thread_id` maps to that

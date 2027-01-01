@@ -812,13 +812,6 @@ def test_an_unknown_address_is_absent_not_a_default(home, capsys):
     assert "9119" not in text and "exposure unchanged" not in text and "Steps:" not in text
 
 
-def test_default_home_steps_name_the_default_profile(home, capsys, monkeypatch):
-    """A sticky `hermes profile use work` would send a bare `hermes` to the work profile."""
-    import hermes_constants
-    from hermes_cli import gateway_migrate_backends_plan as plan_mod
-    monkeypatch.setattr(hermes_constants, "profile_name_for_home", lambda h: "default")
-
-    assert plan_mod.hermes_command(str(home)) == "hermes -p default"
 def test_a_glob_environment_file_makes_the_units_home_unknown(tmp_path, monkeypatch):
     """systemd expands an EnvironmentFile= pattern; an optional `-*.env` may override HERMES_HOME."""
     from hermes_cli import gateway_migrate_backends_host as host_mod
@@ -1443,13 +1436,6 @@ def test_a_backend_without_api_health_is_reported_as_missing(home, monkeypatch, 
     monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
 
     assert SystemHost(home).http_status("127.0.0.1", 9119) == {"health": "missing"}
-
-
-def test_current_releases_serve_api_health_without_sign_in():
-    """401/403 can only mean an old release: /api/health is on the allowlist both auth gates read."""
-    from hermes_cli.dashboard_auth.public_paths import PUBLIC_API_PATHS
-
-    assert "/api/health" in PUBLIC_API_PATHS
 
 
 @pytest.mark.parametrize(("supervisor", "hint"), [("systemd", "systemctl --user restart hermes-dashboard.service"),

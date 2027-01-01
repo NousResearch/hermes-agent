@@ -70,6 +70,21 @@ export function cloudMachineLink(
   return accountId && machineId ? { accountId, machineId } : null
 }
 
+/** Server-owned auto-label provenance carried on the `local` row only (absent when malformed). */
+export function cloudSelfFields(
+  kind: unknown,
+  row: null | undefined | { cloudSelfAccountId?: unknown; cloudSelfLabel?: unknown }
+): { cloudSelfAccountId?: string; cloudSelfLabel?: string } {
+  if (kind !== 'local') {
+    return {}
+  }
+
+  const accountId = typeof row?.cloudSelfAccountId === 'string' ? row.cloudSelfAccountId.trim() : ''
+  const label = typeof row?.cloudSelfLabel === 'string' ? row.cloudSelfLabel.trim() : ''
+
+  return accountId && label ? { cloudSelfAccountId: accountId, cloudSelfLabel: label } : {}
+}
+
 export interface CloudOrg {
   id: string
   slug: null | string

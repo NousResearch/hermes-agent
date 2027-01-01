@@ -62,6 +62,7 @@ class TurnRetryState:
     # The rung's retry went out at a level the route's 400 listed; and the drop after that was refused too.
     reasoning_clamp_visit: int | None = None
     reasoning_clamp_drop_visit: int | None = None
+    too_many_images_retry_attempted: bool = False
     oauth_1m_beta_retry_attempted: bool = False
     llama_cpp_grammar_retry_attempted: bool = False
 
@@ -74,6 +75,8 @@ class TurnRetryState:
     auth_failover_attempted: bool = False
     # Post-exhaustion auto-recovery cycles spent on this API call (agent.auto_recovery_cycles caps it).
     auto_recovery_cycles_used: int = 0
+    # Seconds this API call already spent waiting for the network (agent.offline_wait_minutes caps it).
+    offline_waited_s: float = 0.0
 
     # Restart signals (read by the outer loop after the attempt)
     restart_with_compressed_messages: bool = False

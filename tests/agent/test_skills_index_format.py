@@ -254,7 +254,7 @@ def test_a_path_skill_view_cannot_load_is_not_offered(monkeypatch, tmp_path, fol
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     _skill(tmp_path / "skills", "tools/good", "Search the web safely.")
     _odd_skill(tmp_path / "skills", folder)
-    monkeypatch.setattr("agent.prompt_builder._plugin_skill_prompt_rows", lambda *a: [("acme:deploy", "Deploy.")])
+    monkeypatch.setattr("agent.prompt_builder._plugin_skill_prompt_rows", lambda *a, **k: [("acme:deploy", "Deploy.")])
 
     entries = index_entries(build_skills_system_prompt())
     assert set(entries) == {"good", "acme:deploy"} and entries["acme:deploy"].endswith("acme:deploy: Deploy.")
@@ -288,7 +288,7 @@ def test_directory_and_plugin_names_are_checked_too(monkeypatch, tmp_path):
         (skills / "tools" / folder / "SKILL.md").write_text(
             f"---\nname: {bad} for {len(folder)}\ndescription: {folder.replace(':', '')}.\n---\n\nBody.\n", encoding="utf-8")
     monkeypatch.setattr("agent.prompt_builder._plugin_skill_prompt_rows",
-                        lambda *a: [("acme:deploy", "Deploy."), (f"acme:{bad}", "Never listed.")])
+                        lambda *a, **k: [("acme:deploy", "Deploy."), (f"acme:{bad}", "Never listed.")])
 
     prompt = build_skills_system_prompt()
     assert bad not in prompt and "  general:" in prompt

@@ -12,7 +12,7 @@ _LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
 
 
 def _staging_dir(app: Path) -> Path:
-    """Hidden folder beside *app*; ``mac_bundle_recover`` in ``scripts/desktop-update/posix.sh`` knows the name."""
+    """Hidden folder beside *app*, shared with ``mac_stage_dir`` in ``scripts/desktop-update/posix.sh``."""
     return app.parent / f".{app.name}.hermes-update-new"
 
 

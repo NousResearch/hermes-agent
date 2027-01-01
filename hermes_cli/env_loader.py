@@ -242,8 +242,8 @@ def release_dotenv_claim(name: str) -> None:
                 if fold(key) == fold(name) and key not in _MANAGED_DOTENV_KEYS]
         for key in keys:
             baseline, value, load_pass = _DOTENV_PUBLISHED.get(key, (None, "", 0))
-            if value.strip():
-                _DOTENV_PUBLISHED[key] = (baseline, "", load_pass)
+            if key not in _DOTENV_PUBLISHED or value.strip():
+                _DOTENV_PUBLISHED[key] = (baseline, "", load_pass)  # a receipt, so no claim resurfaces
 
 
 def managed_dotenv_keys() -> frozenset[str]:

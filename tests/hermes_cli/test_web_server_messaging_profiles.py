@@ -682,3 +682,21 @@ class TestLaunchProfileEnvPublish:
         assert "OPENROUTER_API_KEY" not in (default_home / ".env").read_text(encoding="utf-8")
         assert "OPENROUTER_API_KEY" not in os.environ
         assert "OPENROUTER_API_KEY" not in capture_launch_env()
+
+    def test_launch_clear_drops_a_bridged_value_the_yaml_no_longer_sets(self, monkeypatch, isolated_profiles):
+        """A reload that no longer sets the key must leave it cleared: the pre-reload bridge value is for a
+        reload that never ran, never a fallback for a config.yaml edit that removed the setting."""
+        from agent.secret_scope import current_secret_scope
+        from hermes_cli.config import remove_env_value
+        from hermes_cli.web_server_profiles import _config_profile_scope
+
+        default_home = isolated_profiles["default"]
+        self._boot_multiplexed_launch(monkeypatch, default_home, config={"telegram": {"require_mention": True}})
+        assert os.environ[self.KEY] == "true"  # bridged from config.yaml at boot
+
+        (default_home / "config.yaml").write_text(yaml.safe_dump({}), encoding="utf-8")
+        with _config_profile_scope(None):
+            remove_env_value(self.KEY)
+            assert self.KEY not in (current_secret_scope() or {})
+
+        assert os.environ.get(self.KEY) is None

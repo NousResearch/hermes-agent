@@ -18,6 +18,7 @@ from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.session_client_env import listed_tool_names, tool_env, toolchain_environ
 from agent.turn_lineage import mark_turn_child_env
 from hermes_cli.profile_env import is_global_env
+from pm.cache_redirect import relocated_cache_env
 from pm.environments import site_import_paths, site_packages
 from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
@@ -222,6 +223,9 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     if _home_override:
         child_env["HERMES_HOME"] = _home_override
         apply_scratch_tmp_env(child_env)  # TMPDIR follows the routed home, like HOME does
+    # A relocated home (#169376): keep the child's package-manager caches on Hermes'
+    # drive; PM's own children follow the same rule through pm.environment/pm.packages.
+    relocated_cache_env(child_env)
     # PYTHONPATH: the staging dir (hermes_tools.py) must always be importable even when project
     # mode changes CWD. Hermes's root is added ONLY when the child runs in Hermes's Python env —
     # exposing Hermes's site-packages to an external interpreter can mix incompatible compiled

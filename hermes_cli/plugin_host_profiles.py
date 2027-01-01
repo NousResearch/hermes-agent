@@ -47,12 +47,13 @@ def load_hosted_profiles(plugin_dir: Path, module_name: str, *, archive: HostedR
     # runs would otherwise pair one installation's profiles with another directory's copy of the path.
     address = _host_address(Path(plugin_dir))
     manifest = loaded_manifest(Path(address), archive.sources if archive else None)  # one identity for the life of the proxies
+    installed = archive or LinkedRevision(Path(address))  # before its code runs: a later package is another one
     payload = _cached_extraction(Path(address), module_name, archive)
     if payload.get("error"):
         raise PluginHostUnavailable(str(payload["error"]))
     entries = payload.get("profiles") or []
     in_process = {str(e["name"]): str(e["in_process"]) for e in entries if e.get("in_process")}
-    hosted = [_profile_proxy(ProviderProfile, address, module_name, e, manifest, archive=archive)
+    hosted = [_profile_proxy(ProviderProfile, address, module_name, e, manifest, archive=installed)
               for e in entries if not e.get("in_process")]
     return hosted, in_process
 
@@ -99,7 +100,31 @@ def _fingerprint(plugin_dir: Path) -> str:
     return digest.hexdigest()
 
 
-class HostedRevision:
+class LinkedRevision:
+    """A provider package with links or native code, which the host reads from its directory: no copy can stand for
+    it. What Hermes knows of it is who published it, and its files' metadata."""
+
+    sources: dict[Path, bytes] | None = None
+
+    def __init__(self, directory: Path):
+        from hermes_cli.plugins_cmd_catalog import install_origin
+
+        self._origin = install_origin(directory)
+        self.code = _fingerprint(directory)
+
+    def require_origin(self, directory: Path) -> None:
+        """Raise ``PermissionError`` once *directory* holds a package of other provenance than this one."""
+        from hermes_cli.plugins_cmd_catalog import install_origin
+
+        if install_origin(directory) == self._origin:
+            return
+        with contextlib.suppress(OSError):
+            if type(self)(directory).code == self.code:
+                return  # only its install record changed
+        raise PermissionError("Another package replaced this one; obtain a fresh provider profile")
+
+
+class HostedRevision(LinkedRevision):
     """The Python source and manifests of one provider package as Hermes read them.
 
     The host imports these bytes, so a held proxy keeps its code through an update, with ``__file__`` naming the
@@ -110,13 +135,14 @@ class HostedRevision:
         from hermes_cli import __version__
         from hermes_cli.plugins_cmd_catalog import install_origin
         from hermes_cli.plugins_revision import _MANIFESTS, UnfreezablePluginLayout
-        from providers.plugin_reload import _SKIP_DIRS
+        from providers.plugin_reload import _SKIP_DIRS, long_root
 
         self.sources: dict[Path, bytes] = {}
         self.loaded_in: weakref.WeakSet[Channel] = weakref.WeakSet()  # the hosts that have this code
         self._origin = install_origin(directory)
         code = hashlib.sha256()
         digest = hashlib.sha256(f"{_CACHE_VERSION}|{sys.executable}|{__version__}".encode())
+        directory = long_root(directory)
         for root, dirs, files in os.walk(directory, onerror=self._unreadable):
             dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
             for name in dirs:
@@ -145,17 +171,6 @@ class HostedRevision:
     def wire(self) -> dict[str, Any]:
         """What the host imports: ``{"code": digest, "sources": {relative path: bytes}}``."""
         return {"code": self.code, "sources": encode({path.as_posix(): body for path, body in self.sources.items()})}
-
-    def require_origin(self, directory: Path) -> None:
-        """Raise ``PermissionError`` once *directory* holds a package of other provenance than this one."""
-        from hermes_cli.plugins_cmd_catalog import install_origin
-
-        if install_origin(directory) == self._origin:
-            return
-        with contextlib.suppress(OSError):
-            if HostedRevision(directory).code == self.code:
-                return  # only its install record changed
-        raise PermissionError("Another package replaced this one; obtain a fresh provider profile")
 
 
 def _cache_file(plugin_dir: Path) -> Path:
@@ -299,7 +314,7 @@ def _moment(stamp: Any) -> Any:
 
 
 def _host_call(plugin_dir: str, module_name: str, profile: str, attr: str,
-               manifest: PluginManifest | None, archive: HostedRevision | None) -> Callable[..., Any]:
+               manifest: PluginManifest | None, archive: HostedRevision | LinkedRevision | None) -> Callable[..., Any]:
     def call(*args: Any, **kwargs: Any) -> Any:
         from hermes_cli.plugin_isolation import user_plugin_host
         host = user_plugin_host()
@@ -311,7 +326,8 @@ def _host_call(plugin_dir: str, module_name: str, profile: str, attr: str,
 
 
 def _profile_proxy(base: type, plugin_dir: str, module_name: str, entry: dict[str, Any],
-                   manifest: PluginManifest | None = None, *, archive: HostedRevision | None = None) -> Any:
+                   manifest: PluginManifest | None = None, *,
+                   archive: HostedRevision | LinkedRevision | None = None) -> Any:
     name = str(entry["name"])
     namespace: dict[str, Any] = {"__module__": __name__,
                                  "__repr__": lambda self_: f"<plugin-host profile {name!r}>"}

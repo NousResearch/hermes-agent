@@ -52,7 +52,7 @@ from hermes_cli.plugin_sdk.adapters import DISPOSED_ERROR
 from hermes_cli.plugins_loader import PluginHomeMoved, _plugin_home_scope
 
 if TYPE_CHECKING:
-    from hermes_cli.plugin_host_profiles import HostedRevision
+    from hermes_cli.plugin_host_profiles import HostedRevision, LinkedRevision
     from hermes_cli.plugin_sdk.services import ModelHost
     from hermes_cli.plugins_manifest import PluginManifest
 
@@ -503,11 +503,11 @@ class PluginHost:
 
     def profile_call(self, plugin_dir: str, module_name: str, profile: str, attr: str,
                      args: tuple, kwargs: dict, manifest: PluginManifest | None, *,
-                     archive: HostedRevision | None = None) -> Any:
+                     archive: HostedRevision | LinkedRevision | None = None) -> Any:
         """Run a model-provider profile's overridden method / callable field in the host. *manifest*: the
         package's as its proxy loaded (None: it had no valid one), so a later edit on disk never moves a held
         profile to other settings, logins or data. *archive*: the code the
-        proxy loaded, sent to a host process that does not have it. None: the host reads *plugin_dir*."""
+        proxy loaded, sent to a host process that does not have it. Without sources the host reads *plugin_dir*."""
         from agent.secret_scope import get_secret
         from hermes_cli.plugin_sdk.services import ModelSecrets, ProfileModelHost
 
@@ -528,12 +528,15 @@ class PluginHost:
             "name": "" if manifest.name is None else str(manifest.name),
             "key": "" if manifest.key is None else str(manifest.key),
             "optional_env": [str(name) for name in env_names if name]}
-        channel = self.ensure_started()
+        self.ensure_started()
+        with self._lock:  # one process: a restart meanwhile must not pair this call with what another one has
+            channel, generation = self._channel, self._generation
         pinned: dict[str, Any] = {}
-        if archive is not None and channel not in archive.loaded_in:
+        frozen = archive if archive is not None and archive.sources is not None else None
+        if frozen is not None and channel not in frozen.loaded_in:
             if not Path(plugin_dir).is_dir():  # a new host process must not bring an uninstalled plugin back
                 raise FileNotFoundError(f"Plugin is no longer installed: {Path(plugin_dir) / '__init__.py'}")
-            pinned["pinned"] = archive.wire()
+            pinned["pinned"] = frozen.wire()
         ref = -1 - secrets.randbits(128)
         self._host_callables[ref] = _ContinuationRef(read_secret, channel)
         facts = _model_host_refs(
@@ -544,9 +547,9 @@ class PluginHost:
                                                  "attr": attr, "args": encode(list(args)), "kwargs": encode(kwargs),
                                                  "secret_reader": ref, "manifest": identity, **pinned,
                                                  "model_host": {name: fact_ref for name, (fact_ref, _) in facts.items()}},
-                                generation=self._generation)
-            if archive is not None:
-                archive.loaded_in.add(channel)
+                                generation=generation)
+            if frozen is not None:
+                frozen.loaded_in.add(channel)
             return result
         finally:
             self._host_callables.pop(ref, None)

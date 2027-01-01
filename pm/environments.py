@@ -67,7 +67,9 @@ def published_plugin_records(home: Path) -> dict:
     try:
         data = read_bytes_or_none(metadata)
     except OSError:
-        return {}  # another account's, say: as for a damaged index below, plugins load from disk unmanaged
+        if not _publication_pending(state / "publication.json"):
+            return {}  # another account's, say: as for a damaged index below, plugins load from disk unmanaged
+        raise BlockingIOError("Plugin publication in progress; retry the reload.") from None
     if not _publication_pending(state / "publication.json"):
         if data == read_bytes_or_none(metadata):
             try:

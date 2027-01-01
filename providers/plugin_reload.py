@@ -230,10 +230,10 @@ def _candidate(plugin_dir: Path, base_name: str, live: tuple[str, str] | None, v
         from hermes_cli.plugin_host_profiles import HostedRevision
 
         try:
-            archive = HostedRevision(long_root(plugin_dir))
+            archive = HostedRevision(plugin_dir)
         except UnfreezablePluginLayout:  # a linked README is enough; serve it from its own directory
             return stamp, name, config, None
-        # With the stamp: an update may change only the data files a provider reads, and always moves the times.
+        # With the stamp: an update that changes only the data files a provider reads writes the code again too.
         name = f"{base_name}_{stamp}_{archive.code}"
     elif name in _frozen_packages:
         # Re-enabling or restoring a tree can reuse the same timestamps as a different release.

@@ -179,7 +179,7 @@ def _evict_modules(module_name: str, *, forget_checks: bool = True) -> None:
     for name in list(sys.modules):  # snapshot first — never iterate the live mapping
         if name == module_name or name.startswith(prefix):
             sys.modules.pop(name, None)
-    _EarlierName.forget(_stable_name(module_name))
+    _EarlierName.forget(_stable_name(module_name), module_name)
     if forget_checks:
         from tools.registry import forget_checks_of
         forget_checks_of(module_name)
@@ -241,10 +241,12 @@ def _remove_idle(name: str, running: _RunningCalls) -> None:
 def _finish_retirements() -> None:
     from tools.registry import forget_checks_of
 
-    for _ in range(len(_IDLE)):
-        _remove_idle(*_IDLE.popleft())
-    while _RETIRED:
-        forget_checks_of(_RETIRED.popleft())
+    with suppress(IndexError):  # other threads take from both as well
+        for _ in range(len(_IDLE)):
+            _remove_idle(*_IDLE.popleft())
+    with suppress(IndexError):
+        while True:
+            forget_checks_of(_RETIRED.popleft())
 
 
 def _home_module_suffix(scope_key: str) -> str:
@@ -448,7 +450,7 @@ class _EarlierName:
     first managed load on."""
 
     loaded: dict[str, list[str]] = {}  # stable name -> package names, newest last
-    resolved: dict[str, str] = {}  # earlier name placed in sys.modules -> its stable name
+    resolved: dict[str, str] = {}  # earlier name placed in sys.modules -> the package it stands for
 
     @classmethod
     def record(cls, package: str) -> None:
@@ -461,8 +463,10 @@ class _EarlierName:
             sys.meta_path.insert(0, cls)  # ty: ignore[invalid-argument-type] -- a class is a valid finder
 
     @classmethod
-    def forget(cls, stable: str) -> None:
-        for name in [name for name, owner in cls.resolved.copy().items() if owner == stable]:
+    def forget(cls, stable: str, package: str | None = None) -> None:
+        """Drop the earlier names of *stable*, or only those that stand for its version *package*."""
+        for name in [name for name, target in cls.resolved.copy().items()
+                     if (_stable_name(target) == stable if package is None else target == package)]:
             cls.resolved.pop(name, None)
             module = sys.modules.pop(name, None)
             # The import system also set the package on its parent, which would keep every old version alive.
@@ -494,7 +498,7 @@ class _EarlierName:
     def exec_module(self, module: types.ModuleType) -> None:
         name = module.__name__
         sys.modules[name] = importlib.import_module(self.target)
-        self.resolved[name] = _stable_name(".".join(name.split(".", 2)[:2]))
+        self.resolved[name] = ".".join(self.target.split(".", 2)[:2])
 
 
 def imported_by_name(package: str) -> bool:
@@ -580,7 +584,6 @@ def _import_frozen(directory: Path, name: str, sources: dict[str, bytes], *, aga
                 sys.modules[name] = module
                 for child in replaced.keys() - {name}:
                     sys.modules.pop(child, None)
-            _finish_retirements()
             if current is not None:
                 from tools.registry import forget_checks_of
 
@@ -603,6 +606,7 @@ def _import_frozen(directory: Path, name: str, sources: dict[str, bytes], *, aga
             raise
         if isinstance(previous, _FrozenPackage):
             previous.discard()
+        _finish_retirements()
         return module
 
 

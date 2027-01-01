@@ -3612,5 +3612,6 @@ started by the plugin. Store version-dependent data separately when old calls ne
 
 Hosted provider proxies pin Python source and manifests when discovered, so a proxy held across an update keeps
 running the code it was created with: obtain a fresh provider profile after the update. Every other file is read
-from the plugin's directory as it is then. Once another publisher's package took that directory, an old proxy gets
-no saved logins and no values of the default profile.
+from the plugin's directory as it is then. A package with links or native extensions is not pinned: each start of
+the plugin host reads it from that directory. Once another publisher's package took the directory, an old proxy gets
+no saved logins and neither secrets nor the login directory of the default profile.

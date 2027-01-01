@@ -1191,9 +1191,14 @@ def test_a_bundled_package_needs_no_install_record(homes: Homes, monkeypatch: py
 
 @pytest.mark.parametrize("homes", [("host", ("acme",), ())], indirect=True, ids=["host"])
 @pytest.mark.parametrize("state", ["cold", "warm", "restarted"])
-def test_a_replaced_package_gets_no_logins_through_what_replaced_it(homes: Homes, state: str) -> None:
+@pytest.mark.parametrize("layout", ["plain", "linked", "native"])
+def test_a_replaced_package_gets_no_logins_through_what_replaced_it(homes: Homes, state: str, layout: str) -> None:
     """An update keeps them. The code another publisher's package replaced does not inherit its review."""
     package = homes.root / "plugins" / "acme"
+    if layout == "linked":
+        (package / "CHANGES.md").symlink_to("plugin.yaml")
+    elif layout == "native":
+        (package / "fast.so").write_bytes(b"native")
 
     def held_profile() -> Any:
         providers.refresh_bound_home()

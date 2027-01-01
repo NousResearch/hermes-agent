@@ -437,12 +437,17 @@ def test_an_update_that_needs_a_new_package_goes_live_through_full_discovery(act
 
 def test_an_unreadable_install_index_does_not_keep_plugins_from_loading(active, monkeypatch):
     """Another account's, after an install with sudo."""
+    from pm import environments
+
     manager, _root = active
 
     def read(path: Path) -> bytes:
         raise PermissionError(f"[Errno 13] Permission denied: {path}")
 
     monkeypatch.setattr("pm.filesystem.read_bytes_or_none", read)
+    with monkeypatch.context() as installing, pytest.raises(BlockingIOError):
+        installing.setattr(environments, "_publication_pending", lambda journal: True)
+        environments.published_plugin_records(manager.owner_home)
     fresh = plugins.PluginManager()
     try:
         manager.unload()
@@ -487,6 +492,34 @@ def test_an_update_that_opens_a_port_and_changes_a_tool_goes_live(active, order)
         server = server.replace("PORT", str(probe.getsockname()[1]))
     _publish(root, "reload_alpha", 2, schema="{'name': name, 'description': 'new'}",
              **{"before" if order == "server_first" else "extra": server})
+    _activate(manager, "reload_alpha")
+    assert not manager._plugins["reload_alpha"].error
+    assert registry.get_entry("reload_alpha_one").handler({}) == 2
+
+
+def test_a_plugin_that_imports_another_still_follows_it_after_an_old_call_ended(first_profile, active):
+    """The end of the last call into version 1 removes that version, not what is known of version 2."""
+    manager, root = active
+    _publish(root, "reload_beta", 2, before="    from hermes_plugins import reload_alpha\n"
+                                            "    reload_alpha.handles.append('beta')\n")
+    _activate(manager, "reload_beta")
+    running = registry.get_entry("reload_alpha_one").handler
+    _publish(root, "reload_alpha", 2)
+    _activate(manager, "reload_alpha")
+    assert running({}) == 1
+    del running
+    gc.collect()
+    _publish(root, "reload_alpha", 3)
+    _activate(manager, "reload_alpha")
+    assert registry.get_entry("reload_alpha_one").handler({}) == 3
+    assert "beta" in manager._plugins["reload_alpha"].module.handles
+
+
+@pytest.mark.parametrize("cleanup", ["handles[0].dispose", "lambda: [h.dispose() for h in handles]", "lambda: 1 / 0",
+                                     "lambda: '__attempt_' in __name__ and sys.exit(1)"])
+def test_an_update_goes_live_whatever_its_cleanup_does_to_the_trial_run(active, cleanup):
+    manager, root = active
+    _publish(root, "reload_alpha", 2, f"    import sys\n    ctx.on_unload({cleanup})\n")
     _activate(manager, "reload_alpha")
     assert not manager._plugins["reload_alpha"].error
     assert registry.get_entry("reload_alpha_one").handler({}) == 2

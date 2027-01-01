@@ -152,7 +152,9 @@ def _watch_plugin_updates(homes: tuple[Path, ...], multiplex: bool, audit: bool)
                 if check_providers and providers is not None:
                     providers.refresh_published_home()  # needs no tool manager
         except BlockingIOError:
-            logger.debug("An install is in progress in %s; checking its plugins again at the next tick", home)
+            # Said at every audit only: an install that was interrupted holds updates back until one recovers it.
+            logger.log(logging.WARNING if audit else logging.DEBUG,
+                       "Plugin updates in %s are on hold: an install is in progress or was interrupted", home)
         except (Exception, ConfigBackendUnavailable):
             logger.warning("Plugin revision check failed for %s; retaining the active version", home, exc_info=True)
 

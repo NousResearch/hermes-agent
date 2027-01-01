@@ -80,7 +80,7 @@ class _ToolReloadContext(PluginContext):
         while self.cleanups:
             try:
                 self.cleanups.pop()()
-            except Exception:
+            except (Exception, SystemExit):
                 logger.warning("Plugin %s: an on_unload callback failed", self.plugin_id, exc_info=True)
 
     def _stage_tool(self, method, name: str, toolset: str, schema: dict, handler: Callable,
@@ -308,7 +308,8 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
         raise
     loaded = LoadedPlugin(manifest=manifest, module=candidate, enabled=True, publication=version)
     try:
-        if ctx.broken or not all(r.active for r in ctx.pending.values()):
+        # A refused version goes to a full load, whatever its cleanup has withdrawn here since.
+        if ctx.broken or not (ctx.refused or all(r.active for r in ctx.pending.values())):
             raise ValueError("register() left an invalid or withdrawn tool registration")
         if ctx.refused or ctx.pending.keys() != entries.keys() or not approved():
             return ReloadResult.INELIGIBLE

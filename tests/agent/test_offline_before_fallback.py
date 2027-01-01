@@ -81,3 +81,31 @@ def test_a_backup_reached_through_its_stored_login_is_not_held_back(monkeypatch)
         held = ar.wait_for_network(agent, error, classify_api_error(error, provider="custom"), TurnRetryState(),
                                    messages=[], conversation_history=[], api_call_count=1, before_fallback=True)
     assert held is None and not parked
+
+
+def test_the_local_server_hermes_runs_takes_over_from_a_custom_endpoint_that_is_down(monkeypatch):
+    """``llamacpp`` is an alias of ``custom``, but its server is never the address of the main ``custom`` model."""
+    from hermes_cli.local_runtime import endpoint
+    from run_agent import AIAgent
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    main_url, statuses = f"http://127.0.0.1:{_free_port()}/v1", []
+    (get_hermes_home() / "config.yaml").write_text(
+        f"model:\n  provider: custom\n  base_url: {main_url}\n  default: m1\nagent:\n  offline_wait_minutes: 0.05\n")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler_for(FakeLLMServer(aux=lambda _req: Text("local"))))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(endpoint, "_state_endpoint",
+                        lambda: {"base_url": f"http://127.0.0.1:{server.server_port}/v1", "api_key": ""})
+    with patch("tools.schemas.get_tool_definitions", return_value=[]), \
+            patch("tools.schemas.check_toolset_requirements", return_value={}):
+        agent = AIAgent(api_key="k", base_url=main_url, model="m1", provider="custom",
+                        fallback_model=[{"provider": "llamacpp", "model": "m2"}],
+                        status_callback=lambda _kind, text=None: statuses.append(str(text)),
+                        quiet_mode=True, skip_context_files=True, skip_memory=True)
+    try:
+        assert agent.run_conversation("hi")["final_response"] == "local", statuses
+        assert not any("Waiting for network" in s for s in statuses), statuses
+    finally:
+        agent.close()
+        server.shutdown()
+        server.server_close()

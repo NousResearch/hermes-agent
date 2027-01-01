@@ -122,6 +122,7 @@ class _NonStreamRequest:
         and retire the codex token; the worker sees its own forced close via
         the cancel flags."""
         self.retired = True
+        self.agent._keepalive_wait_used_by = getattr(self.agent, "_current_api_request_id", None)
         if self.codex_watchdog_state is not None:
             self.codex_watchdog_state.killed = True
         with h.contextlib.suppress(Exception):
@@ -151,15 +152,21 @@ class _NonStreamRequest:
                     retry_started_ts if retry_started_ts is not None else self.call_start)
 
     def _cutoffs(self, now: float) -> tuple[float, float]:
-        """(first-event, idle) cutoffs: stretched while keepalive bytes arrive, unless the user set them."""
+        """(first-event, idle) cutoffs: stretched while keepalive bytes arrive, once per request. Never the
+        user's own setting, a run budget or a local server's limit."""
+        agent, wd = self.agent, self.wd
+        request_id = getattr(agent, "_current_api_request_id", None)
+        if (getattr(agent, "run_budget_seconds", None) or h.is_local_endpoint(getattr(agent, "base_url", None) or "")
+                or (request_id and getattr(agent, "_keepalive_wait_used_by", None) == request_id)):
+            return wd.ttfb_timeout, wd.idle_timeout
         # Set by the worker with the first raw bytes, SSE keepalive comments included (#151280).
         last_wire_ts = vars(self.codex_watchdog_state).get("last_wire_ts", 0.0) if self.codex_watchdog_state else 0.0
 
         def stretched(timeout: float, *settings: str) -> float:
             alive = now - last_wire_ts < timeout and not any(name in os.environ for name in settings)
             return timeout * KEEPALIVE_PATIENCE_FACTOR if alive else timeout
-        return (stretched(self.wd.ttfb_timeout, "HERMES_CODEX_TTFB_TIMEOUT_SECONDS", "HERMES_CODEX_TTFB_MAX_SECONDS"),
-                stretched(self.wd.idle_timeout, "HERMES_CODEX_EVENT_STALE_TIMEOUT_SECONDS"))
+        return (stretched(wd.ttfb_timeout, "HERMES_CODEX_TTFB_TIMEOUT_SECONDS", "HERMES_CODEX_TTFB_MAX_SECONDS"),
+                stretched(wd.idle_timeout, "HERMES_CODEX_EVENT_STALE_TIMEOUT_SECONDS"))
 
     def _pre_progress(self, last_event_ts, last_progress_ts) -> bool:
         """Stream open on this attempt, but no substantive model progress yet."""

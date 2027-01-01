@@ -1141,10 +1141,21 @@ def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins:
     return candidates
 
 
-def _classify_prune_candidates(repo_root: str, candidates: list) -> list:
+def ignored_file_written_within(tree: Path, hours: float) -> bool:
+    """Whether an ignored file of *tree* was written in the last *hours*: an app running on its local
+    database leaves no trace in git. Unverifiable counts as written."""
+    from hermes_cli.worktree_archive import ArchiveError
+    from hermes_cli.worktree_retention import newest_ignored_change
+    try:
+        return newest_ignored_change(tree) > time.time() - hours * 3600
+    except (ArchiveError, OSError, subprocess.SubprocessError):
+        return True
+
+
+def _classify_prune_candidates(repo_root: str, candidates: list, max_age_hours: float = 24) -> list:
     """Phase 2, parallel read-only classification -> ``[(entry, mtime, force, verdict, lock_state)]``.
 
-    verdict in ``dirty`` / ``unpushed`` / ``locked-live`` / ``reap`` / ``reap-keep-branch``. Each
+    verdict in ``dirty`` / ``unpushed`` / ``locked-live`` / ``in-use`` / ``reap`` / ``reap-keep-branch``. Each
     check is a read-only query on a distinct worktree (no repo-wide lock), so a bounded pool is
     safe; mutation stays serial. ``git cherry`` verdicts are memoized on disk.
     """
@@ -1190,6 +1201,8 @@ def _classify_prune_candidates(repo_root: str, candidates: list) -> list:
         lock_state = _worktree_lock_is_live(repo_root, str(entry), timeout=5)
         if lock_state == "live":
             return (entry, mtime, force, "locked-live", None)
+        if ignored_file_written_within(entry, prune_tier_hours(entry.name, max_age_hours)):
+            return (entry, mtime, force, "in-use", None)
         return (entry, mtime, force, "reap-keep-branch" if keep_branch else "reap", lock_state)
 
     # Enough workers to hide git's per-process startup latency without dozens of gits.
@@ -1237,8 +1250,8 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
             if mtime <= stale_work_cutoff:
                 preserved_stale.append(f"{entry.name} ({reason})")
             continue
-        if verdict == "locked-live":
-            logger.debug("Skipping live-locked worktree: %s", entry.name)
+        if verdict in ("locked-live", "in-use"):
+            logger.debug("Skipping worktree in use: %s", entry.name)
             continue
         blocked = removal_blocked(str(entry))
         if blocked:
@@ -1330,7 +1343,7 @@ def _prune_stale_worktree_trees(repo_root: str, max_age_hours: int) -> None:
         _prune_orphaned_branches(repo_root, max_age_hours=max_age_hours)
         return
 
-    verdicts = _classify_prune_candidates(repo_root, candidates)
+    verdicts = _classify_prune_candidates(repo_root, candidates, max_age_hours)
     preserved_stale, kept_branches = _reap_prune_verdicts(repo_root, verdicts, now - (7 * 24 * 3600))
 
     if preserved_stale:

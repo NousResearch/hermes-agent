@@ -28,6 +28,7 @@ import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import {
   $messages,
   $selectedStoredSessionId,
+  $sessionResumeRequest,
   $sessions,
   $sessionsLoading,
   _resetLegacyDiscardForTests,
@@ -1596,6 +1597,24 @@ describe('useDesktopIntegrations', () => {
         $layoutTree.set(null)
         $selectedStoredSessionId.set(null)
       }
+    })
+
+    it('opens hermes://chat/<id>?profile= as a saved chat: resume queued, stack open', () => {
+      let deepLink: ((payload: { kind: string; name: string; params: Record<string, string> }) => void) | undefined
+
+      const onDeepLink = (cb: NonNullable<typeof deepLink>) => {
+        deepLink = cb
+
+        return () => undefined
+      }
+
+      Object.assign(desktopWindow.hermesDesktop ?? {}, { onDeepLink, signalDeepLinkReady: vi.fn() })
+      render({ profileReady: true, resumeLastSession: false, sessions: [] })
+      deepLink?.({ kind: 'chat', name: 'stored-chat-1', params: { profile: 'work' } })
+
+      expect(navigate).toHaveBeenCalledWith(sessionRoute('stored-chat-1'))
+      // No registry source serves the profile here, so the resume itself finds the owner.
+      expect($sessionResumeRequest.get()).toEqual({ sequence: expect.any(Number), sessionId: 'stored-chat-1' })
     })
 
     it('routes hermes://mcp/install to the pending-install dialog, not navigation', () => {

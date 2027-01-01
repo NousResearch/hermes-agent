@@ -35,6 +35,7 @@ from typing import Any, Callable, Dict, Literal, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from agent.memory_provider import spawn_context_thread
+from speech.transcription.command import find_plugin_provider
 from speech.transcription.languages import single_language
 from speech.transcription.settings import openai_language_fields
 from utils import is_truthy_value
@@ -520,21 +521,9 @@ def _builtin_session(provider: str, stt_config: dict[str, Any], language: Option
     return None
 
 
-def _plugin_provider(provider: str):
-    """The registered STT plugin for *provider*, loading plugins first (a fresh process may not have)."""
-    from agent.transcription_registry import get_provider
-    from hermes_cli.plugins import _ensure_plugins_discovered
-    _ensure_plugins_discovered()
-    registered = get_provider(provider)
-    if registered is None:
-        _ensure_plugins_discovered(force=True)
-        registered = get_provider(provider)
-    return registered
-
-
-def _plugin_session(provider: str, language: Optional[str], prompt: Optional[str],
+def _plugin_session(provider: str, stt_config: dict[str, Any], language: Optional[str], prompt: Optional[str],
                     on_partial: Optional[PartialCallback]) -> Optional[StreamingSession]:
-    registered = _plugin_provider(provider)
+    registered = find_plugin_provider(provider, stt_config)
     if registered is None or not registered.streaming_capable:
         return None
     return _PluginSession(provider, registered.open_stream_session(language=language, prompt=prompt), on_partial)
@@ -550,7 +539,7 @@ def streaming_available(stt_config: Optional[dict[str, Any]] = None,
     provider = tt._get_provider(cfg)
     if provider in STREAMING_PROVIDERS:
         return _builtin_session(provider, cfg, None, None, None) is not None
-    registered = _plugin_provider(provider)
+    registered = find_plugin_provider(provider, cfg)
     return bool(registered is not None and registered.streaming_capable)
 
 
@@ -575,7 +564,7 @@ def open_streaming_session(on_partial: Optional[PartialCallback] = None,
         if provider in STREAMING_PROVIDERS:
             session = _builtin_session(provider, cfg, language, prompt, on_partial)
         else:
-            session = _plugin_session(provider, language, prompt, on_partial)
+            session = _plugin_session(provider, cfg, language, prompt, on_partial)
     except Exception:
         logger.warning("Live STT session for %s could not open", provider, exc_info=True)
         return None

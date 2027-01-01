@@ -4,7 +4,10 @@ When the model stops with a text answer, five gates may instead append the answe
 interim row plus a user-role nudge and continue the turn: late language-server verdicts on this
 turn's edits (a durable row, see ``_late_lsp_verdicts``), a finite turn's still-owed background
 completions (a durable row, ``agent.turn_finite_completions``), verify-on-stop (#65919),
-the ``pre_verify`` plugin hook after code edits, and the kanban worker terminal-tool guard.
+the ``pre_verify`` plugin hook after code edits, the delegation-wake silence guard
+(``agent.delegation_wake``: a consumed delegation batch answered with a bare silence marker
+must not end the session with no sibling wake left), and the kanban worker terminal-tool
+guard.
 Each keeps the candidate answer as a budget-exhaustion fallback
 (``pending_verification_response``) and clears ``final_response`` so the finalizer can tell
 this gate from error exits (#61631). Nothing here imports ``agent.conversation_loop`` at
@@ -132,6 +135,29 @@ def _append_interim_answer(agent, final_msg, messages, conversation_history, flu
         logger.debug(flush_fail_msg, exc_info=True)
 
 
+def _delegation_wake_silence_nudge(agent, final_response, messages) -> Optional[str]:
+    """A delegation wake answered with a bare silence marker (or emptied text) that no
+    sibling will re-wake: the dispatched batch is consumed and abandoned — keep the
+    turn going. Same budget as the empty-reply path (shared ``_delegation_wake_nudges``).
+    Only on a genuinely final text stop: a real interim answer alongside the marker
+    (mid-task narration + no-siblings race) must not be swallowed by the nudge."""
+    try:
+        from agent.delegation_wake import (
+            DELEGATION_WAKE_NUDGE, delegation_wake_needs_continuation,
+            is_silence_marker, wake_nudge_issued,
+        )
+
+        if not (is_silence_marker(final_response) or not (final_response or "").strip()):
+            return None
+        if not delegation_wake_needs_continuation(agent, messages):
+            return None
+        wake_nudge_issued(agent)
+        return DELEGATION_WAKE_NUDGE
+    except Exception:
+        logger.debug("delegation-wake silence check failed", exc_info=True)
+        return None
+
+
 def apply_stop_gates(
     agent: Any, final_msg: dict[str, Any], *, final_response: Any, messages: list[dict[str, Any]],
     conversation_history: Any, pending_verification_response: Any,
@@ -215,6 +241,22 @@ def apply_stop_gates(
         )
         verdict = _continue(_verify_nudge2, "_pre_verify_synthetic")
         logger.debug("pre_verify nudge issued (attempt %d)", agent._pre_verify_nudges)
+        return verdict
+
+    _deleg_nudge = _delegation_wake_silence_nudge(agent, final_response, messages)
+    if _deleg_nudge:
+        final_msg["finish_reason"] = "delegation_wake_continue"
+        final_msg["_delegation_wake_synthetic"] = True
+        append_message(messages, final_msg)
+        verdict = _continue(_deleg_nudge, "_delegation_wake_synthetic")
+        logger.info(
+            "delegation-wake silence nudge issued (attempt %d) session=%s",
+            getattr(agent, "_delegation_wake_nudges", 0),
+            getattr(agent, "session_id", "") or "",
+        )
+        agent._emit_diagnostic_status(
+            "⚠️ Delegation results answered with silence and no sibling unit is left — nudging to continue"
+        )
         return verdict
 
     _kanban_nudge = _kanban_stop_nudge(agent, messages)

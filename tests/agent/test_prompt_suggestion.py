@@ -193,7 +193,11 @@ def _next_turn(parent, user_text, n):
     return take_capture(parent)
 
 
-def test_unused_suggestions_back_off_to_one_turn_in_ten_until_one_is_taken(provider):
+@pytest.mark.parametrize("offer, reply", [
+    ("run the tests", "Run the tests and the linter"),
+    ("继续", "继续研究"),
+])
+def test_unused_suggestions_back_off_to_one_turn_in_ten_until_one_is_taken(provider, offer, reply):
     parent = _local_parent()
     _run_parent_turn(parent, provider)  # a real turn's usage: the cache is warm
     predicted = []
@@ -201,10 +205,10 @@ def test_unused_suggestions_back_off_to_one_turn_in_ten_until_one_is_taken(provi
         capture = _next_turn(parent, f"something else {n}", n)
         predicted.append(capture is not None)
         if capture is not None:
-            note_published(capture, "run the tests")
+            note_published(capture, offer)
     assert predicted == [True] * 20 + ([False] * 9 + [True]) * 2
 
-    assert _next_turn(parent, "Run the tests and the linter", 40) is not None, "taken (extended) resets it"
+    assert _next_turn(parent, reply, 40) is not None, "taken (extended) resets it"
     assert _next_turn(parent, "something else", 41) is not None
 
 

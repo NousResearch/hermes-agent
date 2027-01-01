@@ -2148,9 +2148,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # Req 6/11 backstop: the route gate answers 403 first, and this keeps ANY other build
         # path (a route added later, an internal caller) from constructing an api_server agent
         # under an active toolset_rbac block — the surface has no subject, so no role and no
-        # owner fallback could ever apply. Without the block, building is exactly as today.
-        from gateway.platforms.api_server_rbac_gate import config_closes_surface
-        if config_closes_surface(user_config):
+        # owner fallback could ever apply. Without the block: as today; unreadable config denies.
+        from gateway.platforms.api_server_rbac_gate import agent_build_denied
+        if agent_build_denied(user_config):
             logger.warning("toolset_rbac deny: api_server agent build refused (surface=api_server subject=-)")
             raise PermissionError(_RBAC_STAGE1_CLOSED_BUILD)
         enabled_toolsets = sorted(_get_platform_tools(user_config, "api_server"))

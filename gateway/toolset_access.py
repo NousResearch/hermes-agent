@@ -243,6 +243,12 @@ def _warn_deny(reason: str, surface: str, subject_id: Optional[str] = None) -> N
     logger.warning("toolset_rbac deny: %s (surface=%s subject=%s)", reason, surface or "-", _log_id(subject_id))
 
 
+def _deny_warn(policy: ToolsetPolicy, reason: str, surface: str, subject_id: Optional[str] = None) -> None:
+    """One WARN per cause (I1): a rejected block already warned at load, so no extra deny WARN."""
+    if not policy.invalid:
+        _warn_deny(reason, surface, subject_id)
+
+
 def current_os_subject_id() -> str:
     """``local:<os-subject>`` of the running process user (design §2); never a role by itself."""
     import getpass
@@ -466,16 +472,16 @@ def is_owner(policy: Optional[ToolsetPolicy], subject: Any) -> bool:
     if policy is None:
         return True
     if not _verified(subject):
-        _warn_deny("subject missing or not verified", getattr(subject, "surface", ""))
+        _deny_warn(policy, "subject missing or not verified", getattr(subject, "surface", ""))
         return False
     entries = policy.subjects.get(subject.surface) or {}
     role = entries.get(subject.subject_id)
     if role is None:
-        _warn_deny("no explicit subject entry", subject.surface, subject.subject_id)
+        _deny_warn(policy, "no explicit subject entry", subject.surface, subject.subject_id)
         return False
     toolsets = policy.roles.get(role)
     if toolsets is None or not _role_is_owner(role, toolsets):
-        _warn_deny("role is not owner", subject.surface, subject.subject_id)
+        _deny_warn(policy, "role is not owner", subject.surface, subject.subject_id)
         return False
     return True
 
@@ -501,11 +507,11 @@ def apply_role(policy: Optional[ToolsetPolicy], subject: Any, surface: Optional[
         return base
     lookup_surface = surface or getattr(subject, "surface", "")
     if not _verified(subject):
-        _warn_deny("subject missing or not verified", str(lookup_surface or ""))
+        _deny_warn(policy, "subject missing or not verified", str(lookup_surface or ""))
         return []
     resolved = _role_of(policy, subject, str(lookup_surface))
     if resolved is None:
-        _warn_deny("no role for subject", str(lookup_surface), subject.subject_id)
+        _deny_warn(policy, "no role for subject", str(lookup_surface), subject.subject_id)
         return []
     role, toolsets = resolved
     return _intersect(base, _allowed_for_role(role, toolsets))
@@ -520,11 +526,11 @@ def permits(policy: Optional[ToolsetPolicy], subject: Any, toolset: str,
     if not isinstance(toolset, str) or not toolset:
         return False
     if not _verified(subject):
-        _warn_deny("subject missing or not verified", str(lookup_surface or ""))
+        _deny_warn(policy, "subject missing or not verified", str(lookup_surface or ""))
         return False
     resolved = _role_of(policy, subject, str(lookup_surface))
     if resolved is None:
-        _warn_deny("no role for subject", str(lookup_surface), subject.subject_id)
+        _deny_warn(policy, "no role for subject", str(lookup_surface), subject.subject_id)
         return False
     role, toolsets = resolved
     if _role_is_owner(role, toolsets):
@@ -940,7 +946,8 @@ def local_surface_subject() -> AccessSubject:
     return AccessSubject("local", current_os_subject_id(), True, "os-process")
 
 
-# Content signatures of rejected ``toolset_rbac`` blocks already warned about (I1: one WARN per cause).
+# Content signatures of rejected ``toolset_rbac`` blocks already warned about, keyed by
+# profile home (I1: one WARN per profile and cause, so multiplexed profiles each warn once).
 _rejected_local_policies: set = set()
 
 
@@ -954,12 +961,18 @@ def _local_policy_signature(config: Any) -> str:
     return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()[:16]
 
 
+def _rejected_policy_key(signature: str) -> str:
+    """Signature bound to the active profile home (``get_hermes_home`` in the profile scope)."""
+    from hermes_constants import get_hermes_home
+    return f"{get_hermes_home()}|{signature}"
+
+
 def local_surface_policy() -> Optional[ToolsetPolicy]:
     """Active policy of the running profile for a local surface; None = gating off.
 
     An unreadable or unparseable profile config counts as ACTIVE gating (deny policy + one WARN,
     I1), never as "switched off". An invalid ``toolset_rbac`` block yields the loader's deny policy
-    and warns once per distinct block content (``_warn_rejected``).
+    and warns once per profile home and distinct block content (``_warn_rejected``).
     """
     try:
         from hermes_cli.config import load_config
@@ -970,17 +983,18 @@ def local_surface_policy() -> Optional[ToolsetPolicy]:
     from hermes_cli.config_read_errors import FailedConfigRead, get_active_config_parse_failure
     failure = get_active_config_parse_failure()
     if isinstance(cfg, FailedConfigRead) or failure is not None:
-        key = _local_policy_signature({"failure": failure or getattr(cfg, "fallback", "read-error")})
+        key = _rejected_policy_key(
+            _local_policy_signature({"failure": failure or getattr(cfg, "fallback", "read-error")}))
         if key not in _rejected_local_policies:
             _rejected_local_policies.add(key)
             _warn_deny("local config unreadable or unparseable, gating stays active with deny", "local")
         return _deny_policy()
-    signature = _local_policy_signature(cfg)
-    if signature in _rejected_local_policies:
+    key = _rejected_policy_key(_local_policy_signature(cfg))
+    if key in _rejected_local_policies:
         return _deny_policy()  # this exact block was rejected and warned already
     policy = load_policy_from_config(cfg)
     if policy is not None and policy.invalid:
-        _rejected_local_policies.add(signature)
+        _rejected_local_policies.add(key)
     return policy
 
 

@@ -46,6 +46,20 @@ def closed_route(method: str, path: str) -> bool:
             or any(path == prefix or path.startswith(prefix + "/") for prefix in _CLOSED_PREFIXES))
 
 
+def _config_gate(config: Any) -> tuple:
+    """``(closes, warned)``: whether *config* closes the api_server surface, and whether the
+    policy load already warned for it (a rejected block or a loader failure is the one WARN)."""
+    from gateway.toolset_access import load_policy_from_config
+    try:
+        policy = load_policy_from_config(config)
+    except Exception:
+        logger.warning("toolset_rbac policy unavailable; denying api_server request", exc_info=True)
+        return True, True
+    if policy is None:
+        return False, False
+    return True, bool(policy.invalid)
+
+
 def config_closes_surface(config: Any) -> bool:
     """True when an active ``toolset_rbac`` block closes the api_server surface (Req 6/11).
 
@@ -53,16 +67,40 @@ def config_closes_surface(config: Any) -> bool:
     config the policy loader cannot parse. *config* is the mapping the caller already resolved
     in the target profile's scope.
     """
-    from gateway.toolset_access import load_policy_from_config
+    return _config_gate(config)[0]
+
+
+def gateway_config_readable() -> bool:
+    """True when the active gateway config.yaml can be read and parsed.
+
+    ``gateway.run._load_gateway_config`` fails open (``{}`` or last-known-good) for every
+    runtime caller, so the backstop cannot read that answer as "gating off": the same user
+    layer is read here through the strict effective loader (``fail_closed=True``), and a
+    parse failure the config layer recorded for the active path counts as unreadable too.
+    """
+    from gateway.run import _gateway_config_home
+    from hermes_cli.config_read_errors import get_active_config_parse_failure
+    if get_active_config_parse_failure() is not None:
+        return False
     try:
-        return load_policy_from_config(config) is not None
-    except Exception:
-        logger.warning("toolset_rbac policy unavailable; denying api_server request", exc_info=True)
-        return True
+        from hermes_cli.config_effective import load_user_config_effective
+        load_user_config_effective(_gateway_config_home() / 'config.yaml', fail_closed=True, backup=False)
+    except (Exception, SystemExit):  # health: allow BLE001 -- an unreadable config is ACTIVE gating (fail-closed)
+        return False
+    return True
 
 
-def request_denied() -> bool:
-    """``config_closes_surface`` for an HTTP handler: reads the request's profile config.
+def agent_build_denied(config: Any) -> bool:
+    """``_create_agent`` backstop decision (Req 6/11).
+
+    An unreadable or unparseable profile config counts as ACTIVE gating (fail-closed, like the
+    route gate and the room policy), and so does any active ``toolset_rbac`` block.
+    """
+    return config_closes_surface(config) or not gateway_config_readable()
+
+
+def _request_denied_state() -> tuple:
+    """``(denied, warned)`` for one HTTP request: reads the request's profile config.
 
     The profile-prefix middleware has already entered the request's profile scope, so
     ``load_config()`` resolves that profile's ``toolset_rbac`` block, never the launch
@@ -73,13 +111,24 @@ def request_denied() -> bool:
         config = load_config() or {}
     except Exception:
         logger.warning("toolset_rbac policy unavailable; denying api_server request", exc_info=True)
-        return True
-    return config_closes_surface(config)
+        return True, True
+    return _config_gate(config)
 
 
-def closed_response() -> web.Response:
-    """The uniform 403 of a closed api_server route, with the deny WARN (Req 6/11)."""
-    logger.warning("toolset_rbac deny: api_server surface closed in stage 1 (surface=api_server subject=-)")
+def request_denied() -> bool:
+    """``config_closes_surface`` for an HTTP handler (bool API; ``_request_denied_state`` carries
+    whether the deny WARN was already logged by the policy load)."""
+    return _request_denied_state()[0]
+
+
+def closed_response(*, warned: bool = False) -> web.Response:
+    """The uniform 403 of a closed api_server route.
+
+    The deny WARN is logged here for a valid active block; when the gate already warned for this
+    request (rejected block, loader failure) that WARN is the one WARN (I1).
+    """
+    if not warned:
+        logger.warning("toolset_rbac deny: api_server surface closed in stage 1 (surface=api_server subject=-)")
     return web.json_response({"error": _CLOSED_ERROR, "code": "toolset_rbac_stage1_closed"}, status=403)
 
 
@@ -94,8 +143,9 @@ def gated_route(method: str, path: str, handler) -> tuple:
         return (method, path, handler)
 
     async def _gated(request):
-        if request_denied():
-            return closed_response()
+        denied, warned = _request_denied_state()
+        if denied:
+            return closed_response(warned=warned)
         return await handler(request)
 
     return (method, path, _gated)

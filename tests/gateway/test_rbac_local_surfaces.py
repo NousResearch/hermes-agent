@@ -295,9 +295,47 @@ def test_kanban_dispatcher_spawns_no_worker_without_local_entry(
     assert result.skipped_rbac == [task.id]
     assert task.status == "ready" and task.consecutive_failures == 0
     assert task.claim_lock is None and "claimed" not in kinds
+    assert kinds.count("skipped_rbac") == 1
     assert len(_rbac_warnings(caplog)) == 1
     from hermes_cli.kanban_db_dispatch import describe_suppression
     assert "rbac_denied=1" in describe_suppression([result])
+
+
+def test_kanban_rbac_deny_event_is_written_once_across_ticks(
+        launch_home, tmp_path, monkeypatch, caplog):
+    """D7-8-N3: two dispatch ticks over the same RBAC denial write the ``skipped_rbac`` card
+    event once (not per tick), spawn nothing, claim nothing and leave the failure counter
+    unchanged (I1)."""
+    _write_config(launch_home, "{}")
+    _add_profile(launch_home, "elias", _config_text())
+    monkeypatch.chdir(tmp_path)
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    kb.init_db()
+    monkeypatch.setattr(kbd, "_live_worker_procs", {})
+    spawned: list = []
+
+    def fake_spawn(task, workspace, board=None):
+        spawned.append(task.id)
+        return 31337
+
+    with kbc.connect() as conn:
+        tid = _ready_task(conn, kb, tmp_path, "elias")
+        with caplog.at_level(logging.WARNING):
+            first = kbd.dispatch_once(conn, spawn_fn=fake_spawn, dry_run=False)
+            second = kbd.dispatch_once(conn, spawn_fn=fake_spawn, dry_run=False)
+        events = kb.list_events(conn, tid)
+        task = kb.get_task(conn, tid)
+    rbac_events = [event for event in events if event.kind == "skipped_rbac"]
+    assert first.skipped_rbac == [tid] and second.skipped_rbac == [tid]
+    assert len(rbac_events) == 1, "one skipped_rbac event for the denial, not one per tick"
+    assert rbac_events[0].payload == {"assignee": "elias"}
+    assert spawned == [] and first.spawned == [] and second.spawned == []
+    assert task.status == "ready" and task.consecutive_failures == 0
+    assert task.claim_lock is None and "claimed" not in [e.kind for e in events]
+    assert len(_rbac_warnings(caplog)) == 1, "one WARN per (profile, OS subject) denial"
 
 
 def test_broken_rbac_block_keeps_the_batch_closed(launch_home, tmp_path, monkeypatch, caplog):
@@ -319,6 +357,33 @@ def test_broken_rbac_block_keeps_the_batch_closed(launch_home, tmp_path, monkeyp
             runner.run()
     assert built == []
     assert len(_rbac_warnings(caplog)) == 1
+
+
+def test_rejected_local_policy_warns_once_per_profile_home(launch_home, caplog):
+    """D7-8-N4/I1: the rejected-block dedupe is keyed by the active profile home, so two
+    multiplexed profiles with the identical invalid block each get their one WARN, and a
+    repeated read in the same profile does not warn again."""
+    _write_config(launch_home, "{}")
+    broken = "toolset_rbac:\n  toolset_roles:\n    owner: [\"*\"]\n  bogus_key: 1\n"
+    first = _add_profile(launch_home, "elias", broken)
+    second = _add_profile(launch_home, "mara", broken)
+    from gateway.toolset_access import local_surface_policy
+    from hermes_cli.kanban_db_dispatch import _worker_profile_scope
+
+    with _worker_profile_scope(str(first)):
+        with caplog.at_level(logging.WARNING):
+            assert local_surface_policy().invalid is True
+        assert len(_rbac_warnings(caplog)) == 1
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert local_surface_policy().invalid is True
+        assert _rbac_warnings(caplog) == [], "same profile, same block: no second WARN"
+
+    caplog.clear()
+    with _worker_profile_scope(str(second)):
+        with caplog.at_level(logging.WARNING):
+            assert local_surface_policy().invalid is True
+        assert len(_rbac_warnings(caplog)) == 1, "a second profile gets its own one WARN"
 
 
 # -- Req 5: with an own subjects.local entry, the role filters the local surfaces --------------
@@ -418,12 +483,24 @@ def test_batch_toolsets_are_cut_by_the_local_role(launch_home, monkeypatch, capl
     ("member", ["todo", "web"]),
     ("owner", ["terminal", "todo", "web"]),
 ])
-def test_worker_cli_toolsets_pin_is_cut_by_the_local_role(launch_home, local_role, expected):
-    """The dispatcher's ``--toolsets`` pin for an assignee worker is the role's view of the
-    profile's CLI toolsets (Req 5, 13, I3)."""
-    from hermes_cli.kanban_db_dispatch import _resolve_worker_cli_toolsets
+def test_worker_profile_seam_is_cut_by_the_local_role(launch_home, caplog, local_role, expected):
+    """The dispatcher-side worker seam (assigned profile scope + local surface policy) sees
+    the role's view of the profile's CLI toolsets: member keeps the role's toolsets, owner the
+    full CLI selection (Req 5, 13, I3)."""
+    from gateway.toolset_access import local_surface_policy, local_surface_toolsets
+    from hermes_cli.config import load_config
+    from hermes_cli.kanban_db_dispatch import _worker_profile_scope
+    from tools.toolsets import _get_platform_tools
+
     profile = _add_profile(launch_home, "elias", _config_text(local_role=local_role))
-    assert _resolve_worker_cli_toolsets(str(profile)) == expected
+    with _worker_profile_scope(str(profile)):
+        cfg = load_config()
+        policy = local_surface_policy()
+        with caplog.at_level(logging.WARNING):
+            toolsets = local_surface_toolsets(policy, sorted(_get_platform_tools(cfg, "cli")))
+    assert policy is not None and policy.invalid is False
+    assert toolsets == expected
+    assert _rbac_warnings(caplog) == []
 
 
 @pytest.mark.parametrize(("local_role", "foreign_local", "appended"), [

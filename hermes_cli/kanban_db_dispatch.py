@@ -1912,6 +1912,16 @@ def _dispatch_lane_task(
     # explicit subjects.local entry for the dispatcher's OS process gets no worker at all.
     if not _worker_rbac_allows_spawn(_assignee_profile_home(assignee)):
         result.skipped_rbac.append(task_id)
+        # Per-task diagnostic like skipped_nonspawnable: one event for the denial, written again
+        # only after something else happened on the card (no row per tick).
+        if not dry_run:
+            with _kb.write_txn(conn):
+                last = conn.execute(
+                    "SELECT kind, payload FROM task_events WHERE task_id = ? "
+                    "ORDER BY created_at DESC, id DESC LIMIT 1", (task_id,)).fetchone()
+                if (last is None or last["kind"] != "skipped_rbac"
+                        or last["payload"] != _kb._json_or_null({"assignee": assignee})):
+                    _kb._append_event(conn, task_id, "skipped_rbac", {"assignee": assignee})
         return False
     # Per-profile cap: one profile's local model / API quota / browser pool
     # must not be overwhelmed by a fan-out even with global headroom.
@@ -2453,23 +2463,16 @@ def _resolve_worker_cli_toolsets(hermes_home: Optional[str]) -> Optional[list[st
     profile whose top-level ``toolsets`` is only the kanban orchestrator
     surface. ``model_tools`` still appends the task-scoped kanban lifecycle
     tools when ``HERMES_KANBAN_TASK`` is set.
-
-    With an active ``toolset_rbac`` block the pin is the role's view of those toolsets
-    (``subjects.local`` entry ∩ ``platform_toolsets.cli``; an empty list when denied).
     """
     if not hermes_home:
         return None
     try:
-        from gateway.toolset_access import local_surface_toolsets, load_policy_from_config
         from hermes_cli.config import load_config
         from tools.toolsets import _get_platform_tools
 
         with _worker_profile_scope(hermes_home):
             cfg = load_config()
             toolsets = sorted(_get_platform_tools(cfg, "cli"))
-            policy = load_policy_from_config(cfg)
-            if policy is not None:
-                return sorted(local_surface_toolsets(policy, toolsets))
         return toolsets or None
     except Exception as exc:
         _kb._log.debug(

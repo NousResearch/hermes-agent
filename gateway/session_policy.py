@@ -1430,10 +1430,13 @@ def policy_turn_toolsets(authority, policy, config, session_id):
     from gateway.session_persistence import authority_persistence
     from gateway.toolset_access import apply_role, load_policy_from_config
     toolsets = list(policy.current_toolsets(config))
-    rbac_policy = load_policy_from_config(config)
-    if rbac_policy is not None:
-        subject = _rbac_subject(policy.source, getattr(policy, 'principal_subject', ''))
-        toolsets = sorted(apply_role(rbac_policy, subject, subject.surface, toolsets))
+    # A follows_mcp session took the role-filtered profile selection already (``_resolve_toolsets``);
+    # a second load/``apply_role`` here would deny twice and warn twice for one turn (I1).
+    if not policy.follows_mcp:
+        rbac_policy = load_policy_from_config(config)
+        if rbac_policy is not None:
+            subject = _rbac_subject(policy.source, getattr(policy, 'principal_subject', ''))
+            toolsets = sorted(apply_role(rbac_policy, subject, subject.surface, toolsets))
     if authority is None:  # a managed worker: the Desktop's window bridges live in the gateway process
         return onboarding_chat_toolsets(toolsets, None, session_id, persistence=None)
     store = authority_persistence(authority)

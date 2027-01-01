@@ -101,7 +101,9 @@ class _BuildRunner(GatewayTurnMixin):
 
 
 class _PolicyStub:
-    """The two fields ``policy_turn_toolsets`` reads from a ``LocalSessionPolicy``."""
+    """The fields ``policy_turn_toolsets`` reads from a ``LocalSessionPolicy``."""
+
+    follows_mcp = False
 
     def __init__(self, source: str, toolsets, principal_subject: str = ""):
         self.source = source
@@ -222,6 +224,33 @@ def test_policy_turn_toolsets_denies_unverified_tui_and_local_with_default_role_
         assert policy_turn_toolsets(None, _PolicyStub("cli", ["terminal", "web"]), cfg, "s1") == [
             "terminal", "web"]
     assert _warnings(caplog) == []
+
+
+@pytest.mark.parametrize("source", ["cli", "tui"])
+def test_follows_mcp_deny_turn_filters_once_with_one_warning(source, tmp_path, monkeypatch, caplog):
+    """D7-8-N2/I1: a following local turn (``follows_mcp``) takes the role-filtered profile
+    selection from ``policy.current_toolsets`` only - one policy load, no second ``apply_role``
+    and exactly ONE ``toolset_rbac`` WARN for the deny turn (active block, no role entry)."""
+    from gateway import toolset_access
+    from gateway.session_policy import build_policy, policy_turn_toolsets
+
+    cfg = _identity_config(default_role="guest")
+    cfg["toolset_rbac"]["subjects"].pop("local" if source == "cli" else "tui")
+    policy = build_policy({"source": source, "cwd": str(tmp_path), "follow_profile_config": True}, cfg)
+    assert policy.follows_mcp is True
+    loads: list = []
+    real_load = toolset_access.load_policy_from_config
+
+    def _counting_load(config):
+        loads.append(config)
+        return real_load(config)
+
+    monkeypatch.setattr(toolset_access, "load_policy_from_config", _counting_load)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert policy_turn_toolsets(None, policy, cfg, "s1") == []
+    assert len(_warnings(caplog)) == 1
+    assert len(loads) == 1, "one policy load per deny turn (no second load in policy_turn_toolsets)"
 
 
 def test_acp_session_without_actor_subject_denies_with_default_role_set(caplog):
@@ -625,3 +654,55 @@ def test_unreadable_local_config_denies_the_kanban_lifecycle_append(launch_home,
         tools = _select_tool_names(["web"], None, True)
     assert not (kanban_tools & tools)
     assert len(_warnings(caplog)) == 1
+
+
+# -- D8-1: a refreshed session policy carries the ACP actor subject into its toolsets ------
+
+ACP_SUBJECT = "local:acp-editor"
+
+
+def _refresh_policy(source, toolsets=("web",)):
+    """A local-session policy with a verified ACP actor subject, awaiting its config refresh."""
+    from gateway.session_policy import LocalSessionPolicy
+
+    return LocalSessionPolicy(
+        source=source, platform="cli", cwd="/", model="m", toolsets=tuple(toolsets),
+        config_json=json.dumps({}), request_json=json.dumps({"source": source}),
+        terminal_json=json.dumps({}), principal_subject=ACP_SUBJECT)
+
+
+def _refresh_live():
+    """The profile's live config: an active toolset_rbac block with an explicit subjects.acp entry."""
+    return {
+        "toolset_rbac": {
+            "toolset_roles": {"owner": ["*"], "member": ["web", "todo"]},
+            "subjects": {"acp": {ACP_SUBJECT: "member"}},
+        },
+        "platform_toolsets": {
+            "acp": ["web", "terminal", "todo"],
+            "cli": ["web", "terminal", "todo"],
+            "tui": ["web", "terminal", "todo"],
+        },
+        "agent": {},
+    }
+
+
+def test_refreshed_acp_policy_resolves_toolsets_as_its_actor_subject():
+    """The config refresh of an ACP session passes its verified ``principal_subject`` into the
+    RBAC role view: the ``subjects.acp`` role filters the profile's toolsets (not empty)."""
+    from gateway.session_policy_refresh import refreshed_policy
+
+    refreshed, _, _ = refreshed_policy(
+        _refresh_policy("acp", toolsets=("web",)), _refresh_live(), {"TERMINAL_ENV": "local"})
+    assert set(refreshed.toolsets) == {"todo", "web"}
+
+
+@pytest.mark.parametrize("source", ["cli", "tui"])
+def test_refreshed_non_acp_policy_ignores_principal_subject(source):
+    """The same ``principal_subject`` on a CLI or TUI policy is not a subject (Req 22): the
+    refresh stays denied with no toolsets (no ``subjects.local``/``subjects.tui`` entry)."""
+    from gateway.session_policy_refresh import refreshed_policy
+
+    refreshed, _, _ = refreshed_policy(
+        _refresh_policy(source, toolsets=("web", "todo")), _refresh_live(), {"TERMINAL_ENV": "local"})
+    assert refreshed.toolsets == ()

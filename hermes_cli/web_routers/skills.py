@@ -25,7 +25,7 @@ from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _hub_action_name, _installed_hub_identifiers
 from hermes_cli.web_models import (
     SkillContentUpdate, SkillCreate, SkillInstallRequest, SkillLock, SkillToggle,
-    SkillUninstallRequest, SkillsUpdateRequest)
+    SkillUninstallRequest, SkillUpdateOneRequest, SkillsUpdateRequest)
 from hermes_cli.web_routers._common import (
     config_scoped_to_thread, config_write_scope, http_failure, log as _log,
     require, scoped_to_thread, spawn_profile_action)
@@ -131,6 +131,24 @@ async def update_skills_hub(
         log_msg="Failed to spawn skills update", prefix="Failed to update skills")
 
 
+@hub_router.post("/api/skills/hub/update-one")
+async def update_one_skill_hub(body: SkillUpdateOneRequest, profile: Optional[str] = None):
+    """Update exactly the hub skill recorded under ``body.name``. A route of its own: a Hermes without
+    it refuses the call, where the bulk route would ignore the name and update every skill."""
+    from tools.skills_hub_models import _validate_skill_name
+
+    target_profile = body.profile or profile
+    try:
+        name = _validate_skill_name(body.name)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid skill name") from None
+    if name.startswith("-") or len(name) > 128 or any(ord(ch) < 32 for ch in name):
+        raise HTTPException(status_code=400, detail="invalid skill name")
+    return spawn_profile_action(
+        target_profile, ["skills", "update", "--", name], _hub_action_name("update", name, target_profile),
+        log_msg="Failed to spawn skills update", prefix="Failed to update skill")
+
+
 def _check_hub_updates(profile: Optional[str]):
     from tools.skills_hub_install import check_for_skill_updates
 
@@ -202,7 +220,7 @@ def _skills_list_fingerprint(home_str: str) -> tuple[Any, ...]:
         _skills_path_sig(os.path.join(skills_dir, ".usage.json")),
         _skills_path_sig(os.path.join(skills_dir, ".bundled_manifest")),
         _skills_path_sig(os.path.join(skills_dir, ".hub", "lock.json")),
-        id(load_config._resolve()),
+        id(load_config._resolve() if hasattr(load_config, "_resolve") else load_config),
     )
 
 
@@ -521,31 +539,37 @@ async def get_skills(profile: Optional[str] = None, request: Request = None):
             hub_names = _read_hub_installed_names()
             external_names = _external_skill_names() - bundled_names - hub_names
             locked_dirs = set(locked_skill_names())
-            skills = []
-            for entry in catalog:
-                name = entry["load_name"]
-                skill_dir = entry["path"].parent
-                revoked = entry.get("revoked") or ""
-                row = {
-                    "name": name,
-                    "description": revoked or entry["description"],
-                    "category": entry["category"],
-                    "path": str(skill_dir),
-                    "locked": skill_dir.name in locked_dirs,
-                    "enabled": name not in disabled and not revoked,
-                    "usage": activity_count(usage.get(name, {})),
-                    "provenance": (
-                        "hub" if name in hub_names else
-                        "bundled" if name in bundled_names else
-                        "external" if name in external_names else "agent"),
-                }
-                if revoked:
-                    row["revoked"] = revoked
-                skills.append(row)
-            from hermes_cli.skill_catalog.http import _lookup
-            from hermes_cli.skill_catalog.installed import extend_installed_rows
-            skills = extend_installed_rows(skills, discover=lambda: _lookup(profile))
-            return skills, fp
+            hub_keys = _hub_lock_keys()
+        skills = []
+        for entry in catalog:
+            name = entry["load_name"]
+            skill_dir = entry["path"].parent
+            revoked = entry.get("revoked") or ""
+            hub_name = hub_keys.get(_folder_key(skill_dir))
+            row = {
+                "name": name,
+                "description": revoked or entry["description"],
+                "category": entry["category"],
+                "path": str(skill_dir),
+                "hub_name": hub_name,
+                "locked": skill_dir.name in locked_dirs,
+                "enabled": name not in disabled and not revoked,
+                "usage": activity_count(usage.get(name, {})),
+                "provenance": (
+                    "hub" if hub_name or name in hub_names
+                    else "bundled" if name in bundled_names
+                    else "external" if name in external_names
+                    else "agent"),
+            }
+            if revoked:
+                row["revoked"] = revoked
+            skills.append(row)
+        from hermes_cli.skill_catalog.http import _lookup
+        from hermes_cli.skill_catalog.installed import extend_installed_rows
+        # A managed row first runs the hub routes' scoped plugin lookup, so a cold process loads its
+        # consented providers.
+        with _config_profile_scope(profile):
+            return extend_installed_rows(skills, discover=lambda: _lookup(profile)), fp
 
     skills, fp = await run_in_threadpool(_run)
     if request is None:
@@ -567,6 +591,23 @@ def _folder_key(skill_dir: Path) -> object:
     except OSError:
         pass
     return os.path.normcase(os.path.realpath(skill_dir))
+
+
+def _hub_lock_keys() -> dict[object, str]:
+    """Folder identity -> the name ``.hub/lock.json`` records that install under. The declared name may
+    differ from it, and update and uninstall only know the recorded one."""
+    from tools.skills_hub import HubLockFile
+    from tools.skills_hub_install import _resolve_lock_install_path
+
+    keys: dict[object, str] = {}
+    for name, entry in HubLockFile().load()["installed"].items():
+        try:
+            folder = _resolve_lock_install_path(entry["install_path"], name)
+        except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
+            continue  # a damaged entry: nothing may act on it
+        if folder.is_dir():
+            keys[_folder_key(folder)] = name
+    return keys
 
 
 def _catalog_entries() -> list[dict]:

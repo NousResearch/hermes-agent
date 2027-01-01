@@ -434,6 +434,10 @@ On timeout or error, the approval bridge denies the request. The wait is
 `approvals.timeout` from `config.yaml` (default 300 s), the same knob the CLI and
 gateway prompts use — raise it if your editor keeps approval cards open longer.
 
+### File edit approvals
+
+A patch that touches several files shows one diff per changed file (a removed file is shown emptied). When the result cannot be shown, for example on a remote terminal backend or for symlinks, binaries and files over 256 KB, the card shows the patch text instead. If any file the edit touches changes while the card is open, the approval no longer applies: nothing is written and the agent is told to read the file again.
+
 ### Session-scoped edit auto-approval
 
 ACP exposes a third tier between *allow once* and *allow always*: **Allow for session**. Picking it from the editor's permission prompt records the approval inside the current ACP session only — every subsequent matching command in that session goes through without prompting, but a new ACP session (or restarting the editor) resets the slate and re-prompts the first time.

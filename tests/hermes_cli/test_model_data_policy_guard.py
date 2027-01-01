@@ -53,3 +53,4 @@ def test_draft_picker_reports_training_tiers_without_switching(monkeypatch):
     assert all("selection_warnings" not in p for p in result["providers"] if p["slug"] != "meta-ai")
     assert server._sessions == sessions
     assert (config.read_bytes() if config.exists() else None) == before
+

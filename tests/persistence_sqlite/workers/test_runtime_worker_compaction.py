@@ -110,3 +110,27 @@ def test_in_place_live_dicts_persist_through_the_worker_like_direct(worker):
         durable[sid] = [r['content'] for r in get_messages_as_conversation(holder, sid)]
     assert store.failure is None and store.journal['pending'] == []
     assert durable['owned'] == durable['direct'] == ['u1', 'in-place summary', 'u2', 'after']
+
+def test_a_held_row_refusal_releases_the_prune_and_the_worker_keeps_writing(worker):
+    """The owner refuses the prune because a held row was rewritten before the commit: nothing was written
+    and the sequence is not consumed, so the entry leaves the journal and the caller's own
+    ``HeldRowRewritten`` skip keeps the turn running instead of latching the worker (#180228)."""
+    from agent.runtime_session_store import WorkerPersistenceError
+    from persistence.core.errors import HeldRowRewritten
+    _, store = worker
+    store.append_messages_batch('owned', [{'role': 'user', 'content': 'q'}, {'role': 'assistant', 'content': 'a'}])
+    original = store.rpc
+
+    def refused(method, **params):
+        if params['operation'] == 'compression.archive':
+            raise WorkerPersistenceError('held_row_rewritten')  # the owner's error frame for that refusal
+        return original(method, **params)
+
+    store.rpc = refused
+    pruned = [{'role': 'assistant', 'content': 'pruned'}]
+    with pytest.raises(HeldRowRewritten):
+        store.archive_and_compact('owned', pruned, tail_count=0, model_config_patch=None)
+    assert store.failure is None and store.journal['pending'] == []
+    store.rpc = original
+    store.append_messages_batch('owned', [{'role': 'user', 'content': 'after'}])
+    assert [m['content'] for m in store.get_messages_as_conversation('owned')] == ['q', 'a', 'after']

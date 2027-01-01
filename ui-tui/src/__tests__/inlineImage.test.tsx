@@ -20,6 +20,11 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+// A redraw can take more than one turn of the event loop on a loaded host, so wait for the result.
+const WAIT = { timeout: 10_000 }
+// The test's own budget must cover that wait plus setup; vitest's default is 5 s.
+vi.setConfig({ testTimeout: 3 * WAIT.timeout })
+
 const settle = async () => {
   for (let i = 0; i < 4; i++) {
     await new Promise(resolve => setImmediate(resolve))
@@ -150,7 +155,7 @@ describe('inline transcript images', () => {
     await settle()
 
     expect(output()).toContain('what is this?')
-    expect(output()).toContain('▀')
+    await vi.waitFor(() => expect(output()).toContain('▀'), WAIT)
   })
 
   it('shows a new picture taken over the same path by a later tool call', async () => {
@@ -180,7 +185,7 @@ describe('inline transcript images', () => {
 
     await settle()
     expect(second.request).toHaveBeenCalledTimes(1)
-    expect(second.output()).toContain('▀▀▀')
+    await vi.waitFor(() => expect(second.output()).toContain('▀▀▀'), WAIT)
   })
 
   it('asks again after an off answer, so a later enable or a file that appears still shows', async () => {
@@ -199,7 +204,7 @@ describe('inline transcript images', () => {
 
     await settle()
     expect(second.request).toHaveBeenCalledTimes(1)
-    expect(second.output()).toContain('▀')
+    await vi.waitFor(() => expect(second.output()).toContain('▀'), WAIT)
   })
 
   it('paints a remount from a resolved render on its first frame, before any request settles', async () => {

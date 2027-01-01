@@ -20,13 +20,14 @@ from approval import preapproved
 from agent.compaction.modes.prepared import hand_over
 from agent.redact_phone_policy import redact_for_chat_egress
 from agent.session_activity import compaction_persists_session_activity
-from agent.turn_context import extract_api_content_sidecar
+from session_rules.api_content import extract_api_content_sidecar
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
 from gateway.session import SessionSource, build_session_key, is_shared_multi_user_session
 from gateway.session_transcript import TranscriptReadError
+from gateway.telegram_identity import known_chat_ids
 from gateway.session_usage import publish_compacted_context
 from gateway.slash_commands_branch_thread import (
     BRANCH_THREAD_PLATFORMS, branch_dest_source, branch_thread_parent, format_thread_ref, parse_branch_args,
@@ -472,7 +473,7 @@ class GatewaySessionCommandsMixin:
         resume another member's live session (IDOR); only an explicitly shared group/thread shares."""
         if origin is None or current is None:
             return False
-        if origin.platform != current.platform or origin.chat_id != current.chat_id:
+        if origin.platform != current.platform or origin.chat_id not in known_chat_ids(current.platform, current.chat_id):
             return False
         # Topic lanes of one Telegram private chat are the same person's own DM: /resume may move
         # a conversation between them (#57821). Every other thread is a different session.
@@ -1211,12 +1212,12 @@ class GatewaySessionCommandsMixin:
         """Handle /save — export the current session and send it as a document."""
         import tempfile
         from hermes_cli.session_export import (
-            SAVE_USAGE, default_save_filename, load_save_snapshot, normalize_save_format, render_session_for_save)
+            SAVE_USAGE, default_save_filename, load_save_snapshot, normalize_save_format, render_session_for_save,
+            split_save_args)
 
-        parts = event.get_command_args().split()
-        redact = bool(parts) and parts[-1].lower() in ("redact", "--redact")
-        if redact:
-            parts = parts[:-1]
+        # `overwrite` is a no-op here (the export is sent as a document), but must not become the filename.
+        parts, flags = split_save_args(event.get_command_args().split())
+        redact = "redact" in flags
         if not parts:
             return SAVE_USAGE
         try:

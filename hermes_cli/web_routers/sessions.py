@@ -28,7 +28,7 @@ from fastapi.responses import StreamingResponse
 
 from tui_gateway import git_probe
 
-from hermes_cli.session_listing import subagent_listing_scope
+from hermes_cli.session_listing import hide_internal_sources, subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_sessions import (
@@ -40,9 +40,9 @@ from hermes_cli.web_routers._common import (
     is_transient_store_error,
 )
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
-from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
+from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow, continues_by_compression
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
-from session_rules.activity import session_is_active
+from session_rules.activity import ACTIVE_WINDOW_S, session_is_active
 from persistence.core.health import StorageState
 from persistence.housekeeping.maintenance import PruneCriteria
 from persistence_assembly import profile_scope, storage_health, store_location
@@ -188,28 +188,6 @@ def _conditional_response_from_encoded(request: Optional[Request], body: bytes, 
 
     if _if_none_match_hits(request, etag):
         return Response(status_code=304, headers={**headers, "Vary": "Accept-Encoding"})
-
-    return Response(content=body, media_type="application/json", headers=headers)
-
-
-def _encode_conditional_list(payload: dict) -> tuple[bytes, str]:
-    """Encode a list payload to UTF-8 JSON bytes and its quoted SHA-256 ETag."""
-    try:
-        raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=None, separators=(",", ":"))
-    except (TypeError, ValueError):
-        raw = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
-                         indent=None, separators=(",", ":"))
-    body = raw.encode("utf-8")
-    etag = f'"{hashlib.sha256(body).hexdigest()}"'
-    return body, etag
-
-
-def _conditional_response_from_encoded(request: Optional[Request], body: bytes, etag: str) -> Response:
-    """Serve pre-encoded JSON bytes + ETag, answering 304 when If-None-Match hits."""
-    headers = {"ETag": etag, "Cache-Control": "no-cache"}
-
-    if _if_none_match_hits(request, etag):
-        return Response(status_code=304, headers=headers)
 
     return Response(content=body, media_type="application/json", headers=headers)
 
@@ -456,12 +434,16 @@ def get_sessions(
     limit: int = Query(20, ge=0, le=100), offset: int = Query(0, ge=0), min_messages: int = 0,
     archived: str = "exclude", order: str = "created", source: str | None = None, sources: str | None = None,
     exclude_sources: str | None = None, cwd_prefix: str | None = None, full: bool = False,
-    profile: Optional[str] = None):
+    profile: Optional[str] = None, include_internal: bool = False):
     """List sessions.
 
     ``order=recent`` sorts by latest activity across the compression chain, so
     a long-running chat stays on page one after it auto-compresses onto a fresh
     id.  Rows omit ``system_prompt`` / ``model_config`` unless ``full=1``.
+
+    One-shot (never pinned, titled or continued), kanban and tool runs are left out unless
+    ``source``/``sources`` names one or ``include_internal=1`` asks for every source.
+    ``archived=only`` keeps them: that list is where a run is restored or deleted.
     """
     if archived not in ("exclude", "only", "include"):
         raise HTTPException(
@@ -475,13 +457,13 @@ def get_sessions(
     fp = _sessions_list_fingerprint(db_path, home, row_profile)
     cache_key = (
         str(db_path), row_profile, limit, offset, min_messages, archived, order,
-        source, sources, exclude_sources, cwd_prefix, full,
+        source, sources, exclude_sources, cwd_prefix, full, include_internal,
     )
     if fp is not None:
-        now_mono = time.monotonic()
+        now_wall = time.time()
         with _sessions_list_cache_lock:
             entry = _sessions_list_cache.get(cache_key)
-            if entry is not None and now_mono < entry[0] and entry[1] == fp:
+            if entry is not None and now_wall < entry[0] and entry[1] == fp:
                 _sessions_list_cache.move_to_end(cache_key)
                 return _conditional_response_from_encoded(request, entry[2], entry[3])
     try:
@@ -496,11 +478,15 @@ def get_sessions(
             include_subagents, exclude_list = subagent_listing_scope(
                 home, source=source or None, sources=source_list or None,
                 exclude_sources=_csv(exclude_sources) or None)
+            # After the subagent scope: it reads an empty exclusion list as the recents shape.
+            hide_runs = not (source or source_list or include_internal or archived_only)
+            if hide_runs:
+                exclude_list = hide_internal_sources(exclude_list, chosen=bool(_csv(exclude_sources)))
             scope = dict(
                 source=source or None, sources=source_list or None,
                 exclude_sources=exclude_list or None, cwd_prefix=(cwd_prefix or None),
                 min_message_count=min_message_count, include_archived=include_archived,
-                archived_only=archived_only, include_subagents=include_subagents)
+                archived_only=archived_only, include_subagents=include_subagents, exclude_oneshot_runs=hide_runs)
             sessions = _session_rows(
                 store,
                 limit=limit,
@@ -513,8 +499,11 @@ def get_sessions(
                 **scope)
             total = _session_count(store, **scope)
             now = time.time()
+            expires_at = now + _SESSIONS_LIST_CACHE_TTL_S
             for s in sessions:
                 s["is_active"] = _is_active(s, now)
+                if s["is_active"]:
+                    expires_at = min(expires_at, s.get("last_active", s.get("started_at")) + ACTIVE_WINDOW_S)
                 drop_dead_turn_clock(s)
                 s["profile"] = row_profile
                 s["is_default_profile"] = row_profile == "default"
@@ -533,7 +522,7 @@ def get_sessions(
             )
             if fp is not None:
                 with _sessions_list_cache_lock:
-                    _sessions_list_cache[cache_key] = (time.monotonic() + _SESSIONS_LIST_CACHE_TTL_S, fp, body, etag)
+                    _sessions_list_cache[cache_key] = (expires_at, fp, body, etag)
                     _sessions_list_cache.move_to_end(cache_key)
                     while len(_sessions_list_cache) > _SESSIONS_LIST_CACHE_MAX:
                         _sessions_list_cache.popitem(last=False)
@@ -571,16 +560,6 @@ def get_sessions(
     except Exception:
         _log.exception("GET /api/sessions failed")
         raise HTTPException(status_code=500, detail="Internal server error")
-
-
-def _is_compression_edge(child, parent) -> bool:
-    parent_ended_at = parent.ended_at
-    started_at = child.started_at
-    return (
-        parent.end_reason == "compression"
-        and parent_ended_at is not None
-        and started_at is not None
-        and started_at >= parent_ended_at)
 
 
 @search_router.get("/api/sessions/search")
@@ -627,7 +606,7 @@ async def search_sessions(
                     s = get_session(cur)
                     parent = s.parent_session_id if s is not None else None
                     parent_session = get_session(parent) if parent else None
-                    if not parent_session or not _is_compression_edge(s, parent_session):
+                    if not parent_session or not continues_by_compression(s, parent_session):
                         root = cur
                         break
                     cur = parent
@@ -650,18 +629,24 @@ async def search_sessions(
                         tip_cache[session_id] = session_id
                 return tip_cache[session_id]
 
-            # One keyspace for id-hits and content-hits, keyed by lineage root;
-            # first hit wins, and ID matches run first.
+            # One keyspace for id-hits and content-hits, keyed by the tip that is shown: segments that reach
+            # another tip stay listed. First hit wins, and ID matches run first.
             seen: dict = {}
 
             def add_lineage_result(raw_sid: str, payload: dict) -> None:
                 if not raw_sid:
                     return
-                root = compression_root(raw_sid)
-                if root in seen or len(seen) >= safe_limit:
-                    return
-                payload = dict(payload)
                 sid = lineage_tip(raw_sid)
+                if sid in seen or len(seen) >= safe_limit:
+                    return
+                root = compression_root(raw_sid)
+                end = root
+                for _ in range(100):  # one walk is bounded; a deep chain takes several
+                    if end == sid or end == (end := lineage_tip(end)):
+                        break
+                if end != sid:
+                    root = sid  # clients key rows by it, so a segment the root does not reach is its own
+                payload = dict(payload)
                 payload["session_id"] = sid
                 payload["lineage_root"] = root
                 payload["profile"] = row_profile
@@ -676,6 +661,7 @@ async def search_sessions(
                     payload.update({
                         "id": row.session_id or sid,
                         "source": row.source,
+                        "created_source": row.created_source,
                         "model": row.model,
                         "title": row.title,
                         "started_at": row.started_at,
@@ -693,7 +679,7 @@ async def search_sessions(
                         "archived": row.archived})
                 else:
                     payload["id"] = sid
-                seen[root] = payload
+                seen[sid] = payload
 
             def hit_payload(snippet: str, role, source, model, session_started, last_active=None) -> dict:
                 # `last_active` rides only on id-match rows (sessions table); FTS
@@ -716,10 +702,10 @@ async def search_sessions(
                     snippet, None, row.source, row.model, row.started_at, entry.last_active))
 
             # Prefix wildcards so partial words match ("nimb" -> "nimb*");
-            # quoted phrases and existing wildcards are kept as-is.
+            # quoted phrases and existing wildcards are kept as-is. The star would hide a closing full stop or backtick.
             prefix_query = " ".join(
                 tok if tok.startswith('"') or tok.endswith("*") else tok + "*"
-                for tok in re.findall(r'"[^"]*"|\S+', q.strip()))
+                for tok in re.findall(r'"[^"]*"|\S+', q.replace("`", " ").strip().rstrip(". ")))
             # Over-fetch so lineage dedup can still surface `limit` distinct
             # conversations when several hits collapse onto one root.
             matches = store.search.search_messages(
@@ -1147,8 +1133,10 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction.ui.display import project_compaction_message_for_display
+    from cron.bot_chat_provenance import declare_delivered_reports
     from session_rules.bot_chat_cron import cron_notice_view
-    from session_rules.typed_ask import typed_ask_view
+    from session_rules.reply_media import auto_media_lines
+    from session_rules.typed_ask import job_prompt_view, typed_ask_view
     from session_rules.turns import (
         describe_skill_invocation, is_compaction_summary_message, is_compression_continuation_marker,
         steer_display_text, withheld_prompt_text,
@@ -1178,14 +1166,14 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         from tools.tool_labels import BRIDGE_TOOL_NAMES as bridge_tool_names
 
     projected_messages = []
-    for message in messages:
+    for message in declare_delivered_reports(messages, home):
         message = without_voice_transcript(message)  # model-only speech stays off display
         if message.get("tool_calls"):
             message = _with_tool_call_labels(
                 message, _tool_labels_for_call=tool_labels_for_call, _bridge_tool_names=bridge_tool_names)
         # Unwrap compaction before cutting the image turn's injected context, while the
         # original parts are still available.
-        sent = (typed_ask_view(project_compaction_message_for_display(message))
+        sent = (job_prompt_view(message) or typed_ask_view(project_compaction_message_for_display(message))
                 if message.get("role") == "user" else None)
         if coerce is not None:
             message = coerce(message)
@@ -1221,6 +1209,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         # A pre_llm_call veto stores a placeholder; the transcript shows what the user typed.
         if message.get("role") == "user" and (typed := withheld_prompt_text(message)) is not None:
             message = {**message, "display_content": typed}
+        if (media := auto_media_lines(message)) and isinstance(message.get("content"), str):
+            message = {**message, "display_content": message["content"] + media}
         if not is_compaction_summary_message(message):
             projected_messages.append(message)
             continue
@@ -1598,9 +1588,18 @@ async def delete_session_endpoint(session_id: str, request: Request, profile: Op
         raise
     # The canonical delete retires rows only: scrub each deleted session's on-disk artifacts
     # (secret-bearing ``session_<id>.json`` snapshots, ``request_dump_<id>_*.json``) as the CLI
-    # delete path does (#60207). Idempotent, so an exact retry of the receipt repeats it safely.
+    # delete path does (#60207), and the Library items kept for it, which no later refresh may resurrect.
+    # Idempotent, so an exact retry of the receipt repeats it safely.
+    from hermes_cli.library_items_cache import remove_entries
     sessions_dir = _session_files_dir(profile)
-    await asyncio.to_thread(remove_session_files, sessions_dir, [str(sid) for sid in result.get('deleted_ids') or ()])
+    deleted = [str(sid) for sid in result.get('deleted_ids') or ()]
+
+    def _forget_session_artifacts() -> None:
+        remove_session_files(sessions_dir, deleted)
+        if deleted:
+            remove_entries(sessions_dir.parent, deleted)
+
+    await asyncio.to_thread(_forget_session_artifacts)
     return result
 
 

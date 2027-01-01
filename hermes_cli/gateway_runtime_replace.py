@@ -7,19 +7,30 @@ Desktop's ``hermes gateway ensure``, ``hermes chat``), so ensure replaces that o
 ``hermes gateway stop`` would stop it (a planned-stop marker in the owner's home, then SIGTERM; a
 bounded wait; a start-time-guarded force kill), and then starts the current one the normal way.
 
+A gateway older than the control socket (releases up to v2026.8.19) answers nothing at all;
+``gateway_runtime_presocket`` reads the same facts from the records beside the runtime lock it holds.
+
 Refused, never stopped:
 - a gateway that speaks a NEWER runtime protocol than this client (a downgrade must not kill it);
 - a gateway of another install: its home resolves outside this install's root (a profile symlinked
   into another HERMES root), or the process serves another home than the socket that answered;
 - anything whose ``identify`` cannot be pinned to one live process (pid/start time disagree, our
-  own process, not a gateway).
+  own process, not a gateway);
+- a gateway that is working: ``hermes gateway stop`` asks before it ends live work, and nobody can be
+  asked here;
+- one without a control socket (``presocket_refusal``): it runs work that shows nowhere outside its process
+  (an asynchronous API run, a ``/background`` task), so only the user can say that it may end.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
+
+from hermes_cli.sqlite_safe_read import connect_tracked
 
 # Graceful drain before the guarded force kill; an idle old gateway exits in well under a second.
 _GRACEFUL_STOP_SECONDS = 10.0
@@ -30,6 +41,13 @@ REFUSAL_DETAIL = {
     "owner_newer": "a newer Hermes's gateway owns this profile; update Hermes or run: hermes gateway stop",
     "foreign_install": "another Hermes install's gateway owns this profile; stop it there: hermes gateway stop",
     "owner_unverified": "an older Hermes gateway owns this profile and was not verified; run: hermes gateway stop",
+    "owner_working": "an older Hermes gateway is still working; retry once it is done, or run: hermes gateway stop",
+    "owner_not_folded": "an older Hermes gateway serves only this profile; update Hermes and run: "
+                        "hermes gateway migrate --multiplex",
+    "owner_presocket": "an older Hermes gateway is still running; once its work is done, run: hermes gateway stop, "
+                       "then try again",
+    "owner_service_older": "an older Hermes gateway is running as a service; once its work is done, run: "
+                           "hermes gateway uninstall, then try again",
     "owner_did_not_exit": "an older Hermes gateway owns this profile and did not stop; run: hermes gateway stop",
     "owner_unreachable": "an older Hermes gateway owns this profile; run: hermes gateway stop",
 }
@@ -42,16 +60,19 @@ def _install_root() -> Path:
 
 def _identify(home: Path, timeout: float) -> tuple[Path, dict] | None:
     """``(control_home, identify payload)`` of the process answering for *home*: its own socket, or
-    the default multiplexer's for a served named profile (the same order discovery uses)."""
+    the default multiplexer's for a served named profile (the same order discovery uses). An owner
+    without a socket is described by its records."""
     from hermes_cli.gateway_runtime_discovery import query_identify
     from hermes_cli.gateway_runtime_multiplex import multiplexer_root_for
+    from hermes_cli.gateway_runtime_presocket import presocket_owner
     for control in (home, multiplexer_root_for(home)):
         if control is None:
             continue
         try:
             return control, query_identify(control, timeout=timeout)
         except (FileNotFoundError, ConnectionRefusedError):
-            continue
+            if (payload := presocket_owner(control)) is not None:
+                return control, payload
     return None
 
 
@@ -85,6 +106,43 @@ def _verified_owner(control: Path, payload: dict) -> tuple[int, Any] | str:
     except (TypeError, ValueError):
         return "owner_unverified"
     return pid, current
+
+
+def _runs_cron(control: Path, pid: int) -> bool:
+    """Whether *pid* is in a cron run: a row of the run ledgers of its home and the agents it serves."""
+    for db in (control / "cron/executions.db", *control.glob("profiles/*/cron/executions.db")):
+        try:
+            with closing(connect_tracked(f"{db.as_uri()}?mode=ro", tracking_path=db, uri=True, timeout=1.0)) as conn:
+                if conn.execute("SELECT 1 FROM executions WHERE pid = ? AND status IN ('claimed', 'running')",
+                                (pid,)).fetchone():
+                    return True
+        except sqlite3.Error:
+            continue  # no such file or table
+    return False
+
+
+def _serves_a_client(pid: int) -> bool:
+    """Whether a client is connected to a port *pid* listens on: an API server run is in no record of these releases."""
+    import psutil
+    try:
+        conns = psutil.Process(pid).net_connections("tcp")
+    except psutil.Error:
+        return False
+    ports = {conn.laddr.port for conn in conns if conn.status == psutil.CONN_LISTEN}
+    return any(conn.status == psutil.CONN_ESTABLISHED and conn.laddr.port in ports for conn in conns)
+
+
+def _working(control: Path, pid: int) -> bool:
+    """Whether the verified owner *pid* runs live work: its own answer, or before v0.23.0 what it leaves to see."""
+    from gateway.control_socket import query_gateway_control
+    from gateway.status import parse_active_agents, read_runtime_status
+    work = query_gateway_control(control, "active-work")
+    if work is None:
+        status = read_runtime_status(control / "gateway_state.json") or {}
+        work = status if status.get("pid") == pid else {}
+        if _runs_cron(control, pid) or _serves_a_client(pid):
+            return True
+    return bool(parse_active_agents(work.get("active_agents")) or work.get("active_work"))
 
 
 def _write_planned_stop(control: Path, pid: int, start_time: Any) -> None:
@@ -139,7 +197,9 @@ def retire_sessions_only_owner(home: Path | None = None, pid: int | None = None,
 def replace_incompatible_owner(home: Path, *, deadline: float) -> str | None:
     """Stop the older-Hermes gateway answering for *home*; None once it is gone, else a refusal code
     (see :data:`REFUSAL_DETAIL`). Never starts anything: the caller's ensure loop does that."""
-    from gateway.status import terminate_pid
+    from gateway.status import _PLANNED_STOP_MARKER_FILENAME, terminate_pid
+    from hermes_cli.gateway_runtime_presocket import older_launchd_job, presocket_refusal, unload_launchd_job
+    from hermes_cli.gateway_runtime_service import RuntimeStartError
     budget = deadline - time.monotonic()
     if budget <= 0:
         return "owner_unreachable"
@@ -154,15 +214,24 @@ def replace_incompatible_owner(home: Path, *, deadline: float) -> str | None:
     if isinstance(verdict, str):
         return verdict
     pid, start_time = verdict
+    if payload.get("presocket"):
+        return presocket_refusal(control, payload, deadline=deadline)
+    if _working(control, pid):
+        return "owner_working"
+    job = older_launchd_job(control, deadline=deadline)
     _write_planned_stop(control, pid, start_time)
     graceful = min(_GRACEFUL_STOP_SECONDS, max(deadline - time.monotonic() - _FORCED_STOP_SECONDS, 1.0))
     try:
-        if os.name != "nt":
+        # One SIGTERM, right after the marker: an owner that has taken the marker reads a later one as unplanned.
+        if not unload_launchd_job(job, pid, deadline=deadline) and os.name != "nt":
             # Windows has no SIGTERM for an asyncio loop: the marker watcher IS its graceful stop.
             terminate_pid(pid, expected_start_time=start_time)
         if _wait_gone(pid, graceful):
             return None
         terminate_pid(pid, force=True, expected_start_time=start_time)
+    except RuntimeStartError:  # launchd kept its job, which would bring the owner back: leave it running
+        (control / _PLANNED_STOP_MARKER_FILENAME).unlink(missing_ok=True)
+        return "owner_service_older"
     except ProcessLookupError:
         return None
     except (PermissionError, OSError):

@@ -259,7 +259,7 @@ auto_update = false          # skip background update checks persistently
 permission_mode = "ask"      # or "always-approve" to skip tool prompts by default
 
 [models]
-default = "grok-build-0.1"
+default = "grok-build"
 ```
 
 Put global preferences in `~/.grok/config.toml` (not project-scoped

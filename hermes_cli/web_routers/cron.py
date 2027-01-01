@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 from hermes_cli.web_deps import late
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
-    _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
+    _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_inbox, _validate_dashboard_cron_security,
 )
 from hermes_cli.web_server_sessions import drop_dead_turn_clock
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
@@ -142,10 +142,19 @@ def _job_owner_profile(job_id: str, profile: Optional[str]) -> Optional[str]:
     return _find_cron_job_profile(job_id)
 
 
-def _job_profile(job_id: str, profile: Optional[str]) -> str:
+def _job_profile(job_id: str, profile: Optional[str], exact: bool = False) -> str:
     """Owning profile for the get/update/pause/resume/trigger/delete family; 404 when no profile
     holds the job. Same hint validation as the run lookup, so a wrong-profile hint from the
-    cross-profile list cannot 404 (or act on the wrong store for) a job the server can locate."""
+    cross-profile list cannot 404 (or act on the wrong store for) a job the server can locate.
+
+    ``exact`` (``?exact_profile=true``): the caller read the job from ``profile``'s own store, so that
+    store alone answers. Two profiles can hold the same id (a copied profile), and a repeated delete
+    must find the job gone, never the other profile's copy."""
+    if exact and profile:
+        jobs = _call_cron_for_profile(profile, "list_jobs", True)
+        if not any(j.get("id") == job_id for j in jobs):
+            raise _job_not_found()
+        return profile
     selected = _job_owner_profile(job_id, profile)
     if not selected:
         raise _job_not_found()
@@ -158,7 +167,7 @@ def _found(job):
     return job
 
 
-def _list_cron_jobs_sync(profile: str = "all"):
+def _list_cron_jobs_sync(profile: str = "all", include_errors: bool = False):
     requested = (profile or "all").strip()
     if requested.lower() != "all":
         return _call_cron_for_profile(requested, "list_jobs", True)
@@ -170,16 +179,20 @@ def _list_cron_jobs_sync(profile: str = "all"):
     # then resolve duplicates by id with default-profile priority, rather than
     # keeping whichever copy happened to be seen first during the profile loop.
     all_jobs: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
     for item in scope_to_launch_profile(_cron_profile_dicts(), lambda row: row.get("name")):
         name = str(item.get("name") or "")
         if not name:
             continue
         try:
             all_jobs.extend(_call_cron_for_profile(name, "list_jobs", True))
-        except Exception:
+        except Exception as exc:  # health: allow BLE001 -- one unreadable profile never hides the others; logged with traceback
             _log.exception("Failed to list cron jobs for profile %s", name)
+            errors.append({"profile": name, "error": str(exc)})
 
-    by_id: dict[str, dict[str, Any]] = {}
+    # A caller that asked for ``include_errors`` names the profile in every per-job call, so each
+    # profile's copy is its own row there; the plain list stays one row per id for older clients.
+    by_id: dict[Any, dict[str, Any]] = {}
     unkeyed: list[dict[str, Any]] = []
     for job in all_jobs:
         if not isinstance(job, dict):
@@ -193,12 +206,14 @@ def _list_cron_jobs_sync(profile: str = "all"):
         if not jid or jid == "unknown":
             unkeyed.append(job)
             continue
-        existing = by_id.get(jid)
+        key = (job.get("profile"), jid) if include_errors else jid
+        existing = by_id.get(key)
         if existing is None or (
             job.get("is_default_profile") and not existing.get("is_default_profile")
         ):
-            by_id[jid] = job
-    return list(by_id.values()) + unkeyed
+            by_id[key] = job
+    jobs = list(by_id.values()) + unkeyed
+    return {"jobs": jobs, "errors": errors} if include_errors else jobs
 
 
 def _get_cron_job_sync(job_id: str, profile: Optional[str] = None):
@@ -711,8 +726,8 @@ def _doc_matches_session(doc_ts: float, session: dict[str, Any], grace_seconds: 
 _EXECUTION_FIELDS = {"prompt", "skill", "skills", "script", "no_agent"}
 
 
-def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[str] = None):
-    selected = _job_profile(job_id, profile)
+def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[str] = None, exact: bool = False):
+    selected = _job_profile(job_id, profile, exact)
     try:
         profile_name, profile_home = _cron_profile_home(selected)
         existing = _found(_call_cron_for_profile(profile_name, "get_job", job_id))
@@ -725,6 +740,9 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
             if "skills" in updates and "skill" not in updates:
                 effective["skill"] = None
             _validate_dashboard_cron_effective_job(effective)
+        # A script-only job that already names the Inbox (saved before this check) stays editable.
+        if any(effective.get(key) != existing.get(key) for key in ("no_agent", "deliver", "failure_deliver")):
+            _validate_dashboard_cron_inbox(effective)
         _validate_dashboard_cron_security(profile_name, effective, updates)
         job = _mutate_cron_for_profile(profile_name, "update_job", job_id, updates)
     except HTTPException:
@@ -734,21 +752,21 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
     return _found(job)
 
 
-def _pause_cron_job_sync(job_id: str, profile: Optional[str] = None):
+def _pause_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: bool = False):
     try:
-        return _found(_mutate_cron_for_profile(_job_profile(job_id, profile), "pause_job", job_id))
+        return _found(_mutate_cron_for_profile(_job_profile(job_id, profile, exact), "pause_job", job_id))
     except ValueError as exc:
         # A finished job has nothing to pause: the job's state refuses it, not a server fault.
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _resume_cron_job_sync(job_id: str, profile: Optional[str] = None):
-    return _found(_mutate_cron_for_profile(_job_profile(job_id, profile), "resume_job", job_id))
+def _resume_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: bool = False):
+    return _found(_mutate_cron_for_profile(_job_profile(job_id, profile, exact), "resume_job", job_id))
 
 
-def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any = None):
+def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any = None, exact: bool = False):
     """``app``: serve's app; while it relays its chats to the gateway, the gateway runs the job."""
-    selected = _job_profile(job_id, profile)
+    selected = _job_profile(job_id, profile, exact)
     job = _found(_call_cron_for_profile(selected, "resolve_job_ref", job_id))
     # Never expose the job as due before claiming it: the built-in ticker and
     # external/manual fire paths share one durable claim, so only one executes
@@ -775,17 +793,18 @@ def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any 
     return {**job, "enabled": False, "state": "completed"}
 
 
-def _cancel_cron_job_sync(job_id: str, profile: Optional[str] = None):
+def _cancel_cron_job_sync(job_id: str, profile: Optional[str] = None, exact: bool = False):
     """Stop the job's live run; ``cancelled: false`` when nothing is in flight. Schedule untouched."""
-    selected = _job_profile(job_id, profile)
+    selected = _job_profile(job_id, profile, exact)
     job = _found(_call_cron_for_profile(selected, "resolve_job_ref", job_id))
     # The reason lands in the run history row, so it names the surface that asked.
     result = _call_cron_for_profile(selected, "cancel_job_run", job["id"], reason="cancelled on request (Stop)")
     return {**result, "job_id": job["id"]}
 
 
-def _delete_cron_job_sync(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None):
-    selected = _job_profile(job_id, profile)
+def _delete_cron_job_sync(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None,
+                          exact: bool = False):
+    selected = _job_profile(job_id, profile, exact)
     existing = _call_cron_for_profile(selected, "get_job", job_id) if undo_session else None
     try:
         removed = _mutate_cron_for_profile(selected, "remove_job", job_id)
@@ -856,7 +875,7 @@ def _cron_json_response(request: Optional[Request], body: bytes, etag: str):
     return Response(content=body, media_type="application/json", headers={"ETag": etag})
 
 
-def _list_cron_jobs_cached_sync(profile: str = "all") -> tuple[bytes, str]:
+def _list_cron_jobs_cached_sync(profile: str = "all", include_errors: bool = False) -> tuple[bytes, str]:
     requested = (profile or "all").strip()
     call_id = id(_call_cron_for_profile._resolve())
     dicts_id = id(_cron_profile_dicts._resolve())
@@ -892,13 +911,13 @@ def _list_cron_jobs_cached_sync(profile: str = "all") -> tuple[bytes, str]:
                 sigs.append((name, None, None, None))
         stat_key = tuple(sigs)
 
-    cache_key = (requested, stat_key, call_id, dicts_id, home_id)
+    cache_key = (requested, include_errors, stat_key, call_id, dicts_id, home_id)
     if stat_key is not None:
         hit = _cron_cache_get(_CRON_JOBS_CACHE, cache_key, _CRON_JOBS_TTL_S)
         if hit is not None:
             return hit
 
-    payload = _list_cron_jobs_sync(profile)
+    payload = _list_cron_jobs_sync(profile, include_errors)
     if stat_key is not None:
         return _cron_cache_put(_CRON_JOBS_CACHE, cache_key, payload)
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8")
@@ -906,8 +925,8 @@ def _list_cron_jobs_cached_sync(profile: str = "all") -> tuple[bytes, str]:
 
 
 @router.get("/api/cron/jobs")
-async def list_cron_jobs(profile: str = "all", request: Request = None):  # type: ignore[assignment]
-    body, etag = await _run_cron_dashboard_io(_list_cron_jobs_cached_sync, profile)
+async def list_cron_jobs(profile: str = "all", include_errors: bool = False, request: Request = None):  # type: ignore[assignment]
+    body, etag = await _run_cron_dashboard_io(_list_cron_jobs_cached_sync, profile, include_errors)
     return _cron_json_response(request, body, etag)
 
 
@@ -982,7 +1001,8 @@ def _cron_delivery_targets_cached_sync(profile: Optional[str]) -> tuple[bytes, s
         if hit is not None:
             return hit
 
-        targets = [{"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None}]
+        targets = [{"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None},
+                    {"id": "inbox", "name": "Inbox", "home_target_set": True, "home_env_var": None}]
         with secret_snapshot_batch():
             targets.extend(cron_delivery_targets())
         return _cron_cache_put(_CRON_DELIVERY_CACHE, key, {"targets": targets})
@@ -990,9 +1010,11 @@ def _cron_delivery_targets_cached_sync(profile: Optional[str]) -> tuple[bytes, s
 
 @router.get("/api/cron/delivery-targets")
 async def get_cron_delivery_targets(profile: Optional[str] = None, request: Request = None):  # type: ignore[assignment]
-    """Delivery targets for the cron dropdown: implicit ``local`` plus the
-    configured gateway platforms (a platform without a cron home channel is
-    still listed with ``home_target_set: false`` so the UI can say so).
+    """Delivery targets for the cron dropdown: implicit ``local`` and ``inbox``
+    (the Desktop/Web Inbox, cron/inbox.py; agent jobs only, the pickers hide it
+    for script-only ones) plus the configured gateway platforms (a platform
+    without a cron home channel is still listed with ``home_target_set: false``
+    so the UI can say so).
 
     ``cron_delivery_targets()`` reads each platform's home channel through
     ``get_secret``, which fails closed once this process hosts more than one
@@ -1008,55 +1030,58 @@ async def get_cron_delivery_targets(profile: Optional[str] = None, request: Requ
         raise  # an unknown ?profile= is the scope's 404, not a missing platform list
     except Exception:
         _log.exception("GET /api/cron/delivery-targets failed")
-        return {"targets": [{"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None}]}
+        return {"targets": [{"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None},
+                    {"id": "inbox", "name": "Inbox", "home_target_set": True, "home_env_var": None}]}
 
 
 @router.put("/api/cron/jobs/{job_id}")
-async def update_cron_job(job_id: str, body: CronJobUpdate, profile: Optional[str] = None):
+async def update_cron_job(job_id: str, body: CronJobUpdate, profile: Optional[str] = None,
+                          exact_profile: bool = False):
     try:
-        return await _run_cron_dashboard_io(_update_cron_job_sync, job_id, body, profile)
+        return await _run_cron_dashboard_io(_update_cron_job_sync, job_id, body, profile, exact_profile)
     finally:
         _invalidate_cron_jobs_cache()
 
 
 @router.post("/api/cron/jobs/{job_id}/pause")
-async def pause_cron_job(job_id: str, profile: Optional[str] = None):
+async def pause_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False):
     try:
-        return await _run_cron_dashboard_io(_pause_cron_job_sync, job_id, profile)
+        return await _run_cron_dashboard_io(_pause_cron_job_sync, job_id, profile, exact_profile)
     finally:
         _invalidate_cron_jobs_cache()
 
 
 @router.post("/api/cron/jobs/{job_id}/resume")
-async def resume_cron_job(job_id: str, profile: Optional[str] = None):
+async def resume_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False):
     try:
-        return await _run_cron_dashboard_io(_resume_cron_job_sync, job_id, profile)
+        return await _run_cron_dashboard_io(_resume_cron_job_sync, job_id, profile, exact_profile)
     finally:
         _invalidate_cron_jobs_cache()
 
 
 @router.post("/api/cron/jobs/{job_id}/trigger")
-async def trigger_cron_job(job_id: str, profile: Optional[str] = None,
+async def trigger_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False,
                            request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
     try:
         return await _run_cron_dashboard_io(_trigger_cron_job_sync, job_id, profile,
-                                            request.app if request is not None else None)
+                                            request.app if request is not None else None, exact_profile)
     finally:
         _invalidate_cron_jobs_cache()
 
 
 @router.post("/api/cron/jobs/{job_id}/cancel")
-async def cancel_cron_job(job_id: str, profile: Optional[str] = None):
+async def cancel_cron_job(job_id: str, profile: Optional[str] = None, exact_profile: bool = False):
     try:
-        return await _run_cron_dashboard_io(_cancel_cron_job_sync, job_id, profile)
+        return await _run_cron_dashboard_io(_cancel_cron_job_sync, job_id, profile, exact_profile)
     finally:
         _invalidate_cron_jobs_cache()
 
 
 @router.delete("/api/cron/jobs/{job_id}")
-async def delete_cron_job(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None):
+async def delete_cron_job(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None,
+                          exact_profile: bool = False):
     try:
-        return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile, undo_session)
+        return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile, undo_session, exact_profile)
     finally:
         _invalidate_cron_jobs_cache()
 

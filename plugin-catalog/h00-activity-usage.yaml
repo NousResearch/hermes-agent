@@ -1,0 +1,20 @@
+name: h00-activity-usage
+repo: https://github.com/xzyxun88/hermes-activity-usage
+sha: b26799ee5a4b8d5798b0364e20a45181990e6394
+subdir: ""
+description: "Windows Hermes Desktop sidebar plugin: current-chat activity list, local token usage, and optional GPT/DeepSeek/WorkBuddy quota meters."
+maintainer: xzyxun88
+tier: community
+category: desktop
+requires_hermes: ">=1.1.2"
+version: "0.1.1"
+screenshots:
+  - https://raw.githubusercontent.com/xzyxun88/hermes-activity-usage/b26799ee5a4b8d5798b0364e20a45181990e6394/docs/screenshot.png
+readme: true
+platforms: [windows]
+title: "00 Activity & Usage"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -3187,22 +3187,14 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
             inner = re.sub(r"\*\*(.+?)\*\*", r"\1", m.group(1).strip())
             return _ph(f"*{inner}*")
 
-        # Slack only opens/closes an emphasis or code span when the delimiter is adjacent
-        # to WHITESPACE (or a string boundary). Two failures follow:
-        #   (a) a closing * immediately preceded by a non-word char (), ], .) silently
-        #       truncates the rest of the message;
-        #   (b) a delimiter flush against ANY non-space character leaves the marker
-        #       unparsed and the literal * visible. Latin prose hides (b) because words
-        #       are space-separated; unspaced scripts (Japanese/Chinese/Thai) hit it
-        #       constantly, including against CJK punctuation: "*ゼロ*。" renders raw
-        #       while "*ゼロ*\u200b。" bolds.
-        # Pad with U+200B OUTSIDE each delimiter when the adjacent char exists and is
-        # neither whitespace nor ASCII punctuation (which Slack already accepts as a
-        # boundary, e.g. "*bold*..."), and INSIDE before the closing * for case (a).
-        # A \x00 neighbour is an earlier placeholder (code span, link, entity), which
-        # restores to a delimiter Slack already treats as a boundary.
+        # Slack only opens/closes an emphasis or code span when the delimiter touches
+        # whitespace, ASCII punctuation or a string boundary; flush against anything else
+        # ("これは*太字*です", "*ゼロ*。", "pre*fix*ed") the literal markers stay visible. Pad
+        # with U+200B OUTSIDE the delimiter there. Intraword Latin is padded on purpose: it
+        # fails the same way. An existing U+200B is already a boundary, and a \x00 neighbour
+        # is an earlier placeholder that restores to a delimiter Slack accepts.
         def needs_pad(ch):
-            return (bool(ch) and ch != "\x00" and not ch.isspace()
+            return (bool(ch) and ch not in "\x00\u200b" and not ch.isspace()
                     and ch not in string.punctuation)
 
         def _pads(m):
@@ -3216,7 +3208,13 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
             lead, trail = _pads(m)
             return _ph(f"{lead}{m.group(0)}{trail}")
 
+        def _convert_bold_italic(m):
+            lead, trail = _pads(m)
+            return _ph(f"{lead}*_{m.group(1)}_*{trail}")
+
         def _convert_bold(m):
+            # Slack also misses a closing * after a non-word char and silently truncates the
+            # message; insert U+200B before it.
             inner = m.group(1)
             lead, trail = _pads(m)
             zw = "\u200b" if inner and not (inner[-1].isalnum() or inner[-1] == "_") else ""
@@ -3241,7 +3239,7 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
             (r"^(>+\s)", lambda m: _ph(m.group(0)), re.MULTILINE),
             None,
             (r"^#{1,6}\s+(.+)$", _convert_header, re.MULTILINE),
-            (r"\*\*\*(.+?)\*\*\*", lambda m: _ph(f"*_{m.group(1)}_*"), 0),
+            (r"\*\*\*(.+?)\*\*\*", _convert_bold_italic, 0),
             (r"\*\*(.+?)\*\*", _convert_bold, 0),
             # *text* → _text_ only when non-whitespace touches both delimiters ("a * b * c" stays).
             (r"(?<!\*)\*(\S(?:[^*\n]*?\S)?)\*(?!\*)", _convert_italic, 0),

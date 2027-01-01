@@ -9,7 +9,7 @@ import threading
 from datetime import datetime, UTC
 from pathlib import Path
 
-from gateway.platforms.base import validate_inbound_media_size
+from gateway.platforms.base import _secure_media_cache_dir, validate_inbound_media_size
 from hermes_constants import get_hermes_home
 
 _LOCK = threading.Lock()
@@ -33,7 +33,7 @@ def _load_index(root: Path) -> list[dict]:
 
 
 def _write_index(root: Path, records: list[dict]) -> None:
-    root.mkdir(parents=True, exist_ok=True)
+    _secure_media_cache_dir(root)
     fd, tmp = tempfile.mkstemp(dir=root, prefix=".index.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -62,10 +62,12 @@ class FilesStore:
         with _LOCK:
             root = _root()
             records = _load_index(root)
-            root.mkdir(parents=True, exist_ok=True)
+            _secure_media_cache_dir(root)
             payload = root / file_id
             try:
-                payload.write_bytes(data)
+                fd = os.open(str(payload), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
                 records.append(record)
                 _write_index(root, records)
             except BaseException:

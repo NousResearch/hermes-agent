@@ -7,6 +7,7 @@ capped by ``gateway.platforms.base.get_inbound_media_max_bytes``.
 """
 
 import hashlib
+import stat
 
 import pytest
 
@@ -114,3 +115,22 @@ def test_profile_isolation(tmp_path, monkeypatch):
     # The refused delete must not have removed B's copy.
     bind_home(monkeypatch, home_b)
     assert reopened_b.read(record["id"]) == b"for b only"
+
+
+@pytest.mark.platforms("posix")
+def test_upload_permission_owner_only(store, tmp_path):
+    record = store.upload(
+        filename="private.txt", data=b"owner only", mime_type="text/plain"
+    )
+    root = tmp_path / "files"
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    assert stat.S_IMODE((root / record["id"]).stat().st_mode) == 0o600
+    assert stat.S_IMODE((root / "index.json").stat().st_mode) == 0o600
+
+
+def test_upload_succeeds_under_managed_install(store, monkeypatch):
+    monkeypatch.setattr("hermes_cli.config.is_managed", lambda: True)
+    record = store.upload(
+        filename="managed.txt", data=b"managed ok", mime_type="text/plain"
+    )
+    assert store.read(record["id"]) == b"managed ok"

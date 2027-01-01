@@ -340,6 +340,9 @@ def _remove_mcp_server(name: str) -> bool:
     if not servers:
         config.pop("mcp_servers", None)
     save_config(config)
+    from awareness.consent import server_removed  # health: allow PLC0415 -- loads cron and connectors, for a removal only
+
+    server_removed(name)
     return True
 
 

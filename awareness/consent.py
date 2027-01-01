@@ -207,6 +207,17 @@ def account_removed(connection_id: str) -> bool:
         return False
 
 
+def server_removed(name: str) -> None:
+    """Stop watching an MCP server this profile no longer has, so that a later one of the same name starts unwatched.
+    Never raises: the server is already gone."""
+    try:
+        key = f"{MCP_PREFIX}{name}"
+        if any(account.key == key for account in watched()):
+            set_watching(key, False)
+    except Exception:  # health: allow BLE001 -- the removal itself succeeded and must be reported as such
+        logger.exception("Watched accounts: could not stop watching a removed MCP server")
+
+
 def drop_idle_job() -> bool:
     """Remove the job when nothing is watched any more (also a job copied into a named profile)."""
     with jobs._jobs_lock():

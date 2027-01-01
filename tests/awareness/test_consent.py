@@ -86,6 +86,15 @@ def test_removing_an_account_stops_watching_it(apps, tmp_path, monkeypatch, remo
     assert consent.account_removed("ca_2") is True and _jobs() == []
 
 
+def test_removing_an_mcp_server_stops_watching_it(apps):
+    from hermes_cli.mcp_config import _remove_mcp_server
+
+    save_config({"mcp_servers": {"mail": {"command": "x"}, "other": {"command": "x"}}})
+    consent.set_watching("mcp:mail", True)
+    assert _remove_mcp_server("other") and [a.key for a in consent.watched()] == ["mcp:mail"]
+    assert _remove_mcp_server("mail") and consent.watched() == [] and _jobs() == []
+
+
 def test_a_named_profile_cannot_watch(apps, tmp_path, monkeypatch):
     home = tmp_path / ".hermes" / "profiles" / "helper"
     home.mkdir(parents=True)

@@ -7,6 +7,8 @@ still displayed and persisted the ROOT install's messaging credentials.
 These tests pin the new behavior: reads and writes land in the REQUESTED
 profile's HERMES_HOME, and the dashboard's own profile stays untouched.
 """
+import os
+
 import pytest
 import hermes_yaml as yaml
 import gateway.status as _gw_status
@@ -54,6 +56,10 @@ def client(monkeypatch, isolated_profiles):
     c = TestClient(app)
     c.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
     return c
+
+
+def _api_server(payload):
+    return next(p for p in payload["platforms"] if p["id"] == "api_server")
 
 
 def _telegram(payload):
@@ -448,3 +454,79 @@ def test_credential_write_on_default_profile_is_not_hot_served(client, isolated_
                       json={"enabled": True, "env": {"TELEGRAM_BOT_TOKEN": _VALID_WORKER_BOT_TOKEN}})
     assert resp.status_code == 200
     assert resp.json()["hot_served"] is False
+
+
+class TestMultiplexedLaunchProfileEnvClear:
+    """The launch (``default``) profile's own ``.env`` writes reach ``os.environ`` and the frozen
+    launch env even while the dashboard hosts several profiles (#181656).
+
+    ``serves_routed_profile()`` is true under multi-profile hosting for ``default`` too, so a
+    ``clear_env`` used to land only in the request's throwaway scope dict: the cleared key stayed live
+    in ``os.environ`` and in the frozen launch env ``load_gateway_config()`` falls back on, and the very
+    next ``GET /api/messaging/platforms?profile=default`` still reported it ``is_set``/``configured``
+    until the dashboard process restarted.
+    """
+
+    CLEARED = ("API_SERVER_ENABLED", "API_SERVER_KEY")
+
+    def _boot_multiplexed_launch(self, monkeypatch, default_home):
+        """Multi-profile dashboard boot: the launch ``.env`` is live in ``os.environ``, then frozen."""
+        (default_home / ".env").write_text(
+            "API_SERVER_ENABLED=true\nAPI_SERVER_KEY=" + "k" * 32 + "\n", encoding="utf-8"
+        )
+        (default_home / "config.yaml").write_text(
+            yaml.safe_dump({"platforms": {"api_server": {"enabled": True}}}), encoding="utf-8"
+        )
+        monkeypatch.setenv("API_SERVER_ENABLED", "true")
+        monkeypatch.setenv("API_SERVER_KEY", "k" * 32)
+
+        from tui_gateway.launch_profile_policy import activate_multi_profile_hosting, capture_launch_env
+
+        activate_multi_profile_hosting()
+        assert capture_launch_env()["API_SERVER_KEY"] == "k" * 32
+
+    def test_clear_env_on_default_profile_evicts_live_and_frozen_env(self, client, isolated_profiles, monkeypatch):
+        self._boot_multiplexed_launch(monkeypatch, isolated_profiles["default"])
+        before = _api_server(client.get("/api/messaging/platforms", params={"profile": "default"}).json())
+        assert before["configured"] is True
+
+        resp = client.put(
+            "/api/messaging/platforms/api_server",
+            params={"profile": "default"},
+            json={"clear_env": list(self.CLEARED)},
+        )
+        assert resp.status_code == 200
+
+        from tui_gateway.launch_profile_policy import capture_launch_env
+
+        frozen = capture_launch_env()
+        for key in self.CLEARED:
+            assert key not in os.environ
+            assert key not in frozen
+
+        api_server = _api_server(client.get("/api/messaging/platforms", params={"profile": "default"}).json())
+        assert all(field["is_set"] is False for field in api_server["env_vars"] if field["key"] in self.CLEARED)
+        assert api_server["configured"] is False
+
+    def test_clear_env_on_secondary_profile_leaves_launch_env_alone(self, client, isolated_profiles, monkeypatch):
+        """A routed secondary home's clear must never reach the launch profile's live or frozen env."""
+        self._boot_multiplexed_launch(monkeypatch, isolated_profiles["default"])
+        worker_home = isolated_profiles["worker_alpha"]
+        (worker_home / ".env").write_text(
+            "API_SERVER_ENABLED=true\nAPI_SERVER_KEY=" + "w" * 32 + "\n", encoding="utf-8"
+        )
+
+        resp = client.put(
+            "/api/messaging/platforms/api_server",
+            params={"profile": "worker_alpha"},
+            json={"clear_env": list(self.CLEARED)},
+        )
+        assert resp.status_code == 200
+        assert (worker_home / ".env").read_text(encoding="utf-8").strip() == ""
+
+        from tui_gateway.launch_profile_policy import capture_launch_env
+
+        assert capture_launch_env()["API_SERVER_KEY"] == "k" * 32
+        assert os.environ["API_SERVER_KEY"] == "k" * 32
+        worker_api = _api_server(client.get("/api/messaging/platforms", params={"profile": "worker_alpha"}).json())
+        assert all(field["is_set"] is False for field in worker_api["env_vars"] if field["key"] in self.CLEARED)

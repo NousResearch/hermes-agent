@@ -172,9 +172,39 @@ def inline_suffix(cli, buffer=None, text: str | None = None) -> str | None:
     )
 
 
+def inline_suffix_at_end(cli, buffer=None) -> str | None:
+    """Live inline suffix when the caret sits at the end of a non-empty matching draft, else None."""
+    if buffer is None:
+        area = getattr(cli, "_input_area", None)
+        buffer = getattr(area, "buffer", None)
+    if buffer is None:
+        return None
+    text = getattr(buffer, "text", "")
+    if not text or getattr(buffer, "cursor_position", -1) != len(text):
+        return None
+    return inline_suffix(cli, buffer, text)
+
+
+def can_accept(cli, buffer=None) -> bool:
+    """True when Tab / Right can accept either an empty-composer ghost or an inline suffix."""
+    return painted_suggestion(cli, buffer) is not None or inline_suffix_at_end(cli, buffer) is not None
+
+
+class _InlineSuggestion:
+    """Marker mixin so cached prompt_toolkit suggestions from next-prompt never bypass live checks."""
+
+
+def is_inline_cached(suggestion) -> bool:
+    """True when ``suggestion`` is a cached next-prompt inline suggestion on a prompt_toolkit buffer."""
+    return isinstance(suggestion, _InlineSuggestion)
+
+
 def auto_suggest(cli, fallback=None):
     """prompt_toolkit AutoSuggest offering match-as-you-type suffix before falling back to history."""
     from prompt_toolkit.auto_suggest import AutoSuggest, Suggestion
+
+    class _TaggedSuggestion(_InlineSuggestion, Suggestion):
+        pass
 
     class _PromptSuggestionAutoSuggest(AutoSuggest):
         def get_suggestion(self, buffer, document):
@@ -182,16 +212,20 @@ def auto_suggest(cli, fallback=None):
             if text and document.cursor_position == len(text):
                 suffix = inline_suffix(cli, buffer, text)
                 if suffix:
-                    return Suggestion(suffix)
+                    return _TaggedSuggestion(suffix)
             return fallback.get_suggestion(buffer, document) if fallback is not None else None
 
     return _PromptSuggestionAutoSuggest()
 
 
 def accept(cli, buffer) -> bool:
-    """Tab / Right on the empty composer: the painted suggestion becomes the draft, caret at its end."""
+    """Tab / Right: accept an empty-composer ghost or a live inline suffix at end of draft."""
+    if buffer.complete_state is not None:
+        return False
     text = painted_suggestion(cli, buffer)
-    if text is None or buffer.complete_state is not None:
+    if text is None:
+        text = inline_suffix_at_end(cli, buffer)
+    if text is None:
         return False
     buffer.insert_text(text)
     return True

@@ -227,6 +227,7 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     await agent.act('state')
     await agent.act('install')
     await vi.waitFor(() => expect(seen.state?.received).toBe(50_000), { timeout: 15_000 })
+    await expect(agent.prepareUpdate(releaseTagVersion(NEW)!, () => undefined)).rejects.toThrow(/being installed/)
     expect(await agent.act('cancel')).toMatchObject({ status: 'available', error: null })
 
     serve = (body, from, res) => {

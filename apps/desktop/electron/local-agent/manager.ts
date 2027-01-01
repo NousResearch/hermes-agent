@@ -568,12 +568,12 @@ export class LocalAgent {
   async prepareUpdate(version: string, onProgress: (percent: number) => void): Promise<void> {
     const tag = canaryTagForVersion(version)
 
-    if (!tag || !this.owned) {
-      return
-    }
-
     if (this.job) {
       throw new Error('Hermes is being installed or removed on this computer. Try the update again afterwards.')
+    }
+
+    if (!tag || !this.owned) {
+      return
     }
 
     await this.exclusive(() => this.stage(tag, version, onProgress))

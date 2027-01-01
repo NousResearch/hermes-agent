@@ -23,6 +23,7 @@ from agent.model_metadata_cache import (
 )
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
+from agent.model_metadata_matching import matching_local_model_entries
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models, remember_local_probe
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import local_probe_memo_key, probe_api_key, probe_headers, probe_memo_key
@@ -1348,11 +1349,6 @@ def is_output_cap_error(error_msg: str) -> bool:
     )
 
 
-def _model_id_matches(candidate_id: str, lookup_model: str) -> bool:
-    """Exact match, or ``publisher/slug`` (LM Studio native ids) whose slug equals the configured name."""
-    return candidate_id == lookup_model or ("/" in candidate_id and candidate_id.rsplit("/", 1)[1] == lookup_model)
-
-
 def _ollama_show(server_url: str, api_key: object, bare_model: str, timeout: float = 3.0, *, note_blackhole: bool = False, auth_url: str = "") -> Optional[dict[str, Any]]:
     """Ollama ``/api/show`` JSON for ``bare_model``, or None on any failure (``note_blackhole``: connect timeouts condemn the host)."""
     import httpx
@@ -1507,10 +1503,10 @@ def _lmstudio_context(client, lmstudio_url: str, model: str) -> Optional[int]:
     resp = client.get(f"{lmstudio_url}/api/v1/models")
     if resp.status_code != 200:
         return None
-    for m in resp.json().get("models", []):
-        if _model_id_matches(m.get("key", ""), model) or _model_id_matches(m.get("id", ""), model):
-            return next((ctx for ctx in (_positive_int(inst.get("config", {}).get("context_length")) for inst in m.get("loaded_instances", [])) if ctx is not None), None)
-    return None
+    matches = matching_local_model_entries(resp.json().get("models", []), model, ("key", "id"))
+    if not matches:
+        return None
+    return next((ctx for ctx in (_positive_int(inst.get("config", {}).get("context_length")) for inst in matches[0].get("loaded_instances", [])) if ctx is not None), None)
 
 
 def _openai_models_list_context(client, server_url: str, model: str) -> Optional[int]:
@@ -1519,7 +1515,7 @@ def _openai_models_list_context(client, server_url: str, model: str) -> Optional
     if resp.status_code != 200:
         return None
     models_list = resp.json().get("data", [])
-    matched = next((m for m in models_list if isinstance(m, dict) and _model_id_matches(m.get("id", ""), model)), None)
+    matched = next(iter(matching_local_model_entries(models_list, model)), None)
     if matched is None and len(models_list) == 1:
         matched = models_list[0]
     if matched is None:

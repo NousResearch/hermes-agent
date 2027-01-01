@@ -149,6 +149,13 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `auxiliary.approval.provider` | `"auto"` |  |  |  |
 | `auxiliary.approval.reasoning_effort` | empty |  |  |  |
 | `auxiliary.approval.timeout` | `30` |  |  |  |
+| `auxiliary.awareness.api_key` | empty |  |  |  |
+| `auxiliary.awareness.base_url` | empty |  |  |  |
+| `auxiliary.awareness.extra_body` | empty |  |  |  |
+| `auxiliary.awareness.model` | empty |  |  |  |
+| `auxiliary.awareness.provider` | `"auto"` |  |  |  |
+| `auxiliary.awareness.reasoning_effort` | empty |  |  |  |
+| `auxiliary.awareness.timeout` | `60` |  |  |  |
 | `auxiliary.background_review.api_key` | empty |  |  |  |
 | `auxiliary.background_review.base_url` | empty |  |  |  |
 | `auxiliary.background_review.enabled` | `true` |  |  | [Event Hooks](../user-guide/features/hooks.md) |
@@ -900,13 +907,13 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `mcp_discovery_timeout` | `1.5` |  |  | [Advanced settings](./advanced-settings.md) |
+| `mcp_discovery_timeout` | `1.5` |  |  | [MCP (Model Context Protocol)](../user-guide/features/mcp.md) |
 
 ## mcp_single_query_discovery_timeout [#mcp_single_query_discovery_timeout]
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `mcp_single_query_discovery_timeout` | `15.0` |  |  | [Advanced settings](./advanced-settings.md) |
+| `mcp_single_query_discovery_timeout` | `15.0` |  |  | [MCP (Model Context Protocol)](../user-guide/features/mcp.md) |
 
 ## memory [#memory]
 
@@ -1119,11 +1126,11 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `secrets.bitwarden.encrypted_cache.max_stale_seconds` | `0` |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
 | `secrets.bitwarden.override_existing` | `true` |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
 | `secrets.bitwarden.project_id` | empty |  |  | [Egress credential-injection proxy (iron-proxy)](../user-guide/egress/iron-proxy.md) |
-| `secrets.bitwarden.server_url` | empty |  |  | [Bitwarden Secrets Manager](../user-guide/secrets/bitwarden.md) |
+| `secrets.bitwarden.server_url` | empty |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.account` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
-| `secrets.onepassword.binary_path` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
+| `secrets.onepassword.binary_path` | empty |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.cache_ttl_seconds` | `300` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
-| `secrets.onepassword.enabled` | `false` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
+| `secrets.onepassword.enabled` | `false` |  |  | [Agent Distributions: Share a Whole Agent (#profile-distributions-share-a-whole-agent)](../user-guide/profile-distributions.md) |
 | `secrets.onepassword.env` | empty |  |  | [1Password](../user-guide/secrets/onepassword.md) |
 | `secrets.onepassword.override_existing` | `true` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
 | `secrets.onepassword.service_account_token_env` | `"OP_SERVICE_ACCOUNT_TOKEN"` |  |  | [1Password](../user-guide/secrets/onepassword.md) |
@@ -1349,7 +1356,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `tool_output.max_bytes` | `50000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `tool_output.max_bytes` | `50000` |  |  | [Code Execution](../user-guide/features/code-execution.md) |
 | `tool_output.max_line_length` | `2000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `tool_output.max_lines` | `2000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 
@@ -1358,6 +1365,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
 | `tools.connectors.enabled` | `true` |  |  | [Tool Search](../user-guide/features/tool-search.md) |
+| `tools.connectors.watch` | empty |  |  | [Watch your accounts](../user-guide/features/watch-accounts.md) |
 | `tools.tool_search.defer` | `["computer_use", "session_search", "image_generate", "todo_list", "process_manage", "cronjob_manage", "browser_vault", "text_to_speech", "drive_preview", "gui_tour", "desktop_preview", "annotate_preview", "manage_catalog", "show_tip", "desktop_project", "close_terminal", "set_theme", "read_terminal", "read_window_below", "focus_pane"]` |  |  | [Subagent Delegation](../user-guide/features/delegation.md) |
 | `tools.tool_search.enabled` | `"auto"` |  |  | [Tool Search](../user-guide/features/tool-search.md) |
 | `tools.tool_search.listing` | `"auto"` |  |  | [Tool Search](../user-guide/features/tool-search.md) |
@@ -1403,7 +1411,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `tts.openai.pcm_sample_rate` | `24000` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `tts.openai.voice` | empty |  |  | [Migrate from OpenClaw](../guides/migrate-from-openclaw.md) |
 | `tts.piper.voice` | `"en_US-lessac-medium"` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
-| `tts.provider` | `"edge"` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
+| `tts.provider` | `"edge"` |  |  | [Nous Tool Gateway](../user-guide/features/tool-gateway.mdx) |
 | `tts.streaming.min_len` | `20` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `tts.xai.auto_speech_tags` | `false` |  |  | [Voice & TTS](../user-guide/features/tts.md) |
 | `tts.xai.bit_rate` | `128000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
@@ -1588,6 +1596,7 @@ Hermes also reads these. No value ships for them: each part of Hermes that uses 
 | `agent.reasoning_effort` | no default |  | `--reasoning` | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `allow_all_users` | no default |  |  | [Buzz](../user-guide/messaging/buzz.md) |
 | `always_log_local` | no default |  |  |  |
+| `awareness` | no default |  |  | [Watch your accounts](../user-guide/features/watch-accounts.md) |
 | `browser.cloud_provider` | no default |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `browser.use_gateway` | no default |  |  |  |
 | `computer_use.backend` | no default |  |  | [Computer Use](../user-guide/features/computer-use.md) |

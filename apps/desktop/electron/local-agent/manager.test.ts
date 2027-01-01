@@ -14,7 +14,7 @@ import { releaseTagVersion } from '../feature-flags'
 import { unpackAgent } from './download'
 import { type LifecycleResult, LocalAgent, type LocalAgentHost } from './manager'
 import { fetchAgentRelease, findAgentRelease, LocalAgentFailure } from './release'
-import { type AgentRecord, buildKeys } from './store'
+import { type AgentRecord, agentStoreRoot, buildKeys } from './store'
 import type { LocalAgentState } from './types'
 
 const OLD = 'canary.20270101T000000Z-v1.0.0'
@@ -450,5 +450,70 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     publish(OLD)
     feed(OLD)
     expect((await findAgentRelease(origin, NEW, 'x64'))?.tag).toBe(OLD)
+  })
+
+  test('an install that cannot read the saved data is not borrowed', async () => {
+    publish(NEW)
+    let other = payload(path.join(tmp, 'other-1'), OLD)
+    const refused = new Set([path.join(other, 'agent-payload')])
+    const run = launch(NEW, {
+      findExisting: async () => other,
+      checkCompatible: async found => {
+        if (refused.has(found.root)) {
+          throw new LocalAgentFailure('incompatible', 'newer')
+        }
+      }
+    })
+    expect(await run.agent.act('state')).toMatchObject({ status: 'available', installedSize: 300_000 })
+    expect(await run.install()).toMatchObject({ status: 'ready', borrowed: false })
+    await run.agent.act('remove')
+
+    refused.clear()
+    await run.agent.act('state')
+    const kept = other
+    const again = launch(NEW, { findExisting: run.host.findExisting, checkCompatible: run.host.checkCompatible })
+    expect(await again.install()).toMatchObject({ status: 'ready', borrowed: true })
+    other = payload(path.join(tmp, 'other-2'), OLD)
+    refused.add(path.join(other, 'agent-payload'))
+    expect((await again.agent.payload())!.root).toBe(path.join(kept, 'agent-payload'))
+    expect(again.seen.record?.borrowed).toBe(kept)
+  })
+
+  test('builds stay while the record of what was installed cannot be read', async () => {
+    publish(OLD)
+    await launch().install()
+    const record = path.join(root, 'agent.json')
+    const saved = fs.readFileSync(record)
+    fs.writeFileSync(record, '{')
+    await launch().agent.catchUp()
+    expect(buildKeys(root)).toHaveLength(1)
+
+    fs.writeFileSync(record, saved)
+    expect((await launch().agent.act('state')).status).toBe('ready')
+  })
+
+  test('a failed switch to the agent keeps the remote that was in front', async () => {
+    publish(OLD)
+    const run = launch()
+    await run.install()
+    await expect(run.agent.withoutFallback(async () => Promise.reject(new Error('disk')))).rejects.toThrow('disk')
+    expect(launch().seen.record?.fallback).toBe('lab')
+
+    await run.agent.withoutFallback(async () => expect(run.seen.record?.fallback).toBe(''))
+    expect(launch().seen.record?.fallback).toBe('')
+  })
+
+  test('separate Hermes homes and app data get separate stores', () => {
+    const env = { XDG_DATA_HOME: '/data' }
+    const usual = agentStoreRoot(env, '/u', '/u/.hermes')
+    expect(usual).toBe('/data/hermes/light-agent')
+
+    const others = [
+      agentStoreRoot(env, '/u', '/u/.hermes-beta'),
+      agentStoreRoot(env, '/u', '/elsewhere'),
+      agentStoreRoot({ ...env, HERMES_DESKTOP_USER_DATA_DIR: '/rehearsal' }, '/u', '/u/.hermes')
+    ]
+    expect(new Set([usual, ...others]).size).toBe(4)
+    expect(others.every(other => other.endsWith('/hermes/light-agent'))).toBe(true)
   })
 })

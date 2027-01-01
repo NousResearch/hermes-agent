@@ -287,3 +287,18 @@ it('keeps offering to repair an agent that could not be opened until it is repla
   await screen.findByText('This computer is ready')
   expect(screen.queryByRole('button', { name: 'Repair' })).toBeNull()
 })
+
+it('offers Retry when start at login cannot be read, and follows changes from other windows', async () => {
+  const agent = fakeLocalAgent({ status: 'ready' })
+  agent.bridge.autostart.mockRejectedValueOnce(new Error('timed out'))
+  let changed: (status: object) => void = () => undefined
+  const gatewayService = { onChanged: (listener: typeof changed) => ((changed = listener), () => undefined) }
+  vi.stubGlobal('hermesDesktop', { gatewayService, localAgent: agent.bridge })
+  render(<LocalAgentCard surface="settings" />)
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+  const toggle = await screen.findByRole('switch')
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+  act(() => changed({ available: true, enabled: true, managed: false }))
+  expect(toggle.getAttribute('aria-checked')).toBe('true')
+})

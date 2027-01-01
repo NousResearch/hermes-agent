@@ -37,7 +37,7 @@ import { readUpdatesFeedBaseFromConfig } from '../updater/feed-config'
 import { DAMAGED, type LifecycleResult, LocalAgent } from './manager'
 import { fetchAgentRelease, findAgentRelease, LocalAgentFailure, releaseOrigin } from './release'
 import { announceAdded, currentRemote, leaveRemoved, type LocalAgentRouting, openAsPrimary } from './routing'
-import { agentStoreRoot, linkedPayloads, readPayload } from './store'
+import { agentStoreRoot, isIsolatedStore, linkedPayloads, readPayload } from './store'
 import type { LocalAgentAction, LocalAgentAutostart } from './types'
 
 const ACTIONS: readonly LocalAgentAction[] = ['cancel', 'install', 'remove', 'repair', 'start', 'state']
@@ -112,7 +112,8 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
 
   const { hermesHome, log, routing } = deps
   const home = os.homedir()
-  const root = agentStoreRoot(process.env, home)
+  const root = agentStoreRoot(process.env, home, hermesHome)
+  const isolated = isIsolatedStore(root, process.env, home)
   const binDir = path.join(home, '.local', 'bin')
   const unitDirs = gatewayUnitDirs(process.env, home)
   const origin = () =>
@@ -188,7 +189,7 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
         { plan: { appimage: '', source: '', root, key: '' }, binDir, log, serviceUnitDirs: unitDirs },
         key
       ),
-    linkCli: payload => provisionCliLinks(payload.commands, binDir, log),
+    linkCli: payload => (isolated ? undefined : provisionCliLinks(payload.commands, binDir, log)),
     unlinkCli: () => linkedPayloads(root, binDir).forEach(payload => removeBundleCliLinks(payload, binDir)),
     freeBytes: async dir => {
       const stats = await fs.promises.statfs(dir)
@@ -212,7 +213,7 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
       closeGatewayTicketBridges()
       releaseBorrowed()
     },
-    start: () => openAsPrimary(routing, () => agent.forgetFallback()),
+    start: () => openAsPrimary(routing, change => agent.withoutFallback(change)),
     changed: next => sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:local-agent:changed', next),
     log
   })
@@ -308,10 +309,8 @@ export async function runnablePayload(
   return payload
 }
 
-export function localAgentPrimaryChosen(registry: ConnectionRegistry): ConnectionRegistry {
-  active?.agent.forgetFallback()
-
-  return registry
+export function localAgentPrimaryChosen(write: (onCommitted: () => void) => unknown): void {
+  write(() => active?.agent.forgetFallback())
 }
 
 export function localAgentUsed(registry: ConnectionRegistry): ConnectionRegistry {

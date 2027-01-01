@@ -47,12 +47,18 @@ export function announceAdded({ announce }: LocalAgentRouting): void {
   announce({ connectionId: LOCAL_CONNECTION_ID, reason: 'saved' })
 }
 
-export async function openAsPrimary(io: LocalAgentRouting, forgetFallback: () => void): Promise<void> {
+export async function openAsPrimary(
+  io: LocalAgentRouting,
+  withoutFallback: (change: () => Promise<void>) => Promise<void>
+): Promise<void> {
   io.assertCanChange()
+  await withoutFallback(() => makePrimary(io))
+}
+
+async function makePrimary(io: LocalAgentRouting): Promise<void> {
   const config = io.readConfig()
   const registry = io.readRegistry()
   const next = { ...registry, primary: LOCAL_CONNECTION_ID, lastUsed: LOCAL_CONNECTION_ID }
-  forgetFallback()
 
   if (io.resumeSetup()) {
     io.writeRegistry(next, registry)

@@ -262,7 +262,8 @@ def _move_units(store: Path, root: Path, build: str) -> None:
 
 
 def _restart_when_idle(gateway: Gateway, root: Path) -> None:
-    env = {**os.environ, "HERMES_HOME": str(root)}
+    from terminal_backends.local import build_subprocess_env
+    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra={"HERMES_HOME": str(root)})
     env.pop("HERMES_PROFILE", None)
     command = [sys.executable, "-P", "-m", "hermes_cli.main", "--profile", gateway.profile,
                "gateway", "restart", "--when-idle", "--detach"]

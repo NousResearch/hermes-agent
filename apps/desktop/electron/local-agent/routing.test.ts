@@ -63,7 +63,11 @@ async function light(primary: string, remotes = ['lab', 'home']) {
 
     return fallback
   }
-  const open = () => routing.openAsPrimary(io, () => stamp.setAddedLocalAgent({ fallback: '' }))
+  const open = () => routing.openAsPrimary(io, change => {
+    stamp.setAddedLocalAgent({ fallback: '' })
+
+    return change()
+  })
   const remove = (fallback: string) => {
     stamp.setAddedLocalAgent(null)
 

@@ -226,6 +226,32 @@ class OAuthNonInteractiveError(RuntimeError):
     """Raised when OAuth requires browser interaction in a non-interactive env."""
 
 
+# Marks the request that trades the one-time code for a token (httpx request extension).
+CODE_EXCHANGE = "hermes_code_exchange"
+
+
+def lost_code_exchange(root: BaseException) -> OAuthNonInteractiveError | None:
+    """The final error for a connection that ended in *root* while it traded the code for a token, else None.
+    A plain network error is retried, and here that opened a second sign-in page: the code is used up, and the
+    first page's callback port was still taken (#73997)."""
+    from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    httpx = sdk_httpx()
+    if httpx is None or not isinstance(root, httpx.TransportError):
+        return None
+    try:
+        request = root.request
+    except RuntimeError:  # raised outside a request
+        return None
+    if not request.extensions.get(CODE_EXCHANGE):
+        return None
+    timeout = (request.extensions.get("timeout") or {}).get("read")
+    reason = (f"did not answer within {timeout:.0f} seconds" if isinstance(root, httpx.ReadTimeout) and timeout
+              else f"dropped the last step ({exception_message(root)})")
+    return OAuthNonInteractiveError(
+        f"You approved the sign-in, but the sign-in server {request.url.scheme}://{request.url.netloc.decode()} {reason}, "
+        "so it did not finish. Sign in again; if it keeps happening, that server is slow or down.")
+
+
 # Interactivity gates for OAuth stdin prompts. ContextVars, NOT threading.local: background
 # discovery sets them on its own thread while connect+OAuth runs on the `mcp-event-loop` thread
 # via run_coroutine_threadsafe, which copies the calling context into the coroutine. `forced`

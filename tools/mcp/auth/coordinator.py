@@ -1113,7 +1113,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
     async def _exchange_token_authorization_code(self, *args: Any, **kwargs: Any):
         self._coerce_client_secret_post()
-        return self._prepare_token_request(await super()._exchange_token_authorization_code(*args, **kwargs))
+        request = self._prepare_token_request(await super()._exchange_token_authorization_code(*args, **kwargs))
+        request.extensions[_auth_flows.CODE_EXCHANGE] = True
+        return request
 
     _hermes_fence: int | None = None
 

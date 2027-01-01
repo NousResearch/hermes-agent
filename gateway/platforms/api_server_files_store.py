@@ -27,6 +27,8 @@ def _load_index(root: Path) -> list[dict]:
         return []
     except json.JSONDecodeError as exc:
         raise ValueError(f"corrupt files index: {exc}") from exc
+    except RecursionError as exc:
+        raise ValueError("corrupt files index: nesting too deep") from exc
     if not isinstance(records, list):
         raise ValueError("corrupt files index: expected a JSON list")
     for record in records:
@@ -35,8 +37,12 @@ def _load_index(root: Path) -> list[dict]:
         for field in ("id", "filename", "mime_type"):
             if not isinstance(record.get(field), str):
                 raise ValueError(f"corrupt files index: record {field} is not a string")
+        if not record["id"]:
+            raise ValueError("corrupt files index: record id is empty")
         if isinstance(record.get("size"), bool) or not isinstance(record.get("size"), int):
             raise ValueError("corrupt files index: record size is not an int")
+        if record["size"] < 0:
+            raise ValueError("corrupt files index: record size is negative")
         if not isinstance(record.get("created_at"), str):
             raise ValueError("corrupt files index: record created_at is not a string")
         try:

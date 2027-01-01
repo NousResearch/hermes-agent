@@ -7,6 +7,7 @@ capped by ``gateway.platforms.base.get_inbound_media_max_bytes``.
 """
 
 import hashlib
+import json
 import stat
 
 import pytest
@@ -167,3 +168,31 @@ def test_upload_succeeds_under_managed_install(store, monkeypatch):
         filename="managed.txt", data=b"managed ok", mime_type="text/plain"
     )
     assert store.read(record["id"]) == b"managed ok"
+
+
+def _write_index(home, payload):
+    root = home / "files"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "index.json").write_text(payload, encoding="utf-8")
+
+
+@pytest.mark.parametrize("record", [
+    pytest.param({
+        "id": "", "filename": "a.txt", "mime_type": "text/plain",
+        "size": 3, "created_at": "2026-12-31T12:00:00+00:00",
+    }, id="empty_id"),
+    pytest.param({
+        "id": "file_neg", "filename": "a.txt", "mime_type": "text/plain",
+        "size": -1, "created_at": "2026-12-31T12:00:00+00:00",
+    }, id="negative_size"),
+])
+def test_corrupt_index_invalid_record_raises_value_error(store, tmp_path, record):
+    _write_index(tmp_path, json.dumps([record]))
+    with pytest.raises(ValueError, match="corrupt files index"):
+        store.list_files()
+
+
+def test_deeply_nested_corrupt_index_raises_value_error(store, tmp_path):
+    _write_index(tmp_path, "[" * 100_000 + "]" * 100_000)
+    with pytest.raises(ValueError, match="corrupt files index"):
+        store.list_files()

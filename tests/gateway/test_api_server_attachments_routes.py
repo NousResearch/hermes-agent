@@ -805,6 +805,13 @@ def _write_corrupt_index(home, payload: str):
     pytest.param(json.dumps([{
         "id": "file_corrupt", "filename": "a.txt", "mime_type": "text/plain",
         "size": 3, "created_at": "not-a-date"}]), id="unparseable_created_at"),
+    pytest.param(json.dumps([{
+        "id": "", "filename": "a.txt", "mime_type": "text/plain",
+        "size": 3, "created_at": "2026-12-31T12:00:00+00:00"}]), id="empty_id"),
+    pytest.param(json.dumps([{
+        "id": "file_corrupt", "filename": "a.txt", "mime_type": "text/plain",
+        "size": -1, "created_at": "2026-12-31T12:00:00+00:00"}]), id="negative_size"),
+    pytest.param("[" * 100_000 + "]" * 100_000, id="deeply_nested"),
 ])
 @pytest.mark.asyncio
 async def test_files_corrupt_index_is_storage_error_envelope(tmp_path, monkeypatch, payload):

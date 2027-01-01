@@ -187,6 +187,12 @@ def _steer_parts(agent) -> list:
     return list(parts)
 
 
+def has_pending_steer(agent) -> bool:
+    """Whether a steer is buffered, without draining it."""
+    with _ic_lock(agent, "_pending_steer_lock"):
+        return bool(_steer_parts(agent))
+
+
 def _set_steer_parts(agent, parts: list) -> None:
     if not parts:
         agent._steer_yield_pending = False
@@ -712,8 +718,9 @@ class InterruptControlMixin:
 
     def steer(self, text: str, *, ticket=None, voice: Optional[str] = None,
               submission: Optional[str] = None) -> bool:
-        """Queue user text for delivery as its own user row after the current tool batch finishes (no
-        interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
+        """Queue user text for delivery as its own user row once the running tool calls finish (no interrupt);
+        calls of the batch that have not started are skipped (agent/steer_break.py). Multiple calls
+        concatenate with newlines. Returns False for empty text. ``ticket``
         names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry.
         ``voice``: the surface heard it said aloud, in that mode (voice_turn_route.VOICE_ASIDE_MODES)."""
         if not text or not text.strip():

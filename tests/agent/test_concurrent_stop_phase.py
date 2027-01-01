@@ -91,7 +91,8 @@ def _capture_hooks(monkeypatch) -> list:
 
 @pytest.mark.parametrize("started", [True, False], ids=["in-flight", "not-started"])
 def test_a_batch_deadline_is_named_as_the_issuer_and_keeps_tool_timeout(agent, monkeypatch, started):
-    from agent.tool_executor import _ToolCallRef, _unfinished_tool_result
+    from agent.tool_batch_publication import _unfinished_tool_result
+    from agent.tool_executor import _ToolCallRef
     hooks = _capture_hooks(monkeypatch)
     _text, _duration, disposition = _unfinished_tool_result(
         agent, _ToolCallRef("web_search", {}, "task-1", "c1", []), timed_out=True, timeout_s=2.0, started=started)
@@ -102,7 +103,8 @@ def test_a_batch_deadline_is_named_as_the_issuer_and_keeps_tool_timeout(agent, m
 
 
 def test_refused_batch_never_attributes_effects_to_a_parked_worker(agent, monkeypatch):
-    from agent.tool_executor import _ToolCallRef, _unfinished_tool_result
+    from agent.tool_batch_publication import _unfinished_tool_result
+    from agent.tool_executor import _ToolCallRef
     hooks = _capture_hooks(monkeypatch)
     text, _, disposition = _unfinished_tool_result(
         agent, _ToolCallRef("web_search", {}, "task-1", "c1", []), timed_out=False, timeout_s=None, started=False,

@@ -9,6 +9,7 @@ import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
 import {
   CLOUD_WAKE_TIMEOUT_MS,
+  localTicketWaitMs,
   RECONNECT_ATTEMPT_TIMEOUT_MS,
   SOURCE_SWITCH_DIAL_TIMEOUT_MS,
   withTimeout
@@ -242,7 +243,7 @@ export function mintSecondaryWsUrl(
 ): Promise<string> {
   return withTimeout(
     resolveGatewayWsUrl(deps, conn),
-    wakingCloudRow(entry, wake) ? CLOUD_WAKE_TIMEOUT_MS : RECONNECT_ATTEMPT_TIMEOUT_MS,
+    wakingCloudRow(entry, wake) ? CLOUD_WAKE_TIMEOUT_MS : RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
     `Timed out re-minting the gateway WebSocket URL for profile "${entry.profile}"`
   )
 }

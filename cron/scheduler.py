@@ -98,6 +98,16 @@ def _job_route_pinned(job: dict) -> bool:
     return any(isinstance(job.get(k), str) and job[k].strip() for k in ("provider", "model", "base_url"))
 
 
+def _default_alias_request(job: dict, cfg: Any) -> Optional[dict]:
+    """The resolver kwargs of the alias ``model.default`` names, for a job that runs that default: neither the job
+    nor ``cron.model`` / ``cron.model_provider`` names a route. Else None."""
+    cron = cfg.get("cron") if isinstance(cfg, dict) else None
+    if _job_route_pinned(job) or (isinstance(cron, dict) and (cron.get("model") or cron.get("model_provider"))):
+        return None
+    from hermes_cli.model_switch_providers import default_alias_request
+    return default_alias_request(cfg)
+
+
 def _job_fallback_chain(job: dict, cfg: Any) -> Optional[list]:
     """The fallback chain this job may walk, at credential resolution AND mid-run (#100437).
 
@@ -543,11 +553,12 @@ from cron.scheduler_liveness import (
     ExecutionProgressStamper, _inactivity_watchdog_loop, raise_inactivity_timeout)
 from cron.scheduler_bookkeeping import (
     _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
+from cron.constants import is_recurring
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
-from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, refused_turn_error
+from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, useless_turn_error
 
 # Response marker that suppresses delivery (output is still saved locally for audit).
 SILENT_MARKER = "[SILENT]"
@@ -1344,8 +1355,9 @@ def _reclaim_fds_best_effort() -> None:
         apply_nofile_soft_limit(None)
 
 
-def drain_delivery_queue(adapters, loop) -> int:
-    """Send queued worker results through this gateway's live adapters."""
+def drain_delivery_queue(adapters, loop, awaits_login: Any = None) -> int:
+    """Send queued worker results through this gateway's live adapters. A result stays queued while every
+    destination ``awaits_login(target)``; one that can be served now sends it at once."""
     from cron.delivery_queue import _path, drain
 
     # Only restart-safe workers create the queue file.  Every gateway (macOS,
@@ -1365,7 +1377,12 @@ def drain_delivery_queue(adapters, loop) -> int:
             _mark_incident_alerted(queued_job.get("_failure_incident_id"))
         return error
 
-    return drain(send)
+    def hold(job, for_failure):
+        lanes = _normalize_deliver_value(_delivery_lane_value(job, for_failure=for_failure)).lower().split(",")
+        targets = _resolve_delivery_targets(job, for_failure=for_failure)
+        return "local" not in map(str.strip, lanes) and bool(targets) and all(map(awaits_login, targets))
+
+    return drain(send, hold=hold if awaits_login is not None else None)
 
 
 _DEFAULT_SCRIPT_TIMEOUT = 3600  # seconds (1 hour)
@@ -1704,6 +1721,8 @@ def _resolve_job_runtime(job: dict, job_id: str, jc: _CronJobConfig) -> tuple[di
         }
         if job.get("base_url"):  # an accepted loopback alias goes to its configured endpoint (#73694)
             runtime_kwargs["explicit_base_url"] = _job_args.cron_send_base_url(job.get("provider"), job["base_url"])
+        elif alias := _default_alias_request(job, jc.cfg):
+            runtime_kwargs, model, requested = alias, alias["target_model"], alias["requested"]
         return resolve_runtime_provider(**runtime_kwargs), model
     except Exception as resolve_exc:
         # Walk the fallback chain on AuthError AND transient network/DNS failures (e.g. during
@@ -1766,20 +1785,12 @@ def _load_credential_pool(runtime: dict, job_id: str):
 
 
 def _init_cron_mcp_tools(job_id: str) -> None:
-    """Register MCP servers for the agent's tool registry. Idempotent across ticks; non-fatal so a
-    broken MCP server never kills a working job."""
-    try:
-        # Initialize MCP servers so configured mcp_servers are available to the agent's tool registry before
-        # AIAgent is constructed. Without this, cron jobs never saw any MCP tools — only the gateway / CLI
-        # paths called discover_mcp_tools() at startup. Idempotent: subsequent ticks short-circuit on
-        # already-connected servers inside register_mcp_servers(). Non-fatal on failure: a broken MCP server
-        # shouldn't kill an otherwise-working cron job. See #4219.
-        from tools.mcp.manager import discover_mcp_tools
-        _mcp_tools = discover_mcp_tools()
-        if _mcp_tools:
-            logger.info("Job '%s': %d MCP tool(s) available", job_id, len(_mcp_tools))
-    except Exception as _mcp_exc:
-        logger.warning("Job '%s': MCP initialization failed (non-fatal): %s", job_id, _mcp_exc)
+    """Before the agent is built: its MCP servers' tools are registered, from their last connection if they have not
+    answered, and those servers connect beside the job. Idempotent across ticks; never kills a job (#4219)."""
+    from hermes_cli import mcp_startup
+    logger.debug("Job '%s': preparing MCP servers", job_id)
+    mcp_startup.ensure_mcp_discovery_before_agent_build(
+        logger=logger, timeout=max(5.0, mcp_startup._resolve_discovery_timeout(None)), thread_name="cron-mcp-discovery")
 
 
 def _open_cron_session_db(job: dict):
@@ -1993,7 +2004,7 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
     max_iteration_summary = is_max_iteration_handoff(result)
     if result.get("failed") is True or (result.get("completed") is False and not max_iteration_summary):
         raise _ur.failed_turn_error(result, final_response_text)
-    if (err := refused_turn_error(result, result.get("final_response") or "")):
+    if (err := useless_turn_error(result, result.get("final_response") or "")):
         raise RuntimeError(err)
     if max_iteration_summary:
         logger.warning(
@@ -2302,7 +2313,8 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     # Mid-run provider ladder: same rule as resolution above, so a pinned job cannot be swapped
     # onto the global chain by a 5xx/429 either.
     setup.fallback_model = _job_fallback_chain(job, _cfg)
-    setup.credential_pool = _load_credential_pool(setup.runtime, job_id)
+    if setup.fallback_notice or not (_default_alias_request(job, _cfg) or {}).get("explicit_api_key"):  # its own account
+        setup.credential_pool = _load_credential_pool(setup.runtime, job_id)
     # MCP servers must be registered before AIAgent is constructed.
     _init_cron_mcp_tools(job_id)
     # Only now can a requested MCP toolset be judged: its alias is process-global but its tools live
@@ -2441,6 +2453,11 @@ def run_job(
         _session_db = _open_cron_session_db(job)
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
+        # Display only: the run's chat and its preview show what the person wrote, not the frame around it.
+        agent._job_prompt = str(job.get("prompt") or "").strip()
+        if owner_execution is not None:
+            from cron.session_events import wire_cron_session_events
+            wire_cron_session_events(agent, owner_execution, _cfg)
         _audit = _FireAudit(job, job_id, model)
 
         result = _run_agent_with_watchdog(
@@ -4040,7 +4057,11 @@ def _process_due_job(job: dict, adapters, loop, verbose: bool) -> bool:
     """Run one due job via the shared ``run_one_job`` body."""
     # Claim only when the worker actually starts, so a queued lease can't expire first.
     try:
-        claimed = claim_job_for_fire(job["id"], return_job=True)
+        # Naming the due slot refuses a reminder the user moved while it waited for a worker. A recurring
+        # job was already advanced past its slot, so its claim names none.
+        slot = job.get("_scheduled_instant")
+        due = {"occurrence": slot} if slot and not is_recurring(job) else {}
+        claimed = claim_job_for_fire(job["id"], return_job=True, **due)
     except OSError as exc:
         store_health.note_unwritable(exc, f"skipped job '{job.get('name') or job['id']}'", "claim", [job])
         settle_unstarted_execution(

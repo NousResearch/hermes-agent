@@ -13,7 +13,7 @@ import type {
 } from 'electron-updater/out/AppUpdater'
 import { GenericDifferentialDownloader } from 'electron-updater/out/differentialDownloader/GenericDifferentialDownloader'
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor'
-import { SemVer } from 'semver'
+import { compare, SemVer } from 'semver'
 
 import feedContract from '../../update-feed.cjs'
 import { INSTALL_STAMP } from '../install-stamp'
@@ -24,10 +24,11 @@ import {
   unverifiedStateCompat
 } from '../state-compat-guard'
 
-import { sameBaseCanaryFloorVersion } from './canary-version'
+import { isNewerSameBaseCanary, sameBaseCanaryFloorVersion } from './canary-version'
 import type { ChannelTarget } from './channel'
 import { verifyChannelDownload } from './channel-native'
 import { channelPublicBase } from './channel-protocol'
+import { failStalledDownloads } from './download-stall'
 import { MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
 import { previousMacBlockMap, stageMacBlockMap } from './mac-blockmap'
 
@@ -277,8 +278,17 @@ export function createMacStrategy(
   const channel = deps.feed?.channel ?? legacy.channel
 
   if (deps.feed) {
-    // The validated channel sequence, not SemVer precedence, decides whether a
-    // pinned build is newer. Build metadata is intentionally precedence-neutral.
+    const installedVersion = deps.appVersion
+    const supportsUpdate = updater.isUpdateSupported.bind(updater)
+
+    // The validated channel sequence may authorize a reinstall at equal SemVer,
+    // so keep the neutral comparison base. Preserve the real package version as
+    // an independent floor: admitted, correctly signed stale bytes are never an
+    // installable update. Canaries of one base compare equal, so their stamps decide.
+    updater.isUpdateSupported = async updateInfo =>
+      compare(updateInfo.version, installedVersion) >= 0 &&
+      !isNewerSameBaseCanary(updateInfo.version, installedVersion) &&
+      (await supportsUpdate(updateInfo))
     Object.defineProperty(updater, 'currentVersion', {
       value: new SemVer('0.0.0'),
       configurable: true,
@@ -286,6 +296,7 @@ export function createMacStrategy(
     })
   }
 
+  failStalledDownloads(updater)
   updater.autoDownload = false
   updater.autoInstallOnAppQuit = false
   updater.autoRunAppAfterInstall = true

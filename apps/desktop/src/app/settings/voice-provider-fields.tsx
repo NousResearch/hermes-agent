@@ -104,7 +104,7 @@ export function VoiceProviderFields({
           setBaseline(config)
           writeConfigCache(config)
         })
-        .catch(err => notifyError(err, t.settings.config.autosaveFailed))
+        .catch(err => notifyError(err, t.settings.config.autosaveFailed, { durationMs: 0 }))
     }, 550)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; `profile`/`baseline` are keyed by scopeKey; avoid re-scheduling autosave on locale change
   }, [config, scopeKey, saveVersion, writeConfigCache, writeScope])

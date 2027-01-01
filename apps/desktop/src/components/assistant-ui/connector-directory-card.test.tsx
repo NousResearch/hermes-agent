@@ -110,6 +110,25 @@ describe('ConnectorDirectoryCard', () => {
     })
   })
 
+  // The account list alone says what was connected before; the catalog only fills in the other apps.
+  it.each([
+    ['fails', () => Promise.reject(new Error('catalog down'))],
+    ['is slow', () => new Promise<object>(() => {})]
+  ])('counts only apps connected here as new while the catalog %s', async (_name, catalog) => {
+    const request = gateway()
+    request.mockImplementation(async (method: string) =>
+      method === 'connectors.catalog' ? catalog() : (REPLIES.get(method) ?? {})
+    )
+    const onContinue = vi.fn()
+
+    const { container } = inChat(<ConnectorDirectoryCard onContinue={onContinue} />)
+
+    await waitFor(() => expect(tileOrder(container)).toContain('Gmail'))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+    expect(onContinue).toHaveBeenCalledWith({ connected: ['gmail'], newly_connected: [], suggested: [] })
+  })
+
   it('collapses to one receipt line naming what the user connected once the call returns', () => {
     const args = { action: 'display', connectors: ['slack'] }
 

@@ -133,6 +133,40 @@ describe('useSessionTileDelegate resumeTile', () => {
     return states
   }
 
+  it.each([
+    ['unchanged', [], ['hello', 'reply', 'slash:/usage', 'review:Memory updated']],
+    ['continued', [['user', 'more'], ['assistant', 'done']], ['hello', 'reply', 'slash:/usage', 'review:Memory updated', 'more', 'done']]
+  ])('keeps command and review lines of a pane on a reconnect with an %s history', async (_what, newer, expected) => {
+    const page = [['user', 'hello'], ['assistant', 'reply'], ...newer].map(([role, content], index) => ({
+      content,
+      id: index + 1,
+      role,
+      timestamp: index + 1
+    }))
+
+    const states = renderWarmReplayTile([
+      ...toChatMessages(page.slice(0, 2) as never),
+      { id: 'system-1', parts: [textPart('slash:/usage')], role: 'system' },
+      { id: 'review-1', parts: [textPart('review:Memory updated')], role: 'system' }
+    ])
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({ messages: page, session_id: 'stored-tile' } as never)
+    vi.mocked(requestGatewayForAgent).mockResolvedValue({
+      info: {},
+      message_count: page.length,
+      messages: [],
+      messages_omitted: true,
+      running: false,
+      session_id: 'runtime-tile'
+    } as never)
+
+    await sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
+
+    expect((states.current.get('runtime-tile')!.messages as never[]).map(message => chatMessageText(message))).toEqual(
+      expected
+    )
+  })
+
   it('shows a tab its page while the resume is still out, and its cached tail at once on the next open', async () => {
     const stored = 'slow-resume'
     setSessions([row({ id: stored, profile: 'default' })])

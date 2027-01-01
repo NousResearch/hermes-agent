@@ -510,6 +510,47 @@ describe('buildToolView title actions', () => {
   })
 })
 
+// Direct, and through the tool_call bridge (the gateway's present-tense label as toolName).
+describe.each([
+  ['session_search', 'Searching past sessions  recall: "tea"', 'Searching past chats', 'Searched past chats'],
+  ['text_to_speech', 'Generating speech  Hello', 'Generating speech', 'Generated speech'],
+  ['desktop_project', 'Desktop Project  create', 'Updating workspace', 'Updated workspace']
+])('buildToolView titles of %s', (name, label, pending, done) => {
+  it.each([
+    ['direct', { toolName: name }],
+    ['bridged', { innerToolName: name, labelPreview: '', toolName: label }]
+  ])('reads as finished once it is (%s)', (_path, tool) => {
+    const title = (result?: unknown) => buildToolView(part({ args: { query: 'tea' }, result, ...tool }), '').title
+
+    expect(title()).toBe(pending)
+    expect(title({ success: true })).toBe(done)
+  })
+})
+
+it('a past-chat search that failed keeps its finished title, and a tool without titles its label', () => {
+  const bridged = {
+    args: { query: 'tea' },
+    innerToolName: 'session_search',
+    labelPreview: 'recall: "tea"',
+    toolName: 'Searching past sessions  recall: "tea"'
+  }
+
+  const failed = buildToolView(part({ isError: true, result: { error: 'locked' }, ...bridged }), '')
+  const found = buildToolView(part({ result: { count: 2, results: [{}, {}] }, ...bridged }), '')
+  const plugin = buildToolView(part({ innerToolName: 'weather', result: {}, toolName: 'Weather  Oslo' }), '')
+
+  expect(failed).toMatchObject({ status: 'error', title: 'Searched past chats' })
+  expect(found.countLabel).toBe('2 results')
+  expect(plugin.title).toBe('Weather  Oslo')
+})
+
+it('a memory write through the bridge that did not land never reads as saved', () => {
+  const failed = { isError: true, result: { error: 'disk full', success: false } }
+  const title = (tool: object) => buildToolView(part({ ...failed, ...tool }), '').title
+
+  expect(title({ innerToolName: 'memory', labelPreview: '', toolName: 'Saving memory' })).toBe(title({ toolName: 'memory' }))
+})
+
 // #85132: Windows agents write `C:\\...` / UNC paths; those must get the same
 // artifact preview tag a POSIX `/Users/...` path gets.
 describe('Windows absolute preview targets', () => {
@@ -573,6 +614,40 @@ describe('countDiffLineStats', () => {
   })
 })
 
+describe('buildToolView result count badges', () => {
+  it('leaves execute_code output sizes out of the count badge', () => {
+    const view = buildToolView(
+      part({
+        args: { code: "print('a')\nprint('b')" },
+        result: {
+          stdout: 'a\nb\n',
+          stdout_bytes_captured: 4,
+          stdout_bytes_omitted: 0,
+          stdout_bytes_total: 4,
+          stdout_truncated: false
+        },
+        toolName: 'execute_code'
+      }),
+      ''
+    )
+
+    expect(view.countLabel).toBeUndefined()
+  })
+
+  it('keeps a real result count badge', () => {
+    const view = buildToolView(
+      part({
+        args: { query: 'hermes' },
+        result: { web: [{ title: 'Hermes docs', url: 'https://example.com/docs' }] },
+        toolName: 'web_search'
+      }),
+      ''
+    )
+
+    expect(view.countLabel).toBe('1 result')
+  })
+})
+
 describe('buildToolView memory status', () => {
   const memory = (overrides: Partial<Parameters<typeof part>[0]> = {}) =>
     buildToolView(part({ toolName: 'memory', ...overrides }), '')
@@ -603,6 +678,42 @@ describe('buildToolView memory status', () => {
 
     expect(view.status).toBe('warning')
     expect(view.subtitle).toContain('Memory is full')
+  })
+})
+
+// The image card owns every successful generation; a refused or malformed
+// result lands on the generic row, whose title must not claim a picture was
+// made (#175987).
+describe('buildToolView image_generate title', () => {
+  const image = (overrides: Partial<Parameters<typeof part>[0]> = {}) =>
+    buildToolView(part({ toolName: 'image_generate', ...overrides }), '')
+
+  it('reads a refused generation as failed, never as done', () => {
+    const failures = [
+      { result: { error: 'OpenAI image generation failed: Error code: 401 - Incorrect API key provided' } },
+      {
+        result: JSON.stringify({
+          error: 'OpenAI image generation failed: Error code: 401 - Incorrect API key provided'
+        })
+      },
+      { isError: true, result: 'OpenAI image generation failed' }
+    ]
+
+    for (const failure of failures) {
+      expect(image(failure)).toMatchObject({ status: 'error', title: 'Failed to generate image' })
+      expect(image(failure).title).not.toBe('Generated image')
+    }
+  })
+
+  it('keeps "Generated image" for a landed result', () => {
+    expect(image({ result: { image_path: '/tmp/cat.png' } })).toMatchObject({
+      status: 'success',
+      title: 'Generated image'
+    })
+  })
+
+  it('reads "Generating image" while the call is still out', () => {
+    expect(image({ result: undefined })).toMatchObject({ status: 'running', title: 'Generating image' })
   })
 })
 

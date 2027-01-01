@@ -4,12 +4,14 @@ import type { SidebarListRow } from '@/lib/session-date-groups'
 import type { SessionInfo } from '@/types/hermes'
 
 import {
+  MAX_SAVED_RANKS,
   mergeVisibleReorder,
   orderByIds,
   orderRowsWithinGroups,
   rankSessions,
   reconcileOrderIds,
   reorderableRowIds,
+  reorderListedSessions,
   resolveManualSessionOrderIds,
   sameIds
 } from './order'
@@ -27,8 +29,24 @@ describe('resolveManualSessionOrderIds', () => {
     ])
   })
 
-  it('clears manual order when none of the saved ids still exist', () => {
-    expect(resolveManualSessionOrderIds(['newest'], ['gone'], true)).toEqual([])
+  it('clears manual order once every saved chat was removed, not when none is listed', () => {
+    expect(resolveManualSessionOrderIds(['newest'], ['gone'], true)).toEqual(['gone'])
+    expect(resolveManualSessionOrderIds(['newest'], ['gone'], true, new Set(['gone']))).toEqual([])
+  })
+
+  it('caps the ranks of unlisted chats and never drops a listed one', () => {
+    const saved = Array.from({ length: MAX_SAVED_RANKS + 100 }, (_, index) => `chat-${index}`)
+    const last = saved.at(-1)!
+    const next = resolveManualSessionOrderIds([last], saved, true)
+
+    expect(next).toEqual([...saved.slice(0, MAX_SAVED_RANKS - 1), last])
+    expect(resolveManualSessionOrderIds([last], next, true)).toEqual(next)
+    expect(resolveManualSessionOrderIds(saved, saved, true)).toEqual(saved)
+  })
+
+  it('keeps the slots of unlisted chats when a listed one is dragged', () => {
+    expect(reorderListedSessions(['far', 'a', 'deep', 'b'], ['b', 'a'])).toEqual(['far', 'b', 'deep', 'a'])
+    expect(reorderListedSessions([], ['b', 'a'])).toEqual(['b', 'a'])
   })
 })
 

@@ -31,6 +31,7 @@ def recorder(tmp_path: Path) -> tuple[Path, Path]:
 def _run_shim(
     recorder: tuple[Path, Path],
     args: list[str],
+    stdin: int = subprocess.PIPE,
 ) -> subprocess.CompletedProcess[str]:
     init, wrapper = recorder
     env = os.environ.copy()
@@ -38,6 +39,7 @@ def _run_shim(
     env["HERMES_TINI_SHIM_WRAPPER"] = str(wrapper)
     return subprocess.run(
         ["sh", str(SHIM), *args],
+        stdin=stdin,
         capture_output=True,
         text=True,
         timeout=10,
@@ -85,3 +87,11 @@ def test_strips_p_and_e_with_arguments(recorder: tuple[Path, Path]) -> None:
     assert lines == [str(wrapper), "sleep", "infinity"]
     assert "SIGKILL" not in lines
     assert "143" not in lines
+
+
+@pytest.mark.parametrize(("stdin", "command"), [
+    (subprocess.DEVNULL, ["/opt/hermes/bin/hermes", "gateway", "run"]), (subprocess.PIPE, [])], ids=["detached", "piped"])
+def test_no_command_runs_the_gateway_only_without_input(recorder: tuple[Path, Path], stdin, command) -> None:
+    """A detached container has /dev/null as stdin and would restart-loop on the chat; piped input keeps it."""
+    r = _run_shim(recorder, ["-g", "--"], stdin=stdin)
+    assert r.stdout.splitlines() == [str(recorder[1]), *command]

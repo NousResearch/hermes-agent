@@ -298,7 +298,7 @@ describe('PortalAgentProjects New worktree', () => {
           ]
         }
       }
-      if (url.pathname === '/api/git/worktree/add') {
+      if (url.pathname === '/api/git/worktree/create') {
         return { branch: 'my-work', path: '/srv/alpha/.worktrees/my-work' }
       }
       throw new Error(`Unexpected request ${url.pathname}`)
@@ -313,7 +313,7 @@ describe('PortalAgentProjects New worktree', () => {
         .closest('.portal-project-item') as HTMLElement
     )
     const worktree = await within(list.container).findByRole('button', { name: 'New worktree' })
-    const adds = () => api.mock.calls.filter(([request]) => request.path === '/api/git/worktree/add')
+    const adds = () => api.mock.calls.filter(([request]) => request.path === '/api/git/worktree/create')
 
     fireEvent.click(worktree)
     let dialog = within(await screen.findByRole('dialog', { name: 'New worktree' }))

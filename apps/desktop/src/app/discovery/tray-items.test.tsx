@@ -121,7 +121,7 @@ describe('the routine result in the notifications tray', () => {
     fireEvent.click(within(entry).getByRole('button', { name: copy.routineResult.action }))
 
     expect(screen.getByText('Routines page')).toBeTruthy()
-    expect($routineSelection.get()).toEqual({ id: 'daily-brief', profile: 'default' })
+    expect($routineSelection.get()).toEqual({ connectionId: null, id: 'daily-brief', profile: 'default' })
   })
 
   it('dismisses this run until a newer one, then lights the bell again', () => {

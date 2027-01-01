@@ -358,8 +358,9 @@ class TestKernelLifecycle(unittest.TestCase):
 
     def test_timeout_kills_the_kernel_and_reports_state_loss(self):
         with _kernel_config(timeout=1):
-            slow = _run("import time\ntime.sleep(30)")
+            slow = _run("import time\nprint('item 7 sent', flush=True)\ntime.sleep(30)")
             self.assertEqual(slow["status"], "timeout", slow)
+            self.assertTrue(slow["output"].startswith("item 7 sent"), slow)  # else the work gets repeated
             self.assertIn("state was lost", slow["error"])
         self.assertEqual(len(_KERNELS), 0)
         with _kernel_config():
@@ -468,6 +469,34 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
             other = self._run_as("conv-b", "print(x + 1)", task_id="turn-1")
         self.assertEqual(other["status"], "error", other)
         self.assertIn("NameError", other.get("error", ""))
+
+    def test_one_session_id_in_two_profiles_is_two_kernels(self):
+        """Restored profiles can hold the same session id; each keeps its own variables and home."""
+        from approval.gate import clear_session
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        def run(home, code, **kwargs):
+            token = set_hermes_home_override(home)
+            try:
+                return self._run_as("same-id", code, task_id="turn", **kwargs)
+            finally:
+                reset_hermes_home_override(token)
+
+        show = "import os\nprint(globals().get('held', 'nothing'), os.environ['HERMES_HOME'])"
+        with tempfile.TemporaryDirectory() as root, _kernel_config():
+            home_a, home_b = Path(root, "a"), Path(root, "b")
+            home_a.mkdir()
+            home_b.mkdir()
+            run(home_a, "held = 'from-a'")
+            other = run(home_b, show)
+            run(home_b, "held = 'from-b'", reset=True)
+            back = run(home_a, show)
+            self.assertEqual(other["output"].strip().split(maxsplit=1), ["nothing", str(home_b)], other)
+            self.assertFalse(other["kernel"]["reused"])
+            self.assertEqual(back["output"].strip().split(maxsplit=1), ["from-a", str(home_a)], back)
+            self.assertTrue(back["kernel"]["reused"])
+            clear_session("same-id")  # the caller may not be bound to either profile
+            self.assertEqual(len(_KERNELS), 0)
 
     def test_delegated_children_get_their_own_kernels(self):
         """A delegated child runs in a COPY of the parent's context and
@@ -767,6 +796,36 @@ class TestInScriptToolErrors(unittest.TestCase):
         self.assertEqual(failed["tool_errors"], [{"tool": "write_file", "error": "Refusing to overwrite a.py: never read"}])
         self.assertNotIn("tool_errors", clean)
 
+    def test_a_secret_in_an_ignored_error_is_hidden_like_the_output(self):
+        token = "ghp_" + "Qz7" * 12
+        with _kernel_config(), patch("agent.redact._REDACT_ENABLED", True):
+            result = _run(f"from hermes_tools import read_file\nprint(read_file('/nonexistent/{token}.txt')['error'])",
+                          enabled_tools=["read_file"])
+        self.assertIn("File not found", result["tool_errors"][0]["error"])
+        self.assertNotIn(token, json.dumps(result))
+
+    def test_an_ignored_error_follows_the_calling_profiles_setting(self):
+        """The kernel's serving thread has no profile; the launch profile's setting is not the cell's."""
+        from agent.redact import resolve_profile_policy
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        token = "ghp_" + "Qz7" * 12
+        cell = f"from hermes_tools import read_file\nread_file('/nonexistent/{token}.txt')"
+        for launch, calling in ((False, True), (True, False)):
+            with (tempfile.TemporaryDirectory() as home, _kernel_config(),
+                  patch("agent.redact._REDACT_ENABLED", launch),
+                  patch("agent.redact._ENV_POLICY_BY_HOME", {}), patch("agent.redact._CONFIG_POLICY_BY_HOME", {})):
+                Path(home, "config.yaml").write_text(f"security:\n  redact_secrets: {str(calling).lower()}\n")
+                scope = set_hermes_home_override(home)
+                try:
+                    resolve_profile_policy(home)
+                    result = _run(cell, enabled_tools=["read_file"])
+                finally:
+                    reset_hermes_home_override(scope)
+                shutdown_all_kernels()
+            self.assertIn("File not found", result["tool_errors"][0]["error"])
+            self.assertEqual(token in json.dumps(result), not calling, result)
+
 
 class TestPerCellRpcAuthority(unittest.TestCase):
     """Interpreter state persists across cells; RPC authority must not."""
@@ -987,6 +1046,26 @@ class TestCellStdoutSpill(unittest.TestCase):
         self.assertIn("FULL output saved", result.get("warning", ""))
         body = Path(result["stdout_spill_path"]).read_text(encoding="utf-8")
         self.assertEqual(body.count("\u6f22"), 2_000_000)
+
+    def test_a_print_loop_stops_growing_the_kernel_and_loses_nothing_the_host_reads(self):
+        """The kernel kept every printed character until the cell ended. What it drops must still be counted,
+        and the text behind each cut must still be there to hide a secret the cut goes through."""
+        secret = "ghp_" + "Ab3dEf9hIjKlMnOpQrStUvWxYz0123456789"
+        with _kernel_config():
+            result = _run(
+                "import sys\n"
+                f"sys.stdout.write('x' * 4_999_987 + ' ' + 'ghp_' + {secret[4:]!r} + ' ')\n"
+                "for _ in range(7_000): sys.stdout.write('y' * 1_000)\n"
+                "for _ in range(7_500): sys.stderr.write('e' * 1_000)\n"
+                "kept = len(sys.stdout.getvalue())")
+            kept = int(_run("print(kept)")["output"])
+        self.assertIn("6500000 chars of stderr omitted", result["output"])
+        self.assertLess(kept, 5_100_000)  # 12 MB printed
+        saved = Path(result["stdout_spill_path"]).read_text(encoding="utf-8")
+        self.assertGreater(len(saved), 4_999_000)
+        self.assertNotIn(secret[:8], saved)
+        self.assertIn("spill capped", saved[-60:])
+        self.assertTrue(result["stdout_spill_capped"], result)
 
     def test_cell_spill_path_survives_sys_exit_teardown(self):
         """A cell that spills and then sys.exit()s kills its kernel, which rmtree()s the

@@ -1569,7 +1569,8 @@ export function useMainApp(gw: GatewayClient) {
   const appProgress = useMemo(() => ({ showProgressArea }), [showProgressArea])
 
   const cwd = ui.info?.cwd || process.env.HERMES_CWD || process.cwd()
-  const branchIsVisible = shouldPollGitBranch(ui.statusBar, ui.sid ? ui.sessionTitle : '', ui.statusBarFields)
+  const sessionTitle = ui.sid ? ui.sessionTitle : ''
+  const branchIsVisible = shouldPollGitBranch(ui.statusBar, sessionTitle, ui.statusBarFields)
   const gitBranch = useGitBranch(cwd, branchIsVisible)
 
   const appStatus = useMemo(
@@ -1581,7 +1582,7 @@ export function useMainApp(gw: GatewayClient) {
       goodVibesTick,
       lastTurnEndedAt: ui.sid ? lastTurnEndedAt : null,
       sessionStartedAt: ui.sid ? sessionStartedAt : null,
-      sessionTitle: ui.sid ? ui.sessionTitle : '',
+      sessionTitle,
       showStickyPrompt: !!stickyPrompt,
       statusColor: statusColorOf(ui.status, ui.theme.color),
       stickyPrompt,
@@ -1601,6 +1602,7 @@ export function useMainApp(gw: GatewayClient) {
       i18n,
       lastTurnEndedAt,
       sessionStartedAt,
+      sessionTitle,
       stickyPrompt,
       turnStartedAt,
       ui,

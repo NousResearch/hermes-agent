@@ -389,8 +389,14 @@ TWO_ROWS = "removed:\n- name: bad\n  repo: https://github.com/o/bad\n  reason: r
     (TWO_ROWS.replace("reason: r", "reason: reworded"), []),
     # A name is matched as it is written, so a URL there no longer refuses its other spellings.
     ("removed:\n- name: bad\n- name: https://github.com/o/bad\n- name: worse\n", ["repo github.com/o/bad"]),
+    # Released versions match a name exactly, so a respelled one no longer refuses the plugin there.
     (TWO_ROWS.replace("name: bad", "name: Bad"), ["name bad"]),
     (TWO_ROWS.replace("https://github.com/o/bad", "git@github.com:O/Bad.git"), []),  # the same repo
+    # Only this version and later read these as the same repo.
+    *[(TWO_ROWS.replace("https://github.com/o/bad", url), ["repo github.com/o/bad"]) for url in (
+        "https://github.com./o/bad", "https://github.com/o//bad", "https://github.com/x/../o/bad",
+        "https://github.com/o/%62ad", "https://github%2ecom/o/bad", "https://github.com/o/bad.git.git",
+        "git@github.com:o/bad.git?ref=main", "'git@github.com:o/bad#readme'")],
 ])
 def test_taking_a_plugin_off_the_removal_list_needs_a_named_approval(monkeypatch, head, gated):
     """The list is what stops an install of a pulled plugin; adding to it stays open to everyone."""
@@ -402,14 +408,14 @@ def test_taking_a_plugin_off_the_removal_list_needs_a_named_approval(monkeypatch
     assert _status(monkeypatch, fetch, posted) == ("failure" if gated else "success")
 
 
-def test_a_repo_url_is_read_as_hermes_reads_it():
-    """The gate carries its own copy of the rule, since it runs without the rest of the checkout."""
+def test_a_repo_url_is_read_as_every_released_hermes_reads_it():
+    """The gate carries its own copy of the strict rule, since it runs without the rest of the checkout."""
     urls = [f"{pad}{start}{host}{sep}{path}{end}{pad}"
             for start, sep in (("https://", "/"), ("http://", ":8443/"), ("ssh://git@", "/"), ("git@", ":"), ("", ":"),
                                ("", "/"), ("https://[", "/"))
-            for host in ("github.com", "WWW.GitHub.com", "www.gitlab.com")
-            for path in ("o/bad", "O/Bad", "/o/bad", "o/bad.git/x")
-            for end in ("", ".git", "/", ".git/", "/.git", ".GIT", "//", "?tab=readme", "#sub")
+            for host in ("github.com", "WWW.GitHub.com", "www.gitlab.com", "github.com.", "github%2ecom")
+            for path in ("o/bad", "O/Bad", "/o/bad", "o/bad.git/x", "o//bad", "o/./bad", "x/../o/bad", "o/%62ad")
+            for end in ("", ".git", "/", ".git/", "/.git", ".GIT", ".git.git", "//", "?tab=readme", "#sub")
             for pad in ("", " ")]
     urls += ["", "/", "bad", "https://", "file:///srv/bad.git"]
     assert {url: gate._normalize_repo(url) for url in urls} == {url: plugin_catalog._normalize_repo(url) for url in urls}

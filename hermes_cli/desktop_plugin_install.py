@@ -20,6 +20,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
+import hermes_yaml as yaml
 from hermes_cli import desktop_plugin_halves as halves
 from hermes_constants import get_default_hermes_root
 from utils import rmtree_readonly
@@ -99,7 +100,8 @@ def install_desktop_plugin(identifier: str, *, ref: Optional[str], catalog_name:
     name with the package marker Electron writes, so the Plugins page pairs the two rows; a desktop-only
     repository keeps its Git-derived folder name and carries no marker.
     """
-    from hermes_cli.plugins_cmd_inspect import _desktop_folder_name, detect_components
+    from hermes_cli.plugins_cmd_inspect import (
+        _desktop_folder_name, _manifest_name, _read_manifest, detect_components)
 
     pc = _pc()
     sha = (ref or "").strip().lower()
@@ -126,6 +128,12 @@ def install_desktop_plugin(identifier: str, *, ref: Optional[str], catalog_name:
                 return _failure("This package ships no desktop plugin to install here.")
             package_name = _checked_name(found["agent_name"]) if found["agent"] else None
             folder = package_name or _checked_name(_desktop_folder_name(git_url, subdir))
+            # _resolve_source checked the URL; the plugin's own name is known only now: the manifest's, else the
+            # folder's, as the agent installer checks it (a renamed plugin may live on in a pulled one's repo).
+            # Read as detect_components reads it: never a huge file, and a blank name is no name.
+            from hermes_cli.plugins_cmd_catalog import raise_if_removed
+            manifest = next((plugin_root / n for n in ("plugin.yaml", "plugin.yml") if (plugin_root / n).is_file()), None)
+            raise_if_removed(_manifest_name(_read_manifest(manifest, yaml.safe_load)) or folder)
             source_dir = _desktop_tree(plugin_root)
             target = root / folder
             # A package's half keeps the marker Electron writes (the Plugins page pairs it to the agent

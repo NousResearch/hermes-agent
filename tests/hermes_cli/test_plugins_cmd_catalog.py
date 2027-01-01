@@ -316,6 +316,31 @@ def test_url_install_of_an_archived_handoff_repo_is_repinned_to_its_catalog_entr
     assert record["source"] == world["repo"].as_uri() and record["catalog"]["repo"] == world["repo"].as_uri()
 
 
+@pytest.mark.parametrize("spelling", [
+    "https://git.example/o/bad%2F..%2Fgood", "https://git.example/o/bad/../good", "https://git.example/o//good",
+    "https://git.example/o/good.git.git", "https://git.example./o/good", "git@git.example:o/good?x=1"])
+def test_a_spelling_that_only_the_kill_list_merges_is_no_reviewed_source(world, monkeypatch, spelling):
+    """A server may keep another repository under these: enough to refuse a recalled plugin, not to take a clone
+    for the reviewed entry."""
+    good, sha = "https://git.example/o/good", "a" * 40
+    entry = pc_cat.PluginCatalogEntry(name="cat-plugin", repo=good, sha=sha, description="d", maintainer="t")
+    monkeypatch.setattr(pc_cat, "load_catalog", lambda catalog_dir=None: [entry])
+    monkeypatch.setitem(cat._HANDOFF_REPOS, "git.example/o/archived", "cat-plugin")
+    assert pc_cat.match_removed(spelling, [pc_cat.RemovedEntry(name="x", repo=good)])
+
+    def adopted(name: str, source: str, **record) -> bool:
+        plugin = world["plugins_dir"] / name
+        plugin.mkdir()
+        (plugin / cat.CATALOG_SIDECAR).write_text(json.dumps({"catalog_name": "cat-plugin", "sha": sha}))
+        pc._update_install_record(name, lambda _r: {"source": source, "revision": sha, **record})
+        return cat.read_catalog_sidecar(plugin) is not None
+
+    assert cat.same_source_catalog(good + ".git") and not cat.same_source_catalog(spelling)
+    assert adopted("legacy", good + ".git", pinned=True) and not adopted("legacy-other", spelling, pinned=True)
+    archived = spelling.replace("good", "archived")
+    assert adopted("handoff", "https://git.example/o/archived.git") and not adopted("handoff-other", archived)
+
+
 def test_pinned_url_install_of_a_catalog_entrys_own_source_is_that_entry(world):
     """`install <repo>#<subdir> --ref X` is the catalog entry cloned from that repo: the Marketplace card
     shows it installed (no second, unlinked row) and an off-pin sha offers the reviewed update. The link

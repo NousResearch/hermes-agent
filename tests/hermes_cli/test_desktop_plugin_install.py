@@ -63,6 +63,15 @@ def _root(home: Path) -> Path:
     return home / "desktop-plugins"
 
 
+def _kill_list(tmp_path: Path, monkeypatch, name: str) -> None:
+    from hermes_cli import plugin_catalog
+    catalog = tmp_path / "catalog"
+    catalog.mkdir()
+    (catalog / "removed.yaml").write_text(
+        f"removed:\n- name: {name}\n  reason: recalled\n  date: '2026-01-01'\n", encoding="utf-8")
+    monkeypatch.setattr(plugin_catalog, "get_catalog_dir", lambda: catalog)
+
+
 def test_desktop_only_repo_lands_under_its_own_name_without_a_marker(home, repo):
     # The repository ships its own package marker naming another package: only an installer writes one.
     sha = _commit(repo, {"plugin.js": "export default { id: 'gizmo' }\n", "panel.js": "export const x = 1\n",
@@ -93,6 +102,40 @@ def test_package_lands_its_desktop_half_under_the_agent_name_with_a_marker(home,
     marker = json.loads((folder / ".hermes-package.json").read_text(encoding="utf-8"))
     assert (marker["package"], marker["repo"], marker["source"]) == ("pkg", URL, str(folder))
     assert marker["sourceMtimeMs"] > 0
+
+
+@pytest.mark.parametrize(("files", "refused"), [
+    ({"plugin.yaml": "name: pulled\nversion: 1.0.0\n", "__init__.py": ""}, True),
+    ({"plugin.yaml": "name: pulled\nversion: 1.0.0\n"}, True),  # desktop-only: its folder is named after the URL
+    ({}, False),
+    ({"plugin.yaml": "name: gizmo\nversion: 1.0.0\n"}, False),
+    ({"plugin.yaml": "name: '   '\n", "plugin.json": '{"name": "pulled"}'}, True),  # installs as "pulled"
+    ({"plugin.yaml/x": "", "plugin.yml": "name: pulled\n"}, True),  # the first one that is a file
+], ids=["package", "desktop-only", "no-manifest", "other-name", "blank-then-portable", "yaml-folder"])
+def test_a_package_whose_own_name_is_on_the_kill_list_is_refused(home, repo, tmp_path, monkeypatch, files, refused):
+    """The URL is checked before the clone; the name a package gives itself is only known after it."""
+    _kill_list(tmp_path, monkeypatch, "pulled")
+    sha = _commit(repo, {**files, "desktop/plugin.js": "export default { id: 'x' }\n"})
+
+    result = install.install_desktop_plugin(URL, ref=sha)
+
+    assert result["ok"] is not refused, result
+    if refused:
+        assert "removed from the Hermes plugin catalog" in result["error"]
+        assert not _root(home).exists() or not list(_root(home).iterdir())
+
+
+@pytest.mark.parametrize(("files", "refused"), [
+    ({}, True),  # nothing but the repository names it
+    ({"plugin.yaml": "name: renamed\nversion: 2.0.0\n"}, False),  # the replacement of a pulled plugin, same repo
+    ({"plugin.yaml": "name: '   '\n"}, True),
+    ({"plugin.yaml": "name: renamed\n" + "#" * (256 * 1024)}, True),  # over the size limit: never parsed
+], ids=["no-manifest", "renamed", "blank", "oversized"])
+def test_a_repository_named_like_a_pulled_plugin_is_judged_by_its_manifest_first(
+        home, repo, tmp_path, monkeypatch, files, refused):
+    _kill_list(tmp_path, monkeypatch, "gizmo")
+    sha = _commit(repo, {**files, "desktop/plugin.js": "export default { id: 'x' }\n"})
+    assert install.install_desktop_plugin(URL, ref=sha)["ok"] is not refused
 
 
 def test_the_install_is_the_reviewed_commit_and_nothing_else(home, repo):

@@ -16,7 +16,8 @@ that leaves an entry carrying the list and changes anything in it beyond display
 list itself, repo, sha, subdir, ...) is a maintainer's review statement about that content, so a
 named approver makes it. Pin bumps and other edits of an
 entry already at its tier, dropping a ``default``, and deleting, renaming or otherwise editing a
-``community`` entry do not, nor does adding a ``removed.yaml`` row or spelling a listed repo another way.
+``community`` entry do not, nor does adding a ``removed.yaml`` row or
+spelling a listed repo another way that released versions read as the same one.
 A rename counts as a deleted entry and a new one, whatever its content. An entry or a ``removed.yaml``
 that cannot be read, before or after the change, or a PR file list GitHub truncated, is gated (fail closed).
 
@@ -229,8 +230,9 @@ _SCP_URL_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(?!//)(.+)$")  # git@host:o
 
 
 def _normalize_repo(url: str) -> str:
-    """``hermes_cli.plugin_catalog._normalize_repo``: which spellings of a repo URL Hermes blocks as one.
-    Copied because this script runs on its own, without the rest of the checkout; a test compares the two."""
+    """``hermes_cli.plugin_catalog._normalize_repo`` without ``loose``: the spellings of a repo URL that every
+    released version blocks as one. Copied because this script runs on its own, without the rest of the
+    checkout; a test compares the two."""
     text = url.strip()
     scp = _SCP_URL_RE.match(text)
     if scp:
@@ -247,8 +249,9 @@ def _normalize_repo(url: str) -> str:
 
 
 def _blocked(removed_list: dict | str | None) -> set[str]:
-    """What ``removed.yaml`` refuses, as Hermes matches it: names exactly, repos in any spelling. A missing
-    or broken list refuses nothing."""
+    """What ``removed.yaml`` refuses in every released version: older ones read the same live list, match a name
+    exactly and know fewer spellings of a repo, so a row respelled past that counts as taken off. A missing or
+    broken list refuses nothing."""
     listed = removed_list.get("removed") if isinstance(removed_list, dict) else None
     rows = [row for row in (listed if isinstance(listed, list) else []) if isinstance(row, dict) and row.get("name")]
     return ({f"name {row['name']}" for row in rows}

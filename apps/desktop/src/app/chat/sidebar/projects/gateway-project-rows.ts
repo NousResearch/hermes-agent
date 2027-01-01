@@ -33,6 +33,19 @@ const profileOf = (session: SessionInfo): string => (session.profile || '').trim
 export const sessionIdentityKey = (owner: string, session: SessionInfo): string =>
   JSON.stringify([owner, profileOf(session), session.id])
 
+/** The rows a tree's overview payload carried (as a preview or a shelf row) that `isHidden` took
+ *  off its projects, and so off their counts. */
+export function takenOffTree(
+  tree: readonly SidebarProjectTree[],
+  ownerOf: (s: SessionInfo) => string,
+  isHidden: (s: SessionInfo) => boolean
+): (session: SessionInfo) => boolean {
+  const identity = (session: SessionInfo) => sessionIdentityKey(ownerOf(session), session)
+  const carried = new Set(tree.flatMap(node => [...(node.previewSessions ?? []), ...(node.shelfSessions ?? [])]).map(identity))
+
+  return session => isHidden(session) && carried.has(identity(session))
+}
+
 /** Add another gateway's rows to a window-gateway node. They never repeat the node's own rows
  *  (those belong to the window's gateway, even under the same id), only each other. */
 function addToNode(

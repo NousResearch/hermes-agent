@@ -93,9 +93,9 @@ The reason is maintenance load, not quality. Every external product absorbed int
 
 Publish these as a **standalone plugin repo** instead:
 
-- Implement the relevant ABC and use the existing plugin discovery path (`~/.hermes/plugins/`, project `.hermes/plugins/`, or a pip entry point) — see [Build a Hermes Plugin](https://hermesagent.com/docs/developer-guide/plugins)
-- Register lifecycle hooks (`pre_tool_call`, `post_tool_call`, `pre_llm_call`, `post_llm_call`, `on_session_start`, `on_session_end`), tools (`ctx.register_tool`), and CLI subcommands (`ctx.register_cli_command`) through the surface we already expose — no core changes needed
-- If your plugin needs a capability the framework doesn't expose, that's a feature request to **widen the generic plugin surface** (a new hook or `ctx` method) — never special-case your plugin in core
+- Write it with the Python SDK (`hermes_sdk`) and use the existing plugin discovery path (`~/.hermes/plugins/`, project `.hermes/plugins/`, or a pip entry point) — see [Write a Python plugin](https://hermesagent.com/docs/developer-guide/plugins/sdk-guide)
+- Declare lifecycle hooks (`@plugin.on(...)`), tools (`@plugin.tool`), CLI subcommands (`@plugin.cli_command(...)`) and providers (`plugin.provider(...)`) through the surface we already expose — no core changes needed
+- If your plugin needs a capability the framework doesn't expose, that's a feature request to **widen the generic plugin surface** (a new hook or SDK method) — never special-case your plugin in core
 - List it in the [plugin catalog](#submitting-a-plugin-to-the-catalog) so users can find and install it
 
 A well-built third-party-product plugin can clear automated review and still be closed for this reason — it's a placement decision, not a verdict on the code. PRs that add such a directory under `plugins/` will be closed with a pointer to publish it as its own repo.
@@ -106,7 +106,7 @@ A well-built third-party-product plugin can clear automated review and still be 
 
 A standalone plugin reaches users through the [plugin catalog](https://hermesagent.com/docs/user-guide/features/plugin-catalog), browsable on the [Hermes Marketplace](https://hermesagent.com/marketplace): a PR to this repo adding one `plugin-catalog/<name>.yaml` file that pins your repo at an exact commit. Read **[Submitting to the plugin catalog](https://hermesagent.com/docs/developer-guide/plugins/catalog-submission)** before opening one. It covers what to check first (`hermes plugins validate --install-deps`), how review works, and every admission rule. The canonical rules live in [`plugin-catalog/README.md`](plugin-catalog/README.md); if you change them, change the mirrored block in the docs page in the same PR (a test keeps the two identical).
 
-The rules that most often send a submission back: the plugin must extend Hermes only through public hooks, `ctx.register_*` APIs and the Desktop SDK (no patching core code or Desktop markup at runtime), must not update itself, must declare the capabilities it registers, and must disclose risky behaviour.
+The rules that most often send a submission back: the plugin must extend Hermes only through the [Python SDK](https://hermesagent.com/docs/developer-guide/plugins/sdk-guide), its public hooks and the Desktop SDK (no patching core code or Desktop markup at runtime), must not update itself, must declare the capabilities it registers, and must disclose risky behaviour.
 
 ---
 

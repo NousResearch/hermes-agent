@@ -6,7 +6,6 @@ import dataclasses
 from copy import copy
 
 from gateway.platforms.event import MessageEvent, MessageType
-from plugins.platforms.telegram.telegram_media_fetch import TYPED_ATTR
 
 
 def apply_group_observe_attribution(adapter, event: MessageEvent) -> MessageEvent:
@@ -33,7 +32,8 @@ def apply_group_observe_attribution(adapter, event: MessageEvent) -> MessageEven
         attributed.source = dataclasses.replace(event.source, shared_session=True)
     else:
         # A plain chunk can merge with a voice reply; its sender tag isn't part of the answer.
-        attributed.__dict__.setdefault(TYPED_ATTR, (event.text or "").strip())
+        if attributed.typed_text is None:
+            attributed.typed_text = (event.text or "").strip()
         attributed.text = adapter._telegram_group_observe_attributed_text(event)
         attributed.source = adapter._telegram_group_observe_shared_source(event.source)
     return attributed

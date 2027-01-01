@@ -60,6 +60,7 @@ from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
     continue_route_refusal,
 )
+from agent.inline_tool_executors import share_preview_bridge
 from agent.subagents.resumable import refused_start
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
@@ -386,6 +387,7 @@ def _build_child_agent(
                     ephemeral_system_prompt=child_prompt, log_prefix=f"[subagent-{task_index}]", platform="subagent",
                     side_agent=True,
                     skip_context_files=True, skip_memory=not child_checkpoint_required,
+                    skip_memory_prompt=getattr(parent_agent, "skip_memory_prompt", False),
                     memory_agent_context="subagent", clarify_callback=None,
                     thinking_callback=(
                         (lambda text: _safe_progress(child_progress_cb, "_thinking", text) if text else None)
@@ -430,6 +432,11 @@ def _build_child_agent(
     _apply_child_compression_cap(child, delegation_cfg)
     # A late background reply folds its cache miss into the chat it was spawned for, not a later session.
     bind_child_root(child, parent_agent)
+    # A Desktop worker inherits the chat's preview tools, so it gets the chat's bridge to the in-app Browser too. The
+    # bridge is bound to the session, not the turn: a background worker still reaches the pane after the turn ends.
+    # Not in another profile: saved logins the chat filled are hidden from page reads per profile.
+    if not leaves_profile(profile_home):
+        share_preview_bridge(parent_agent, child)
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets), "sender_id": sender,

@@ -701,6 +701,23 @@ def test_parse_artifact_zip_counts_each_unrecognised_report_next_to_a_valid_one(
     assert (empty.reports_parsed, empty.failures) == (2, 0)
 
 
+@pytest.mark.parametrize("bad_bytes", [b"{}", b"[]", b'{"suites": null}', b"\xff\xfe"])
+def test_a_local_playwright_json_that_is_not_a_report_is_missing_telemetry(tmp_path, bad_bytes):
+    """A malformed report on disk used to be dropped silently, so its shard's tests vanished
+    without a failure and the collection still looked complete."""
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "valid.json").write_text(
+        json.dumps(_pw_report([("packaged-smoke.spec.ts", None, "boots", "expected")])), encoding="utf-8"
+    )
+    (reports / "broken.json").write_bytes(bad_bytes)
+
+    res = fw.load_reports_from_paths(reports_dir=reports)
+
+    assert (res.reports_parsed, res.failures) == (1, 1)
+    assert res.complete is False
+
+
 @pytest.mark.parametrize("payload, failures", [
     ({"suites": [], "errors": []}, 0),  # what the workflow leaves for a proven all-quarantined shard
     ({"suites": [], "errors": [{"message": "Error: No tests found."}]}, 1),  # a stale title or spec path

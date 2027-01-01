@@ -69,6 +69,12 @@ describe('an SSH gateway attach failure', () => {
     }
   })
 
+  it('keeps interactive SSH guidance distinct from a rejected key at startup', () => {
+    const message = 'Tailscale SSH requires an interactive browser check. In Terminal, run ssh me@box true.'
+
+    expect(sshBootFailureHeadline(ssh, message, copy)).toBe(copy.sshErrInteractiveAuth)
+  })
+
   it('leaves real SSH failures on their own wording', () => {
     expect(sshBootFailureHeadline(ssh, 'SSH authentication failed (publickey).', copy, 'auth-failed')).toBe(copy.sshErrAuth)
     expect(sshBootFailureHeadline(ssh, 'ssh timed out after 15000ms', copy, 'timeout')).toBe(copy.sshErrTimeout)

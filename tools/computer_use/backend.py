@@ -55,6 +55,15 @@ class CaptureResult:
     # ``max_elements`` the backend asked the driver's AX walk to stop at (0 = unbounded / not applicable);
     # ``len(elements) >= ax_max_elements > 0`` means the tree may be truncated.
     ax_max_elements: int = 0
+    ax_truncated: bool = False  # the driver said its walk stopped early (its own time or size limit)
+
+    @property
+    def walk_note(self) -> str:
+        """Why ``elements`` may not be every control; empty when the walk finished."""
+        if len(self.elements) >= self.ax_max_elements > 0:
+            return f"accessibility walk capped at {self.ax_max_elements} elements; pass app= to narrow"
+        return ("accessibility walk stopped early; some controls may be missing from this list, so check a "
+                "screenshot before assuming one does not exist" if self.ax_truncated else "")
 
 
 @dataclass

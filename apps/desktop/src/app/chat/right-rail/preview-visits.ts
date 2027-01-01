@@ -9,7 +9,7 @@ import { recentPageUrl } from '@/lib/recent-page-url'
 import { recordRecentPage, titleRecentPage } from '@/store/browser-recents'
 
 /** Mirrors `GUEST_USER_INPUT_CHANNEL` in electron/preview-guest-user-input.ts. */
-const USER_INPUT_CHANNEL = 'preview-user-input'
+export const USER_INPUT_CHANNEL = 'preview-user-input'
 
 /** Notes each address a tab lands on, an SSH preview by its address on the remote; `owner` is read then, as it can resolve late. */
 export function visitRecorder(tabId: string, owner: () => string) {

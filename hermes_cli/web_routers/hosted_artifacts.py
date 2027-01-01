@@ -41,6 +41,8 @@ _TIMEOUT_SECONDS = 15
 _THUMBNAIL_TYPES = {"image/jpeg": "jpg", "image/webp": "webp", "image/png": "png"}
 
 _lock = threading.Lock()
+#: When the service last had no picture for an artifact version: it is not asked again within the minute.
+_no_picture: dict[str, float] = {}
 #: The viewer's pass, by Portal and account. Memory only: it is a credential, and a new one costs one request.
 _passes: dict[str, dict[str, Any]] = {}
 
@@ -52,6 +54,8 @@ class _Refused(Exception):
 def _account() -> str:
     """Which kept list is this person's, without asking anyone: the Portal and the account the sign-in names."""
     if FEATURE not in token_flags():
+        # The feature left this account: nothing kept for it stays either.
+        shutil.rmtree(get_hermes_home() / "cache" / "hosted-artifacts", ignore_errors=True)
         raise HTTPException(status_code=404)
     claims = account_claims()
     named = "\0".join(str(part) for part in (resolve_nous_portal_base_url(), claims.get("sub"), claims.get("org_id")))
@@ -182,12 +186,16 @@ def _thumbnail(artifact_id: str, version: int) -> Optional[bytes]:
     kept = _thumbnail_path(account, artifact_id, version)
     if kept is not None:
         return kept.read_bytes()
+    asked = f"{account}/{artifact_id}/{version}"
+    if time.monotonic() - _no_picture.get(asked, -ASK_EVERY_SECONDS) < ASK_EVERY_SECONDS:
+        return None
     try:
         answer = _ask(account, f"/v1/artifacts/{artifact_id}/thumbnail?v={version}")
     except (_Refused, requests.RequestException):
         return None
     ending = _THUMBNAIL_TYPES.get(answer.headers.get("Content-Type", "").split(";")[0].strip())
     if answer.status_code != 200 or not ending:
+        _no_picture[asked] = time.monotonic()
         return None  # not drawn yet, or not for this viewer: the card keeps its cover
     target = _kept_dir(account) / "thumbs" / f"{artifact_id}_v{version}.{ending}"
     mkdir_under_hermes_home(target.parent)

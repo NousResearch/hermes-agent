@@ -25,7 +25,9 @@ def account(monkeypatch, _isolate_hermes_home):
     service = SimpleNamespace(
         flags=["hosted-artifacts"], asked=[], refuses=False, validator='W/"one"',
         items=[{"id": "art_aaaaaaaaaaaaaaaaaaaa", "title": "Plan", "kind": "static", "head_version": 2,
-                "created_at": 1, "updated_at": 2, "relation": "owner", "audience": "private"}])
+                "created_at": 1, "updated_at": 2, "relation": "owner", "audience": "private"},
+               {"id": "art_bbbbbbbbbbbbbbbbbbbb", "title": "Draft", "kind": "static", "head_version": 1,
+                "created_at": 1, "updated_at": 1, "relation": "owner", "audience": "private"}])
 
     def post(url, **_sent):
         service.asked.append(("POST", url))
@@ -35,6 +37,8 @@ def account(monkeypatch, _isolate_hermes_home):
         service.asked.append(("GET", url.removeprefix(SERVICE), headers.get("If-None-Match")))
         if service.refuses:
             return _answer(403)
+        if url.endswith("/thumbnail?v=1"):
+            return _answer(204)  # not drawn yet
         if url.endswith("/thumbnail?v=2"):
             return _answer(200, headers={"Content-Type": "image/jpeg"}, content=b"\xff\xd8picture")
         if headers.get("If-None-Match") == service.validator:
@@ -49,6 +53,7 @@ def account(monkeypatch, _isolate_hermes_home):
     monkeypatch.setattr(gateway_skills, "account_claims", lambda: {
         "sub": "user_1", "org_id": "org_1", "managed_tools": True, "flags": service.flags})
     hosted_artifacts._passes.clear()
+    hosted_artifacts._no_picture.clear()
     http = TestClient(app)
     http.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
     return http, service
@@ -67,13 +72,17 @@ def test_the_kept_list_answers_first_and_the_service_is_asked_on_a_cue_at_most_o
 
     opened = http.get("/api/hosted-artifacts?check=true").json()
     picture = http.get("/api/hosted-artifacts/art_aaaaaaaaaaaaaaaaaaaa/thumbnail?v=2").json()
-    assert [item["title"] for item in opened["items"]] == ["Plan"]
+    assert [item["title"] for item in opened["items"]] == ["Plan", "Draft"]
     assert picture["data_url"].startswith("data:image/jpeg;base64,")
 
-    # Back within the minute, from another window, and for the same picture: answered from what is kept.
+    assert http.get("/api/hosted-artifacts/art_bbbbbbbbbbbbbbbbbbbb/thumbnail?v=1").status_code == 204
+
+    # Back within the minute, from another window, for the same picture and for the one not drawn yet: answered
+    # from what is kept.
     before = list(service.asked)
     assert http.get("/api/hosted-artifacts?check=true").json()["items"] == opened["items"]
     http.get("/api/hosted-artifacts/art_aaaaaaaaaaaaaaaaaaaa/thumbnail?v=2")
+    http.get("/api/hosted-artifacts/art_bbbbbbbbbbbbbbbbbbbb/thumbnail?v=1")
     assert service.asked == before
 
     # A minute on, and on Refresh, one conditional request each: the service says nothing changed.

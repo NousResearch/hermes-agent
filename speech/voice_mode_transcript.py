@@ -3,6 +3,7 @@ stop phrases, and the TTS self-echo guard. No audio dependencies."""
 
 import difflib
 import re
+import unicodedata
 from contextlib import suppress
 from typing import Optional
 
@@ -69,12 +70,40 @@ def _load_voice_stop_phrases() -> tuple:
     return DEFAULT_VOICE_STOP_PHRASES
 
 
+# How people address Hermes before a stop phrase ("hey Hermes, stop"); longest first.
+_ADDRESS_PREFIXES = ("hey hermes ", "hermes ", "okay ", "ok ", "hey ")
+
+
+def _spoken_words(text: str) -> str:
+    """Composed, lowercased, punctuation of any script as spaces: "«Отбой», стоп!" -> "отбой стоп"."""
+    folded = unicodedata.normalize("NFKC", text).lower()
+    return " ".join("".join(" " if unicodedata.category(ch)[0] == "P" else ch for ch in folded).split())
+
+
+def _only_repeats(words: str, phrase: str) -> bool:
+    """True when *words* is *phrase* one or more times, each time optionally addressed to Hermes. The
+    space between two is optional: several scripts write none ("停止停止")."""
+    while words:
+        if not words.startswith(phrase):
+            address = next((a for a in _ADDRESS_PREFIXES if words.startswith(a)), "")
+            words = words[len(address):]
+            if not address or not words.startswith(phrase):
+                return False
+        words = words[len(phrase):].removeprefix(" ")
+    return True
+
+
 def is_voice_stop_phrase(transcript: str, stop_phrases: Optional[tuple] = None) -> bool:
-    """True when *transcript* is EXACTLY a configured stop phrase. Deliberately strict: the whole
-    utterance — lowercased, surrounding punctuation stripped — must equal a phrase, so "stop doing
-    that and try again" still reaches the agent. ``voice.stop_phrases: []`` disables."""
-    cleaned = transcript.strip().lower().strip(".,!?;: \t\n\"'") if transcript else ""
-    return bool(cleaned) and cleaned in (_load_voice_stop_phrases() if stop_phrases is None else stop_phrases)
+    """True when *transcript* is nothing but a configured stop phrase, said once or repeated ("Stop.
+    Stop."). Deliberately strict: one other word and it reaches the agent ("stop doing that and try
+    again"). ``voice.stop_phrases: []`` disables. The Desktop twin is ``isVoiceStopCommand``
+    (apps/desktop/src/lib/voice-stop-word.ts); tests/fixtures/voice_stop_phrases.json holds both to
+    the same answers."""
+    words = _spoken_words(transcript) if transcript else ""
+    if not words or transcript.lstrip().startswith("/"):  # a typed "/stop" is the command, not the phrase
+        return False
+    phrases = map(_spoken_words, _load_voice_stop_phrases() if stop_phrases is None else stop_phrases)
+    return any(phrase and _only_repeats(words, phrase) for phrase in phrases)
 
 
 # Similarity ratio (difflib.SequenceMatcher) above which a playback-phase barge transcript

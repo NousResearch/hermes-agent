@@ -62,8 +62,8 @@ Kotlin, C, PHP, C#, PowerShell and Swift sources are supported.
   Rust build; `rust-anything disable <crate>` restores the original.
 - Recorded cases hold real arguments and outputs from the workload: record
   against sanitized input when the app touches private data.
-- Related optional skill `fast-anything` covers the hot-function case only;
-  rust-anything's `go` does the same and adds whole-app migration.
+- Related optional skill `fast-anything` makes slow code faster, usually without
+  changing its language; rust-anything moves a function or a whole app to Rust.
 
 ## Verification
 

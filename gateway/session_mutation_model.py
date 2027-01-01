@@ -43,6 +43,7 @@ def _current_route(authority, live, old):
     """
     from gateway.session_policy import profile_read_scope
     from hermes_cli.auth import AuthError
+    from hermes_cli.providers import normalize_provider
     with profile_read_scope(old, authority):
         config = old.config(authority)
         block = config.get('model') or {}
@@ -56,7 +57,11 @@ def _current_route(authority, live, old):
                          "the configured provider instead", exc)
             return config, _Route(block.get('provider') or '', old.current_model(authority) or '',
                                   block.get('base_url') or '', '', block.get('api_mode') or '')
-    return config, _Route(block.get('provider') or runtime.get('provider') or '', model or '',
+    provider = block.get('provider') or runtime.get('provider') or ''
+    asked = runtime.get('requested_provider') or ''
+    if normalize_provider(provider) == 'custom' and (asked == 'custom' or asked.startswith('custom:')):
+        provider = asked  # the user's own server (launched with an address), or the entry whose address it is
+    return config, _Route(provider, model or '',
                           runtime.get('base_url') or '', runtime.get('api_key') or '',
                           runtime.get('api_mode') or block.get('api_mode') or '')
 
@@ -76,7 +81,8 @@ def resolve_model_pick(**kwargs):
             result.api_key if result.success else ''):
         raise AuthorityRefusal('provider_reauth_required', field=slug, detail=expiry.message())
     if not result.success:
-        raise AuthorityRefusal('model_resolution_failed', detail=result.error_message)
+        raise AuthorityRefusal('model_resolution_failed', field=result.local_pick_failed or None,
+                               detail=result.error_message)
     return result
 
 
@@ -459,7 +465,7 @@ def _persisted_selection_context(authority, snapshot, current):
 async def _selection_guard_refusal(authority, live, payload, snapshot, current, result):
     """The shared selection-guard registry (cost, data-policy, large-context switch) runs before the
     commit. A flagged target is refused with ``status: confirmation_required`` and a ``confirm``
-    token bound to the resolved target, the selection it replaces and the session revision; nothing
+    token bound to the resolved target, the selection it replaces and the session's turns; nothing
     is written. Only that exact token in ``payload['confirm']`` applies it: a stale or foreign
     token (target re-resolved elsewhere, another switch landed, a turn settled) gets a fresh
     refusal, never a silent apply."""
@@ -482,10 +488,15 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
         model_info=result.model_info, selection_context=context)
     if not warnings:
         return None
+    from gateway.session_persistence import authority_persistence
+    # The turn count, not the revision: a client marking the chat read as its turn ends (Desktop does, right
+    # after the ask) raises that one too, and the user's answer was always stale.
+    row = await authority_persistence(authority).aio.sessions.get(snapshot['target'])
+    generation = row.runtime_generation if row is not None else None
     binding = {'target': [result.new_model, result.target_provider, normalize_route_base_url(result.base_url),
                           result.api_mode or ''],
                'current': [current.model, current.provider, normalize_route_base_url(current.base_url)],
-               'session': [snapshot['target'], snapshot['target_revision']],
+               'session': [snapshot['target'], generation],
                'guards': sorted(w.kind for w in warnings)}
     token = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
     if payload.get('confirm') == token:

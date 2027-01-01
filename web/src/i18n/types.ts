@@ -969,6 +969,8 @@ export interface Translations {
     badgeVerified: string;
     disclosure: string;
     lazyInstallsOff: string;
+    pluginNeedsPackage: (module: string) => string;
+    pluginNotLoaded: string;
     run: string;
     install: string;
     installing: string;

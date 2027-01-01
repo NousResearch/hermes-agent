@@ -12,7 +12,7 @@
  * transcript refresh.
  */
 
-import { type ChatMessage, rearmRunningToolTail, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, keepNoticesOfUnchangedTurns, rearmRunningToolTail, toChatMessages } from '@/lib/chat-messages'
 import type { SessionMessage, SessionMessagesResponse, SessionResumeResult } from '@/types/hermes'
 
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
@@ -74,24 +74,29 @@ export function needsHistoryRetry({
   return !preferred.length && (listed || resumed.message_count > 0 || Boolean(page?.length))
 }
 
+/** `drawn` is the transcript as the window showed it, when `previousMessages` lacks rows of it: command and review
+ *  lines are placed by it. */
 export function reconcileAuthoritativeChatMessages(
   authoritativeMessages: ChatMessage[],
   previousMessages: ChatMessage[],
   liveProjection?: Pick<SessionResumeResult, 'inflight' | 'queued' | 'session_id' | 'turn_started_at'>,
-  sourceRows?: SessionMessage[]
+  sourceRows?: SessionMessage[],
+  drawn = previousMessages
 ): ChatMessage[] {
   if (liveProjection && sourceRows) {
     const reconciled = reconcilePersistedLiveTurn(authoritativeMessages, previousMessages, sourceRows, liveProjection)
 
     if (reconciled) {
-      return reconciled
+      return keepNoticesOfUnchangedTurns(reconciled, drawn)
     }
   }
 
-  return reconcileDurableHistory(
+  const durable = reconcileDurableHistory(
     liveProjection ? appendLiveSessionProjection(authoritativeMessages, liveProjection) : authoritativeMessages,
     previousMessages
   )
+
+  return keepNoticesOfUnchangedTurns(durable, drawn)
 }
 
 export function reconcileAuthoritativeMessages(
@@ -164,7 +169,8 @@ export function selectResumeTranscript({
         prefetchedTranscriptMessages,
         previousMessages,
         liveProjection,
-        prefetchedResult?.messages
+        prefetchedResult?.messages,
+        currentMessages
       )
 
       const withConcurrentChanges = overlayConcurrentMessageChanges(resumedMessages, snapshotBaseline, currentMessages)

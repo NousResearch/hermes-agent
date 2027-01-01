@@ -822,6 +822,60 @@ describe('ModelSettings provider switch', () => {
   })
 })
 
+describe('ModelSettings Refresh models', () => {
+  const catalog = (models: string[]) => ({
+    providers: [{ name: 'CommandCode', slug: 'commandcode', models, authenticated: true }]
+  })
+
+  it('lists models the provider reports now, in the open list, and leaves the pick alone', async () => {
+    getGlobalModelInfo.mockResolvedValue({ provider: 'commandcode', model: 'gpt-5.5' })
+    getGlobalModelOptions.mockImplementation(async (opts?: { refresh?: boolean }) =>
+      catalog(opts?.refresh ? ['gpt-5.5', 'meta/muse-ember-1.1'] : ['gpt-5.5'])
+    )
+
+    renderModelSettings()
+    const [, model] = await screen.findAllByRole('combobox')
+    fireEvent.click(model)
+    expect(screen.queryByRole('option', { name: 'meta/muse-ember-1.1' })).toBeNull()
+    fireEvent.click(await screen.findByRole('option', { name: 'Refresh models' }))
+
+    // No reopening: the refreshed models land in the list the user is looking at.
+    fireEvent.click(await screen.findByRole('option', { name: 'meta/muse-ember-1.1' }))
+    await waitFor(() => expect(screen.queryByRole('option', { name: 'Refresh models' })).toBeNull())
+    expect(screen.getAllByRole('combobox')[1].textContent).toContain('meta/muse-ember-1.1')
+    expect(setModelAssignment).not.toHaveBeenCalled()
+  })
+
+  it('keeps the refreshed list when a page read that started earlier answers last', async () => {
+    getGlobalModelInfo.mockResolvedValue({ provider: 'commandcode', model: 'gpt-5.5' })
+    let answerOld: (value: unknown) => void = () => undefined
+    let plainReads = 0
+    getGlobalModelOptions.mockImplementation(async (opts?: { refresh?: boolean }) => {
+      if (opts?.refresh) {
+        return catalog(['gpt-5.5', 'gpt-5.6', 'meta/muse-ember-1.1'])
+      }
+
+      plainReads += 1
+
+      // The read an Apply starts is the slow one.
+      return plainReads === 1 ? catalog(['gpt-5.5', 'gpt-5.6']) : new Promise(resolve => (answerOld = resolve))
+    })
+    setModelAssignment.mockResolvedValue({ ok: true, provider: 'commandcode', model: 'gpt-5.6' })
+
+    renderModelSettings()
+    fireEvent.click((await screen.findAllByRole('combobox'))[1])
+    fireEvent.click(await screen.findByRole('option', { name: 'gpt-5.6' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(plainReads).toBe(2))
+
+    fireEvent.click(screen.getAllByRole('combobox')[1])
+    fireEvent.click(await screen.findByRole('option', { name: 'Refresh models' }))
+    await screen.findByRole('option', { name: 'meta/muse-ember-1.1' })
+    await act(async () => answerOld(catalog(['gpt-5.5', 'gpt-5.6'])))
+    expect(screen.getByRole('option', { name: 'meta/muse-ember-1.1' })).toBeTruthy()
+  })
+})
+
 describe('ModelSettings MoA preset editor', () => {
   const moaConfig = () => ({
     default_preset: 'default',

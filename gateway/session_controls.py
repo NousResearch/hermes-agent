@@ -529,8 +529,13 @@ class AuthorityConnection:
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
         from gateway.drain_control import ws_method_refused_while_draining
         from tui_gateway.connection_capabilities import owner_draining
-        with owner_draining(bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))):
-            return await self._dispatch_checked(request, rid, method, params)
+        from gateway.early_attach import client_request
+        token = client_request.set(True)
+        try:
+            with owner_draining(bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))):
+                return await self._dispatch_checked(request, rid, method, params)
+        finally:
+            client_request.reset(token)
 
     async def _dispatch_checked(self, request, rid, method, params):
         from gateway.drain_control import ws_method_refused_while_draining

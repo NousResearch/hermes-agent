@@ -39,6 +39,8 @@ import {
   sessionReadOwnerPin
 } from './client'
 import { requireHistoryReads } from './history-reads'
+import { forgetLocateSupport } from './locate-sessions'
+import { withBooleanFlags } from './session-flags'
 
 const SESSION_LIST_REQUEST_TIMEOUT_MS = 60_000
 // The sidebar waits for this read: another machine gets the budget the merged list gives it.
@@ -255,6 +257,8 @@ export interface SidebarSessionSlice {
   errors?: Array<{ connection_id?: string; profile: string; error: string }>
   /** Saved gateways this slice holds no rows from (see `PaginatedSessions.uncovered_connections`). */
   uncovered_connections?: string[]
+  /** See `PaginatedSessions.unread_agents`. */
+  unread_agents?: PaginatedSessions['unread_agents']
   /** Chats per profile. When the answer spans machines, `agent_totals` has each machine's own (`''`:
    *  the one its untagged rows are from) and this adds up the names they share. */
   profile_totals?: Record<string, number>
@@ -317,6 +321,7 @@ const sidebarBatchEndpointMissing = new Set<string>()
 // A Settings apply can re-point a connection id at a different backend, so it
 // forgets every remembered capability and re-probes.
 export function resetSidebarBatchCapability() {
+  forgetLocateSupport()
   sidebarBatchEndpointMissing.clear()
 }
 
@@ -352,19 +357,22 @@ async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<S
       agent_totals: recents.agent_totals,
       sessions: recents.sessions,
       ...(recentsErrors.length ? { errors: recentsErrors } : {}),
-      ...(recents.uncovered_connections ? { uncovered_connections: recents.uncovered_connections } : {})
+      ...(recents.uncovered_connections ? { uncovered_connections: recents.uncovered_connections } : {}),
+      ...(recents.unread_agents ? { unread_agents: recents.unread_agents } : {})
     },
     cron: {
       sessions: cron.sessions,
       ...(cronErrors.length ? { errors: cronErrors } : {}),
-      ...(cron.uncovered_connections ? { uncovered_connections: cron.uncovered_connections } : {})
+      ...(cron.uncovered_connections ? { uncovered_connections: cron.uncovered_connections } : {}),
+      ...(cron.unread_agents ? { unread_agents: cron.unread_agents } : {})
     },
     messaging: {
       profile_totals: messaging.profile_totals,
       agent_totals: messaging.agent_totals,
       sessions: messaging.sessions,
       ...(messagingErrors.length ? { errors: messagingErrors } : {}),
-      ...(messaging.uncovered_connections ? { uncovered_connections: messaging.uncovered_connections } : {})
+      ...(messaging.uncovered_connections ? { uncovered_connections: messaging.uncovered_connections } : {}),
+      ...(messaging.unread_agents ? { unread_agents: messaging.unread_agents } : {})
     }
   }
 
@@ -745,15 +753,6 @@ export async function getSession(id: string, profile?: ProfileScope): Promise<Se
   })
 
   return withBooleanFlags(row)
-}
-
-/** This route answers its flags as SQLite's 0/1 where the lists answer booleans. Pin sync reads a
- *  `pinned` that is no boolean as "this gateway cannot say" and sent its own stale pin back, so an
- *  unpinned chat was pinned again by opening it (#169317). A flag the gateway left out stays out. */
-function withBooleanFlags(row: SessionInfo): SessionInfo {
-  const flags = (['archived', 'pinned'] as const).filter(flag => typeof row?.[flag] === 'number')
-
-  return flags.length ? { ...row, ...Object.fromEntries(flags.map(flag => [flag, Boolean(row[flag])])) } : row
 }
 
 // Reads another profile's transcript. For a remote profile Electron reroutes

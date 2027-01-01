@@ -57,8 +57,8 @@ function packageBasename(spec: string): string {
 // Shell-ish tokenizer: whitespace-split with single/double quotes. Backslashes
 // not followed by `"` are literal, so Windows separators survive; a run of them
 // before `"` collapses pairs (`\\` → `\`) like a POSIX double-quoted string, so
-// an odd leftover escapes the quote and an even run closes it. Null on an
-// unterminated quote.
+// an odd leftover escapes the quote and an even run closes it. A run before `${`
+// collapses too, except inside a Windows path. Null on an unterminated quote.
 function tokenize(line: string): null | string[] {
   const tokens: string[] = []
   let current = ''
@@ -86,6 +86,9 @@ function tokenize(line: string): null | string[] {
           quote = null
         }
 
+        i = end
+      } else if (line.startsWith('${', end) && !/(?:^|=)(?:[A-Za-z]:|\\\\)/.test(current)) {
+        current += '\\'.repeat(count >> 1) + '$'
         i = end
       } else {
         current += line.slice(i, end)

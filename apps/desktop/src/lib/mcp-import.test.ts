@@ -127,6 +127,34 @@ describe('parseMcpImport', () => {
       ])
     })
 
+    it('unescapes a backslash before ${TOKEN} in a quoted header', () => {
+      expect(
+        parseMcpImport('npx -y mcp-remote https://x.test --header "Authorization: Bearer \\${TOKEN}"')
+      ).toEqual([
+        {
+          config: {
+            args: ['-y', 'mcp-remote', 'https://x.test', '--header', 'Authorization: Bearer ${TOKEN}'],
+            command: 'npx'
+          },
+          name: 'remote'
+        }
+      ])
+    })
+
+    it('keeps the separator before ${VAR} in a quoted Windows path', () => {
+      expect(
+        parseMcpImport('npx -y @modelcontextprotocol/server-filesystem "C:\\Users\\${USERNAME}\\docs"')
+      ).toEqual([
+        {
+          config: {
+            args: ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\Users\\${USERNAME}\\docs'],
+            command: 'npx'
+          },
+          name: 'filesystem'
+        }
+      ])
+    })
+
     it('parses multiple command lines into multiple entries', () => {
       expect(parseMcpImport('uvx mcp-server-fetch\nnpx -y @modelcontextprotocol/server-memory')).toEqual([
         { config: { args: ['mcp-server-fetch'], command: 'uvx' }, name: 'fetch' },

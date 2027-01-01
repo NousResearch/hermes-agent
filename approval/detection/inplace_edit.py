@@ -15,7 +15,7 @@ sibling or the prose of an `ssh` payload therefore reads as what it is.
 Note it stays inside the dangerous (approvable) layer: nothing here is a hardline floor.
 """
 
-import enum
+import bisect
 import functools
 import posixpath
 import re
@@ -36,9 +36,10 @@ _SCRIPT_SOURCE_SHORT = {"sed": frozenset("ef"), "perl": frozenset("eE"), "ruby":
 # -I/-M/-m/-F, ruby's -I/-C/-E/-r/-F. A value is data, so it ends the flag cluster (`-Mfeature`,
 # `-I/tmp/dir` are not more flags).
 _VALUE_SHORT = {"sed": frozenset("l"), "perl": frozenset("IMmF"), "ruby": frozenset("ICEFr")}
-# perl's -0/-x and ruby's -K attach their value to the flag itself, so the cluster ends without
-# taking the next word (`perl -0 -i -pe` keeps -i a flag instead of reading it as the separator).
-_ATTACHED_VALUE_SHORT = {"perl": frozenset("0x"), "ruby": frozenset("K")}
+# perl's -x and ruby's -K attach their value to the flag itself, so the cluster ends there without
+# taking the next word (`ruby -K -i -pe` keeps -i a flag). perl's -0 also attaches, but only its octal
+# digits do, so the flag walk skips those and keeps reading the switches after them.
+_ATTACHED_VALUE_SHORT = {"perl": frozenset("x"), "ruby": frozenset("K")}
 _SCRIPT_SOURCE_LONG = frozenset({"--expression", "--file"})
 _IN_PLACE_EDITORS = frozenset(_SCRIPT_SOURCE_SHORT)
 # Commands that may run another shell command: `ssh host '<shell>'` is inspected the same way.
@@ -66,15 +67,6 @@ _QUOTES_RE = re.compile(r"['\"]")
 _IN_PLACE_FLAG_RE = re.compile(r"\b(?:sed|perl|ruby)\b[^\n;&|]{0,300}?(?:^|\s)-[^\s]*i\b")
 
 
-class _Pending(enum.Enum):
-    """No `cd` is waiting. A waiting one is a path, or None when its target cannot be resolved."""
-
-    NONE = enum.auto()
-
-
-_NO_PENDING = _Pending.NONE
-
-
 def _has_unbalanced_quote(text: str) -> bool:
     """A quote left open when the command ends, so the word walk cannot tell a command from prose."""
     state = None
@@ -84,44 +76,45 @@ def _has_unbalanced_quote(text: str) -> bool:
     return state is not None
 
 
-def _carry(
-    gap: str, scopes: list[str | None], pending: _Pending | str | None,
-) -> _Pending | str | None:
-    """Apply the shell syntax between two commands to the `cd` state; the new pending is returned.
-
-    A `cd` reaches the next command through `&&`, `;` and a newline, and keeps its directory across a
-    `||` (whose right side runs only when the `cd` failed, so the success path still moved). `|` and
-    `&` run what follows in another process, so they clear it. `(` opens a subshell that inherits the
-    directory its parent already reached and keeps its own `cd`s to itself; `)` gives the parent's
-    back. Only unquoted operators count: a `|` inside `FOO="|"` or `2>"/tmp/a|b"` is a word, and a
-    `&`/`|` of a redirection (`2>&1`, `&>/dev/null`, `>|foo`) is part of that word."""
+def _blocked(gap: str) -> bool:
+    """True when *gap* holds a pipe or a background operator, so the command after it runs in another
+    shell of its own. `&&` / `||` keep the next command here, and the `&`/`|` of a redirection
+    (`2>&1`, `&>/dev/null`, `>|foo`) is part of a word: a quoted one is skipped by the scan."""
     skip = -1
-    redirect_end = -1  # end of the last unquoted `<`/`>`, so its `&`/`|` reads as redirection
+    redirect_end = -1  # end of the last unquoted `<`/`>`, so its `&`/`|` reads as a redirection
     for kind, index, end, quote in _scan_shell(gap, subst="uq", brace=True, comments=True):
         if kind != "char" or quote is not None or index == skip:
             continue
         char = gap[index]
         if char in "<>":
             redirect_end = end
-            continue
-        if char == "&" and (redirect_end == index or gap.startswith(">", end)):
-            continue
-        if char == "|" and redirect_end == index:
-            continue
-        if char == "(":
-            if pending is not _NO_PENDING:  # the parent shell ran that `cd` before opening the group
-                scopes[-1], pending = pending, _NO_PENDING
-            scopes.append(scopes[-1])
-        elif char == ")":
-            if len(scopes) > 1:
-                scopes.pop()
-            pending = _NO_PENDING
+        elif char == "&" and (redirect_end == index or gap.startswith(">", end)):
+            pass  # `2>&1`, `&>`
+        elif char == "|" and redirect_end == index:
+            pass  # `>|`
         elif char in "|&":
-            repeated = gap.startswith(char * 2, index)
-            skip = index + 1 if repeated else skip
-            if not repeated:
-                pending = _NO_PENDING
-    return pending
+            if not gap.startswith(char * 2, index):
+                return True
+            # `&&`/`||` run the next command here; skip the second character of the pair.
+            skip = index + 1
+    return False
+
+
+def _carried(
+    chain: list[tuple[int, ...]], directories: dict[tuple[int, ...], str | None],
+    pending: dict[tuple[int, ...], str | None], blocked: bool,
+) -> str | None:
+    """The directory a command in this scope chain sees.
+
+    A `cd` the scope is about to reach wins over the directory the scope reached before it, and a
+    nested scope inherits the enclosing one's — so `cd X && (cmd)` reads X there while the subshell's
+    own `cd`s stay inside it. *blocked* (a pipe or background operator in between) drops the `cd`."""
+    for scope in chain:
+        if not blocked and scope in pending:
+            return pending[scope]
+        if scope in directories:
+            return directories[scope]
+    return None
 
 
 def _pipes_into(gap: str) -> bool:
@@ -180,18 +173,23 @@ def _resolve(word: str, cwd: str | None) -> str | None:
 def _protected_word(word: str, cwd: str | None) -> bool:
     """Whether an operand is the Hermes policy/credential path, or a word that can expand into it.
 
-    Two readings. The whole operand resolves `..` around an expansion away
-    (`$HERMES_HOME/$FOO/../config.yaml`); the part before the first expansion is split while the home
-    spelling is still folded and `..` is still literal, so a suffix cannot normalize the name into
-    another one (`config.yaml${u/../}`) and a suffix holding a slash (`${u/x/ }`) is left behind."""
-    if (path := _resolve(word, cwd)) is not None:
-        if _is_protected(_EXPANSION_TAIL_RE.split(path, maxsplit=1)[0]):
-            return True
+    The whole resolved path counts first, so a profile may be a glob
+    (`~/.hermes/profiles/*/config.yaml`) and an env file may carry one (`profiles/work*/.env`). Then
+    the part before an expansion: the name's own tail (a globbed profile as the directory, as in
+    `profiles/*/config.yaml*`) and the word's own tail (`${u/x/ }` holds a slash of its own) — split
+    while the home spelling is folded and `..` is still literal, so a suffix cannot normalize the
+    name into another one (`config.yaml${u/../}`)."""
+    if (path := _resolve(word, cwd)) is not None and _is_protected(path):
+        return True
     spelled = _spelled(word, cwd)
-    if spelled is None:
-        return False
+    if spelled is None:  # a relative operand whose directory is unknown: only its own prefix helps
+        prefix = _EXPANSION_TAIL_RE.split(word, maxsplit=1)[0]
+        return prefix != word and _is_protected(_resolve(prefix, cwd) or "")
+    directory, name = posixpath.split(spelled)
+    trimmed = _EXPANSION_TAIL_RE.split(name, maxsplit=1)[0]
     prefix = _EXPANSION_TAIL_RE.split(spelled, maxsplit=1)[0]
-    return prefix != spelled and _is_protected(posixpath.normpath(prefix))
+    return (trimmed != name and _is_protected(f"{directory}/{trimmed}")) or (
+        prefix != spelled and _is_protected(posixpath.normpath(prefix)))
 
 
 def _is_protected(path: str) -> bool:
@@ -274,17 +272,28 @@ def _file_operands(editor: str, args: list[str]) -> tuple[bool, list[str], list[
                 elif _is_in_place_long(editor, option):
                     in_place = True
                 continue
-            for position, char in enumerate(token[1:]):
+            cluster = token[1:]
+            position = 0
+            while position < len(cluster):
+                char = cluster[position]
                 if char == "i":
                     in_place = True  # -i[SUFFIX]: the rest of the token is the backup suffix
                     break
+                if char == "0" and editor == "perl":
+                    # perl's -0 takes only its own octal digits (`-0777pi`): they are the value, and the
+                    # switches after them still count.
+                    position += 1
+                    while position < len(cluster) and cluster[position] in "01234567":
+                        position += 1
+                    continue
                 if char in attached_only:
                     break
                 if char not in script_short and char not in value_short:
+                    position += 1
                     continue
                 if char in script_short:
                     script_seen = True
-                if position == len(token) - 2:  # the option ends the token: its value is the next word
+                if position == len(cluster) - 1:  # the option ends the token: its value is the next word
                     value, index = _option_value(args, index)
                     if char in script_short and value is not None:
                         programs.append(value)
@@ -355,37 +364,30 @@ class InPlaceHermesEditMatcher:
 
     def _walk(self, text: str, depth: int = 0) -> str | None:
         from approval.detection.patterns import (
-            _COMMAND_WRAPPER_WORDS, _deobfuscate_shell_word_for_detection,
+            _deobfuscate_shell_word_for_detection, _iter_shell_command_starts,
             _iter_shell_command_word_spans, _shell_command_segment, _shell_segment_tokens,
         )
+        from approval.detection.self_repo_guard import _scope_keys
 
-        scopes: list[str | None] = [None]  # the directory of each open shell scope, outermost first
-        pending: _Pending | str | None = _NO_PENDING
-        previous_end = 0
-        substitutions: list[int] = []  # ends of the command substitutions currently open
+        starts = sorted(set(_iter_shell_command_starts(text)))
+        scopes = _scope_keys(text, starts)  # each command start -> its enclosing `(`/`$(`/backtick
+        directories: dict[tuple[int, ...], str | None] = {(): None}  # what each shell scope reached
+        pending: dict[tuple[int, ...], str | None] = {}  # the `cd` its next command will see
+        last_end: dict[tuple[int, ...], int] = {}  # end of the last command read in that scope
         for word_start, word_end, word in _iter_shell_command_word_spans(text):
-            while substitutions and word_start >= substitutions[-1]:
-                substitutions.pop()  # its `$(...)` ended: this shell's own directory is back
-                if len(scopes) > 1:
-                    scopes.pop()
-                pending = _NO_PENDING
-            gap = text[previous_end:word_start]
-            pending = _carry(gap, scopes, pending)
-            if pending is not _NO_PENDING:
-                scopes[-1], pending = pending, _NO_PENDING
+            scope = scopes[starts[max(0, bisect.bisect_right(starts, word_start) - 1)]]
+            chain = [scope[:depth_] for depth_ in range(len(scope), -1, -1)]
+            gap = text[max(last_end.get(key, 0) for key in chain):word_start]
+            blocked = _blocked(gap)
+            for key in chain:
+                last_end[key] = word_end
+            if blocked:
+                pending.pop(scope, None)
+            directory = _carried(chain, directories, pending, blocked)
+            directories[scope] = directory
+            pending.pop(scope, None)
             segment = _shell_command_segment(text, word_start)
-            deobfuscated = _deobfuscate_shell_word_for_detection(word)
-            if _basename(deobfuscated) in _COMMAND_WRAPPER_WORDS:
-                # A wrapper's segment spans the program after it (`builtin cd X`): that word bounds it.
-                continue
-            if word_start < previous_end and (not substitutions or substitutions[-1] != previous_end):
-                # A word inside the segment just read runs in its own subshell — `echo $(cd X && ...)`
-                # reads X there — while its `cd` cannot move the shell around it.
-                substitutions.append(previous_end)
-                scopes.append(scopes[-1])
-                pending = _NO_PENDING
-            previous_end = max(previous_end, word_start + len(segment))
-            name = _command_name(deobfuscated)
+            name = _command_name(_deobfuscate_shell_word_for_detection(word))
             if name is None:
                 continue
             tokens = _shell_segment_tokens(segment, 0)
@@ -393,13 +395,14 @@ class InPlaceHermesEditMatcher:
                 if name in _IN_PLACE_EDITORS and _protected_path_re().search(segment):
                     return segment
             elif name == "cd":
-                # A `cd` piped or backgrounded from another process (`ls | cd X`) never moves this shell.
+                # A `cd` piped from another process (`ls | cd X`) never moves this shell; one that is
+                # merely backgrounded (`cd X &`) still ran here, and the operator after it decides.
                 if not _pipes_into(gap):
-                    pending = _cd_target(tokens[1:], scopes[-1])
+                    pending[scope] = _cd_target(tokens[1:], directory)
             elif name == "ssh":
                 if (hit := self._remote_hit(_shell_command_segment(text, word_end), depth)) is not None:
                     return hit
-            elif (hit := _editor_hit(name, tokens[1:], scopes[-1])) is not None:
+            elif (hit := _editor_hit(name, tokens[1:], directory)) is not None:
                 return hit
         return None
 

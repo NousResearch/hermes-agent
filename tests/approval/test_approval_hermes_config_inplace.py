@@ -191,12 +191,45 @@ def test_a_shell_scope_that_reaches_the_editor_keeps_its_directory(command):
 
 
 @pytest.mark.parametrize("command", [
-    # A `cd` inside a command substitution stays in that subshell (`echo $(cd /tmp)`).
+    # A `cd` inside a command substitution is the subshell's: it is neither the outer shell's nor a
+    # sibling substitution's.
     "echo $(cd /tmp) && sed -i 's/a/b/' config.yaml",
     "echo $(cd /tmp && sed -i 's/a/b/' notes.txt)",
+    "echo $(cd ~/.hermes) $(sed -i s/a/b/ config.yaml)",
 ])
-def test_a_cd_inside_a_substitution_does_not_move_the_outer_shell(command):
+def test_a_cd_inside_a_substitution_does_not_move_another_shell(command):
     assert _hit(command) is None, command
+
+
+@pytest.mark.parametrize("command", [
+    # Each `$(...)` is its own shell: a `cd` in one is not the sibling's, and the outer shell's
+    # directory is what a sibling substitution inherits.
+    "cd ~/.hermes && echo $(cd /tmp) $(sed -i s/a/b/ config.yaml)",
+    # A `(...)` group inside a substitution is deeper still, and the substitution keeps its own `cd`.
+    "echo $(cd ~/.hermes && (cd /tmp) && sed -i s/a/b/ config.yaml)",
+    "echo $(cd ~/.hermes && echo $(cd /tmp) && sed -i s/a/b/ config.yaml)",
+    # A group inside a group, with the `cd` at the outer level — and a wrapper word after the inner
+    # group, whose own command must not pop the outer group twice.
+    "(cd ~/.hermes && (sleep 1) && sed -i 's/a/b/' config.yaml)",
+    "(cd ~/.hermes && (true) && sudo sed -i 's/a/b/' config.yaml)",
+])
+def test_each_shell_scope_keeps_its_own_directory(command):
+    assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
+    # A relative operand after the `cd`, expanded in place.
+    "cd ~/.hermes && sed -i s/a/b/ config.yaml${u}",
+    # A globbed profile, and a glob on the file name after a globbed profile.
+    "sed -i s/a/b/ ~/.hermes/profiles/*/config.yaml",
+    "sed -i s/a/b/ ~/.hermes/profiles/work*/.env",
+    "sed -i s/a/b/ '~/.hermes/profiles/*/config.yaml*'",
+    # perl's -0 takes its octal digits and keeps reading the switch cluster.
+    "perl -0pi fix.pl ~/.hermes/config.yaml",
+    "perl -0777pi fix.pl ~/.hermes/config.yaml",
+])
+def test_globs_expansions_and_perl_record_separators_still_name_the_file(command):
+    assert _hit(command) == DESCRIPTION, command
 
 
 @pytest.mark.parametrize("command", [

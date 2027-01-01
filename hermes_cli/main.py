@@ -684,6 +684,7 @@ from hermes_cli.main_web_build import (  # frozen updater surface: update_cmd*.p
     _record_bytecode_fingerprint,
     _run_npm_install_deterministic,
 )
+from hermes_cli.gateway_chat_startup import _confirm_startup_expensive_model_override
 from hermes_cli.main_tui_launch import (
     _bypass_chat_launch,
     _launch_tui,
@@ -954,88 +955,37 @@ def _has_any_provider_configured(*, strict_profile_scope: bool = False) -> bool:
     return False
 
 
-def _confirm_startup_expensive_model_override(args) -> None:
-    """Guard startup -m/--provider overrides before the first API call."""
-    explicit_model = (getattr(args, "model", None) or "").strip()
-    explicit_provider = (getattr(args, "provider", None) or "").strip()
-    if not explicit_model and not explicit_provider:
-        return
+_PLUGIN_SECRET_SOURCES_ENSURED = False
 
+
+def _ensure_plugin_secret_sources() -> bool:
+    """Pull plugin-backed secret sources (Proton Pass, 1Password, …) into the env.
+
+    Plugin secret sources register only during plugin discovery. For chat turns the gateway
+    owns discovery (this client leaves it alone), and ``hermes model`` / ``hermes setup``
+    never run it — so the import-time ``load_hermes_dotenv()`` saw no external sources and a
+    key held only in a plugin-backed vault read as unset at the CLI's credential checks ("No
+    … API key configured" in the picker, "No usable credentials found for provider …" in
+    chat) while the gateway resolved it fine.
+
+    Call this only where a credential check came up empty — never before a bypass launch
+    (``--safe-mode`` / ``--ignore-user-config``, including their env opt-ins; see
+    ``bypass_launch``). Discovery re-pulls the external secret sources into the env
+    (``PluginManager._refresh_secret_sources_after_discovery``); it runs at most once per
+    process and never raises. Returns True when discovery ran.
+    """
+    global _PLUGIN_SECRET_SOURCES_ENSURED
+    if _PLUGIN_SECRET_SOURCES_ENSURED:
+        return False
+    _PLUGIN_SECRET_SOURCES_ENSURED = True
     try:
-        from hermes_cli.cli_typeahead import ask_startup_question
-        from hermes_cli.config import load_config
-        from hermes_cli.model_selection_guards import combined_message, selection_warnings
-    except Exception as exc:
-        logger.warning("startup model cost guard unavailable: %s", exc)
-        return
+        from hermes_cli.plugins import discover_plugins
 
-    try:
-        config = load_config()
-    except Exception as exc:
-        logger.warning("startup model cost guard could not load config: %s", exc)
-        config = {}
-    _dict = lambda v: v if isinstance(v, dict) else {}
-    config = _dict(config)
-    model_cfg = _dict(config.get("model"))
-    security_cfg = _dict(config.get("security"))
-
-    model = explicit_model or (model_cfg.get("default") or "").strip()
-    if not model:
-        return
-    provider = (explicit_provider or model_cfg.get("provider") or "").strip()
-    try:
-        # Unified registry: cost guard + id-keyed guards (e.g. the
-        # data-training-tier warning) all fire at startup too.
-        warnings = selection_warnings(
-            model,
-            provider=provider,
-            base_url=(model_cfg.get("base_url") or ""),
-            api_key=(model_cfg.get("api_key") or ""),
-        )
-    except Exception as exc:
-        logger.warning("startup model cost guard failed for %s/%s: %s", provider, model, exc)
-        return
-    if not warnings:
-        return
-
-    # Intentionally independent of --yolo / --accept-hooks: those approve local
-    # command risk, not paid aggregator spend or a surprising provider route.
-    is_interactive = sys.stdin.isatty()
-    if not is_interactive and security_cfg.get("allow_data_training_tiers_noninteractive") is True:
-        acknowledged = [w for w in warnings if w.kind == "data_policy"]
-        if acknowledged:
-            sys.stderr.write(combined_message(acknowledged) + "\n")
-            sys.stderr.write(
-                "Proceeding in non-interactive mode because "
-                "security.allow_data_training_tiers_noninteractive is true.\n"
-            )
-            warnings = [w for w in warnings if w.kind != "data_policy"]
-            if not warnings:
-                return
-
-    message = combined_message(warnings)
-    if not is_interactive:
-        sys.stderr.write(message + "\n")
-        if any(warning.kind == "data_policy" for warning in warnings):
-            sys.stderr.write(
-                "To acknowledge data-training tiers for unattended runs, set "
-                "security.allow_data_training_tiers_noninteractive to true "
-                "in config.yaml.\n"
-            )
-        sys.stderr.write(
-            "Refusing this startup model override in non-interactive mode. "
-            "Run interactively and confirm if you intend to use it.\n"
-        )
-        raise SystemExit(1)
-
-    sys.stderr.write(message + "\n")
-    try:
-        reply = ask_startup_question("Use this model for this invocation? [y/N] ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        reply = ""
-    if reply not in {"y", "yes"}:
-        sys.stderr.write("Model override cancelled.\n")
-        raise SystemExit(1)
+        discover_plugins()
+        return True
+    except Exception:
+        logger.debug("plugin secret-source discovery failed at credential check", exc_info=True)
+        return False
 
 
 def _resolve_workspace_key() -> Optional[str]:
@@ -1412,6 +1362,16 @@ def cmd_chat(args):
     # The TUI owns its first-run state: it renders "Setup Required" with in-place /setup.
     # The classic prompt only fronts the classic CLI.
     provider_configured = _has_any_provider_configured()
+    if not provider_configured:
+        # A provider key held only in a plugin-backed secret source (Proton Pass, 1Password,
+        # …) registers at plugin discovery, which this client leaves to the gateway — so the
+        # check above read it as unset and a configured classic chat dropped into first-run
+        # setup. Discover once here and re-check. A bypass launch (safe-mode /
+        # ignore-user-config, including the env opt-ins) must not discover or read secrets.
+        from hermes_cli.gateway_chat import bypass_launch
+
+        if not bypass_launch(args) and _ensure_plugin_secret_sources():
+            provider_configured = _has_any_provider_configured()
     if not use_tui and not provider_configured and not user_config_ignored() and not _first_run_setup_guard(args):
         return
 
@@ -1700,6 +1660,12 @@ def select_provider_and_model(args=None):
     persistence.
     """
     from hermes_cli.config import load_config
+
+    # Plugin secret sources (Proton Pass, 1Password, …) register during plugin discovery,
+    # which neither `hermes model` nor the setup wizard ever runs — without this the
+    # credential checks below ("configured ✓ (from Proton Pass)" vs "No … API key
+    # configured") read a vault-held key as unset. Nothing here bypasses user config.
+    _ensure_plugin_secret_sources()
 
     config = load_config()
     model_cfg = config.get("model")

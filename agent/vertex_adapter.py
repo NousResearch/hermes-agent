@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from concurrent.futures import Future
@@ -63,11 +64,16 @@ _exchanges_lock = threading.Lock()
 
 
 def _vertex_config() -> dict:
-    """Return the ``vertex:`` section of config.yaml, or {} on any failure."""
+    """Only an explicit resolver snapshot overrides the profile's Vertex settings.
+
+    A following chat refreshes its model but not the ``vertex:`` section of its launch policy.
+    """
     try:
         from hermes_cli.config import load_config
+        from hermes_cli.runtime_provider import _EXPLICIT_RUNTIME_CONFIG
 
-        section = load_config().get("vertex")
+        snapshot = _EXPLICIT_RUNTIME_CONFIG.get()
+        section = (load_config() if snapshot is None else snapshot).get("vertex")
         return section if isinstance(section, dict) else {}
     except Exception:
         return {}
@@ -242,6 +248,15 @@ def build_vertex_base_url(project_id: str, region: str = DEFAULT_REGION) -> str:
     """OpenAI-compatible Vertex base URL; ``global`` uses the bare host (Gemini 3.x preview is global-only)."""
     host = "aiplatform.googleapis.com" if region == "global" else f"{region}-aiplatform.googleapis.com"
     return f"https://{host}/v1beta1/projects/{project_id}/locations/{region}/endpoints/openapi"
+
+
+def is_vertex_oauth_endpoint(base_url: str) -> bool:
+    """Only refresh a route matching the adapter's own HTTPS host and project/region path."""
+    if not isinstance(base_url, str):
+        return False
+    url = base_url.rstrip("/")
+    match = re.search(r"/projects/([a-zA-Z0-9][a-zA-Z0-9.:-]*)/locations/([a-z0-9-]+)/", url)
+    return bool(match and url == build_vertex_base_url(match[1], match[2]))
 
 
 def get_vertex_config(

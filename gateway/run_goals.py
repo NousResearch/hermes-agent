@@ -585,7 +585,9 @@ class GatewayGoalsMixin:
         # released with no text, so a --until judge never grades it. Nor is a cut-off turn's fragment, or a
         # turn the user stopped: its text is the interruption notice, so judging it re-admitted the
         # continuation the user had just cancelled.
-        no_evidence = setup_ended or self._turn_failed()
+        from gateway.session_compression_pause import is_paused
+        no_evidence = (setup_ended or self._turn_failed() or is_paused(session_entry)
+                       or getattr(event, "_compression_paused", False) is True)
         # The turn's tick claim; an unnamed internal wake (no message id) is None and may complete the
         # tick, any other turn ("") never does while a claim is held. A slash tick's turn carries an empty
         # claim: it was completed at dispatch.

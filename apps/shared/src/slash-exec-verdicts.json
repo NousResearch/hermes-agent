@@ -28,6 +28,7 @@
   "/diff": true,
   "/discard": false,
   "/exit": false,
+  "/fallback": false,
   "/fast": true,
   "/footer": true,
   "/fork": false,

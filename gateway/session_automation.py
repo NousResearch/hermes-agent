@@ -944,7 +944,7 @@ def _local_owner(authority, session_key):
     return None
 
 
-async def _reset_and_retarget_local(authority, runner, session_key, old_session_id, owner):
+async def _reset_and_retarget_local(authority, runner, session_key, old_session_id, owner, transition=None):
     """A LOCAL route (the Bot Chat ``hermes peer dm`` lands in) keeps its FIFO owner across the
     reset, so nothing moves between FIFOs. Its queued automation rows (a DM that arrived while the
     exhausted turn ran) still name the pre-reset transcript and are retargeted at the fresh one,
@@ -956,7 +956,7 @@ async def _reset_and_retarget_local(authority, runner, session_key, old_session_
 
     def rotate_and_retarget():
         old_targets = store.lineage.lineage(old_session_id) or [old_session_id]
-        entry = runner.session_store.reset_session(session_key)
+        entry = transition() if transition is not None else runner.session_store.reset_session(session_key)
         if entry is None or entry.session_id in old_targets:
             return entry, []
         return entry, store.admissions.retarget_local_automation(
@@ -970,7 +970,7 @@ async def _reset_and_retarget_local(authority, runner, session_key, old_session_
     return entry
 
 
-async def reset_and_rehome_messages(runner, session_key, old_session_id):
+async def reset_and_rehome_messages(runner, session_key, old_session_id, *, transition=None, rollback=None):
     """The compression-exhaustion auto-reset: rotate the route to a fresh session and move the old
     owner's still-queued native ``messaging:*`` rows onto it, same order and request ids. Left
     behind they pause the old FIFO (``admission_conflict``) and never run, while a later message
@@ -991,11 +991,12 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
     live = authority.sessions.get(old.session_id) if old and old_session_id else None
     local = _local_owner(authority, session_key) if authority else None
     if local is not None:
-        return await _reset_and_retarget_local(authority, runner, session_key, old_session_id, local), lambda: None
+        return await _reset_and_retarget_local(authority, runner, session_key, old_session_id, local, transition), lambda: None
     if old is None or live is None:
-        return await runner.async_session_store.reset_session(session_key), lambda: None
+        entry = (await asyncio.to_thread(transition) if transition is not None
+                 else await runner.async_session_store.reset_session(session_key))
+        return entry, lambda: None
     source_id, source_held = old.session_id, live.held_requests
-    import asyncio
     from gateway.session_authority import LiveSession
     from gateway.session_runtime_workers import tracked_write
     from persistence.conversation.sessions import NewSession
@@ -1008,7 +1009,9 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
 
     def rotate_and_move():
         moving.update((row.admission_id, row.request_id) for row in store.admissions.list(session_id=source_id))
-        entry = runner.session_store.reset_session(session_key)
+        from gateway.session_compression_pause import is_paused
+        departed = runner.session_store.lookup_by_session_key(session_key) if transition is not None else None
+        entry = transition() if transition is not None else runner.session_store.reset_session(session_key)
         if entry is None:
             return None, None, []
         new = SessionRef(authority.profile_id, authority.logical_owner(entry.session_id))
@@ -1018,9 +1021,20 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
             store.sessions.create(NewSession(session_id=new.session_id, source=chat_source.platform.value))
         # An admission that reserved the old route before this rotation commits after it.
         authority.rotated_owners[old.session_id] = session_key
-        return entry, new, store.admissions.rehome_queued(
-            epoch=authority.epoch, old_session_id=old.session_id,
-            new_session_id=new.session_id, principal_prefix='messaging:')
+        try:
+            moved = store.admissions.rehome_queued(
+                epoch=authority.epoch, old_session_id=old.session_id,
+                new_session_id=new.session_id, principal_prefix='messaging:')
+        except Exception:
+            if rollback is not None or is_paused(departed):
+                # A topic switch must roll back its binding and route together.
+                if rollback is not None:
+                    rollback()
+                else:
+                    runner.session_store.restore_route(departed, expected_session_id=entry.session_id)
+                authority.rotated_owners.pop(old.session_id, None)
+            raise
+        return entry, new, moved
 
     async def fence(result):
         # In the write's own task step, before any later ordered admission schedules the fresh FIFO.

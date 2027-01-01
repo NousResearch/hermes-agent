@@ -10,6 +10,8 @@ import asyncio
 import logging
 import weakref
 
+from gateway.session_compression_pause import adapter_paused
+
 logger = logging.getLogger(__name__)
 
 # Command guard -> the guard it replaced (kept while anything still refers to it), and the commands
@@ -54,7 +56,10 @@ async def dispatch_active_session_command(adapter, event, session_key: str, cmd:
     try:
         await adapter._dispatch_inline_reply(event, log_cmd=cmd)
         if adapter._authorization_check is None or getattr(event, "_interrupt_accepted", False) is True:
-            adapter._discard_text_debounce(session_key)  # adapter-held media too (Telegram, #81370)
+            if getattr(event, "_compression_recovered", False) and held is not None:
+                adapter._text_debounce_store()[session_key] = held
+            elif not getattr(event, "_compression_recovered", False):
+                adapter._discard_text_debounce(session_key)  # adapter-held media too (Telegram, #81370)
             await adapter.cancel_session_processing(session_key, release_guard=False, discard_pending=False)
             cancelled = True
     finally:
@@ -73,12 +78,15 @@ async def _restore_after_refused_command(adapter, session_key, command_guard, cu
     so it runs now instead of waiting in the pending slot for the next stale-lock heal to drop it."""
     if held is not None:
         adapter._text_debounce_store()[session_key] = held
+    paused = adapter_paused(adapter, session_key)
     if adapter._active_sessions.get(session_key) is not command_guard:
-        await adapter._flush_text_debounce_now(session_key)  # a newer owner took the session; it drains
+        if not paused:
+            await adapter._flush_text_debounce_now(session_key)  # a newer owner took the session; it drains
         return
     if (current_guard is not None and session_key in adapter._session_tasks
             and not adapter._session_task_is_stale(session_key)):
         adapter._active_sessions[session_key] = current_guard
-        await adapter._flush_text_debounce_now(session_key)
+        if not paused:
+            await adapter._flush_text_debounce_now(session_key)
         return
     await adapter._drain_pending_after_session_command(session_key, command_guard)

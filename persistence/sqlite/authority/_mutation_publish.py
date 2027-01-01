@@ -53,6 +53,16 @@ def compress_in_transaction(holder, conn, session_id, payload, prepared, display
     # obligations on this exact connection. No separate transaction runs. Compaction is always in place.
     archive_on_connection(holder, conn, target, prepared['messages'], display_check=display_check,
                           model_config_patch=_retired_thinking_patch(conn, target, prepared))
+    # Release the pause with the archive and receipt, even if runtime publication is interrupted.
+    # Only the validated local route still naming this target can be recovered by this mutation.
+    from ..conversation._store.local import POLICY_PREFIX
+    conn.execute("UPDATE gateway_routing SET entry_json=json_remove(entry_json, '$.metadata.compression_paused') "
+                 "WHERE session_key=? AND json_extract(entry_json, '$.session_id')=? "
+                 "AND json_extract(entry_json, '$.metadata.compression_paused')=1",
+                 (snapshot['receipt']['route'], target))
+    conn.execute("UPDATE state_meta SET value=json_remove(value, '$.entry.metadata.compression_paused') "
+                 "WHERE key=? AND json_extract(value, '$.entry.metadata.compression_paused')=1",
+                 (POLICY_PREFIX + session_id,))
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
     generation = conn.execute('SELECT runtime_generation FROM sessions WHERE id=?', (session_id,)).fetchone()[0]
     return {session_id, target}, {'target_session_id': target, 'previous_target_session_id': target,

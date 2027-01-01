@@ -41,7 +41,7 @@ TASK = "voice_chat"
 _EXTRA_FIELDS = (
     "_fallback_activated", "_fallback_index", "_provider_fallback_active", "_provider_fallback_route",
     "_rate_limit_backoff_count", "_credential_pool", "_credential_pool_entry_id", "_config_context_length",
-    "_fallback_reasoning",
+    "_fallback_reasoning", "_active_fallback_service_tier_override",
     *ROUTE_VERDICT_FIELDS,
 )
 
@@ -372,6 +372,8 @@ def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_pr
             return agent._cached_system_prompt or system_prompt
         if (choice := getattr(agent, "_route_pool_choice", None)) is not None:
             choice.commit()  # the voice model takes the turn: its pool key is now in use
+        # The voice model is its own route, not a fallback entry: no fallback tier policy applies.
+        agent._active_fallback_service_tier_override = None
         from agent.chat_completion_helpers import rewrite_prompt_model_identity
         rewrite_prompt_model_identity(agent, agent.model, agent.provider)
         agent._turn_route_task = TASK

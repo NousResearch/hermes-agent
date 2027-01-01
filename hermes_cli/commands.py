@@ -91,6 +91,8 @@ VALID_BUSY_POLICIES: frozenset[str] = frozenset({"dispatch", "reject", "interrup
 
 COMMAND_REGISTRY: list[CommandDef] = [
     # Session
+    CommandDef("fallback", "Use the first fallback provider for this conversation", "Session",
+               args_hint="[on|off|status]", gateway_only=True, busy_policy="reject", desktop="messaging"),
     CommandDef("start", "Acknowledge platform start pings without a reply", "Session",
                gateway_only=True, busy_policy="dispatch", busy_handler="start", desktop="messaging"),
     CommandDef("new", "Start a new session (fresh session ID + history)", "Session",

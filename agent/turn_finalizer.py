@@ -17,6 +17,7 @@ from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
 from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
+from agent.fallback_policy import apply_fallback_service_tier_override
 from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
@@ -891,9 +892,12 @@ def finalize_turn(
             if _compressor_prompt_tokens > 0 else _compressor_prompt_tokens
         ) or 0,
         **{key: getattr(agent, f"session_{key}") for key in _SESSION_COST_KEYS},
-        # Requested service tier, for billing audits (`hermes -z --usage-file`).
+        # Requested service tier, for billing audits (`hermes -z --usage-file`): the extra_body hint
+        # as the active route sends it (a `service_tier_override: normal` fallback sends none).
         "service_tier": (
-            (getattr(agent, "request_overrides", {}) or {}).get("extra_body") or {}
+            apply_fallback_service_tier_override(
+                getattr(agent, "request_overrides", None), getattr(agent, "_active_fallback_service_tier_override", None),
+            ).get("extra_body") or {}
         ).get("service_tier"),
         "session_id": agent.session_id,
     }

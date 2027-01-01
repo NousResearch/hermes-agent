@@ -315,11 +315,14 @@ def _auxiliary_picks_pool_key(provider: str, rt: dict[str, Any]) -> bool:
     return bases - {""} <= {base}  # rows that all lack a URL serve whatever the resolver resolved
 
 
-def _call_runtime(runtime: dict[str, Any]) -> dict[str, Any]:
+def _call_runtime(runtime: dict[str, Any], agent: Any = None) -> dict[str, Any]:
     """``call_llm`` kwargs of a slot runtime. A pool-picked key is left out so the auxiliary layer
     selects it per call: the cached snapshot outlives a rotation by another process, and a pinned
     key would also pin every retry after the auxiliary ladder rotated the pool. The snapshot keeps
     the key for metadata lookups (pricing, context length)."""
+    # Keep the virtual route's policy out of cached slot defaults and the provider body.
+    if getattr(agent, "_active_fallback_service_tier_override", None) == "normal":
+        runtime = {**runtime, "fallback_service_tier_override": "normal"}
     if not runtime.get(_POOL_OWNED_KEY):
         return runtime
     return {k: v for k, v in runtime.items() if k not in ("api_key", _POOL_OWNED_KEY)}
@@ -498,7 +501,7 @@ def _run_reference(
                     task="moa_reference", messages=trimmed, temperature=temperature,
                     max_tokens=max_tokens,
                     timeout=reference_timeout, reasoning_config=_slot_reasoning_config(slot),
-                    extra_headers=initiator_headers, **_call_runtime(runtime),
+                    extra_headers=initiator_headers, **_call_runtime(runtime, agent),
                 )
         else:
             response = call_llm(
@@ -1262,7 +1265,7 @@ class MoAChatCompletions:
         aggregator = prepared["aggregator"]
         if aggregator.get("provider") == "moa":
             raise RuntimeError("MoA aggregator cannot be another MoA preset")
-        agg_runtime = _slot_runtime(aggregator)
+        agg_runtime = dict(_slot_runtime(aggregator))  # popping extra_body must not change the cached slot
         agg_messages, tools = self._plan_aggregator_cache(
             prepared["messages"], api_kwargs.get("tools"), prepared.get("guidance"), agg_runtime
         )
@@ -1296,7 +1299,7 @@ class MoAChatCompletions:
             call_llm, task="moa_aggregator", temperature=prepared["aggregator_temperature"],
             max_tokens=api_kwargs.get("max_tokens"), tools=tools, extra_body=agg_extra_body,
             reasoning_config=_aggregator_reasoning_config(aggregator),  # same policy as direct create()
-            **stream_kwargs, **_call_runtime(agg_runtime),
+            **stream_kwargs, **_call_runtime(agg_runtime, getattr(self, "_agent", None)),
         )
         self.last_aggregator_attempt = attempt_facts({"messages": agg_messages, "tools": tools, "extra_body": agg_extra_body})
         try:

@@ -43,6 +43,7 @@ from gateway.run_turn_setup_guard import (
     pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.session_compression_pause import gate_message, route_paused
 from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
@@ -681,18 +682,23 @@ class GatewayInboundMixin(
         """A /stop, /new or /reset past the slash-access gate (and idle, command hooks): the text or media
         burst the receiving adapter still holds is the old chat's, so it never becomes a turn after
         the command (#81370). A refused or hook-denied command leaves the caller's input alone."""
+        if route_paused(self.session_store, self._session_key_for_source(event.source)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return
         if (adapter := self._intake_adapter_for(event.source)) is not None:
             adapter._discard_text_debounce(adapter._event_session_key(event))
 
-    async def _hm_stop_owner_turn(self, _quick_key: str, *, arrival: Optional[int] = None) -> None:
+    async def _hm_stop_owner_turn(self, _quick_key: str, *, arrival: Optional[int] = None,
+                                  departed_id: Optional[str] = None) -> None:
         """Messaging /stop and /new (busy, idle or confirmed) act on the authority's turn, as main
         cancelled the adapter task that ran it and dropped its pending slot. Cancels the still-queued
         ``messaging:*`` rows and their goal reminders first (other automation, LOCAL/API input
         and ``unknown`` rows are untouched; settled silently, no pause notice), then interrupts the
         claimed generation: a turn still constructing its agent latches the Stop for adopt_agent."""
         from gateway.session_authorities import active_authority
+        if route_paused(self.session_store, _quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return
         authority = active_authority(self)
-        sid = authority.logical_owner(self.session_store.peek_session_id(_quick_key)) if authority else None
+        sid = authority.logical_owner(departed_id or self.session_store.peek_session_id(_quick_key)) if authority else None
         if not sid or sid not in authority.sessions:
             if authority is not None:
                 # The chat's first input, and a command's turn, not committed yet never commit.
@@ -1376,23 +1382,17 @@ class GatewayInboundMixin(
         if not is_internal:
             from hermes_cli.observability.shared_metrics_events import record_gateway_slash_command
             record_gateway_slash_command(event)
-        # TERMINAL-DECLINE LATCH TEARDOWN. Deliberately placed AFTER admission,
-        # not on the adapter's raw inbound: profile routing, the ignored-channel
-        # guard, plugin hooks and user authorization all reject events above,
-        # and a rejected event must not be able to clear a refusal belonging to
-        # an active turn. This is also the single entry point every lane shares
-        # — Discord interaction passthrough builds its own MessageEvent and
-        # calls handle_message directly, so a teardown on the relay's inbound
-        # handler left those turns muted.
-
-        _paused_notice = self._hm_estop_gate(event, source, is_internal)
-        if _paused_notice is not None:
-            return _paused_notice
-
-        _quick_key = self._session_key_for_source(source)
+        # Only admitted events may tear down a terminal-decline latch or change a route.
+        from gateway.session_fallback import admission_gate
+        source, _quick_key, notice = await admission_gate(self, event, source, is_internal)
+        if notice is not None:
+            return notice
+        # A typed answer to /new is a control reply, not another turn on the paused route.
         _answered, _reply = await self._hm_pre_turn_intercepts(event, source, _quick_key, is_internal)
         if _answered:
             return _reply
+        if (notice := await gate_message(self, event, source, _quick_key)) is not None:
+            return notice
 
         _owned, _authority_reply = await self._hm_authority_admission(event, source, _quick_key, is_internal)
         if _owned:
@@ -1578,12 +1578,15 @@ class GatewayInboundMixin(
         )
         # Vision enrichment runs before AIAgent.run_conversation(), so bind this session's resolved
         # runtime explicitly rather than consulting process-global compatibility mirrors.
+        from gateway.run_manual_fallback import ManualFallbackUnavailable
         vision_runtime = None
         try:
             turn_model, runtime_kwargs = self._resolve_session_agent_runtime(
                 source=source, session_key=session_key,
             )
             vision_runtime = {**(runtime_kwargs or {}), "model": turn_model}
+        except ManualFallbackUnavailable:
+            raise
         except Exception:
             logger.debug("vision enrichment: session runtime resolution failed", exc_info=True)
 

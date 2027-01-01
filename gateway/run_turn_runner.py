@@ -262,7 +262,10 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
     from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE, CLI_LOGIN_REFUSAL_CODES
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     from persistence.core.errors import AuthorityRefusal
+    from gateway.run_manual_fallback import ManualFallbackUnavailable, UNAVAILABLE
     auth_permanent = FailoverReason.auth_permanent.value
+    if isinstance(exc, ManualFallbackUnavailable):
+        return UNAVAILABLE, auth_permanent, False
     if isinstance(exc, LocalRuntimeUnavailableError):
         # The chosen model is configured; its local server is down. Not a credential verdict, so
         # the client must not offer "Update API key" or sign-in: the sentence names the fix.
@@ -1760,6 +1763,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         )
         turn_trace_span("agent_build", _build_started, agent="cached" if reused_cached_agent else "built")
         turn_trace_mark("agent_ready")
+        agent._manual_fallback_index = turn_route.get("manual_fallback_index")
         agent._pre_agent_fallback = bool(pending_fallback_notice)
         agent._pre_agent_primary_route = primary_route
         # The displaced agent already announced this very fallback in-run: say it once.

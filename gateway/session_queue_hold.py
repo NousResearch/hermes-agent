@@ -203,7 +203,14 @@ async def drain_holds_head(authority, ref, live, first):
     would refuse ``queue_held``."""
     if first is not None and not live.hold_version:
         await restore(authority, ref, live)
-    return holds_head(live, first)
+    return drain_still_held(authority, live, first)
+
+
+def drain_still_held(authority, live, first):
+    """Recheck both holds before leaving the drain: recovery may already have scheduled it."""
+    from gateway.session_compression_pause import route_paused
+    store = getattr(authority.runner, "session_store", None)
+    return holds_head(live, first) or (first is not None and route_paused(store, live.route))
 
 
 def reserve(authority, ref, old_admission_id, new_request_id, principal_id, old_request_id=None):

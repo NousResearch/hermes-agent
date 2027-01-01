@@ -32,9 +32,11 @@ __all__ = [
     "NeverActiveSession",
     "OrphanReport",
     "RecoveredPeerSession",
+    "RouteChanged",
     "RoutingRepository",
     "TopicAlreadyLinked",
     "TopicBinding",
+    "TopicRestore",
     "gateway_runtime",
     "normalize_topic_profile_name",
     "resume_route",
@@ -69,6 +71,27 @@ def normalize_topic_profile_name(profile_name: Optional[str] = None) -> str:
     """The stripped profile name of a topic row; empty or missing reads ``default``."""
     name = str(profile_name or "").strip()
     return name if name else "default"
+
+
+class RouteChanged(Conflict, OSError):
+    """The expected routing row was replaced or removed before a guarded write."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__("gateway_routing", key)
+        self.args = ("Route changed during guarded write",)
+
+
+@dataclass(frozen=True, slots=True)
+class TopicRestore:
+    """The lane and observed binding for a guarded route change. None mode undoes a first bind."""
+
+    profile: str
+    chat_id: str
+    thread_id: str
+    user_id: str
+    expected_id: str | None
+    mode: str | None = "restored"
+    binding_id: str | None = None  # Undo may restore a parent binding alongside its child route.
 
 
 class TopicAlreadyLinked(Conflict, ValueError):
@@ -243,8 +266,12 @@ class RoutingRepository(Protocol):
         """Insert or replace the entry under ``session_key`` in ``routing_scope``. An empty key or entry is a silent no-op; a retired route (``route_retired``) is silently skipped inside the same write."""
         ...
 
-    def replace_routing_entries(self, entries: Mapping[str, str], *, routing_scope: str = "") -> set[str]:
-        """Replace ``routing_scope``'s whole index with ``entries`` in one write (keys absent from ``entries`` go; other routing scopes are untouched). Pairs with an empty key or entry are dropped; retired routes are skipped, and their keys are returned so the sessions.json mirror leaves them out too. Only the difference is written: a route whose entry is unchanged keeps its row as it was."""
+    def replace_routing_entries(self, entries: Mapping[str, str], *, routing_scope: str = "",
+                                expected_route: tuple[str, str | None] | None = None,
+                                restore_topic: TopicRestore | None = None) -> set[str]:
+        """With expected_route, compare (key, previous entry JSON, None for absent) and write just that route or raise RouteChanged;
+        restore_topic also compares and moves its binding in that transaction.
+        Otherwise replace ``routing_scope``'s whole index with ``entries`` in one write (keys absent from ``entries`` go; other routing scopes are untouched). Pairs with an empty key or entry are dropped; retired routes are skipped, and their keys are returned so the sessions.json mirror leaves them out too. Only the difference is written: a route whose entry is unchanged keeps its row as it was."""
         ...
 
     def fence_retired_routes(self, session_ids: Iterable[str], *, namespace: str, expiring: Iterable[str] = ()) -> None:
@@ -302,8 +329,10 @@ class RoutingRepository(Protocol):
         """Flip the (profile, chat) mode off and, with ``clear_bindings``, delete the chat's bindings of that profile, in one write. Never creates the tables; without them it is a no-op."""
         ...
 
-    def delete_topic_binding(self, *, chat_id: str, thread_id: str, profile_name: str = "default") -> int:
-        """Delete the (profile, chat, thread) binding and return the rows deleted (0 when absent or without the tables). Removing the chat's last binding of that profile flips its mode off in the same write."""
+    def delete_topic_binding(self, *, chat_id: str, thread_id: str, profile_name: str = "default",
+                             undo_first_bind: str | None = None) -> int:
+        """Delete a binding; removing the last normally disables topic mode. An undo only removes
+        the named session's first binding, preserving the mode that predated it. Return rows deleted."""
         ...
 
     def bind_topic(

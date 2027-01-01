@@ -231,6 +231,11 @@ Commands support prefix matching: typing `/h` resolves to `/help`, `/mod` resolv
 
 ## Messaging slash commands
 
+`/fallback` and `/fallback status` show manual and automatic fallback separately. `/fallback on`
+starts this conversation on the first configured fallback, resolved anew each turn. `/fallback off`
+restores ordinary routing even if that choice is broken. A new conversation clears it; neither toggle
+resumes a compression pause. See [fallback providers](../user-guide/features/fallback-providers).
+
 > **Slack thread commands (`!` prefix):**
 > Slack itself blocks native slash commands inside message threads ("/queue is not supported in threads. Sorry!") and never delivers them to Hermes. Inside a Slack thread, use the `!` prefix instead — `!stop`, `!new`, `!status` — and the gateway dispatches it exactly like the slash form. `@Hermes !stop` and `@Hermes /stop` work in threads too. Only the first token is checked against the known command list, so messages like `!nice work` pass through to the agent unchanged. See [Using commands inside threads](../user-guide/messaging/slack.md#using-commands-inside-threads-the-cmd-prefix) for details.
 

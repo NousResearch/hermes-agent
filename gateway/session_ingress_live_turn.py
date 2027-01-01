@@ -10,6 +10,8 @@ prepared (authorized, routed), its replay check passed and ``pre_gateway_dispatc
 """
 from collections import OrderedDict
 
+from gateway.session_compression_pause import gate_message, route_paused
+
 # Deliveries consumed here are never committed, so the FIFO's replay check cannot recognize a
 # relay re-send of one (an ACK lost in flight): (profile, platform, chat, provider message id) of
 # each; the profile keeps one channel message delivered to two served profiles apart.
@@ -28,7 +30,7 @@ def may_answer_live_turn(runner, event) -> bool:
     if runner._is_session_running(key) or clarify_gateway.has_pending(key) or slash_confirm.get_pending(key):
         return True
     state = runner._peek_session_state(key)
-    return bool(state is not None and state.persistent.update_prompt_pending)
+    return bool(state is not None and state.persistent.update_prompt_pending) or route_paused(runner.session_store, key)
 
 
 async def answers_live_turn(runner, event) -> bool:
@@ -86,5 +88,15 @@ async def _route(runner, event) -> bool:
     if running and await runner._route_plaintext_approval_while_busy(event, key):
         return True
     if runner._mute_drops(event):  # /mute: dropped like a direct adapter's, after prompt answers
+        return True
+    # Execution checks the emergency stop too late to undo a route reset and FIFO move.
+    if route_paused(runner.session_store, key):
+        stopped = runner._hm_estop_gate(event, source, is_internal=False)
+        if stopped is not None:
+            event._consumer_reply = stopped or None
+            return True
+    # Only a prepared, authorized delivery past the replay check may reset the route.
+    if (notice := await gate_message(runner, event, source, key)) is not None:
+        event._consumer_reply = notice
         return True
     return running and bool(await runner._hm_busy_preempt(event, source, key))

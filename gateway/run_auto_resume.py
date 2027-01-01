@@ -72,6 +72,7 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
             runner._resolve_session_service_tier(source=source, session_key=key))
     turn = runner._resolve_turn_agent_config("", model, runtime, tier=tier)
     parent = AIAgent(model=turn["model"], **turn["runtime"], request_overrides=turn.get("request_overrides"),
+                     fallback_model=turn.get("fallback_model"),
                      service_tier=tier,
                      providers_allowed=pr.get("only"), providers_ignored=pr.get("ignore"), providers_order=pr.get("order"),
                      provider_sort=pr.get("sort"), provider_require_parameters=pr.get("require_parameters", False),

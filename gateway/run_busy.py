@@ -239,7 +239,14 @@ class GatewayBusySessionMixin:
         """
         leftover_steer = (result.get("pending_steer") or "").strip()
         if pending_event is None and not leftover_steer:
-            return False
+            # A removed goal can leave only overflow. Park it until the selected route resets.
+            if not result.get("compression_exhausted") or not self._overflow_queue(session_key):
+                return False
+            from gateway.session_fallback import selected
+            if not selected(self.session_store.lookup_by_session_key(session_key)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return False
+            adapter._pending_messages[session_key] = self._promote_queued_event(session_key, adapter, None)
+            return True
         if pending_event is None and not self._adapter_drains_after_turn(session_key):
             # Nothing drains a slot after this authority-run row: the steer goes back on the turn's
             # receipt (``_return_steer_on_receipt``) instead of running ahead of settlement.
@@ -597,6 +604,9 @@ class GatewayBusySessionMixin:
         self, session_key: str, source: SessionSource
     ) -> tuple[Any, Optional[str]]:
         """Claim a cross-process active-session slot for a new gateway turn."""
+        from gateway.session_fallback import BUSY, changing
+        if changing(self, session_key):
+            return None, BUSY
         if self._is_session_running(session_key):
             return None, None
         limit_message = self._active_session_limit_message(session_key)
@@ -1325,7 +1335,7 @@ class GatewayBusySessionMixin:
     # Dispatched only on the idle path (busy dispatch has its own allowlist).
     _IDLE_COMMANDS = (
         "topic", "whoami", "platforms", "stop", "reasoning", "memory", "skills", "fast",
-        "approvals", "model", "personality", "suggestions", "save", "retry",
+        "approvals", "model", "fallback", "personality", "suggestions", "save", "retry",
         "sethome", "compress", "usage", "billing", "insights", "reload",
         "bundles", "debug", "title", "resume", "branch", "rollback", "diff", "goal",
         "loop", "refine", "review", "voice", "curator",

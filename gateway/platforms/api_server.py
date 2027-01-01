@@ -2051,15 +2051,15 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         model_routes alias > per-request provider/model > global defaults. A confirmed lock
         bypasses the override and fails closed if its provider cannot be resolved.
         Returns ``(model, session_override, request_model, request_provider)``."""
-        request_model = _clean_request_string(requested_model)
-        request_provider = _clean_request_string(requested_provider)
+        request_model, request_provider = _clean_request_string(requested_model), _clean_request_string(requested_provider)
         route_cfg = route if isinstance(route, dict) else {}
         route_model = _clean_request_string(route_cfg.get("model"))
         route_provider = _clean_request_string(route_cfg.get("provider"))
-        session_key = gateway_session_key or session_id
-        session_row_model = _clean_request_string(session_model)
+        session_key, session_row_model = gateway_session_key or session_id, _clean_request_string(session_model)
         current_provider = _clean_request_string(runtime_kwargs.get("provider"))
         session_override = None if confirmed_runtime_lock else self._session_model_override_for(session_key)
+        if session_override or (session_row_model and not confirmed_runtime_lock) or route or request_model or request_provider:
+            runtime_kwargs.pop("fallback_service_tier_override", None)  # even on a same-model explicit pick
         # Model-string precedence (override > session-persisted > global) is owned by
         # hermes_cli.model_switch.resolve_effective_model.
         from hermes_cli.model_switch import resolve_effective_model

@@ -16,8 +16,10 @@ from datetime import datetime, timedelta
 from dataclasses import dataclass, field, fields
 from typing import Dict, List, Optional, Any
 
+from persistence.gateway.routing import RouteChanged
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
+from gateway.session_compression_pause import commit_route, is_paused
 from gateway.session_detached import detached_route_of
 from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, replace_source, transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
@@ -568,6 +570,9 @@ class SessionEntry:
     # boundary, ``_clear_session_boundary_security_state``), so the session's launch policy applies.
     yolo: Optional[bool] = None
 
+    # A failed selected reset must leave the primary CAS image exactly as it was.
+    _compression_pause_pending: bool = field(default=False, repr=False, compare=False)
+
     # Fields (de)serialized verbatim, in wire order (``from_dict`` reads them with
     # ``data.get(name, <dataclass default>)``), split around the three ISO-datetime/token keys.
     _PLAIN_FIELDS = (
@@ -1117,6 +1122,15 @@ class SessionStore(
             # A local or API route the authority holds by receipt is never stale: a stamped row is
             # reopened by its next admitted turn, never replaced (#140642).
             tip = self._compression_tip_for_session_id(sid)
+            if is_paused(observed):
+                try:
+                    if self._paused_continuation(session_key, observed, tip):
+                        commit_route(self, observed, tip, expected_id=sid, adopt=True, compare_route=True)
+                except Exception:
+                    logger.warning("Could not advance paused compression route; keeping parent", exc_info=True)
+                with self._lock:
+                    if self._entries.get(session_key) is observed and is_paused(observed):
+                        return observed
             ended = self._is_session_ended_in_db(sid)
             tip_moved = bool(tip and tip != sid)
             unbound = ((ended or tip_moved) and self._local_receipt_target(observed) is None
@@ -1184,6 +1198,9 @@ class SessionStore(
             if entry is None:
                 decision.needs_recover = True
                 return decision
+            if is_paused(entry):
+                decision.entry = entry
+                return decision
             snapshot_sid = checks.session_id if checks else None
             # A heal rewrites entry.session_id, so it must reach the sessions.json mirror too.
             healed = self._heal_compression_tip_locked(
@@ -1193,6 +1210,10 @@ class SessionStore(
             stale_hit = checks is not None and ((checked and checks.is_stale) or bool(
                 healed and checks.tip_is_delegate_child and entry.session_id == checks.canonical_id))
             reset_reason = checks.reset_reason if checked else None
+            if "manual_fallback_index" in entry.metadata and (stale_hit or reset_reason):
+                # Preserve the selected conversation across idle expiry and ambiguous recovery.
+                decision.entry = entry
+                return decision
             if stale_hit and checks and checks.delegate_owner and not reset_reason:
                 # A route a delegate child took over goes back to the chat it was taken from. It stays
                 # on the child until _route_restore has reopened the owner row, so a failed reopen leaves
@@ -1315,8 +1336,13 @@ class SessionStore(
             entry = self._entries.get(session_key) if session_key else None
             if not session_key or entry is None or entry.session_id != parent_session_id:
                 return False
-            entry.session_id = child_session_id
-            save = self._routing_save_locked(session_key)
+            if is_paused(entry) or "manual_fallback_index" in entry.metadata:
+                save = None
+            else:
+                entry.session_id = child_session_id
+                save = self._routing_save_locked(session_key)
+        if save is None:
+            return commit_route(self, entry, child_session_id, expected_id=parent_session_id, adopt=True)
         self._persist_routing_data(*save)
         return True
 
@@ -1350,6 +1376,14 @@ class SessionStore(
         with self._lock:
             entry = self._entries.get(session_key)
             return default if entry is None else entry.metadata.get(key, default)
+
+    def restore_selected_topic(self, entry, target, profile, db):
+        from gateway.session_fallback import restore_topic
+        return restore_topic(self, entry, target, profile, db)
+
+    def set_manual_fallback(self, entry, session_id: str, enabled: bool) -> bool:
+        from gateway.session_fallback import save
+        return save(self, entry, session_id, enabled)
 
     def set_session_metadata(self, session_key: str, key: str, value: Any) -> bool:
         """Persist a small JSON-serializable metadata value. Deliberately does NOT advance
@@ -1396,12 +1430,17 @@ class SessionStore(
             entry = self._entries.get(session_key)
             return dict(entry.model_override) if entry and entry.model_override else None
 
-    def reset_session(self, session_key: str, display_name: Optional[str] = None) -> Optional[SessionEntry]:
-        """Force reset a session, creating a new session ID."""
+    def reset_session(self, session_key: str, display_name: Optional[str] = None, *,
+                      paused_id: Optional[str] = None, expected_entry=None) -> Optional[SessionEntry]:
+        """Force reset, optionally only while the observed paused route still owns the key."""
         self._ensure_loaded()
         with self._lock:
             old_entry = self._entries.get(session_key)
             if old_entry is None:
+                return None
+            if expected_entry is not None and (old_entry is not expected_entry[0] or old_entry.session_id != expected_entry[1]):
+                return None
+            if paused_id is not None and (old_entry.session_id != paused_id or not is_paused(old_entry)):
                 return None
             now = _now()
             session_id = _new_session_id(now)
@@ -1421,7 +1460,7 @@ class SessionStore(
             from gateway.session_local_recovery import reset_local_session
             return reset_local_session(self, old_entry, session_id, now, display_name)
         try:
-            self._persist_routing_data(*save)
+            self._commit_replacement(old_entry, new_entry, save)
             self._finish_route_transition(
                 session_key, end_session_id=old_entry.session_id, end_reason="session_reset",
                 create_kwargs=db_create_kwargs, origin=old_entry.origin,
@@ -1441,9 +1480,17 @@ class SessionStore(
             origin=old_entry.origin, platform=old_entry.platform, chat_type=old_entry.chat_type,
             transport_profile=old_entry.transport_profile, **fields,
         )
-        self._entries[session_key] = new_entry
         self._rows_pending.add(session_id)
+        if is_paused(old_entry) or "manual_fallback_index" in old_entry.metadata:
+            return new_entry, None  # publish only after the primary write succeeds
+        self._entries[session_key] = new_entry
         return new_entry, self._routing_save_locked(session_key)
+
+    def _commit_replacement(self, old_entry, new_entry, save):
+        if save is not None:
+            self._persist_routing_data(*save)
+        elif not commit_route(self, old_entry, new_entry):
+            raise RuntimeError("paused route moved before recovery")
 
     def rekey_profile_routing(self, old_name: str, new_name: str) -> int:
         """Rekey the live routing index and reject target collisions before mutation."""
@@ -1554,7 +1601,7 @@ class SessionStore(
         self._persist_routing_data(*save)
         return True
 
-    def restore_route(self, entry: SessionEntry, *, expected_session_id: str) -> bool:
+    def restore_route(self, entry: SessionEntry, *, expected_session_id: str, undo_topic=None) -> bool:
         """Undo a ``switch_session`` that could not complete: put *entry* (the route as it was, pins
         and overrides included) back while its key still names *expected_session_id*, and reopen the
         row the switch ended. False = the route moved on since (a newer switch owns it)."""
@@ -1563,9 +1610,21 @@ class SessionStore(
             current = self._entries.get(entry.session_key)
             if current is None or current.session_id != expected_session_id:
                 return False
-            self._entries[entry.session_key] = entry
-            save = self._routing_save_locked(entry.session_key)
-        self._persist_routing_data(*save)
+            save = None
+            if not is_paused(entry) and "manual_fallback_index" not in entry.metadata:
+                self._entries[entry.session_key] = entry
+                save = self._routing_save_locked(entry.session_key)
+        if save is not None:
+            self._persist_routing_data(*save)
+        else:
+            try:
+                if undo_topic is not None:
+                    db, topic = undo_topic
+                    self.commit_topic_route(db, current, expected_session_id, entry, topic)
+                elif not commit_route(self, current, entry, expected_id=expected_session_id):
+                    return False
+            except RouteChanged:
+                return False
         if self._persistence_for_key(entry.session_key):
             self._reopen_session_row(entry.session_key, entry.session_id)
         self._announce_route(entry.session_key, entry)
@@ -1574,9 +1633,57 @@ class SessionStore(
     # Compression repoint is store bookkeeping, not user activity — leave ``updated_at`` alone so a
     # background compression on an idle session cannot make it look fresh to the
     # restart-resume freshness gate (#85709).
+    def topic_restore_layout(self, key, db):
+        """Check both physical owners before a route lookup can trigger reconciliation."""
+        routing = self._routing_persistence
+        owner = self._persistence_for_key(key)
+        if db is None or routing is None or owner is None or not db.serves_same_store(owner):
+            return None
+        if db.serves_same_store(routing):
+            return "atomic"
+        if self._named_profile_for_key(key) == db.scope.name:
+            return "secondary"
+        return None
+
+    def topic_restore_storage(self, key, db):
+        return self.topic_restore_layout(key, db) == "atomic"
+
+    def commit_topic_route(self, db, entry, expected_id, fresh, topic):
+        """Commit an observed Telegram lane, including a first bind, before publishing it."""
+        key, separate = fresh.session_key, topic is None  # A secondary binding was written separately.
+        if self.topic_restore_layout(key, db) != ("secondary" if separate else "atomic"):
+            raise OSError("Topic storage changed during restoration")
+
+        def prepare(current):
+            if (current is not entry or (current and current.session_id != expected_id)
+                    or (separate and is_paused(current))):
+                return "abort", None, None
+            return "write", fresh.to_dict(), fresh
+
+        def publish(current, replacement):
+            self._publish_route_locked(replacement, json.dumps(replacement.to_dict()))
+            self._state.undurable_compression_pauses.pop(key, None)
+            return True
+
+        if not self._persist_entry_candidate(key, prepare, publish, strict=True, restore_topic=topic,
+                                             separate_binding=separate):
+            raise OSError("Route changed during topic restoration")
+        return fresh
+
+    def finish_topic_restore(self, departed, fresh):
+        """The primary route has committed. Session lifecycle is best effort, as for /resume."""
+        key = fresh.session_key
+        if departed is not None:
+            self._promote_session_reset(key, departed, "session_switch",
+                                        log=lambda exc: logger.debug("Topic session end failed: %s", exc))
+        self._reopen_session_row(key, fresh.session_id)
+        self._record_gateway_session_peer(fresh.session_id, key, fresh.origin, display_name=fresh.display_name,
+                                          include_compression_ancestors=True, transport_profile=fresh.transport_profile)
+        self._announce_route(key, fresh)
+
     def switch_session(
         self, session_key: str, target_session_id: str, *, expected_session_id: Optional[str] = None,
-        preserve_prompt_pin: bool = True,
+        preserve_prompt_pin: bool = True, clear_compression_pause: bool = False,
     ) -> Optional[SessionEntry]:
         """Point a session key at an existing session ID (``/resume``): ends the current row and
         reopens the target so resume matches the CLI.
@@ -1600,8 +1707,11 @@ class SessionStore(
         persistence = self._persistence_for_key(session_key)
         self._ensure_loaded()
         with self._lock:
-            if _cas_entry_locked() is None:
+            observed = _cas_entry_locked()
+            if observed is None:
                 return None
+        continuation = ("manual_fallback_index" in observed.metadata and preserve_prompt_pin and expected_session_id is not None
+                        and self._compression_tip_for_session_id(expected_session_id, session_key=session_key) == target_session_id)
         # Adopt a delegate target after the CAS and BEFORE the route moves, off the lock (a state.db
         # write): a failed marker write leaves the old route intact, and a switch refused above never
         # adopts. One that loses the route during the write keeps the marker: undoing it could strip
@@ -1621,16 +1731,16 @@ class SessionStore(
                     ),
                     # Keep this chat's terminal cwd over non-boundary repoints (e.g. compression-tip
                     # binding heals). An explicit /resume opts out, and /new takes the reset path.
-                    metadata=(
-                        {"terminal_cwd": old_entry.metadata["terminal_cwd"]}
-                        if preserve_prompt_pin and "terminal_cwd" in old_entry.metadata else {}
-                    ),
+                    metadata={k: v for k, v in old_entry.metadata.items()
+                              if (k == "manual_fallback_index" and continuation)
+                              or (k == "terminal_cwd" and preserve_prompt_pin)
+                              or (k == "compression_paused" and not clear_compression_pause)},
                 )
         if old_entry is None or old_entry.session_id == target_session_id:
             return old_entry
 
         try:
-            self._persist_routing_data(*save)
+            self._commit_replacement(old_entry, new_entry, save)
             if persistence and old_entry.session_id:
                 self._promote_session_reset(
                     session_key, old_entry.session_id, "session_switch",

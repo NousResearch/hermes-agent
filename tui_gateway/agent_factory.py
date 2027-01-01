@@ -534,6 +534,8 @@ def _resolve_runtime_with_fallback(resolve_kwargs: dict | None = None) -> _Runti
                 continue
             try:
                 from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs
+                from agent import fallback_policy
+                entry = fallback_policy.validated_fallback_entry(entry)
                 runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
                 # Named custom entries resolve to the bare "custom" billing class; keep the configured
                 # identity so the session/UI shows the provider name, matching the manual-switch path (#98739).
@@ -542,6 +544,7 @@ def _resolve_runtime_with_fallback(resolve_kwargs: dict | None = None) -> _Runti
                 logging.getLogger(__name__).warning(
                     "Primary %s (%s), falling back to %s model %s",
                     primary_failure_wording(primary_exc)[0], primary_exc, fb_provider, fb_model)
+                runtime = fallback_policy.runtime_with_fallback_service_tier_override(runtime, entry)
                 return _RuntimeFallbackResolution(runtime, fb_model, True)
             except Exception:
                 continue
@@ -717,6 +720,7 @@ def _make_agent(
             skip_memory_prompt=ignore_rules,
             # The resolved provider's request body (a custom entry's extra_body), as the CLI/cron/gateway pass it.
             request_overrides=runtime.get("request_overrides"),
+            fallback_service_tier_override=runtime.get("fallback_service_tier_override"),
             prefill_messages=_load_prefill_messages() or None, **_agent_cbs(sid))
     agent.reasoning_started_callback = lambda: _emit("reasoning.started", sid, {})  # ty: ignore[unresolved-reference] -- bound from server.py
     agent.turn_finishing_callback = lambda: _emit("turn.finishing", sid, {})  # ty: ignore[unresolved-reference] -- bound from server.py

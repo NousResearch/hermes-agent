@@ -229,6 +229,7 @@ class GatewaySessionAgentMixin:
     def _build_fresh_agent(self, turn_route, platform_key, combined_ephemeral, max_iterations,
                            reasoning_config, pr, skip_context_files):
         from gateway.run import _checkpoint_agent_kwargs
+        from gateway.run_manual_fallback import turn_chain
         ctx = self._ctx
         runner = self._runner
         src = ctx.source
@@ -254,7 +255,7 @@ class GatewaySessionAgentMixin:
             gateway_session_key=ctx.session_key, persistence=getattr(runner, "persistence", None),
             # Reload from disk — do not reuse the startup snapshot.
             # See #60955.
-            fallback_model=None if api_runtime_locked() else self._runner._refresh_fallback_model(),
+            fallback_model=turn_chain(runner, turn_route, api_runtime_locked() is not None),
             skip_context_files=skip_context_files,
             # Keep the persona even with minimal context: soul identity is one small file.
             load_soul_identity=not bool(policy and policy.ignore_rules),
@@ -285,7 +286,8 @@ class GatewaySessionAgentMixin:
         if device:
             cache_keys = {**cache_keys, "user_device.fingerprint": device_fingerprint(device)}
         sig = runner._agent_config_signature(
-            turn_route["model"], turn_route["runtime"], ctx.enabled_toolsets, combined_ephemeral,
+            turn_route["model"], {**turn_route["runtime"], "manual_fallback_index": turn_route.get("manual_fallback_index"),
+                                  "header_identity": turn_route.get("header_identity")}, ctx.enabled_toolsets, combined_ephemeral,
             cache_keys=cache_keys,
             user_id=getattr(ctx.source, "user_id", None),
             user_id_alt=getattr(ctx.source, "user_id_alt", None),
@@ -311,7 +313,8 @@ class GatewaySessionAgentMixin:
                     raise TurnAbandoned(ctx.session_key)
                 cache.pop(ctx.session_key, None)
         if found.reused and agent is not None:
-            self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
+            from gateway.run_manual_fallback import turn_chain
+            runner._apply_fallback_chain_to_agent(agent, turn_chain(runner, turn_route, locked))
             _refresh_local_compaction(agent)
         self._displaced_agent = found.evicted  # the turn runner's notice dedupe reads it
         if found.evicted is not None:

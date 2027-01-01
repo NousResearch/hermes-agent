@@ -20,6 +20,7 @@ def _cold_cli(monkeypatch):
         setattr(cli, name, getattr(cli_mod.HermesCLI, name).__get__(cli))
     cli._credential_pool = object()
     cli._provider_source = "launch"
+    cli._fallback_service_tier_override = "normal"
     cli._credentials_rate_limited = False
     cli._credentials_terminal = False
     cli._active_agent_route_signature = ("launch",)
@@ -62,6 +63,7 @@ def test_cold_switch_leaves_an_exhausted_route_and_submits_the_selected_model(mo
 
     monkeypatch.setattr(runtime_provider, "resolve_runtime_provider", old_route_exhausted)
     assert cli_mod.HermesCLI._stage_and_swap_model(cli, _pick(), cli.model) is True
+    assert cli._fallback_service_tier_override is None
     assert seen == ["deepseek"]
     assert (cli.model, cli.provider) == (cli.agent.model, cli.agent.provider) == (
         "deepseek-flash", "deepseek")
@@ -125,6 +127,7 @@ def test_failed_cold_switch_restores_runtime_and_pending_reasoning(monkeypatch, 
     assert cli_mod.HermesCLI._stage_and_swap_model(cli, _pick(), cli.model) is False
     assert seen == ["deepseek"]
     assert _runtime_snapshot(cli) == before
+    assert cli._fallback_service_tier_override == "normal"
     assert cli.agent is None
     assert cli_mod._active_agent_ref is None
     assert conn.state("s").info["model"] == before["model"]
@@ -150,6 +153,63 @@ def test_ordinary_initialization_keeps_credential_fallback(monkeypatch):
     assert cli._init_agent() is True
     assert seen == ["openai-codex", "deepseek"]
     assert (cli.model, cli.requested_provider) == ("fallback-model", "deepseek")
+
+
+def test_moa_restores_credential_fallback_policy_for_local_background(monkeypatch):
+    from contextvars import copy_context
+    from typing import Any
+    from unittest.mock import patch
+
+    from hermes_cli.gateway_agent import GatewayAgent
+    from run_agent import AIAgent
+
+    cli: Any
+    cli_mod, cli, conn = _cold_cli(monkeypatch)
+    cli._fallback_service_tier_override = None
+    cli._fallback_model = [{"provider": "openai", "model": "gpt-5.5", "service_tier_override": "normal"}]
+    cli.service_tier = "priority"
+    cli.config = {}
+
+    def resolve(*, requested, **kwargs):
+        if requested == "openai-codex":
+            raise _quota(requested)
+        return {"provider": requested, "api_key": "fixture-key", "api_mode": "chat_completions",
+                "base_url": "moa://local" if requested == "moa" else "https://api.openai.com/v1"}
+
+    monkeypatch.setattr(runtime_provider, "resolve_runtime_provider", resolve)
+    assert cli.chat("first") == "ok"
+    # Foreground chat submits to the gateway's own session route, not a local AIAgent.
+    assert isinstance(cli.agent, GatewayAgent)
+    assert "model_override" not in _submits(conn)[0]
+    assert cli._fallback_service_tier_override == "normal"
+    cli_mod.HermesCLI._cmd_moa(cli, "/moa advise")
+    assert cli._fallback_service_tier_override is None
+    assert cli.chat(cli._pending_agent_seed) == "ok"
+    assert _submits(conn)[1]["model_override"]["provider"] == "moa"
+    assert (cli.provider, cli.model) == ("openai", "gpt-5.5")
+
+    # Without a gateway store /bg constructs its own agent from the restored CLI route.
+    cli._session_db = None
+    cli._background_task_counter = 0
+    cli.ignore_rules = True
+    cli._start_background_worker = lambda task, number, preview, produce: copy_context().run(produce)
+    requests = []
+
+    def capture(agent, user_message, **kwargs):
+        requests.append(agent._build_api_kwargs([{"role": "user", "content": user_message}]))
+        return {"final_response": "ok"}
+
+    with (patch("agent.process_bootstrap.OpenAI"),
+          patch("tools.schemas.get_tool_definitions", return_value=[]),
+          patch("tools.schemas.check_toolset_requirements", return_value={}),
+          patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000),
+          patch("agent.model_metadata.get_model_context_length", return_value=200_000),
+          patch.object(AIAgent, "run_conversation", capture)):
+        cli_mod.HermesCLI._handle_background_command(cli, "/bg after")
+    [wire] = requests
+    assert wire["model"] == "gpt-5.5"
+    assert "service_tier" not in wire
+    assert cli._fallback_service_tier_override == "normal"
 
 
 def test_cold_codex_pick_of_a_non_first_catalog_model_is_kept(monkeypatch):

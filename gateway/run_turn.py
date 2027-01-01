@@ -1340,24 +1340,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         return self._run_agent_timeout_result(worker, turn_ctx)
 
     def _run_agent_evict_on_fallback(self, turn_ctx: TurnContext) -> None:
-        """Evict the cached agent after a fallback served a SUCCESSFUL run (so /model shows the active model and the next
-        message retries the primary). Skip failed runs (evict → recreate loops) and a benched primary a rebuild would retry."""
-        from agent.fallback_cooldown import primary_still_benched
-        session_key, _agent, _result_for_fb = turn_ctx.session_key, turn_ctx.agent_holder[0], turn_ctx.result_holder[0]
-        if _agent is None or not hasattr(_agent, 'model') or (_result_for_fb and _result_for_fb.get("failed")) or primary_still_benched(_agent):
-            return
-        # A provider fallback is drift even when it serves the configured model name on another endpoint.
-        if getattr(_agent, "_provider_fallback_active", False) is not True:
-            # A LOCAL session runs its frozen launch policy's model, not the gateway's configured one.
-            from gateway.session_authorities import active_authority
-            from gateway.session_policy import policy_for_source, turn_model
-            policy = policy_for_source(self, turn_ctx.source)
-            _cfg_model = self._fallback_baseline_model(
-                session_key, turn_ctx.source, _agent, policy_model=turn_model(policy, active_authority(self)) if policy and policy.model else None)
-            if _agent.model == _cfg_model or self._is_intentional_model_switch(session_key, _agent, _cfg_model):
-                return
-        _agent._evicted_on_fallback = session_key or True
-        self._evict_cached_agent(session_key)
+        from gateway.run_manual_fallback import evict_drift
+        evict_drift(self, turn_ctx)
 
     async def _run_agent_finalize_streaming_tts(self, turn_ctx: TurnContext, adapter: Any) -> None:
         """Finalize the streaming-TTS consumer on the outer event-loop thread (covers early returns
@@ -1383,9 +1367,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         self, result: Any, adapter: Any, source: SessionSource, session_key: Optional[str],
         *, run_generation: Optional[int] = None,
     ) -> tuple[Any, Optional[str]]:
-        """Dequeue the adapter's pending / interrupt / leftover-steer follow-up as ``(pending_event, pending)``.
-
-        Keyed by session_key (not source.chat_id) to match the adapter's storage keys."""
+        """Dequeue a pending/interrupt/steer follow-up by session_key as ``(pending_event, text)``."""
         from gateway.run import _build_media_placeholder, _dequeue_pending_event, _is_control_interrupt_message
         from gateway.session_ingress import executing_admission
         pending_event = None
@@ -1397,8 +1379,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             pending_event = _dequeue_pending_event(adapter, session_key)
             if self._defer_past_failed_settlement(result, adapter, source, session_key, pending_event):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 return None, None
-            # /queue overflow: promote the next queued event into the consumed "next-up" slot so the
-            # recursive drain sees it (keeps FIFO order; a mid-chain /queue can't jump the queue).
+            from gateway.session_compression_pause import hold_exhausted_input
+            if await hold_exhausted_input(self, result, source) or not owns_queue():
+                return None, None
+            # Promote /queue overflow in FIFO order before a mid-chain /queue can jump it.
             pending_event = self._promote_queued_event(session_key, adapter, pending_event)
             if result.get("interrupted") and not pending_event and result.get("interrupt_message"):
                 interrupt_message = result.get("interrupt_message")

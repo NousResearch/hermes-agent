@@ -49,6 +49,7 @@ def _bound_topic(tmp_path, *extra_sessions: str):
     switch = AsyncMock(side_effect=_switch)
     runner._async_session_store = SimpleNamespace(
         _store=runner.session_store,
+        lookup_by_session_key=AsyncMock(side_effect=lambda k: _entry(k, routes[k]) if k in routes else None),
         get_or_create_session=AsyncMock(return_value=_entry(key, "parent")),
         load_transcript=AsyncMock(return_value=[{"role": "user", "content": "research ozon"},
                                                 {"role": "assistant", "content": "working"}]),
@@ -60,6 +61,140 @@ def _bound_topic(tmp_path, *extra_sessions: str):
 
 def _bound_session(db) -> str:
     return db.routing.get_topic_binding(chat_id=CHAT, thread_id=THREAD).session_id
+
+
+@pytest.fixture
+def secondary_topic(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from gateway.config import GatewayConfig
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+
+    runner = GatewayRunner(GatewayConfig())
+    store = runner.session_store
+    secondary = tmp_path / "profiles" / "research"
+    secondary.mkdir(parents=True)
+    monkeypatch.setattr("hermes_cli.profiles._get_profiles_root", lambda: secondary.parent)
+    monkeypatch.setattr(runner, "_authorize_source_prepared", AsyncMock(return_value=True))
+    monkeypatch.setattr(runner, "_checkpoint_manager", lambda source: None)
+    monkeypatch.setattr(runner, "_record_model_friction", lambda *args: None)
+    try:
+        # A copied profile can have the same session id as an active launch-profile route.
+        original = _make_source(thread_id=THREAD)
+        target = store.get_or_create_session(original).session_id
+        root = store._routing_persistence
+        seed_messages(root, target, {"role": "user", "content": "launch profile"})
+        runner.config.multiplex_profiles = True
+        source = replace(original, profile="research")
+        lane = dict(profile_name="research", chat_id=CHAT, thread_id=THREAD)
+        with _profile_runtime_scope(secondary, hydrate_secrets=False):
+            db = runner.persistence
+            key = runner._session_key_for_source(source)
+            assert db.serves_same_store(store._persistence_for_key(key)) and not db.serves_same_store(root)
+            db.routing.enable_topic_mode(profile_name="research", chat_id=CHAT, user_id=CHAT)
+            seed_session(db, target, "telegram", user_id=CHAT, profile_name="research")
+            seed_messages(db, target, {"role": "user", "content": "restored question"})
+            yield runner, MessageEvent(text=f"/topic {target}", source=source), lane, key, target
+    finally:
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [True, False])
+async def test_secondary_topic_immediate_undo_rewinds_only_restored_transcript(secondary_topic, existing):
+    import json
+    from gateway.platforms.event import MessageEvent
+
+    runner, event, lane, key, target = secondary_topic
+    store, db = runner.session_store, runner.persistence
+    root = store._routing_persistence
+    old = store.get_or_create_session(event.source).session_id if existing else None
+    if old:
+        seed_messages(db, old, {"role": "user", "content": "previous question"})
+        db.routing.bind_topic(**lane, user_id=CHAT, session_id=old, session_key=key)
+
+    reply = await runner._handle_topic_command(event)
+    assert "Session restored" in reply
+    undo = await runner._handle_undo_command(MessageEvent(text="/undo", source=event.source))
+    assert "restored question" in undo
+    assert not db.messages.active_message_ids(target)
+    assert root.messages.active_message_ids(target)
+    if old:
+        assert db.messages.active_message_ids(old)
+    assert db.routing.get_topic_binding(**lane).session_id == store.peek_session_id(key) == target
+    assert root.routing.get_topic_binding(**lane) is None
+    rows = root.routing.load_routing_entries(routing_scope=store._routing_scope())
+    assert json.loads(rows[key])["session_id"] == target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_yolo, edit", [
+    (False, {}), (True, {}),
+    (False, {"yolo_toggle": False}),  # Explicit OFF is not the legacy default.
+    (False, {"metadata": {"edited": True}}),
+    (False, {"memory_flushed": True}),
+])
+async def test_secondary_topic_compares_legacy_route(secondary_topic, legacy_yolo, edit):
+    import json
+
+    runner, event, lane, key, target = secondary_topic
+    store, db = runner.session_store, runner.persistence
+    routing, scope = store._routing_persistence.routing, store._routing_scope()
+    old = store.get_or_create_session(event.source)
+    db.routing.bind_topic(**lane, user_id=CHAT, session_id=old.session_id, session_key=key)
+    legacy = old.to_dict()
+    del legacy["yolo_toggle"]
+    legacy["yolo"] = legacy_yolo
+    if not legacy_yolo:
+        legacy["memory_flushed"] = legacy.pop("expiry_finalized")
+    store.publish_external_route(SessionEntry.from_dict(legacy))
+    # The primary row may have changed since the gateway loaded it.
+    stored = {**legacy, **edit}
+    routing.upsert_routing_entry(key, json.dumps(stored), routing_scope=scope)
+
+    reply = await runner._handle_topic_command(event)
+    row = json.loads(routing.load_routing_entries(routing_scope=scope)[key])
+    if edit:
+        assert "Session restored" not in reply
+        assert row == stored
+        assert db.routing.get_topic_binding(**lane).session_id == store.peek_session_id(key) == old.session_id
+    else:
+        assert "Session restored" in reply
+        assert row["session_id"] == target
+        assert db.routing.get_topic_binding(**lane).session_id == store.peek_session_id(key) == target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["binding", "route", "first-route"])
+async def test_secondary_topic_refuses_incomplete_switch(secondary_topic, failure):
+    from tests.fixtures.storage_holder import raw_holder
+
+    runner, event, lane, key, _ = secondary_topic
+    store, db = runner.session_store, runner.persistence
+    root = store._routing_persistence
+    old = None
+    if failure != "first-route":
+        old = store.get_or_create_session(event.source).session_id
+        db.routing.bind_topic(**lane, user_id=CHAT, session_id=old, session_key=key)
+    before = root.routing.load_routing_entries(routing_scope=store._routing_scope())
+    owner, table = (db, "telegram_dm_topic_bindings") if failure == "binding" else (root, "gateway_routing")
+    raw_holder(owner)._execute_write(lambda conn: conn.execute(f"""
+        CREATE TRIGGER reject_switch BEFORE INSERT ON {table}
+        BEGIN SELECT RAISE(ABORT, 'unavailable'); END
+    """))
+
+    reply = await runner._handle_topic_command(event)
+    assert "Session restored" not in reply
+    assert root.routing.load_routing_entries(routing_scope=store._routing_scope()) == before
+    assert store.peek_session_id(key) == old
+    binding = db.routing.get_topic_binding(**lane)
+    if old:
+        assert binding.session_id == old and binding.managed_mode == "auto"
+        assert db.sessions.get(old).end_reason is None
+    else:
+        assert binding is None
+        assert db.routing.is_topic_mode_enabled(chat_id=CHAT, user_id=CHAT, profile_name="research")
 
 
 @pytest.mark.asyncio

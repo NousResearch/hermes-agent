@@ -823,8 +823,7 @@ class SessionAuthority:
 
     @contextlib.asynccontextmanager
     async def _route_turn(self, event):
-        """Per-route FIFO: text cannot overtake off-loop photo capture; cancellation drops only its
-        own slot. Unroutable events bypass the lock. Yield the messaging fence check or None."""
+        """Per-route FIFO: cancellation drops only its own slot. Yield the messaging fence or None."""
         ingress = messaging_admission.get()
         messaging_admission.set(None)  # not inherited by the drain this admission schedules
         try:
@@ -834,9 +833,10 @@ class SessionAuthority:
         if key is None:
             yield None
             return
-        arrived = self.route_epoch(key)
-        relay_arrival = getattr(event, '_relay_arrival', None)
-
+        from gateway.session_fallback import changing
+        if changing(self.runner, key):
+            raise AuthorityRefusal("runtime_draining", field="route")
+        arrived, relay_arrival = self.route_epoch(key), getattr(event, '_relay_arrival', None)
         def fence(_conn=None):
             if relay_arrival is not None:
                 self.check_relay_arrival(key, relay_arrival)
@@ -1823,7 +1823,7 @@ class SessionAuthority:
             if row == 'held':
                 # Decided in the step the drain exits in: a Resume that landed while a held claim was
                 # being returned found this drain still running (``_schedule`` only set ``rescan``).
-                if session_queue_hold.holds_head(live, first):
+                if session_queue_hold.drain_still_held(self, live, first):
                     return None
                 continue
             if row != 'classic_busy':

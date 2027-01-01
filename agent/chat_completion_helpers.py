@@ -37,6 +37,7 @@ from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.dsml_markup import strip_dsml_markup
+from agent import fallback_policy
 from agent.fast_mode import effective_request_overrides
 from agent.iteration_summary import managed_summary_call
 from agent.reasoning_effort import clamp_config_to_levels, is_gpt6_family
@@ -1506,9 +1507,9 @@ def _build_api_kwargs_for_mode(agent, api_messages: list, tools_for_api: list | 
     # request this call builds (only one api_mode branch runs per invocation).
     reasoning_config = _reasoning_config_for_wire(agent)
     tools_for_api = request_tools(agent, agent.tools) if tools_for_api is None else tools_for_api
-    # The one place request_overrides are consumed: static /fast values are already pinned
-    # in agent.request_overrides; auto/cold windows layer the fast override per request.
-    request_overrides = effective_request_overrides(agent)
+    # Filter a copy after static and windowed /fast overrides are combined.
+    request_overrides = fallback_policy.apply_fallback_service_tier_override(
+        effective_request_overrides(agent), getattr(agent, "_active_fallback_service_tier_override", None))
     if agent.api_mode == "anthropic_messages":
         return _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides)
     if agent.api_mode == "bedrock_converse":
@@ -1974,9 +1975,7 @@ def _rescope_fallback_extra_body(agent, old_model: str, old_provider: str, old_b
 
 
 def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=None) -> bool:
-    """Switch to the next fallback model/provider in the chain; False when exhausted. Swaps client,
-    model slug and provider in place so the retry loop continues on the new backend; client
-    construction goes through resolve_provider_client (no duplicated provider→key mappings)."""
+    """Bind the next usable fallback in place for the retry loop; False when exhausted."""
     from agent.fallback_cooldown import (
         _arm_rate_limit_cooldown, _fallback_chain_exhausted, switch_deferred_by_reset,
     )
@@ -1987,7 +1986,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
     while True:
         if agent._fallback_index >= len(agent._fallback_chain):
             return _fallback_chain_exhausted(agent, reason)
-        fb = agent._fallback_chain[agent._fallback_index]
+        fb = fallback_policy.validated_fallback_entry(agent._fallback_chain[agent._fallback_index])
         agent._fallback_index += 1
         fb_key = _fallback_entry_key(fb)
         if getattr(agent, "_unavailable_fallback_keys", None) is None:
@@ -2005,6 +2004,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
                 logger.warning("Fallback to %s failed: provider not configured", fb_provider)
                 unavailable.add(fb_key)
                 continue
+            fallback_policy.activate_fallback_service_tier_override(agent, fb)
             old_model, old_provider = bound
             fb_model = agent.model  # normalized by the binder
             rewrite_prompt_model_identity(agent, fb_model, fb_provider)

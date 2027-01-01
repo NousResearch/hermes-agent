@@ -42,6 +42,7 @@ from agent.auxiliary_custom_credentials import (
 from agent.errors import InvalidProviderResponseError
 from agent.opencode_affinity import layer_caller_headers
 from agent.auxiliary_fallback_recovery import entry_pins, reapply_repairs
+from agent.fallback_policy import FallbackDestination as _FallbackDestination, validated_fallback_entry
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
@@ -3505,7 +3506,8 @@ def _prepare_same_provider_retry(
     final_model: Optional[str], messages: list, temperature: Optional[float],
     max_tokens: Optional[int], tools: Optional[list], effective_timeout: float,
     effective_extra_body: dict, reasoning_config: Optional[dict], async_mode: bool,
-    extra_headers: Optional[dict[str, str]] = None, repairs: tuple = (),
+    extra_headers: Optional[dict[str, str]] = None, repairs: tuple = (), fallback_destination=None,
+    outer_tier: str | None = None,
 ) -> tuple[Any, dict[str, Any], str]:
     """Rebuild (client, request kwargs, provider) for a same-provider retry after credential recovery. ``repairs``: the
     parameter rungs' strips the failed request already carried, re-applied so a stripped field stays stripped."""
@@ -3537,7 +3539,8 @@ def _prepare_same_provider_retry(
     layer_caller_headers(retry_kwargs, extra_headers)
     retry_kwargs = reapply_repairs(retry_kwargs, repairs)  # a stripped field stays stripped
     _prepare_aux_media(retry_kwargs, request_provider, retry_base)
-    return retry_client, retry_kwargs, request_provider
+    destination = _FallbackDestination.from_client(retry_client) or fallback_destination
+    return retry_client, _FallbackDestination.filter_request(retry_kwargs, destination, outer_tier), request_provider
 
 
 class _ClassifiedAttempt(Exception):
@@ -3701,13 +3704,6 @@ def _fallback_provider_from_label(label: str) -> str:
     return match.group(1).strip() if match else str(label or "").strip()
 
 
-class _FallbackDestination(NamedTuple):
-    provider: str
-    base_url: str
-    api_mode: Optional[str]
-    model: Optional[str]
-
-
 def _complete_fallback_destination(
     provider: str, base_url: str, api_mode: Optional[str], model: Optional[str]
 ) -> _FallbackDestination:
@@ -3731,19 +3727,19 @@ def _fallback_destination_from_entry(
     base_url = str(entry.get("base_url") or getattr(fb_client, "base_url", "") or "").strip()
     api_mode = str(entry.get("api_mode") or entry.get("transport") or "").strip() or None
     model = fb_model or str(entry.get("model") or "").strip() or None
-    return _complete_fallback_destination(provider, base_url, api_mode, model)
+    return _complete_fallback_destination(provider, base_url, api_mode, model)._replace(
+        service_tier_override=entry.get("service_tier_override"))
 
 
 def _fallback_destination(
     task: Optional[str], fb_client: Any, fb_model: Optional[str], fb_label: str
 ) -> _FallbackDestination:
     """Route identity of a fallback request: attached destination, else configured entry, else label."""
-    attached = getattr(fb_client, "_hermes_fallback_destination", None)
-    if isinstance(attached, _FallbackDestination):
+    if (attached := _FallbackDestination.from_client(fb_client)) is not None:
         return attached
     entry = _fallback_chain_entry(task, fb_label)
     if entry is not None:
-        return _fallback_destination_from_entry(entry, fb_client, fb_model)
+        return _fallback_destination_from_entry(validated_fallback_entry(entry), fb_client, fb_model)
     return _complete_fallback_destination(
         _fallback_provider_from_label(fb_label), str(getattr(fb_client, "base_url", "") or ""), None, fb_model,
     )
@@ -3766,7 +3762,7 @@ def _fallback_request_kwargs(
     destination: _FallbackDestination, *, task: Optional[str], messages: list,
     tools: Optional[list], temperature: Optional[float], max_tokens: Optional[int],
     effective_timeout: float, effective_extra_body: dict, reasoning_config: Optional[dict],
-    fallback_entry: dict, task_config: dict, apply_fast_lane: bool,
+    fallback_entry: dict, task_config: dict, apply_fast_lane: bool, outer_tier: str | None = None,
 ) -> dict[str, Any]:
     """Build request kwargs for one fallback destination (cache-section replan + fast-lane cap)."""
     fallback_max_tokens, fallback_extra_body = max_tokens, effective_extra_body
@@ -3782,7 +3778,7 @@ def _fallback_request_kwargs(
         destination.provider, destination.model, fallback_messages,
         temperature=temperature, max_tokens=fallback_max_tokens, tools=fallback_tools, timeout=effective_timeout,
         extra_body=fallback_extra_body, reasoning_config=reasoning_config, base_url=destination.base_url, task=task)
-    return fb_kwargs
+    return _FallbackDestination.filter_request(fb_kwargs, destination, outer_tier)
 
 
 def _plan_fallback_candidate(
@@ -3806,15 +3802,15 @@ def _plan_fallback_candidate(
     destination = _fallback_destination(task, fb_client, fb_model, fb_label)
     task_config = _get_auxiliary_task_config(task) if task == "compression" else {}
     fallback_entry = _fallback_chain_entry(task, fb_label) or {}
-    common = dict(
+    common: dict[str, Any] = dict(
         task=task, effective_timeout=effective_timeout, fallback_entry=fallback_entry,
         task_config=task_config, apply_fast_lane=apply_fast_lane, **request,
     )
 
     def _rebuild(provider: str, client: Any, model: Optional[str], base_url: Optional[str] = None) -> tuple[_FallbackDestination, dict[str, Any]]:
-        retry_destination = _FallbackDestination(
-            provider, base_url or destination.base_url or str(getattr(client, "base_url", "") or ""),
-            destination.api_mode, model or destination.model,
+        retry_destination = destination._replace(
+            provider=provider, model=model or destination.model,
+            base_url=base_url or destination.base_url or str(getattr(client, "base_url", "") or ""),
         )
         return retry_destination, _fallback_request_kwargs(retry_destination, **common)
 
@@ -3850,6 +3846,7 @@ def _call_fallback_candidate_sync(
     fb_client: Any, fb_model: Optional[str], fb_label: str, *, task: Optional[str], messages: list,
     temperature: Optional[float], max_tokens: Optional[int], tools: Optional[list],
     effective_timeout: float, effective_extra_body: dict, reasoning_config: Optional[dict], refused: tuple = (),
+    outer_tier: str | None = None,
 ) -> Optional[Any]:
     """Call one fallback candidate with credential recovery (``candidate_ladder``; ``refused``: see there).
 
@@ -3859,9 +3856,8 @@ def _call_fallback_candidate_sync(
     """
     destination, fb_kwargs, rebuild = _plan_fallback_candidate(
         fb_client, fb_model, fb_label, task=task, effective_timeout=effective_timeout,
-        apply_fast_lane=True, messages=messages, tools=tools, temperature=temperature,
-        max_tokens=max_tokens, effective_extra_body=effective_extra_body,
-        reasoning_config=reasoning_config,
+        apply_fast_lane=True, messages=messages, tools=tools, temperature=temperature, max_tokens=max_tokens,
+        effective_extra_body=effective_extra_body, reasoning_config=reasoning_config, outer_tier=outer_tier,
     )
     provider = _candidate_classification_provider(fb_client, fb_model, fb_label, task)
 
@@ -3892,14 +3888,13 @@ async def _call_fallback_candidate_async(
     fb_client: Any, fb_model: Optional[str], fb_label: str, *, task: Optional[str], messages: list,
     temperature: Optional[float], max_tokens: Optional[int], tools: Optional[list],
     effective_timeout: float, effective_extra_body: dict, reasoning_config: Optional[dict], classify_as: str,
-    pins: Optional[tuple[str, bool]] = None, refused: tuple = (),
+    pins: Optional[tuple[str, bool]] = None, refused: tuple = (), outer_tier: str | None = None,
 ) -> Optional[Any]:
     """Async mirror of :func:`_call_fallback_candidate_sync` (no fast-lane cap on this wire)."""
     destination, fb_kwargs, rebuild = _plan_fallback_candidate(
         fb_client, fb_model, fb_label, task=task, effective_timeout=effective_timeout,
-        apply_fast_lane=False, messages=messages, tools=tools, temperature=temperature,
-        max_tokens=max_tokens, effective_extra_body=effective_extra_body,
-        reasoning_config=reasoning_config,
+        apply_fast_lane=False, messages=messages, tools=tools, temperature=temperature, max_tokens=max_tokens,
+        effective_extra_body=effective_extra_body, reasoning_config=reasoning_config, outer_tier=outer_tier,
     )
     provider = classify_as
 
@@ -4149,6 +4144,7 @@ def _fallback_entry_api_mode(
 
 def _resolve_fallback_entry(entry: dict[str, Any]) -> tuple[Optional[Any], Optional[str]]:
     """Resolve one fallback entry through the central provider router."""
+    entry = validated_fallback_entry(entry)
     provider = str(entry.get("provider") or "").strip()
     model = str(entry.get("model") or "").strip() or None
     if not provider or not model:
@@ -4689,6 +4685,7 @@ def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
             routed_client._hermes_aux_effective_provider = effective_provider
             if routed_client is not client:  # the async rebuild keeps the provider discovery built the client for
                 _tag_backend(routed_client, getattr(client, "_hermes_aux_backend_provider", None))
+                _FallbackDestination.carry(client, routed_client)
                 if (pins := getattr(client, "_hermes_fallback_pins", None)) is not None:
                     routed_client._hermes_fallback_pins = pins
         except (AttributeError, TypeError):
@@ -5758,7 +5755,7 @@ def _get_cached_client(
         # next probe dies in _compat_model() on stub attribute access, so check_fns flip to
         # False and vision tools vanish for the process lifetime (#87654).
         return client, model or default_model
-    if client is not None:
+    if _FallbackDestination.cacheable(client):
         with _client_cache_lock:
             if cache_key not in _client_cache:
                 # FIFO safety-belt eviction. Do NOT close evicted clients: another caller may be
@@ -7110,6 +7107,7 @@ def _resolve_call_client(
                 if async_mode:
                     client, final_model = _to_async_client(
                         fb_client, fb_model or "", is_vision=(task == "vision"))
+                    _FallbackDestination.carry(fb_client, client)
                 resolved_provider = fb_label or resolved_provider
                 effective_provider = resolved_provider
             # Auto/custom with no credentials: walk the full auto chain (not just OpenRouter).
@@ -7147,7 +7145,7 @@ def _prepare_aux_request(
     temperature: Optional[float], max_tokens: Optional[int], tools: Optional[list],
     timeout: Optional[float], extra_body: Optional[dict], reasoning_config: Optional[dict],
     extra_headers: Optional[dict[str, str]], api_mode: Optional[str],
-    route_info: Optional[dict[str, str]], async_mode: bool,
+    route_info: Optional[dict[str, str]], async_mode: bool, outer_tier: str | None = None,
 ) -> _PreparedAuxRequest:
     """Shared head of call_llm/async_call_llm: resolve route + client, publish it, build request kwargs.
     Sync-only: compression fast lane, per-request ``extra_headers``, and ``base_info`` falling
@@ -7196,7 +7194,7 @@ def _prepare_aux_request(
         reasoning_config=reasoning_config, base_url=base_info or resolved_base_url, task=task,
         no_progress_timeout=no_progress_timeout)
     layer_caller_headers(kwargs, extra_headers)
-    # Convert image blocks for Anthropic-compatible endpoints (e.g. MiniMax)
+    kwargs = _FallbackDestination.filter_request(kwargs, _FallbackDestination.from_client(client), outer_tier)
     client_base = str(getattr(client, "base_url", "") or "")
     _prepare_aux_media(kwargs, request_provider, client_base)
     return _PreparedAuxRequest(
@@ -7742,6 +7740,7 @@ def call_llm(
     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
     latency_info: Optional[dict[str, int]] = None, data_use: Iterable[str] = (), fallback: bool = True,
+    fallback_service_tier_override: str | None = None,
 ) -> Any:
     """Run an auxiliary LLM request, applying the configured task limit.
     ``data_use``: requirements of the conversation data the prompt was built from; joins the session floor.
@@ -7772,7 +7771,8 @@ def call_llm(
                 main_runtime=main_runtime, messages=messages, temperature=temperature,
                 max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
                 reasoning_config=reasoning_config, extra_headers=extra_headers, api_mode=api_mode,
-                stream=stream, stream_options=stream_options, route_info=route_info, fallback=fallback,
+                stream=stream, stream_options=stream_options, route_info=route_info,
+                fallback=fallback, outer_tier=fallback_service_tier_override,
             )
         if stream and semaphore is not None:
             stream_semaphore = semaphore
@@ -7805,25 +7805,21 @@ def _plan_aux_call(
     messages: list, temperature: Optional[float], max_tokens: Optional[int], tools: Optional[list],
     timeout: Optional[float], extra_body: Optional[dict], reasoning_config: Optional[dict],
     extra_headers: Optional[dict[str, str]], api_mode: Optional[str],
-    route_info: Optional[dict[str, str]],
+    route_info: Optional[dict[str, str]], outer_tier: str | None = None,
 ) -> tuple[_PreparedAuxRequest, dict[str, Any], dict[str, Any]]:
     """Shared head of both call impls: prepare the request and bundle the kwargs the recovery
     drivers pass to ``_retry_same_provider_*`` / ``_call_fallback_candidate_*``. One immutable
     runtime snapshot for keying/resolution/retries/fallbacks, so a concurrent /model switch
     can't mix key and client from different runtimes."""
     main_runtime = _normalize_main_runtime(main_runtime)
+    common: dict[str, Any] = dict(messages=messages, temperature=temperature, max_tokens=max_tokens,
+                                  tools=tools, reasoning_config=reasoning_config, outer_tier=outer_tier)
     req = _prepare_aux_request(
-        task, provider=provider, model=model, base_url=base_url, api_key=api_key,
-        main_runtime=main_runtime, messages=messages, temperature=temperature,
-        max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
-        reasoning_config=reasoning_config, extra_headers=extra_headers,
-        api_mode=api_mode, route_info=route_info, async_mode=async_mode,
-    )
-    candidate_kwargs = dict(
-        task=task, messages=messages, temperature=temperature, max_tokens=max_tokens,
-        tools=tools, effective_timeout=req.effective_timeout,
-        effective_extra_body=req.effective_extra_body, reasoning_config=reasoning_config,
-    )
+        task, provider=provider, model=model, base_url=base_url, api_key=api_key, main_runtime=main_runtime,
+        timeout=timeout, extra_body=extra_body, extra_headers=extra_headers,
+        api_mode=api_mode, route_info=route_info, async_mode=async_mode, **common)
+    candidate_kwargs = dict(common, task=task, effective_timeout=req.effective_timeout,
+                            effective_extra_body=req.effective_extra_body)
     retry_kwargs = dict(
         candidate_kwargs, resolved_base_url=req.resolved_base_url,
         resolved_api_key=req.resolved_api_key, resolved_api_mode=req.resolved_api_mode,
@@ -7858,6 +7854,7 @@ def _ladder_step_call(
     if step.kind == "retry_same_provider":
         retry_provider, retry_model, repairs = step.args
         return "retry", (), dict(retry_kwargs, resolved_provider=retry_provider, resolved_model=retry_model,
+                                 fallback_destination=_FallbackDestination.from_client(req.client),
                                  repairs=repairs)
     if step.kind == "refused_fallback":
         return "fallback", step.args[:3], dict(candidate_kwargs, refused=step.args[3])
@@ -7885,6 +7882,7 @@ def _call_llm_impl(
     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None, fallback: bool = True,
+    outer_tier: str | None = None,
 ) -> Any:
     """Centralized synchronous LLM call: resolve provider/model, auth, kwargs, fallbacks.
     task: aux task whose provider:model comes from config (ignored if provider set); api_mode
@@ -7892,7 +7890,7 @@ def _call_llm_impl(
     client defaults. stream=True returns the raw SDK stream (caller consumes/falls back)
     instead of a validated response. RuntimeError if no provider is configured."""
     req, retry_kwargs, candidate_kwargs = _plan_aux_call(
-        task, async_mode=False, provider=provider, model=model, base_url=base_url,
+        task, async_mode=False, provider=provider, model=model, base_url=base_url, outer_tier=outer_tier,
         api_key=api_key, main_runtime=main_runtime, messages=messages,
         temperature=temperature, max_tokens=max_tokens, tools=tools, timeout=timeout,
         extra_body=extra_body, reasoning_config=reasoning_config,
@@ -8105,7 +8103,9 @@ async def _async_call_llm_impl(
         classify_as = _candidate_classification_provider(fb_client, fb_model, fb_label, task)
         pins = getattr(fb_client, "_hermes_fallback_pins", None)
         if not kw.get("refused"):  # a refused client already is the async one
-            fb_client, _ = _to_async_client(fb_client, fb_model or "", is_vision=(task == "vision"))
+            sync_client = fb_client
+            fb_client, _ = _to_async_client(sync_client, fb_model or "", is_vision=(task == "vision"))
+            _FallbackDestination.carry(sync_client, fb_client)
         return await _call_fallback_candidate_async(
             fb_client, fb_model, fb_label, classify_as=classify_as, pins=pins, **kw)
     return await _drive_ladder_async(

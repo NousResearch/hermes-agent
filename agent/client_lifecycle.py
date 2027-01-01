@@ -957,16 +957,22 @@ class ClientLifecycleMixin:
         return True
 
     def _try_refresh_vertex_client_credentials(self) -> bool:
-        """Re-mint the Vertex OAuth2 token (~1h TTL; long sessions 401 on the expired bearer) and rebuild the client."""
+        """Re-mint the Vertex OAuth2 token (~1h TTL; long sessions 401 on the expired bearer) and rebuild the client.
+        Only the token is live: project/region stay the endpoint the route resolved (its frozen or explicit config)."""
         if self.api_mode != "chat_completions" or self.provider != "vertex":
             return False
         try:
-            from agent.vertex_adapter import get_vertex_config
-            token, base_url = get_vertex_config()
+            from agent.vertex_adapter import get_vertex_credentials, is_vertex_oauth_endpoint
+            base_url = self.base_url
+            if not is_vertex_oauth_endpoint(base_url):
+                return False
+            token, _project_id = get_vertex_credentials()
         except Exception as exc:
             logger.debug("Vertex credential refresh failed: %s", exc)
             return False
-        ok = _valid_credential_pair(token, base_url) and self._adopt_openai_credentials(
+        if not isinstance(token, str) or not token.strip():
+            return False
+        ok = self._adopt_openai_credentials(
             token, base_url, reason="vertex_credential_refresh",
         )
         if ok:

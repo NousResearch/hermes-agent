@@ -53,7 +53,14 @@ ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message un
 
 async def admit_message(authority, event):
     from gateway.session_authority import messaging_admission
+    from gateway.session_fallback import BUSY, changing
     accepted, committed = busy_acceptance.get(), busy_commit.get()
+    runner = authority.runner
+    if getattr(runner, "_fallback_changes", None) and changing(
+            runner, runner._session_key_for_source(runner._normalize_source_for_session_key(event.source))):
+        if committed is not None and not committed.done():
+            committed.set_result(None)
+        return BUSY
     busy_acceptance.set(None)  # the drain task this schedules must not inherit the busy caller's future
     busy_commit.set(None)
     ingress = messaging_admission.set(True if accepted is None else accepted)

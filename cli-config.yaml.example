@@ -1,4 +1,10 @@
 # Hermes Agent CLI Configuration
+# Messaging: /fallback or /fallback status reports manual and automatic fallback.
+# /fallback on selects the first effective entry afresh each turn until /fallback off
+# or a new conversation. Neither command clears a compression pause.
+# fallback_providers:
+#   - provider: openrouter
+#     model: openai/gpt-4o-mini
 # Copy settings from this example into ~/.hermes/config.yaml, or use
 # `hermes config set <section.key> <value>` to update the active profile.
 # This file configures CLI behavior; only documented secret environment
@@ -790,6 +796,13 @@ compression:
   # Raise (e.g. 6) for tool-schema-heavy sessions where 3 rounds cannot bring
   # the request estimate under the threshold. Validated >= 1, hard cap 10.
   max_attempts: 3
+
+  # Gateway terminal exhaustion policy: reset (default) or pause.
+  # pause preserves the conversation and accepted follow-ups until /compress,
+  # /new, or an authorized /resume to another conversation commits successfully.
+  # A paused route survives restart/pruning. /retry cannot recover it.
+  # Removing this setting does not unpause: explicitly set reset for automatic recovery.
+  exhaustion_action: reset
 
   # Codex app-server (codex CLI runtime) thread-compaction mode. The codex
   # agent owns the real thread context on this runtime, so Hermes' summarizer

@@ -28,6 +28,7 @@
   "/diff": null,
   "/discard": "terminal",
   "/exit": "terminal",
+  "/fallback": "messaging",
   "/fast": "advanced",
   "/footer": "terminal",
   "/fork": null,

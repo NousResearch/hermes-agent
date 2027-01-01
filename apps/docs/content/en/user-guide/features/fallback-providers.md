@@ -15,6 +15,20 @@ Hermes Agent has three layers of resilience that keep your sessions running when
 
 Credential pools handle same-provider rotation (e.g., multiple OpenRouter keys). This page covers cross-provider fallback. Both are optional and work independently.
 
+## Choose the first fallback in a messaging chat
+
+Use `/fallback` or `/fallback status` to see the saved choice and whether automatic fallback is active.
+`/fallback on` validates and selects the first entry in the effective, deduplicated chain (including
+legacy `fallback_model`). Only its index is saved. Each turn resolves it again in the chat's profile,
+so changing the order changes the selection. This overrides the session's `/model` pin, channel and
+profile defaults. Automatic fallback can still try later entries; the next turn starts at the saved choice.
+
+If the selection cannot be resolved, the turn stops. Fix the config, use `/fallback off` to restore
+normal routing (including the saved model and automatic fallback), or start over with `/new`.
+Compression and idle time keep the choice. Neither toggle clears a compression pause. Use a committed
+compression, a new session or an authorized switch to recover. The command accepts no provider,
+number or global flag, and is refused while busy. It does not test the provider or pin credentials.
+
 ## Primary Model Fallback
 
 When your main LLM provider encounters errors — rate limits, server overload, auth failures, connection drops — Hermes can automatically switch to a backup provider:model pair mid-session without losing your conversation.
@@ -38,6 +52,19 @@ fallback_providers:
 ```
 
 Each entry requires both `provider` and `model`. Entries missing either field (and string entries such as `custom/my-model`) are ignored: Hermes logs one warning naming each ignored entry, and `hermes fallback list` / `hermes fallback check` list them by position (`fallback_providers[1]`) with the missing key; the entry's values are never printed.
+
+A fallback entry can set `service_tier_override: normal` to send no premium `service_tier` or
+`speed` selector (top level or in `extra_body`, including a `/fast` window) while that fallback is
+active. Your configured tier and request overrides stay as they are: the primary route, and any
+fallback without the key, keep sending them. Omit the field or set it to `null` to leave the
+request unchanged; any other value is ignored with a warning.
+
+```yaml
+fallback_providers:
+  - provider: openrouter
+    model: anthropic/claude-sonnet-4
+    service_tier_override: normal
+```
 
 When a rate-limit response names its reset time, the primary is benched until exactly then (a provider that says nothing gets the exponential 60 s → 4 h backoff). Optionally, skip the switch when the primary reopens soon:
 

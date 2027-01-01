@@ -295,7 +295,7 @@ class GatewayTurnPrepareMixin:
     ) -> tuple[str, dict]:
         """Resolve model/runtime for a session.
 
-        Priority (highest first): session ``/model`` → ``channel_overrides`` → global config/env
+        Priority (highest first): manual fallback → session ``/model`` → ``channel_overrides`` → global config/env
         (``_resolve_gateway_model(user_config)`` and default provider resolution). ``fallback=False``
         keeps a launch-policy session on its own route (see ``_resolve_policy_agent_runtime``).
 
@@ -319,6 +319,9 @@ class GatewayTurnPrepareMixin:
         if policy is not None:
             return _resolve_policy_agent_runtime(self, policy, fallback=fallback, record_notice=record_notice)
         skey = self._resolve_session_key_or_none(source, session_key)
+        from gateway.run_manual_fallback import selected_runtime
+        if selected := selected_runtime(self, source, skey):
+            return selected
         model = _resolve_gateway_model(user_config)
         if skey:
             self._rehydrate_session_model_override(skey)
@@ -417,12 +420,8 @@ class GatewayTurnPrepareMixin:
         from agent.fast_mode import STATIC_TIERS
         from hermes_cli.models import resolve_fast_mode_overrides
         # Tests bind this method onto bare namespaces, so no class-level tables here.
-        runtime = {
-            k: runtime_kwargs.get(k) for k in (
-                "api_key", "base_url", "provider", "requested_provider", "api_mode", "command", "args",
-                "credential_pool", "max_tokens", "capabilities",
-            )
-        }
+        from gateway.run_manual_fallback import constructor_kwargs
+        runtime = constructor_kwargs(runtime_kwargs)
         runtime["args"] = list(runtime["args"] or [])
         runtime["capabilities"] = dict(runtime["capabilities"] or {})
         base_request_overrides = dict(runtime_kwargs.get("request_overrides") or {})
@@ -434,6 +433,8 @@ class GatewayTurnPrepareMixin:
                 runtime["api_mode"], runtime["command"], tuple(runtime["args"]),
             ),
         }
+        if "manual_fallback_index" in runtime_kwargs:
+            route.update({k: runtime_kwargs[k] for k in ("manual_fallback_index", "fallback_model", "header_identity")})
         if tier is _TIER_FROM_RUNNER:
             tier = getattr(self, "_service_tier", None)
         route["service_tier"] = tier  # the tier this turn's agent runs, carried with its overrides
@@ -492,7 +493,11 @@ class GatewayTurnPrepareMixin:
             gateway_runtime = dict(config.get("gateway_runtime") or {})
             if pre and gateway_runtime.get("provider"):
                 runtime = {**gateway_runtime, "fallback_active": True}
-            if row.model == model and all(gateway_runtime.get(k) == v for k, v in runtime.items()):
+            manual = type(getattr(agent, "_manual_fallback_index", None)) is int
+            if manual:
+                runtime.pop("base_url", None)
+            if (not (manual and "base_url" in gateway_runtime) and row.model == model
+                    and all(gateway_runtime.get(k) == v for k, v in runtime.items())):
                 return
             config["gateway_runtime"] = runtime
             store.sessions.replace_session_config(session_id, ReplaceSessionConfig(model_config=config, model=model))
@@ -597,7 +602,7 @@ class GatewayTurnPrepareMixin:
         """Follow the (chat_id, thread_id) topic binding — healed to its compression tip — or record
         a fresh one. Returns the (possibly switched) session entry."""
         publication = self._telegram_topic_publication_token(source)
-        binding = None
+        binding = store = None
         try:
             if (store := self.persistence) is not None:
                 binding = await store.aio.routing.get_topic_binding(
@@ -629,6 +634,12 @@ class GatewayTurnPrepareMixin:
             if canonical_session_id and canonical_session_id != bound_session_id:
                 bound_session_id = canonical_session_id
         if bound_session_id and bound_session_id != session_entry.session_id:
+            from gateway.session_fallback import selected
+            if selected(session_entry):
+                # A stale binding must never move a manual route to an unrelated conversation.
+                if (str(binding.user_id) != str(source.user_id) or binding.session_key != session_key
+                        or store is None or bound_session_id != await store.aio.lineage.tip(session_entry.session_id)):
+                    return session_entry
             # A binding whose sessions row is gone (deleted with foreign_keys OFF, so ON DELETE CASCADE
             # never fired) is stale, not a resume target: switching onto it lets the next peer refresh
             # re-create the row and the topic silently re-adopts an old transcript (#139283).

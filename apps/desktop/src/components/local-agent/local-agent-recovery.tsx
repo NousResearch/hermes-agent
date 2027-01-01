@@ -22,14 +22,16 @@ export function useLocalAgentHeld(): boolean {
 
 async function dialedRemote(): Promise<boolean> {
   const desktop = window.hermesDesktop
-  const named = $openingProfile.get() ?? windowProfileOverride()
-  const target = $opening.get() ?? (await desktop?.getConnectionTarget?.(named))
+  // Without a profile Electron answers from the route it recorded for this window.
+  const target = $opening.get() ?? (await desktop?.getConnectionTarget?.(windowProfileOverride()))
 
   if (target && target !== LOCAL_CONNECTION_ID) {
     return true
   }
 
   // A profile's own override outranks This device.
+  const named = $openingProfile.get() ?? windowProfileOverride()
+
   if (await profileRunsElsewhere(named ?? (await desktop?.profile?.get?.())?.profile)) {
     return true
   }

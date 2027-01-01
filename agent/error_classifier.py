@@ -1,8 +1,7 @@
 """API error classification for smart failover and recovery.
 
-A priority-ordered pipeline maps an API exception to a ``ClassifiedError``
-whose recovery hints (retry, rotate credential, fallback, compress, abort) the
-retry loop in run_agent.py consults instead of re-matching strings itself.
+A priority-ordered pipeline maps an API exception to a ``ClassifiedError`` whose recovery hints (retry,
+rotate credential, fallback, compress, abort) the retry loop consults instead of re-matching strings itself.
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.google_quota_errors import google_quota_wall
+from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
     _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
@@ -27,8 +27,7 @@ from agent.retry_utils import (
 
 logger = logging.getLogger(__name__)
 
-# Synthetic code for the OpenAI SDK rejecting a provider's SSE ``data:`` field
-# before any completion chunk arrives; distinct from generic JSON parse errors.
+# Synthetic code: the OpenAI SDK rejected a provider's SSE ``data:`` field before any completion chunk.
 PROVIDER_STREAM_NON_JSON_ERROR_CODE = "provider_stream_non_json_data"
 
 # Same rejection with an EMPTY payload: the frame carried no ``data`` at all (``data:`` /
@@ -58,6 +57,7 @@ class FailoverReason(enum.Enum):
     payload_too_large = "payload_too_large"  # request body over a byte cap (413) — shrink images, then compress
     image_too_large = "image_too_large"   # Native image part exceeds provider's per-image limit — shrink and retry
     image_corrupt = "image_corrupt"       # Provider can't decode image bytes — strip and retry (shrinking won't help)
+    too_many_images = "too_many_images"   # Provider rejects more than N images in one prompt — strip oldest and retry
     model_not_found = "model_not_found"  # 404 or invalid model — fallback to different model
     provider_policy_blocked = "provider_policy_blocked"  # Aggregator account data/privacy policy excluded the only endpoint
     data_policy_denied = "data_policy_denied"  # Context holds a connector result needing a no-training model; none serves it
@@ -617,7 +617,7 @@ _V_SSL_CERT = _v(_R.ssl_cert_verification, **_ABORT_FALLBACK)
 _V_CONTEXT_OVERFLOW = _v(_R.context_overflow, should_compress=True)
 _V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large, should_compress=True)
 _V_OVERLOADED, _V_SERVER_ERROR, _V_TIMEOUT, _V_UNKNOWN = map(_v, (_R.overloaded, _R.server_error, _R.timeout, _R.unknown))
-_V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT = _v(_R.image_too_large), _v(_R.image_corrupt)
+_V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT, _V_TOO_MANY_IMAGES = _v(_R.image_too_large), _v(_R.image_corrupt), _v(_R.too_many_images, **_ABORT_FALLBACK)
 _V_MULTIMODAL, _V_INVALID_ENCRYPTED = _v(_R.multimodal_tool_content_unsupported), _v(_R.invalid_encrypted_content)
 _V_REASONING_MANDATORY = _v(_R.reasoning_mandatory, should_compress=False, should_fallback=False)
 _V_REASONING_CONFIGURATION = _v(_R.reasoning_configuration, retryable=False, should_fallback=False)
@@ -772,7 +772,7 @@ def _first_match(error_msg: str, rules: Sequence[tuple[Sequence[Any], Any]]) -> 
 # bytes need strip not shrink; image-shrink is cheaper than context compression.
 _IMAGE_TOOL_RULES = (
     (_MULTIMODAL_TOOL_CONTENT_PATTERNS, _V_MULTIMODAL), (_IMAGE_CORRUPT_PATTERNS, _V_IMAGE_CORRUPT),
-    (_IMAGE_TOO_LARGE_PATTERNS, _V_IMAGE_TOO_LARGE),
+    ((IMAGE_COUNT_LIMIT_RE,), _V_TOO_MANY_IMAGES), (_IMAGE_TOO_LARGE_PATTERNS, _V_IMAGE_TOO_LARGE),
 )
 
 # Overflow signals arriving as 5xx (llama.cpp reports overflow as 500; busy /

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createSharedMic } from '@/lib/voice-shared-mic'
 import { $voiceInputDevice } from '@/store/voice-prefs'
+import { fakeSharedMic } from '@/test/fake-shared-mic'
 
 import { type MicRecorderErrorCopy, type MicRecording, useMicRecorder } from './use-mic-recorder'
 
@@ -47,6 +48,7 @@ vi.mock('@/lib/voice-level-meter', () => ({
 
 const copy: MicRecorderErrorCopy = {
   microphoneAccessDenied: 'denied',
+  microphoneBlockedByWindows: 'blocked by windows',
   microphoneConstraintsUnsupported: 'constraints',
   microphoneInUse: 'in use',
   microphoneNeedsHttps: 'needs https',
@@ -575,5 +577,33 @@ describe('a capture the OS ends under a take', () => {
     end()
     expect(mic.failed).toBe(true)
     mic.release()
+  })
+
+  it('a conversation that moves to another microphone keeps what the running take recorded', async () => {
+    let switched: () => void = () => undefined
+    const { mic } = fakeSharedMic({
+      onSwitch: listener => {
+        switched = listener
+
+        return () => undefined
+      },
+      stream: endableStream().stream
+    })
+    const onCaptureEnded = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({ mic, onCaptureEnded, onSilence: vi.fn(), silenceLevel: 0.075 })
+    })
+    act(() => switched())
+    await flush()
+    expect(onCaptureEnded).toHaveBeenCalledOnce()
+
+    let recording: MicRecording | null = null
+
+    await act(async () => {
+      recording = await result.current.handle.stop()
+    })
+    expect(recording).toMatchObject({ audio: expect.any(Blob) })
   })
 })

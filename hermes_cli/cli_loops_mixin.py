@@ -10,6 +10,7 @@ import threading
 import time
 
 from agent.i18n import t
+from hermes_cli.cli_stream_mixin import expand_paste_references
 from hermes_cli.gateway_client import GatewayClientError
 from rich.markup import escape as _escape
 from session_rules.automation import DEFAULT_MAX_TURNS
@@ -263,7 +264,7 @@ class CLILoopsMixin:
             else:
                 _cprint(f"  {t('cli.title.none_set_usage')}")
             return
-        raw_title = parts[1].strip()
+        raw_title = expand_paste_references(parts[1].strip())
         if not raw_title:
             _cprint(f"  {t('cli.title.usage')}")
             return
@@ -303,7 +304,7 @@ class CLILoopsMixin:
         # Strip inline-skip tokens (now/--yes/-y) before deriving the title so
         # "/new now My Session" yields title="My Session". See _split_destructive_skip.
         _new_args, _ = self._split_destructive_skip(cmd_original)
-        title = _new_args.strip() or None
+        title = expand_paste_references(_new_args.strip()) or None  # after the split: a pasted "now" is title text
         if self._confirm_destructive_slash(
             "new",
             "This starts a fresh session.\n"
@@ -358,6 +359,15 @@ class CLILoopsMixin:
     def _cmd_skills(self, cmd_original: str):
         with self._busy_command(self._slow_command_status(cmd_original)):
             self._handle_skills_command(cmd_original)
+
+    def _handle_mail_command(self, cmd_original: str):
+        from hermes_cli.mail_ui import run_mail_cli
+
+        parts = cmd_original.split()
+        sub = parts[1].lower() if len(parts) > 1 else None
+        arg = parts[2] if len(parts) > 2 else None
+        rotate = "--rotate" in parts[2:]
+        run_mail_cli(subcommand=sub, username=arg, rotate=rotate)
 
     def _cmd_statusbar(self, cmd_original: str):
         # ``/statusbar battery|indicator [args]`` are what /battery and /indicator do.
@@ -1000,8 +1010,11 @@ class CLILoopsMixin:
         # empty stream): judging would say "continue" and trip the parse-failure backstop.
         # A failed turn (a refused one: its folder is gone) or a cut-off one has no answer of its own, so
         # the judge would grade the previous reply or a fragment and burn the whole budget.
-        last_response = "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
-        if not last_response.strip():
+        # A turn the model ended with no reply, or that failed, goes to the manager as "": it pauses the goal and says so.
+        no_reply = getattr(self, "_last_turn_no_reply", False) and mgr.is_active()
+        failure = getattr(self, "_last_turn_failure", "") if mgr.is_active() else ""
+        last_response = "" if no_reply or getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
+        if not last_response.strip() and not no_reply and not failure:
             if verify_at and not mgr.is_active():
                 _print_decision_message(mgr.abandon_blocker_verify(verify_at=verify_at))
             return
@@ -1014,7 +1027,7 @@ class CLILoopsMixin:
         decision = mgr.evaluate_after_turn(
             last_response, user_initiated=bool(user_message), user_message=user_message, verify_at=verify_at,
             active_delegations=count_active_delegations(getattr(getattr(self, "agent", None), "session_id", None)),
-            count_reply_misses=False)
+            count_reply_misses=False, failure=failure)
         _print_decision_message(decision)
         if decision.get("should_continue"):
             prompt = decision.get("continuation_prompt")

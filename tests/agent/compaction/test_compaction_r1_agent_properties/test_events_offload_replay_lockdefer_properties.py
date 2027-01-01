@@ -39,6 +39,8 @@ Stand-ins, each at a boundary:
 * ``agent.compaction.turn.deferral._MAX_WAITS`` is 0 for the lock-contended overflow property, so the turn returns the
   pass's own deferral instead of waiting the rival out (it holds a 300 s lease the test never releases) and
   retrying; that wait is pinned in ``tests/agent/compaction/test_prepared_and_fence_state_machine_properties.py``.
+* ``deferral._other_compaction_runs`` is wrapped (the real probe still answers) so the rival lets go during the
+  overflow pass's wait, and ``deferral._POLL_SECONDS`` is shortened, for the wait-then-compact property.
 * ``agent.max_compression_attempts`` / ``prepared_compaction`` / ``last_prompt_tokens`` are set on one real
   instance (the config values those attributes hold).
 """
@@ -64,6 +66,7 @@ from hypothesis import strategies as st
 from agent.anthropic_message_convert import convert_messages_to_anthropic
 from agent.bedrock_adapter import convert_messages_to_converse
 from agent.codex_responses_adapter import _chat_messages_to_responses_input
+from agent.compaction.turn import deferral
 from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.context_engine import ContextEngine
 from hermes_logging import release_profile_log_handlers
@@ -699,3 +702,41 @@ def test_a_lock_loser_pre_api_pass_keeps_the_attempt_for_the_provider_proven_ret
     assert (result.get("completed"), result.get("final_response")) == (True, reply)
     assert not result.get("compression_exhausted") and not result.get("compression_deferred")
     assert holder_after is None  # the committed pass released its own lock
+
+
+@_SLOW
+@given(prefill=_prefills(), reply=st.sampled_from(["Answered once compacted", "done: no second 413"]))
+def test_an_overflow_pass_that_waits_out_the_lock_sends_only_the_compacted_request(llm, prefill, reply):
+    """A 413 whose recovery pass loses the lock waits for the holder and compacts BEFORE the next send: the
+    rejected request is never re-sent uncompacted (no duplicate 413), and the turn answers on its second request."""
+    with _lock_world(llm, threshold=10**9) as (w, _log):
+        w.hold_rival()
+        released: list[int] = []
+        runs = deferral._other_compaction_runs
+
+        def rival_finishes(agent: Any, store: Any) -> bool:
+            """The holder lets go while the turn waits on it (the wait's first probe still sees it)."""
+            running = runs(agent, store)
+            if running and not released:
+                released.append(len(llm.main_requests()))
+                w.release_rival()
+            return running
+
+        def provider(record: dict[str, Any]) -> Error | Text:
+            uncompacted = record["body"]["messages"] == llm.main_requests()[0]["messages"]
+            return Error(413, "Request entity too large") if uncompacted else Text(reply)
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(deferral, "_other_compaction_runs", rival_finishes)
+            mp.setattr(deferral, "_POLL_SECONDS", 0.01)
+            llm.reset(script=provider, aux=_Summarizer(Path(os.environ["HERMES_HOME"])))
+            result = w.agent.run_conversation("hello", conversation_history=copy.deepcopy(prefill))
+        holder_after = w.lock_holder()
+
+    sent = llm.main_requests()
+    assert released == [1]  # the holder finished while the turn waited after the one rejected send
+    assert len(sent) == 2, "the rejected request was re-sent before the turn compacted"
+    assert len(sent[1]["messages"]) < len(sent[0]["messages"]) and len(w.engine.calls) == 1
+    assert (result.get("completed"), result.get("final_response")) == (True, reply)
+    assert not result.get("compression_exhausted") and not result.get("compression_deferred")
+    assert holder_after is None  # the turn's own pass released the lease it took after the wait

@@ -208,6 +208,7 @@ def test_msix_search_and_terminal_use_the_same_verified_ripgrep(tmp_path, monkey
     from pm.lock import Facts, Lockfile
     from pm.packages import Ripgrep
     from pm.store import current_target, tree_digest
+    from tools.builtin.files.models import ExecuteResult
     from tools.builtin.files.operations import Shell
     from tools.builtin.files.search import _bundled_rg
 
@@ -260,12 +261,12 @@ def test_msix_search_and_terminal_use_the_same_verified_ripgrep(tmp_path, monkey
         assert copied.read_bytes() == b"damaged"
         # An existing terminal may still have the rejected copy on PATH.
         blocked.setattr(shell, "lookup_cwd", lambda: None)
-        blocked.setattr(shell, "run", lambda *a, **kw: SimpleNamespace(exit_code=0, stdout=copied.as_posix()))
+        blocked.setattr(shell, "run", lambda *a, **kw: ExecuteResult(exit_code=0, stdout=copied.as_posix()))
         assert shell.resolve_command("rg") is None
-        blocked.setattr(shell, "run", lambda *a, **kw: SimpleNamespace(exit_code=0, stdout=binary.as_posix()))
+        blocked.setattr(shell, "run", lambda *a, **kw: ExecuteResult(exit_code=0, stdout=binary.as_posix()))
         assert shell.resolve_command("rg") is None
         external = (tmp_path / "external" / binary.name).as_posix()
-        blocked.setattr(shell, "run", lambda *a, **kw: SimpleNamespace(exit_code=0, stdout=external))
+        blocked.setattr(shell, "run", lambda *a, **kw: ExecuteResult(exit_code=0, stdout=external))
         assert shell.resolve_command("rg") == external
     assert shell.resolve_command("rg") == copied.as_posix()
     assert copied.read_bytes() == binary.read_bytes()

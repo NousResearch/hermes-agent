@@ -28,8 +28,8 @@ import {
 import { $freeTierRoute, $freeTierStatus, freeTierStripPending } from '@/store/free-tier'
 import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
 import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview-status'
-import { $gatewayState } from '@/store/session'
 import { $sessionControlBySession, refreshSessionControl, visibleControlError } from '@/store/session-control'
+import { onSessionRebound } from '@/store/session-gone-latch'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { usePortalShell } from '@/store/shell-variant'
 import { $retainedTodosBySession } from '@/store/todos'
@@ -195,12 +195,13 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
     }
   }, [actionSessionId])
 
-  // A first read refused while the gateway was restarting leaves "Session controls unavailable" up for
-  // good: the post-turn refresh only covers sessions already proven supported. Retry on the reopen.
+  // A failed read leaves "Chat controls unavailable" up: the post-turn refresh covers supported sessions
+  // and `no_reply` failures, not a refusal or a disconnect. Retry once the owning gateway has rebound this
+  // session. An open socket is not enough: a read before the rebind can be told the session is gone.
   useEffect(
     () =>
-      $gatewayState.listen(state => {
-        if (state === 'open' && actionSessionId && $sessionControlBySession.get()[actionSessionId]?.error) {
+      onSessionRebound(ids => {
+        if (actionSessionId && ids.includes(actionSessionId) && $sessionControlBySession.get()[actionSessionId]?.error) {
           void refreshSessionControl(actionSessionId, { background: true })
         }
       }),

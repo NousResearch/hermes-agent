@@ -6,7 +6,7 @@ import { type ChatControlRefusal, chatControlRefusal, gatewayRefusalDetail } fro
 import { $gateway } from './gateway'
 import { refreshSessionGoal } from './goals'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
-import { ambientRequestFor } from './session-gone-latch'
+import { ambientRequestFor, sessionRebindCount } from './session-gone-latch'
 import { requestForOwnedSession } from './session-states'
 
 export type SessionControlGoalStatus = 'active' | 'done' | 'paused'
@@ -767,6 +767,7 @@ export async function refreshSessionControl(
   }
 
   const token = beginRead(sessionId, Boolean(options.background))
+  const rebinds = sessionRebindCount(sessionId)
 
   const read = () =>
     requestForOwnedSession<unknown>(sessionId, ambientRequestFor($gateway.get() ?? gateway), 'session.control.read', {
@@ -808,6 +809,11 @@ export async function refreshSessionControl(
       }
 
       return $sessionControlBySession.get()[sessionId]
+    }
+
+    // The session was rebound after this read went out, so the failure is about the binding it replaced.
+    if (sessionRebindCount(sessionId) !== rebinds) {
+      return refreshSessionControl(sessionId, { background: true })
     }
 
     if (isSessionGoneForBackgroundPolling(error)) {

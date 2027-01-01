@@ -340,6 +340,7 @@ class CLISessionMixin:
 
     def _show_session_status(self):
         """Show gateway-style status for the current CLI session."""
+        from hermes_cli.profiles import get_active_profile_name
         from hermes_cli.status_report import build_status_fields, status_lines, status_sections
         session_meta = {}
         if self._session_db:
@@ -390,7 +391,12 @@ class CLISessionMixin:
         except Exception:
             ctx_label = None
 
-        lines = [t("cli.session.status_title"), "", *status_lines(fields, "session_id", "path", "title", "model")]
+        lines = [
+            t("cli.session.status_title"), "",
+            *status_lines(fields, "session_id", "path"),
+            t("cli.commands.profile.profile", profile=get_active_profile_name()),
+            *status_lines(fields, "title", "model"),
+        ]
         optional = ((t("cli.session.label_reasoning"), reasoning_label),
                     (t("cli.session.label_approvals"), approval_label),
                     (t("cli.session.label_context"), ctx_label))

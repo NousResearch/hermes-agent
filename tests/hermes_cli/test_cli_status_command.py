@@ -4,6 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from cli import HermesCLI
 from agent.i18n import t
 
@@ -88,10 +90,13 @@ def test_show_session_status_prints_gateway_style_summary():
 
 
 
-def test_profile_command_reports_custom_root_profile(monkeypatch, tmp_path, capsys):
-    """Profile detection works for custom-root deployments (not under ~/.hermes)."""
+@pytest.mark.parametrize("profile", ["default", "coder"])
+def test_status_and_profile_report_active_profile(monkeypatch, tmp_path, capsys, profile):
+    """Both commands identify the active profile even under a custom root."""
     cli_obj = _make_cli()
-    profile_home = tmp_path / "profiles" / "coder"
+    profile_home = tmp_path if profile == "default" else tmp_path / "profiles" / profile
+    profile_home.mkdir(parents=True, exist_ok=True)
+    (profile_home / "config.yaml").write_text("{}", encoding="utf-8")
 
     monkeypatch.setenv("HERMES_HOME", str(profile_home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "unrelated-home")
@@ -99,5 +104,9 @@ def test_profile_command_reports_custom_root_profile(monkeypatch, tmp_path, caps
     cli_obj._handle_profile_command()
 
     out = capsys.readouterr().out
-    assert "Profile: coder" in out
+    assert f"Profile: {profile}" in out
     assert f"Home:    {profile_home}" in out
+
+    assert cli_obj.process_command("/status") is True
+    printed = "\n".join(str(call.args[0]) for call in cli_obj.console.print.call_args_list)
+    assert f"Profile: {profile}" in printed.splitlines()

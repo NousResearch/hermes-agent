@@ -363,30 +363,74 @@ def _append_skipped_tool_results(
     return True
 
 
+def _published_memory_tool_names(agent) -> set[str]:
+    """Memory tools this session published and the live manager still owns.
+
+    The manager inventory is not a claim. A name is bridge-reachable only when injection
+    recorded it on ``_memory_provider_tool_names`` and ``has_tool`` still routes it.
+    """
+    manager = getattr(agent, "_memory_manager", None)
+    claimed = getattr(agent, "_memory_provider_tool_names", None)
+    if manager is None or not isinstance(claimed, (set, frozenset)):
+        return set()
+    has_tool = getattr(manager, "has_tool", None)
+    names = set()
+    for name in claimed:
+        if not isinstance(name, str) or not name:
+            continue
+        if callable(has_tool) and not has_tool(name):
+            continue
+        names.add(name)
+    return names
+
+
 def _provider_injected_tool_names(agent) -> set[str]:
     """Memory-provider and context-engine tools granted here but absent from the registry.
 
     Bridge scope is registry-backed, so ``tool_call`` otherwise rejects them as out of
-    session (#34520). Memory names follow ``memory_provider_tools_exposed`` — the same
-    gate as injection, including the #5544 toolset leak guard. Context-engine names are
-    already gated when stored. A name the registry owns is left to that scope: a tool
-    upstream moved into the registry must not re-enter through this union.
+    session (#34520). Memory names are the published claim intersected with live ownership,
+    not the manager's full inventory. Context-engine names are the published
+    ``_context_engine_tool_names`` set. A name the registry owns is left to that scope.
     """
-    names: set[str] = set()
-    manager = getattr(agent, "_memory_manager", None)
-    if manager is not None and getattr(agent, "tools", None) is not None:
-        from agent.memory_manager_tools import memory_provider_tools_exposed
-
-        if memory_provider_tools_exposed(agent):
-            names.update(manager.get_all_tool_names())
+    names = _published_memory_tool_names(agent)
     context_names = getattr(agent, "_context_engine_tool_names", None)
     if context_names:
-        names.update(context_names)
+        names.update(n for n in context_names if isinstance(n, str) and n)
     if not names:
         return set()
     from tools.tool_search_catalog import _registry_entry
 
-    return {n for n in names if isinstance(n, str) and n and _registry_entry(n) is None}
+    return {n for n in names if _registry_entry(n) is None}
+
+
+def _provider_tool_schema(agent, name: str):
+    """Schema for a published provider tool, or None when this session did not admit it."""
+    if name in _published_memory_tool_names(agent):
+        manager = getattr(agent, "_memory_manager", None)
+        get_schemas = getattr(manager, "get_all_tool_schemas", None)
+        if callable(get_schemas):
+            from agent.memory_manager_tools import normalize_tool_schema
+
+            for raw in get_schemas() or []:
+                schema = normalize_tool_schema(raw)
+                if isinstance(schema, dict) and schema.get("name") == name:
+                    return schema
+    context_names = getattr(agent, "_context_engine_tool_names", None) or set()
+    if name in context_names:
+        compressor = getattr(agent, "context_compressor", None)
+        get_schemas = getattr(compressor, "get_tool_schemas", None)
+        if callable(get_schemas):
+            from agent.memory_manager_tools import normalize_tool_schema
+
+            for raw in get_schemas() or []:
+                schema = normalize_tool_schema(raw)
+                if isinstance(schema, dict) and schema.get("name") == name:
+                    return schema
+        for tool in getattr(agent, "tools", None) or []:
+            fn = tool.get("function") if isinstance(tool, dict) else None
+            if isinstance(fn, dict) and fn.get("name") == name:
+                return fn
+    return None
 
 
 def _tool_search_scoped_names(agent) -> frozenset:
@@ -456,7 +500,10 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
             return function_name, function_args, _ts.scope_block_reason(underlying)
         # Validate before unwrapping: the generic bridge hides the concrete
         # parameter schema from provider-native tool-call validation.
-        scope_block = _ts.validate_deferred_call_args(underlying, underlying_args)
+        # Provider tools have no registry schema, so use the admitted one.
+        scope_block = _ts.validate_deferred_call_args(
+            underlying, underlying_args, schema=_provider_tool_schema(agent, underlying),
+        )
         if scope_block is None:
             return underlying, underlying_args, None
         if flatten_probe:

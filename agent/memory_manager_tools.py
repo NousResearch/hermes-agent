@@ -62,6 +62,8 @@ def memory_provider_tools_exposed(agent: Any) -> bool:
 
 def inject_memory_provider_tools(agent: Any) -> int:
     """Append external memory-provider tool schemas to an agent tool surface; return count added."""
+    claimed: set[str] = set()
+    agent._memory_provider_tool_names = claimed
     memory_manager = getattr(agent, "_memory_manager", None)
     tools = getattr(agent, "tools", None)
     if not memory_manager or tools is None:
@@ -102,5 +104,6 @@ def inject_memory_provider_tools(agent: Any) -> int:
             tools.append({"type": "function", "function": schema})
             agent.valid_tool_names.add(schema["name"])
             existing_tool_names.add(schema["name"])
+            claimed.add(schema["name"])
             added += 1
     return added

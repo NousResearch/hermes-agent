@@ -138,7 +138,11 @@ def _validation_error(message: str, *, path: str, constraint: str, parameters: A
         hint="Retry tool_call with 'arguments' matching the parameters schema above.")
 
 
-def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str]:
+def validate_deferred_call_args(
+    name: str,
+    args: dict[str, Any],
+    schema: Optional[dict[str, Any]] = None,
+) -> Optional[str]:
     """Validate ``tool_call`` arguments against the deferred tool's schema. Models invoke
     deferred tools "blind" (schema unseen) and omit required args; without this, the opaque
     downstream failure makes cheap models loop. Required-field probe first, then the same
@@ -147,14 +151,18 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
     Missing/malformed schemas, no validator, and external refs all fail OPEN. Returns a JSON
     error string when invalid, ``None`` when the call should dispatch.
 
+    ``schema`` is the admitted provider schema for a registry-invisible tool. Without it,
+    those calls skip required-argument checks because the registry has no entry.
+
     This restores the concrete-schema checks that the provider cannot perform through the generic
     ``arguments: object`` bridge. See #5149.
     """
     try:
         from tools.registry import registry as _registry
         # The schema tool_describe served, dynamic overrides included (ElevenLabs drops `text`).
-        served = _registry.get_definitions({name}, quiet=True)
-        schema = served[0] if served else _registry.get_schema(name)
+        if not isinstance(schema, dict):
+            served = _registry.get_definitions({name}, quiet=True)
+            schema = served[0] if served else _registry.get_schema(name)
         if not isinstance(schema, dict):
             return None
         fn = schema.get("function") if schema.get("type") == "function" else schema

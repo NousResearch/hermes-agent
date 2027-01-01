@@ -16,24 +16,74 @@ from tools.deferral import resolve_underlying_call
 
 
 class _Names:
-    def __init__(self, names):
+    def __init__(self, names, schemas=None):
         self._names = set(names)
+        self.schemas = list(schemas or [])
+        self.calls = []
 
     def get_all_tool_names(self):
         return set(self._names)
+
+    def has_tool(self, name):
+        return name in self._names
+
+    def get_all_tool_schemas(self):
+        return list(self.schemas)
+
+    def handle_tool_call(self, name, args, **kwargs):
+        self.calls.append((name, args))
+        return "handled"
 
 
 def _tool(name):
     return {"type": "function", "function": {"name": name}}
 
 
-def _agent(*, enabled, disabled=None, tools=None, memory=(), context=()):
+_UNSET = object()
+
+
+def _fact_schema():
+    return {
+        "name": "fact_store",
+        "description": "store a fact",
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+    }
+
+
+def _agent(*, enabled, disabled=None, tools=_UNSET, memory=(), context=(), claimed=None):
+    manager = None if memory is None else _Names(
+        memory, [_fact_schema()] if "fact_store" in set(memory) else [],
+    )
+    surface = [] if tools is _UNSET else tools
+    if claimed is None:
+        from agent.memory_manager_tools import memory_provider_tools_exposed
+
+        exposed = (
+            manager is not None
+            and surface is not None
+            and memory_provider_tools_exposed(
+                SimpleNamespace(
+                    enabled_toolsets=enabled,
+                    disabled_toolsets=disabled,
+                    tools=surface,
+                )
+            )
+        )
+        published = set(memory) if exposed else set()
+    else:
+        published = set(claimed)
     return SimpleNamespace(
         enabled_toolsets=enabled,
         disabled_toolsets=disabled,
-        tools=[] if tools is None else tools,
-        _memory_manager=_Names(memory) if memory is not None else None,
+        tools=surface,
+        _memory_manager=manager,
+        _memory_provider_tool_names=published,
         _context_engine_tool_names=set(context),
+        context_compressor=None,
     )
 
 
@@ -89,8 +139,7 @@ class TestProviderToolsBridgeScope:
         assert "session_search" in names
 
     def test_no_tool_surface_does_not_invent_provider_scope(self):
-        agent = _agent(enabled=None, memory={"fact_store"})
-        agent.tools = None
+        agent = _agent(enabled=None, memory={"fact_store"}, tools=None)
         assert "fact_store" not in _scoped(agent)
 
     def test_context_engine_tools_are_in_scope_when_granted(self):
@@ -103,13 +152,15 @@ class TestProviderToolsBridgeScope:
         names = _scoped(agent)
         assert "fact_store" not in names and "lcm_grep" not in names
 
-    def test_cache_key_separates_provider_scopes(self):
+    def test_unclaimed_manager_inventory_does_not_enter_scope(self):
         agent = _agent(enabled=None, memory={"fact_store"})
         assert "fact_store" in _scoped(agent)
         agent._memory_manager = _Names({"other_fact"})
         names = _scoped(agent)
         assert "fact_store" not in names
-        assert "other_fact" in names
+        assert "other_fact" not in names
+        agent._memory_provider_tool_names = {"other_fact"}
+        assert "other_fact" in _scoped(agent)
 
     def test_registry_owned_name_is_not_readded_by_the_provider_union(self):
         from tools.registry import registry
@@ -194,3 +245,21 @@ class TestUnwrapAdmitsGrantedProviderTools:
         agent = _agent(enabled=None, memory={"terminal"})
         name, _args, block = _unwrap_tool_search_call(agent, "tool_call", _bridge("terminal"))
         assert name == "tool_call" and block is None
+
+    def test_manager_known_unclaimed_name_is_not_in_scope(self):
+        agent = _agent(enabled=None, memory={"fact_store", "secret_fact"}, claimed={"fact_store"})
+        names = _scoped(agent)
+        assert "fact_store" in names
+        assert "secret_fact" not in names
+        name, _args, block = _unwrap_tool_search_call(agent, "tool_call", _bridge("secret_fact"))
+        assert name == "tool_call" and block is None
+        assert agent._memory_manager.calls == []
+
+    def test_invalid_admitted_call_does_not_reach_the_handler(self):
+        agent = _agent(enabled=None, memory={"fact_store"})
+        name, _args, block = _unwrap_tool_search_call(
+            agent, "tool_call", _bridge("fact_store", {}),
+        )
+        assert name == "tool_call"
+        assert block and "missing required argument" in block
+        assert agent._memory_manager.calls == []

@@ -54,7 +54,7 @@ import { _resetUserSessionOpenForTests, currentUserSessionOpen } from '@/store/s
 import { focusSidebarSession } from '@/store/session-states/chat-splits'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { openChatOfClosedPage, openSession, openSessionFromPicker, openSessionIntentFromModifiers } from './open-session'
+import { openChatOfClosedPage, openSession, openSessionFromPicker, openSessionIntentFromModifiers, openVisitedSession } from './open-session'
 
 describe('openSessionIntentFromModifiers', () => {
   it('defaults to in-place', () => {
@@ -440,5 +440,21 @@ describe('openChatOfClosedPage', () => {
     botChatScopes = {}
 
     expect(reopen('ceo').route).toEqual(knownOwner)
+  })
+})
+
+describe('openVisitedSession', () => {
+  it('brings a Bot chat back under its own bot, not as a Sessions chat', () => {
+    const scope = { ownerRoute: { connectionId: 'm1', profile: 'beta' }, workspaceMode: 'bots', workspaceOwnerKey: 'beta' }
+    botChatScopes = { b1: scope }
+    setSessionTileWorkspaceScope.mockClear()
+
+    openVisitedSession('b1', vi.fn())
+    openVisitedSession('plain', vi.fn())
+
+    expect(setSessionTileWorkspaceScope.mock.calls).toEqual([
+      ['b1', scope],
+      ['plain', { workspaceMode: 'sessions' }]
+    ])
   })
 })

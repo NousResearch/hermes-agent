@@ -104,7 +104,7 @@ import { drawableProjectIcon } from '../chat/sidebar/projects/project-appearance
 import type { SidebarProjectTree } from '../chat/sidebar/projects/workspace-groups'
 import { buildSessionByAnyId } from '../chat/sidebar/session-index'
 import { useResolvedPins } from '../chat/sidebar/use-resolved-pins'
-import { openSessionFromPicker, openSessionIntentFromModifiers } from '../open-session'
+import { openSessionFromPicker, openSessionIntentFromModifiers, openVisitedSession } from '../open-session'
 import {
   AGENTS_ROUTE,
   ARTIFACTS_ROUTE,
@@ -533,7 +533,7 @@ const REDESIGN_CAPABILITIES_LABEL = 'Hermes Market'
 // only while there is one, naming it so the jump is never blind.
 const lastSessionItems = (
   label: string,
-  goSession: (sessionId: string) => PaletteItem['runWithEvent']
+  navigate: ReturnType<typeof useNavigate>
 ): PaletteItem[] => {
   const sessionId = lastVisitedSessionId()
   const session = sessionId ? $sessions.get().find(row => row.id === sessionId) : undefined
@@ -547,7 +547,7 @@ const lastSessionItems = (
           id: 'nav-last-session',
           keywords: ['previous', 'back', 'recent', 'toggle', 'switch', 'chat', 'session'],
           label,
-          runWithEvent: goSession(sessionId)
+          runWithEvent: event => openVisitedSession(sessionId, navigate, openSessionIntentFromModifiers(event, 'stack'))
         }
       ]
     : []
@@ -1053,7 +1053,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                 }
               ]
             : []),
-          ...lastSessionItems(t.keybinds.actions['session.last'], goSession),
+          ...lastSessionItems(t.keybinds.actions['session.last'], navigate),
           {
             action: 'nav.settings',
             icon: Settings,

@@ -167,6 +167,19 @@ export function openSessionFromPicker(
   openSession(storedSessionId, navigate, resolved, workspaceScope)
 }
 
+/** "Go to last session": a chat this window already showed comes back as what it was. A Bot chat keeps its
+ *  own bot, neither losing it to Sessions nor taking the one of the tab in front. */
+export function openVisitedSession(
+  storedSessionId: string,
+  navigate: OpenSessionNavigate,
+  intent: OpenSessionIntent = 'in-place'
+): void {
+  const botScope = $botChatScopes.get()[storedSessionId]
+
+  requestSessionResume(storedSessionId, botScope?.ownerRoute)
+  openSession(storedSessionId, navigate, botScope && intent === 'in-place' ? 'stack' : intent, botScope)
+}
+
 /**
  * @param navigate Required for `in-place` (route into main when not on screen).
  *   `tab` / `window` route nothing themselves, and their state-only visit entry

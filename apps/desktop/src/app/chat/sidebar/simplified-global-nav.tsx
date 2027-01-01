@@ -47,6 +47,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
 import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
+import { $mailAvailable, mailNavShown } from '@/store/mail'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { $userSessionOpenRevision } from '@/store/session-open-intent'
@@ -561,7 +562,9 @@ function useGlobalNavResize() {
       }
 
       if (
-        document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]') !== null
+        document.querySelector(
+          '[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]'
+        ) !== null
       ) {
         return
       }
@@ -882,6 +885,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const inboxAvailable = useStore($inboxAvailable)
   const inboxUnreadCount = useStore($inboxUnreadCount)
+  const mailAvailable = useStore($mailAvailable)
   const routinesAlert = useRoutinesAlert()
   useIaNavigationMetrics(view)
   // (the session list, the profile switcher), so a nav preference never moves or hides them, just as
@@ -1003,7 +1007,9 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
           // A plugin page owns its route's subtree (`/board/settings` is still the board).
           active: !focusedSessionIsTile && (pathname === page.route || pathname.startsWith(`${page.route}/`))
         }))
-      ].filter(inboxNavShown(inboxAvailable)),
+      ]
+        .filter(inboxNavShown(inboxAvailable))
+        .filter(mailNavShown(mailAvailable)),
       navPrefs
     )
   ]
@@ -1109,10 +1115,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
         </Tip>
       </div>
       <div
-        className={cn(
-          'portal-rail-group',
-          pluginItems.length > 0 ? 'shrink-0' : 'min-h-0 flex-1 overflow-y-auto'
-        )}
+        className={cn('portal-rail-group', pluginItems.length > 0 ? 'shrink-0' : 'min-h-0 flex-1 overflow-y-auto')}
         data-slot="rail-core"
       >
         {primaryItems.map(renderRailItem)}
@@ -1145,7 +1148,10 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
           aria-orientation="vertical"
           aria-valuemax={GLOBAL_NAV_MAX_WIDTH}
           aria-valuemin={GLOBAL_NAV_COLLAPSED_WIDTH}
-          aria-valuenow={Math.min(GLOBAL_NAV_MAX_WIDTH, Math.max(GLOBAL_NAV_COLLAPSED_WIDTH, Math.round(effectiveWidth)))}
+          aria-valuenow={Math.min(
+            GLOBAL_NAV_MAX_WIDTH,
+            Math.max(GLOBAL_NAV_COLLAPSED_WIDTH, Math.round(effectiveWidth))
+          )}
           aria-valuetext={ariaValueText}
           className="portal-nav-resize-handle"
           data-slot="global-nav-resize-handle"

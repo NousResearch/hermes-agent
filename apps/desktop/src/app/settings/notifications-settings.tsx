@@ -26,6 +26,7 @@ import {
   setCompletionSoundVariantId,
   setCompletionSoundVolume
 } from '@/store/completion-sound'
+import { $dockBounce, setDockBounce } from '@/store/dock-bounce'
 import { $gateway } from '@/store/gateway'
 import { $hapticsMuted, setHapticsMuted } from '@/store/haptics'
 import {
@@ -42,7 +43,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { CONTROL_TEXT } from './constants'
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview } from './settings-card'
-import { notificationKindSettingId, SETTING_IDS, settingElementId } from './settings-manifest'
+import { NATIVE_CONTROL_OFFERED, notificationKindSettingId, SETTING_IDS, settingElementId } from './settings-manifest'
 import { forHost, useSettingsPagesCopy } from './settings-pages-copy'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
@@ -171,6 +172,7 @@ function NotificationsAlertsCard({
 }) {
   const { t } = useI18n()
   const copy = t.settings.notifications
+  const dockBounce = useStore($dockBounce)
 
   return (
     <SettingsCard classicClassName="">
@@ -181,6 +183,20 @@ function NotificationsAlertsCard({
         label={copy.enableAll}
         onChange={setNativeNotifyEnabled}
       />
+      {NATIVE_CONTROL_OFFERED.dockBounce() && (
+        <ToggleRow
+          checked={dockBounce}
+          description={copy.dockBounceDesc}
+          disabled={!prefs.enabled}
+          id={settingElementId(SETTING_IDS.notifications.dockBounce)}
+          label={copy.dockBounce}
+          onChange={enabled => {
+            if (!setDockBounce(enabled)) {
+              notify({ kind: 'error', message: t.settings.config.autosaveFailed })
+            }
+          }}
+        />
+      )}
       {!redesign && hostHas('browserNotifications') && <BrowserPermissionRow />}
       {kindRows.map(renderKind)}
       {redesign && hostHas('browserNotifications') && <BrowserPermissionRow />}

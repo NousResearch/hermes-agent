@@ -1128,9 +1128,14 @@ class GatewayPlatformReconcileMixin:
         covers, and stage what is missing into *batch* for the caller to connect. A failure releases what it
         staged. *among*: only these platforms; the profile's others keep their config and adapters."""
         from gateway.run_adapters_recovery import _StagedProfileAdapter
+        from gateway.session import stamp_session_isolation
         configs = getattr(self, "_profile_configs", None)
         if configs is None:
             configs = self._profile_configs = {}
+        if profile_name in configs:  # Like the launch profile's, these apply from the next start: the running adapters keep theirs.
+            for key in ("group_sessions_per_user", "thread_sessions_per_user"):
+                setattr(fresh, key, getattr(configs[profile_name], key))
+        stamp_session_isolation(fresh)  # before ``_instantiate_adapter`` stamps the launch profile's values
         if among is None:
             configs[profile_name] = fresh
         else:

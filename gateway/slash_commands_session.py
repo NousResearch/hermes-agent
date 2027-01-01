@@ -25,7 +25,8 @@ from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
-from gateway.session import SessionSource, build_session_key, is_shared_multi_user_session
+from gateway.session import (
+    SessionSource, build_session_key, is_shared_multi_user_session, parse_session_key, session_isolation_kwargs)
 from gateway.session_transcript import TranscriptReadError
 from gateway.telegram_identity import known_chat_ids
 from gateway.session_usage import publish_compacted_context
@@ -513,8 +514,7 @@ class GatewaySessionCommandsMixin:
         """Whether *source*'s session key is shared by every participant (not per-user); mirrors
         build_session_key's isolation rules so the guards stay in lock-step with the key."""
         return is_shared_multi_user_session(
-            source, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
+            source, **session_isolation_kwargs(self.config, source, getattr(self, "_served_profile_config", None)))
 
     def _row_is_shared_session(self, source: SessionSource, row: dict) -> bool:
         """Whether a same-chat persisted *row* is on a shared key. The caller's own ``shared_session``
@@ -627,11 +627,13 @@ class GatewaySessionCommandsMixin:
         if str(row.get("source") or "") != Platform.MATRIX.value:
             return None
         # A thread of a shared room is shared too, whatever ``thread_sessions_per_user`` says: build_session_key.
-        config = self.config  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        key = str(row.get("session_key") or "")  # a served profile's own setting: its name is in the key
+        served = getattr(self, "_served_profile_config", None)
+        config = (served and served((parse_session_key(key) or {}).get("profile"))) or self.config  # ty: ignore[missing-attribute]
         return SessionSource(
             platform=Platform.MATRIX, chat_id=str(row.get("chat_id") or ""), user_id=row.get("user_id"),
             chat_type=str(row.get("chat_type") or ""), thread_id=row.get("thread_id"),
-            shared_session=not getattr(config, "group_sessions_per_user", True)), str(row.get("session_key") or "")
+            shared_session=not getattr(config, "group_sessions_per_user", True)), key
 
     def _same_matrix_lane(self, source: SessionSource, stored: Optional[tuple[SessionSource, str]]) -> bool:
         """``_same_origin_chat`` for a :meth:`_stored_matrix_lane`, except that another member's

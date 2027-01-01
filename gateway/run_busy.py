@@ -23,7 +23,7 @@ from gateway.config import Platform
 from gateway.run_compression_hold import CompressionLockRead, compression_active_for_decision
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.session import SessionSource
+from gateway.session import SessionSource, session_isolation_kwargs
 from gateway.session_identity import receiving_bridge_home
 from gateway.session_ingress_burst import send_beside_reader
 from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io
@@ -839,8 +839,7 @@ class GatewayBusySessionMixin:
 
         source = event.source
         text = label_shared_sender(
-            source, text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
+            source, text, **session_isolation_kwargs(self.config, source, getattr(self, "_served_profile_config", None)))
         origin = {
             "platform": source.platform.value,
             **{key: getattr(source, key) for key in (

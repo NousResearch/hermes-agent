@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.i18n import t
+from agent.session_activity import format_iteration_progress
 from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import strip_stale_dangerous_confirmations
 from gateway.config import Platform
@@ -1433,3 +1434,105 @@ def local_viewer_turn(runner) -> bool:
     source = getattr(runner._ctx, "source", None) if getattr(runner, "_approval_owner", None) is not None else None
     from gateway.session_detached import detached_route_of
     return getattr(source, "platform", None) == Platform.LOCAL or detached_route_of(source) is not None
+
+
+class GatewayTurnHeartbeatMixin:
+    """Long-running "still working" heartbeats for a GatewayRunner turn (see
+    ``gateway.run_turn.GatewayTurnMixin``)."""
+
+    async def _run_agent_notify_long_running(
+        self, disp: GatewayRunner._RunAgentDisplay, turn_ctx: TurnContext, _executor_task_holder: list,
+        turn_runner: Any = None,
+    ) -> None:
+        """Periodic "still working" heartbeat, edited in place where supported. Stops once this run
+        no longer owns the session slot or the executor finished. ``_executor_task_holder[0]`` is
+        bound just after this task is scheduled (reads as None until then).
+
+        Local-route turns (``Platform.LOCAL``) have no message transport: their adapter's
+        ``send`` only acknowledges, because ``TurnRunner`` owns the canonical event stream.
+        For those the heartbeat is published on that stream as a ``thinking.delta`` wait line
+        instead of calling the no-op send.
+
+        Interval: agent.gateway_notify_interval / HERMES_AGENT_NOTIFY_INTERVAL (default 180s; 0 or
+        long_running_notifications=off disables)."""
+        from gateway.run import _float_env, _interim_metadata, _non_conversational_metadata
+        _notify_start = time.time()
+        _NOTIFY_INTERVAL = _float_env("HERMES_AGENT_NOTIFY_INTERVAL", 180)
+        _long_running_mode = disp._display_surface_mode("long_running_notifications", default=True, allow_generic=True)
+        if _NOTIFY_INTERVAL <= 0 or _long_running_mode == "off":
+            return
+        source, session_key, agent_holder = turn_ctx.source, turn_ctx.session_key, turn_ctx.agent_holder
+        _status_thread_metadata = turn_ctx._status_thread_metadata
+        if not (_notify_adapter := self._delivery_adapter_for(source)):
+            return
+        _local_progress = getattr(source, "platform", None) == Platform.LOCAL
+        _heartbeat_msg_id: Optional[str] = None
+        while True:
+            await asyncio.sleep(_NOTIFY_INTERVAL)
+            if not self._should_emit_long_running_notification(
+                session_key, agent_holder[0], _executor_task_holder[0]
+            ):
+                break
+            _notify_adapter = self._delivery_adapter_for(source) or _notify_adapter  # reconnects retire it (#138133)
+            _elapsed_mins = int((time.time() - _notify_start) // 60)
+            # Terse heartbeat by default; the iteration counter is gated on busy_ack_detail.
+            _status_detail = ""
+            _want_iteration_detail = bool(
+                disp.resolve_display_setting(disp.user_config, disp.platform_key, "busy_ack_detail", True)
+            )
+            _a = self._agent_activity_summary(agent_holder[0])
+            with suppress(Exception):
+                if _a:
+                    _parts = []
+                    if _want_iteration_detail:
+                        _parts.append(format_iteration_progress(_a["api_call_count"], _a["max_iterations"]))
+                    _action = _a.get("current_tool") or _a.get("last_activity_desc")
+                    if _action:
+                        _parts.append(str(_action))
+                    if _parts:
+                        _status_detail = " — " + ", ".join(_parts)
+            _heartbeat_text = (
+                disp._generic_status_phrase("status")
+                if _long_running_mode == "generic"
+                else t("gateway.progress.working_heartbeat", minutes=_elapsed_mins, detail=_status_detail)
+            )
+            if _local_progress and turn_runner is not None:
+                # LocalSessionAdapter.send() only acknowledges (TurnRunner owns the local event
+                # stream), so messaging's heartbeat never reaches Desktop/TUI viewers. Publish
+                # it as the canonical wait line: Desktop renders a `thinking.delta` carrying the
+                # "⏳ ... waiting on ..." wording in its status row and treats any attributed
+                # event as liveness.
+                _elapsed_s = max(1, int(time.time() - _notify_start))
+                _age_text = f"{_elapsed_s}s" if _elapsed_s < 60 else f"{_elapsed_s // 60} min"
+                _progress_text = f"⏳ still waiting on agent — {_age_text}{_status_detail}"
+                try:
+                    turn_runner._publish_execution("thinking.delta", {"text": _progress_text})
+                except Exception as _pe:
+                    logger.debug("Local progress heartbeat error: %s", _pe)
+                continue
+            try:
+                _notify_res = None
+                if _heartbeat_msg_id:
+                    try:
+                        _notify_res = await _notify_adapter.edit_message(source.chat_id, _heartbeat_msg_id, _heartbeat_text)
+                    except Exception as _ee:
+                        logger.debug("Heartbeat edit failed: %s", _ee)
+                        _notify_res = None
+                if not (_notify_res and getattr(_notify_res, "success", False)):
+                    # The edit above awaited; a drain/restart notice may have gone out meanwhile, and
+                    # a fresh "Working" bubble after it reads as a contradiction (#10990).
+                    if not self._should_emit_long_running_notification(
+                        session_key, agent_holder[0], _executor_task_holder[0]
+                    ):
+                        break
+                    _notify_res = await _notify_adapter.send(
+                        source.chat_id, _heartbeat_text,
+                        metadata=_interim_metadata(_non_conversational_metadata(_status_thread_metadata, platform=source.platform)),
+                    )
+                    if getattr(_notify_res, "success", False) and getattr(_notify_res, "message_id", None):
+                        _heartbeat_msg_id = str(_notify_res.message_id)
+                        if turn_ctx._cleanup_progress:
+                            turn_ctx._cleanup_msg_ids.append(_heartbeat_msg_id)
+            except Exception as _ne:
+                logger.debug("Long-running notification error: %s", _ne)
+

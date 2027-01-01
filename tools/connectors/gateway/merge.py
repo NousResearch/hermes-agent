@@ -186,11 +186,17 @@ def settle(entry: dict[str, Any], trace: CallTrace) -> dict[str, Any]:
     answer did not say how it ended) renders as :func:`~tools.connectors.gateway.errors.uncertain_outcome`
     for this turn's connection surface, whatever its code: a gateway may spell any code,
     ``OUTCOME_UNKNOWN`` included, so only the trace (provenance the wire cannot carry) decides. Hermes's own stopped-replay entries get a fresh trace,
-    so their wording is kept. A success is authoritative and kept, as is the account the call
+    so their wording is kept. Every other failure's message is sanitized for credentials before the
+    model sees it; a connection failure's link-bearing wording is kept for :func:`render_connection_required`.
+    A success is authoritative and kept, as is the account the call
     reported; the trace's account axis goes to dispatch as :data:`ACCOUNT_UNREPORTED`."""
     error = entry.get("error")
     if trace.may_have_run and isinstance(error, Mapping):
         entry["error"] = uncertain_outcome(error, surface=connection_surface(), final=trace.final_unresolved)
+    elif isinstance(error, dict) and error.get("code") not in _CONNECTION_CODES:
+        from tools.mcp.models import _sanitize_error  # health: allow PLC0415 -- avoid connectors<->mcp startup import
+
+        error["message"] = _sanitize_error(str(error.get("message") or ""))
     if trace.account_unreported:
         entry[ACCOUNT_UNREPORTED] = trace.account_unreported
     return entry

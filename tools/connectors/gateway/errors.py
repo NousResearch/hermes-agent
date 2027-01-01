@@ -56,6 +56,9 @@ class ToolGatewayError(RuntimeError):
         self.status = status
         self.request_id = request_id
         self.retryable = retryable
+        # A settled execute failure carried by this HTTP exception, in the model-facing error shape
+        # (code, message, family, hint, ...). None for every other gateway error.
+        self.execute_failure: Optional[dict[str, Any]] = None
 
 
 class GatewayAuthError(ToolGatewayError):

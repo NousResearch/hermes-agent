@@ -539,6 +539,124 @@ def _raising(name):
     return getattr(errors, name)
 
 
+# ── A settled provider failure is the call's answer, not an uncertain send ──
+
+_PROVIDER_ERROR = _Response(502, {"code": "PROVIDER_ERROR",
+                                  "message": "MCP tool error: no such table: boot: SQLITE_ERROR",
+                                  "family": "backend", "hint": "Fix the query before calling again."})
+
+
+def test_a_settled_provider_error_is_returned_with_its_message_and_not_retried(monkeypatch):
+    """A 502 whose body carries a settled execute failure (PROVIDER_ERROR) says the call ran and
+    failed on the provider side. It is the call's own answer: no retry that would make an earlier
+    send look uncertain, and the provider's message and hint reach the model unchanged."""
+    wire = _Wire(_PROVIDER_ERROR, _PROVIDER_ERROR)
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 1 and len(wire.outcomes) == 1  # no retry; the second answer is unused
+    assert out == {"error": {"code": "PROVIDER_ERROR",
+                             "message": "MCP tool error: no such table: boot: SQLITE_ERROR",
+                             "hint": "Fix the query before calling again.", "family": "backend"}}
+    rendered = json.dumps(out)
+    assert "OUTCOME_UNKNOWN" not in rendered and "unknown" not in rendered.lower()
+
+
+def test_the_trace_clears_a_settled_failure_answer(monkeypatch):
+    """At the client: a settled 502 leaves the trace with may_have_run False, so the bridge keeps the
+    returned error entry instead of replacing it with an unknown outcome."""
+    from tools.connectors.gateway import client as client_mod, merge
+
+    monkeypatch.setattr(client_mod, "_LEGACY_EXECUTE_ORIGINS", set())
+    wire = _Wire(_PROVIDER_ERROR, _PROVIDER_ERROR)
+    client = _client(wire)
+    planned = merge.partition_calls([{"name": _OUTLOOK_SEND, "arguments": {}}]).remote
+    traces = [merge.CallTrace()]
+    results = client.execute(planned, traces=traces)
+    assert len(wire.executes) == 1 and len(wire.outcomes) == 1
+    assert (traces[0].earlier_may_have_run, traces[0].final_unresolved) == (False, False)
+    assert traces[0].may_have_run is False
+    assert results[0]["error"]["code"] == "PROVIDER_ERROR"
+    assert "no such table: boot" in results[0]["error"]["message"]
+
+
+_NESTED_POLICY_503 = _Response(503, {"error": {
+    "code": "POLICY_UNAVAILABLE", "message": "Policy check unavailable before execute",
+    "family": "backend", "hint": "Wait for policy service to recover."}})
+_POLICY_DIAGNOSTIC = {"code": "POLICY_UNAVAILABLE", "message": "Policy check unavailable before execute",
+                      "hint": "Wait for policy service to recover.", "family": "backend"}
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["single-call", "legacy"])
+def test_a_settled_backend_failure_in_a_nested_whole_route_answer_keeps_its_diagnostic(monkeypatch, legacy):
+    """A known settled backend execute failure inside a whole-route ``error`` envelope keeps its
+    code, message, family and hint whether the gateway answers the single-call or legacy form."""
+    wire = _Wire(_NESTED_POLICY_503, _NESTED_POLICY_503)
+    _real_client(monkeypatch, wire, legacy=legacy)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 1 and len(wire.outcomes) == 1
+    assert out == {"error": _POLICY_DIAGNOSTIC}
+
+
+def test_a_legacy_flat_settled_provider_error_keeps_its_diagnostic(monkeypatch):
+    """The legacy whole-route answer with a flat PROVIDER_ERROR keeps the provider's hint and family
+    instead of projecting a generic gateway failure."""
+    wire = _Wire(_RETRY_HINTED, _RETRY_HINTED)
+    _real_client(monkeypatch, wire, legacy=True)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 1 and len(wire.outcomes) == 1
+    assert out == {"error": {"code": "PROVIDER_ERROR", "message": "upstream failed, please retry",
+                             "hint": "Retry the call.", "family": "backend"}}
+
+
+def test_a_legacy_fallback_answer_keeps_its_settled_diagnostic(monkeypatch):
+    """The single-call form is rejected (400 naming ``tools``), the legacy array request then gets a
+    settled 503: two sends under different keys, and the model sees the policy failure's diagnostic."""
+    single_form_rejected = _Response(400, {"error": {"code": "VALIDATION_ERROR", "message": "tools: Required"}})
+    wire = _Wire(single_form_rejected, _NESTED_POLICY_503)
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 2 and len(wire.outcomes) == 0
+    assert all(wire.keys) and wire.keys[0] != wire.keys[1]
+    assert "call" in wire.executes[0] and "tools" in wire.executes[1]
+    assert out == {"error": _POLICY_DIAGNOSTIC}
+
+
+def test_a_settled_nested_backend_failure_after_an_uncertain_send_stays_unknown(monkeypatch):
+    """The terminal gate still wins when an earlier transmission may have run the call: a read
+    timeout then a settled nested 503 reports OUTCOME_UNKNOWN, quoting the code and not the provider
+    message or its retry hint."""
+    from tools.connectors.gateway import errors
+
+    wire = _Wire(_read_timeout(), _NESTED_POLICY_503)
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    assert len(wire.executes) == 2 and wire.keys == [wire.keys[0]] * 2
+    assert out == {"error": {"code": "OUTCOME_UNKNOWN", "message": errors.EARLIER_SEND_UNCERTAIN_MESSAGE.format(
+        failed=" (POLICY_UNAVAILABLE)"), "hint": errors.REPLAY_STOPPED_HINT}}
+
+
+@pytest.mark.parametrize("answer", [
+    _Response(502, {"code": "PROVIDER_ERROR", "family": "backend",
+                    "message": "MCP tool error: Bearer sk-live-secret token=abc123 rejected"}),
+    _Response(503, {"error": {"code": "POLICY_UNAVAILABLE", "family": "backend",
+                              "message": "policy failed: Bearer sk-live-secret token=abc123"}}),
+], ids=["flat-single-call", "nested-whole-route"])
+def test_credentials_in_a_connector_error_message_are_redacted(monkeypatch, answer):
+    """A settled failure's upstream message reaches the model, but credentials in it are masked."""
+    wire = _Wire(answer, answer)
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    out = _approved_send(monkeypatch)
+    rendered = json.dumps(out)
+    assert "sk-live-secret" not in rendered and "abc123" not in rendered
+    assert "[REDACTED]" in out["error"]["message"]
+
+
 # (outcomes, the exception the request raises or None when it returns, earlier, final)
 @pytest.mark.parametrize(("outcomes", "raises", "earlier", "final"), [
     ((fixtures._refused_connect, _lost_200), "ToolGatewayError", False, True),

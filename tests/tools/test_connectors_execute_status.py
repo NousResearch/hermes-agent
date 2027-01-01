@@ -12,7 +12,7 @@ from tools.connectors.gateway import client as client_module
 from tools.connectors.gateway.client import ConnectorClient
 from tools.connectors.gateway.errors import GatewayAuthError
 from tools.connectors.gateway.merge import partition_calls, splice_remote_results
-from tools.connectors.gateway.wire import EXECUTE_ERROR_CODES
+from tools.connectors.gateway.wire import EXECUTE_ERROR_CODES, failure_settles_call
 from tools.connectors.turn import CARD, LINK, SIDE, scoped_connection_surface
 
 
@@ -78,8 +78,11 @@ RETRIED = {502, 503, 504}
 @pytest.mark.parametrize("code", sorted(EXECUTE_ERROR_CODES))
 def test_every_code_is_the_calls_error_entry_with_code_message_and_family(code):
     family, status = EXECUTE_ERROR_CODES[code]
+    # A settled failure (a provider's own error, a policy check that could not be made) is the
+    # call's answer and is not retried; an unsettled retry-once status (PROVIDER_TIMEOUT) is.
+    retried = status in RETRIED and not failure_settles_call(code, family, status)
     answers = [failure(code, status, hint="check the input")]
-    if status in RETRIED:
+    if retried:
         answers.append(failure(code, status, hint="check the input"))
     transport = FakeTransport(*answers)
 
@@ -97,7 +100,7 @@ def test_every_code_is_the_calls_error_entry_with_code_message_and_family(code):
     if code not in ("CONNECTION_REQUIRED", "CONNECTION_EXPIRED"):
         assert error["message"] == f"{code} message"
         assert error["hint"] == "check the input"
-    assert len(transport.requests) == (2 if status in RETRIED else 1)
+    assert len(transport.requests) == (2 if retried else 1)
 
 
 def test_alias_and_invalid_argument_failures_keep_the_gateways_hint():

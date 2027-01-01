@@ -95,7 +95,8 @@ class _Attempts:
 
     Preparing a transmission moves all prior uncertainty into ``uncertain_before_last``,
     even if its headers or guard then fail. A refusal settles only its own transmission.
-    A success settles the call, even after a lost reply.
+    A success settles the call, even after a lost reply. A failure whose code says how the
+    call ended (``wire.failure_settles_call``) settles its own transmission too.
     """
 
     guard: Optional[Callable[[], Optional[str]]] = None
@@ -136,6 +137,13 @@ class _Attempts:
         self.maybe_ran = self.maybe_ran or not silent
         self.last_unresolved = not silent
         return evidence is None and isinstance(exc, OSError) and not isinstance(exc, ValueError)
+
+    def settled(self) -> None:
+        """The last answer says how the call ended, whatever its HTTP status: undo the uncertainty
+        status alone latched, so it neither counts as a send that may have run nor licenses a
+        fresh-key fallback. Uncertainty from earlier transmissions stays in ``uncertain_before_last``."""
+        self.maybe_ran = self.uncertain_before_last
+        self.last_unresolved = False
 
     def concluded(self, settled: bool) -> None:
         """A whole failure that says nothing about the outcome counts like a lost reply."""
@@ -610,20 +618,27 @@ class ConnectorClient:
                 parsed = self._checked(wire.ConnectorExecuteSingleResponse, reply, "connector execute result", attempts)
                 return _result_dict(parsed.result)
             headers = getattr(response, "headers", None)
-            # The call's own failure entry, else the route's error: parsed once, for the log and the raise.
-            reason = _call_failure(payload) or parse_gateway_error(status, payload, headers)
+            # The call's own failure entry, else a settled backend failure in a whole-route error
+            # envelope, else the route's error: parsed once, for the log and the raise.
+            reason = (_call_failure(payload) or _settled_backend_failure(payload)
+                      or parse_gateway_error(status, payload, headers))
             log_connector_outcome(_EXECUTE_ROUTE, status, code=reason.code,
                                   request_id=reason.request_id or request_id, call=self._call)
             if status == 400 and _rejects_single_call_form(payload):
                 return None
-            wait = _retry_wait(status, headers) if attempt < _MAX_RETRIES else None
+            settled = wire.failure_settles_call(reason.code, getattr(reason, "family", None), status)
+            if settled:
+                attempts.settled()
+            # A settled 5xx is the call's own answer, not a transient failure; a short 429 is a refusal.
+            retryable = not (settled and status in _RETRY_ONCE_STATUSES)
+            wait = _retry_wait(status, headers) if attempt < _MAX_RETRIES and retryable else None
             if wait is not None:
                 logger.debug("Connector execute attempt %d got %d; retrying with same key", attempt + 1, status)
                 if wait:
                     self._sleep(wait)
                 continue
             if isinstance(reason, ToolGatewayError):
-                attempts.concluded(wire.failure_settles_call(reason.code, None, status))
+                attempts.concluded(settled)
                 raise reason
             return {"data": None, "error": _error_dict(reason, status=status, request_id=request_id)}
         raise attempts.failure("connector execute retries exhausted")
@@ -748,10 +763,19 @@ class ConnectorClient:
             if 200 <= status < 300:
                 return _Reply(_safe_json(response), status, request_id, route)
 
-            error = parse_gateway_error(status, _safe_json(response), getattr(response, "headers", None))
+            payload = _safe_json(response)
+            error = parse_gateway_error(status, payload, getattr(response, "headers", None))
             error.request_id = error.request_id or request_id
             log_connector_outcome(route, status, code=error.code, request_id=error.request_id, call=self._call)
-            if error.retryable and attempt < retries:
+            failure = _settled_backend_failure(payload) if _is_execute(url) else None
+            if failure is not None:
+                error.execute_failure = _error_dict(failure)
+            settled = _is_execute(url) and wire.failure_settles_call(
+                failure.code if failure is not None else error.code,
+                failure.family if failure is not None else None, status)
+            if settled:
+                attempts.settled()
+            if error.retryable and not settled and attempt < retries:
                 logger.debug(
                     "Connector %s attempt %d got %d; retrying with same key",
                     path,
@@ -759,7 +783,7 @@ class ConnectorClient:
                     status,
                 )
                 continue
-            attempts.concluded(wire.failure_settles_call(error.code, None, status))
+            attempts.concluded(settled)
             raise error
         raise attempts.failure("connector request retries exhausted")
 
@@ -937,6 +961,24 @@ def _call_failure(payload: Any) -> Optional[wire.ConnectorExecuteFailure]:
     try:
         return wire.ConnectorExecuteFailure.model_validate(
             {"message": "The connector gateway reported an error.", **payload})
+    except ValidationError:
+        return None
+
+
+def _settled_backend_failure(payload: Any) -> Optional[wire.ConnectorExecuteFailure]:
+    """A known settled backend execute failure carried in a whole-route HTTP error body, flat or
+    nested under ``error``. Product and unknown route errors stay route failures."""
+    candidate = payload
+    if isinstance(payload, Mapping) and not isinstance(payload.get("code"), str):
+        candidate = payload.get("error")
+    if not isinstance(candidate, Mapping) or not isinstance(candidate.get("code"), str):
+        return None
+    code = candidate["code"]
+    if code not in wire.SETTLED_BACKEND_CODES or wire.execute_error_family(code, candidate.get("family")) != "backend":
+        return None
+    try:
+        return wire.ConnectorExecuteFailure.model_validate(
+            {"message": "The connector gateway reported an error.", **candidate})
     except ValidationError:
         return None
 

@@ -30,6 +30,7 @@ from tools.connectors.gateway.merge import (
     UNANSWERED_SEND,
     CallTrace,
     fill_remote_failure,
+    render_remote_entry,
     settle,
     splice_remote_results,
 )
@@ -368,7 +369,10 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], 
         return _refused(planned, exc)
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
-        entries = fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
+        if exc.execute_failure is not None:
+            entries = [render_remote_entry(plan, {"error": dict(exc.execute_failure)}) for plan in planned]
+        else:
+            entries = fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
         for entry, trace in zip(entries, traces):
             # Only a failure carrying no gateway answer (no attempt got an HTTP response, or Hermes refused it
             # here first: no origin, no Nous identity yet) says nothing about the account, unless the call's

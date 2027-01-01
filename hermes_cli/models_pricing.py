@@ -801,6 +801,8 @@ def _active_nous_pricing_cache_key() -> str:
         state = _load_provider_state(_load_auth_store(), "nous") or {}
         expires_at = _parse_iso_timestamp(state.get("agent_key_expires_at"))
     except Exception:
+        # Fail closed (no key, the prewarm populates the picker); the traceback says which store read failed.
+        logging.getLogger(__name__).debug("nous pricing cache key: auth store unreadable", exc_info=True)
         state = {}
         expires_at = None
     api_key = state.get("agent_key")

@@ -80,6 +80,9 @@ URI: file:///home/me/project/app.py#L2:3
 - Selected text the editor sends is kept as sent. The header says when it no
   longer matches the saved file, or when the buffer is not saved on disk.
 - A prompt made only of a selection, with no typed text, still runs.
+- A block the editor marks as meant only for you (its ACP `audience` annotation
+  lists `user` but not `assistant`) is not sent to the model. If every block in
+  the prompt is marked that way, the prompt ends without running a turn.
 
 ## Editor-provided MCP servers
 

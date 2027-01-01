@@ -420,6 +420,12 @@ def _scrubbed_env(parts, plugin_strip: frozenset, fix_path) -> dict:
     # already applies this invariant; Cron scripts use this sanitizer directly (#92998).
     if path_key is not None:
         out[path_key] = _prepend_hermes_bin_dir(fix_path(out.get(path_key, "")))
+    # Scripts and local terminals need this run's id, not external-worker ownership.
+    # Don't import the scheduler for ordinary commands. HERMES_SESSION_* is excluded
+    # from reusable shell snapshots, so another session won't inherit the id.
+    current = getattr(sys.modules.get("cron.execution_identity"), "current_cron_execution", None)
+    if current is not None and (execution := current()) is not None:
+        out["HERMES_SESSION_CRON_EXECUTION_ID"] = execution.execution_id
     return _finalize_child_env(out)
 
 

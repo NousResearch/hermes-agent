@@ -932,3 +932,17 @@ def test_format_token_count_compact_promotes_unit_on_rounding_overflow():
     # Normal (non-rollover) values are unchanged.
     assert format_token_count_compact(260_000) == "260K"
     assert format_token_count_compact(1_500_000) == "1.5M"
+
+
+@pytest.mark.parametrize("provider", ["minimax", "minimax-cn"])
+@pytest.mark.parametrize(
+    ("model", "rates"),
+    [("MiniMax-M4", ("0.80", "3.10", "0.05")), ("MiniMax-M3.1-Flash", ("0.15", "0.60", "0.015"))],
+)
+def test_minimax_current_models_are_priced(provider, model, rates):
+    entry = get_pricing_entry(model, provider=provider)
+
+    assert entry is not None
+    assert (entry.input_cost_per_million, entry.output_cost_per_million, entry.cache_read_cost_per_million) == tuple(
+        Decimal(r) for r in rates
+    )

@@ -293,7 +293,13 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
         "amazon.nova-pro": ("0.80", "3.20"), "amazon.nova-lite": ("0.06", "0.24"), "amazon.nova-micro": ("0.035", "0.14"),
     }),
     ("minimax", None, "minimax-pricing-2026-04", {"minimax-m2.7": ("0.30", "1.20")}),
+    ("minimax", "https://platform.minimax.io/docs/guides/pricing-paygo", "minimax-pricing-2027-01", {
+        "minimax-m4": ("0.80", "3.10", "0.05"), "minimax-m3.1-flash": ("0.15", "0.60", "0.015"),
+    }),
     ("minimax-cn", None, "minimax-pricing-2026-04", {"minimax-m2.7": ("0.30", "1.20")}),
+    ("minimax-cn", "https://platform.minimax.io/docs/guides/pricing-paygo", "minimax-pricing-2027-01", {
+        "minimax-m4": ("0.80", "3.10", "0.05"), "minimax-m3.1-flash": ("0.15", "0.60", "0.015"),
+    }),
     # Fireworks AI serverless (Standard tier) publishes a per-model cached_input
     # rate (→ cache_read) but no separate cache_write rate. Fast/turbo tiers are
     # exposed as accounts/fireworks/routers/<name>, so rsplit("/", 1) yields

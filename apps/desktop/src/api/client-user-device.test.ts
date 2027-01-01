@@ -59,7 +59,7 @@ const descriptor = {
   username: 'me'
 }
 
-async function dialWith(target: Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode'>) {
+async function dialWith(target: Pick<HermesConnection, 'connectionId' | 'deviceTarget' | 'launcher' | 'mode'>) {
   const gateway = new HermesGateway({ dialTarget: () => target })
   const dial = gateway.connect('ws://backend/api/ws').catch(() => undefined)
 
@@ -88,7 +88,7 @@ describe('HermesGateway offers this computer only to another machine', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
-    $userDevice.set({ agents: {}, defaultMode: 'unset', descriptor })
+    $userDevice.set({ agents: {}, descriptor })
 
     const bridge: Partial<UserDeviceBridge> = {
       onChanged: () => () => undefined,
@@ -117,7 +117,6 @@ describe('HermesGateway offers this computer only to another machine', () => {
         [userDeviceAgentKey({ connectionId: 'cloud-reviews', profile: 'default' })]: 'off',
         [userDeviceAgentKey({ connectionId: 'spark', profile: 'scratch' })]: 'off'
       },
-      defaultMode: 'unset',
       descriptor
     })
 
@@ -125,6 +124,19 @@ describe('HermesGateway offers this computer only to another machine', () => {
 
     await vi.waitFor(() => expect(declared(reviews)).toHaveLength(1))
     expect(declared(reviews)[0].params.device).toMatchObject({ off_profiles: ['default'] })
+  })
+
+  it('Light: a route that names no connection still withholds it from the agents turned Off on the saved gateway it dialled', async () => {
+    $userDevice.set({
+      agents: { [userDeviceAgentKey({ connectionId: 'spark', profile: 'scratch' })]: 'off' },
+      boundToGateway: true,
+      descriptor
+    })
+
+    const socket = await dialWith({ deviceTarget: { connectionId: 'spark', target: 'digest' }, mode: 'remote' })
+
+    await vi.waitFor(() => expect(declared(socket)).toHaveLength(1))
+    expect(declared(socket)[0].params.device).toMatchObject({ connection_id: 'spark', off_profiles: ['scratch'] })
   })
 
   it("never declares to This device's own gateway or a plugin-launched local backend", async () => {

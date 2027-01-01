@@ -36,6 +36,12 @@ export interface OnboardingTranslations {
   signInFailed: string
   signInExpired: string
   signInDidNotFinish: (provider: string) => string
+  /** The chat's provider can't be used, but another one the user connected can. */
+  otherProvider: {
+    title: (provider: string) => string
+    message: (other: string) => string
+    chooseModel: string
+  }
   tryAgain: string
   useApiKeyInstead: string
   errorDetails: string

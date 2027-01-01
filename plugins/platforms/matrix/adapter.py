@@ -1404,7 +1404,8 @@ class MatrixAdapter(BasePlatformAdapter):
         try:
             import aiohttp as _aiohttp
             _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(self._proxy_url)
-            async with _aiohttp.ClientSession(**_sess_kw) as http:
+            from utils.url_safety import create_ssrf_safe_aiohttp_session
+            async with create_ssrf_safe_aiohttp_session(**_sess_kw) as http:
                 fetch_url = url
                 for _ in range(20):
                     async with http.get(

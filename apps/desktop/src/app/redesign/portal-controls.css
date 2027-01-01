@@ -783,10 +783,7 @@
    lands at 4.1:1 on the dark field and 3.4:1 on the light one, under AA. Take the hint ink whole
    (the same rung the placeholder uses) so the glyph clears AA in both modes: 7.0:1 dark, 6.9:1
    light. */
-:root[data-shell='portal']
-  [data-slot='settings-page-search']
-  [data-slot='search-field'][data-variant='box']
-  > svg {
+:root[data-shell='portal'] [data-slot='settings-page-search'] [data-slot='search-field'][data-variant='box'] > svg {
   color: var(--portal-text-tertiary);
 }
 
@@ -856,6 +853,18 @@
   html[data-hermes-desktop-host='browser'][data-shell='portal']
     :is(button, a)[data-size^='icon'][data-variant]:not([data-variant='grip']) {
     min-width: var(--portal-touch-target);
+  }
+
+  /* What lines up with a grown button grows with it: the place a row keeps free for its missing menu
+     button, and a key's field, which holds its eye button. */
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] [data-slot='row-menu-space'] {
+    min-width: var(--portal-touch-target);
+  }
+
+  /* The id step again: a page's and a card's own field height is the longer chain. */
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] :is(#root, body > :not(#root)) [data-key-field] {
+    --key-field-eye-room: calc(var(--portal-touch-target) + 0.5rem);
+    min-height: var(--portal-touch-target);
   }
 
   /* Pages carry many bespoke buttons (tabs, segments, filters, table titles, header plates): on touch

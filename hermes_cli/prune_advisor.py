@@ -174,7 +174,7 @@ def advise(home: Optional[Path] = None) -> Optional[Advice]:
             # Weight by stored bytes, not message_count: old messages are far smaller than recent
             # ones, and message_count skips the soft-archived rows a prune also deletes.
             estimate = store.maintenance.prune_reclaim_estimate(
-                retention, whole_lineages=True, measure_total_bytes=cached_total is None)
+                retention, whole_lineages=True, keep_linked_subagents=True, measure_total_bytes=cached_total is None)
         prunable, total = estimate.prunable, estimate.total
         if prunable:
             prunable_bytes = estimate.prunable_bytes

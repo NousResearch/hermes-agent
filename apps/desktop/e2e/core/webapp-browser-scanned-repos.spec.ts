@@ -182,7 +182,7 @@ test('Webapp discovers server-scanned git repositories in Portal and Classic whi
       timeout: 30_000
     })
 
-    const rootsInput = page.getByRole('textbox', { name: 'comma-separated values' }).first()
+    const rootsInput = page.getByRole('textbox', { name: 'Repository Discovery Roots' })
 
     await expect(rootsInput).toHaveValue('~/scanned-repos', { timeout: 15_000 })
 

@@ -117,3 +117,20 @@ def test_a_shipped_pin_fires_on_new_york_time_for_every_user(operator_env, user_
     assert datetime.fromisoformat(pre["next_run_at"]) == datetime(2026, 11, 5, 9, 0, tzinfo=NY)
     brief_at = datetime.fromisoformat(brief["next_run_at"]).astimezone(ZoneInfo(user_zone))
     assert (brief_at.hour, brief_at.minute) == (7, 0)
+
+
+class TestShippedJitterIsValidated:
+
+    @pytest.mark.parametrize("jitter", ["5m", -1, 7200, 1e999])
+    def test_an_invalid_jitter_is_refused_naming_the_job(self, operator_env, jitter):
+        staged = _ship(operator_env, [_pre_market(jitter_seconds=jitter)])
+        with pytest.raises(DistributionError, match="cron job 'pre-market'.*jitter_seconds"):
+            install_distribution(str(staged), name="desk")
+
+    def test_a_valid_jitter_is_stored_as_whole_seconds(self, operator_env):
+        staged = _ship(operator_env, [_pre_market(jitter_seconds="300"), {
+            "id": "morningbrf01", "name": "morning-brief", "prompt": "Brief",
+            "schedule": "0 7 * * *", "deliver": "local", "jitter_seconds": 0}])
+        installed = _installed(install_distribution(str(staged), name="desk"))
+        assert installed["premarket0001"]["jitter_seconds"] == 300
+        assert "jitter_seconds" not in installed["morningbrf01"]

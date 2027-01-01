@@ -132,7 +132,7 @@ def normalize_jitter_seconds(value: Any) -> Optional[int]:
             raise ValueError(f"jitter_seconds must be a whole number of seconds, not {value!r}.")
     try:
         seconds = int(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"jitter_seconds must be a whole number of seconds, not {value!r}.") from exc
     if isinstance(value, float) and value != seconds:
         raise ValueError(f"jitter_seconds must be a whole number of seconds, not {value!r}.")

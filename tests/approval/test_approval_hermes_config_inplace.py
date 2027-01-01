@@ -170,11 +170,33 @@ def test_a_cd_that_did_not_reach_this_shell_is_not_tracked(command):
     # A `&>` redirection, or a `2>` one, does not become the `cd`'s target.
     "cd &>/dev/null ~/.hermes && sed -i 's/a/b/' config.yaml",
     "cd 2>/dev/null ~/.hermes && sed -i 's/a/b/' config.yaml",
-    # The expansion's own tail can hold a slash.
+    # The expansion's own tail can hold a slash, or a `..` that must not normalize the name away.
     'sed -i s/a/b/ "$HERMES_HOME/config.yaml${u/x/ }"',
+    'sed -i s/a/b/ "$HERMES_HOME/config.yaml${u/../}"',
+    'sed -i s/a/b/ "$HERMES_HOME/$FOO/../config.yaml"',
+    # A wrapper word does not hide the `cd` that follows it.
+    "builtin cd ~/.hermes && sed -i 's/a/b/' config.yaml",
+    "command cd ~/.hermes && sed -i 's/a/b/' config.yaml",
+    "time cd ~/.hermes && sed -i 's/a/b/' config.yaml",
+    # A command substitution is a subshell: the `cd` inside it moves that shell, not the outer one.
+    "echo $(cd ~/.hermes && sed -i 's/a/b/' config.yaml)",
+    "echo $(cd ~/.hermes && sed -i 's/a/b/' config.yaml) && echo done",
+    # A leading redirection's `&`/`|` is part of its word, not a separator.
+    "cd ~/.hermes && 2>&1 sed -i 's/a/b/' config.yaml",
+    "cd ~/.hermes && &>/dev/null sed -i 's/a/b/' config.yaml",
+    "cd ~/.hermes && >|foo sed -i 's/a/b/' config.yaml",
 ])
 def test_a_shell_scope_that_reaches_the_editor_keeps_its_directory(command):
     assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
+    # A `cd` inside a command substitution stays in that subshell (`echo $(cd /tmp)`).
+    "echo $(cd /tmp) && sed -i 's/a/b/' config.yaml",
+    "echo $(cd /tmp && sed -i 's/a/b/' notes.txt)",
+])
+def test_a_cd_inside_a_substitution_does_not_move_the_outer_shell(command):
+    assert _hit(command) is None, command
 
 
 @pytest.mark.parametrize("command", [

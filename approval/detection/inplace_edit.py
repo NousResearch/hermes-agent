@@ -93,12 +93,21 @@ def _carry(
     `||` (whose right side runs only when the `cd` failed, so the success path still moved). `|` and
     `&` run what follows in another process, so they clear it. `(` opens a subshell that inherits the
     directory its parent already reached and keeps its own `cd`s to itself; `)` gives the parent's
-    back. Only unquoted operators count: a `|` inside `FOO="|"` or `2>"/tmp/a|b"` is a word."""
+    back. Only unquoted operators count: a `|` inside `FOO="|"` or `2>"/tmp/a|b"` is a word, and a
+    `&`/`|` of a redirection (`2>&1`, `&>/dev/null`, `>|foo`) is part of that word."""
     skip = -1
-    for kind, index, _end, quote in _scan_shell(gap, subst="uq", brace=True, comments=True):
+    redirect_end = -1  # end of the last unquoted `<`/`>`, so its `&`/`|` reads as redirection
+    for kind, index, end, quote in _scan_shell(gap, subst="uq", brace=True, comments=True):
         if kind != "char" or quote is not None or index == skip:
             continue
         char = gap[index]
+        if char in "<>":
+            redirect_end = end
+            continue
+        if char == "&" and (redirect_end == index or gap.startswith(">", end)):
+            continue
+        if char == "|" and redirect_end == index:
+            continue
         if char == "(":
             if pending is not _NO_PENDING:  # the parent shell ran that `cd` before opening the group
                 scopes[-1], pending = pending, _NO_PENDING
@@ -122,9 +131,14 @@ def _pipes_into(gap: str) -> bool:
     return tail.endswith("|&") or (tail.endswith("|") and not tail.endswith("||"))
 
 
+def _basename(word: str) -> str:
+    """A command word's program name, without its path, quoting or a Windows ``.exe``."""
+    return re.split(r"[\\/]", word)[-1].strip("\"'").lower().removesuffix(".exe")
+
+
 def _command_name(word: str) -> str | None:
     """``cd``, ``ssh`` or an in-place editor family for a command word, else ``None``."""
-    name = re.split(r"[\\/]", word)[-1].strip("\"'").lower().removesuffix(".exe")
+    name = _basename(word)
     if name in _CARRIERS:
         return name
     match = _EDITOR_NAME_RE.fullmatch(name)
@@ -135,24 +149,30 @@ def _is_absolute(word: str) -> bool:
     return word.startswith(("/", "\\")) or bool(re.match(r"[a-z]:", word))
 
 
+def _spelled(word: str, cwd: str | None) -> str | None:
+    """A file operand with its home spelling folded and a relative one joined to *cwd*.
+
+    ``None`` when an expansion this cannot evaluate comes first (`$DIR/x`, `~other/x`). The result is
+    not normalized, so a caller can split an expansion off before `.`/`..` are collapsed."""
+    lowered = word.lower()
+    for spelling, root in _HOME_SPELLINGS:
+        if lowered == spelling or lowered.startswith(spelling + "/"):
+            return root + word[len(spelling):]
+    if "$" in word or word.startswith("~"):
+        return None
+    if not _is_absolute(word):
+        return None if cwd is None else f"{cwd}/{word}"
+    return word
+
+
 def _resolve(word: str, cwd: str | None) -> str | None:
     """A file operand as a canonical path (`~` = user home), or ``None`` when it cannot be read.
 
-    A relative operand resolves against the tracked `cd`. An expansion this cannot evaluate
-    (`$DIR/x`, `~other/x`) stays unknown rather than guessed, and so does a `..` that would climb
-    above an unknown directory."""
-    lowered = word.lower()
-    path = next((root + word[len(spelling):] for spelling, root in _HOME_SPELLINGS
-                 if lowered == spelling or lowered.startswith(spelling + "/")), None)
+    A relative operand resolves against the tracked `cd`. An expansion this cannot evaluate stays
+    unknown rather than guessed, and so does a `..` that would climb above an unknown directory."""
+    path = _spelled(word, cwd)
     if path is None:
-        if "$" in word or word.startswith("~"):
-            return None
-        if not _is_absolute(word):
-            if cwd is None:
-                return None
-            path = f"{cwd}/{word}"
-        else:
-            path = word
+        return None
     path = posixpath.normpath(path)
     return None if path.startswith("..") else path
 
@@ -160,14 +180,18 @@ def _resolve(word: str, cwd: str | None) -> str | None:
 def _protected_word(word: str, cwd: str | None) -> bool:
     """Whether an operand is the Hermes policy/credential path, or a word that can expand into it.
 
-    The suffix can hold a slash of its own (`config.yaml${u/x/ }`), which splitting the last name
-    alone would leave behind, so the split runs on the resolved path — already folded, so a
-    `$HERMES_HOME` / `$HOME` spelling arrives here as `~/.hermes` / `~`."""
-    path = _resolve(word, cwd)
-    if path is None:  # the directory itself is unknown: only a word that resolves once spliced helps
-        spliced = _EXPANSION_TAIL_RE.split(word, maxsplit=1)[0]
-        return spliced != word and _is_protected(_resolve(spliced, cwd) or "")
-    return _is_protected(_EXPANSION_TAIL_RE.split(path, maxsplit=1)[0])
+    Two readings. The whole operand resolves `..` around an expansion away
+    (`$HERMES_HOME/$FOO/../config.yaml`); the part before the first expansion is split while the home
+    spelling is still folded and `..` is still literal, so a suffix cannot normalize the name into
+    another one (`config.yaml${u/../}`) and a suffix holding a slash (`${u/x/ }`) is left behind."""
+    if (path := _resolve(word, cwd)) is not None:
+        if _is_protected(_EXPANSION_TAIL_RE.split(path, maxsplit=1)[0]):
+            return True
+    spelled = _spelled(word, cwd)
+    if spelled is None:
+        return False
+    prefix = _EXPANSION_TAIL_RE.split(spelled, maxsplit=1)[0]
+    return prefix != spelled and _is_protected(posixpath.normpath(prefix))
 
 
 def _is_protected(path: str) -> bool:
@@ -331,22 +355,37 @@ class InPlaceHermesEditMatcher:
 
     def _walk(self, text: str, depth: int = 0) -> str | None:
         from approval.detection.patterns import (
-            _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
-            _shell_command_segment, _shell_segment_tokens,
+            _COMMAND_WRAPPER_WORDS, _deobfuscate_shell_word_for_detection,
+            _iter_shell_command_word_spans, _shell_command_segment, _shell_segment_tokens,
         )
 
         scopes: list[str | None] = [None]  # the directory of each open shell scope, outermost first
         pending: _Pending | str | None = _NO_PENDING
         previous_end = 0
+        substitutions: list[int] = []  # ends of the command substitutions currently open
         for word_start, word_end, word in _iter_shell_command_word_spans(text):
+            while substitutions and word_start >= substitutions[-1]:
+                substitutions.pop()  # its `$(...)` ended: this shell's own directory is back
+                if len(scopes) > 1:
+                    scopes.pop()
+                pending = _NO_PENDING
             gap = text[previous_end:word_start]
             pending = _carry(gap, scopes, pending)
             if pending is not _NO_PENDING:
                 scopes[-1], pending = pending, _NO_PENDING
             segment = _shell_command_segment(text, word_start)
-            nested = word_start < previous_end  # a word inside the segment just read: `echo $(cd /tmp)`
+            deobfuscated = _deobfuscate_shell_word_for_detection(word)
+            if _basename(deobfuscated) in _COMMAND_WRAPPER_WORDS:
+                # A wrapper's segment spans the program after it (`builtin cd X`): that word bounds it.
+                continue
+            if word_start < previous_end and (not substitutions or substitutions[-1] != previous_end):
+                # A word inside the segment just read runs in its own subshell — `echo $(cd X && ...)`
+                # reads X there — while its `cd` cannot move the shell around it.
+                substitutions.append(previous_end)
+                scopes.append(scopes[-1])
+                pending = _NO_PENDING
             previous_end = max(previous_end, word_start + len(segment))
-            name = _command_name(_deobfuscate_shell_word_for_detection(word))
+            name = _command_name(deobfuscated)
             if name is None:
                 continue
             tokens = _shell_segment_tokens(segment, 0)
@@ -354,9 +393,8 @@ class InPlaceHermesEditMatcher:
                 if name in _IN_PLACE_EDITORS and _protected_path_re().search(segment):
                     return segment
             elif name == "cd":
-                # A `cd` nested in the command just read, or piped/backgrounded from another process
-                # (`ls | cd X`), never moves this shell.
-                if not nested and not _pipes_into(gap):
+                # A `cd` piped or backgrounded from another process (`ls | cd X`) never moves this shell.
+                if not _pipes_into(gap):
                     pending = _cd_target(tokens[1:], scopes[-1])
             elif name == "ssh":
                 if (hit := self._remote_hit(_shell_command_segment(text, word_end), depth)) is not None:

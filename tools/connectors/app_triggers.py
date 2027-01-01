@@ -23,7 +23,7 @@ _MANAGE = "connectors__triggers__MANAGE"
 class TriggerError(Exception):
     """Nothing usable came back. ``code``: "NOT_SAVED" (``details`` says what to correct: ``accounts``, ``needs``,
     ``settings`` or ``fields``), "CONNECTION_REQUIRED", "CONNECTION_EXPIRED", "OUTCOME_UNKNOWN" (calling again is
-    safe), "LIST_CUT", or another code of the tool gateway."""
+    safe), "LIST_CUT", "OTHER_PROFILE", or another code of the tool gateway."""
 
     def __init__(self, code: str, message: str, details: Mapping[str, Any] | None = None) -> None:
         super().__init__(message)
@@ -90,6 +90,23 @@ def ensure_trigger(
                 _manage(action="delete", id=written.id)
                 return trigger
         return written
+
+
+def remove_trigger(id: str) -> None:
+    """End a trigger of this profile. One that is gone already is no error. An event that has arrived before can still
+    be handed over afterwards."""
+    try:
+        row = _manage(action="read", id=id)
+        try:
+            mine = row["agent"]["is_you"]
+        except (KeyError, TypeError) as exc:
+            raise _unreadable() from exc
+        if not mine:  # the gateway would end it: it asks only for the agent, which all its profiles share
+            raise TriggerError("OTHER_PROFILE", "This trigger belongs to another profile.")
+        _manage(action="delete", id=id)
+    except TriggerError as exc:
+        if exc.code != "NOT_FOUND":
+            raise
 
 
 def _manage(**arguments: Any) -> Any:

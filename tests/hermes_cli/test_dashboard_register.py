@@ -349,6 +349,12 @@ class TestPortalErrors:
         (b"<html>private-marker</html>", "invalid JSON"),
         (b'{"client_id":"private-marker\xff"}', "invalid JSON"),
         (b'{"name":"private-marker"}', "no client_id"),
+        (b'{"client_id":null}', "no client_id"),
+        (b'{"client_id":"   "}', "no client_id"),
+        (b'{"client_id":true}', "no client_id"),
+        (b'{"client_id":123}', "no client_id"),
+        (b'{"client_id":["private-marker"]}', "no client_id"),
+        (b'{"client_id":{"id":"private-marker"}}', "no client_id"),
     ])
     def test_bad_success_response_fails_without_saving(self, capsys, body, reason):
         with patch(

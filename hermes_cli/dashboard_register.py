@@ -97,7 +97,8 @@ def _register_self_hosted_client(
         payload = json.loads(body.decode())
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError("Nous Portal returned invalid JSON. Check the portal or proxy.") from exc
-    if not isinstance(payload, dict) or not payload.get("client_id"):
+    client_id = payload.get("client_id") if isinstance(payload, dict) else None
+    if not isinstance(client_id, str) or not client_id.strip():
         raise RuntimeError("Portal returned an unexpected response (no client_id).")
     return payload
 
@@ -209,7 +210,7 @@ def cmd_dashboard_register(args) -> None:
         print(f"✗ Registration failed: {exc}")
         sys.exit(1)
 
-    client_id = str(result["client_id"])
+    client_id = result["client_id"]
     registered_name = str(result.get("name") or name or "")
     # The portal echoes back the same client_id when it updated in place.
     verb = "Updated" if existing_client_id and client_id == existing_client_id else "Registered"

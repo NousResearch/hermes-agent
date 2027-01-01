@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import re
+import subprocess
+import sys
 import time
 from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
@@ -15,6 +17,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from terminal_backends.local import build_subprocess_env
 from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message, scan_for_threats
 from tools.context import host_feature_enabled
@@ -435,6 +438,38 @@ def _span_occurrences(text: str, span: str) -> int:
 def _quotes_masked_entry(entry: str, old_text: str) -> bool:
     """*old_text* is all of *entry* as the model reads it, credentials masked: the patch replaces the whole entry."""
     return bool(entry) and old_text.strip() == mask_credentials(entry)
+
+
+def _literal_patch(entries: list[str], op: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
+    """Resolve against the working copy once. Only a pinned literal patch reaches approval or replay."""
+    pattern = op.get("pattern")
+    if pattern is None:
+        return op, "", "none"
+    if op.get("action") != "patch" or op.get("old_text") or op.get("matched_entry"):
+        return op, "Use pattern only for patch, instead of old_text.", "invalid_args"
+    if not isinstance(pattern, str) or not pattern.strip() or len(pattern) > 512:
+        return op, "Provide a nonempty pattern of at most 512 characters.", "invalid_args"
+    visible = [mask_credentials(entry) for entry in entries]
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", str(Path(__file__).with_name("memory_patch_match.py"))],
+            input=json.dumps([pattern, visible]).encode(), capture_output=True, check=True,
+            timeout=1, env=build_subprocess_env(base={}))
+        match = json.loads(result.stdout)
+    except subprocess.TimeoutExpired:
+        return op, "Pattern timed out. Use a simpler pattern or old_text.", "invalid_args"
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return op, "Could not evaluate pattern. Use old_text.", "invalid_args"
+    if "error" in match:
+        return op, match["error"], match["reason"]
+    i = match["index"]
+    entry = entries[i]
+    if entry != visible[i]:
+        return op, "Entry contains masked credentials. Use old_text on the surrounding text.", "invalid_args"
+    span = entry[match["start"]:match["end"]]
+    literal = {**op, "matched_entry": entry, "old_text": span}
+    del literal["pattern"]
+    return literal, "", "none"
 
 
 def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool,
@@ -1083,6 +1118,10 @@ class MemoryStore:
             produced = {}  # 1-based op index -> the entry a patch produced
             unchanged = []  # 1-based indices of adds whose entry was already present
             for i, op in enumerate(ops):
+                op, message, reason = _literal_patch(working, op)
+                if message:
+                    return self._batch_failure(target, f"Operation {i + 1}: {message}", reason)
+                ops[i] = op
                 act = str(op.get("action") or "")
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
@@ -1141,7 +1180,7 @@ class MemoryStore:
                     f"removes or shortening patches of other stale entries to the same batch, then retry."),
                     "over_budget")
             if not commit:
-                return _separator_error(working) or {"success": True, "matched_entries": matched}
+                return _separator_error(working) or {"success": True, "matched_entries": matched, "operations": ops}
             # op index -> full entry text its replace/remove selected (#117952), 1-based to
             # match the "Operation N" error numbering the model sees for failed ops.
             replaced, removed, patched = {}, {}, {}

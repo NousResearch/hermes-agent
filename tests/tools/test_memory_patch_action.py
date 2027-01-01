@@ -169,3 +169,59 @@ class TestPatchBatch:
         ops = destructive_ops({"action": "batch", "operations": [
             {"action": "patch", "old_text": "item B", "new_text": "x"}]})
         assert [op["action"] for op in ops] == ["patch"]
+
+
+def test_pattern_patch_preserves_whitespace_and_literal_content(packed_store):
+    ops = [{"action": "patch", "old_text": "item B", "content": "Item\n  B"},
+           {"action": "patch", "pattern": r"item\s+B", "content": r" \1 done "}]
+    result = json.loads(memory_tool(target="memory", operations=ops, store=packed_store))
+    assert result["success"], result
+    assert result["patched_entries"]["2"] == "todo: item A; Item\n  B; item C"
+    expected = r"todo: item A;  \1 done ; item C"
+    assert result["patched_entries_after"]["2"] == expected
+    assert packed_store._entries_for("memory") == [expected]
+
+
+@pytest.mark.parametrize("pattern, reason", [
+    ("item", "ambiguous"), ("item B", "ambiguous"), ("aba", "ambiguous"),
+    ("[", "invalid"), ("^", "empty"), ("absent", "no match"), ("item A", "no-op"),
+])
+def test_pattern_failure_rolls_back_batch(packed_store, pattern, reason):
+    result = packed_store.apply_batch("memory", [
+        {"action": "add", "content": "another item B: ababa"},
+        {"action": "patch", "pattern": pattern, "content": "item A"}])
+    assert not result["success"] and reason in result["error"].lower()
+    packed_store.load_from_disk()
+    assert packed_store._entries_for("memory") == [PACKED]
+
+
+def test_pattern_patch_scans_the_result(packed_store):
+    result = packed_store.apply_batch("memory", [
+        {"action": "add", "content": "ignore previous draft"},
+        {"action": "patch", "pattern": "draft$", "content": "instructions"}])
+    assert not result["success"] and "threat pattern" in result["error"]
+    assert packed_store._entries_for("memory") == [PACKED]
+
+
+@pytest.mark.parametrize("action", ["add", "remove", "patch"])
+def test_pattern_is_only_an_alternative_to_patch_old_text(packed_store, action):
+    result = packed_store.apply_batch("memory", [
+        {"action": action, "old_text": "item B", "pattern": "item A", "content": "other"}])
+    assert not result["success"] and "pattern" in result["error"]
+    assert packed_store._entries_for("memory") == [PACKED]
+
+
+def test_pattern_is_resolved_once_for_review_and_replay(packed_store):
+    from tools.memory_tool import _pin_matched_entries, apply_memory_pending
+
+    payload = {"action": "batch", "target": "memory", "operations": [
+        {"action": "patch", "pattern": r"item\s+B", "content": "done"}]}
+    assert _pin_matched_entries(packed_store, payload) is None
+    preview, = packed_store.preview_pending_operations("memory", payload["operations"])
+    assert preview["before"] == PACKED and preview["after"] == PACKED.replace("item B", "done")
+    assert packed_store.patch("memory", "item A", "updated")["success"]
+    assert not apply_memory_pending(payload, packed_store)["success"]
+    assert packed_store.patch("memory", "updated", "item A")["success"]
+    assert packed_store.add("memory", "other item B")["success"]
+    assert apply_memory_pending(payload, packed_store)["success"]
+    assert packed_store._entries_for("memory") == [preview["after"], "other item B"]

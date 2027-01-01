@@ -143,6 +143,19 @@ occur once in that entry; if it appears more than once, the call is rejected and
 surrounding text. To drop text from an entry, patch a longer span that contains it. To rewrite a whole entry,
 pass the whole entry as `old_text` (an exact whole-entry match wins over substring matches).
 
+If whitespace or case varies, use `pattern` instead of `old_text` in a `patch` operation:
+
+```python
+memory(target="memory", operations=[
+    {"action": "patch", "pattern": r"dark\s+mode", "content": "light mode"}
+])
+```
+
+The Python regex ignores case and `.` matches newlines. It must select one nonempty span in one entry.
+The selected text must occur only once in that entry. `content` is literal, so `\1` stays `\1`.
+Use `old_text` for entries with masked credentials. If the pattern is invalid, times out, or doesn't
+identify a unique span, the whole batch fails without writing.
+
 There is no `replace` action. It overwrote the whole matched entry, and models used it as a find-and-swap,
 which wiped the other facts in multi-fact entries. A `replace` call now returns an error pointing at `patch`;
 writes staged for approval before this change still apply as staged.

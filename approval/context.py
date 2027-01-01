@@ -18,6 +18,7 @@ from gateway.session_finite import finite_turn_required, hermes_launched_turn
 from hermes_cli.config import cfg_get, get_config_path
 from hermes_cli.config_backend import get_config_backend
 from hermes_cli.config_read_errors import FailedConfigRead
+from hermes_constants import get_hermes_home
 from utils import env_var_enabled, is_truthy_value
 
 logger = logging.getLogger("approval.gate")
@@ -214,6 +215,13 @@ def get_current_session_key(default: str = "default") -> str:
         return session_key
     from gateway.session_context import get_session_env
     return get_session_env("HERMES_SESSION_KEY", default)
+
+
+def approval_owner() -> tuple[str, str]:
+    """``(hermes_home, session_key)`` of the call being approved. Every in-process approval handoff key
+    (a decision queued for dispatch, the file a card was planned on, the card's record) starts with it:
+    tool call ids repeat across sessions and profiles served by one process."""
+    return str(get_hermes_home()), get_current_session_key()
 
 
 def _session_env(name: str) -> str:
@@ -477,6 +485,12 @@ def _get_approval_mode() -> str:
         pass
     own = _normalize_approval_mode(_get_approval_config().get("mode", "manual"))
     return own if mode is None else min(mode, own, key=_VALID_MODES.index)
+
+
+def _get_approval_scope() -> str:
+    """``approvals.scope``: 'all' gates every tool call, anything else keeps the pattern-only gate."""
+    scope = _get_approval_config().get("scope", "dangerous")
+    return "all" if isinstance(scope, str) and scope.strip().lower() == "all" else "dangerous"
 
 
 def _get_approval_timeout() -> int:

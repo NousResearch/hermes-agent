@@ -47,14 +47,14 @@ from agent.inline_tool_executors import (
     emit_on_tool_start, emit_terminal_post_tool_call, resolve_tool_executor, tool_hook_ids, tool_route,
 )
 from agent.interpreter_shutdown import interpreter_shutting_down
-from agent.message_metadata import stamp_data_use, tag_turn_row
+from agent.message_metadata import tag_turn_row
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_batch_publication import ConcurrentBatchLanding
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _TerminalPostClaim, _blocked_tool_result, _bound_post_claim, _is_destructive_command,
     _refused_request_result, _release_post_claim, _append_subdir_hint_to_multimodal, _plan_tool_batch_segments, _pruned_arguments_block,
-    make_tool_result_message, untrusted_bridge_entry,
+    make_tool_result_message, stamp_tool_metadata, untrusted_bridge_entry,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
@@ -695,8 +695,12 @@ def _dispatch_authorized_once(
         ref.args = state.args = coerce_tool_args(ref.name, ref.args)  # judge exactly what the handler receives
         if receipt := fenced_refusal(_sid, ref.name, ref.args):
             block_body, block_error_type = json.loads(receipt), "effect_fence"
-        elif policy_block := (tool_policy_block(ref.name, ref.args) if authorization_gate is None else authorization_gate.run(lambda: tool_policy_block(ref.name, ref.args))):
-            block_body, block_error_type = {"error": policy_block}, "tool_policy_block"
+        else:
+            ids = tool_hook_ids(agent, ref.task_id, ref.call_id)
+            check = lambda: tool_policy_block(ref.name, ref.args, task_id=ids["task_id"], tool_call_id=ids["tool_call_id"],
+                                              turn_id=ids["turn_id"], session_id=ids["session_id"])
+            if policy_block := (check() if authorization_gate is None else authorization_gate.run(check)):
+                block_body, block_error_type = {"error": policy_block}, "tool_policy_block"
 
     # Checked once, after plugin modify hooks (which may replace arguments) and
     # before guardrails or real dispatch: a copied compression marker in an
@@ -1182,7 +1186,7 @@ def _commit_tool_result(
                 tool_message["display_metadata"] = metadata
         except Exception as callback_error:
             logging.debug("Tool result metadata callback error: %s", callback_error)
-    stamp_data_use(tool_message, sorted(facts.data_use))
+    stamp_tool_metadata(tool_message, facts.data_use, function_name, tool_call_id)
     if land is None:
         messages.append(tag_turn_row(tool_message))
         landed = _flush_session_db_after_tool_progress(agent, messages, stage=f"tool result {function_name}")

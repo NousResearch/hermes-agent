@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  危险命令： {description}"
+  tool_title: "🔐 工具审批：{tool}"
+  command_title: "🔐 命令审批"
   schedule_header: "⏰  安排这个任务？ {description}"
   schedule_edit_header: "⏰  修改这个任务？ {description}"
   spend_header: "💳  开始生成这个付费视频吗？ {description}"

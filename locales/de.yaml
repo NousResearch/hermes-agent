@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  GEFÄHRLICHER BEFEHL: {description}"
+  tool_title: "🔐 Werkzeugfreigabe: {tool}"
+  command_title: "🔐 Befehlsfreigabe"
   schedule_header: "⏰  Diesen Auftrag planen? {description}"
   schedule_edit_header: "⏰  Diesen Auftrag ändern? {description}"
   spend_header: "💳  Dieses kostenpflichtige Video starten? {description}"

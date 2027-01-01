@@ -27,11 +27,12 @@ from terminal_backends.environment import FileFetchError, env_uses_host_filesyst
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
 from tools import results as _results
 from tools.user_device.routes import current_machine_shell
-from tools.builtin.files.binary import has_binary_extension, is_columnar_data
+from tools.builtin.files.binary import describe_binary_file, has_binary_extension, is_columnar_data
+from tools.builtin.files.fuzzy import boundary_note, format_no_match_hint, fuzzy_find_and_replace, is_already_applied
 from agent.file_safety import get_write_denied_error
 from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
-    ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult, past_eof_note,
+    ExecuteResult, PatchResult, ReadResult, ReplacePlan, SearchResult, WritePlan, WriteResult, past_eof_note,
     _UTF8_BOM, _decode_utf16_bom, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
     page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
@@ -45,65 +46,6 @@ from tools.builtin.files import native as _native_io
 logger = logging.getLogger(__name__)
 
 # --- Binary-content identification -------------------------------------------
-
-_MAGIC_SIGNATURES: tuple = (
-    # (prefix bytes, human name) — ordered, first match wins. Longest
-    # prefixes for a shared first byte come first.
-    (b"\x89PNG\r\n\x1a\n", "PNG image data"),
-    (b"\xff\xd8\xff", "JPEG image data"),
-    (b"GIF87a", "GIF image data"),
-    (b"GIF89a", "GIF image data"),
-    (b"RIFF", "RIFF container (WAV/AVI/WebP family)"),
-    (b"%PDF-", "PDF document"),
-    (b"PK\x03\x04", "ZIP archive (also docx/xlsx/jar/apk)"),
-    (b"PK\x05\x06", "ZIP archive (empty)"),
-    (b"\x1f\x8b", "gzip compressed data"),
-    (b"BZh", "bzip2 compressed data"),
-    (b"\xfd7zXZ\x00", "xz compressed data"),
-    (b"7z\xbc\xaf\x27\x1c", "7-Zip archive"),
-    (b"\x7fELF", "ELF executable"),
-    (b"MZ", "Windows PE executable"),
-    (b"\xcf\xfa\xed\xfe", "Mach-O executable (64-bit)"),
-    (b"\xca\xfe\xba\xbe", "Mach-O universal binary / Java class"),
-    (b"SQLite format 3\x00", "SQLite database"),
-    (b"OggS", "Ogg container"),
-    (b"fLaC", "FLAC audio"),
-    (b"ID3", "MP3 audio (ID3 tag)"),
-    (b"\x00\x00\x00", "ISO media container (MP4/MOV family)"),  # ftyp at +4
-    (b"BM", "BMP image data"),
-    (b"PAR1", "Parquet data"),
-    (b"FEA1", "Feather data"),
-    (b"ARROW1", "Arrow data"),
-    (b"ORC", "ORC data"),
-    (b"II*\x00", "TIFF image data (little-endian)"),
-    (b"MM\x00*", "TIFF image data (big-endian)"),
-)
-
-
-def identify_binary_bytes(sample: bytes) -> str:
-    """Best-effort human name for binary content from its magic bytes; never raises.
-    The ISO-media entry additionally requires ``ftyp`` at offset 4 (three leading
-    NULs alone are too weak a signature)."""
-    for prefix, name in _MAGIC_SIGNATURES:
-        if sample.startswith(prefix):
-            if name.startswith("ISO media") and sample[4:8] != b"ftyp":
-                continue
-            return name
-    return "unknown binary"
-
-
-def describe_binary_file(sample: Optional[bytes], file_size: int) -> str:
-    """One-line binary-file refusal naming the TYPE ("PNG image data, 4.1 KB"), so the
-    model gets what-is-this in one read instead of hunting for tools it may lack."""
-    kind = identify_binary_bytes(sample or b"")
-    if file_size >= 1024 * 1024:
-        size = f"{file_size / (1024 * 1024):.1f} MB"
-    elif file_size >= 1024:
-        size = f"{file_size / 1024:.1f} KB"
-    else:
-        size = f"{file_size} bytes"
-    return f"Binary file ({kind}, {size}) — cannot display as text."
-
 
 @dataclass
 class PageResult(ReadResult):
@@ -128,8 +70,9 @@ class FileOperations(ABC):
 
     @abstractmethod
     def patch_replace(self, path: str, old_string: str, new_string: str,
-                      replace_all: bool = False) -> PatchResult:
-        """Replace text in a file using fuzzy matching."""
+                      replace_all: bool = False, expected_sha256: Optional[str] = None) -> PatchResult:
+        """Replace text in a file using fuzzy matching (refused when ``expected_sha256`` is given
+        and the file read no longer hashes to it)."""
 
     @abstractmethod
     def patch_v4a(self, patch_content: str) -> PatchResult:
@@ -1802,20 +1745,11 @@ class ShellFileOperations(FileOperations):
             pass
         return None, None
 
-    def write_file(self, path: str, content: str, pre_content: Optional[str] = None) -> WriteResult:
-        """Write content atomically, creating parent directories as needed.
-
-        Order: deny list → lone-surrogate refusal → fail-closed syntax gate on the
-        CANDIDATE content (JSON/YAML/TOML) → one compound on-disk probe
-        (pre-content when wanted, CRLF, BOM; see ``_probe_write_target``) →
-        JSON NaN/Infinity refusal when the write introduces one → CRLF/BOM
-        preservation → atomic write (content rides stdin: no ARG_MAX limit) →
-        sha256 verification → lint delta → LSP check when syntax is clean
-        (non-blocking; the pre-edit content is its baseline, see ``_maybe_lsp_diagnostics``). ``pre_content``: pre-edit content the
-        caller already has (skips the read; the caller has already given its edit the
-        file's line endings, so ``content`` is written as is); BOM detection always probes disk.
-        """
-        started = time.monotonic()
+    def plan_write(self, path: str, content: str, pre_content: Optional[str] = None, *,
+                   want_pre: Optional[bool] = None) -> WritePlan | WriteResult:
+        """The pre-write half of :meth:`write_file`: refusals (a ``WriteResult``) or the exact
+        content it will write. ``want_pre`` forces the pre-content read (the approval preview
+        diffs against it); by default only lint/LSP extensions read it."""
         path = self._expand_path(path)
         denied = get_write_denied_error(path)
         if denied:
@@ -1830,7 +1764,8 @@ class ShellFileOperations(FileOperations):
 
         # Pre-content is read only for extensions in the UNION of in-process lint and
         # LSP coverage (keeps the hot path fast for binaries).
-        want_pre = ext in LINTERS_INPROC or self.linter.handles_extension(ext)
+        if want_pre is None:
+            want_pre = ext in LINTERS_INPROC or self.linter.handles_extension(ext)
         edited_from = pre_content
         has_bom, pre_content, original_ending, utf16 = self._probe_write_target(path, pre_content, want_pre)
         if utf16 == _UTF16_UNREADABLE:
@@ -1849,6 +1784,27 @@ class ShellFileOperations(FileOperations):
             content = _normalize_line_endings(content, "\r\n")
         if has_bom and not _has_bom(content):
             content = _UTF8_BOM + content
+        return WritePlan(path=path, content=content, pre_content=pre_content,
+                         line_ending=original_ending, bom=has_bom, utf16=utf16)
+
+    def write_file(self, path: str, content: str, pre_content: Optional[str] = None) -> WriteResult:
+        """Write content atomically, creating parent directories as needed.
+
+        Order: deny list → lone-surrogate refusal → fail-closed syntax gate on the
+        CANDIDATE content (JSON/YAML/TOML) → one compound on-disk probe
+        (pre-content when wanted, CRLF, BOM; see ``_probe_write_target``) →
+        JSON NaN/Infinity refusal when the write introduces one → CRLF/BOM
+        preservation → atomic write (content rides stdin: no ARG_MAX limit) →
+        sha256 verification → lint delta → LSP check when syntax is clean
+        (non-blocking; the pre-edit content is its baseline, see ``_maybe_lsp_diagnostics``). ``pre_content``: pre-edit content the
+        caller already has (skips the read; the caller has already given its edit the
+        file's line endings, so ``content`` is written as is); BOM detection always probes disk.
+        """
+        started = time.monotonic()
+        plan = self.plan_write(path, content, pre_content)
+        if isinstance(plan, WriteResult):
+            return plan
+        path, content, pre_content, utf16 = plan.path, plan.content, plan.pre_content, plan.utf16
         # ``dirs_created`` means "parent dirs ensured" (mkdir -p is folded into
         # _atomic_write; its failure surfaces as the atomic-write error below).
         dirs_created = bool(os.path.dirname(path))
@@ -1888,7 +1844,6 @@ class ShellFileOperations(FileOperations):
         most common production failure is a re-send of an edit that already landed,
         and a success-shaped no-op stops the model burning turns on re-reads.
         Otherwise attach a best-effort "Did you mean?" snippet to the error."""
-        from tools.builtin.files.fuzzy import format_no_match_hint, is_already_applied
         if is_already_applied(content, old_string, new_string, error):
             return PatchResult(
                 success=True, no_change=True,
@@ -1925,10 +1880,10 @@ class ShellFileOperations(FileOperations):
                 "The patch did not persist. Re-read the file and try again."))
         return None
 
-    def patch_replace(self, path: str, old_string: str, new_string: str,
-                      replace_all: bool = False) -> PatchResult:
-        """Replace text in a file using fuzzy matching (``old_string`` must be
-        unique unless ``replace_all``). Returns a PatchResult with diff + lint."""
+    def plan_patch_replace(self, path: str, old_string: str, new_string: str,
+                           replace_all: bool = False) -> ReplacePlan | PatchResult:
+        """The pre-write half of :meth:`patch_replace`: a failed read / match (a
+        ``PatchResult``) or the exact replacement it will write."""
         path = self._expand_path(path)
         denied = get_write_denied_error(path)
         if denied:
@@ -1946,8 +1901,7 @@ class ShellFileOperations(FileOperations):
         raw_content = utf16[0] if utf16 else data.decode("utf-8", "surrogateescape")
         content = raw_content if utf16 else _strip_bom(raw_content)[0]
 
-        from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
-        correction_notes = []
+        correction_notes: list[str] = []
         new_content, match_count, strategy, error = fuzzy_find_and_replace(
             content, old_string, new_string, replace_all, path=path, correction_notes=correction_notes,
             keep_line_endings=True)
@@ -1955,6 +1909,27 @@ class ShellFileOperations(FileOperations):
             return self._no_match_result(path, content, old_string, new_string, match_count, error)
         # Models send bare-LF old/new strings; the splice gave each replacement the
         # endings of the lines it replaced and left every other byte as it was.
+        return ReplacePlan(path=path, data=data, raw_content=raw_content, content=content,
+                           new_content=new_content, match_count=match_count, strategy=strategy,
+                           correction_notes=correction_notes, line_ending=_detect_line_ending(content))
+
+    def patch_replace(self, path: str, old_string: str, new_string: str,
+                      replace_all: bool = False, expected_sha256: Optional[str] = None) -> PatchResult:
+        """Replace text in a file using fuzzy matching (``old_string`` must be
+        unique unless ``replace_all``). Returns a PatchResult with diff + lint.
+        ``expected_sha256``: the bytes an approval card was planned on; a file that changed since
+        (or a card that said nothing would be written) refuses instead of writing an unseen change."""
+        plan = self.plan_patch_replace(path, old_string, new_string, replace_all)
+        if isinstance(plan, PatchResult):
+            return plan
+        if expected_sha256 is not None and hashlib.sha256(plan.data).hexdigest() != expected_sha256:
+            return PatchResult(error=(
+                f"{plan.path} changed after this patch was approved, so the approved change is no longer "
+                "the one that would be written. Nothing was written. Re-read the file and run the patch "
+                "again to review the new change."))
+        path, data, raw_content, content, new_content = (
+            plan.path, plan.data, plan.raw_content, plan.content, plan.new_content)
+        strategy, correction_notes = plan.strategy, plan.correction_notes
         write_result = self.write_file(path, new_content, pre_content=raw_content)
         if write_result.error:
             return PatchResult(error=f"Failed to write changes: {write_result.error}")

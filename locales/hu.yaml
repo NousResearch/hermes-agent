@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  VESZÉLYES PARANCS: {description}"
+  tool_title: "🔐 Eszköz jóváhagyása: {tool}"
+  command_title: "🔐 Parancs jóváhagyása"
   schedule_header: "⏰  Ütemezed ezt a feladatot? {description}"
   schedule_edit_header: "⏰  Módosítod ezt a feladatot? {description}"
   spend_header: "💳  Elindítod ezt a fizetős videót? {description}"

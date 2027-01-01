@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  TEHLİKELİ KOMUT: {description}"
+  tool_title: "🔐 Araç onayı: {tool}"
+  command_title: "🔐 Komut onayı"
   schedule_header: "⏰  Bu görev zamanlansın mı? {description}"
   schedule_edit_header: "⏰  Bu görev değiştirilsin mi? {description}"
   spend_header: "💳  Bu ücretli video başlatılsın mı? {description}"

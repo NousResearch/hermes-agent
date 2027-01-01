@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  GEVAARLIKE OPDRAG: {description}"
+  tool_title: "🔐 Gereedskapgoedkeuring: {tool}"
+  command_title: "🔐 Opdraggoedkeuring"
   schedule_header: "⏰  Skeduleer hierdie taak? {description}"
   schedule_edit_header: "⏰  Verander hierdie taak? {description}"
   spend_header: "💳  Begin hierdie betaalde video? {description}"

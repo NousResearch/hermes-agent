@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  ORDÚ CONTÚIRTEACH: {description}"
+  tool_title: "🔐 Ceadú uirlise: {tool}"
+  command_title: "🔐 Ceadú ordaithe"
   schedule_header: "⏰  Sceidealaigh an jab seo? {description}"
   schedule_edit_header: "⏰  Athraigh an jab seo? {description}"
   spend_header: "💳  Tosaigh an físeán íoctha seo? {description}"

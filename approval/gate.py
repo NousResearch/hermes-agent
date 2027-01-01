@@ -13,9 +13,9 @@ call time; sibling-defined names are imported from their defining module.
 
 from dataclasses import dataclass
 import hashlib
-import importlib
 import logging
 import os
+import sys
 import threading
 from copy import deepcopy
 from typing import Any, Callable, Iterable, Optional
@@ -435,11 +435,12 @@ def clear_session(session_key: str) -> None:
     _forget_expired_rules(session_key)
     _release_permission_mode_dependents(session_key)
     # Session-persistent code kernels (local and remote) share this owner key and die at the same boundary so a
-    # finished conversation cannot leak a live interpreter.
+    # finished conversation cannot leak a live interpreter. A kernel module never imported holds none (KeyError), and
+    # importing it would load the tool registry and plugins into processes that must not run plugin code (classic CLI).
     for module, shutdown in (("tools.code_kernel", "shutdown_kernels_for_owner"),
                              ("tools.code_kernel_remote", "shutdown_remote_kernels_for_owner")):
         try:
-            getattr(importlib.import_module(module), shutdown)(session_key)
+            getattr(sys.modules[module], shutdown)(session_key)
         except Exception:
             pass
 
@@ -1341,7 +1342,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None,
                why=None, boundary=None, effect=None, once_only: bool = False,
-               kind: str = "command", jobs: Optional[list] = None, file_diff: dict | None = None) -> dict:
+               kind: str = "command", jobs: Optional[list] = None, file_diff: dict | None = None,
+               title: str | None = None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``kind`` picks the card every surface draws (sent only when not ``command``); ``jobs`` (a batched schedule
@@ -1420,9 +1422,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             choice = "session"  # an older client or typed `always` never writes the durable tier
         if not one_shot:
             _persist_choice(session_key, choice, pattern_keys)
-        if spec.user_approved:
-            return _kept_jobs(_user_approved(session_key, description), jobs, include)
-        return _kept_jobs(_approved(), jobs, include)
+        result = _user_approved(session_key, description) if spec.user_approved else _approved()
+        return {**_kept_jobs(result, jobs, include), "choice": choice}
 
     if spec.transport:
         attempt = _present_with_selected_transport(
@@ -1454,6 +1455,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 one_shot=one_shot, allow_permanent=allow_permanent, runs_on=runs_on, smart_denied=smart_denied,
                 boundary=boundary() if boundary and runs_on else None,
                 why=redact_approval_display(why_text), effect=effect.to_wire() if effect is not None else None, file_diff=file_diff,
+                title=title,
             )
             data.update(_kind_field(kind, [{**job, "name": redact_approval_display(str(job.get("name") or "")),
                                              "summary": redact_approval_display(str(job.get("summary") or ""))}
@@ -1513,7 +1515,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied, kind=kind, jobs=jobs,
                                        approval_callback=approval_callback, why=why_text, pattern_key=pattern_key,
-                                       is_command=spec.noun == "command")
+                                       is_command=spec.noun == "command", title=title)
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
@@ -1574,6 +1576,7 @@ def _run_approval_gate(
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
     pattern_keys: list[str] | None = None, require_human: bool = False, effect=None, once_only=False, preview=None,
+    title=None,
 ) -> dict:
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
     :func:`request_tool_approval` and the file-tool write gates.
@@ -1591,6 +1594,7 @@ def _run_approval_gate(
     explicit ``approvals.tools: ask`` rule): neither yolo / mode=off nor an unattended approve-mode
     answers it, nor an automated callback marked ``_is_auto_approve``; only a person does, else it blocks.
     ``once_only`` offers neither session nor always. ``preview(display_target)`` -> ``(prompt text, file_diff)``.
+    ``title`` heads the card.
     """
     # Hardline blocks are the caller's job BEFORE this gate, so yolo here only skips the recoverable approval layer.
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
@@ -1649,7 +1653,7 @@ def _run_approval_gate(
         _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key, preview=preview,
         pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
-        effect=effect, once_only=once_only,
+        effect=effect, once_only=once_only, title=title,
     )
 
 

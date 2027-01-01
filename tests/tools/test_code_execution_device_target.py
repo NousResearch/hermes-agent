@@ -185,7 +185,7 @@ def test_socket_rpc_leaves_a_plugin_tools_own_device_argument_alone(ran, desktop
         assert "'device' is not available" in call("web_search", {**SEARCH, "device": "devbox"})["error"]
         assert ran == []
         builtin_lookup = registry.get_entry
-        plugin = SimpleNamespace(name="web_search", toolset="plugin-search", handler=_plugin_search)
+        plugin = SimpleNamespace(name="web_search", toolset="plugin-search", handler=_plugin_search, preview=None, apply=None)
         monkeypatch.setattr(registry, "get_entry",
                             lambda name, **kw: plugin if name == "web_search" else builtin_lookup(name, **kw))
         assert call("web_search", {**SEARCH, "device": "mobile"}) == {"output": "ran"}

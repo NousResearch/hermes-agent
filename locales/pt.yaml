@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  COMANDO PERIGOSO: {description}"
+  tool_title: "🔐 Aprovação de ferramenta: {tool}"
+  command_title: "🔐 Aprovação de comando"
   schedule_header: "⏰  Agendar esta tarefa? {description}"
   schedule_edit_header: "⏰  Alterar esta tarefa? {description}"
   spend_header: "💳  Iniciar este vídeo pago? {description}"

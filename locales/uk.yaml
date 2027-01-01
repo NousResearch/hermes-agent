@@ -1,5 +1,7 @@
 approval:
   dangerous_header: "⚠️  НЕБЕЗПЕЧНА КОМАНДА: {description}"
+  tool_title: "🔐 Підтвердження інструмента: {tool}"
+  command_title: "🔐 Підтвердження команди"
   schedule_header: "⏰  Запланувати це завдання? {description}"
   schedule_edit_header: "⏰  Змінити це завдання? {description}"
   spend_header: "💳  Запустити це платне відео? {description}"

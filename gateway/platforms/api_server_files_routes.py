@@ -132,18 +132,17 @@ def _discard_queued(chunks: asyncio.Queue) -> None:
 
 async def _abort_upload(
     producer: asyncio.Task, worker: asyncio.Task, chunks: asyncio.Queue,
-    tmp_path: Path | None = None,
+    storage: asyncio.Task | None,
 ) -> None:
-    """Stop both upload halves and delete any spooled temp file."""
+    """Join every thread that can own the spool before deleting it."""
     await _stop_producer(producer)
     _discard_queued(chunks)
     chunks.put_nowait(_SPOOL_ABORT)
-    with contextlib.suppress(asyncio.CancelledError, Exception):
-        await worker
-    orphan = tmp_path
-    if orphan is None and worker.done() and not worker.cancelled() and worker.exception() is None:
+    await asyncio.gather(worker, return_exceptions=True)
+    if storage is not None:
+        await asyncio.gather(storage, return_exceptions=True)
+    if not worker.cancelled() and worker.exception() is None:
         orphan = worker.result()[0]
-    if orphan is not None:
         await asyncio.to_thread(orphan.unlink, missing_ok=True)
 
 
@@ -164,7 +163,7 @@ async def _handle_upload_file(adapter, request: web.Request) -> web.Response:
         _spool_upload, chunks, loop=loop, root=_root(),
         body_limit=request_body_max_bytes(), media_limit=get_inbound_media_max_bytes(),
     ))
-    tmp_path: Path | None = None
+    storage = None
     try:
         try:
             tmp_path, size, sha256 = await asyncio.shield(worker)
@@ -178,18 +177,23 @@ async def _handle_upload_file(adapter, request: web.Request) -> web.Response:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await producer
         try:
-            record = await asyncio.to_thread(
+            storage = asyncio.create_task(asyncio.to_thread(
                 FilesStore().upload_file, tmp_path, filename, mime_type,
-                size=size, sha256=sha256)
+                size=size, sha256=sha256))
+            record = await asyncio.shield(storage)
         except ValueError:
             # upload_file already cleans its spool on failure; belt-and-braces
             # in case a failure path left it behind.
             await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
             return _error_response("Could not store file.", 500, code="storage_error")
-        tmp_path = None
         return web.json_response(record)
     except asyncio.CancelledError:
-        await _abort_upload(producer, worker, chunks, tmp_path)
+        # Cancelling a to_thread wrapper cannot stop the underlying thread.
+        cleanup = asyncio.create_task(_abort_upload(producer, worker, chunks, storage))
+        while not cleanup.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(cleanup)
+        cleanup.result()
         raise
 
 

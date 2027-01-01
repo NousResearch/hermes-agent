@@ -595,6 +595,29 @@ async def test_files_upload_cancel_mid_stream_cleans_up_spool(tmp_path, monkeypa
     release = asyncio.Event()
     written = asyncio.Event()
     real_fdopen = os.fdopen
+    loop_thread = threading.get_ident()
+    deleting = asyncio.Event()
+    allow_delete = threading.Event()
+    worker_done = threading.Event()
+    deletions = []
+    real_unlink = routes.Path.unlink
+    real_spool = routes._spool_upload
+
+    def gated_unlink(path, **kwargs):
+        if path.name.startswith(".upload."):
+            deletions.append(threading.get_ident())
+            loop.call_soon_threadsafe(deleting.set)
+            allow_delete.wait(timeout=10)
+        return real_unlink(path, **kwargs)
+
+    def tracking_spool(*args, **kwargs):
+        try:
+            return real_spool(*args, **kwargs)
+        finally:
+            worker_done.set()
+
+    monkeypatch.setattr(routes.Path, "unlink", gated_unlink)
+    monkeypatch.setattr(routes, "_spool_upload", tracking_spool)
 
     class _WriteSignal:
         def __init__(self, handle):
@@ -637,14 +660,71 @@ async def test_files_upload_cancel_mid_stream_cleans_up_spool(tmp_path, monkeypa
     try:
         await asyncio.wait_for(written.wait(), timeout=5)
         task.cancel()
+        await asyncio.wait_for(deleting.wait(), timeout=5)
+        assert producer_tasks and all(t.done() for t in producer_tasks)
+        assert deletions and loop_thread not in deletions
+        task.cancel()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not task.done(), "second cancellation abandoned the spool thread"
+        allow_delete.set()
         with pytest.raises(asyncio.CancelledError):
-            await task
+            await asyncio.wait_for(task, timeout=5)
+        assert worker_done.is_set()
         _assert_no_spool_leftovers(_store_root(home))
     finally:
+        allow_delete.set()
         release.set()
-        for producer_task in producer_tasks:
-            if not producer_task.done():
-                try:
-                    await asyncio.wait_for(producer_task, timeout=5)
-                except BaseException:
-                    pass
+        await asyncio.gather(task, *producer_tasks, return_exceptions=True)
+        if deleting.is_set():
+            assert await asyncio.to_thread(worker_done.wait, 5)
+
+
+@pytest.mark.asyncio
+async def test_files_upload_cancel_during_storage_joins_before_unlink(tmp_path, monkeypatch):
+    from gateway.platforms import api_server_files_routes as routes
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    events = []
+    real_unlink = routes.Path.unlink
+
+    def gated_storage(self, path, *args, **kwargs):
+        loop.call_soon_threadsafe(started.set)
+        release.wait(timeout=10)
+        events.append(("storage", path.exists()))
+        finished.set()
+        raise ValueError("storage failed")
+
+    def tracking_unlink(path, **kwargs):
+        if path.name.startswith(".upload."):
+            events.append(("unlink", threading.get_ident()))
+        return real_unlink(path, **kwargs)
+
+    monkeypatch.setattr(FilesStore, "upload_file", gated_storage)
+    monkeypatch.setattr(routes.Path, "unlink", tracking_unlink)
+    request = _FakeUploadRequest(_FakeStream([b"data"]))
+    task = asyncio.create_task(routes._handle_upload_file(None, request))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+        assert not events
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+        assert finished.is_set()
+        assert events[0] == ("storage", True)
+        assert events[1][0] == "unlink" and events[1][1] != threading.get_ident()
+        _assert_no_spool_leftovers(_store_root(tmp_path))
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        if started.is_set():
+            assert await asyncio.to_thread(finished.wait, 5)

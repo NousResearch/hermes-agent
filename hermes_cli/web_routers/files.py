@@ -13,7 +13,6 @@ import logging
 import mimetypes
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -45,6 +44,7 @@ from hermes_cli.web_routers.chat_image_decode import (
     _CHAT_IMAGE_UPLOAD_MAX_BYTES, _check_chat_image, _decode_chat_image_upload, _decode_data_url, _over_cap,
     _sanitize_chat_image_filename,
 )
+from hermes_cli.web_routers.managed_delete import delete_managed_path
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
@@ -1251,17 +1251,8 @@ def delete_managed_file(payload: ManagedFileDelete, request: Request):
     if not target.exists():
         raise HTTPException(status_code=404, detail="Path not found")
 
-    try:
-        if target.is_dir():
-            if payload.recursive:
-                shutil.rmtree(target)
-            else:
-                target.rmdir()
-        else:
-            target.unlink()
-    except OSError as exc:
-        status_code = 409 if target.is_dir() and not payload.recursive else 500
-        raise HTTPException(status_code=status_code, detail=f"Could not delete path: {exc}")
+    files, dirs, _ = _local_stores()
+    delete_managed_path(target, payload.recursive, (*files, *dirs), hermes_credential_homes())
     return {"ok": True, "path": display_path, **_managed_response_meta(policy)}
 
 

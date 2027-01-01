@@ -65,16 +65,6 @@
   padding: 0;
 }
 
-/* The check trails the label at the row's end inset, as in every checkable menu (dropdown radio and
-   checkbox items, the language list); leading slots are for icons. */
-:root[data-shell='portal'] [data-slot='select-item'] {
-  padding-inline-end: calc(0.625rem + 0.875rem + 0.5rem);
-}
-
-:root[data-shell='portal'] [data-slot='select-item-indicator'] {
-  inset-inline-end: 0.625rem;
-}
-
 :root[data-shell='portal'] :is([data-slot='popover-content'], .hermes-floating-surface) {
   border-radius: var(--portal-radius-floating);
 }
@@ -124,6 +114,17 @@
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
   line-height: 1.4;
+}
+
+/* The check trails the label at the row's end inset, as in every checkable menu (dropdown radio and
+   checkbox items, the language list); leading slots are for icons.
+   Keep below the shared row rule: it has the same specificity and sets both inline pads. */
+:root[data-shell='portal'] [data-slot='select-item'] {
+  padding-inline-end: calc(0.625rem + 0.875rem + 0.5rem);
+}
+
+:root[data-shell='portal'] [data-slot='select-item-indicator'] {
+  inset-inline-end: 0.625rem;
 }
 
 :root[data-shell='portal']

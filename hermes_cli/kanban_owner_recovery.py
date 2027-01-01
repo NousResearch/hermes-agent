@@ -6,6 +6,8 @@ import psutil
 
 # The submitter's exit when its gateway never answered (74 == BSD EX_IOERR).
 HOST_STALL_EXIT_CODE = 74
+# Free stalls in a row; the next one counts, so a card on a dead gateway ends up blocked.
+_FREE_HOST_STALLS = 6
 
 
 def _owner_receipt(conn, task_id):
@@ -239,6 +241,15 @@ def _gateway_never_answered(conn, task_id, board) -> bool:
     return exits[-1:] == [str(HOST_STALL_EXIT_CODE)] and _owner_receipt(conn, task_id) is None
 
 
+def _free_stalls_used_up(conn, task_id) -> bool:
+    """Whether the card's last ``_FREE_HOST_STALLS`` ended runs were all free stalls."""
+    rows = conn.execute(
+        "SELECT outcome, metadata FROM task_runs WHERE task_id=? AND ended_at IS NOT NULL "
+        "ORDER BY id DESC LIMIT ?", (task_id, _FREE_HOST_STALLS)).fetchall()
+    return len(rows) == _FREE_HOST_STALLS and all(
+        row["outcome"] == "crashed" and json.loads(row["metadata"] or "{}").get("infrastructure") for row in rows)
+
+
 def apply_attempt_note(conn, task_id, pid, dead, board=None) -> None:
     """Fold the owner's own record of how the attempt ended into ONE dead worker's booking.
 
@@ -247,12 +258,16 @@ def apply_attempt_note(conn, task_id, pid, dead, board=None) -> None:
     turn never finished, so it books as a crash and charges the breaker, and the
     protocol-violation streak (which reads the persisted payload) does not count it.
 
-    A submitter whose gateway never answered costs the card no retry.
+    A submitter whose gateway never answered costs the card no retry, ``_FREE_HOST_STALLS`` times in
+    a row. The next one is an ordinary crash that names the gateway and keeps the cooldown.
     """
-    if dead.code == HOST_STALL_EXIT_CODE and _gateway_never_answered(conn, task_id, board):
-        dead.event_payload["infrastructure"] = True
     lost = _latest_run_event(conn, task_id, "worker_lost")
     note = owner_attempt_note(conn, task_id, lost)
+    if dead.code == HOST_STALL_EXIT_CODE and _gateway_never_answered(conn, task_id, board):
+        used_up = _free_stalls_used_up(conn, task_id)
+        dead.event_payload["infrastructure_exhausted" if used_up else "infrastructure"] = True
+        if used_up:
+            note = f"the gateway did not answer {_FREE_HOST_STALLS + 1} attempts in a row"
     if not note:
         return
     dead.event_payload["attempt_note"] = note

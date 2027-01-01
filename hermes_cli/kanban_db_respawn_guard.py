@@ -501,7 +501,7 @@ def check_respawn_guard(
     Called per ready/review row before any claim attempt. Priority order:
     ``"infrastructure_cooldown"`` (latest run is a ``spawn_failed`` the host
     refused — no restart-safe scope — or a ``crashed`` one its gateway never
-    admitted, within the cooldown; never counted),
+    admitted, within the cooldown; counted only after too many stalls in a row),
     ``"rate_limit_cooldown"`` (latest run ``rate_limited`` within the cooldown;
     checked BEFORE ``blocker_auth`` because the run's own recorded error is
     quota-flavored and would otherwise park the task forever — that path never
@@ -540,7 +540,8 @@ def check_respawn_guard(
         (task_id,),
     ).fetchone()
     infrastructure = (latest_run is not None and latest_run["outcome"] in ("spawn_failed", "crashed")
-                      and bool(_kb._json_dict(latest_run["metadata"]).get("infrastructure")))
+                      and not {"infrastructure", "infrastructure_exhausted"}.isdisjoint(
+                          _kb._json_dict(latest_run["metadata"])))
     ended_at = _kb._to_epoch(latest_run["ended_at"]) if infrastructure else None
     if rl_cooldown > 0 and ended_at is not None and (now - ended_at) < rl_cooldown:
         return "infrastructure_cooldown"

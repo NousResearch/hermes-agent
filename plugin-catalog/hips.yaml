@@ -1,8 +1,8 @@
 name: hips
 title: HIPS
 repo: https://github.com/hips-ai/hermes-provider-hips
-sha: 9f96a1f1b61dada81a8a2fdc48a50f8ec15a5d94
-version: "1.1.0"
+sha: 35ace0481e2650057cfbc0114c69ee73b99b2b40
+version: "1.1.1"
 description: >-
   HIPS (hips.com) as a Hermes model provider: an AI inference marketplace on a distributed GPU
   network, with an OpenAI-compatible API at https://ai.hips.com/v1. The model picker reads the

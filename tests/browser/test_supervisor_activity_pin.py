@@ -536,6 +536,7 @@ def test_http_discovery_timeout_preserves_the_idle_tab(monkeypatch):
     tab browser_exec drove — otherwise the fill silently falls back to the Desktop preview. A closed
     browser still drops it: there the endpoint really is gone."""
     import requests
+    import urllib3
 
     from agent import inline_tool_executors as executors
     from browser import session_cdp
@@ -560,6 +561,14 @@ def test_http_discovery_timeout_preserves_the_idle_tab(monkeypatch):
 
     # Discovery times out: unknown is not gone, so the tab is kept and the fill stays off preview.
     monkeypatch.setattr(requests, "get", Mock(side_effect=requests.exceptions.ReadTimeout("slow")))
+    assert SUPERVISOR_REGISTRY.has_live_idle_tab("task") is True
+    assert executors._preview_is_default_vault_target(agent, "task") is False
+    assert "task" in SUPERVISOR_REGISTRY._idle_tabs
+
+    # Headers arrived and then the body stalled: requests reports that as a ConnectionError wrapping
+    # urllib3's ReadTimeoutError, not a requests.Timeout — still a slow browser, so still keep the tab.
+    monkeypatch.setattr(requests, "get", Mock(side_effect=requests.exceptions.ConnectionError(
+        urllib3.exceptions.ReadTimeoutError(None, "/json/version", "Read timed out."))))
     assert SUPERVISOR_REGISTRY.has_live_idle_tab("task") is True
     assert executors._preview_is_default_vault_target(agent, "task") is False
     assert "task" in SUPERVISOR_REGISTRY._idle_tabs

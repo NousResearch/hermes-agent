@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Optional
+from typing import Any, Optional
 
 from agent.proxy_bypass import loopback_request_kwargs
 from agent.redaction.cdp_path import redact_cdp_url
@@ -19,6 +19,31 @@ _live_overrides_lock = threading.Lock()
 # Per-profile count of live-endpoint publishes. A session records the value it saw before resolving its
 # endpoint; ``get_session_info`` closes one whose profile published in between.
 _live_generations: dict[str, int] = {}
+
+
+def _is_discovery_timeout(exc: BaseException, requests_mod: Any) -> bool:
+    """Whether a discovery failure was a TIMEOUT however ``requests`` wrapped it. A probe that stalls
+    after the response headers arrive raises ``requests.ConnectionError`` around urllib3's
+    ``ReadTimeoutError``, which ``isinstance(exc, requests.Timeout)`` misses; a slow browser is still
+    there, so seeing this as a changed endpoint would drop the tab the user is looking at."""
+    urllib3_exceptions = getattr(getattr(getattr(requests_mod, "packages", None), "urllib3", None),
+                                 "exceptions", None)
+    timeout_types: tuple[type[BaseException], ...] = (TimeoutError, requests_mod.Timeout)
+    if urllib3_exceptions is not None:
+        timeout_types += (urllib3_exceptions.TimeoutError,)
+    timeout_names = {"ReadTimeoutError", "ConnectTimeoutError", "TimeoutError"}
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, timeout_types) or type(current).__name__ in timeout_names:
+            return True
+        stack.extend(item for item in (current.__cause__, current.__context__) if item is not None)
+        stack.extend(arg for arg in current.args if isinstance(arg, BaseException))
+    return False
 
 
 def resolve_cdp_override(cdp_url: str, *, raise_on_timeout: bool = False) -> str:
@@ -51,7 +76,7 @@ def resolve_cdp_override(cdp_url: str, *, raise_on_timeout: bool = False) -> str
         response.raise_for_status()
         payload = response.json()
     except Exception as exc:  # health: allow BLE001 -- any discovery failure falls back to the raw endpoint
-        if raise_on_timeout and isinstance(exc, requests.Timeout):
+        if raise_on_timeout and _is_discovery_timeout(exc, requests):
             raise TimeoutError("CDP discovery timed out") from exc
         logger.warning("Failed to resolve CDP endpoint %s via %s: %s", redact_cdp_url(raw),
                        redact_cdp_url(version_url), redact_cdp_url(str(exc)))

@@ -1,12 +1,12 @@
 name: hermes-commerce
 repo: https://github.com/unsulabs/hermes-commerce
-sha: 62273eb7dcb2a6c33966a842e16053bc402c134e
+sha: 60d8d9f469749d0fe9ea98c94956e1b583c6f7b2
 maintainer: unsulabs
 tier: community
 subdir: agents/hermes-commerce
 docs_url: https://github.com/unsulabs/hermes-commerce#readme
-version: 0.1.0
-description: Check sales, stock counts and cash drawers using figures you provide in chat.
+version: "0.2.0"
+description: Check sales, stock counts and cash drawers in English or Spanish using figures you provide in chat.
 title: Hermes Commerce
 category: operations
 tags:

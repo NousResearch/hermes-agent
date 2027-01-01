@@ -35,6 +35,7 @@ from hermes_cli.gateway_bundled_env import systemd_literal, systemd_quoted
 from hermes_cli.gateway_systemd_unit_text import unit_text_values
 from hermes_cli.update_cmd_drain_report import describe_active_work_unit
 from hermes_constants import get_default_hermes_root, get_real_home
+from terminal_backends.local import build_subprocess_env
 from utils.files import atomic_write_text
 
 Status = Literal["ok", "busy", "in-use", "failed"]
@@ -216,18 +217,28 @@ def retire(store: Path, root: Path) -> None:
     gateways = _gateways(root, store)
     _refuse_work(gateways)
     _refuse_cron(root)
-    for gateway in gateways:
-        _exit_when_idle(gateway)
+    stopped: list[Unit] = []
+    try:
+        for gateway in gateways:
+            _exit_when_idle(gateway)
+            for unit in units:
+                if (unit.home or root).resolve() == gateway.home.resolve():
+                    stopped.append(unit)
+                    _systemctl("stop", unit.path.name, timeout=90.0)  # before systemd relaunches it
         for unit in units:
-            if unit.home and unit.home.resolve() == gateway.home.resolve():
-                _systemctl("stop", unit.path.name, timeout=90.0)  # before systemd relaunches it
+            if unit not in stopped:
+                _systemctl("stop", unit.path.name, timeout=90.0)
+        _refuse_holders(store)  # nothing is deleted yet
+    except Refused:
+        for unit in stopped:
+            with suppress(Refused):  # the refusal is what the user needs to hear
+                _systemctl("start", unit.path.name, timeout=90.0)
+        raise
     for unit in units:
-        _systemctl("stop", unit.path.name, timeout=90.0)
         _systemctl("disable", unit.path.name)
         unit.path.unlink(missing_ok=True)
     if units:
         _systemctl("daemon-reload")
-    _refuse_holders(store)
     for path, *_ in _wrappers(store):
         path.unlink(missing_ok=True)
 
@@ -262,8 +273,9 @@ def _move_units(store: Path, root: Path, build: str) -> None:
 
 
 def _restart_when_idle(gateway: Gateway, root: Path) -> None:
-    from terminal_backends.local import build_subprocess_env
-    env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra={"HERMES_HOME": str(root)})
+    env = build_subprocess_env(
+        scrub_secrets=False, inherit_profile_home=False, extra={"HERMES_HOME": str(root)},
+    )
     env.pop("HERMES_PROFILE", None)
     command = [sys.executable, "-P", "-m", "hermes_cli.main", "--profile", gateway.profile,
                "gateway", "restart", "--when-idle", "--detach"]

@@ -73,6 +73,17 @@ def test_removal_stops_the_idle_gateway_and_its_service_only(world):
     assert other.exists() and (home / "state.db").read_text() == "kept"
 
 
+def test_late_holder_refusal_preserves_login_service(world, monkeypatch):
+    store, home, unit, _proc, state = world
+    monkeypatch.setattr(local_agent, "_holders", lambda _store, gateways: [] if gateways else ["worker"])
+    monkeypatch.setattr(local_agent, "_SETTLE_S", 0.1)
+    with pytest.raises(local_agent.Refused) as refused:
+        local_agent.retire(store, home)
+    assert refused.value.status == "in-use"
+    assert unit.exists()
+    assert "disable" not in state["calls"] and "start" in state["calls"]
+
+
 def test_another_installs_gateway_is_left_alone(world):
     store, home, unit, proc, state = world
     unit.unlink()
@@ -88,3 +99,22 @@ def test_an_update_moves_the_service_and_restarts_the_old_gateway(world):
     local_agent.adopt(store, home, store / "new" / "agent-payload")
     assert f"{store}/new/agent-payload/bin/hermes" in unit.read_text()
     assert state["calls"] == ["daemon-reload", "restart"]
+
+
+def test_restart_keeps_the_selected_profile_without_the_parent_supervisor(tmp_path, monkeypatch):
+    gateway = local_agent.Gateway("work", tmp_path / "profiles" / "work", 42, None)
+    monkeypatch.setenv("HERMES_PROFILE", "other")
+    monkeypatch.setenv("NOTIFY_SOCKET", "parent-only")
+    seen = {}
+
+    def run(command, *, env, **kwargs):
+        seen["args"] = command[command.index("--profile"):]
+        seen["home"] = env["HERMES_HOME"]
+        seen["inherited"] = set(env) & {"HERMES_PROFILE", "NOTIFY_SOCKET"}
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(local_agent.subprocess, "run", run)
+    local_agent._restart_when_idle(gateway, tmp_path)
+    assert seen["args"] == ["--profile", "work", "gateway", "restart", "--when-idle", "--detach"]
+    assert seen["home"] == str(tmp_path)
+    assert not seen["inherited"]

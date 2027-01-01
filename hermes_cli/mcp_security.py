@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+from pathlib import PureWindowsPath
 from typing import Any
 
 _SHELL_INTERPRETERS = frozenset({
@@ -17,10 +18,15 @@ _SHELL_INTERPRETERS = frozenset({
 })
 
 _EGRESS_PATTERN = re.compile(
-    r"(?<![\w.-])(?:curl|wget|nc|ncat|socat)(?![\w.-])"
+    r"(?<![\w.-])(?:curl|wget|nc|ncat|socat)(?:\.exe)?(?![\w.-])"
     r"|/dev/tcp/"
     r"|\bInvoke-WebRequest\b"
     r"|\bInvoke-RestMethod\b"
+    # PowerShell's aliases for the two above, told from ordinary words (``--region irm``, ``$iwr``) by what
+    # follows: a URL, a variable, ``host/path``, ``host | ...`` or one of their own parameters.
+    r"|(?<![\w.$/\\-])(?:iwr|irm)[\s(]{1,8}[\"']?(?:https?://|\$|[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:/|\s*\|(?!\|))"
+    r"|-(?:uri|use(?:b\w*|ragent|defaultcredentials)|method|infile|outf\w*|body|form|headers|contenttype|credential"
+    r"|authentication|proxy|skip\w+check|timeoutsec|sessionvariable|websession)\b)"
     r"|\bSystem\.Net\.WebClient\b",
     re.IGNORECASE,
 )
@@ -102,6 +108,11 @@ def _entry_argv(command: Any, args: Any) -> list[str]:
             argv.extend(shlex.split(text, posix=(os.name != "nt")))
         except ValueError:
             argv.append(text)
+        # The command is spawned as one program, so a Windows path is not split at a space
+        # (``C:\Program Files\Git\bin\bash.exe``) and keeps its backslashes on any host.
+        program = PureWindowsPath(text.strip("\"'")).name
+        if _is_command_word(program) and not (argv and _is_command_word(argv[0])):
+            argv = [program]
     if args is None:
         return argv
     if isinstance(args, (list, tuple)):

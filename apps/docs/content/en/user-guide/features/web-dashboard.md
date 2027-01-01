@@ -924,16 +924,26 @@ A pinned session is kept by every sweep: **Delete empty** and prune skip it (and
 continuations of a pinned chat), as the idle auto-archive does; bulk delete removes exactly the
 ids it names.
 
-`POST /api/sessions/bulk-delete`, `DELETE /api/sessions/empty`, `POST /api/sessions/prune`
-(non-dry-run) and `POST /api/sessions/owner-backfill` rewrite many rows at once and
-bypass the per-session revision fence, so they are **offline maintenance**: they take the
-agent's exclusive `gateway.lock`. While that agent's gateway is running they return
-`409` with `Exclusive maintenance refused: Gateway runtime already owns profile <home>.
-Drain and stop the gateway, then retry.` and change nothing. Stop the gateway
-(`hermes gateway stop`), run the maintenance call, then start it again. `dry_run` prune
-and every read endpoint keep working against a live gateway. The Desktop's one-shot legacy
-owner backfill treats this `409` as the steady state of an attached gateway (like a backend
-without the route) and does not retry it on every sidebar refresh.
+`POST /api/sessions/bulk-delete`, `DELETE /api/sessions/empty` and `POST /api/sessions/prune`
+(non-dry-run) rewrite many rows at once and bypass the per-session revision fence, so they are
+**offline maintenance**: they take the agent's exclusive `gateway.lock`. While that agent's
+gateway owns the home, a standalone dashboard hands the call to that owner (its `session.prune`
+verb) instead of writing beside it. When no owner endpoint can be discovered (or the profile is a
+Hermes Cloud agent whose dashboard keeps answering as before) the request returns `409` with
+`Exclusive maintenance refused: Gateway runtime already owns profile <home> (last recorded owner:
+pid <pid>[, purpose <purpose>] | unidentified: … | … foreign PID namespace: not verifiable here).
+Drain and stop the gateway, then retry.` and changes nothing; an owner that discovery finds but
+cannot reach returns `503` `owner_unavailable: <reason>: <the same refusal>` (or `owner_unreachable`
+when the connection drops after discovery). Match the stable prefix, not the whole sentence,
+because the parenthetical names whichever process last wrote the lock record (or
+says `unidentified` when the record is empty, unreadable or names no local process, and marks a
+record stamped in another PID namespace as not verifiable from here). Stop the gateway (`hermes
+gateway stop`), run the maintenance call, then start it again. `POST /api/sessions/owner-backfill`
+is the same offline maintenance: it runs on the attached owner's own connection while a live
+gateway serves the profile, and returns that `409` when one does not. `dry_run` prune and every
+read endpoint keep working against a live gateway. The Desktop's one-shot legacy owner backfill
+treats this `409` as the steady state of an attached gateway (like a backend without the route)
+and does not retry it on every sidebar refresh.
 
 ### GET /api/logs
 

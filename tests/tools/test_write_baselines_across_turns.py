@@ -49,6 +49,7 @@ def test_a_file_the_chat_can_no_longer_see_needs_a_fresh_read(chat, when):
         chat.call("patch", mode="replace", old_string="first", new_string="patched")
     _reset_read_dedup_caches(SESSION, session_id=SESSION)
     if when == "during the turn that wrote it":
+        chat.call("read_file", offset=1, limit=1)
         chat.end_turn()
     assert "error" in chat.call("write_file", content="from memory\n")
     chat.call("read_file")

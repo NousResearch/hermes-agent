@@ -657,13 +657,13 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
     snap = (snapshot or _file_version(resolved_str)) if (uses_host and version_before is not None) else None
     stable = snap is not None and snap[:-1] == version_before == _file_metadata(resolved_str)
     ledger_version = file_state.version_from_snapshot(snap) if snap is not None else file_state.UNKNOWN
-    complete = False
+    complete = seen_before = False
     with _read_tracker_lock:
         count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit, content, continuation)
         task_data["read_history"].add((path, offset, limit))
         if stable and snap is not None and count < 4:
             dedup[dedup_key] = _dedup_version(snap)
-            complete = ledger.has_complete_view(task_id, resolved_str, ledger_version)
+            complete = seen_before = ledger.has_complete_view(task_id, resolved_str, ledger_version)
             if not complete:
                 complete = not partial
                 if partial and end_line is not None:
@@ -678,7 +678,9 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
         _cap_read_tracker_data(task_data)
 
     if ledger_version != file_state.UNKNOWN or not uses_host:
-        ledger.saw(task_id, resolved_str, ledger_version, complete=complete)
+        # An earlier full view stands by itself; only a read that showed the whole file now is a new one.
+        ledger.saw(task_id, resolved_str, ledger_version,
+                   complete=complete and not (seen_before and (partial or redacted)))
 
     if complete and uses_host:
         try:

@@ -48,23 +48,15 @@ afterEach(() => {
 
 // The real composer input, completion hook, Tab handler and submit, over a gateway that offers `/new` for
 // `/` and `/status` for `/sta`.
-function mount(
-  request: (method: string, params: { text?: string; word?: string }) => Promise<Record<string, unknown>> = async (
-    _method,
-    { text }
-  ) => ({
-    items:
-      text === '/'
-        ? [{ display: '/new', text: '/new' }]
-        : text === '/sta'
-          ? [{ display: '/status', text: '/status' }]
-          : [],
-    replace_from: 1
-  })
-) {
+function mount() {
   const stdin = new FakeInput()
   const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
   const seen = { input: '', rows: [] as string[], slash: vi.fn((_command: string) => true) }
+
+  const request = async (_method: string, { text }: { text: string }) => ({
+    items: text === '/' ? [{ display: '/new', text: '/new' }] : text === '/sta' ? [{ display: '/status', text: '/status' }] : [],
+    replace_from: 1
+  })
 
   const gw = { isCanonical: false, request } as any
 
@@ -167,43 +159,4 @@ it('Enter before the menu catches up keeps a partial name instead of running the
   await vi.waitFor(() => expect(seen.rows).toEqual([])) // the menu for `/und` has landed
   expect(seen.input).toBe('/und')
   expect(seen.slash).not.toHaveBeenCalled()
-})
-
-it('Tab quotes a spaced complete.path pick through useCompletion', async () => {
-  const { seen, stdin } = mount(async (method, { word }) => ({
-    items:
-      method === 'complete.path' && word === '@file:re'
-        ? [{ display: 'report (final).txt', text: '@file:report (final).txt' }]
-        : []
-  }))
-
-  stdin.send('@file:re')
-  await vi.waitFor(() => expect(seen.rows).toEqual(['@file:`report (final).txt`']))
-  stdin.send('\t')
-  await vi.waitFor(() => expect(seen.input).toBe('@file:`report (final).txt`'))
-})
-
-it('Tab keeps a paren folder unquoted so typing on keeps browsing', async () => {
-  const { seen, stdin } = mount(async (method, { word }) => {
-    if (method !== 'complete.path') {
-      return { items: [] }
-    }
-
-    if (word === '@folder:app/') {
-      return { items: [{ display: '(auth)/', text: '@folder:app/(auth)/' }] }
-    }
-
-    if (word === '@folder:app/(auth)/lo') {
-      return { items: [{ display: 'login/', text: '@folder:app/(auth)/login/' }] }
-    }
-
-    return { items: [] }
-  })
-
-  stdin.send('@folder:app/')
-  await vi.waitFor(() => expect(seen.rows).toEqual(['@folder:app/(auth)/']))
-  stdin.send('\t')
-  await vi.waitFor(() => expect(seen.input).toBe('@folder:app/(auth)/'))
-  stdin.send('lo')
-  await vi.waitFor(() => expect(seen.rows).toEqual(['@folder:app/(auth)/login/']))
 })

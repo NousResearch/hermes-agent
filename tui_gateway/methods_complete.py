@@ -276,13 +276,6 @@ def _path_completion_items(word: str, root: str, session_key: str | None, local:
     # Bare `@folder` lists as soon as the keyword is typed (the static `@folder:` hint is not accepted).
     if is_context and (query in {"file", "folder"} or query.startswith(("file:", "folder:"))):
         prefix_tag, _, path_part = query.partition(":")
-        if path_part:
-            # Only unwrap completed quoted folders (trailing `/` inside quotes) so a
-            # hand-typed literal backtick folder like ``@folder:`weird` `` still matches.
-            from agent.context_references import _strip_reference_wrappers
-            stripped = _strip_reference_wrappers(path_part)
-            if stripped.endswith("/"):
-                path_part = stripped
     else:
         prefix_tag, path_part = "", query
     # `@/foo` usually means "foo, from here": absolute only when that prefix exists,

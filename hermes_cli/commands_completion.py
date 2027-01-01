@@ -185,8 +185,8 @@ def _extract_path_word(text: str) -> str | None:
 
 
 def _reference_text(prefix: str, path: str) -> str:
-    """``@file:`` / ``@folder:`` completion text, quoted only when the bare form would not
-    parse back to *path* (keeps no-space paren/bracket folders browsable as the user types on)."""
+    """``@file:`` / ``@folder:`` completion text, quoted only when the bare form would not parse back
+    to *path*: a bare folder can still be browsed by typing on."""
     from agent.context_references import parse_context_references
     bare = f"{prefix}{path}"
     refs = parse_context_references(bare, plugins=False)
@@ -381,15 +381,7 @@ class SlashCommandCompleter(Completer):
         for prefix in ("@file:", "@folder:"):
             bare = prefix[:-1]
             if word == bare or word.startswith(prefix):
-                raw = "" if word == bare else word[len(prefix):]
-                if raw:
-                    # Only unwrap completed quoted folders (trailing `/` inside quotes) so a
-                    # hand-typed literal backtick folder like ``@folder:`weird` `` still matches.
-                    from agent.context_references import _strip_reference_wrappers
-                    stripped = _strip_reference_wrappers(raw)
-                    if stripped.endswith("/"):
-                        raw = stripped
-                expanded = os.path.expanduser(raw)
+                expanded = os.path.expanduser("" if word == bare else word[len(prefix):])
                 if not expanded or expanded == ".":
                     expanded = "./"
                 # `@folder:` = dirs only, `@file:` = files only (else `@folder:` lists dotfiles).

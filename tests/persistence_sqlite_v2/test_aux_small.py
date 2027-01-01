@@ -506,3 +506,22 @@ def test_a_redaction_changes_no_other_field(store: SQLiteV2Store, update: str):
                      "VALUES ('cli', 'key', 1, 's', 'reset', 1.0)")
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             conn.execute(update)
+
+
+# ------------------------------------------------------------------ production connections
+
+def test_a_write_and_a_read_run_on_the_production_connections(store: Any, monkeypatch: pytest.MonkeyPatch):
+    """Every other test here lends the counting ``TrackedConnection``; this one runs with the seam unset."""
+    monkeypatch.setattr(_holder, "_lend_factory", None)
+    committed: list[str] = []
+    with store.holder().write_txn() as conn:
+        assert type(conn) is _holder._LentConnection
+        conn.execute("INSERT INTO state_meta(key, value) VALUES ('a', '1')")
+        written = conn.execute("SELECT value FROM state_meta WHERE key = 'a'")
+        assert type(written) is _holder._LentCursor and written.fetchone() == ("1",)
+        conn.executemany("INSERT INTO state_meta(key, value) VALUES (?, ?)", iter([("b", "2"), ("c", "3")]))
+        with pytest.raises(AttributeError):
+            conn.commit()
+        conn.after_commit(lambda: committed.append("ran"))
+    assert type(conn) is _holder._WriteConnection and committed == ["ran"]
+    assert store.state_meta.get_many(("a", "b", "c")) == ("1", "2", "3")

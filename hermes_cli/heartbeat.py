@@ -108,9 +108,24 @@ def read_heartbeat_file(path: Path) -> str:
             f"orders file too large ({stat.st_size}B > {HEARTBEAT_FILE_MAX_BYTES}B cap): {path}"
         ) from None
     try:
-        return path.read_text(encoding="utf-8")
+        return loop_file_body(path, path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError) as exc:
         raise ValueError(f"orders file read failed: {path} ({exc})") from exc
+
+
+def loop_file_body(path: Path, text: str) -> str:
+    """The body of a ``$HERMES_HOME/loops/<name>.md`` loop file — a key: value header above ``---`` is
+    spec, not orders, so file mode only ever reads what follows it."""
+    try:
+        if path.parent.name != "loops":
+            return text
+    except Exception:
+        return text
+    lines = text.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if line.strip() == "---":
+            return "".join(lines[i + 1:]).lstrip("\n")
+    return text
 
 
 def load_orders(stored_prompt: str) -> tuple[bool, str]:

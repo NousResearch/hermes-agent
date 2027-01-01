@@ -345,6 +345,221 @@ def _load_last_loop() -> Optional[dict[str, Any]]:
         return None
 
 
+_LOOPS_DIRNAME = "loops"  # saved loops: $HERMES_HOME/loops/<name>.md (one file per loop)
+
+
+def _loops_dir():
+    """``$HERMES_HOME/loops`` — one ``.md`` per saved loop."""
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / _LOOPS_DIRNAME
+
+
+def _loop_file_path(name: str):
+    """Resolve a loop name to ``loops/<name>.md`` (extension optional); None when unusable."""
+    raw = (name or "").strip()
+    if not raw:
+        return None
+    if not raw.lower().endswith(".md"):
+        raw += ".md"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.md", raw):
+        return None
+    return _loops_dir() / raw
+
+
+_PRESET_KEYS = ("interval", "times", "until", "forever", "later", "grace", "delay", "live", "orders", "prompt")
+
+
+def _parse_loop_file(text: str) -> tuple[dict[str, str], str]:
+    """Split a ``loops/*.md`` file into its ``key: value`` header and its body (the orders)."""
+    lines = text.splitlines()
+    fields: dict[str, str] = {}
+    body_start = len(lines)
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s == "---":
+            body_start = i + 1
+            break
+        m = re.match(r"^([A-Za-z_]+)\s*:\s*(.*)$", s)
+        if m and m.group(1).lower() in _PRESET_KEYS:
+            fields[m.group(1).lower()] = m.group(2).strip()
+            continue
+        if not s or s.startswith("#"):
+            continue
+        body_start = i
+        break
+    body = "\n".join(lines[body_start:]).strip("\n")
+    return fields, body
+
+
+def _loop_spec_from_fields(fields: dict[str, str], body: str, path) -> dict[str, Any]:
+    """A parsed loop file -> a ``set()`` spec. Live loops point at the file (body re-read every wakeup)."""
+    def _truthy(key: str) -> bool:
+        return (fields.get(key) or "").strip().lower() in {"true", "1", "yes", "on"}
+
+    interval = (fields.get("interval") or "").strip()
+    iv = None if interval.lower() in {"", "self-paced", "selfpaced", "none"} else parse_interval_token(interval)
+    grace_raw = (fields.get("grace") or "").strip().lower()
+    if grace_raw in {"on", "all", "true", "yes"}:
+        grace: Optional[int] = -1
+    elif grace_raw:
+        grace = parse_interval_token(grace_raw)
+    else:
+        grace = None
+    delay_raw = (fields.get("delay") or "").strip()
+    times_raw = (fields.get("times") or "").strip()
+    live = (fields.get("live") or "true").strip().lower() not in {"false", "0", "no", "off", "static"}
+    orders = (fields.get("orders") or "").strip()
+    if orders:
+        prompt = HEARTBEAT_FILE_MARKER + orders
+    elif live and body:
+        prompt = HEARTBEAT_FILE_MARKER + str(path)
+    else:
+        prompt = body or (fields.get("prompt") or "").strip()
+    return {
+        "prompt": prompt,
+        "interval_seconds": int(iv) if iv else None,
+        "times": int(times_raw) if times_raw.isdigit() else 0,
+        "until": (fields.get("until") or "").strip(),
+        "forever": _truthy("forever"),
+        "later": _truthy("later"),
+        "grace": grace,
+        "delay": parse_interval_token(delay_raw) if delay_raw else None,
+    }
+
+
+def _read_loop_file(name: str) -> Optional[dict[str, Any]]:
+    """Parse ``loops/<name>.md`` into a ``set()`` spec; None when the file or name is unusable."""
+    path = _loop_file_path(name)
+    if path is None:
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except Exception:
+        return None
+    fields, body = _parse_loop_file(text)
+    return _loop_spec_from_fields(fields, body, path)
+
+
+def _save_loop_file(name: str, spec: dict[str, Any]) -> Optional[str]:
+    """Write ``loops/<name>.md`` from a spec; ``"saved"``/``"replaced"`` on success, None on failure."""
+    path = _loop_file_path(name)
+    if path is None:
+        return None
+    iv = spec.get("interval_seconds")
+    lines = ["interval: " + (format_interval(int(iv)) if iv else "self-paced")]
+    if spec.get("times"):
+        lines.append(f"times: {int(spec['times'])}")
+    if spec.get("until"):
+        lines.append(f"until: {spec['until']}")
+    for flag in ("forever", "later"):
+        if spec.get(flag):
+            lines.append(f"{flag}: true")
+    g = spec.get("grace")
+    if g is not None and int(g) != 0:
+        lines.append("grace: on" if int(g) < 0 else f"grace: {format_interval(int(g))}")
+    d = spec.get("delay")
+    if d:
+        lines.append(f"delay: {format_interval(int(d))}")
+    prompt = str(spec.get("prompt") or "")
+    body = ""
+    if prompt.startswith(HEARTBEAT_FILE_MARKER):
+        lines.append("orders: " + prompt[len(HEARTBEAT_FILE_MARKER):])
+    else:
+        body = prompt
+    text = "\n".join(lines) + "\n---\n" + body + ("\n" if body else "")
+    existed = path.exists()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    except Exception:
+        logger.debug("loop file write failed", exc_info=True)
+        return None
+    return "replaced" if existed else "saved"
+
+
+def _loop_save(mgr: "LoopManager", name: str) -> dict[str, Any]:
+    """``/loop save <name>`` — snapshot the running loop into ``loops/<name>.md``."""
+    if not name:
+        return {"output": "Usage: /loop save <name> — writes $HERMES_HOME/loops/<name>.md.", "created": False}
+    path = _loop_file_path(name)
+    if path is None:
+        return {"output": f"/loop save: {name!r} is not a usable loop-file name (letters, digits, . _ - only).",
+                "created": False}
+    s = mgr.state
+    if s is None or s.status not in {"active", "paused"}:
+        return {"output": "No loop to save — start one with /loop first.", "created": False}
+    spec = _load_last_loop() or {}
+    if not spec.get("prompt") or spec.get("prompt") != s.prompt:
+        spec = {"prompt": s.prompt,
+                "interval_seconds": None if s.mode == "self_paced" else int(s.interval_seconds),
+                "times": s.times, "until": s.until, "forever": bool(not s.max_ticks),
+                "later": False, "grace": int(getattr(s, "grace_seconds", 0) or 0), "delay": None}
+    result = _save_loop_file(name, spec)
+    if result is None:
+        return {"output": f"/loop save: could not write {path.name} (see logs).", "created": False}
+    return {"output": f"✓ {'Replaced' if result == 'replaced' else 'Saved'} loop file {path.name} "
+                      f"({s.cadence_label()}): {_prompt_display(s.prompt)}", "created": False}
+
+
+def _loop_list() -> dict[str, Any]:
+    """``/loop list`` — the saved loop files in ``$HERMES_HOME/loops``."""
+    try:
+        paths = sorted(_loops_dir().glob("*.md"))
+    except Exception:
+        paths = []
+    if not paths:
+        return {"output": "No saved loops — /loop save <name> writes $HERMES_HOME/loops/<name>.md.", "created": False}
+    lines = ["Saved loops:"]
+    for p in paths:
+        try:
+            fields, body = _parse_loop_file(p.read_text(encoding="utf-8"))
+        except Exception:
+            lines.append(f"  {p.name} — (unreadable)")
+            continue
+        iv = parse_interval_token((fields.get("interval") or "").strip())
+        cadence = f"every {format_interval(int(iv))}" if iv else "self-paced"
+        first = (body.splitlines() or [""])[0][:60] or (fields.get("orders") or "")
+        lines.append(f"  {p.name} — {cadence} — {first}")
+    lines.append("Start one with /loop load <name>.")
+    return {"output": "\n".join(lines), "created": False}
+
+
+def _loop_load(mgr: "LoopManager", name: str, route: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """``/loop load <name>`` (alias ``recall``) — start a saved loop file."""
+    if not name:
+        return _loop_list()
+    spec = _read_loop_file(name)
+    if spec is None:
+        return {"output": f"No saved loop {name!r}. Try /loop list.", "created": False}
+    if not spec.get("prompt"):
+        return {"output": f"Loop file {name!r} has no orders body.", "created": False}
+    return _loop_from_spec(mgr, spec, route, f'Loaded loop "{name}"')
+
+
+def _loop_from_spec(mgr: "LoopManager", spec: dict[str, Any], route: Optional[dict[str, str]] = None,
+                    label: str = "Restored last loop") -> dict[str, Any]:
+    """Start a loop from a stored spec (loop_last record or a loops/<name>.md file)."""
+    if not spec or not spec.get("prompt"):
+        return {"output": "No previous loop to restore — set one with /loop [interval] <prompt>.",
+                "created": False}
+    try:
+        state = mgr.set(
+            spec["prompt"],
+            interval_seconds=spec.get("interval_seconds"),
+            times=int(spec.get("times") or 0),
+            until=spec.get("until") or "",
+            route=route,
+            forever=bool(spec.get("forever")),
+            later=bool(spec.get("later")),
+            grace=spec.get("grace"),
+            delay=spec.get("delay"),
+        )
+    except ValueError as exc:
+        return {"output": f"/loop: {exc}", "created": False}
+    return {"output": f"▶ {label} ({state.cadence_label()}): {_prompt_display(state.prompt)}", "created": True}
+
+
 class LoopState(_StoredLoopState):
     """Serializable /loop state stored per session; its fields and codec live in ``session_rules.automation``
     (the one owner, so worker compression and the store migrations round-trip every field)."""
@@ -908,6 +1123,9 @@ LOOP_HELP = (
     "  /loop 30m check --delay 3h           — first wakeup three hours out\n"
     "  /loop 30m check --delay 22:00        — first wakeup at 22:00 (bare --delay = --later)\n"
     "  /loop again                            — restore the last loop set in this profile\n"
+    "  /loop save <name>                      — write the running loop to $HERMES_HOME/loops/<name>.md\n"
+    "  /loop load <name>  (or recall)         — start a saved loop file (live: body re-read each tick)\n"
+    "  /loop list                             — list the saved loop files\n"
     "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
     "The loop also stops itself when the agent replies with "
     f"{LOOP_COMPLETE_MARKER}."
@@ -1004,6 +1222,13 @@ def dispatch_loop_command(
     refs, arg = _split_refs(args)
     if arg.lower() in {"again", "last"}:  # /loop again — restore the last loop spec
         return _loop_again(mgr, route=route)
+    if arg.lower() == "list":  # /loop list — saved loop files
+        return _loop_list()
+    _w0, _, _w1 = arg.partition(" ")
+    if _w0.lower() == "save":  # /loop save <name>
+        return _loop_save(mgr, arg[len(_w0):].strip())
+    if _w0.lower() in {"load", "recall"}:  # /loop load <name> (alias recall)
+        return _loop_load(mgr, arg[len(_w0):].strip(), route=route)
     control = _CONTROL_COMMANDS.get(arg.lower())
     if control is not None:
         return _heartbeat_control(mgr, heartbeat, arg.lower()) or {"output": control(mgr), "created": False}

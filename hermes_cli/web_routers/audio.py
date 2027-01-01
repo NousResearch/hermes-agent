@@ -115,7 +115,9 @@ def _posted_recording(payload: AudioTranscriptionRequest) -> tuple[bytes, str]:
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Audio recording is empty")
     if len(audio_bytes) > _MAX_TRANSCRIPTION_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Audio recording is too large")
+        raise HTTPException(status_code=413, detail=(
+            "This recording is over 25 MB, the most that can be transcribed at once. "
+            "Save it and split it, or record shorter takes."))
     return audio_bytes, _audio_extension_for_mime(mime_type)
 
 

@@ -16,6 +16,7 @@ vi.mock('@/api/client', async importOriginal => ({
   hermesApi: vi.fn(),
   hermesApiAs: vi.fn()
 }))
+vi.mock('@/app/session/hooks/use-prompt-actions/utils', () => ({ blobToDataUrl: async () => 'data:audio/webm;base64,' }))
 vi.mock('@/lib/voice-client-direct', () => ({ transcribeAudioClientDirect: vi.fn(async () => 'from the provider') }))
 
 const clip = new Blob(['x'], { type: 'audio/webm' })
@@ -48,4 +49,13 @@ it("a tile's take refuses when its agent's config read fails or stalls", async (
   await vi.advanceTimersByTimeAsync(STT_GATE_TIMEOUT_MS)
   await outcome
   expect(transcribeAudioClientDirect).not.toHaveBeenCalled()
+})
+
+// A provider called directly cuts or refuses a take over its length limit; the gateway splits it.
+it('a long take goes to the gateway, a short one straight to the provider', async () => {
+  vi.mocked(hermesApiAs).mockResolvedValue({ stt: { enabled: true } })
+  const minutes = (count: number) => new Blob([new Uint8Array(count * 240_000)], { type: 'audio/webm' })
+
+  await expect(transcribeVoiceClip(minutes(2), tileAgent)).resolves.toBe('from the provider')
+  await expect(transcribeVoiceClip(minutes(20), tileAgent)).resolves.toBe('from the relay')
 })

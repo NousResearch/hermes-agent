@@ -236,14 +236,18 @@ def test_page_keeps_the_coverage_matrix_in_the_pr():
     # The per-surface coverage matrix and the open-items table live in the audit
     # report and the pull request description, not in the user guide.
     assert "| Policy test |" not in en_text
-    assert "Bypass test" not in en_text
+    assert "| Bypass test |" not in en_text
     assert "### Open items" not in en_text
+    assert "| 策略测试 |" not in zh
     assert "| 绕过测试 |" not in zh
     assert "### 未决项" not in zh
     # The page points the reader at both instead.
     assert "coverage matrix" in en_flat.lower()
     assert "pull request" in en_flat
     assert "覆盖矩阵" in zh
+    assert "拉取请求" in zh or "pull request" in zh.lower()
+    assert len(en_text.splitlines()) <= 160
+    assert len(zh.splitlines()) <= 160
     for invented in ("graphql", "grpc"):
         assert invented not in en_flat.lower()
     assert en_text.count("| Surface |") >= 1

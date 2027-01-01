@@ -6,7 +6,9 @@ description: "可选的工具集 RBAC 策略：把每个表面上的已验证主
 
 # 授权策略
 
-Hermes 提供一套可选的授权策略，称为 **toolset RBAC**（工具集 RBAC）。它在会话、回合或 cron 任务构建的接缝处回答同一个问题：**该表面上的这个主体允许使用哪些工具集？** 模型是通用的：一个**主体**（表面上的已验证身份）映射到一个**角色**（有名称的工具集白名单），角色再映射到**工具集**。所有者位（`is_owner`）位于角色旁边。同一结构也用于在阶段 2 承载多用户和多租户部署；阶段 1 只在单个部署中按下面的表面限制智能体工具面。该策略是可选的，默认关闭：配置中没有 `toolset_rbac` 块时，Hermes 的行为与今天完全一致：不过滤，不拒绝（deny）。
+Hermes 提供一套可选的授权策略，称为 **toolset RBAC**（工具集 RBAC）。它在构建会话、回合或 cron 任务时回答同一个问题：**该表面上的这个主体允许使用哪些工具集？** **主体**是表面上的已验证身份。每个主体映射到一个**角色**，即有名称的工具集白名单。所有者位（`is_owner`）位于角色旁边。同一结构计划在阶段 2 支持多用户和多租户部署；阶段 1 只在单个部署中按下面的表面限制智能体工具面。
+
+该策略是可选的，默认关闭。配置中没有 `toolset_rbac` 块时，Hermes 的行为与今天完全一致：不过滤，不拒绝（deny）。
 
 ## 配置
 
@@ -28,7 +30,7 @@ toolset_rbac:
   default_role: guest
 ```
 
-该块由 `gateway/toolset_access.py::load_toolset_policy` 解析，`_BLOCK_KEYS` 只接受 `toolset_roles`、`subjects` 和 `default_role`；出现未知的块键会拒绝整份配置（见[启用与 fail-closed](#启用与-fail-closed)）。
+该块只接受 `toolset_roles`、`subjects` 和 `default_role`。出现未知的键会拒绝整份配置（见[启用与 fail-closed](#启用与-fail-closed)）。
 
 | 键 | 含义 |
 |---|---|
@@ -38,7 +40,7 @@ toolset_rbac:
 
 ## 启用与 fail-closed
 
-- **没有 `toolset_rbac` 块**：行为与今天完全一致：不过滤，不拒绝。
+- **没有 `toolset_rbac` 块**：行为与今天完全一致，不过滤，也不拒绝。
 - **块存在且非空**：限制（gating）生效。
 - **块为空或无效**：类型错误、未知块键、未知角色、空角色、未知工具集名、`subjects` 格式错误、非所有者角色列出了 `NON_OWNER_ALLOWED_TOOLSETS` 之外的任何工具集（无论是否 OS 等价），限制保持生效，deny 并输出一条 WARNING。已存在的块永远不会被当成"关闭"；这里的每次拒绝都是整份配置的拒绝，deny 同样作用于所有者。
 
@@ -62,7 +64,9 @@ toolset_rbac:
 
 非所有者的正向列表恰好是：`web`、`vision`、`todo`、`clarify`、`tts`、`image_gen`。`memory` 和 `skills` 只允许只读；写入记忆存储或技能目录仍然只限所有者。这些名称来自 `gateway/toolset_access.py` 的 `NON_OWNER_POSITIVE_TOOLSETS`、`PROFILE_WRITE_TOOLSETS`、`NON_OWNER_ALLOWED_TOOLSETS` 和 `OS_EQUAL_TOOLSETS`。**仅所有者：`browser`、`session_search`。**
 
-非所有者被禁止：`*`、`browser`、`session_search`、`terminal`、`file`、`code_execution`、`delegation`、`cronjob`、`moa`、`rl`、`homeassistant`、`computer_use`、`kanban`，以及每个 MCP 工具集（`mcp-<server>`）和每个插件工具集。被分配给主体（或被命名为 `default_role`）的非所有者角色只能列出上面正向列表中的工具集，外加只读的 `memory` 和 `skills`。其它任何条目都不会在运行时被过滤掉：它会拒绝整份配置，限制保持生效，deny 并输出一条 WARN，对所有者同样如此。`moa` 和 `rl` 根本不在工具集注册表中：列出它们的角色会被当作未知工具集名拒绝。包含 `terminal`、`file` 或 `code_execution` 的角色属于 OS 等价角色：把这样的角色分配给非所有者主体会拒绝整份配置，限制保持生效，deny 并输出一条 WARN，而 OS 等价角色只能通过沙箱或独立 OS 账户区分。
+非所有者被禁止：`*`、`browser`、`session_search`、`terminal`、`file`、`code_execution`、`delegation`、`cronjob`、`moa`、`rl`、`homeassistant`、`computer_use`、`kanban`，以及每个 MCP 工具集（`mcp-<server>`）和每个插件工具集。被分配给主体（或被命名为 `default_role`）的非所有者角色只能列出上面正向列表中的工具集，外加只读的 `memory` 和 `skills`。
+
+其它任何条目都不会在运行时被过滤掉：它会拒绝整份配置，限制保持生效，deny 并输出一条 WARN，对所有者同样如此。`moa` 和 `rl` 根本不在工具集注册表中：列出它们的角色会被当作未知工具集名拒绝。包含 `terminal`、`file` 或 `code_execution` 的角色属于 OS 等价角色：把这样的角色分配给非所有者主体会拒绝整份配置，限制保持生效，deny 并输出一条 WARN，而 OS 等价角色只能通过沙箱或独立 OS 账户区分。
 
 ## 所有者定义（`is_owner`）
 
@@ -70,11 +74,13 @@ toolset_rbac:
 
 ## RBAC 运维角色与共享群组会话
 
-运维角色（RBAC 中的非所有者运营角色）不携带 `cron`/`cronjob` 工具集，因此 cron 仍然只限所有者：`cronjob` 和 `kanban` 都不在非所有者允许列表中，非所有者角色列出其中任何一个都会拒绝整份配置。在共享群组会话（shared group session）中只使用 `default_role`，不存在按发言者的查找（no per-speaker lookup）：同一个共享群组会话内切换发言者不会扩大角色（fail-closed），会话处于共享状态时不会查阅成员的显式 `subjects.<surface>` 条目。
+运维角色（RBAC 中的非所有者运营角色）不携带 `cron`/`cronjob` 工具集，因此 cron 仍然只限所有者：`cronjob` 和 `kanban` 都不在非所有者允许列表中，非所有者角色列出其中任何一个都会拒绝整份配置。
+
+在共享群组会话（shared group session）中只使用 `default_role`，不存在按发言者的查找（no per-speaker lookup）：同一个共享群组会话内切换发言者不会扩大角色（fail-closed），会话处于共享状态时不会查阅成员的显式 `subjects.<surface>` 条目。
 
 ## 无登录的 `hermes serve`
 
-即使在单用户部署中，限制生效时也需要登录（Dashboard 登录）：没有登录时 verified=False 即为 deny，不会回退到 local:owner。`hermes serve`、传统部署令牌、stdio 会话和 PTY 子进程都不携带已通过的登录：verified=False 即为 deny 并输出一条 WARN；同一条规则在[安全](./security.md)页面中也有概述。
+即使在单用户部署中，限制生效时也需要登录（Dashboard 登录）：没有登录时 verified=False 即为 deny，不会回退到 local:owner。`hermes serve`、传统部署令牌、stdio 会话和 PTY 子进程都不携带已通过的登录，会被 deny 并输出一条 WARN；同一条规则在[安全](./security.md)页面中也有概述。
 
 ## Cron 与旧任务迁移
 
@@ -86,7 +92,9 @@ toolset_rbac:
 
 `subjects.local` 是给本地表面授予角色的唯一途径。没有 `subjects.local` 条目时，本地表面 deny 并输出一条 WARN：批处理中止，Kanban 调度器不启动 worker，CLI 得到的工具列表为空 `[]`。`default_role` 从不作用于 `local`。
 
-对 Kanban worker 的运维后果：如果 `subjects.local` 中登记的是非所有者，受管的 Kanban worker 得不到 `kanban` 生命周期工具集，因为 `kanban` 不在非所有者正向列表中，`tools/toolsets.py::_select_tool_names` 中的对称门禁会把它从选择中移除。该 worker 无法用 `kanban_complete` 或 `kanban_comment` 结束自己的卡片，卡片会保持 `running`，直到调度器或运维人员介入。非所有者角色根本无法获得 `kanban`：在非所有者角色中列出它会拒绝整份配置。`subjects.local` 条目必须是所有者条目（已通过验证的主体、显式的 `subjects.local` 条目，且其角色为 `owner`、`*` 或列表中包含 `*` 的角色）。本地 OS 进程主体没有过期属性；最接近的等价物是配置本身：无法读取或无效的配置会让限制保持生效（deny）。
+对 Kanban worker 的运维后果：如果 `subjects.local` 中登记的是非所有者，受管的 Kanban worker 得不到 `kanban` 生命周期工具集，因为 `kanban` 不在非所有者正向列表中，`tools/toolsets.py::_select_tool_names` 中的对称门禁会把它从选择中移除。该 worker 无法用 `kanban_complete` 结束自己的卡片，也无法用 `kanban_comment` 评论卡片，卡片会保持 `running`，直到调度器或运维人员介入。
+
+非所有者角色根本无法获得 `kanban`：在非所有者角色中列出它会拒绝整份配置。`subjects.local` 条目必须是所有者条目（已通过验证的主体、显式的 `subjects.local` 条目，且其角色为 `owner`、`*` 或列表中包含 `*` 的角色）。本地 OS 进程主体没有过期属性；最接近的等价物是配置本身：无法读取或无效的配置会让限制保持生效（deny）。
 
 ## 角色检查的边界：操作系统边界
 
@@ -116,24 +124,24 @@ toolset_rbac:
 
 - 没有网关签名、来自请求头、查询、请求体或 `forwarded` 字段的 `auth:v1:[...]`。
 - 对端标签、回环来源或"localhost"连接作为身份。
-- 作为主体通道的 `principal_subject`、`host_owner_subject` 或 `user_id_alt`。
+- 作为消息或登录主体通道的 `principal_subject`（内部 ACP `SessionActor.subject` 接口除外）、`host_owner_subject` 或 `user_id_alt`。
 - 部署会话令牌：它不是个人登录。
 
 ### 阶段 1 关闭的内容
 
-- `api_server` 的 HTTP 路由（除 `/api/cron/fire` 外）；Hosted Rooms 与 `groups.approve`。
+- `api_server` 的执行及构建智能体的 HTTP 路由（`/api/cron/fire` 除外）；部分不执行操作的读取和 CRUD 数据路由仍然开放。Hosted Rooms 与 `groups.approve` 关闭。
 - `hermes serve`、传统令牌、stdio 与没有登录的 PTY 子进程（`verified=False`，deny）。
 - 没有 `origin.user_id` 的 cron、`auto_resume` 与心跳；插件与蓝图任务。
 - 没有 `subjects.local` 条目的 `local`；策略快照之后才加入的 MCP（Late-MCP）；没有父主体的审查分支。
 
 ### 票据、转发与回环风险
 
-转发令牌一次性和带过期，并绑定 `instance_id`、配置档案、主体与用途；被重放或篡改的令牌会被拒绝。WebSocket 票据一次性且短时效。回环不是身份：同一 OS 用户的任何进程都能访问控制套接字；没有转发登录的直接套接字调用只携带内核对端标签，绝不是 `auth:v1`，绝不是所有者。
+被重放或篡改的转发令牌会被拒绝。WebSocket 票据一次性且短时效。回环不是身份：同一 OS 用户的任何进程都能访问控制套接字；没有转发登录的直接套接字调用只携带内核对端标签，绝不是 `auth:v1`，绝不是所有者。
 
 ### 阶段 2
 
 留给后续阶段：`api_server` 的逐用户令牌、Hosted Rooms 以房间成员资格作为主体、多用户 Dashboard 登录、ACP 客户端身份，以及通过沙箱或 OS 账户区分 `terminal`、`file` 和 `code_execution`。
 
-## 覆盖矩阵与审计
+## 覆盖情况
 
-按表面的覆盖矩阵（13 个表面，每个都附有守护它的策略测试与绕过测试）和阶段 E 审计报告保存在拉取请求（pull request）的说明中，不在本用户指南里。未决项表（B6、V4、V1/V2、D1-1、D1-2、R36）也在那里跟踪。
+按表面的覆盖矩阵和审计报告保存在拉取请求（pull request）的说明中。

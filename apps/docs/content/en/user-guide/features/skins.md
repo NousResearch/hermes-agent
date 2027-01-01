@@ -101,11 +101,11 @@ Text strings used throughout the CLI interface.
 | Key | Description | Default |
 |-----|-------------|---------|
 | `agent_name` | Name shown in banner title and status display | `Hermes Agent` |
-| `welcome` | Welcome message shown at CLI startup | `Welcome to Hermes Agent! Type your message or /help for commands.` |
-| `goodbye` | Message shown on exit | `Goodbye! ☤` |
+| `welcome` | Welcome message shown at CLI startup | `cli.tui.welcome` in the active language (English: `Welcome to Hermes Agent! Type your message or /help for commands.`) |
+| `goodbye` | Message shown on exit | `cli.session.goodbye` in the active language (English: `Goodbye! ☤`) |
 | `response_label` | Label on the response box header | ` ☤ Hermes ` |
 | `prompt_symbol` | Symbol before the user input prompt (bare token, renderers add a trailing space) | `❯` |
-| `help_header` | Header text for the `/help` command output | `(^_^)? Available Commands` |
+| `help_header` | Header text for the `/help` command output | `cli.help.header` in the active language (English: `(^_^)? Available Commands`) |
 
 ### Other top-level keys
 

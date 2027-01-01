@@ -62,10 +62,16 @@ def _add_level(parser: argparse.ArgumentParser, by_path: Mapping[tuple[str, ...]
     depth = len(path)
     children = list(dict.fromkeys(p[depth] for p in by_path if len(p) > depth and p[:depth] == path))
     destinations = list(inherited)
+    groups: dict[str, argparse._MutuallyExclusiveGroup] = {}
     for field in action["fields"] if action is not None else ():
         if children and not field["name"].startswith("-"):
             raise ValueError(f"{parser.prog}: a command with subcommands takes only options")
-        dest = _add_field(parser, field)
+        target: argparse.ArgumentParser | argparse._MutuallyExclusiveGroup = parser
+        if (group := field.get("exclusive_group")) is not None:
+            if group not in groups:
+                groups[group] = parser.add_mutually_exclusive_group(required=True)
+            target = groups[group]
+        dest = _add_field(target, field)
         if dest in destinations:
             raise ValueError(f"{parser.prog}: {field['name']} repeats an argument of a parent command")
         destinations.append(dest)
@@ -84,11 +90,13 @@ def _add_level(parser: argparse.ArgumentParser, by_path: Mapping[tuple[str, ...]
                    by_path, (*path, word), tuple(destinations))
 
 
-def _add_field(parser: argparse.ArgumentParser, field: Mapping[str, Any]) -> str:
+def _add_field(parser: argparse.ArgumentParser | argparse._MutuallyExclusiveGroup, field: Mapping[str, Any]) -> str:
     name = field["name"]
     options: dict[str, Any] = {"help": argparse.SUPPRESS if field.get("hidden") else literal_help(field["help"])}
     if name.startswith("-"):  # argparse would name the value after a long alias of a short option
         options["dest"] = name.lstrip("-").replace("-", "_")
+    if field.get("required"):
+        options["required"] = True
     if field["flag"]:
         options["action"] = argparse.BooleanOptionalAction if field["negatable"] else "store_true"
     else:
@@ -104,6 +112,8 @@ def _add_field(parser: argparse.ArgumentParser, field: Mapping[str, Any]) -> str
             )
         if field["optional"]:
             options["nargs"] = "?"
+        elif field.get("one_or_more"):
+            options["nargs"] = "+"
     return parser.add_argument(name, *field.get("aliases", ()), **options).dest
 
 

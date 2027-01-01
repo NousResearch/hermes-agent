@@ -1,5 +1,7 @@
 """Plugin CLI commands keep to their own names, older handlers and Ctrl-C, in either isolation mode."""
 
+import argparse
+import ast
 import io
 import os
 import signal
@@ -13,8 +15,10 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from hermes_cli import main, plugins
+from hermes_cli.plugin_isolation import isolation_mode
 from hermes_cli.plugin_sdk.cli_input import MAX_READ_BYTES, read_input
-from hermes_sdk import CliArgument
+from hermes_sdk import CliArgument, Plugin
+from hermes_sdk.testing import TestHost
 
 
 @pytest.fixture(params=["in_process", "host"])
@@ -55,6 +59,189 @@ def _run(capsys, monkeypatch, *argv: str) -> str:
     capsys.readouterr()
     assert parsed.func(parsed) == 0
     return capsys.readouterr().out.strip()
+
+
+_ARGUMENTS = """
+import os
+from hermes_sdk import CliArgument, Plugin
+
+plugin = Plugin()
+def show(ctx, args):
+    return repr((os.getpid(), args))
+
+plugin.cli_command('desk', arguments=(CliArgument('--scope', required=True, aliases=('-s',)),))(show)
+plugin.cli_command('desk resolve', aliases=('fix',), arguments=(
+    CliArgument('candidate'),
+    CliArgument('--revision', kind=int, required=True),
+    CliArgument('--path', required=True),
+    CliArgument('--take', choices=('local', 'source', 'delete'), exclusive_group='resolution'),
+    CliArgument('--file', exclusive_group='resolution', aliases=('-f',)),
+))(show)
+plugin.cli_command('desk reporting configure', arguments=(
+    CliArgument('--profiles', one_or_more=True, choices=('a', 'b'), default=('a',)),
+    CliArgument('--tag', repeat=True, default=('base',)),
+    CliArgument('--apply', flag=True),
+))(show)
+plugin.cli_command('desk approve', arguments=(CliArgument('code', one_or_more=True),))(show)
+plugin.cli_command('desk confirm', arguments=(CliArgument('--confirmed', flag=True, required=True),))(show)
+"""
+
+
+def test_declared_argument_shapes_use_the_real_cli(activate, monkeypatch, capsys):
+    activate(desk=_ARGUMENTS)
+    hosted = isolation_mode() == "host"
+
+    def values(*argv):
+        pid, args = ast.literal_eval(_run(capsys, monkeypatch, "desk", "-s", "test", *argv))
+        assert (pid != os.getpid()) == hosted
+        return args
+
+    assert values("fix", "c1", "--revision", "0", "--path", "x", "--take", "source") == {
+        "scope": "test", "candidate": "c1", "revision": 0, "path": "x", "take": "source", "file": None,
+    }
+    assert values("resolve", "c1", "--revision", "1", "--path", "x", "-f", "edit.txt") == {
+        "scope": "test", "candidate": "c1", "revision": 1, "path": "x", "take": None, "file": "edit.txt",
+    }
+    assert values("reporting", "configure", "--profiles", "b", "a", "--tag", "more", "--apply") == {
+        "scope": "test", "profiles": ("b", "a"), "tag": ("base", "more"), "apply": True,
+    }
+    assert values("reporting", "configure")["profiles"] == ("a",)
+    assert values("approve", "123", "456")["code"] == ("123", "456")
+    assert values("confirm", "--confirmed")["confirmed"] is True
+
+
+@pytest.mark.parametrize("argv, message", [
+    (("desk", "approve", "123"), "--scope"),
+    (("desk", "-s", "test", "resolve", "c1", "--path", "x", "--take", "local"), "--revision"),
+    (("desk", "-s", "test", "resolve", "c1", "--revision", "1", "--path", "x"), "one of the arguments"),
+    (("desk", "-s", "test", "fix", "c1", "--revision", "1", "--path", "x", "--take", "local", "-f", "x"),
+     "not allowed with argument"),
+    (("desk", "-s", "test", "resolve", "c1", "--revision", "1", "--path", "x", "--take", "other"),
+     "invalid choice"),
+    (("desk", "-s", "test", "reporting", "configure", "--profiles"), "expected at least one argument"),
+    (("desk", "-s", "test", "reporting", "configure", "--profiles", "a", "other"), "invalid choice"),
+    (("desk", "-s", "test", "approve"), "required: code"),
+    (("desk", "-s", "test", "confirm"), "required: --confirmed"),
+])
+def test_invalid_declared_arguments_stop_at_the_cli_parser(activate, monkeypatch, capsys, argv, message):
+    activate(desk=_ARGUMENTS)
+    monkeypatch.setattr(sys, "argv", ["hermes", *argv])
+    parser, _ = main._build_cli_parser()
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as stop:
+        parser.parse_args(argv)
+    assert stop.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert message in captured.err
+
+
+@pytest.mark.parametrize("name, kwargs, message", [
+    ("path", {"required": True}, "only on an option"),
+    ("--path", {"required": True, "default": "x"}, "cannot declare a default"),
+    ("path", {"exclusive_group": "input"}, "only on an option"),
+    ("--path", {"exclusive_group": ""}, "group name"),
+    ("--path", {"exclusive_group": "input", "required": True}, "individually required"),
+    ("--path", {"exclusive_group": "input", "default": "x"}, "cannot declare a default"),
+    ("--paths", {"one_or_more": True, "repeat": True}, "cannot combine"),
+    ("--paths", {"one_or_more": True, "flag": True}, "cannot combine"),
+    ("paths", {"one_or_more": True, "optional": True}, "cannot combine"),
+    ("--paths", {"one_or_more": True, "default": ()}, "nonempty tuple"),
+    ("--paths", {"one_or_more": True, "default": ("z",), "choices": ("x",)}, "in choices"),
+])
+def test_invalid_argument_declarations_are_refused(name, kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        CliArgument(name, **kwargs)
+
+
+def test_exclusive_group_must_have_at_least_two_options_on_the_same_command():
+    plugin = Plugin()
+    with pytest.raises(ValueError, match="at least two options"):
+        plugin.cli_command("desk", arguments=(CliArgument("--file", exclusive_group="input"),))(
+            lambda ctx, args: None
+        )
+
+
+_PARENT_VARIADIC = """
+from hermes_sdk import CliArgument, Plugin
+
+plugin = Plugin()
+
+def show(ctx, args):
+    return repr(args)
+
+def parent(**kwargs):
+    plugin.cli_command('desk', arguments=(CliArgument('--profiles', **kwargs),))(show)
+
+def child():
+    plugin.cli_command('desk pick', aliases=('choose',), arguments=(
+        CliArgument('item'), CliArgument('--limit', kind=int, required=True, aliases=('-l',)),
+    ))(show)
+
+if parent_first:
+    parent(one_or_more=True)
+else:
+    child()
+
+before = plugin.extensions
+try:
+    if parent_first:
+        child()
+    else:
+        parent(one_or_more=True)
+except ValueError as exc:
+    assert "desk: --profiles uses one_or_more, which is only supported on leaf commands" == str(exc)
+else:
+    raise AssertionError('a parent command accepted one_or_more')
+
+assert plugin.extensions == before
+if not parent_first:
+    parent(repeat=True)
+"""
+
+
+@pytest.mark.parametrize("parent_first", [True, False], ids=["parent-first", "child-first"])
+def test_parent_variadic_is_rejected_before_reaching_the_cli(activate, monkeypatch, capsys, parent_first):
+    activate(desk=f"parent_first = {parent_first!r}\n{_PARENT_VARIADIC}")
+    if parent_first:
+        assert ast.literal_eval(_run(capsys, monkeypatch, "desk", "--profiles", "a", "b")) == {
+            "profiles": ("a", "b"),
+        }
+    else:
+        assert ast.literal_eval(_run(
+            capsys, monkeypatch, "desk", "--profiles", "a", "--profiles", "b", "choose", "widget", "-l", "3",
+        )) == {"profiles": ("a", "b"), "item": "widget", "limit": 3}
+
+
+@pytest.mark.parametrize("parent_first", [True, False], ids=["parent-first", "child-first"])
+def test_parent_variadic_is_rejected_before_reaching_test_host(parent_first):
+    namespace = {"parent_first": parent_first}
+    exec(_PARENT_VARIADIC, namespace)
+    with TestHost(namespace["plugin"]) as host:
+        if parent_first:
+            assert ast.literal_eval(host.run_command("desk", ["--profiles", "a", "b"])) == {
+                "profiles": ("a", "b"),
+            }
+        else:
+            assert ast.literal_eval(host.run_command(
+                "desk pick", ["--profiles", "a", "--profiles", "b", "widget", "-l", "3"],
+            )) == {"profiles": ("a", "b"), "item": "widget", "limit": 3}
+
+
+def test_offline_test_host_parses_the_declared_arguments():
+    plugin = Plugin()
+    plugin.cli_command("desk", arguments=(
+        CliArgument("--scope", required=True, aliases=("-s",)),
+        CliArgument("--take", exclusive_group="input"),
+        CliArgument("--file", exclusive_group="input"),
+        CliArgument("codes", one_or_more=True, kind=int),
+    ))(lambda ctx, args: args)
+    with TestHost(plugin) as host:
+        assert host.run_command("desk", ["-s", "test", "--take", "source", "1", "2"]) == {
+            "scope": "test", "take": "source", "file": None, "codes": (1, 2),
+        }
+        with pytest.raises((SystemExit, argparse.ArgumentError)):
+            host.run_command("desk", ["-s", "test", "1"])
 
 
 # ``logs`` registers after plugin commands and ``status`` before them; ``pm`` never reaches the parser.

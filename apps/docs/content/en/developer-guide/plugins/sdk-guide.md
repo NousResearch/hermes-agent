@@ -362,6 +362,10 @@ def watch(ctx: CliContext, args):
 
 Call `echo` and `wait` on the handler thread. The first Ctrl-C wakes `wait` for cleanup. A second exits with status 130. A hosted handler cannot read the terminal's stdin.
 
+Use `CliArgument("--revision", kind=int, required=True)` for an option the caller must supply. To require one of two alternatives, declare `CliArgument("--take", choices=("local", "source"), exclusive_group="resolution")` and `CliArgument("--file", exclusive_group="resolution")` on the same command. Hermes rejects both options together or neither before calling your handler.
+
+On a command without subcommands, declare `CliArgument("--profiles", one_or_more=True)` for `--profiles a b`, or `CliArgument("targets", one_or_more=True)` for one or more positionals. The handler gets a tuple of converted values. An omitted `--profiles` gives `None` unless you declare a tuple default. A `one_or_more` option can consume the subcommand name, so Hermes rejects it on parent commands in either declaration order. Use `repeat=True` for separate occurrences such as `--profile-name a --profile-name b`, including on parent commands. See [`CliArgument`](./sdk/commands.md#cli-argument) for the full contract.
+
 ## Use a declared OAuth client
 
 Declare `oauth:` in `plugin.yaml` and list its client ID setting under `optional_env`. Keep the login command available when signed out. Use `ctx.services.oauth.sign_in("reader")` from an interactive CLI and `ctx.services.oauth.status("reader").signed_in` to check readiness. `sign_out("reader")` clears this profile's grant.

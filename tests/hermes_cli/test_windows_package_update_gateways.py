@@ -1,6 +1,7 @@
 """The packaged desktop app's update pause for the gateways that run from its MSIX package."""
 
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -325,7 +326,7 @@ def test_cancel_leaves_a_gateway_that_went_back_to_its_own_planned_restart(tmp_p
 
 @pytest.fixture
 def start(tmp_path, monkeypatch):
-    """Start a real process whose executable lies in this package's folder (a copy of ``sleep``)."""
+    """Start a real process whose executable lies in this package's folder (a copy of ``sh``)."""
     folder = tmp_path / "pf" / "WindowsApps" / OLD
     folder.mkdir(parents=True)
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "pf"))
@@ -335,14 +336,43 @@ def start(tmp_path, monkeypatch):
 
     def _start(exe: str, seconds: float) -> subprocess.Popen:
         if not (folder / exe).exists():
-            shutil.copy(shutil.which("sleep") or "/bin/sleep", folder / exe)
-        procs.append(subprocess.Popen([str(folder / exe), str(seconds)], stdin=subprocess.DEVNULL))
+            # A shell, not ``sleep``: the host's coreutils can be a multicall binary that
+            # dispatches on the name it was EXECUTED under and refuses to start a copy
+            # renamed to sit in the package folder ("Requested utility `sleep` does not
+            # match executable name"). A shell runs the same command under any name, so
+            # the fixture does not depend on how the host dispatches.
+            shutil.copy(shutil.which("sh") or "/bin/sh", folder / exe)
+        # ``sleep N; :`` keeps the shell the process the code under test looks at: a shell
+        # that execs its last command would be replaced by that command.
+        procs.append(
+            subprocess.Popen(
+                [str(folder / exe), "-c", f"sleep {seconds}; :"], stdin=subprocess.DEVNULL
+            )
+        )
         return procs[-1]
 
     yield _start
     for proc in procs:
         proc.kill()
         proc.wait()
+
+
+@pytest.mark.platforms("posix")
+def test_the_spawned_package_process_runs_the_copy_under_its_own_name(start):
+    """The fixture's process must be the copy inside the package folder.
+
+    The copy is renamed to sit in the package folder, and the host's coreutils may be a
+    multicall binary that dispatches on the name it was EXECUTED under: a copy of
+    ``sleep`` renamed to ``Hermes`` refuses to start ("Requested utility `sleep` does
+    not match executable name"), so the process is gone before the update-wait can see
+    it. The copy is a shell, which runs under any name.
+    """
+    import psutil
+
+    app = start("Hermes", 600)
+
+    assert app.poll() is None, "the spawned package process died immediately"
+    assert psutil.Process(app.pid).exe().endswith(f"/{OLD}/Hermes")
 
 
 @pytest.mark.platforms("posix")

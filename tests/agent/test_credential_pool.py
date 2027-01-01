@@ -578,7 +578,9 @@ def test_dead_manual_agent_cli_login_is_exempt_from_pruning(tmp_path, monkeypatc
     assert [row.id for row in pool.entries()] == ["dead-cli"]
 
 
-def test_resumed_managed_worker_uses_current_profile_retention(tmp_path, monkeypatch):
+@pytest.mark.parametrize("policy_source", ["profile", "admin", "invalid-admin"])
+@pytest.mark.parametrize("assignment", ["direct", "worker"])
+def test_current_retention_policy_preserves_dead_row(tmp_path, monkeypatch, policy_source, assignment):
     import os
     import subprocess
     import sys
@@ -598,12 +600,27 @@ def test_resumed_managed_worker_uses_current_profile_retention(tmp_path, monkeyp
         {"id": "healthy", "label": "healthy", "auth_type": "oauth", "priority": 1,
          "source": "manual:device_code", "access_token": "fixture-healthy", "refresh_token": "fixture-healthy-refresh"},
     ]}})
-    (home / "config.yaml").write_text(
-        "model:\n  default: fixture-live\ncredential_pool:\n  prune_dead_manual_entries: false\n", encoding="utf-8",
-    )
-    config = _worker_config(SimpleNamespace(profile_id=str(home)), policy)
-    result = subprocess.run(
-        [sys.executable, "-c", """
+    live_yaml = "model:\n  default: fixture-live\n"
+    opt_out = "credential_pool:\n  prune_dead_manual_entries: false\n"
+    if policy_source == "profile":
+        live_yaml += opt_out
+    else:
+        managed = tmp_path / "managed"
+        managed.mkdir()
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+        admin_yaml = opt_out if policy_source == "admin" else "credential_pool: ["
+        (managed / "config.yaml").write_text(admin_yaml, encoding="utf-8")
+    (home / "config.yaml").write_text(live_yaml, encoding="utf-8")
+    if assignment == "direct":
+        from agent.credential_pool import load_pool
+
+        pool = load_pool("openai-codex")
+        assert {row.id for row in pool.entries()} == {"dead", "healthy"}
+        assert pool.select().id == "healthy"
+    else:
+        config = _worker_config(SimpleNamespace(profile_id=str(home)), policy)
+        result = subprocess.run(
+            [sys.executable, "-c", """
 import json, sys
 from agent.managed_worker import bind_worker_policy
 bind_worker_policy(json.loads(sys.argv[1]))
@@ -614,10 +631,10 @@ pool = load_pool('openai-codex')
 assert {row.id for row in pool.entries()} == {'dead', 'healthy'}
 assert pool.select().id == 'healthy'
 """, json.dumps({"policy": {"config_json": json.dumps(config)}, "ignore_user_config": False})],
-        cwd=Path(__file__).resolve().parents[2], env=os.environ.copy(),
-        capture_output=True, text=True, timeout=20, check=False,
-    )
-    assert result.returncode == 0, result.stderr
+            cwd=Path(__file__).resolve().parents[2], env=os.environ.copy(),
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        assert result.returncode == 0, result.stderr
     persisted = json.loads((home / "auth.json").read_text())["credential_pool"]["openai-codex"]
     assert {row["id"] for row in persisted} == {"dead", "healthy"}
 

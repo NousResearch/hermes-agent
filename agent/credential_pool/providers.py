@@ -33,14 +33,22 @@ def read_dead_manual_prune_policy(config_path: Path | None = None) -> tuple[bool
     The owner reads the current profile when assigning a worker. Inside a
     worker, use that assignment's retention settings, like other config.
     """
+    from agent.safe_worker_policy import worker_config_snapshot
+    from hermes_cli import managed_scope
+    from hermes_cli.config_backend import user_config_ignored
+    from hermes_cli.config_env_refs import expand_config_refs
     from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
 
     default_hours = DEAD_MANUAL_PRUNE_TTL_SECONDS / 3600
     try:
-        store = ConfigStore.for_path(config_path) if config_path is not None else ConfigStore.active()
-        settings = store.read(ConfigLayer.MERGED, on_error=OnReadError.RAISE, readonly=True, backup=False).get(
-            "credential_pool"
-        )
+        snapshot = worker_config_snapshot()
+        if snapshot is not None:
+            settings = snapshot.get("credential_pool")
+        else:
+            store = ConfigStore.for_path(config_path) if config_path is not None else ConfigStore.active()
+            raw = {} if user_config_ignored() else store.read(ConfigLayer.RAW, on_error=OnReadError.RAISE, backup=False)
+            retention = {"credential_pool": expand_config_refs(raw["credential_pool"])} if "credential_pool" in raw else {}
+            settings = managed_scope.apply_managed_overlay(retention, strict=True).get("credential_pool")
     except Exception:
         return False, default_hours  # Don't prune if policy can't be read.
     if not isinstance(settings, dict):

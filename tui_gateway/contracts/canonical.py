@@ -238,6 +238,15 @@ class CanonicalClientLabel(Result):
     kind: str | None = None
 
 
+class CanonicalCredentialRef(Result):
+    """The credential-pool entry the session's agent is bound to: the fields ``hermes auth list``
+    prints, never key material. A seeded row's ``id`` can change between loads: match it by ``source``."""
+
+    id: str
+    label: str
+    source: str
+
+
 class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     """``gateway/session_local_inventory.py::snapshot_info``: ``local_session_info`` + the inventory."""
 
@@ -271,6 +280,8 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     api_mode: str | None = None
     tool_count: int | None = None
     credential_hint: str | None = None
+    # The pool entry behind ``credential_hint``; absent with no pool bound, no agent, or an unknown entry.
+    credential: CanonicalCredentialRef | None = None
     # A session-start notice (the project plugins this gateway does not load).
     config_warning: str | None = None
 

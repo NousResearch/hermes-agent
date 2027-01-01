@@ -18,6 +18,11 @@ import pytest
 from pm.runtime import _pinned_minor, runtime_python
 
 
+def _other_minor() -> str:
+    """A minor version guaranteed different from the running interpreter."""
+    return f"{sys.version_info.major}.{sys.version_info.minor + 1}"
+
+
 def _stage_uv(store: Path) -> Path:
     from pm.packages import Uv
     from pm.store import current_target
@@ -27,7 +32,8 @@ def _stage_uv(store: Path) -> Path:
     binary = Uv().binary(entry, target)
     assert binary is not None
     binary.parent.mkdir(parents=True, exist_ok=True)
-    binary.write_bytes(b"#!/bin/sh\nexit 0\n")
+    # Inert bytes: prepare_runtime is mocked, so only is_file() is exercised.
+    binary.write_bytes(b"staged-uv-fixture")
     return binary
 
 
@@ -53,7 +59,7 @@ def bootstrap_harness(tmp_path, monkeypatch):
 
     store = tmp_path / "tools"
     staged = _stage_uv(store)
-    lock = _write_lock(tmp_path, "3.11.0+old-venv")
+    lock = _write_lock(tmp_path, f"{_other_minor()}.0+old-venv")
 
     calls: dict[str, object] = {"toolchain": None, "prepare": None}
     sentinel_uv, sentinel_python = tmp_path / "sentinel-uv", tmp_path / "sentinel-python"
@@ -81,7 +87,6 @@ def bootstrap_harness(tmp_path, monkeypatch):
     })()
 
 
-@pytest.mark.platforms("posix")
 def test_staged_uv_shortcut_falls_through_on_mismatched_minor(bootstrap_harness):
     """Old-venv takeover: staged uv + wrong interpreter must not use sys.executable."""
     harness = bootstrap_harness
@@ -93,7 +98,6 @@ def test_staged_uv_shortcut_falls_through_on_mismatched_minor(bootstrap_harness)
     assert harness.calls["prepare"][1] != Path(sys.executable)
 
 
-@pytest.mark.platforms("posix")
 def test_staged_uv_shortcut_used_on_matching_minor(bootstrap_harness):
     """Bootstrap Python of the pinned minor keeps the TLS-first shortcut."""
     harness = bootstrap_harness
@@ -105,7 +109,6 @@ def test_staged_uv_shortcut_used_on_matching_minor(bootstrap_harness):
     assert harness.calls["prepare"] == (harness.staged, Path(sys.executable))
 
 
-@pytest.mark.platforms("posix")
 def test_staged_uv_without_python_pin_provisions(bootstrap_harness):
     """No python pin in the lock: cannot vouch for sys.executable, provision."""
     harness = bootstrap_harness
@@ -113,6 +116,73 @@ def test_staged_uv_without_python_pin_provisions(bootstrap_harness):
     runtime_python()
     assert harness.calls["toolchain"] is True
     assert harness.calls["prepare"] == harness.sentinel
+
+
+def _seed_fact(store: Path, name: str, version: str, sha: str, entry: str, binary_rel: str) -> None:
+    """Record an installed tool the way `pm install` does: fact + store entry."""
+    from pm.lock import Facts
+    from pm.store import current_target
+
+    binary = store / entry / binary_rel
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(b"seeded")
+    facts_path = store / "facts.json"
+    facts = Facts(facts_path)
+    facts._merge_and_write(name, {
+        "entry": entry, "version": version, "target": current_target(), "artifacts": [sha],
+    })
+
+
+def test_real_toolchain_provisions_explicitly_when_uv_facts_missing(tmp_path, monkeypatch):
+    """A takeover venv's store has Python but no uv fact: real ``_toolchain``.
+
+    Unlike the routing tests above, ``pm._uv._toolchain`` is NOT faked. The
+    read-only probe returns ``None`` because uv has no fact, so
+    ``runtime_python`` must provision with ``explicit=True`` and then hand the
+    seeded store Python (not ``sys.executable``) to the venv builder.
+    """
+    from pm import install, runtime
+    from pm.packages import Python, Uv
+    from pm.store import current_target
+
+    target = current_target()
+    other = f"{_other_minor()}.0+old-venv"
+    store = tmp_path / "tools"
+    lock = _write_lock(tmp_path, other)
+    uv_pkg, py_pkg = Uv(), Python()
+    py_binary = py_pkg.binary(store / "python-entry", target)
+    assert py_binary is not None
+    _seed_fact(store, "python", other, "b" * 64, "python-entry", py_binary.relative_to(store / "python-entry").as_posix())
+    uv_binary = uv_pkg.binary(store / "uv-entry", target)
+    assert uv_binary is not None
+    uv_binary.parent.mkdir(parents=True, exist_ok=True)
+    uv_binary.write_bytes(b"seeded")
+
+    calls: dict[str, object] = {}
+    monkeypatch.setattr("pm.paths.lockfile_path", lambda: lock)
+    monkeypatch.setattr("pm.paths.store_root", lambda: store)
+    monkeypatch.setattr(runtime, "_resident_runtime", lambda: None)
+    monkeypatch.setattr(runtime, "is_runtime", lambda: False)
+    def fake_prepare(uv, python, destination, **kwargs):
+        calls["prepare"] = (uv, python)
+        return tmp_path / "prepared"
+
+    monkeypatch.setattr(runtime, "prepare_runtime", fake_prepare)
+
+    def fake_ensure(name, *, explicit=False, **kwargs):
+        calls["ensure"] = (name, explicit)
+        # `ensure("uv")` ends by recording uv's fact; model that.
+        _seed_fact(store, "uv", "bootstrap-fixture", "a" * 64, "uv-entry", uv_binary.name)
+        return None
+
+    monkeypatch.setattr(install, "ensure", fake_ensure)
+
+    from pm._uv import _toolchain
+    assert _toolchain(realize=False) is None, "uv has no fact, so the probe must not resolve"
+
+    assert runtime_python().name == "prepared"
+    assert calls["ensure"] == ("uv", True), "must provision uv explicitly, not lazily"
+    assert calls["prepare"] == (uv_binary.resolve(), py_binary.resolve())
 
 
 def test_pinned_minor_parses_lock_spelling():

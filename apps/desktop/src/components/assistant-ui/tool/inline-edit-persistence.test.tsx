@@ -154,6 +154,8 @@ it.each(Object.entries(receipts))(
         }
 
         await waitFor(() => {
+          // No preview (e.g. an empty file) is not evidence of a duplicate call.
+          expect(ui.container.querySelectorAll('[data-tool-row]')).toHaveLength(1)
           expect(Boolean(ui.container.querySelector('[data-tool-row][data-file-edit]'))).toBe(receipt.changed)
         })
 

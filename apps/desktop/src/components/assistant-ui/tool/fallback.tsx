@@ -555,20 +555,6 @@ function hasExpandableToolContent(options: {
   )
 }
 
-/**
- * A completed file edit with no diff to review is a bare, unexpandable row.
- * This is almost always a `write_file` create after a reload: only `patch`
- * persists its diff in the tool result, so creates rehydrate diff-less and
- * read like dead duplicates of the real diff row. Hide them — but keep
- * in-flight writes (activity) and failures (errors) visible. A finished
- * record outside a chat has no diff by design, so there an edit stays a row.
- */
-function useHidesUndrawnEdit(settledEdit: boolean, view: { inlineDiff?: string; status: ToolStatus }): boolean {
-  const recordView = useContext(ToolRecordViewContext)
-
-  return settledEdit && view.status !== 'error' && !view.inlineDiff && !recordView
-}
-
 /** A record holds no arguments or result, so its rows never offer the technical payload (it would
  *  show the runtime's empty placeholders as if they were the call's). */
 function useRowToolViewMode(): ToolViewMode {
@@ -845,12 +831,11 @@ function ToolEntry({ part }: ToolEntryProps) {
   // a completed/failed row that would otherwise sit at the tail of the chat.
   // It goes in the in-flow `action` slot (not `trailing`) so it can't overlap
   // the disclosure caret's hit-target — see the comment above `trailing`.
-  const hidesUndrawnEdit = useHidesUndrawnEdit(isFileEdit && !isPending, view)
   const dismissAction = canDismiss ? (
     <ToolDismissButton disclosureId={disclosureId} label={statusCopy.dismiss} open={open} />
   ) : undefined
 
-  if (dismissed || hidesUndrawnEdit) {
+  if (dismissed) {
     return null
   }
 

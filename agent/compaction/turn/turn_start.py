@@ -168,6 +168,14 @@ def _codex_native_auto_compaction(agent: Any) -> bool:
     return codex_app_server_owns_compaction(agent.api_mode, compaction_config(agent).codex_app_server_auto_compaction)
 
 
+def _measured_prompt_tokens(compressor: Any) -> int:
+    """The engine's own count for the last request (``RealUsageLedger``), 0 when it keeps no such ledger:
+    the one figure that sees a system prompt and tool schemas carrying a short transcript over the trigger."""
+    from agent.compaction.host_views import last_real_prompt_tokens
+
+    return int(last_real_prompt_tokens(compressor) or 0)
+
+
 def _preflight_compression(
     agent: Any, out: CompactionOutcome, system_message: str | None, user_message: Any,
     effective_task_id: str, plugin_user_context: str = "",
@@ -189,6 +197,7 @@ def _preflight_compression(
     plan = route_plan_for_agent(agent, compressor=compressor)
     if _tc._review_fork_first_request_pending(agent) or not _tc._should_run_preflight_estimate(
         out.messages, plan.protect_first_n, plan.protect_last_n, plan.threshold_tokens,
+        real_prompt_tokens=_measured_prompt_tokens(compressor),
     ):
         return
     tokens = _tc._preflight_request_tokens(agent, out.messages, out.active_system_prompt or "")

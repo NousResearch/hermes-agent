@@ -377,7 +377,10 @@ class InPlaceHermesEditMatcher:
             # command; the end is what tells a later word it is inside this one.
             command_end = (word_end if _basename(deobfuscated) in _COMMAND_WRAPPER_WORDS
                            else word_start + len(segment))
-            gap = text[max(last_end.get(key, 0) for key in chain):word_start]
+            # A scope whose own command is still open (`echo $(` around us) has an end past this word:
+            # its text is inside that command, so the gap starts after every *finished* one.
+            gap = text[max((end for key in chain if (end := last_end.get(key, 0)) <= word_start),
+                           default=0):word_start]
             for key in chain:
                 if word_start < last_end.get(key, 0):
                     continue  # inside that scope's still-open command: the `$(true)` of `cd /tmp/$(true)`

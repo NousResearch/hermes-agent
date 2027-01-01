@@ -244,6 +244,23 @@ def test_a_cd_argument_does_not_settle_the_cd_before_its_operators(command):
 
 
 @pytest.mark.parametrize("command", [
+    # A pipe inside the substitution still has to be seen through the enclosing scope's open command:
+    # the outer `cd` is what the substitution inherits, and its own `cd` is a pipeline stage.
+    "cd ~/.hermes && echo $(ls | cd /tmp && sed -i s/a/b/ config.yaml)",
+])
+def test_a_pipe_inside_a_substitution_is_still_seen(command):
+    assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
+    # Same shape with no outer `cd`: the substitution's own `cd` is piped, so nothing is protected.
+    "echo $(ls | cd ~/.hermes && sed -i s/a/b/ config.yaml)",
+])
+def test_a_piped_cd_inside_a_substitution_protects_nothing(command):
+    assert _hit(command) is None, command
+
+
+@pytest.mark.parametrize("command", [
     # A relative operand after the `cd`, expanded in place.
     "cd ~/.hermes && sed -i s/a/b/ config.yaml${u}",
     # A globbed profile, and a glob on the file name after a globbed profile.

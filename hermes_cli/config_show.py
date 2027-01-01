@@ -9,6 +9,19 @@ from typing import Any, Dict
 from hermes_cli import config as _cfg
 from hermes_cli import managed_scope
 from hermes_cli.colors import Colors, color
+from hermes_cli.config_read_errors import section_mapping
+
+
+def _percent(value: Any) -> str:
+    """Render a ratio as a percentage, accepting the numeric strings the runtime's ``float()`` reads.
+
+    Anything else (an explicit ``null`` included) is shown as-is: the agent's own ``float()``
+    rejects it at startup, so reporting the default here would hide the problem.
+    """
+    try:
+        return f"{float(value) * 100:.0f}%"
+    except (TypeError, ValueError):
+        return f"{value!r} (not a number)"
 
 
 def _section(title: str) -> None:
@@ -63,7 +76,7 @@ def _show_model_section(config: dict[str, Any]) -> None:
 
 def _show_display_section(config: dict[str, Any]) -> None:
     _section("Display")
-    display = config.get('display', {})
+    display = section_mapping(config, 'display')
     try:
         from hermes_cli.personality import active_personality_name
         active_personality = active_personality_name(config) or 'none'
@@ -82,7 +95,7 @@ def _show_display_section(config: dict[str, Any]) -> None:
 
 def _show_terminal_section(config: dict[str, Any]) -> None:
     _section("Terminal")
-    terminal = config.get('terminal', {})
+    terminal = section_mapping(config, 'terminal')
     print(f"  Backend:      {terminal.get('backend', 'local')}")
     print(f"  Working dir:  {terminal.get('cwd', '.')}")
     print(f"  Timeout:      {terminal.get('timeout', _cfg.cfg_get(_cfg.DEFAULT_CONFIG, 'terminal', 'timeout'))}s")
@@ -110,12 +123,12 @@ def _show_terminal_section(config: dict[str, Any]) -> None:
 
 def _show_compression_section(config: dict[str, Any]) -> None:
     _section("Context Compression")
-    compression = config.get('compression', {})
+    compression = section_mapping(config, 'compression')
     enabled = compression.get('enabled', True)
     print(f"  Enabled:      {'yes' if enabled else 'no'}")
     if not enabled:
         return
-    print(f"  Threshold:    {compression.get('threshold', 0.50) * 100:.0f}%")
+    print(f"  Threshold:    {_percent(compression.get('threshold', 0.50))}")
     tt = compression.get('threshold_tokens')
     try:
         if tt is not None and int(tt) > 0:
@@ -129,10 +142,10 @@ def _show_compression_section(config: dict[str, Any]) -> None:
     # (idle_compaction_admission, prompt_cache_lifecycle/edge.py::_grew_enough), so say which job it does.
     print(f"  Tail mode:    {tail_mode}" + (" (kept tail sized from the context window)" if tail_mode == 'lean' else ""))
     ratio_role = "of threshold preserved" if tail_mode == 'legacy' else "of threshold (re-compaction floor, not tail size)"
-    print(f"  Target ratio: {compression.get('target_ratio', 0.20) * 100:.0f}% {ratio_role}")
+    print(f"  Target ratio: {_percent(compression.get('target_ratio', 0.20))} {ratio_role}")
     print(f"  Protect last: {compression.get('protect_last_n', 20)} messages")
     print(f"  Protect first: {compression.get('protect_first_n', 3)} non-system head messages")
-    aux_comp = config.get('auxiliary', {}).get('compression', {})
+    aux_comp = section_mapping(section_mapping(config, 'auxiliary'), 'compression')
     print(f"  Model:        {aux_comp.get('model', '') or '(auto)'}")
     comp_provider = aux_comp.get('provider', 'auto')
     if comp_provider and comp_provider != 'auto':
@@ -140,7 +153,7 @@ def _show_compression_section(config: dict[str, Any]) -> None:
 
 
 def _show_aux_overrides(config: dict[str, Any]) -> None:
-    aux_tasks = {"Vision": config.get('auxiliary', {}).get('vision', {})}
+    aux_tasks = {"Vision": section_mapping(section_mapping(config, 'auxiliary'), 'vision')}
     overrides = {
         label: (t.get('provider', 'auto'), t.get('model', ''))
         for label, t in aux_tasks.items()

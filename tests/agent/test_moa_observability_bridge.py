@@ -189,14 +189,15 @@ _RATES = {"prompt": "0.000003", "completion": "0.000015", "input_cache_write": "
           "input_cache_write_1h": "0.000006"}
 
 
-@pytest.mark.parametrize(("split", "ceiling", "expected"), [
-    (None, None, 0.006),  # the request asked for 1h and the reply names no tier
-    ({"ephemeral_5m_input_tokens": 1000}, None, 0.00375),  # the provider's own split wins
-    (None, "5m", 0.00375),  # so does a route that keeps no more than five minutes
-], ids=["declared-1h", "provider-split", "route-ceiling"])
+@pytest.mark.parametrize(("ttl", "split", "ceiling", "expected"), [
+    ("1h", None, None, 0.0618),  # the request asked for 1h and the reply names no tier
+    ("5m", None, None, 0.0393),
+    ("1h", {"ephemeral_5m_input_tokens": 10_000}, None, 0.0393),  # the provider's own split wins
+    ("1h", None, "5m", 0.0393),  # so does a route that keeps no more than five minutes
+], ids=["declared-1h", "declared-5m", "provider-split", "route-ceiling"])
 @pytest.mark.parametrize("mode", ["direct", "moa", "fork", "side"])
 def test_a_plugin_sees_cache_writes_priced_as_the_session_books_them(
-    monkeypatch, tmp_path, mode, split, ceiling, expected,
+    monkeypatch, tmp_path, mode, ttl, split, ceiling, expected,
 ):
     from agent import prompt_cache_clock, usage_pricing
     from hermes_cli import lifecycle
@@ -208,7 +209,7 @@ def test_a_plugin_sees_cache_writes_priced_as_the_session_books_them(
     home.mkdir()
     (home / "config.yaml").write_text(f"""
 prompt_caching:
-  cache_ttl: 1h
+  cache_ttl: {ttl}
 moa:
   default_preset: review
   presets:
@@ -228,8 +229,8 @@ moa:
     monkeypatch.setattr(prompt_cache_clock, "record_cache_response",
                         lambda *args, **kwargs: folds.append(record(*args, **kwargs)) or folds[-1])
 
-    usage = {"prompt_tokens": 1000, "completion_tokens": 0, "total_tokens": 1000,
-             "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 1000}}
+    usage = {"prompt_tokens": 10_100, "completion_tokens": 100, "total_tokens": 10_200,
+             "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 10_000}}
     if split:
         usage["cache_creation"] = split
     response = SimpleNamespace(
@@ -263,5 +264,7 @@ moa:
     [event] = events
     assert agent.session_estimated_cost_usd == pytest.approx(expected)
     assert event.cost["amount_usd"] == pytest.approx(expected)
+    if mode in {"direct", "moa"}:  # the sanitized response repeats the usage, so it names the same tier
+        assert event.response_preview["usage"] == event.usage
     [folded] = folds  # the reply reached the cache clock once, from session accounting
-    assert folded.requested_ttl == "1h" and agent._prompt_cache_clock is folded
+    assert folded.requested_ttl == ttl and agent._prompt_cache_clock is folded

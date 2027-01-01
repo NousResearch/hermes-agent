@@ -151,7 +151,8 @@ class ApiRequestHooksMixin:
         return self._sanitize_hook_payload({"method": "POST", "body": body})
 
     def _api_response_payload_for_hook(
-        self, response: Any, assistant_message: Any, *, finish_reason: Optional[str]
+        self, response: Any, assistant_message: Any, *, finish_reason: Optional[str],
+        write_tier: Optional[str] = None,
     ) -> dict[str, Any]:
         # Raw provider SDK tool_call objects are handed to the sanitizer on purpose; `_hook_jsonable` must
         # keep normalising them (model_dump / __dict__ / dataclass) or subscribers get str() blobs.
@@ -167,7 +168,7 @@ class ApiRequestHooksMixin:
                     "content": getattr(assistant_message, "content", None),
                     "tool_calls": tool_calls,
                 },
-                "usage": self._usage_summary_for_api_request_hook(response),
+                "usage": self._usage_summary_for_api_request_hook(response, write_tier=write_tier),
             }
         )
 

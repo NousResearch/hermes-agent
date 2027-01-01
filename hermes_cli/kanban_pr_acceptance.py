@@ -29,7 +29,7 @@ def validate_contract(value: str | None) -> str:
 
 
 def _decode_documents(text: str) -> list:
-    """Decode the back-to-back JSON documents ``gh api --paginate`` prints, one per page."""
+    """Decode one or more consecutive JSON documents from ``gh api``."""
     decoder, offset, documents = json.JSONDecoder(), 0, []
     while True:
         while offset < len(text) and text[offset].isspace():
@@ -50,7 +50,7 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
         command += ["-f", "query=" + query]
     if paginate:
         # No --slurp: it needs gh >= 2.48 and older gh rejects it as an unknown flag.
-        # Without it gh writes each page as its own JSON document; _decode_documents joins them.
+        # gh combines REST array pages into one array and emits object pages separately.
         command.append("--paginate")
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
@@ -71,7 +71,7 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
         raise ValueError("GitHub returned multiple JSON documents for an unpaginated call")
     if any(isinstance(d, dict) and d.get("errors") for d in documents):
         raise ValueError("GitHub returned incomplete GraphQL evidence")
-    return documents if paginate else documents[0]  # paginated: one entry per page
+    return documents if paginate else documents[0]
 
 
 class _GateAuthError(RuntimeError):

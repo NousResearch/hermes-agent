@@ -1368,14 +1368,16 @@ def _media_arg(media: Any) -> Any:
     return list(media) if media else media
 
 
-def _prepare_media_parts(media: list[tuple[str, str]], modes: dict[str, str]) -> PreparedReviewMedia:
+def _prepare_media_parts(
+    media: list[tuple[str, str]], modes: dict[str, str], *, provider: str = "", base_url: str = "",
+) -> PreparedReviewMedia:
     natives = {kind: [p for p, mime in media or [] if _media_kind_of(mime) == kind] for kind in _NATIVE_MEDIA_KINDS}
     if not any(natives.values()):
         return PreparedReviewMedia(media or [], [], "")
     from agent.media_input import build_native_media_parts
     parts, skipped = build_native_media_parts(
         _HINT_SENTINEL, natives["image"], audio_paths=natives["audio"], video_paths=natives["video"],
-        video_audio=modes.get("audio") == "native")
+        video_audio=modes.get("audio") == "native", provider=provider, base_url=base_url)
     if skipped:
         names = "; ".join(f"{path} ({reason})" for path, reason in skipped)
         raise ReviewMediaUnavailable(
@@ -1402,7 +1404,8 @@ def prepare_review_media(agent: Any, media: list[tuple[str, str]],
     modes = _review_media_modes(
         rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested, rt.get("base_url") or "")
     _refuse_missing(rt, kinds, modes)
-    return _prepare_media_parts(list(media), modes)
+    return _prepare_media_parts(
+        list(media), modes, provider=str(rt.get("provider") or ""), base_url=str(rt.get("base_url") or ""))
 
 
 def _review_user_message(review_agent: Any, text: str, media: Optional[list[tuple[str, str]]]) -> Any:
@@ -1416,7 +1419,10 @@ def _review_user_message(review_agent: Any, text: str, media: Optional[list[tupl
             getattr(review_agent, "provider", "") or "", getattr(review_agent, "model", "") or "",
             getattr(review_agent, "api_mode", "") or "", getattr(review_agent, "requested_provider", "") or "",
             getattr(review_agent, "base_url", "") or "")
-        media = _prepare_media_parts(list(media), modes)
+        media = _prepare_media_parts(
+            list(media), modes,
+            provider=str(getattr(review_agent, "provider", "") or ""),
+            base_url=str(getattr(review_agent, "base_url", "") or ""))
     if not media.parts:
         return text
     return [{"type": "text", "text": f"{text}{media.hints}"}, *media.parts]

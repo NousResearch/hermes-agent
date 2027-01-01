@@ -74,9 +74,15 @@ def _without_inline_media(content):
         image = part.get('image_url')
         url = image.get('url') if isinstance(image, dict) else image
         if isinstance(url, str) and url[:5].lower() == 'data:':
+            decoded = data_url_bytes(url)
             if parts is None:
                 parts = list(content)
-            parts[i] = dict(IMAGE_OMITTED)
+            if decoded is None:
+                parts[i] = dict(IMAGE_OMITTED)
+            else:
+                retained = RETAINED + hashlib.sha256(decoded[1]).hexdigest()
+                parts[i] = ({**part, 'image_url': {**image, 'url': retained}} if isinstance(image, dict)
+                            else {**part, 'image_url': {'url': retained}})
     return parts
 
 

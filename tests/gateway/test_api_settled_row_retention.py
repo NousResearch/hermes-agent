@@ -64,3 +64,72 @@ def test_settled_api_rows_drop_what_no_terminal_reader_needs(api, owner, case, r
     # The digest is untouched: an exact retry still returns the settled admission.
     retry = admit_api_turn(api, **kwargs)[2]
     assert retry['admission_id'] == row['admission_id'] and retry['status'] == 'terminal'
+
+
+def test_history_base64_image_compacts_to_digest_ref_not_omission():
+    import hashlib
+    from session_rules.api_payloads import RETAINED, compacted_api_payload
+
+    png = b'\x89PNG\r\n\x1a\n' + b'retained-image-bytes'
+    digest = hashlib.sha256(png).hexdigest()
+    content = [{'type': 'text', 'text': 'what is this?'},
+               {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + base64.b64encode(png).decode()}}]
+    payload = {'text': [], 'api_turn_v1': {'media': [], 'history': [{'role': 'user', 'content': content}]}}
+    out = compacted_api_payload(payload, 'responses:scope:key')
+    history = out['api_turn_v1']['history']
+    assert history[0]['content'] == [
+        {'type': 'text', 'text': 'what is this?'},
+        {'type': 'image_url', 'image_url': {'url': RETAINED + digest}}]
+    assert base64.b64encode(png).decode() not in json.dumps(out)
+
+
+def test_history_non_base64_and_string_image_url_compaction():
+    import hashlib
+    from session_rules.api_payloads import IMAGE_OMITTED, RETAINED, history_without_audio
+
+    png = b'\x89PNG\r\n\x1a\n' + b'string-form-bytes'
+    digest = hashlib.sha256(png).hexdigest()
+    history = history_without_audio([
+        {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': 'data:image/png,hello'}}]},
+        {'role': 'user', 'content': [{'type': 'image_url',
+            'image_url': 'data:image/png;base64,' + base64.b64encode(png).decode()}]},
+    ])
+    assert history[0]['content'] == [IMAGE_OMITTED]
+    assert history[1]['content'] == [{'type': 'image_url', 'image_url': {'url': RETAINED + digest}}]
+
+
+def test_rehydrate_retained_images_restores_committed_bytes_and_degrades_on_miss(tmp_path, monkeypatch):
+    import hashlib
+    from gateway.session_api_media import rehydrate_retained_images
+    from gateway.session_ingress_media import native_inputs_store
+    from session_rules.api_payloads import RETAINED
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    png = b'\x89PNG\r\n\x1a\n' + b'rehydrate-me' * 4
+    digest = hashlib.sha256(png).hexdigest()
+    folder = native_inputs_store() / digest
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / ('api_' + digest[:32] + '.png')).write_bytes(png)
+    # Identical bytes under another name must not confuse the deterministic lookup.
+    (folder / 'other-name.png').write_bytes(png)
+    content = [{'type': 'image_url', 'image_url': {'url': RETAINED + digest}}]
+    restored = rehydrate_retained_images(content)
+    assert restored[0]['type'] == 'image_url'
+    assert restored[0]['image_url']['url'] == 'data:image/png;base64,' + base64.b64encode(png).decode()
+
+    missing = hashlib.sha256(b'never committed').hexdigest()
+    assert rehydrate_retained_images(
+        [{'type': 'image_url', 'image_url': {'url': RETAINED + missing}}]) == [
+            {'type': 'text', 'text': '[Image no longer retained]'}]
+    # A candidate whose bytes no longer match its digest is a miss, not a dangling restore.
+    bad_digest = hashlib.sha256(b'original bytes').hexdigest()
+    bad_folder = native_inputs_store() / bad_digest
+    bad_folder.mkdir(parents=True, exist_ok=True)
+    (bad_folder / ('api_' + bad_digest[:32] + '.png')).write_bytes(b'tampered bytes')
+    assert rehydrate_retained_images(
+        [{'type': 'image_url', 'image_url': {'url': RETAINED + bad_digest}}]) == [
+            {'type': 'text', 'text': '[Image no longer retained]'}]
+    # Plain (non-retained) parts, including string-valued image_url, pass through untouched.
+    plain = [{'type': 'image_url', 'image_url': 'https://example.com/a.png'},
+             {'type': 'image_url', 'image_url': {'url': 'https://example.com/b.png'}}]
+    assert rehydrate_retained_images(plain) == plain

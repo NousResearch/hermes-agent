@@ -176,3 +176,54 @@ async def test_stored_responses_snapshot_keeps_no_inline_audio_and_chains_the_ma
     assert {"role": "user", "content": [{"type": "text", "text": "beeps?"}, AUDIO_OMITTED]} in [
         {"role": m["role"], "content": m["content"]} for m in replayed]
     assert WAV not in repr(replayed)
+
+
+@pytest.mark.asyncio
+async def test_chained_image_followup_receives_original_png_bytes(api, owner):
+    """Real admission (Idempotency-Key -> admit_api_steps -> commit_api_images): a
+    previous_response_id follow-up must be handed the first turn's PNG again, rehydrated
+    from its digest ref, not the omission marker. Only the downstream turn is stubbed."""
+    from gateway.session_api_turn import api_execution
+    from gateway.session_results import execution_result
+
+    png = b"\x89PNG\r\n\x1a\n" + b"chained-image-bytes" * 8
+    seen = []
+
+    async def handle(event):
+        seen.append(api_execution.get()["history"])
+        execution_result.get()["result"] = {"final_response": "ok", "messages": []}
+        return "ok"
+
+    owner.runner._handle_message = handle
+    app = web.Application()
+    app.router.add_post("/v1/responses", api._handle_responses)
+    image = {"type": "input_image",
+             "image_url": "data:image/png;base64," + base64.b64encode(png).decode()}
+    async with TestClient(TestServer(app)) as client:
+        first = await client.post("/v1/responses", json={
+            "model": "hermes-agent",
+            "input": [{"role": "user", "content": [
+                {"type": "input_text", "text": "what is this?"}, image]}]},
+            headers={"Idempotency-Key": "image-first"})
+        assert first.status == 200, await first.text()
+        response_id = (await first.json())["id"]
+        second = await client.post("/v1/responses", json={
+            "model": "hermes-agent", "input": "what was in the image?",
+            "previous_response_id": response_id},
+            headers={"Idempotency-Key": "image-followup"})
+        assert second.status == 200, await second.text()
+    assert len(seen) == 2
+    follow_up_history = seen[1]
+    decoded = []
+    for message in follow_up_history:
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            url = part.get("image_url", {}).get("url", "") if isinstance(part, dict) else ""
+            if isinstance(url, str) and url.startswith("data:image/png;base64,"):
+                decoded.append(base64.b64decode(url.partition(",")[2]))
+    assert decoded == [png]
+    assert "hermes-retained:" not in repr(follow_up_history)
+    assert "[image omitted" not in repr(follow_up_history)
+    assert "[Image no longer retained]" not in repr(follow_up_history)

@@ -153,12 +153,14 @@ async def test_session_chat_duplicate_files_cached_once():
 
 
 def test_responses_history_omits_only_inline_images():
-    from session_rules.api_payloads import history_without_audio
+    import hashlib
+    from session_rules.api_payloads import RETAINED, history_without_audio
 
     keep = [{"type": "text", "text": "caption"}, {"type": "image_url", "image_url": {"url": "https://example.com/a"}}]
     parts = [*keep, {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}]
     history = history_without_audio([{"content": parts, "api_content": parts}])
-    expected = [*keep, {"type": "text", "text": "[image omitted: not kept after the request settled]"}]
+    retained = {"type": "image_url", "image_url": {"url": RETAINED + hashlib.sha256(b"a").hexdigest()}}
+    expected = [*keep, retained]
     assert history == [{"content": expected, "api_content": expected}]
     assert "data:" not in repr(history) and "data:" in repr(parts)
 

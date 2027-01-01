@@ -80,6 +80,56 @@ def compact_settled_api_payloads(store, admission_id=None):
     return store.admissions.compact_api_payloads(admission_ids=ids) if ids else 0
 
 
+def rehydrate_retained_images(content):
+    """Restore ``hermes-retained:<digest>`` history parts from ``native-inputs`` by digest,
+    without the owning admission's ``media`` list; a miss or a validation failure becomes a
+    text notice rather than a dangling reference."""
+    if not isinstance(content, list):
+        return content
+    from gateway.session_ingress_media import native_inputs_root, restore_native_media
+    from persistence.core.errors import AuthorityRefusal
+    mimes = {ext: mime for mime, ext in MIME_EXT.items()}
+    root = None
+    parts = []
+    for part in content:
+        image = part.get('image_url') if isinstance(part, dict) and part.get('type') == 'image_url' else None
+        url = image.get('url') if isinstance(image, dict) else image if isinstance(image, str) else None
+        if not isinstance(url, str) or not url.startswith(RETAINED):
+            parts.append(part)
+            continue
+        digest = url[len(RETAINED):]
+        restored = None
+        if len(digest) == 64 and all(c in '0123456789abcdef' for c in digest.lower()):
+            if root is None:
+                root = native_inputs_root()
+            # capture_native_media may keep identical bytes under several names; only the
+            # deterministic api_<digest[:32]><ext> candidates are authoritative here.
+            for ext in MIME_EXT.values():
+                candidate = root / digest / ('api_' + digest[:32] + ext)
+                try:
+                    size = candidate.stat().st_size
+                except OSError:
+                    continue
+                try:
+                    restored = (restore_native_media(
+                        [{'path': str(candidate), 'sha256': digest, 'size': size}])[0], ext)
+                except (AuthorityRefusal, OSError, ValueError, TypeError, KeyError):
+                    continue
+                break
+        if restored is None:
+            parts.append({'type': 'text', 'text': '[Image no longer retained]'})
+            continue
+        try:
+            data = Path(restored[0]).read_bytes()
+        except OSError:
+            parts.append({'type': 'text', 'text': '[Image no longer retained]'})
+            continue
+        data_url = f"data:{mimes.get(restored[1], 'image/png')};base64,{base64.b64encode(data).decode()}"
+        parts.append({**part, 'image_url': {**image, 'url': data_url}} if isinstance(image, dict)
+                     else {**part, 'image_url': data_url})
+    return parts
+
+
 def rehydrate_api_images(content, media):
     """The original request content of a compacted settled row, for terminal replay projections;
     an image whose committed bytes are gone becomes a text notice rather than a dangling URL."""

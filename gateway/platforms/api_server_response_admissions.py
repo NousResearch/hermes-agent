@@ -77,6 +77,18 @@ async def find_admission(adapter, durable_key, request_id):
     return _restore_admitted(await store.off_loop(*call))
 
 
+def _rehydrate_history(history):
+    from gateway.session_api_media import rehydrate_retained_images
+    out = []
+    for message in history or []:
+        if isinstance(message, dict):
+            changes = {key: rehydrate_retained_images(message.get(key))
+                       for key in ('content', 'api_content') if key in message}
+            message = {**message, **changes} if changes else message
+        out.append(message)
+    return out
+
+
 def admitted_context(admitted, *, replay=False):
     from gateway.session_api_turn import observe_api_turn
     _, ref, row = admitted
@@ -84,7 +96,7 @@ def admitted_context(admitted, *, replay=False):
     data = payload.get('api_turn_v1', {})
     from gateway.session_api_media import rehydrate_api_images
     return dict(session_id=ref.session_id, user_message=rehydrate_api_images(payload.get('text', ''), data.get('media')),
-                conversation_history=data.get('history') or [],
+                conversation_history=_rehydrate_history(data.get('history') or []),
                 instructions=data.get('settings', {}).get('ephemeral_system_prompt'),
                 run_kwargs={}, run_agent=partial(observe_api_turn, admitted),
                 terminal_replay=replay or row['status'] == 'terminal')
@@ -183,7 +195,7 @@ async def prepare_context(adapter, request, body, gateway_session_key, durable_k
         stored = await response_store.off_loop(response_store.get, previous)
         if stored is None:
             return None, _error_response(f'Previous response not found: {previous}', 404)
-        history = list(stored.get('conversation_history', []))
+        history = _rehydrate_history(list(stored.get('conversation_history', [])))
         chain_root = await gate.to_thread(_stored_owner, adapter, stored.get('session_id'))
         from gateway.platforms.api_server_authority_runs import continued_session
         stored_session_id, error = await continued_session(adapter, chain_root, request_id)

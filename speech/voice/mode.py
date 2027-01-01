@@ -1456,12 +1456,15 @@ def _vad_log(msg: str) -> None:
 
 
 def _capture_until_quiet(stream, np, block: int, pre_roll, *, endpoint_blocks: int, max_blocks: int,
-                         sample_rate: int) -> str:
+                         sample_rate: int, cancelled: Optional[Callable[[], bool]] = None) -> Optional[str]:
     """After a trip, read until *endpoint_blocks* of quiet (or *max_blocks*) and write
-    pre-roll + capture to a WAV. Playback was cut by the trigger, so silence endpointing works."""
+    pre-roll + capture to a WAV. Playback was cut by the trigger, so silence endpointing works.
+    ``None`` as soon as *cancelled*: nothing is written."""
     frames: list[Any] = list(pre_roll)
     quiet = 0
     for _ in range(max_blocks):
+        if cancelled is not None and cancelled():
+            return None
         data, _ = stream.read(block)
         frames.append(data.copy())
         quiet = quiet + 1 if _rms(np, data) < SILENCE_RMS_THRESHOLD else 0
@@ -1550,6 +1553,7 @@ def full_duplex_listen(
     on_trigger: Optional[Callable[[str], None]] = None, multiplier: Optional[float] = None,
     sustained_ms: int = 300, calibration_ms: int = 450, grace_ms: int = 500, pre_roll_ms: int = 1200,
     endpoint_silence_ms: int = 1250, max_utterance_ms: int = 30_000,
+    cancelled: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
     """Listen across an ENTIRE agent turn; return the captured interruption WAV path.
 
@@ -1560,7 +1564,8 @@ def full_duplex_listen(
     transients. Trip = >=80% of the last *sustained_ms* blocks above trigger (so
     intra-word dips don't reset). Then ``on_trigger(phase)`` fires and capture runs
     from the *pre_roll_ms* buffer until *endpoint_silence_ms* of quiet. ``None``
-    when *should_stop* ends the turn without speech.
+    when *should_stop* ends the turn without speech, or *cancelled* (voice mode
+    went off) drops a capture under way.
     """
     try:
         sd, np = _import_audio()
@@ -1591,7 +1596,8 @@ def full_duplex_listen(
                     except Exception as e:
                         logger.debug("full-duplex trigger callback failed: %s", e)
                 return _capture_until_quiet(stream, np, block, pre_roll, endpoint_blocks=endpoint_blocks,
-                                            max_blocks=max(1, max_utterance_ms // 30), sample_rate=capture_rate)
+                                            max_blocks=max(1, max_utterance_ms // 30), sample_rate=capture_rate,
+                                            cancelled=cancelled)
     except Exception as e:
         logger.debug("Full-duplex listener failed: %s", e)
     return None

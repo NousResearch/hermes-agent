@@ -308,7 +308,9 @@ export function normalize(node: LayoutNode): LayoutNode | null {
 export function renamePane(node: LayoutNode, from: string, to: string): LayoutNode {
   const rename = (id: string) => (id === from ? to : id)
 
-  return mapGroups(node, g => (g.panes.includes(from) ? { ...g, active: rename(g.active), panes: g.panes.map(rename) } : g))
+  return mapGroups(node, g =>
+    g.panes.includes(from) ? { ...g, active: rename(g.active), panes: g.panes.map(rename) } : g
+  )
 }
 
 /** Remove a pane wherever it lives. Closing the ACTIVE tab leaves selection on
@@ -435,12 +437,18 @@ export function insertBeside(root: LayoutNode, neighbour: Neighbour, paneId: str
     const run = inside(n.children[from]!) ? n.children.slice(from).findIndex(child => !inside(child)) : 1
     const count = run < 0 ? n.children.length - from : run
     const weights = n.weights.slice(from, from + count)
-    const next = walk(count > 1 ? split(n.orientation, n.children.slice(from, from + count), weights) : n.children[from]!)
+    const next = walk(
+      count > 1 ? split(n.orientation, n.children.slice(from, from + count), weights) : n.children[from]!
+    )
     // Joining this very row or column, the pane adds its own size; the others keep theirs.
     const joins = next.type === 'split' && next.children.includes(added) && orientation === n.orientation
     const weight = weights.reduce((a, b) => a + b, 0) * (joins ? 1 + share : 1)
 
-    return { ...n, children: n.children.toSpliced(from, count, next), weights: n.weights.toSpliced(from, count, weight) }
+    return {
+      ...n,
+      children: n.children.toSpliced(from, count, next),
+      weights: n.weights.toSpliced(from, count, weight)
+    }
   }
 
   return normalize(walk(root))

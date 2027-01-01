@@ -499,7 +499,12 @@ export function SettingsTabPanel({
           onClick={() => {
             const nextMode = inbox.outboundMode === 'draft_first' ? 'direct_send' : 'draft_first'
             void runAction(
-              { inboxId: inbox.inboxId, kind: 'settings', outboundMode: nextMode, wakePolicy: inbox.wakePolicy ?? 'trusted_only' },
+              {
+                inboxId: inbox.inboxId,
+                kind: 'settings',
+                outboundMode: nextMode,
+                wakePolicy: inbox.wakePolicy ?? 'trusted_only'
+              },
               `Outbound mode set to ${nextMode}`
             )
           }}
@@ -522,7 +527,12 @@ export function SettingsTabPanel({
           onClick={() => {
             const nextWake = inbox.wakePolicy === 'autonomous' ? 'trusted_only' : 'autonomous'
             void runAction(
-              { inboxId: inbox.inboxId, kind: 'settings', outboundMode: inbox.outboundMode ?? 'draft_first', wakePolicy: nextWake },
+              {
+                inboxId: inbox.inboxId,
+                kind: 'settings',
+                outboundMode: inbox.outboundMode ?? 'draft_first',
+                wakePolicy: nextWake
+              },
               `Wake policy set to ${nextWake}`
             )
           }}
@@ -600,7 +610,9 @@ export function SettingsTabPanel({
           <div className="flex gap-2">
             <Button
               disabled={busy || !inbox.inboxId}
-              onClick={() => void runAction({ inboxId: inbox.inboxId, kind: 'subscribe_link' }, 'Loaded calendar subscribe links')}
+              onClick={() =>
+                void runAction({ inboxId: inbox.inboxId, kind: 'subscribe_link' }, 'Loaded calendar subscribe links')
+              }
               size="sm"
               variant="outline"
             >
@@ -608,7 +620,12 @@ export function SettingsTabPanel({
             </Button>
             <Button
               disabled={busy || !inbox.inboxId}
-              onClick={() => void runAction({ inboxId: inbox.inboxId, kind: 'rotate_subscribe_link' }, 'Rotated calendar subscribe link')}
+              onClick={() =>
+                void runAction(
+                  { inboxId: inbox.inboxId, kind: 'rotate_subscribe_link' },
+                  'Rotated calendar subscribe link'
+                )
+              }
               size="sm"
               variant="ghost"
             >

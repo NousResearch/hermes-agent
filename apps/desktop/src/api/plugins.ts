@@ -5,13 +5,7 @@ import type { HermesConnection } from '@/global'
 import { hostHas } from '@/lib/host-capabilities'
 import { localTicketWaitMs, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
-import {
-  $apiRequestScope,
-  getApiRequestConnection,
-  getApiRequestProfile,
-  hermesApi,
-  type OwnerScope
-} from './client'
+import { $apiRequestScope, getApiRequestConnection, getApiRequestProfile, hermesApi, type OwnerScope } from './client'
 
 /** The (connection, profile) a plugin's backend call goes to. */
 export interface PluginRequestScope {
@@ -220,11 +214,14 @@ export function pluginSocket(pluginId: string, path: string, onMessage: (data: u
     // socket reconnect loops — an immediate-retry loop across many
     // desktop clients floods the gateway with connection attempts
     // during a restart.
-    window.setTimeout(() => {
-      if (dial === generation) {
-        void connect()
-      }
-    }, reconnectBackoffDelayMs(attempt, { baseDelayMs: 500, capMs: 30_000 }))
+    window.setTimeout(
+      () => {
+        if (dial === generation) {
+          void connect()
+        }
+      },
+      reconnectBackoffDelayMs(attempt, { baseDelayMs: 500, capMs: 30_000 })
+    )
     attempt += 1
   }
 

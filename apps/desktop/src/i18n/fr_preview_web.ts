@@ -9,8 +9,7 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   appFailedToBoot: "Échec du démarrage de l'application d'aperçu",
   serverNotFound: 'Serveur non trouvé',
   siteSignInTitle: 'Se connecter à ce site',
-  siteSignInBody:
-    'Ce site demande un nom d’utilisateur et un mot de passe. La demande vient du site, pas de Hermes.',
+  siteSignInBody: 'Ce site demande un nom d’utilisateur et un mot de passe. La demande vient du site, pas de Hermes.',
   siteSignInUser: 'Nom d’utilisateur',
   siteSignInPassword: 'Mot de passe',
   siteSignInRetry: 'Le site a refusé ce nom d’utilisateur et ce mot de passe. Réessayez.',
@@ -30,7 +29,8 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   },
   leaveConfirm: 'Quitter',
   leaveGone: 'La page où vous alliez n’est plus dans l’historique de cet onglet. Vous êtes toujours sur la même page.',
-  printPart: 'Cette page n’imprime qu’une partie d’elle-même, ce que Hermes ne peut pas faire. Ouvrez-la dans votre navigateur pour l’imprimer.',
+  printPart:
+    'Cette page n’imprime qu’une partie d’elle-même, ce que Hermes ne peut pas faire. Ouvrez-la dans votre navigateur pour l’imprimer.',
   printFailed: 'Impossible d’imprimer cette page',
   leaveStay: 'Rester',
   permissionAsk: {

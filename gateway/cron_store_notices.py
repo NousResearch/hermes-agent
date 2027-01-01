@@ -87,7 +87,7 @@ def _log_notice_failure(done, event: str, store: str) -> None:
         logger.warning("Cron store %s notice for %s failed", event, store, exc_info=True)
 
 
-async def send_cron_store_notice(runner, event: str, record) -> None:
+async def send_cron_store_notice(runner, event: str, record, only=None) -> None:
     """Post one ``unwritable``/``recovered`` notice to the home channels of the store's profile."""
     from gateway.run import _async_profile_runtime_scope
     from gateway.warning_notifications import present_notification
@@ -99,6 +99,8 @@ async def send_cron_store_notice(runner, event: str, record) -> None:
     served_homes = runner._served_profile_homes or {}
     logger.info("Broadcasting cron store %s notice for %s", event, record.store)
     for profile, platform, _cfg, home, transport in list(runner._served_home_channel_transports()):
+        if only is not None and transport.adapter is not only:
+            continue
         served_home = served_homes.get(profile) if profile is not None else None
         # record.store is resolved: a cron/ symlinked to another disk has a foreign parent.
         if store_key(served_home or get_routing_process_hermes_home()) != record.store:

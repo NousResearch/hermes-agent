@@ -23,6 +23,7 @@ function gateway(count: number, { keepsItems = true } = {}) {
   const kept = new Map<string, Kept>()
   const reads: string[] = []
   const broken = new Set<string>()
+  const oneShots = new Set<string>()
   const holds = new Map<string, { promise: Promise<void>; release: () => void; started: boolean }>()
   const pageHolds = new Map<number, { promise: Promise<void>; release: () => void; started: boolean }>()
   const state = { asked: 0, listFails: false, lists: 0, recentFails: false, recentPartial: false }
@@ -66,7 +67,8 @@ function gateway(count: number, { keepsItems = true } = {}) {
         throw new Error('offline')
       }
 
-      const rows = chats.slice(offset, offset + Number(url.searchParams.get('limit')))
+      const listed = chats.filter(chat => url.searchParams.get('include_internal') === '1' || !oneShots.has(chat.id))
+      const rows = listed.slice(offset, offset + Number(url.searchParams.get('limit')))
 
       return {
         errors: state.recentPartial && offset === 0 ? [{ profile: 'design' }] : [],
@@ -77,7 +79,7 @@ function gateway(count: number, { keepsItems = true } = {}) {
           profile: 'default',
           title: chat.id
         })),
-        total: chats.length
+        total: listed.length
       }
     }
 
@@ -127,7 +129,7 @@ function gateway(count: number, { keepsItems = true } = {}) {
     return gate
   }
 
-  return { broken, chats, hold, holdPage, holds, kept, reads, state }
+  return { broken, chats, hold, holdPage, holds, kept, oneShots, reads, state }
 }
 
 /** Another browser: nothing in memory or storage. */
@@ -205,6 +207,16 @@ it('reaches older chats one page per ask, never on a refresh', async () => {
   await refreshAllItems()
   const everything = new Set([...files(recent()), ...files(Object.values(history()!.chats))])
   expect(everything.size).toBe(78)
+})
+
+it('skips no chat when one-shot runs are among the recent ones', async () => {
+  const served = gateway(40)
+  served.oneShots.add('c5')
+
+  await refreshAllItems()
+  await loadOlderItems()
+
+  expect(served.reads).toHaveLength(40)
 })
 
 it('keeps what it has when older chats fail, and asks for the same page again', async () => {

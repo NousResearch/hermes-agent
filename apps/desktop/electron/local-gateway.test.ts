@@ -216,6 +216,13 @@ test('ensure consumes structured readiness without acquiring a child owner', asy
   await expect(ensureLocalGateway(async () => ({ code: 5, stdout: JSON.stringify({ state: 'starting', reason_code: 'deadline' }) }))).rejects.toThrow('starting')
 })
 
+test('a gateway still logging in to its chat platforms is attached to when it offers itself (#173309)', async () => {
+  const endpoint = { profile_id: '/private/profile', instance_id: 'owner', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none' }
+  const answer = { state: 'starting', reason_code: 'early_attach', endpoint }
+  const connection = await ensureLocalGateway(async () => ({ code: 5, stdout: JSON.stringify(answer) }))
+  expect(connection.gatewayEndpoint).toEqual(endpoint)
+})
+
 test('a restart-wait owner is attached to answer a parked prompt; a plain drain stays refused (#139041)', async () => {
   const endpoint = { profile_id: '/private/profile', instance_id: 'owner', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none', code_sha: 'old' }
   const restartStale = vi.fn(async () => ({ done: Promise.resolve() }))

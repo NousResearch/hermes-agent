@@ -47,6 +47,7 @@ vi.mock('@/lib/voice-level-meter', () => ({
 
 const copy: MicRecorderErrorCopy = {
   microphoneAccessDenied: 'denied',
+  microphoneBlockedByWindows: 'blocked by windows',
   microphoneConstraintsUnsupported: 'constraints',
   microphoneInUse: 'in use',
   microphoneNeedsHttps: 'needs https',

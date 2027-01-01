@@ -45,6 +45,7 @@
   "/learning": null,
   "/login": "settings",
   "/loop": null,
+  "/mail": "settings",
   "/mcp": "terminal",
   "/memory": null,
   "/memory-graph": null,

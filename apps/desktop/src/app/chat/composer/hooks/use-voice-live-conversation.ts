@@ -51,7 +51,7 @@ import {
   requestKey
 } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
-import type { ConversationStatus } from './use-voice-conversation'
+import type { ConversationStatus } from './voice-conversation-status'
 import { useQuietHangUp } from './wake-call-quiet'
 
 /** How long an accepted delegation may sit before the gateway shows the turn running. */

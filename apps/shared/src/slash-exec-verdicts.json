@@ -45,6 +45,7 @@
   "/learning": false,
   "/login": true,
   "/loop": true,
+  "/mail": false,
   "/mcp": false,
   "/memory": true,
   "/memory-graph": false,

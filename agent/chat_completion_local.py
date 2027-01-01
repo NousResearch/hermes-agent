@@ -51,20 +51,43 @@ def _local_server_answers(agent) -> bool:
         return False
 
 
+def _custom_loopback_chat_endpoint(agent) -> bool:
+    """True for a loopback chat-completions endpoint Hermes does not manage itself (e.g. sglang)."""
+    if getattr(agent, "api_mode", "") not in ("", "chat_completions"):
+        return False
+    parts = urlsplit(str(getattr(agent, "base_url", "") or ""))
+    return (parts.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+
+
 def retry_recovered_local_server(agent) -> bool:
-    """Turn start: when the stale breaker is open, the agent talks to llama-server, and the
-    server answers its health check, let one attempt through. Within a turn the breaker stops
-    endless retries; across turns, a local server that crashed or fell behind and has since
-    recovered gets the user's next message instead of an instant error. The router answers
-    ``/health`` even while its model is stuck, so one more stale attempt shuts the breaker again."""
+    """Turn start: probe a local server's ``/health`` before trusting a stale streak.
+
+    Managed llama-server keeps its one-attempt recovery (the router answers ``/health`` even
+    while its model is stuck, so one more stale attempt shuts the breaker again). An
+    unmanaged loopback provider such as sglang is otherwise locked out forever by the stale
+    breaker: a positive health check proves the server is back, so clear the streak and let
+    the turn run normally. A failed probe leaves the streak untouched.
+    """
     from agent.chat_completion_helpers import _stale_streak
 
-    giveup, streak = stale_giveup(), _stale_streak(agent)
-    if giveup <= 0 or streak < giveup or not _streams_llamacpp(agent) or not _local_server_answers(agent):
+    streak = _stale_streak(agent)
+    if streak <= 0:
         return False
-    logger.info("Local model server answers its health check after %d stale attempts; trying once more.", streak)
-    agent._consecutive_stale_streams = giveup - 1
-    return True
+    if _streams_llamacpp(agent):
+        giveup = stale_giveup()
+        if giveup <= 0 or streak < giveup or not _local_server_answers(agent):
+            return False
+        logger.info("Local model server answers its health check after %d stale attempts; trying once more.", streak)
+        agent._consecutive_stale_streams = giveup - 1
+        return True
+    if _custom_loopback_chat_endpoint(agent):
+        if not _local_server_answers(agent):
+            logger.info("Loopback model server health probe failed after %d stale attempt(s); keeping the stale streak.", streak)
+            return False
+        logger.info("Loopback model server answers its health check after %d stale attempt(s); clearing the local stale streak.", streak)
+        agent._consecutive_stale_streams = 0
+        return True
+    return False
 
 
 def _managed_local_load_notice(agent, api_kwargs: dict) -> Optional[str]:

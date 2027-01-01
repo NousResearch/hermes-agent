@@ -20,9 +20,9 @@ metadata:
 > **Catalog stub.** This entry is maintained upstream at
 > [caru-ini/stack-diagram](https://github.com/caru-ini/stack-diagram). The
 > project ships a self-contained skill directory (`skills/stack-diagram/`) with
-> the HTML template, four stdlib-only Python scripts, two references, generic
+> the HTML template, five Python scripts, two references, generic
 > glyphs and OFL fonts. `hermes skills install official/creative/stack-diagram`
-> pulls the current tree live from that repo (~22 files, ~170 KB). Like any hub
+> pulls the current tree live from that repo (~20 files, ~200 KB). Like any hub
 > install, it is quarantined and scanned first. This directory holds only the
 > catalog metadata, so the installed copy can never go stale.
 

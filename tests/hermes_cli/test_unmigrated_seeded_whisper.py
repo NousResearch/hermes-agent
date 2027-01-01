@@ -7,7 +7,7 @@ import pytest
 
 import hermes_yaml as yaml
 from agent.runtime_scope import bind_profile_scope
-from hermes_cli import profile_provision, tools_config
+from hermes_cli import profile_provision, setup, tools_config
 from hermes_cli.cli_voice_mixin import CLIVoiceMixin
 from hermes_cli.config import DEFAULT_CONFIG, load_config, migrate_config, save_config
 from speech.transcription import transcriber
@@ -174,6 +174,19 @@ def test_the_tools_picker_offers_tinyasr_and_keeps_a_picked_base(root, engine, m
 
     assert offered == ["tinyasr"]
     assert engine(root) == "base"
+
+
+@pytest.mark.parametrize(("stamp", "model", "expected"), [
+    ({}, "base", "tinyasr"), ({}, "small", "small"), ({"_config_version": CURRENT}, "base", "base"),
+])
+def test_agent_setup_keeps_the_local_model_across_saves(root, engine, monkeypatch, stamp, model, expected):
+    _write(root, _doc(stamp, model))
+    monkeypatch.setattr(setup, "is_interactive_stdin", lambda: True)
+    monkeypatch.setattr(setup, "prompt", lambda question, default=None: default or "")
+
+    setup.run_setup_wizard(Namespace(section="agent"))
+
+    assert engine(root) == expected
 
 
 def _disable_web():

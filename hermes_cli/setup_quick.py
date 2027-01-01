@@ -28,11 +28,12 @@ def _blank_slate_done(config: dict, hermes_home, tools_line: str, *extra: str, i
 def _reload_config_into(config: dict, *, dict_only: bool = False) -> None:
     """Re-sync the in-memory config dict from disk after a sub-flow that saved via its own
     load/save cycle, so a later save_config(config) can't clobber it."""
+    from hermes_cli.config_version_stamp import shown_config
     from hermes_cli.setup import load_config
     refreshed = load_config()
     if not dict_only or isinstance(refreshed, dict):
         config.clear()
-        config.update(refreshed)
+        config.update(shown_config(refreshed))
 
 
 def _run_nous_flow(config: dict, *, context: str, cancel_exc: tuple, cancel_lines: tuple, print_error) -> bool:

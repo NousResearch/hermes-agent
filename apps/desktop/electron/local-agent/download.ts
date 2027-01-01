@@ -121,13 +121,12 @@ export async function keepOnlyDownload(directory: string, release: AgentRelease)
   }
 }
 
-/** The verified archive in `directory`. What arrived before a failure or a cancel is kept for the next try. */
+/** The verified archive in `directory`, which `keepOnlyDownload` prepared. What arrived before a failure or a cancel is kept for the next try. */
 export async function downloadAgent(
   directory: string,
   release: AgentRelease,
   options: DownloadOptions
 ): Promise<string> {
-  await keepOnlyDownload(directory, release)
   const file = path.join(directory, archiveName(release))
 
   const delays = [...(options.retryDelaysMs ?? RETRY_DELAYS_MS)]

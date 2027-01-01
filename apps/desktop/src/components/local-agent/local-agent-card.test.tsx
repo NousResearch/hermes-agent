@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { LightWelcome } from '@/components/remote-setup/light-welcome'
-import { $localAgent, _resetLocalAgentForTests } from '@/store/local-agent'
+import { $localAgent, $localAgentUnopened, _resetLocalAgentForTests } from '@/store/local-agent'
 import { reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
 import { fakeLocalAgent, MEGABYTE } from '@/test/fake-local-agent'
 
@@ -258,5 +258,32 @@ it('recovery from an unreachable remote opens the local agent instead', async ()
 
   fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
   expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('local')
+  expect(screen.queryByRole('button', { name: 'Repair' })).toBeNull()
+})
+
+it('keeps offering to repair an agent that could not be opened until it is replaced', async () => {
+  const agent = fakeLocalAgent({ status: 'ready' }, { cancel: { status: 'ready' } })
+  vi.stubGlobal('hermesDesktop', { localAgent: agent.bridge })
+  render(<LocalAgentCard onOpen={vi.fn()} surface="settings" />)
+  await screen.findByRole('button', { name: 'Open' })
+  act(() => $localAgentUnopened.set(true))
+
+  click('Repair')
+  await screen.findByText('Downloading Hermes')
+  click('Cancel')
+  await screen.findByRole('button', { name: 'Repair' })
+  await settle()
+
+  act(() => agent.emit({ status: 'installing' }))
+  act(() => agent.emit({ error: 'failed', status: 'ready' }))
+  act(() => agent.emit({ status: 'removing' }))
+  act(() => agent.emit({ error: 'busy', status: 'ready' }))
+  await settle()
+
+  click('Repair')
+  await screen.findByText('Downloading Hermes')
+  act(() => agent.emit({ status: 'installing' }))
+  act(() => agent.emit({ status: 'ready' }))
+  await screen.findByText('This computer is ready')
   expect(screen.queryByRole('button', { name: 'Repair' })).toBeNull()
 })

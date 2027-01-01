@@ -9,6 +9,7 @@ import { Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import {
   $localAgentPending,
+  $localAgentUnopened,
   isLocalAgentInstalled,
   type LocalAgentJob,
   type LocalAgentState,
@@ -115,6 +116,7 @@ export function LocalAgentCard({
   const copy = localAgentCopy(locale)
   const state = useLocalAgent()
   const pending = useStore($localAgentPending)
+  const unopened = useStore($localAgentUnopened) && surface === 'settings'
   const start = useLocalAgentJob(onDone, detached)
   const [asked, setAsked] = useState(false)
   const titleId = useId()
@@ -128,7 +130,7 @@ export function LocalAgentCard({
     return null
   }
 
-  const view = localAgentView({ canOpen: Boolean(onOpen), copy, state, surface, t }, confirming)
+  const view = localAgentView({ canOpen: Boolean(onOpen), copy, state, surface, t, unopened }, confirming)
 
   const controls: Record<LocalAgentControl, () => void> = {
     ask: () => setAsked(true),

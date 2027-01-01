@@ -12,7 +12,7 @@ import { useI18n } from '@/i18n'
 import { isLocalGatewayTarget } from '@/lib/gateway-autostart'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $pendingConnectionId, refreshConnectionsRegistry, selectConnection } from '@/store/connections'
-import { localAgentBridge } from '@/store/local-agent'
+import { $localAgentUnopened, localAgentBridge } from '@/store/local-agent'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { currentUserSessionOpen } from '@/store/session-open-intent'
@@ -44,6 +44,14 @@ async function openLocalAgent(): Promise<void> {
 
   try {
     await selectConnection(LOCAL_CONNECTION_ID, { preserveRoute: true, profile: 'default', userOpenSince })
+
+    if ($connection.get()?.connectionId === LOCAL_CONNECTION_ID) {
+      $localAgentUnopened.set(false)
+    }
+  } catch (error) {
+    $localAgentUnopened.set(true)
+
+    throw error
   } finally {
     off()
   }
@@ -72,6 +80,12 @@ function LocalAgentSettingsCard() {
   const redesign = usePortalShell()
   const ready = state?.status === 'ready'
   const here = connection?.connectionId === LOCAL_CONNECTION_ID || isLocalGatewayTarget(connection)
+
+  useEffect(() => {
+    if (here) {
+      $localAgentUnopened.set(false)
+    }
+  }, [here])
 
   useEffect(() => {
     if (ready) {

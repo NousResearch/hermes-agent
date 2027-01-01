@@ -16,6 +16,8 @@ export type LocalAgentJob = 'install' | 'remove' | 'repair'
 export const $localAgent = atom<LocalAgentState | null>(null)
 export const $localAgentPending = atom<Command | null>(null)
 export const $localAgentUnread = atom(false)
+/** The agent reads as ready but could not be opened. Outlasts a repair or removal that did not finish. */
+export const $localAgentUnopened = atom(false)
 
 const WORKING: ReadonlySet<LocalAgentStatus> = new Set(['downloading', 'installing', 'removing'])
 const INSTALLED: ReadonlySet<LocalAgentStatus> = new Set(['damaged', 'ready'])
@@ -46,6 +48,13 @@ const sameState = (a: LocalAgentState | null, b: LocalAgentState) =>
 function publish(state: LocalAgentState): void {
   $localAgentUnread.set(false)
   reachedInstall ||= state.status === 'installing'
+
+  const replaced = $localAgent.get()?.status === 'installing' && state.status === 'ready' && !state.error
+  const gone = !isLocalAgentWorking(state) && !isLocalAgentInstalled(state)
+
+  if (replaced || gone) {
+    $localAgentUnopened.set(false)
+  }
 
   if (!sameState($localAgent.get(), state)) {
     $localAgent.set(state)
@@ -196,4 +205,5 @@ export function _resetLocalAgentForTests(): void {
   $localAgent.set(null)
   $localAgentPending.set(null)
   $localAgentUnread.set(false)
+  $localAgentUnopened.set(false)
 }

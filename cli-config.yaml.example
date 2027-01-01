@@ -72,6 +72,11 @@ attachments:
 # Plugin Installation
 # =============================================================================
 plugins:
+  # General Python plugin checkouts or collection directories. Relative paths start at
+  # the profile's Hermes home. External plugins require their key in plugins.enabled.
+  # extra_paths:
+  #   - ~/src/my-plugin
+  #   - shared-plugins
   # Deadline for each Git clone, fetch or checkout during plugin install. Default: 300
   # seconds. Subdirectory installs download only that folder.
   # Raise this for large repositories or slow connections. Maximum: 3600.

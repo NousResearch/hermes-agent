@@ -142,7 +142,8 @@ def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expecte
     new_enabled, new_disabled = set(_pc()._get_enabled_set()), set(disabled)
     entries = _pc()._discover_all_plugins()
     for key in turned_on:  # the kill list, judged as `plugins enable` and the dashboard toggle judge it
-        _pc()._refuse_recalled_entry(next((entry for entry in entries if entry[5] == key), None))
+        _pc()._refuse_recalled_entry(_pc()._external_entry_to_enable(key) or
+                                    next((entry for entry in entries if entry[5] == key), None))
     for keys, enable in ((turned_on, True), (turned_off, False)):
         for key in keys:
             _pc()._apply_activation(new_enabled, new_disabled, key, _pc()._plugin_aliases(key, entries), enable=enable)

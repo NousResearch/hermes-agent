@@ -126,6 +126,34 @@ def _get_enabled_plugins() -> Optional[set]:
         return None
 
 
+def _configured_extra_paths() -> tuple[str, ...]:
+    from hermes_cli.config import load_config_readonly
+
+    value = cfg_get(load_config_readonly(), "plugins", "extra_paths", default=[])
+    if isinstance(value, str):
+        value = [value]
+    if isinstance(value, list):
+        return tuple(path.strip() for path in value if isinstance(path, str) and path.strip())
+    if value is not None:
+        logger.warning(
+            "plugins.extra_paths must be a path string or list of path strings; got %s",
+            type(value).__name__,
+        )
+    return ()
+
+
+def _get_extra_plugin_paths() -> list[Path]:
+    paths: dict[Path, None] = {}
+    for value in _configured_extra_paths():
+        try:
+            path = (get_hermes_home() / Path(value).expanduser()).resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.warning("Could not resolve configured plugin extra path %s: %s", value, exc)
+            continue
+        paths[path] = None
+    return list(paths)
+
+
 def plugin_tree_signature() -> tuple:
     """What decides which platform plugins the bound home loads: every user platform manifest
     (added, removed, replaced, edited) and the ``plugins.enabled`` / ``plugins.disabled`` lists.
@@ -133,7 +161,7 @@ def plugin_tree_signature() -> tuple:
     from hermes_cli.config import platform_manifest_stamp
     enabled = _get_enabled_plugins()
     return (platform_manifest_stamp(), None if enabled is None else frozenset(enabled),
-            frozenset(_get_disabled_plugins()))
+            frozenset(_get_disabled_plugins()), _configured_extra_paths())
 
 
 def scan_directory(
@@ -190,10 +218,30 @@ def project_plugins_dir() -> Optional[Path]:
     return Path.cwd() / ".hermes" / "plugins" if env_var_enabled("HERMES_ENABLE_PROJECT_PLUGINS") else None
 
 
+def scan_external_path(path: Path) -> list[PluginManifest]:
+    try:
+        if not path.is_dir():
+            logger.warning("Configured plugin extra path does not exist or is not a directory: %s", path)
+            return []
+        manifest_file = next((file for file in (path / "plugin.yaml", path / "plugin.yml") if file.exists()), None)
+        if manifest_file is None:
+            manifests = scan_directory(path, "external", skip_names=set(BUNDLED_OWN_DISCOVERY))
+        else:
+            manifest = parse_manifest_file(manifest_file, path, "external", "")
+            manifests = [manifest] if manifest is not None else []
+    except OSError as exc:
+        logger.warning("Could not scan configured plugin extra path %s: %s", path, exc)
+        return []
+    return [manifest for manifest in manifests
+            if not manifest.portable and manifest.kind not in {"exclusive", "model-provider"}]
+
+
+def collect_external_manifests() -> list[PluginManifest]:
+    return [manifest for path in _get_extra_plugin_paths() for manifest in scan_external_path(path)]
+
+
 def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:
-    """Read directory manifests in full-discovery order (bundled top-level, bundled/platforms, user, opt-in
-    project) without loading or mutating anything, so startup probes share the exact precedence/containment
-    rules of the real discovery sweep. *user_home* (default: the active home) holds the user plugins."""
+    """Read bundled, user, project and external manifests in discovery order without loading them."""
     from hermes_cli import plugins as _origin  # patched names resolve through the origin
     manifests: list[PluginManifest] = []
 
@@ -217,7 +265,32 @@ def collect_directory_manifests(user_home: Optional[Path] = None) -> list[Plugin
         _scan("project", project_dir, "project")
     else:
         logger.debug("Project plugins disabled (set HERMES_ENABLE_PROJECT_PLUGINS=1 to enable)")
-    return manifests
+    return manifests + collect_external_manifests()
+
+
+def resolve_external_manifests(
+    manifests: list[PluginManifest], existing_keys, *, enabling: str | None = None,
+) -> dict[str, PluginManifest]:
+    """Apply the active profile's opt-in gate before an external copy can replace another copy."""
+    if not manifests:
+        return {}
+    enabled = _get_enabled_plugins() or set()
+    disabled = _get_disabled_plugins()
+    keys = frozenset(existing_keys) | frozenset(manifest_key(m) for m in manifests)
+    winners: dict[str, PluginManifest] = {}
+    for manifest in manifests:
+        key = manifest_key(manifest)
+        names = keyed_identity(key, manifest.name, keys)
+        selected = key == enabling or (plugin_listed(names, enabled) and not plugin_listed(names, disabled))
+        if (key in existing_keys or key in winners) and not selected:
+            continue
+        if previous := winners.get(key):
+            logger.warning(
+                "multiple enabled plugin sources provide key '%s'; the later configured source wins: %s -> %s",
+                key, previous.path, manifest.path,
+            )
+        winners[key] = manifest
+    return winners
 
 
 def resolve_manifest_winners(manifests: list[PluginManifest]) -> dict[str, PluginManifest]:
@@ -227,7 +300,11 @@ def resolve_manifest_winners(manifests: list[PluginManifest]) -> dict[str, Plugi
     an override (``impostor_dir/plugin.yaml`` with ``name: kanban``): it is skipped with a warning so
     ``hermes plugins enable kanban`` never activates unrelated code under the bundled name."""
     winners: dict[str, PluginManifest] = {}
+    external: list[PluginManifest] = []
     for manifest in manifests:
+        if manifest.source == "external":
+            external.append(manifest)
+            continue
         key = manifest_key(manifest)
         shadowed = winners.get(key)
         if shadowed is not None and shadowed.source == "bundled" and manifest.source in {"user", "project"}:
@@ -243,6 +320,7 @@ def resolve_manifest_winners(manifests: list[PluginManifest]) -> dict[str, Plugi
             logger.info("Plugin '%s' at %s (%s) shadows the bundled copy at %s", key, manifest.path,
                         manifest.source, shadowed.path)
         winners[key] = manifest
+    winners.update(resolve_external_manifests(external, winners.keys()))
     return winners
 
 

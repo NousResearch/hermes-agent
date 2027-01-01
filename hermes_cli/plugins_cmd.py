@@ -698,6 +698,12 @@ def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
     enabled, disabled = _get_enabled_set(), _get_disabled_set()
     entries = _discover_all_plugins()
     aliases, blocked = _project_aliases(project, entries, disabled) if project else (_plugin_aliases(key, entries), "")
+    external = _external_entry_to_enable(key) if enable and not project else None
+    if external:
+        from hermes_cli.plugin_identity import keyed_identity
+
+        _refuse_recalled_entry(external)
+        aliases.update(keyed_identity(key, external[0], {row[5] for row in entries}))
     if enable and blocked:
         raise PluginOperationError(blocked)
     target, other = (enabled, disabled) if enable else (disabled, enabled)
@@ -706,7 +712,8 @@ def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
         return False
     after_enabled, after_disabled = set(enabled), set(disabled)
     _apply_activation(after_enabled, after_disabled, key, aliases, enable=enable, exact=project is not None)
-    _refuse_pinned_selection([(project or _find_plugin_entry(key, entries=entries), enable)], after_enabled, after_disabled,
+    _refuse_pinned_selection([(project or external or _find_plugin_entry(key, entries=entries), enable)],
+                             after_enabled, after_disabled,
                              {row[5] for row in (*entries, *(_project_plugins() if project else ()))})
     if not enable and not force:
         _refuse_while_running_profiles(key, _marker_names(key, entries), action="disable")
@@ -1030,7 +1037,8 @@ def cmd_enable(name: str, allow_tool_override: Optional[bool] = None) -> None:
             report_activation(console, key)
     else:
         console.print(_literal(f"Plugin '{key}' is already enabled.", "dim"))
-    if source != "bundled":
+    activated = _find_plugin_entry(key) if changed and not project and source == "bundled" else None
+    if source != "bundled" or (activated and activated[3] == "external"):
         _enable_consent(console, key, allow_tool_override, project=project)
     if changed and not project:  # after consent: register() sees the grants; same saved-list edit as the Desktop toggle
         _toggle_plugin_toolset(key, enable=True)
@@ -1229,10 +1237,25 @@ def _with_diagnostics(seen: dict, broken: dict, *, for_maintenance: bool) -> lis
     return list(seen.values())
 
 
+def _external_entry(manifest) -> tuple:
+    from hermes_cli.plugins_manifest import manifest_key
+
+    return (manifest.name, manifest.version, manifest.description, "external", Path(manifest.path),
+            manifest_key(manifest))
+
+
+def _external_entry_to_enable(key: str) -> Optional[tuple]:
+    from hermes_cli.plugins_discovery import collect_external_manifests, resolve_external_manifests
+
+    winner = resolve_external_manifests(collect_external_manifests(), {key}, enabling=key).get(key)
+    return _external_entry(winner) if winner else None
+
+
 def _discover_all_plugins(*, for_maintenance: bool = False) -> _PluginInventory:
-    """``(name, version, description, source, dir_path, key)`` for every plugin the loader sees,
-    in ``PluginManager.discover_and_load`` order: bundled, user, then entry points — which never
-    displace a directory plugin of the same key (see ``PluginManager._discover_and_load_inner``)."""
+    """Inventory of bundled, user, external and entry-point plugins for the active profile.
+
+    Maintenance resolves installed directories even when another source supplies the running copy.
+    """
     seen: dict = {}
     broken: dict = {}
     inventory = _PluginInventory()
@@ -1244,6 +1267,11 @@ def _discover_all_plugins(*, for_maintenance: bool = False) -> _PluginInventory:
         (_plugins_dir(), "user", set()),
     ):
         _scan_level(base, source, skip, "", 0, seen, broken, inventory.errors)
+    if not for_maintenance:
+        from hermes_cli.plugins_discovery import collect_external_manifests, resolve_external_manifests
+
+        external = resolve_external_manifests(collect_external_manifests(), seen.keys())
+        seen.update((key, _external_entry(manifest)) for key, manifest in external.items())
     # Entry-point plugins are installed as Python packages, so they have no plugin directory.
     for m in discover_entrypoint_manifests():
         seen.setdefault(m.name, (m.name, m.version, m.description, "entrypoint", m.path, m.name))

@@ -858,12 +858,12 @@ class PluginLoaderMixin:
             self._register_declared_locales(manifest, ctx)
             if in_host and not self._is_manifest_only_language_pack(manifest):
                 self._plugin_host().load(manifest, ctx, module_name=module_name,
-                                         entrypoint=manifest.source not in {"user", "project"})
+                                         entrypoint=manifest.source == "entrypoint")
                 return True
             # Reuse a deferred platform's already-imported package so its body doesn't run twice.
             # See #78050.
             module = self._predeclared_modules.pop(plugin_key, None)
-            if module is None and manifest.source in {"user", "project", "bundled"}:
+            if module is None and manifest.source in {"user", "project", "bundled", "external"}:
                 if self._is_manifest_only_language_pack(manifest):
                     return True  # pure pack: locales/ is the whole plugin, no register() to run
                 module = self._load_directory_module(manifest, module_name=module_name)

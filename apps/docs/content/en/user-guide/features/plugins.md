@@ -105,7 +105,24 @@ The gateway does not load project-local plugins. Every Hermes session (`hermes`,
 
 A `hermes` command that loads plugins in its own process does load the enabled ones in the folder you run it from. With the variable set, `hermes plugins list` and `hermes plugins show` include that folder's plugins with source `project`, and `hermes plugins enable <name>` and `hermes plugins disable <name>` switch them. An enabled name applies in every folder that has a plugin of that name. When an installed plugin already has the name, the command acts on the installed one. A project plugin whose full key (`<category>/<folder>`) also names an installed plugin cannot be switched: rename its folder first. The other `hermes plugins` commands and the dashboard only work on installed plugins.
 
-To use a plugin in sessions, install it as a user plugin (`~/.hermes/plugins/` or `hermes plugins install`) and enable it with `hermes plugins enable <name>`.
+To use a plugin in sessions, install it as a user plugin (`~/.hermes/plugins/` or `hermes plugins install`) or add its checkout to `plugins.extra_paths`. Then enable it with `hermes plugins enable <name>`.
+
+### External plugin directories
+
+To load general Python plugins from existing checkouts, set `plugins.extra_paths` in the profile's `config.yaml`.
+
+```yaml
+plugins:
+  extra_paths:
+    - ~/src/my-plugin
+    - shared-plugins
+  enabled:
+    - my-plugin
+```
+
+Each path can point to a single checkout containing `plugin.yaml` or `plugin.yml`, or to a directory containing several plugins. Relative paths are resolved from the profile's Hermes home. The plugin list reports these entries as `external`.
+
+An external copy can take precedence for an enabled key. If several configured paths provide that key, the last path wins and Hermes logs both paths. Manage the checkout separately from Hermes installs and make its Python dependencies available in the Hermes environment. Memory, context engine, model provider, and dashboard discovery use their own locations.
 
 ## What plugins can do
 

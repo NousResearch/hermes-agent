@@ -93,6 +93,10 @@ schemas remain frozen for the conversation; server tool-list changes require a
 new session. MCP transports are released after each execution, without stopping
 sibling sessions or the shared MCP loop.
 
+If a server does not connect, the chat runs without its tools. One message in the
+chat names the servers and, when known, the reason. Hermes tries them again when
+you send a message, and says so when their tools become available.
+
 The gateway keeps the editor transport specification (including command arguments,
 environment values and HTTP headers) only in memory. Durable session policy holds
 a fingerprint and the selected schemas, not a copy of those credentials. After a

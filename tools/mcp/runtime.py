@@ -931,6 +931,11 @@ def live_mcp_server_names_in_scope(names: Iterable[str], scope: Optional[str]) -
         ]
 
 
+def mcp_connect_errors_in_scope(names: Iterable[str], scope: Optional[str]) -> dict[str, str]:
+    with _store.lock:
+        return {name: error for name in names if (error := _store.connect_errors.get(_server_key(name, scope)))}
+
+
 def get_live_mcp_server_if_idle(name: str) -> tuple[bool, Any]:
     key = _resolve_server_key(name)
     with _store.lock:

@@ -100,6 +100,14 @@ def _tools_changed_notice(payload):
     return f"Editor MCP tools changed (servers: {servers}); the new tool list applies from the next turn.\n"
 
 
+def _mcp_failed_notice(failed):
+    """The editor's MCP servers that did not connect, so their tools are missing (``editor_mcp_failed``)."""
+    servers = ", ".join(f'"{row["name"]}"' + (f" ({row['reason']})" if row.get("reason") else "") for row in failed)
+    subject, their, them = (("MCP server", "its", "it") if len(failed) == 1 else ("MCP servers", "their", "them"))
+    return (f"{subject} {servers} did not connect, so {their} tools are missing in this chat. "
+            f"Hermes tries {them} again when you send a message.\n")
+
+
 class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     def __init__(self):
         self._conn = None
@@ -123,6 +131,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._lost_failure = None
         # Session -> editor MCP servers a replacement connection must re-attach.
         self._editor_mcp = {}
+        # Session -> names of its failed editor MCP servers the editor was already told about.
+        self._mcp_told = {}
         self._permissions = {}
         self._admissions = {}
         self._submitting: dict[str, int] = {}
@@ -420,11 +430,22 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         await asyncio.sleep(0)  # after the session reply: the editor routes updates by a known id
         try:
             await self._conn.session_update(session_id=editor_id, update=available_commands_update())
+            await self._notify_mcp_failed(session_id, editor_id)
             await self._project_usage(session_id, editor_id,
                                       await (await self._client()).rpc("session.stats", session_id=session_id))
         except Exception:
             # Boundary: a detached editor or a refused read is not the attach's failure.
             logger.debug("ACP post-attach notices for %s not delivered", session_id, exc_info=True)
+
+    async def _notify_mcp_failed(self, session_id, editor_id):
+        """Name the editor's MCP servers that did not connect, each once per session."""
+        told = self._mcp_told.setdefault(session_id, set())
+        failed = [row for row in self._snapshots.get(session_id, {}).get("editor_mcp_failed") or []
+                  if row["name"] not in told]
+        if failed:
+            told.update(row["name"] for row in failed)
+            await self._conn.session_update(session_id=editor_id,
+                                            update=acp.update_agent_message_text(_mcp_failed_notice(failed)))
 
     async def _attach_info(self, client, session_id):
         """``session.info`` for a session to attach. A thread main's in-process server wrote has no
@@ -506,6 +527,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._unacked.pop(session_id, None)
         await self._mutations.apply(client, session_id, 'editor_mcp', editor)
         self._mutations.acknowledge(session_id, 'editor_mcp', editor)
+        self._mcp_told.pop(session_id, None)  # a changed selection: what fails now is news
 
     async def load_session(self, cwd, session_id, mcp_servers=None, **kwargs):
         return LoadSessionResponse(**await self._resume(cwd, session_id, mcp_servers))
@@ -707,7 +729,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 return CloseSessionResponse()
             for key in [key for key in self._permissions if key[0] == session_id]:
                 self._permissions.pop(key).cancel()
-            for held in (self._editor_mcp, self._adopted, self._resumes, self._message_ids, self._titles,
+            for held in (self._editor_mcp, self._mcp_told, self._adopted, self._resumes, self._message_ids, self._titles,
                          self._modes, self._configs, self._usage, self._unacked, self._unacked_inputs):
                 held.pop(session_id, None)
             self._aliases = {held: sid for held, sid in self._aliases.items() if sid != session_id}

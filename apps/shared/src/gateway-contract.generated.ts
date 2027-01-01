@@ -6010,6 +6010,7 @@ export interface CanonicalSnapshot {
   prompts: CanonicalPendingPrompt[]
   info: CanonicalSnapshotInfo
   pending_connection?: ConnectionRequestPayload | null
+  editor_mcp_failed?: FailedEditorMcpServer[] | null
   todo_state?: TodoState | null
   open_requests?: OpenRequestEntry[] | null
 }
@@ -6106,6 +6107,10 @@ export interface CanonicalSnapshotInfo {
   tool_count?: number | null
   credential_hint?: string | null
   config_warning?: string | null
+}
+export interface FailedEditorMcpServer {
+  name: string
+  reason?: string | null
 }
 export interface CanonicalResumeParams {
   profile?: string | null

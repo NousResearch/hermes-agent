@@ -9,12 +9,20 @@
     />
     <title>Hermes Agent - Dashboard</title>
     <!-- Oswald (headings) and Mona Sans (body). Unreachable, the system sans shows. -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Mona+Sans:wght@200..900&amp;family=Oswald:wght@200..700&amp;display=swap"
-    />
+    <style>
+      @font-face {
+        font-family: 'Mona Sans';
+        font-weight: 200 900;
+        font-display: swap;
+        src: url('/assets/brand-mona-sans.ttf') format('truetype');
+      }
+      @font-face {
+        font-family: 'Oswald';
+        font-weight: 200 700;
+        font-display: swap;
+        src: url('/assets/brand-oswald.woff2') format('woff2');
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

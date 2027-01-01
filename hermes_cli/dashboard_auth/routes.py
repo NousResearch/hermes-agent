@@ -331,7 +331,7 @@ def _start_upstream_login(request: Request, name: str, p, *, audit_failure: bool
 @router.get("/login", name="login_page")
 async def login_page(request: Request) -> HTMLResponse:
     if private_launch(request.app.state) and not _has_active_native_broker(request):
-        return HTMLResponse(render_private_launch_html(surface(request.app.state)), headers=_PAGE_HEADERS)
+        return HTMLResponse(render_private_launch_html(surface(request.app.state), prefix=_prefix(request)), headers=_PAGE_HEADERS)
     # ``next=`` is set by the gate's redirect but /login is reachable directly.
     next_path = _validate_post_login_target(request.query_params.get("next", ""))
     return HTMLResponse(
@@ -504,7 +504,7 @@ def _repeated_callback(request: Request, state: str):
         return None
     _log.info("dashboard-auth: repeated /auth/callback for a completed sign-in; not redeemed again")
     if done.native:
-        resp = HTMLResponse(render_native_sign_in_done_html(), headers=_PAGE_HEADERS)
+        resp = HTMLResponse(render_native_sign_in_done_html(prefix=_prefix(request)), headers=_PAGE_HEADERS)
     else:
         resp = RedirectResponse(url=done.landing, status_code=302)
     # Clear only this sign-in's PKCE cookie: one holding another state is a newer sign-in in progress.

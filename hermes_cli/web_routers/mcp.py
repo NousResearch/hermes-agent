@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+from hermes_cli.dashboard_auth.prefix import prefix_from_request
 from hermes_cli.oauth_callback_page import CALLBACK_SECURITY_HEADERS, render_oauth_callback_page
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_mcp import _mcp_oauth_flows, _mcp_server_summary, normalize_mcp_server_create
@@ -425,6 +426,7 @@ async def mcp_oauth_callback(
                 subtitle="Return to Hermes Agent and start sign-in again.",
                 status="error",
                 pill=server_name,
+                prefix=prefix_from_request(request),
             ),
             status_code=404,
             headers=CALLBACK_SECURITY_HEADERS,
@@ -438,6 +440,7 @@ async def mcp_oauth_callback(
                 subtitle="This callback was invalid or already used.",
                 status="error",
                 pill=server_name,
+                prefix=prefix_from_request(request),
             ),
             status_code=409 if "already received" in str(exc) else 400,
             headers=CALLBACK_SECURITY_HEADERS,
@@ -450,6 +453,7 @@ async def mcp_oauth_callback(
                 subtitle="Return to Hermes Agent for details.",
                 status="canceled" if canceled else "error",
                 pill=server_name,
+                prefix=prefix_from_request(request),
             ),
             status_code=400,
             headers=CALLBACK_SECURITY_HEADERS,
@@ -460,6 +464,7 @@ async def mcp_oauth_callback(
             subtitle="You can close this tab and return to Hermes Agent.",
             status="success",
             pill=server_name,
+            prefix=prefix_from_request(request),
         ),
         headers=CALLBACK_SECURITY_HEADERS,
     )

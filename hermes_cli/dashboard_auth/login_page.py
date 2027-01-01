@@ -3,8 +3,8 @@
 Providers come from the registry; an OAuth provider renders an anchor to
 ``/auth/login?provider=<name>``, a ``supports_password`` provider renders a
 credential form wired by :data:`_PASSWORD_FORM_SCRIPT`. Styling mirrors the
-``@nous-research/ui`` design system; Oswald and Mona Sans load from Google
-Fonts and fall back to the system sans when it is unreachable.
+``@nous-research/ui`` design system; Oswald and Mona Sans load from the dashboard's own assets
+and fall back to the system sans when unavailable.
 
 The ``class="provider-btn"`` anchor is test-stable: the suite extracts its
 href to walk the OAuth flow.
@@ -24,9 +24,20 @@ _LOGIN_HTML_TEMPLATE = """\
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in — Hermes Agent</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mona+Sans:wght@200..900&amp;family=Oswald:wght@200..700&amp;display=swap">
+<style>
+  @font-face {{
+    font-family: 'Mona Sans';
+    font-weight: 200 900;
+    font-display: swap;
+    src: url('/assets/brand-mona-sans.ttf') format('truetype');
+  }}
+  @font-face {{
+    font-family: 'Oswald';
+    font-weight: 200 700;
+    font-display: swap;
+    src: url('/assets/brand-oswald.woff2') format('woff2');
+  }}
+</style>
 <style>
   :root {{
     --background-base: #170d02;
@@ -284,9 +295,20 @@ _NOTICE_HTML_TEMPLATE = """\
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mona+Sans:wght@200..900&amp;family=Oswald:wght@200..700&amp;display=swap">
+<style>
+  @font-face {
+    font-family: 'Mona Sans';
+    font-weight: 200 900;
+    font-display: swap;
+    src: url('/assets/brand-mona-sans.ttf') format('truetype');
+  }
+  @font-face {
+    font-family: 'Oswald';
+    font-weight: 200 700;
+    font-display: swap;
+    src: url('/assets/brand-oswald.woff2') format('woff2');
+  }
+</style>
 <style>
   :root {
     --background-base: #170d02;
@@ -411,9 +433,10 @@ _PRIVATE_DASHBOARD_LAUNCH_HTML = _render_notice_html(
 )
 
 
-def render_private_launch_html(surface: str = "webapp") -> str:
+def render_private_launch_html(surface: str = "webapp", *, prefix: str = "") -> str:
     """Return the notice-only HTML for ``GET /login`` on a loopback Webapp or dashboard."""
-    return _PRIVATE_DASHBOARD_LAUNCH_HTML if surface == "dashboard" else _PRIVATE_LAUNCH_HTML
+    page = _PRIVATE_DASHBOARD_LAUNCH_HTML if surface == "dashboard" else _PRIVATE_LAUNCH_HTML
+    return _apply_proxy_prefix(page, prefix)
 
 
 # A repeat of a native sign-in's completed ``/auth/callback`` (``completed_callbacks``): the browser
@@ -429,9 +452,9 @@ _NATIVE_SIGN_IN_DONE_HTML = _render_notice_html(
 )
 
 
-def render_native_sign_in_done_html() -> str:
+def render_native_sign_in_done_html(*, prefix: str = "") -> str:
     """Return the notice-only HTML for a repeated native sign-in callback."""
-    return _NATIVE_SIGN_IN_DONE_HTML
+    return _apply_proxy_prefix(_NATIVE_SIGN_IN_DONE_HTML, prefix)
 
 
 # Emitted ONLY when a ``supports_password`` provider is listed, so OAuth-only
@@ -506,7 +529,7 @@ def render_login_html(*, next_path: str = "", prefix: str = "") -> str:
     """
     providers = list_session_providers()
     if not providers:
-        return _EMPTY_HTML
+        return _apply_proxy_prefix(_EMPTY_HTML, prefix)
     # URL-encode then HTML-escape, matching the gate's ``_safe_next_target``
     # shape so a round-tripped value is byte-identical.
     next_qs = f"&next={html.escape(quote(next_path, safe=''), quote=True)}" if next_path else ""
@@ -517,14 +540,14 @@ def render_login_html(*, next_path: str = "", prefix: str = "") -> str:
         # rendering a page with no sign-in options.
         names = ", ".join(html.escape(p.display_name) for p in providers)
         # str.replace, not str.format: the template's CSS braces are literal.
-        return (_TOKEN_MODE_HTML
+        return _apply_proxy_prefix(_TOKEN_MODE_HTML
                 .replace("{provider_names}", names)
                 .replace("{note}",
                          "Clients authenticate with the deployment&rsquo;s provisioned "
                          "credential (<code>Authorization: Bearer</code>, or "
                          "<code>?token=</code> on the /api/ws upgrade) &mdash; e.g. Hermes "
                          "Desktop&rsquo;s &ldquo;Session token&rdquo; remote-gateway field. "
-                         "There is no browser sign-in flow."))
+                         "There is no browser sign-in flow."), prefix)
     buttons = [
         _render_password_form(name, p, next_path, prefix=prefix)
         if getattr(p, "supports_password", False) else
@@ -550,12 +573,15 @@ def _apply_proxy_prefix(html_out: str, prefix: str) -> str:
     A no-op when *prefix* is empty (bare-root deploys are byte-for-byte
     unaffected): ``<main>`` gains ``data-prefix`` so the password-login JS (a
     plain string, never ``str.format``-aware) can prepend the prefix to its
-    fetch target and post-login landing. The fonts are absolute Google Fonts
-    URLs and need no rewrite.
+    fetch target and post-login landing. The local font URLs
+    get the same prefix.
     """
     if not prefix:
         return html_out
-    return html_out.replace("<main>", f'<main data-prefix="{prefix}">', 1)
+    html_out = html_out.replace("<main>", f'<main data-prefix="{prefix}">', 1)
+    for name in ("brand-mona-sans.ttf", "brand-oswald.woff2"):
+        html_out = html_out.replace(f"url('/assets/{name}')", f"url('{prefix}/assets/{name}')")
+    return html_out
 
 
 def render_native_provider_choice_html(
@@ -580,7 +606,7 @@ def render_native_provider_choice_html(
         buttons.append(f'      <a class="provider-btn" href="{href}">'
                        f'Sign in with {html.escape(p.display_name)}</a>')
     if not buttons:
-        return _EMPTY_HTML
+        return _apply_proxy_prefix(_EMPTY_HTML, prefix)
     return _apply_proxy_prefix(
         _LOGIN_HTML_TEMPLATE.format(
             provider_buttons="\n".join(buttons), password_script=""),

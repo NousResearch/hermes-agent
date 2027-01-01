@@ -266,10 +266,12 @@ it('does not bring back a title this window saw cleared from the roster’s olde
       }
     ]
   } as unknown as NonNullable<typeof $fleetRoster.value>)
-  // Bot Mode's own read of that machine found no title any more; the fleet roster is read less often.
   $botMeta.set({ 'remote-1::ops': { pinned: true } })
-
   const { result } = renderHook(() => useSimplifiedAgents([]))
+  expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Night Shift')
+  act(() => {
+    $botMeta.set({ 'remote-1::ops': { pinned: true, title: '' } })
+  })
 
   expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Ops Buddy')
 })

@@ -298,10 +298,14 @@ function reconcileRowImage(
   }
 }
 
-/** A positive revision with no record left means the record was deleted on its backend: the
- *  pin and section this window cached go with it. A local image is not part of that record. */
-function dropDeletedRecordState(merged: BotMeta, bot: RosterRow, server: BotMeta | null): void {
-  if (!server && Number(bot.ui_meta_revisions?.['hermes-bots']) > 0) {
+// Deletion revisions remain on profiles.list until the next write. Replaying
+// the same deletion must not erase a pin or section saved locally since then.
+function dropDeletedRecordState(merged: BotMetaSnapshot[string], bot: RosterRow, server: BotMeta | null): void {
+  const revision = Number(bot.ui_meta_revisions?.['hermes-bots'])
+  if (server) {
+    delete merged.localDeletionRevision
+  } else if (revision > (merged.localDeletionRevision ?? 0)) {
+    merged.localDeletionRevision = revision
     delete merged.pinned
     delete merged.sectionId
     delete merged.sectionName
@@ -349,8 +353,9 @@ function reconcileServerRow(
   // The name is the backend's: a local title it does not carry is stale or
   // another bot's (a restored record, a legacy name-keyed one), never this
   // bot's identity.
-  if (title) {
-    merged.title = title
+  if (title || bot.remoteSource) {
+    // Preserve an explicit clear when a slower inventory still carries the old name.
+    merged.title = title ?? ''
   } else {
     delete merged.title
   }

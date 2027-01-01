@@ -8,7 +8,7 @@ import { createBrowserConnectionBridge } from '@/lib/browser-connection'
 import { createBrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { browserApi } from '@/lib/browser-transport'
 
-import { $botMeta, botFriendlyNames, mergeMultiSourceRoster } from './data'
+import { $botMeta, botFriendlyNames, mergeMultiSourceRoster, saveBotMeta } from './data'
 import { displayName, heldOrRowTitle } from './labels'
 import { mergeServerMeta } from './profile-ops'
 import { hydrateRemoteRoster, rosterWatermarks } from './remote-roster'
@@ -55,9 +55,13 @@ describe('older metadata does not restore cleared Bot Mode state', () => {
   const PHOTO = 'data:image/png;base64,local-photo'
 
   const listProfiles = (profile: Record<string, unknown>) =>
-    vi.mocked(host.requestProfile).mockImplementation(async (_route, method) =>
-      method === 'profiles.list' ? ({ profiles: [{ name: 'ops', ...profile }] } as never) : ({ sessions: [] } as never)
-    )
+    vi
+      .mocked(host.requestProfile)
+      .mockImplementation(async (_route, method) =>
+        method === 'profiles.list'
+          ? ({ profiles: [{ name: 'ops', ...profile }] } as never)
+          : ({ sessions: [] } as never)
+      )
 
   it('drops the title, pin and section of a record its backend deleted, and keeps the local image', async () => {
     // A deleted record leaves its revision behind and sends no `ui_meta` at all.
@@ -73,7 +77,10 @@ describe('older metadata does not restore cleared Bot Mode state', () => {
 
     const record = $botMeta.get()['lab::ops']
 
-    expect(record).toEqual({ image: PHOTO })
+    expect(record).toMatchObject({ image: PHOTO, title: '' })
+    expect(record?.pinned).toBeUndefined()
+    expect(record?.sectionId).toBeUndefined()
+    expect(record?.sectionName).toBeUndefined()
     expect(displayName(hydrated!, record)).toBe('Operator')
   })
 
@@ -105,14 +112,50 @@ describe('older metadata does not restore cleared Bot Mode state', () => {
     expect(botFriendlyNames(asleep).filter(Boolean)).toEqual(['Renamed'])
   })
 
+  it.each([{ pinned: true }, { sectionId: 'alpha' }, { color: '#abc' }])(
+    'keeps a sleeping agent’s title after an unrelated edit %o',
+    patch => {
+      $botMeta.set({ 'lab::ops': patch })
+      const record = $botMeta.get()['lab::ops']
+      expect(displayName(asleep, record)).toBe('Old')
+      expect(heldOrRowTitle(asleep, record)).toBe('Old')
+      expect(botFriendlyNames(asleep)).toContain('Old')
+    }
+  )
+
+  it('applies a deletion once, even if a later pin and section change fail to sync', async () => {
+    const deleted = (revision: number) => remoteRow({ ui_meta_revisions: { 'hermes-bots': revision } })
+    const bot = deleted(5)
+    $botMeta.set({ 'lab::ops': OLD })
+    mergeServerMeta([bot])
+    const writes: unknown[] = []
+    vi.mocked(host.requestProfile).mockImplementation(async (_route, method, params) => {
+      if (method === 'profiles.list') {
+        return { profiles: [bot] } as never
+      }
+      writes.push(params)
+      return { applied: { ui_meta: false } } as never
+    })
+    const change = { pinned: true, sectionId: 'b', sectionName: 'Beta' }
+    const result = await saveBotMeta(bot, change)
+    expect(result.serverOutcome).toBe('failed')
+    expect(writes).toHaveLength(1)
+    expect(JSON.stringify(writes)).not.toContain('localDeletionRevision')
+    mergeServerMeta([bot])
+    expect($botMeta.get()['lab::ops']).toMatchObject(change)
+    mergeServerMeta([deleted(7)])
+    expect($botMeta.get()['lab::ops']?.pinned).toBeUndefined()
+    expect($botMeta.get()['lab::ops']?.sectionId).toBeUndefined()
+  })
+
   it('keeps a title cleared here cleared while the machine sleeps', () => {
-    $botMeta.set({ 'lab::ops': { pinned: false } })
+    $botMeta.set({ 'lab::ops': { pinned: false, title: '' } })
 
     mergeServerMeta([asleep], Date.now() + 1000)
 
     const record = $botMeta.get()['lab::ops']
 
-    expect(record).toEqual({ pinned: false })
+    expect(record).toEqual({ pinned: false, title: '' })
     expect(displayName(asleep, record)).toBe('Ops')
     expect(heldOrRowTitle(asleep, record)).toBe('')
     expect(botFriendlyNames(asleep).filter(Boolean)).toEqual([])

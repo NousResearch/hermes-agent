@@ -162,11 +162,10 @@ export function clearBotAttention(key: string) {
   $botAttention.set(next)
 }
 
-/** The persisted record adds two keys the shared domain model deliberately
- *  omits: `chat`, the dead canonical-chat pointer that mergeServerMeta strips
- *  on sight, and `pet`, the extracted pet icon that stays local and is never
- *  sent to the server. */
+// Legacy chat pointers, pet images and deletion revisions belong only to the local cache.
 interface StoredBotMeta extends BotMeta {
+  /** Last deletion observed here. Never sent in profiles.configure. */
+  localDeletionRevision?: number
   chat?: unknown
   pet?: unknown
 }
@@ -381,8 +380,13 @@ async function persistBotMetaPatch(
       return null
     }
 
-    const { chat: _chat, ...base } = server.meta
-    const { image: _image, pet: _pet, ...fields } = rebase ? rebase(server.meta) : patch
+    const { chat: _chat, localDeletionRevision: _local, ...base } = server.meta
+    const {
+      image: _image,
+      localDeletionRevision: _revision,
+      pet: _pet,
+      ...fields
+    } = rebase ? rebase(server.meta) : patch
 
     const params: Record<string, unknown> = {
       name,
@@ -553,7 +557,14 @@ export async function saveBotMeta(
 ): Promise<BotMetaSaveResult> {
   const { bot, key, name, route } = botOwner(owner)
   const prevMeta = $botMeta.get()[key] || {}
-  const localPersistence = writeLocalBotMeta(key, route, patch)
+  // A pin can be the first local edit after a deletion, before this
+  // window has any local metadata for reconciliation to update.
+  const deleted = !bot.ui_meta?.['hermes-bots'] && bot.ui_meta_revisions?.['hermes-bots']
+  const localPersistence = writeLocalBotMeta(
+    key,
+    route,
+    deleted && deleted > (prevMeta.localDeletionRevision ?? 0) ? { ...patch, localDeletionRevision: deleted } : patch
+  )
   mirrorOrbAppearanceToPortal(name, patch, route?.connectionId || bot.connectionId || undefined)
 
   // Server-side (source of truth when supported): profile.yaml ui_meta,
@@ -612,20 +623,8 @@ export async function saveBotMeta(
     }
   }
 
-  // Three-way outcome so callers can tell a REAL remote failure from the
-  // documented legacy fallback ("older gateways reject the param shape;
-  // that's fine, local wins"):
-  //   'persisted'   — gateway confirmed applied.ui_meta === true
-  //   'unsupported' — older gateway: request rejected, or response carries
-  //                   no `applied` contract at all. Silent local fallback;
-  //                   an error toast here would fire on EVERY save forever.
-  //   'failed'      — gateway speaks the contract and explicitly reported
-  //                   the ui_meta write did NOT apply.
-  //   'unreachable' — a routed (other-machine) row whose gateway never
-  //                   answered the read: nothing landed there, and its
-  //                   unchanged ui_meta wins again on reconnect.
-  // A routed row that answered the read but whose write then failed for any
-  // reason other than a missing method is 'failed', never 'unsupported'.
+  // Older gateways without the metadata API keep local edits silently.
+  // Distinguish them from an unreachable machine or a rejected write.
   const serverOutcome = serverRequest ? await settleServerOutcome(serverRequest, Boolean(route), progress) : 'unsupported'
 
   if (serverRequest) {

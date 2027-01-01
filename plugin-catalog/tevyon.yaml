@@ -1,0 +1,38 @@
+name: tevyon
+title: Tevyon
+repo: https://github.com/SMCHub/tevyon-plugin
+sha: 746734e4eaae57fd5fb12fc2241b7debc7a70691
+subdir: plugins/tevyon
+description: >-
+  Make and edit pictures and video clips in the conversation through Tevyon's hosted MCP
+  server (Streamable HTTP, OAuth 2.1 with dynamic client registration and PKCE): images,
+  clips with sound, product photos, ads, short films, cuts with captions, 3D models.
+  Portable Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration
+  only. Disclosure — hosted-only connector with no local code; prompts and the files a user
+  hands over go to app.tevyon.ai, which has them processed by the AI model of the job. Needs
+  a Tevyon account; jobs spend its credits, the price can be read before every start, and
+  every connection has a daily limit in credits that the user can change. The package marks the server
+  untrusted, so Hermes asks before each of its tools runs (once, session or always) and
+  refuses the call where nobody can answer.
+  Tools that change state: starting jobs (spends credits), set_visibility (shows a result in
+  Tevyon's public community), uploads, save_brand and delete_brand, send_feedback,
+  rotate_webhook_secret. Hermes stores and refreshes the OAuth tokens; no key is in the
+  package. The tool list comes from Tevyon's server at run time, so the pinned commit does
+  not cover it. The server returns 401 until the user signs in with `hermes mcp login tevyon`.
+maintainer: SMCHub
+tier: community
+category: tools
+version: "1.0.0"
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/SMCHub/tevyon-plugin/tree/746734e4eaae57fd5fb12fc2241b7debc7a70691/plugins/tevyon#readme
+image: https://raw.githubusercontent.com/SMCHub/tevyon-plugin/746734e4eaae57fd5fb12fc2241b7debc7a70691/plugins/tevyon/assets/catalog.jpg
+screenshots:
+  - https://raw.githubusercontent.com/SMCHub/tevyon-plugin/746734e4eaae57fd5fb12fc2241b7debc7a70691/plugins/tevyon/assets/scene-ladder.jpg
+  - https://raw.githubusercontent.com/SMCHub/tevyon-plugin/746734e4eaae57fd5fb12fc2241b7debc7a70691/plugins/tevyon/assets/scene-market.jpg
+  - https://raw.githubusercontent.com/SMCHub/tevyon-plugin/746734e4eaae57fd5fb12fc2241b7debc7a70691/plugins/tevyon/assets/scene-horse.jpg
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

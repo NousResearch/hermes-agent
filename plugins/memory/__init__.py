@@ -40,7 +40,15 @@ _NATIVE_WARM_IMPORTS: tuple[str, ...] = ("numpy",)
 # Live registry-tool registration per (scope, provider, tool) from the most recent collector. Memory
 # providers are re-collected on every agent build, so each load registers the same tools again; the
 # newest generation supersedes the previous one, which is disposed instead of accumulating forever.
+# Not an owner: an entry removes itself when its registration is disposed by anyone (a manager unload,
+# a host-side dispose), so the last generation never outlives its manager.
 _MEMORY_PROVIDER_TOOL_REGISTRATIONS: dict[tuple[str, str, str], object] = {}
+
+
+def _forget_tool_registration(key: tuple[str, str, str], registration: object) -> None:
+    """Drop *key* only while it still maps to *registration*: a newer generation keeps its entry."""
+    if _MEMORY_PROVIDER_TOOL_REGISTRATIONS.get(key) is registration:
+        _MEMORY_PROVIDER_TOOL_REGISTRATIONS.pop(key, None)
 
 
 def _registered_skills_for_active_home() -> dict[str, Path]:
@@ -545,6 +553,9 @@ class _ProviderCollector:
         key = (str(scope), self.name, name)
         previous = _MEMORY_PROVIDER_TOOL_REGISTRATIONS.get(key)
         _MEMORY_PROVIDER_TOOL_REGISTRATIONS[key] = registration
+        add_callback = getattr(registration, "add_dispose_callback", None)
+        if callable(add_callback):
+            add_callback(lambda disposed, key=key: _forget_tool_registration(key, disposed))
         if previous is not None and previous is not registration:
             try:
                 previous.dispose()

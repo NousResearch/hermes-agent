@@ -167,3 +167,48 @@ def test_throwaway_manager_load_leaves_the_live_tool_and_pins_nothing(home):
     assert first() is None, "a superseded normal generation is still retained"
     assert transient() is None, "the finished throwaway-manager provider is still retained"
     assert current() is not None
+
+
+def test_last_generation_is_released_when_its_manager_unloads(home):
+    """No later load arrives: unloading the durable manager must still free the final generation."""
+    from hermes_cli.plugins import get_plugin_manager
+    from plugins import memory as memory_plugins
+
+    refs = [_build_and_finish(home, i) for i in range(3)]
+    with _scoped(home):
+        get_plugin_manager().unload()
+    gc.collect()
+    assert [ref() is None for ref in refs] == [True, True, True], "a generation outlived its manager"
+    assert not [k for k in memory_plugins._MEMORY_PROVIDER_TOOL_REGISTRATIONS if k[1] == "pergen"]
+
+
+@pytest.fixture
+def hosted_home(tmp_path, monkeypatch):
+    """The same provider, loaded through the out-of-process plugin host (``plugins.isolation: host``)."""
+    root = tmp_path / ".hermes"
+    plugin_dir = root / "plugins" / "pergen"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.yaml").write_text("name: pergen\nkind: exclusive\n", encoding="utf-8")
+    (plugin_dir / "__init__.py").write_text("# MemoryProvider\n" + _MODULE, encoding="utf-8")
+    (root / "config.yaml").write_text(
+        "memory:\n  provider: pergen\nplugins:\n  isolation: host\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    from hermes_cli.plugins import _reset_plugin_managers_for_tests
+    _reset_plugin_managers_for_tests()
+    try:
+        yield root
+    finally:
+        _reset_plugin_managers_for_tests()
+
+
+def test_repeated_hosted_loads_do_not_accumulate_host_handles(hosted_home):
+    from hermes_cli.plugin_isolation import user_plugin_host
+
+    for i in range(5):
+        _build_and_finish(hosted_home, i)
+    with _scoped(hosted_home):
+        host = user_plugin_host()
+        assert host is not None, "test must exercise the hosted transport"
+        tool_handles = [h for h in host._handles.values() if getattr(h, "key", None) == _TOOL]
+    assert len(tool_handles) == 1, f"superseded hosted registrations retained: {len(tool_handles)}"
+    assert tool_handles[0].active

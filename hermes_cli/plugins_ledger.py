@@ -72,6 +72,25 @@ class PluginRegistration:
             if self._on_dispose is not None:
                 self._on_dispose(self)
 
+    def add_dispose_callback(self, callback: Callable[[PluginRegistration], None]) -> None:
+        """Run *callback* when this handle is disposed, after the ones already attached. For secondary
+        indexes (a handle table, a latest-generation map) that must forget the handle when its owner
+        releases it. Attached to an already disposed handle, it runs at once. A failing callback never
+        stops the ones after it."""
+        if self._disposed:
+            callback(self)
+            return
+        earlier = self._on_dispose
+
+        def _chained(disposed: PluginRegistration) -> None:
+            try:
+                if earlier is not None:
+                    earlier(disposed)
+            finally:
+                callback(disposed)
+
+        self._on_dispose = _chained
+
 
 class PluginLedgerMixin:
     _hooks: dict[str, list[Callable]]

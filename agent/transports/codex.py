@@ -311,6 +311,25 @@ def _alias_wire_tools(
     return response_tools, wire_aliases
 
 
+def _alias_replayed_tool_search(
+    items: list[dict[str, Any]], wire_aliases: dict[str, str], is_xai_responses: bool,
+) -> list[dict[str, Any]]:
+    """Replay past ``tool_search`` calls under the alias THIS xAI request declares.
+
+    Shown a past call to a name missing from its tools, Grok follows up with invalid calls. Copy-on-write
+    and deterministic: stored history stays canonical and the cached prefix stays stable across turns.
+    Other routes and ``hermes_web_search`` are left alone until measured.
+    """
+    renamed = {original: alias for alias, original in wire_aliases.items() if original in _XAI_RESERVED_TOOL_NAMES}
+    if not (is_xai_responses and renamed):
+        return items
+    return [
+        {**item, "name": renamed[item["name"]]}
+        if item.get("type") == "function_call" and item.get("name") in renamed else item
+        for item in items
+    ]
+
+
 # Models already warned that an explicit disable has no wire form on their route (one warning per process).
 _UNPROJECTABLE_DISABLE_WARNED: set[str] = set()
 # request_overrides is static config: warn about a dropped prompt_cache_options once, not every turn.
@@ -1005,6 +1024,7 @@ class ResponsesApiTransport(ProviderTransport):
             ),
             "store": False,
         }
+        kwargs["input"] = _alias_replayed_tool_search(kwargs["input"], self._last_wire_aliases, is_xai_responses)
         if client_video_read and _carries_video_items(kwargs["input"]):
             response_tools = [*(response_tools or []), dict(WIRE_TOOL)]
         # ``tools`` MUST be omitted when empty: the openai SDK iterates it without a None guard.

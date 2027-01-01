@@ -1411,6 +1411,43 @@ class TestXaiReservedToolSearchAlias:
         )
         assert [tc.name for tc in normalized.tool_calls] == ["hermes_tool_search"]
 
+    def _history(self, *names):
+        ids = [f"fc_{i}" for i in range(len(names))]  # legacy fc_-only ids
+        return [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": i, "type": "function", "function": {"name": n, "arguments": "{}"}} for i, n in zip(ids, names)]},
+            *({"role": "tool", "tool_call_id": i, "content": "ok"} for i in ids),
+        ]
+
+    def _replayed(self, transport, kw):
+        return [i["name"] for i in transport.preflight_kwargs(kw)["input"] if i.get("type") == "function_call"]
+
+    def test_replayed_tool_search_call_carries_the_declared_alias(self, transport):
+        """A past bridge call goes back under the name this request declares; stored history stays canonical."""
+        real_tool = {"type": "function", "function": {"name": "hermes_tool_search", "description": "Real tool."}}
+        for tools, alias in ((list(self._TOOLS), "hermes_tool_search"),
+                             ([real_tool, *self._TOOLS], "hermes_tool_search_2")):
+            history = self._history("tool_search", "read_file")
+            stored = json.dumps(history)
+            kw = transport.build_kwargs(model="grok-4.6", messages=history, tools=tools, is_xai_responses=True)
+            assert alias in self._names(kw)
+            assert self._replayed(transport, kw) == [alias, "read_file"]
+            assert json.dumps(history) == stored
+            later = transport.build_kwargs(
+                model="grok-4.6", messages=[*history, {"role": "user", "content": "more"}], tools=tools,
+                is_xai_responses=True)
+            assert later["input"][:len(kw["input"])] == kw["input"]
+
+    def test_replayed_tool_search_call_stays_canonical_without_alias(self, transport):
+        """No bridge declared in this request: a real ``hermes_tool_search`` tool never claims its history."""
+        real_tool = {"type": "function", "function": {"name": "hermes_tool_search", "description": "Real tool."}}
+        history = self._history("tool_search")
+        transport.build_kwargs(model="grok-4.6", messages=history, tools=list(self._TOOLS), is_xai_responses=True)
+        for tools in (None, [real_tool]):
+            kw = transport.build_kwargs(model="grok-4.6", messages=history, tools=tools, is_xai_responses=True)
+            assert self._replayed(transport, kw) == ["tool_search"]
+
     def test_alias_collision_takes_suffix_no_duplicates(self, transport, monkeypatch):
         """A real tool already named ``hermes_tool_search`` keeps its wire
         name; the bridge is suffixed and both round-trip independently."""

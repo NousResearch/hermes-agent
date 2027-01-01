@@ -303,6 +303,24 @@ function useAgentCardRollup(agent: SimplifiedAgent, open: boolean, collapsedSess
   }
 }
 
+function agentDecorationLayer(
+  { agent, open, deviceOpen, hidden }: Pick<AgentCardHeadingProps, 'agent' | 'open' | 'deviceOpen' | 'hidden'>,
+  botChat: ReturnType<typeof useAgentBotChat>
+) {
+  if (!open || !deviceOpen || hidden || !agent.connectionId || !botChat.marker) {
+    return null
+  }
+
+  return (
+    <AgentDecorations
+      connectionId={agent.connectionId}
+      marker={botChat.marker}
+      profile={agentOwner(agent).profile}
+      unread={botChat.state === 'unread'}
+    />
+  )
+}
+
 /** The agent's own row: tile, name, menus, New chat and disclosure. The list above it renders for
  *  every chat that starts, moves or ends; this draws again only when its own agent changes. */
 const AgentCardHeading = memo(function AgentCardHeading({
@@ -382,14 +400,7 @@ const AgentCardHeading = memo(function AgentCardHeading({
         <svg aria-hidden="true" className="portal-agent-outline">
           <rect pathLength={1} ref={outlineRef} rx={9} ry={9} />
         </svg>
-        {open && deviceOpen && !hidden && agent.connectionId && rollup.botChat.marker && (
-          <AgentDecorations
-            connectionId={agent.connectionId}
-            marker={rollup.botChat.marker}
-            profile={agentOwner(agent).profile}
-            unread={rollup.botChat.state === 'unread'}
-          />
-        )}
+        {agentDecorationLayer({ agent, open, deviceOpen, hidden }, rollup.botChat)}
         <SimplifiedBotChatRow
           agent={agent}
           ariaLabel={rollup.spoken ? `${agent.label}, ${rollup.spoken}` : undefined}

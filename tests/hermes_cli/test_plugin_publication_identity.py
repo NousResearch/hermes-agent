@@ -458,6 +458,28 @@ def test_a_live_update_calling_the_registry_directly_stays_in_its_profile_and_of
         registry.deregister("direct_tool", scope=manager.scope_key)
 
 
+@pytest.mark.parametrize("has_python", [False, True], ids=["desktop-only", "broken-python"])
+def test_only_a_plugin_with_python_code_can_fail_to_load_in_the_backend(active, monkeypatch, has_python):
+    """A Desktop-only plugin has no backend half, so installing one must not ask for a restart."""
+    from hermes_cli import plugins_activation
+
+    manager, root = active
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(plugins_activation, "reload_running_gateway",
+                        lambda **_kwargs: {"reloaded": True, "activations": []})
+    _publish(root, "reload_alpha", 2, "    raise RuntimeError('broken')\n")
+    if not has_python:
+        (root / "reload_alpha" / "__init__.py").unlink()
+        (root / "reload_alpha" / "helper.py").unlink()
+        index = root / ".install-metadata.json"
+        records = json.loads(index.read_bytes())
+        records["reload_alpha"]["published_digest"] = tree_digest(root / "reload_alpha")
+        index.write_text(json.dumps(records), encoding="utf-8")
+    manager.discover_and_load(force=True)
+    result = plugins_activation.activate_plugin_now("reload_alpha")
+    assert ("backend_error" in result, result["restart_required"]) == (has_python, has_python)
+
+
 def test_a_plugin_named_like_another_ones_activation_is_not_taken_for_it(active):
     assert plugins_loader._stable_name("hermes_plugins.victim__rev_other") == "hermes_plugins.victim__rev_other"
     manager, root = active

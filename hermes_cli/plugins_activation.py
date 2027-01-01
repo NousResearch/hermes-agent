@@ -130,11 +130,14 @@ def _plugin_load_failed(manager: Any, name: str) -> bool:
     """``name`` (matched as :func:`find_activation` does) was discovered and its load raised. A
     deferred bundled platform or a plugin that is disabled or not enabled also has no activation
     summary, and its placeholder's ``.error`` names that reason, but nothing failed there, so only
-    ``load_failed`` counts. Read under the discovery lock of the pass it judges."""
+    ``load_failed`` counts. Nor did anything fail for a plugin without Python code, such as a Desktop-only
+    one: a restart would not load more of it. Read under the discovery lock of the pass it judges."""
     for key, loaded in list(manager._plugins.items()):
-        manifest_name = getattr(getattr(loaded, "manifest", None), "name", None)
-        if name in (manifest_name, key, key.rsplit("/", 1)[-1]) and getattr(loaded, "load_failed", False):
-            return True
+        manifest = getattr(loaded, "manifest", None)
+        if name in (getattr(manifest, "name", None), key, key.rsplit("/", 1)[-1]) and getattr(loaded, "load_failed", False):
+            directory = Path(str(getattr(manifest, "path", None) or ""))
+            if getattr(manifest, "source", None) == "entrypoint" or not directory.is_dir() or (directory / "__init__.py").is_file():
+                return True
     return False
 
 

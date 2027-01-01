@@ -106,8 +106,8 @@ def test_install_in_the_same_timestamp_tick_is_found_after_the_ttl(layer_env, mo
     home, clock, _stats = layer_env
     real_scan = providers._scan_home_layer
 
-    def slow_scan(*args):
-        real_scan(*args)
+    def slow_scan(*args, **kwargs):
+        real_scan(*args, **kwargs)
         clock.ns += 3 * 10**9  # plugin imports took longer than one mtime tick
 
     monkeypatch.setattr(providers, "_scan_home_layer", slow_scan)
@@ -134,7 +134,7 @@ def test_settled_unchanged_plugin_dirs_are_not_rescanned(layer_env, monkeypatch)
         os.utime(path, ns=(hour_ago, hour_ago))
     scans = []
     real_scan = providers._scan_home_layer
-    monkeypatch.setattr(providers, "_scan_home_layer", lambda *a: scans.append(1) or real_scan(*a))
+    monkeypatch.setattr(providers, "_scan_home_layer", lambda *a, **kw: scans.append(1) or real_scan(*a, **kw))
 
     assert providers.get_provider_profile("settled") is not None
     for _ in range(3):

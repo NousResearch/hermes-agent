@@ -228,6 +228,32 @@ def has_nonblank_dotenv_value(name: str) -> bool:
         return not published or any(record[1].strip() for record in published)
 
 
+def release_dotenv_claim(name: str) -> dict[str, tuple[str | None, str, int]]:
+    """The launch profile removed *name* from its own ``.env``: record that the file no longer supplies a
+    value, so :func:`has_nonblank_dotenv_value` stops vouching for it and the YAML bridge may own the key
+    again. Only the published value is blanked, exactly as a ``NAME=`` line leaves it; the name stays in
+    ``_LOADED_DOTENV_KEYS`` (the launch-residue strip for routed children, not a value claim) and the
+    administrator's managed record is untouched. Returns what :func:`restore_dotenv_claim` takes back."""
+    from hermes_platform.host.facts import os_family
+
+    fold = str.upper if os_family() == "win32" else str
+    with _DOTENV_LOCK:
+        keys = [key for key in _LOADED_DOTENV_KEYS
+                if fold(key) == fold(name) and key not in _MANAGED_DOTENV_KEYS]
+        claimed = {key: _DOTENV_PUBLISHED[key] for key in keys
+                   if key in _DOTENV_PUBLISHED and _DOTENV_PUBLISHED[key][1].strip()}
+        for key, (baseline, _value, load_pass) in claimed.items():
+            _DOTENV_PUBLISHED[key] = (baseline, "", load_pass)
+        return claimed
+
+
+def restore_dotenv_claim(claimed: dict[str, tuple[str | None, str, int]]) -> None:
+    """Undo :func:`release_dotenv_claim` when the reload it was preparing for never happened."""
+    if claimed:
+        with _DOTENV_LOCK:
+            _DOTENV_PUBLISHED.update(claimed)
+
+
 def managed_dotenv_keys() -> frozenset[str]:
     """KEY names the administrator-managed ``.env`` loaded (see ``_MANAGED_DOTENV_KEYS``). Policy for
     every profile: never stripped from a routed child, and re-applied over the routed scope."""

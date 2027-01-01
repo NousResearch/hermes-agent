@@ -615,3 +615,48 @@ class TestLaunchProfileEnvPublish:
 
         assert os.environ["OPENROUTER_API_KEY"] == "vault-key"
         assert capture_launch_env()["OPENROUTER_API_KEY"] == "vault-key"
+
+    def test_launch_clear_keeps_the_bridged_allow_all_grant(self, monkeypatch, isolated_profiles):
+        """``allow_all_users`` is bridged without a marker (``config_loader`` tracks that grant itself), so
+        clearing the ``.env`` override must still hand the key back to config.yaml in the live env, the
+        request's own scope and a fresh launch scope."""
+        from agent.secret_scope import current_secret_scope
+        from hermes_cli.config import remove_env_value
+        from hermes_cli.web_server_profiles import _config_profile_scope
+        from hermes_constants import get_hermes_home
+        from tui_gateway.launch_profile_policy import launch_secret_scope
+
+        self._boot_multiplexed_launch(
+            monkeypatch, isolated_profiles["default"], config={"allow_all_users": True},
+            dotenv="GATEWAY_ALLOW_ALL_USERS=false\n", environ={"GATEWAY_ALLOW_ALL_USERS": "false"},
+        )
+
+        with _config_profile_scope(None):
+            remove_env_value("GATEWAY_ALLOW_ALL_USERS")
+            assert current_secret_scope().get("GATEWAY_ALLOW_ALL_USERS") == "true"
+
+        assert os.environ["GATEWAY_ALLOW_ALL_USERS"] == "true"
+        assert launch_secret_scope(get_hermes_home()).get("GATEWAY_ALLOW_ALL_USERS") == "true"
+
+    def test_launch_clear_releases_the_dotenv_claim_for_later_yaml_edits(self, monkeypatch, isolated_profiles):
+        """Once the key came from ``.env``, the deleted line must stop claiming it: a later config.yaml edit
+        has to be able to refresh or retract the restored bridge value."""
+        from gateway.config import load_gateway_config
+        from hermes_cli.config import remove_env_value
+
+        default_home = isolated_profiles["default"]
+        self._boot_multiplexed_launch(
+            monkeypatch, default_home, config={"telegram": {"require_mention": True}},
+            dotenv=f"{self.KEY}=false\n", environ={self.KEY: "false"},
+        )
+        assert os.environ[self.KEY] == "false"
+
+        remove_env_value(self.KEY)
+        assert os.environ[self.KEY] == "true"
+
+        (default_home / "config.yaml").write_text(
+            yaml.safe_dump({"telegram": {"require_mention": False}}), encoding="utf-8"
+        )
+        load_gateway_config(strict=True)
+
+        assert os.environ[self.KEY] == "false"

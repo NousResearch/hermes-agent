@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import logging
 import os
 import tempfile
 from datetime import datetime, timezone
@@ -13,6 +14,17 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from aiohttp import web
+
+logger = logging.getLogger(__name__)
+
+_STORAGE_EXCEPTIONS = (ValueError, OSError, KeyError, TypeError, AttributeError)
+
+
+def _storage_error_response(operation: str, message: str, exc: Exception):
+    from gateway.platforms.api_server import _error_response
+
+    logger.warning("FilesStore %s failed: %s", operation, type(exc).__name__)
+    return _error_response(message, 500, code="storage_error")
 
 
 def _http_routes(adapter) -> list[tuple[str, str, Any]]:
@@ -218,7 +230,10 @@ async def _handle_list_files(adapter, request: web.Request) -> web.Response:
     """GET /v1/files — stored file records."""
     from aiohttp import web
     from gateway.platforms.api_server_files_store import FilesStore
-    return web.json_response({"data": [_file_object(r) for r in FilesStore().list_files()]})
+    try:
+        return web.json_response({"data": [_file_object(r) for r in FilesStore().list_files()]})
+    except _STORAGE_EXCEPTIONS as exc:
+        return _storage_error_response("list", "Could not list files.", exc)
 
 
 async def _handle_get_file(adapter, request: web.Request) -> web.Response:
@@ -226,10 +241,13 @@ async def _handle_get_file(adapter, request: web.Request) -> web.Response:
     from aiohttp import web
     from gateway.platforms.api_server import _error_response
     from gateway.platforms.api_server_files_store import FilesStore
-    record = FilesStore().get(request.match_info["file_id"])
-    if record is None:
-        return _error_response("File not found.", 404, code="file_not_found")
-    return web.json_response(_file_object(record))
+    try:
+        record = FilesStore().get(request.match_info["file_id"])
+        if record is None:
+            return _error_response("File not found.", 404, code="file_not_found")
+        return web.json_response(_file_object(record))
+    except _STORAGE_EXCEPTIONS as exc:
+        return _storage_error_response("get", "Could not retrieve file.", exc)
 
 
 async def _handle_get_file_content(adapter, request: web.Request) -> web.Response:
@@ -238,11 +256,14 @@ async def _handle_get_file_content(adapter, request: web.Request) -> web.Respons
     from gateway.platforms.api_server import _error_response
     from gateway.platforms.api_server_files_store import FilesStore
     store = FilesStore()
-    record = store.get(request.match_info["file_id"])
-    data = store.read(request.match_info["file_id"]) if record is not None else None
-    if record is None or data is None:
-        return _error_response("File not found.", 404, code="file_not_found")
-    return web.Response(body=data, content_type=record["mime_type"] or "application/octet-stream")
+    try:
+        record = store.get(request.match_info["file_id"])
+        data = store.read(request.match_info["file_id"]) if record is not None else None
+        if record is None or data is None:
+            return _error_response("File not found.", 404, code="file_not_found")
+        return web.Response(body=data, content_type=record["mime_type"] or "application/octet-stream")
+    except _STORAGE_EXCEPTIONS as exc:
+        return _storage_error_response("content", "Could not retrieve file.", exc)
 
 
 async def _handle_delete_file(adapter, request: web.Request) -> web.Response:
@@ -250,6 +271,10 @@ async def _handle_delete_file(adapter, request: web.Request) -> web.Response:
     from aiohttp import web
     from gateway.platforms.api_server import _error_response
     from gateway.platforms.api_server_files_store import FilesStore
-    if not FilesStore().delete(request.match_info["file_id"]):
+    try:
+        deleted = FilesStore().delete(request.match_info["file_id"])
+    except _STORAGE_EXCEPTIONS as exc:
+        return _storage_error_response("delete", "Could not delete file.", exc)
+    if not deleted:
         return _error_response("File not found.", 404, code="file_not_found")
     return web.json_response({"deleted": True})

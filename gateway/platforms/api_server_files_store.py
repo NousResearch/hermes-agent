@@ -29,6 +29,20 @@ def _load_index(root: Path) -> list[dict]:
         raise ValueError(f"corrupt files index: {exc}") from exc
     if not isinstance(records, list):
         raise ValueError("corrupt files index: expected a JSON list")
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("corrupt files index: record is not an object")
+        for field in ("id", "filename", "mime_type"):
+            if not isinstance(record.get(field), str):
+                raise ValueError(f"corrupt files index: record {field} is not a string")
+        if isinstance(record.get("size"), bool) or not isinstance(record.get("size"), int):
+            raise ValueError("corrupt files index: record size is not an int")
+        if not isinstance(record.get("created_at"), str):
+            raise ValueError("corrupt files index: record created_at is not a string")
+        try:
+            datetime.fromisoformat(record["created_at"])
+        except ValueError as exc:
+            raise ValueError("corrupt files index: unparseable created_at") from exc
     return records
 
 

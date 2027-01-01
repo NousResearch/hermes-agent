@@ -787,3 +787,75 @@ async def test_files_upload_cancel_during_storage_joins_before_unlink(tmp_path, 
         await asyncio.gather(task, return_exceptions=True)
         if started.is_set():
             assert await asyncio.to_thread(finished.wait, 5)
+
+
+def _write_corrupt_index(home, payload: str):
+    from pathlib import Path
+
+    root = Path(home) / "files"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "index.json").write_text(payload, encoding="utf-8")
+
+
+@pytest.mark.parametrize("payload", [
+    pytest.param("{not json", id="invalid_json"),
+    pytest.param(json.dumps([{
+        "id": "file_corrupt", "filename": "a.txt", "size": 3,
+        "created_at": "2026-12-31T12:00:00+00:00"}]), id="missing_mime_type"),
+    pytest.param(json.dumps([{
+        "id": "file_corrupt", "filename": "a.txt", "mime_type": "text/plain",
+        "size": 3, "created_at": "not-a-date"}]), id="unparseable_created_at"),
+])
+@pytest.mark.asyncio
+async def test_files_corrupt_index_is_storage_error_envelope(tmp_path, monkeypatch, payload):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _write_corrupt_index(tmp_path, payload)
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        for method, path in [
+            ("get", "/v1/files"),
+            ("get", "/v1/files/file_corrupt"),
+            ("get", "/v1/files/file_corrupt/content"),
+            ("delete", "/v1/files/file_corrupt"),
+        ]:
+            resp = await getattr(cli, method)(path)
+            assert resp.status == 500, (method, path, resp.status, await resp.text())
+            body = await resp.json()
+            assert body["error"]["code"] == "storage_error"
+            assert body["error"]["type"]
+            assert body["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_files_delete_oserror_is_storage_error_envelope(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        resp = await cli.post("/v1/files?filename=note.txt", data=b"hello files",
+                              headers={"Content-Type": "text/plain"})
+        assert resp.status == 200
+        file_id = (await resp.json())["id"]
+        with patch.object(Path, "unlink", side_effect=OSError("disk gone")):
+            resp = await cli.delete(f"/v1/files/{file_id}")
+        assert resp.status == 500
+        body = await resp.json()
+        assert body["error"]["code"] == "storage_error"
+        assert body["error"]["type"]
+        assert body["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_files_unknown_ids_remain_404_with_empty_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        for method, path in [
+            ("get", "/v1/files/file_missing"),
+            ("get", "/v1/files/file_missing/content"),
+            ("delete", "/v1/files/file_missing"),
+        ]:
+            resp = await getattr(cli, method)(path)
+            assert resp.status == 404, (method, path)
+            assert (await resp.json())["error"]["code"] == "file_not_found"

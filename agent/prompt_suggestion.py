@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -122,10 +123,20 @@ def _backoff(agent: Any) -> _Backoff:
     return state
 
 
+def _is_han(char: str) -> bool:
+    return unicodedata.name(char, "").startswith(("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-"))
+
+
 def _taken(user_text: str, offered: str) -> bool:
-    """True when ``user_text`` starts with ``offered`` on a word boundary (accepted, maybe extended)."""
+    """Infer acceptance from an exact match or a plausible continuation of the offer."""
     text, guess = user_text.casefold(), offered.casefold()
-    return text == guess or (text.startswith(guess) and not text[len(guess)].isalnum())
+    if not text.startswith(guess):
+        return False
+    if text == guess:
+        return True
+    following = text[len(guess)]
+    # Chinese normally has no spaces between words. Keep rejecting collisions like yes/yesterday.
+    return not following.isalnum() or (bool(guess) and _is_han(guess[-1]) and _is_han(following))
 
 
 def _score_offer(state: _Backoff, messages: list[dict[str, Any]]) -> None:

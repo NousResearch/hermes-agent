@@ -558,7 +558,7 @@ def _spawn_deferred_launchd_reload(
     submit_label = f"{label}.reload.{os.getpid()}.{int(time.time())}"
     after_own_exit = (
         f"while kill -0 {gateway_pid} 2>/dev/null; do sleep 1; done; sleep 1; "  # 1s: launchd finishes an unload
-        f"if ! launchctl print {q_target} >/dev/null 2>&1; then launchctl remove {shlex.quote(submit_label)}; exit 0; fi; "
+        f"if ! launchctl list {q_label} >/dev/null 2>&1; then launchctl remove {shlex.quote(submit_label)}; exit 0; fi; "
     )
     reload_script = (
         (after_own_exit if after_exit else "sleep 2; ")

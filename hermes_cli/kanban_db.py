@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from agent.credential_values import check_attachment
 from hermes_cli.kanban_constants import (
     DEFAULT_CLAIM_TTL_SECONDS,
     VALID_BLOCK_KINDS,
@@ -1699,23 +1700,14 @@ def store_attachment_bytes(
     basename, collision-free blob under :func:`task_attachments_dir`, then the
     metadata row. Raises :class:`AttachmentTooLarge` / ``ValueError``; a blob
     whose row insert fails is removed before re-raising. Returns the new id."""
-    if max_bytes is None:
-        max_bytes = KANBAN_ATTACHMENT_MAX_BYTES
+    max_bytes = KANBAN_ATTACHMENT_MAX_BYTES if max_bytes is None else max_bytes
     if len(data) > max_bytes:
         raise AttachmentTooLarge(f"attachment exceeds {max_bytes // (1024 * 1024)} MB limit")
     safe_name = _safe_attachment_name(filename)
     dest_dir = task_attachments_dir(task_id, board=board)
+    check_attachment(data)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_path = _collision_free_path(dest_dir, safe_name)
-    # Board attachments are durable evidence read by every card reader -> scrub
-    # credential-file values on write.
-    from agent.credential_values import redact_credential_bytes as _redact_bytes
-    data = _redact_bytes(data)
-    if not isinstance(data, (bytes, bytearray)):
-        # Contract: bytes in -> bytes out. A str would otherwise fail only deep in
-        # pathlib.write_bytes ("memoryview: a bytes-like object is required, not
-        # 'str'") and take the whole attachment path down.
-        raise TypeError(f"attachment payload must be bytes, got {type(data).__name__}")
     dest_path.write_bytes(data)
     try:
         return add_attachment(
@@ -2938,16 +2930,6 @@ def _persist_scratch_completion_artifacts(
             attachment_dir.mkdir(parents=True, exist_ok=True)
             dest = _unique_attachment_path(attachment_dir, resolved_src.name, used_destinations)
             _copy_capped(resolved_src, dest, artifact)
-            # Scrub the evidence file after copying (identical content, only credential-file
-            # values replaced).
-            try:
-                from agent.credential_values import redact_credential_bytes as _redact_bytes
-                _blob = dest.read_bytes()
-                _clean = _redact_bytes(_blob)
-                if _clean != _blob:
-                    dest.write_bytes(_clean)
-            except Exception:
-                pass
         except Exception as exc:
             if dest is not None:
                 with contextlib.suppress(OSError):
@@ -2978,16 +2960,14 @@ def _discard_staged_copies(copies: Iterable[Path], attachment_dir: Path) -> None
 
 
 def _copy_capped(src: Path, dest: Path, artifact: str) -> None:
-    """Chunked copy that aborts if the file grows past the attachment cap mid-copy."""
-    with src.open("rb") as source_file, dest.open("xb") as destination_file:
-        copied = 0
-        while chunk := source_file.read(1024 * 1024):
-            copied += len(chunk)
-            if copied > KANBAN_ATTACHMENT_MAX_BYTES:
-                raise ArtifactPreservationError(
-                    f"declared scratch artifact grew beyond the size limit: {artifact}"
-                )
-            destination_file.write(chunk)
+    """Check the same capped bytes we publish, never a second read of the path."""
+    with src.open("rb") as source_file:
+        data = source_file.read(KANBAN_ATTACHMENT_MAX_BYTES + 1)
+    if len(data) > KANBAN_ATTACHMENT_MAX_BYTES:
+        raise ArtifactPreservationError(f"declared scratch artifact grew beyond the size limit: {artifact}")
+    check_attachment(data, ArtifactPreservationError)
+    with dest.open("xb") as destination_file:
+        destination_file.write(data)
 
 
 def _insert_completion_attachment(

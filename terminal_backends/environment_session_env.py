@@ -156,7 +156,7 @@ def _any_case(glob: str) -> str:
         else f"[{m[2].upper()}{m[2].lower()}]"), glob)
 
 
-def _secret_handoff_snippet(secret_fd: str, secret_names: Iterable[str], generation: str) -> str:
+def _secret_handoff_snippet(secret_fd: str, secret_names: Iterable[str] | None, generation: str) -> str:
     """Dump-subshell lines that send each secret export to fd *secret_fd* and drop it, so the
     ``export -p`` after them never puts the value in the file on disk. Each record is
     ``NAME=<declare -p NAME>\\0`` (bash's own re-readable declaration, so arrays and the
@@ -164,7 +164,8 @@ def _secret_handoff_snippet(secret_fd: str, secret_names: Iterable[str], generat
     published. The file's first line is ``__hermes_sgen=<generation>``: the backend opens the file
     the next command will source, reads that line and hands the shell the open file plus that
     dump's declarations only, so the two always come from the same dump.
-    A secret is a name the profile's ``.env``/secret sources define or the session ever held
+    With file credentials, ``None`` routes all exports to the pipe, including aliases. Otherwise
+    a secret is a name the profile's ``.env``/secret sources define or the session ever held
     (*secret_names*), a credential-shaped name (``_SECRET_SHAPED_NAME_GLOBS``, any case) or a
     URL-shaped name whose value holds ``user:pass@``. One ``compgen -X`` picks the candidates inside
     bash and every write is a builtin redirect, so the shell forks nothing per variable: the per-name
@@ -172,10 +173,12 @@ def _secret_handoff_snippet(secret_fd: str, secret_names: Iterable[str], generat
     export, which ``unset`` refuses. A failed write still drops the value and withholds the closing
     record, so the backend keeps nothing from that dump (fail closed: lost, never on disk). IFS /
     ``set -e`` are pinned: the user's command may have changed either, or shadowed a command name."""
-    names = sorted({n for n in secret_names if isinstance(n, str) and _SHELL_ENV_NAME_RE.fullmatch(n)})
+    names = sorted({n for n in secret_names or () if isinstance(n, str) and _SHELL_ENV_NAME_RE.fullmatch(n)})
     secret = "|".join((*_SECRET_SHAPED_NAME_GLOBS, *names))
     url = "|".join(_URL_SHAPED_NAME_GLOBS)
     candidates = "|".join((*map(_any_case, _CANDIDATE_NAME_GLOBS), *names))
+    if secret_names is None:  # every exported declaration travels over the in-memory channel
+        candidates = secret = "*"
     return (
         "builtin set +e; builtin trap '' PIPE; builtin shopt -s extglob; "
         "__hermes_ifs=${IFS-}; IFS=$'\\n'; __hermes_bad=; "
@@ -220,7 +223,7 @@ _EMIT_UNSET = "builtin printf 'builtin export -n %s; builtin unset %s\\n' $__her
 
 def _export_dump_excluding_session_vars(
         tmp_path: str, excluded_names: Iterable[str] = (), *, secret_fd: str = "",
-        secret_names: Iterable[str] = (), secret_gen: str = "",
+        secret_names: Iterable[str] | None = (), secret_gen: str = "",
         declared_keys: tuple[Iterable[str], Iterable[str]] | None = None) -> str:
     """Shell snippet dumping ``export -p`` to *tmp_path* minus the per-session bridged vars (see
     ``_SNAPSHOT_EXCLUDED_ENV_REGEX``) and *excluded_names*. The vars are ``unset`` in a subshell
@@ -289,7 +292,7 @@ _DROP_CONFIRMATION_ALIASES = (
 
 def _snapshot_bootstrap_script(
     *, quoted_cwd: str, quoted_snap: str, snap_tmp_template: str, excluded_names: Iterable[str], cwd_marker: str,
-    secret_fd: str = "", secret_names: Iterable[str] = (), secret_gen: str = "", secret_src: str = "",
+    secret_fd: str = "", secret_names: Iterable[str] | None = (), secret_gen: str = "", secret_src: str = "",
     secret_restore: str = "", declared_keys: tuple[Iterable[str], Iterable[str]] | None = None,
 ) -> str:
     """Login-shell bootstrap that captures env/functions/aliases into the snapshot. Atomic publish:
@@ -363,7 +366,7 @@ def _wrap_command_script(
     command: str, *, quoted_cwd: str, quoted_snap: str, snap_tmp_template: str,
     passthrough_names: Iterable[str], snapshot_ready: bool, cwd_marker: str,
     pipe_marker: str = "", persist_env: bool = True, seed_snaps: Iterable[str] = (),
-    cwd_fallback_marker: str = "", secret_fd: str = "", secret_names: Iterable[str] = (),
+    cwd_fallback_marker: str = "", secret_fd: str = "", secret_names: Iterable[str] | None = (),
     secret_gen: str = "", secret_src: str = "", secret_restore: str = "",
     declared_keys: tuple[Iterable[str], Iterable[str]] | None = None) -> str:
     """Per-command bash script: source snapshot, cd, run, re-dump env, emit CWD marker.

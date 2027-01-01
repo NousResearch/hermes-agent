@@ -1153,6 +1153,44 @@ file_read_max_chars: 30000
 
 The agent also deduplicates file reads automatically — if the same file region is read twice and the file hasn't changed, a lightweight stub is returned instead of re-sending the content. This resets on context compression so the agent can re-read files after their content is summarized away.
 
+## Credential file redaction
+
+With `security.redact_secrets` enabled (the default), Hermes registers recognized credentials
+from the active profile's `.env`, `.op.env` and `auth.json` when it loads that profile. This
+also masks a value printed on its own, without its variable name. Other profiles and the shell's
+working directory are not scanned automatically. The files are not changed and commands can
+still pass credentials through a pipe.
+
+`security.secret_file_patterns` defaults to `[]`. To include other **trusted, local** files,
+list absolute paths or `~/` paths. Only the filename can contain a glob (`*`, `?`, `[abc]`).
+Use narrow patterns: these are additional files the Hermes process reads into memory, not
+permissions for a model to read them. There is no recursive `**` or regular-expression mode.
+
+```yaml
+security:
+  secret_file_patterns:
+    - ~/.netrc
+    - ~/.pgpass
+    - ~/.git-credentials
+    - ~/.ssh/id_*
+    - ~/.aws/credentials
+    - ~/projects/example/.env
+```
+
+Restart the relevant CLI or gateway after changing the list or rotating a credential.
+Disabling `security.redact_secrets` disables file registration, not the independent protections
+for vault and external secret-source values. Supported inputs include dotenv assignments,
+credential fields in JSON, simple INI/YAML entries, npm auth tokens, netrc passwords, pgpass,
+URL passwords and private-key armor. Public certificates and ordinary metadata are not secrets.
+Use regular UTF-8 files; symlink entries, binary or unreadable files and files over 1 MiB are
+skipped. A load examines at most 128 candidate files and 4 MiB of input.
+
+This reduces accidental disclosure, not deliberate exfiltration. Values shorter than eight
+characters, transformed text, unknown formats and arbitrary fragments may not match. Short
+lowercase words and numbers match only as whole words. Output filtering is not a sandbox.
+Kanban rejects matching uploads and scratch copies rather than silently editing them; provide
+a separately redacted copy if you need to share one.
+
 ## Tool Output Truncation Limits
 
 Three related caps control how much raw output a tool can return before Hermes truncates it:

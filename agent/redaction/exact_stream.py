@@ -60,10 +60,10 @@ def _pairs(vault: Sequence[str], sources: Sequence[str]) -> list[tuple[str, str]
     return sorted(pairs, key=lambda pair: len(pair[0]), reverse=True)
 
 
-def _mask(text: str, pairs: list[tuple[str, str]]) -> str:
+def _mask(text: str, pairs: list[tuple[str, str]], left: str = "", right: str = "") -> str:
     for value, placeholder in pairs:
         if value in text:
-            text = text.replace(value, placeholder)
+            text = _sources.replace_exact(text, value, placeholder, left, right)
     return text
 
 
@@ -200,6 +200,7 @@ class ExactValueStreamScrubber:
     def __init__(self) -> None:
         self._vault_home, self._home = _scope()
         self._carry = ""
+        self._left = ""
         self._cached: _Plan | None = None
 
     def feed(self, text: str) -> str:
@@ -214,8 +215,15 @@ class ExactValueStreamScrubber:
         tail = raw[-plan.longest:]
         held = [value for first, values in plan.by_first.items() if first in tail for value in values]
         cut = _release_point(raw, held, present)
+        # A complete word at the end needs one more character to decide its right boundary.
+        for value in held:
+            if isinstance(value, _sources.FileWord) and raw.endswith(value) and cut > len(raw) - len(value):
+                cut = _masked_span_start(raw, present, len(raw) - len(value))
         self._carry = raw[cut:]
-        return _mask(raw[:cut], present)
+        output = _mask(raw[:cut], present, self._left, self._carry[:1])
+        if cut:
+            self._left = raw[cut - 1]
+        return output
 
     def _plan(self) -> _Plan:
         """The gates for the values registered now, rebuilt only when they change."""
@@ -227,7 +235,8 @@ class ExactValueStreamScrubber:
     def flush(self) -> str:
         """Everything still held back, scrubbed: the stream has ended (or is rendered now)."""
         carry, self._carry = self._carry, ""
-        return _scrub(carry, self._vault_home, self._home) if carry else ""
+        left, self._left = self._left, ""
+        return _mask(carry, _registered(self._vault_home, self._home), left) if carry else ""
 
     def held_back(self) -> str:
         """The partial value prefix still held back, without releasing it."""

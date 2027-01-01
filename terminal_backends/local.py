@@ -19,12 +19,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from agent.redact_secret_sources import file_values
 from agent.runtime_cwd import process_cwd
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import current_secret_scope, current_secret_scope_home
 from agent.terminal_env_provider import HostLaunch
 from agent.turn_lineage import mark_turn_child_env
-from hermes_constants import get_hermes_home_override, get_process_hermes_home
+from hermes_constants import get_hermes_home_override, get_process_hermes_home, hermes_home_key
 from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
@@ -1644,7 +1645,9 @@ class LocalEnvironment(HostEnvShell):
         no ``pass_fds``, so Git Bash keeps the on-disk snapshot as it was."""
         if _IS_WINDOWS or getattr(self, "_secret_handoff", None) is None:
             return {}
-        names = (*profile_secret_names(), *self._secret_handoff.names())
+        # A copied value may have any export name. Never put the secret itself in a shell
+        # pattern or argv. Use the existing private declaration pipe for the whole dump instead.
+        names = None if file_values(hermes_home_key()) else (*profile_secret_names(), *self._secret_handoff.names())
         return {"secret_fd": _secret_fd_token(self._session_id), "secret_names": names,
                 "secret_gen": _secret_gen_token(self._session_id), "secret_src": _secret_src_token(self._session_id),
                 "secret_restore": _secret_restore_token(self._session_id)}

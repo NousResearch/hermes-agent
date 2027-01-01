@@ -23,6 +23,8 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from home_retirement import on_retire
+
 REDACTED_SECRET_SOURCE_VALUE = "«redacted:secret-source»"
 
 # A bulk source also supplies ordinary config (``AWS_REGION=eu-central-1``, ``PROJECT_DIR=/srv/app``),
@@ -122,16 +124,61 @@ def _multiline_fragments(value: str) -> list[str]:
     return out
 
 
+class FileWord(str):
+    """An ordinary word or number from a password field, never an arbitrary substring."""
+
+
+def replace_exact(text: str, value: str, marker: str, left: str = "", right: str = "") -> str:
+    if not isinstance(value, FileWord):
+        return text.replace(value, marker)
+    bounded = left + text + right
+    replaced = re.sub(r"\b" + re.escape(value) + r"\b", marker, bounded)
+    return replaced[len(left):len(replaced) - len(right)]
+
+
+def publish_file_values(home: Path, values: set[str]) -> None:
+    """File parsers supply only verified credential fields, not every setting in a document."""
+    from hermes_constants import hermes_home_key
+
+    exact: set[str] = set()
+    for value in values:
+        if len(value.strip()) >= _MIN_VALUE_CHARS:
+            exact.update(_forms(value))
+    entries = tuple(FileWord(s) if len(s) <= 24 and (s.isdecimal() or (s.isalpha() and s.islower())) else s
+                    for s in sorted(exact, key=len, reverse=True))
+    key = (hermes_home_key(home), "credential-files")
+    with _LOCK:
+        if entries:
+            _VALUES_BY_HOME[key] = entries
+        else:
+            _VALUES_BY_HOME.pop(key, None)
+
+
+def _retire_files(home: str) -> None:
+    with _LOCK:
+        _VALUES_BY_HOME.pop((home, "credential-files"), None)
+
+
+on_retire(_retire_files)
+
+
+def file_values(home: str) -> tuple[str, ...]:
+    return _registered((home, "credential-files"))
+
+
+def _forms(value: str):
+    yield value
+    yield value.strip()
+    yield json.dumps(value)[1:-1]
+    yield json.dumps(value, ensure_ascii=False)[1:-1]
+    yield from _multiline_fragments(value)
+
+
 def _exact_forms(applied: _Applied) -> tuple[str, ...]:
     exact: dict[str, None] = {}
     for name, value in applied.values.items():
         if _worth_registering(name, value, applied.min_chars):
-            exact[value] = None
-            exact[value.strip()] = None  # what a shell prints after word splitting / echo
-            # How a tool that serialises its result as JSON (MCP, read_file of a .json) carries it.
-            exact[json.dumps(value)[1:-1]] = None
-            exact[json.dumps(value, ensure_ascii=False)[1:-1]] = None
-            exact.update(dict.fromkeys(_multiline_fragments(value)))
+            exact.update(dict.fromkeys(_forms(value)))
     # Longest first, so a value that is a substring of another never shadows its superstring.
     return tuple(sorted(exact, key=len, reverse=True))
 
@@ -187,5 +234,5 @@ def redact_secret_source_values(text: str) -> str:
 
     for value in secret_source_values(hermes_home_key()):
         if value in text:
-            text = text.replace(value, REDACTED_SECRET_SOURCE_VALUE)
+            text = replace_exact(text, value, REDACTED_SECRET_SOURCE_VALUE)
     return text

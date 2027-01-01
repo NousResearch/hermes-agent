@@ -402,28 +402,6 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         values would drop the user's exports from every later command."""
         return {}
 
-    # The shell snapshot is rewritten on EVERY command (``export -p`` in the wrapper), which
-    # puts credential values back into cleartext. Scrub it after each run. Later commands still
-    # get the values through the terminal process environment, not through the snapshot file.
-    def _redact_snapshot_file(self) -> None:
-        """Replace credential-file values in the shell snapshots with the placeholder (idempotent)."""
-        try:
-            from agent.credential_values import redact_credential_values
-            paths = list(self._shell_state_paths())
-            for snap in paths:
-                if not os.path.exists(snap):
-                    continue
-                with open(snap, encoding="utf-8", errors="replace") as _fh:
-                    _body = _fh.read()
-                _clean = redact_credential_values(_body)
-                if _clean != _body:
-                    _tmp = snap + ".redact-tmp"
-                    with open(_tmp, "w", encoding="utf-8") as _fh:
-                        _fh.write(_clean)
-                    os.replace(_tmp, snap)
-        except Exception:
-            logger.debug("Snapshot-Redaktion fehlgeschlagen", exc_info=True)
-
     def _snapshot_write_path(self, login: bool) -> str:
         """The snapshot file the script being spawned writes: the bootstrap always writes the
         environment's own; a wrapped command writes its task's (``_shell_state_paths``)."""
@@ -459,11 +437,6 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 raise RuntimeError(f"snapshot bootstrap failed with exit code {result.get('returncode')}")
             self._snapshot_ready = True
             self._update_cwd(result)
-            # The shell snapshot is a ``declare -x`` dump of the login environment and carries
-            # credential values in cleartext. It is sourced, not read -> scrub its content after
-            # writing. Commands that need a value still get it from the environment or the
-            # credential file itself.
-            self._redact_snapshot_file()
             logger.info("Session snapshot created (session=%s, cwd=%s)", self._session_id, self.cwd)
         except Exception as exc:
             self._snapshot_ready = False
@@ -905,9 +878,6 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             result = bounded.value
         # Housekeeping from "/" (the background poller) or a one-off workdir must not move the session.
         self._update_cwd(result, move_session=moves_session)
-        # Scrub the snapshot after the command (see _redact_snapshot_file) — otherwise the
-        # value is back in the file after the next command.
-        self._redact_snapshot_file()
         used = output_holder[0].control_value if output_holder else None
         if allow_cwd_fallback and not used and (split := _split_cwd_fallback(result.get("output", ""), self._cwd_fallback_marker)):
             used, result["output"] = split  # login-shell noise printed ahead of the wrapper's line

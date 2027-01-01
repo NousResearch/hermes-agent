@@ -1674,15 +1674,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Answers inside these blocks are the proxy's sentinels, not internal hosts, so the guard
         # dials them instead of rejecting them as private. Empty = normal private-address verdict.
         "fake_ip_ranges": [],
-        "redact_secrets": True,
+        "redact_secrets": True, "secret_file_patterns": [],
         "redact_phone_numbers": True,  # false: E.164 numbers shown in replies/chat only, never other secrets
-        # Exact-value redaction of credentials held in credential files on disk (Hermes/profile .env,
-        # auth.json, ~/.netrc, ~/.pgpass, ~/.git-credentials, ~/.ssh keys, ~/.aws|.kube|.docker|.config/gh,
-        # project .env): the value never reaches tool output, logs or chat, while shell commands can
-        # still use the file (it is untouched). Extra path globs (fnmatch, ~/** allowed) or "regex:..."
-        # extend the built-in list from agent.file_safety; the built-in rules always apply.
-        "redact_secret_files": True,
-        "secret_file_patterns": [],
         # Ack for unattended model overrides on a vendor-trains-on-prompts tier (startup still warns).
         "allow_data_training_tiers_noninteractive": False,
         # Human-approval presentation transport. "builtin" = CLI/TUI/gateway/ACP surfaces; a plugin

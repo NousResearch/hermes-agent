@@ -89,6 +89,7 @@ _RELEASED_BRIDGE_CLAIMS_BY_HOME: dict[str, dict[str, tuple[str, str]]] = {}
 # several hot modules, so without this the Bitwarden status line prints 3-5x per startup and the config
 # re-parse + ASCII sweep re-run each time (Bitwarden's own cache only saves the network call).
 _APPLIED_HOMES: set[str] = set()
+_FILE_REDACTION_HOMES: set[str] = set()
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 # One hydration lock per canonical home: concurrent callers for one home still fetch once, while a slow
 # pull for one home never blocks another home's hydration (#152902).
@@ -374,6 +375,8 @@ def _hydrate_profile_secret_sources(home: Path, home_key: str):
         cfg = _load_secrets_config(home)
     except Exception:
         return {}
+    if not _home_runs_elsewhere(home):
+        _refresh_file_redaction(home)
     if not cfg:  # removed: its earlier values are no longer applied, so stop masking them
         from agent.redact_secret_sources import publish_secret_source_values
 
@@ -468,6 +471,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         with _SECRET_SOURCE_RECORD_LOCK:
             _GLOBAL_GENERATION[0] += 1
             _APPLIED_HOMES.clear()
+            _FILE_REDACTION_HOMES.clear()
             _SECRET_SOURCE_VALUES_BY_HOME.clear()
             _SECRET_SOURCE_RESTORE_BY_HOME.clear()
         _SECRET_SOURCE_WRITES_BY_HOME.clear()
@@ -478,6 +482,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
     with _SECRET_SOURCE_RECORD_LOCK:
         _HOME_GENERATIONS[home_key] = _HOME_GENERATIONS.get(home_key, 0) + 1
         _APPLIED_HOMES.discard(home_key)
+        _FILE_REDACTION_HOMES.discard(home_key)
         _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
         _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
 
@@ -1275,6 +1280,7 @@ def load_hermes_dotenv(
     # updater process or the self-lock preflight will recreate the marker and exit 2 again. Dotenv and
     # managed env still load in both cases; only external source resolution is unnecessary for the updater.
     if load_external_secrets and not elsewhere and not _early_recovery._should_skip_external_secret_sources():
+        _refresh_file_redaction(home_path, launch=True)
         _apply_external_secret_sources(home_path)
     _apply_managed_env(load_pass=load_pass)
 
@@ -1463,6 +1469,27 @@ def _publish_staged_env(staged: dict, environ_before: dict) -> None:
         if environ_before.get(name) != value:
             os.environ[name] = value
             _release_bridge_claim(name)
+
+
+def _refresh_file_redaction(home: Path, *, launch: bool = False) -> None:
+    from agent.credential_values import collect
+    from agent.redact_secret_sources import publish_file_values
+
+    key = hermes_home_key(home)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if not launch and key in _FILE_REDACTION_HOMES:
+            return
+        generation = _generation(key)
+    try:
+        values = collect(home, launch=launch)
+    except (OSError, ValueError, TypeError):
+        # Never include parser exceptions: they may contain credential text.
+        logger.warning("Cannot refresh credential file redaction; keeping the last snapshot")
+        return
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if generation == _generation(key):
+            publish_file_values(home, values)
+            _FILE_REDACTION_HOMES.add(key)
 
 
 def _apply_external_secret_sources(home_path: Path) -> None:

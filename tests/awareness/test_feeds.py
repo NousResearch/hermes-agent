@@ -243,7 +243,16 @@ def test_slack_reads_a_whole_backlog_over_several_checks():
     (["mx.google.com; spf=pass smtp.mailfrom=a.example; dmarc=pass (p=REJECT) header.from=bank.example"], "verified bank.example"),
     (["mx.google.com; dmarc=fail (p=NONE) header.from=bank.example", "mx.google.com; dmarc=pass header.from=bank.example"],
      "failed: may be forged"),
-    (["mx.evil.example; dmarc=pass header.from=bank.example"], "not checked"), ([], "not checked")])
+    (["mx.evil.example; dmarc=pass header.from=bank.example"], "not checked"), ([], "not checked"),
+    # Google repeats the sender's own text in the SPF and DKIM parts.
+    *(([f"mx.google.com; {echo}; dmarc=fail (p=REJECT) header.from=bank.example"], "failed: may be forged") for echo in (
+        "spf=pass smtp.mailfrom=dmarc=pass@evil.example", "dkim=pass header.i=@evil.example header.s=dmarc=pass",
+        "spf=pass (domain of x (y); dmarc=pass header.from=bank.example) smtp.mailfrom=evil.example",
+        'spf=pass smtp.mailfrom="a; dmarc=pass header.from=bank.example"@evil.example')),
+    (["mx.google.com; spf=pass (domain of a); dmarc=pass header.from=bank.example (@evil.example permitted)"
+      " smtp.mailfrom=a); dmarc=pass header.from=bank.example (@evil.example"], "not checked"),
+    (["mx.google.com; spf=none; dmarc=temperror header.from=bank.example"], "not checked")])
 def test_only_googles_own_result_verifies_a_sender(lines, expected):
     """Anyone can put an Authentication-Results line in a mail; Google adds its own above them."""
-    assert feeds._sender_check([{"name": "Authentication-Results", "value": line} for line in lines]) == expected
+    headers = [{"name": "Authentication-Results", "value": line} for line in lines]
+    assert feeds.sender_check({"payload": {"headers": headers}}) == expected

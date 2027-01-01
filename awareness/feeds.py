@@ -170,19 +170,36 @@ def _user_wrote_in(read: Reader, thread_id: str) -> bool:
     return any("SENT" in (message.get("labelIds") or ()) for message in _list(thread.get("messages")))
 
 
-_GOOGLE_RESULT = re.compile(r"^\s*mx\.google\.com;.*?\bdmarc=(\w+)([^;]*)", re.IGNORECASE | re.DOTALL)
+_RESULT_CHARS = 4000
+_DMARC = re.compile(r"\s*dmarc=(\w+)", re.IGNORECASE)
 _DOMAIN = re.compile(r"\bheader\.from=([\w.-]+)", re.IGNORECASE)
 
 
-def _sender_check(headers: list[dict[str, Any]]) -> str:
+def _clauses(result: str) -> list[str]:
+    """An Authentication-Results value split at ``;``, without quoted text and comments: Google repeats the sender's
+    own words there. Empty when they cannot be told apart."""
+    result = re.sub(r'"[^"]*"', "", re.sub(r"\\.", "", result)) if len(result) <= _RESULT_CHARS else "("
+    left = 1
+    while left:  # innermost first, so nested comments go too
+        result, left = re.subn(r"\([^()]*\)", " ", result)
+    return [] if re.search(r'["()]', result) else result.split(";")
+
+
+def sender_check(mail: Mapping[str, Any]) -> str:
     """Google's own DMARC result. Google writes it above everything the sender sent, so only the first line counts:
-    a sender can add more, also in Google's name. No result is never a pass."""
-    first = next((str(h.get("value", "")) for h in headers if str(h.get("name", "")).lower() == "authentication-results"), "")
-    found = _GOOGLE_RESULT.search(first)
-    if not found:
+    a sender can add more, also in Google's name. No clear result is never a pass."""
+    first = next((str(h.get("value", "")) for h in _list(_dict(mail.get("payload")).get("headers"))
+                  if str(h.get("name", "")).lower() == "authentication-results"), "")
+    server, *clauses = _clauses(first) or [""]
+    if server.strip().lower() != "mx.google.com":
         return "not checked"
-    domain = _DOMAIN.search(found[2])
-    return f"verified {domain[1] if domain else ''}".strip() if found[1].lower() == "pass" else "failed: may be forged"
+    results = [(found[1].lower(), clause) for clause in clauses if (found := _DMARC.match(clause))]
+    if any(result == "fail" for result, _ in results):
+        return "failed: may be forged"
+    if first.lower().count("dmarc=") != 1 or not results or results[0][0] != "pass":  # twice: one is the sender's text
+        return "not checked"
+    domain = _DOMAIN.search(results[0][1])
+    return f"verified {domain[1] if domain else ''}".strip()
 
 
 def _mail(read: Reader, message_id: str, mail: Mapping[str, Any]) -> Item:
@@ -203,7 +220,7 @@ def _mail(read: Reader, message_id: str, mail: Mapping[str, Any]) -> Item:
         return Item(message_id, {}, skip="sign-in code")
     return Item(message_id, {
         "from": sender[:200],
-        "sender_check": _sender_check(_list(_dict(mail.get("payload")).get("headers"))),
+        "sender_check": sender_check(mail),
         "subject": subject, "text": text}, at=_epoch(mail.get("internalDate") or mail.get("messageTimestamp")))
 
 

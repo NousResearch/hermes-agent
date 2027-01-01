@@ -274,6 +274,14 @@ def drop_trigger(trigger_id: str) -> None:
         conn.execute("DELETE FROM triggers WHERE id=?", (trigger_id,))
 
 
+def note_sender(item: Mapping[str, Any]) -> None:
+    """Keep what *item*'s summary and ``data_use`` became once its sender was checked."""
+    with _write() as conn:
+        conn.execute("UPDATE items SET summary=?, data_use=? WHERE account=? AND item_id=?",
+                     (json.dumps(item["summary"], ensure_ascii=False), json.dumps(sorted(item["data_use"])),
+                      item["account"], item["item_id"]))
+
+
 def save_asked(rows: Iterable[tuple[str, str, str, str, Mapping[str, str], Iterable[str], float]]) -> None:
     """``(chat, id, app, what the user asked, summary, data_use, when)`` each; one that is here already stays."""
     now = time.time()

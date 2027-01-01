@@ -54,7 +54,7 @@ If your Nous account has app events, turning an account on also asks the app to 
 
 While reports arrive, Gmail and Google Calendar are checked only about once an hour, as a safety net. If a change was not reported, or there are no app events for your account, Hermes goes back to checking every 5 minutes. Slack keeps its 5-minute check, because only direct messages are reported. Turning the account off also removes the reports Hermes asked for, and no others.
 
-You can also ask for one thing in a chat, such as "tell me when a Linear issue is assigned to me". Hermes always tells you about those, in that chat if it is on a messaging app, otherwise in your Inbox. They wait until quiet hours end unless what you asked for says it is urgent, and they do not count toward the daily limit.
+You can also ask for one thing in a chat, such as "tell me when a Linear issue is assigned to me". Hermes always tells you about those, in that chat if it is on a messaging app, otherwise in your Inbox. They wait until quiet hours end unless what you asked for says it is urgent, and they do not count toward the daily limit. For a mail, Hermes also looks up Google's own check of the sender. If that did not pass or could not be read, and the mail asks for money, a password or a code, the message says that the sender could not be confirmed.
 
 ## Which model reads your items
 

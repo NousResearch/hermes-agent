@@ -13,6 +13,7 @@ from awareness import asked, consent, sort, store, triggers
 from cron.builtin import builtin_turn_fields
 from gateway.app_events import AppEvent, AppItems, AppNotice, AppTrigger, take_app_items
 from hermes_cli.config import load_config, save_config
+from tools.connectors import app_triggers
 
 GMAIL = "gmail@ca_1"
 
@@ -113,3 +114,29 @@ def test_what_the_user_asked_for_is_told_in_that_chat(watched, monkeypatch):
     assert json.loads(gate) == {"wakeAgent": True} and group["asked"] == "Invoices"
     assert [e.get("subject") for e in group["events"]] == ["secret 1", None] and "C1" in group["events"][1]["details"]
     assert asked.run_data_use("e1") == {"no_training"}
+
+
+def test_a_mail_from_a_chat_trigger_shows_googles_own_check_of_its_sender(watched, monkeypatch):
+    """The event comes without headers, so the full one is read. Whatever goes wrong, nobody is called verified."""
+    forged = [{"name": "Authentication-Results", "value": "mx.google.com; dmarc=fail (p=REJECT) header.from=bank.example"},
+              {"name": "Authentication-Results", "value": "mx.google.com; dmarc=pass header.from=bank.example"}]
+    passed = [{"name": "Authentication-Results", "value": "mx.google.com; dmarc=pass header.from=acme.example"}]
+    full = {"m1": ("m1", forged), "m2": ("m2", passed), "m3": ("another mail that names m3", passed)}
+
+    def run_remote(planned, *_args, **_kwargs):
+        arguments = planned[0].arguments
+        assert (arguments["action"], arguments["id"], arguments["events"]["full"]) == ("read", "atrg_user", True)
+        if (found := full.get(arguments["events"]["contains"])) is None:
+            return [{"error": {"code": "RATE_LIMITED", "message": "Later."}}]
+        past = {"event": {"message_id": found[0], "payload": {"headers": found[1]}}, "left_out": []}
+        return [{"response": {"id": "atrg_user", "events": [past]}, "data_use": ["zero_retention"]}]
+
+    monkeypatch.setattr(app_triggers, "run_remote", run_remote)
+    assert take(*(event(number, what="Mail", trigger="atrg_user") for number in (1, 2, 3, 4)))
+    job = next(job for job in consent.jobs.load_jobs() if job["builtin"] == asked.BUILTIN)
+    for _ in range(2):  # the owner of the same run asks again: the same answer
+        [group] = json.loads(asked.run_check({**job, "execution_id": "e1"}).rpartition("\n")[0])
+        assert {e["subject"]: e["sender_check"] for e in group["events"]} == {
+            "secret 1": "failed: may be forged", "secret 2": "verified acme.example",
+            "secret 3": "not checked", "secret 4": "not checked"}
+    assert asked.run_data_use("e1") == {"no_training", "zero_retention"}

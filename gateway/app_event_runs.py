@@ -67,4 +67,4 @@ def _run_now(runner: GatewayRunner, loop: asyncio.AbstractEventLoop, home: Path,
         job = jobs.get_job(job_id)
         if job is None or not jobs.is_job_runnable(job) or check_paused("app-events", logger):
             return True
-    return bool(cron_run_now_verb(runner, loop)({"job_id": job_id, "home": str(home)}).get("claimed"))
+    return bool(cron_run_now_verb(runner, loop)({"job_id": job_id, "home": str(home)})["body"].get("claimed"))

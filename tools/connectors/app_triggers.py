@@ -109,7 +109,22 @@ def remove_trigger(id: str) -> None:
             raise
 
 
+def read_event(id: str, contains: str) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """The newest event of trigger *id* whose content has *contains*, with the fields that were left out when it was
+    delivered, and the ``data_use`` it came with. Empty when there is none or it is too big for one answer."""
+    entry = _call(action="read", id=id, events={"contains": contains, "full": True})
+    try:
+        event = dict(entry["response"]["events"][0]["event"]) if entry["response"]["events"] else {}
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise _unreadable() from exc
+    return event, tuple(entry.get("data_use") or ())
+
+
 def _manage(**arguments: Any) -> Any:
+    return _call(**arguments)["response"]
+
+
+def _call(**arguments: Any) -> dict[str, Any]:
     planned = partition_calls([{"name": _MANAGE, "arguments": arguments}]).remote
     with scoped_session_key(""):
         [entry] = run_remote(planned, None, availability=None, client_factory=None)
@@ -118,7 +133,7 @@ def _manage(**arguments: Any) -> Any:
     answer = entry["response"]
     if isinstance(answer, dict) and answer.get("saved") is False:
         raise TriggerError("NOT_SAVED", answer["error"], answer)
-    return answer
+    return entry
 
 
 def _unreadable() -> TriggerError:

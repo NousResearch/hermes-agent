@@ -65,6 +65,7 @@ class _Batch:
         if row is None and event.trigger.what != triggers.WHAT:
             self.asked.append(self._told(event.session_key, event.event_id or event.id, event.app, event.trigger.what, {
                 "account": event.account, **short(event.event), "trigger_id": event.trigger.id,
+                **({"message_id": str(event.event.get("message_id") or event.item)} if event.app == "gmail" else {}),
                 "could_not_check": ", ".join(part.field for part in event.not_checked)}, event.data_use, event.at))
             return
         # Not one this home kept: a write that was cut off. Reading too many accounts does no harm.

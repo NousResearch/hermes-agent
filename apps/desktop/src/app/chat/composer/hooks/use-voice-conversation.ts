@@ -1342,6 +1342,12 @@ export function useVoiceConversation({
       silenceMs: () => (mutedRef.current ? 0 : (bargeTakeRef.current?.holdMs() ?? $voiceSilenceMs.get())),
       // The mic heard the user over the reply: mute it now, ahead of the barge-in confirming.
       silencePlayback: silenced => silenceVoicePlayback(silenced),
+      onCaptureLevel: level => {
+        // Clear the waveform even if the window was hidden when capture ended.
+        if (level === 0 || document.visibilityState === 'visible') {
+          levelStore.set(level)
+        }
+      },
       onSpeech: duringPlayback => {
         cutReply(doubtRef.current?.spoken ?? replyHeard(duringPlayback))
         doubtRef.current = null
@@ -1393,7 +1399,7 @@ export function useVoiceConversation({
         }
       }
     })
-  }, [cutReply, listener, onTranscribeAudio, pendingResponse, submitCapturedUtterance])
+  }, [cutReply, levelStore, listener, onTranscribeAudio, pendingResponse, submitCapturedUtterance])
 
   const reopenMicRef = useRef<() => Promise<void>>(async () => undefined)
 

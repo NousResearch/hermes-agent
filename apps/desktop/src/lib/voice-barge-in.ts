@@ -85,6 +85,8 @@ export const DOUBT_SOUND_MS = 800
 export interface BargeMonitorCallbacks {
   /** Cut playback / interrupt now; the flag describes capture, not delivery time. */
   onSpeech: (duringPlayback: boolean) => void
+  /** Mic levels during a confirmed interruption only, reset to zero when capture ends. */
+  onCaptureLevel?: (level: number) => void
   /**
    * The interrupting utterance, complete from its first syllable (pre-roll
    * included), delivered once the user goes quiet. `null` when capture was
@@ -142,6 +144,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
   const { floorMultiplier, playbackMinTrigger } = bargeInTriggerLevels(callbacks.thresholdMultiplier)
   const shared = callbacks.mic ?? null
   let disposed = false
+  let tripped = false
   let stream: MediaStream | null = null
   let context: AudioContext | null = null
   let stopShared: (() => void) | null = null
@@ -154,6 +157,10 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
   let doubt: null | { at: number; heardAt: number; quietSince: null | number; speechMs: number } = null
 
   const cleanup = () => {
+    if (tripped && !disposed) {
+      callbacks.onCaptureLevel?.(0)
+    }
+
     disposed = true
 
     if (doubt) {
@@ -327,7 +334,6 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
       let lastPlayingAt = 0
       let playbackStoppedAt = -Infinity
       let graceUntil = 0
-      let tripped = false
       let trippedAt = 0
       let quietSince: number | null = null
 
@@ -413,6 +419,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
       }
 
       const captureLevel = (level: number, now: number, isCurrent: boolean) => {
+        callbacks.onCaptureLevel?.(level)
         // Playback/generation was already cut; silence ends the captured turn.
         if (level >= MIN_TRIGGER_LEVEL) {
           quietSince = null

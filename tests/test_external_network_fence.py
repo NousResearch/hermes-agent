@@ -6,6 +6,7 @@ guest on every CI run. Every other live host had the same shape: building an age
 OpenRouter / models.dev / model-catalog metadata, and verdicts followed whatever came back.
 """
 
+import http.server
 import socket
 
 import pytest
@@ -55,3 +56,11 @@ def _lookup_outside_any_test():
 
 def test_lookups_outside_a_test_are_fenced_too(_lookup_outside_any_test):
     assert "test fence" in _lookup_outside_any_test
+
+
+def test_reverse_lookups_never_ask_the_hosts_resolver():
+    """``HTTPServer`` names its bind address while binding; a broken resolver hung every such test."""
+    with http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler) as server:
+        assert server.server_name == "localhost"
+    with pytest.raises(socket.herror, match="test fence"):
+        socket.gethostbyaddr("192.0.2.1")

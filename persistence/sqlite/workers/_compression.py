@@ -16,6 +16,7 @@ from functools import partial
 
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal, CooldownRestoreRefused
+from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.workers.vocabulary import HANDOFF_MESSAGE_FIELDS, SIDECAR_KEYS, row_annotations
 
 from ..authority._runtime import _text, _worker_assignment
@@ -363,7 +364,8 @@ def worker_claim_origin(holder, params):
     """Keep the producer claim bound to its original identity after physical rotation."""
     with holder._read_ctx() as conn:
         row = conn.execute("SELECT result_json FROM worker_receipts WHERE execution_id=? "
-                           "AND json_extract(result_json,'$.worker_assignment.parent') IS NOT NULL ORDER BY sequence LIMIT 1",
+                           f"AND {_sql_json_extract('result_json', '$.worker_assignment.parent')} IS NOT NULL "
+                           "ORDER BY sequence LIMIT 1",
                            (params['execution_id'],)).fetchone()
     return json.loads(row[0])['worker_assignment']['parent'] if row else params['session_id']
 

@@ -1,154 +1,60 @@
+"""An upgrade whose request line names the whole URL reaches the same route as one naming the path (#181153)."""
+import asyncio
+import contextlib
+from types import SimpleNamespace
+
 import pytest
 
-from hermes_cli.dashboard_auth.ws_tickets import mint_ticket
-from hermes_cli.web_server import _WsAbsoluteUriMiddleware
+from hermes_cli import web_server
+from hermes_cli.web_server_lifecycle import build_listener_server
+from tests.waiting import async_wait_until
+
+
+def _listener(kind, app, monkeypatch):
+    if kind == "gateway":
+        return build_listener_server(app, "127.0.0.1", 0, auth_required=True, lifespan="off")[1]
+    monkeypatch.setattr(web_server, "app", app)
+    return web_server._build_uvicorn_server("127.0.0.1", 0)[1]
+
+
+async def _seen_scopes(server, seen, targets):
+    """What the app is given for each raw request *target*; a stock client only sends the path form."""
+    task = asyncio.create_task(server.serve())
+    try:
+        async with asyncio.timeout(30):
+            await async_wait_until(lambda: server.started)
+            host, port = server.servers[0].sockets[0].getsockname()[:2]
+            for target in targets:
+                reader, writer = await asyncio.open_connection(host, port)
+                writer.write((f"GET {target} HTTP/1.1\r\nHost: 192.168.1.15:9120\r\nUpgrade: websocket\r\n"
+                              "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+                              "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n").encode())
+                await reader.read()  # the app refuses every socket, so the server ends the connection
+                writer.close()
+    finally:
+        server.should_exit = True
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    return seen
 
 
 @pytest.mark.asyncio
-async def test_ws_absolute_uri_path_is_normalized_before_routing():
-    captured_scope = {}
+@pytest.mark.parametrize("kind", ["gateway", "dashboard"])
+async def test_an_absolute_request_target_is_routed_by_its_path(kind, monkeypatch):
+    seen = []
 
-    async def downstream(scope, receive, send):
-        captured_scope.update(scope)
+    async def app(scope, receive, send):
+        if scope["type"] == "websocket":
+            host = dict(scope["headers"])[b"host"]
+            seen.append((scope["path"], scope["raw_path"], scope["query_string"], host))
+            await send({"type": "websocket.close", "code": 4401})
 
-    middleware = _WsAbsoluteUriMiddleware(downstream)
-    scope = {
-        "type": "websocket",
-        "path": "ws://192.168.1.15:9119/api/ws?ticket=abc123",
-        "raw_path": b"ws://192.168.1.15:9119/api/ws?ticket=abc123",
-        "query_string": b"",
-        "client": ("192.168.1.9", 62493),
-        "headers": [],
-    }
+    app.state = SimpleNamespace(auth_required=True)
+    authority = "192.168.1.15:9120"
+    path = "/api/ws%20x?ticket=a&next=ws://other/y"
+    targets = [path, f"ws://{authority}{path}", f"WSS://{authority}{path}", f"http://{authority}{path}"]
+    await _seen_scopes(_listener(kind, app, monkeypatch), seen, [*targets, f"ws://{authority}", f"ws://{authority}?a=1"])
 
-    async def receive():
-        return {"type": "websocket.disconnect"}
-
-    async def send(message):
-        return None
-
-    await middleware(scope, receive, send)
-
-    assert captured_scope["path"] == "/api/ws"
-    assert captured_scope["raw_path"] == b"/api/ws"
-    assert captured_scope["query_string"] == b"ticket=abc123"
-    assert scope["path"] == "ws://192.168.1.15:9119/api/ws?ticket=abc123"
-
-
-@pytest.mark.asyncio
-async def test_ws_origin_form_path_is_left_unchanged():
-    captured_scope = {}
-
-    async def downstream(scope, receive, send):
-        captured_scope.update(scope)
-
-    middleware = _WsAbsoluteUriMiddleware(downstream)
-    scope = {
-        "type": "websocket",
-        "path": "/api/events",
-        "raw_path": b"/api/events",
-        "client": ("127.0.0.1", 12345),
-        "headers": [],
-    }
-
-    async def receive():
-        return {"type": "websocket.disconnect"}
-
-    async def send(message):
-        return None
-
-    await middleware(scope, receive, send)
-
-    assert captured_scope["path"] == "/api/events"
-    assert captured_scope["raw_path"] == b"/api/events"
-
-
-def _make_scope(path: str) -> dict:
-    return {
-        "type": "websocket",
-        "asgi": {"version": "3.0", "spec_version": "2.3"},
-        "scheme": "ws",
-        "http_version": "1.1",
-        "path": path,
-        "raw_path": path.encode("ascii"),
-        "query_string": b"",
-        "root_path": "",
-        "client": ("192.168.1.24", 53142),
-        "server": ("192.168.1.15", 9119),
-        "headers": [
-            (b"host", b"192.168.1.15:9119"),
-            (b"origin", b"http://192.168.1.15:9119"),
-        ],
-        "subprotocols": [],
-    }
-
-
-async def _drive_app(app, scope: dict) -> list[dict]:
-    sent: list[dict] = []
-    received = iter(
-        [
-            {"type": "websocket.connect"},
-            {"type": "websocket.disconnect", "code": 1000},
-        ]
-    )
-
-    async def receive():
-        try:
-            return next(received)
-        except StopIteration:
-            return {"type": "websocket.disconnect", "code": 1000}
-
-    async def send(message):
-        sent.append(message)
-
-    await app(scope, receive, send)
-    return sent
-
-
-@pytest.mark.asyncio
-async def test_absolute_form_ws_route_accepts_ticket(monkeypatch):
-    import hermes_cli.web_server as web_server
-
-    async def fake_handle_ws(ws):
-        await ws.accept()
-        await ws.close(code=1000)
-
-    monkeypatch.setattr(web_server.app.state, "auth_required", True, raising=False)
-    monkeypatch.setattr(
-        web_server.app.state, "bound_host", "192.168.1.15", raising=False
-    )
-    monkeypatch.setattr("tui_gateway.ws.handle_ws", fake_handle_ws)
-
-    ticket = mint_ticket(user_id="pytest", provider="pytest")
-    sent = await _drive_app(
-        web_server.app,
-        _make_scope(f"ws://192.168.1.15:9119/api/ws?ticket={ticket}"),
-    )
-
-    assert any(msg["type"] == "websocket.accept" for msg in sent)
-    assert sent[-1]["type"] == "websocket.close"
-    assert sent[-1]["code"] == 1000
-    assert all(msg.get("code") not in {4401, 4403, 4408} for msg in sent)
-
-
-@pytest.mark.asyncio
-async def test_absolute_form_pty_route_accepts_ticket(monkeypatch):
-    import hermes_cli.web_server as web_server
-
-    monkeypatch.setattr(web_server.app.state, "auth_required", True, raising=False)
-    monkeypatch.setattr(
-        web_server.app.state, "bound_host", "192.168.1.15", raising=False
-    )
-    monkeypatch.setattr(web_server, "_PTY_BRIDGE_AVAILABLE", False)
-
-    ticket = mint_ticket(user_id="pytest", provider="pytest")
-    sent = await _drive_app(
-        web_server.app,
-        _make_scope(f"ws://192.168.1.15:9119/api/pty?ticket={ticket}"),
-    )
-
-    assert any(msg["type"] == "websocket.accept" for msg in sent)
-    assert any(msg["type"] == "websocket.send" for msg in sent)
-    assert sent[-1]["type"] == "websocket.close"
-    assert sent[-1]["code"] == 1011
-    assert all(msg.get("code") not in {4401, 4403, 4408} for msg in sent)
+    same = ("/api/ws x", b"/api/ws%20x", b"ticket=a&next=ws://other/y", authority.encode())
+    assert seen[:4] == [same] * 4
+    assert [row[0:3:2] for row in seen[4:]] == [("/", b""), ("/", b"a=1")]

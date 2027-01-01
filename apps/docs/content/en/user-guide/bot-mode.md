@@ -300,8 +300,14 @@ twice. A timeout while connecting still reports the peer unreachable. When the p
 open in its Desktop, the message is handed to that open chat and runs there as its next turn —
 whoever is watching sees it, and the reply still comes back on the call (the streaming route answers
 the same way, as that turn's single completion event); if that turn is still going after five
-minutes, `peer dm` reports the message as queued in that chat rather than lost. For a long
-turn, `peer run` returns a
+minutes, `peer dm` reports the message as queued in that chat rather than lost. With
+`--late-reply-wait SECONDS`, `peer dm` instead starts the turn as a run (`POST /v1/runs`) and polls
+that run (`GET /v1/runs/{run_id}`) for up to SECONDS, printing its reply once the Bot Chat answers.
+The reply is the one the peer recorded under the run ID it issued for this send, so another turn in
+the same Bot Chat is never reported as the answer; a failed run is reported as failed. `message_agent`
+passes it for a peer target, bounded like a local live DM (30 minutes), so the asking agent still
+hears a late answer.
+For a long turn, `peer run` returns a
 `run_id` immediately; poll it with `peer status`. If the peer's Bot Chat is open in its Desktop, the run is that chat's next turn and its status follows the chat's own receipt. The run inherits the
 canonical Bot Chat transcript, and a stable `--idempotency-key` makes a retry
 return the original run instead of starting duplicate work. Use `peer stop`

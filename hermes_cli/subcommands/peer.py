@@ -16,6 +16,7 @@ import http.client
 import json
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +37,10 @@ _UNKNOWN_PROFILE_ERROR = "Unknown or unconfigured profile"
 # One synchronous agent turn can legitimately take minutes.
 DM_TIMEOUT_S = 600
 LIST_TIMEOUT_S = 30
+# ``dm --late-reply-wait``: the run's status is polled first after this many seconds, then at twice
+# the previous interval, never more than ``_LATE_REPLY_POLL_S`` apart.
+_LATE_REPLY_FIRST_POLL_S = 0.25
+_LATE_REPLY_POLL_S = 15
 
 
 def _peer_key_env(name: str) -> str:
@@ -406,7 +411,93 @@ def _peer_run(args, message: str, peer_name: str, profile: str | None, base: str
         f"idempotency_key: {idempotency_key}"])
 
 
-def _peer_dm(args, message: str, peer_name: str, profile: str | None, base: str, key: str) -> int:
+def _final_reply(text: str) -> str:
+    """A peer turn's answer as the sender sees it. A successful bare silence marker is a delivery
+    decision, not a message: the turn stays in the peer's own transcript, the sending agent never
+    sees NO_REPLY/[SILENT] as a real reply. Same rule as the gateway's live Bot Chat completion, the
+    Desktop bot_relay.deliver RPC and the one-shot local `hermes chat -Q` transport
+    (bots/dm_delivery.py)."""
+    from gateway.response_filters import is_intentional_silence_response, strip_trailing_silence_marker
+    return "" if is_intentional_silence_response(text) else strip_trailing_silence_marker(text)
+
+
+def _run_status(base: str, key: str, run_id: str, timeout: float) -> dict | None:
+    """``GET /v1/runs/{run_id}``; None unless the status names ``run_id``. The run ID is the only
+    thing tying a reply to the send that started it, so a status for any other run is not ours."""
+    status = _request(f"{base}/v1/runs/{urllib.parse.quote(run_id, safe='')}", key,
+                      timeout=max(1, int(min(timeout, LIST_TIMEOUT_S))))
+    return status if str(status.get("run_id") or "") == run_id else None
+
+
+def _peer_dm_awaited(args, message: str, peer_name: str, profile: str | None, base: str, key: str,
+                     wait_s: float) -> int:
+    """``dm --late-reply-wait``: start the turn with ``POST /v1/runs`` into the peer's Bot Chat and
+    poll ``GET /v1/runs/{run_id}`` until it ends or ``wait_s`` passes after the peer admitted it.
+
+    The peer issues the run ID and drives that run from the Bot Chat turn's own receipt (also when a
+    Desktop holds the chat live), so the reply printed is the one recorded for this send. Nothing is
+    read from the shared transcript: another turn in the same Bot Chat (an identical resend, a DM
+    with the same opening, the owner typing mid-turn) is a different run and is never taken for this
+    one's answer. A failed or cancelled run is reported as such, not as a reply. When the wait ends
+    first, the message stays where it is, to be answered in the peer's Bot Chat; no reply is guessed.
+    A peer without ``/v1/runs`` gets the plain ``/api/sessions/{id}/chat`` DM."""
+    session_id = ""
+    try:
+        session_id = _ensure_bot_chat(base, key)
+        accepted = _request(
+            f"{base}/v1/runs", key, method="POST",
+            body=_turn_body(message, message_key="input", session_id=session_id),
+            headers={"Idempotency-Key": f"peer-dm-{uuid.uuid4().hex}"})
+    except urllib.error.HTTPError as exc:
+        if session_id and exc.code in (404, 405):
+            return _peer_dm(args, message, peer_name, profile, base, key, late_reply_wait=0)
+        return _peer_failure(peer_name, exc)
+    except (urllib.error.URLError, TimeoutError, OSError, RuntimeError) as exc:
+        return _peer_failure(peer_name, exc)
+    run_id = str(accepted.get("run_id") or "")
+    if not run_id:
+        print(f"Peer '{peer_name}' did not return a run ID.", file=sys.stderr)
+        return 1
+    deadline = time.monotonic() + wait_s
+    interval = _LATE_REPLY_FIRST_POLL_S
+    while True:
+        remaining = deadline - time.monotonic()
+        status = None
+        try:
+            status = _run_status(base, key, run_id, remaining)
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500 and exc.code != 429:
+                break  # the run is gone or the read is refused: waiting does not clear it
+        except (urllib.error.URLError, TimeoutError, OSError, RuntimeError):
+            pass  # the peer may be restarting: read again on the next round
+        if status is not None:
+            session_id = str(status.get("session_id") or session_id)
+            state = str(status.get("status") or "")
+            if state == "completed":
+                reply = _final_reply(str(status.get("output") or ""))
+                return _emit(args, {"peer": peer_name, "profile": profile, "session_id": session_id,
+                                    "run_id": run_id, "reply": reply}, [reply or "(no reply)"])
+            if state in ("failed", "cancelled", "interrupted"):
+                detail = sanitize_display_text(str(status.get("error") or status.get("reason") or "no reason given"))
+                print(f"Peer '{peer_name}' run {run_id} {state} without a reply: {detail}. The message is in "
+                      f"its Bot Chat (session {sanitize_display_text(session_id)}).", file=sys.stderr)
+                return 1
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(interval, remaining))
+        interval = min(interval * 2, _LATE_REPLY_POLL_S)
+    return _emit(args, {"peer": peer_name, "profile": profile, "session_id": session_id, "run_id": run_id,
+                        "status": "queued"},
+                 [f"Peer '{peer_name}' took the message (run {run_id}) into its Bot Chat (session {session_id}), "
+                  f"and it is answered there. The reply did not come back within {int(wait_s)}s. Do NOT resend."])
+
+
+def _peer_dm(args, message: str, peer_name: str, profile: str | None, base: str, key: str, *,
+             late_reply_wait: float | None = None) -> int:
+    wait_s = float(getattr(args, "late_reply_wait", 0) or 0) if late_reply_wait is None else late_reply_wait
+    if wait_s > 0:
+        return _peer_dm_awaited(args, message, peer_name, profile, base, key, wait_s)
     session_id = ""
     try:
         session_id = _ensure_bot_chat(base, key)
@@ -439,15 +530,7 @@ def _peer_dm(args, message: str, peer_name: str, profile: str | None, base: str,
                      [f"Peer '{peer_name}' has its Bot Chat open, so the message went into that chat (session "
                       f"{queued_in}) and is answered there. The reply cannot come back on this call. Do NOT resend."])
     msg = result.get("message")
-    reply = str(msg.get("content") or "") if isinstance(msg, dict) else ""
-    # A successful bare silence marker is a delivery decision, not a message:
-    # the turn stays in the peer's own transcript, the sending agent never
-    # sees NO_REPLY/[SILENT] as a real reply. Same rule as the gateway's live
-    # Bot Chat completion, the Desktop bot_relay.deliver RPC and the one-shot
-    # local `hermes chat -Q` transport (bots/dm_delivery.py) — this is the
-    # 4th Bot Mode delivery door and was missing the same check.
-    from gateway.response_filters import is_intentional_silence_response, strip_trailing_silence_marker
-    reply = "" if is_intentional_silence_response(reply) else strip_trailing_silence_marker(reply)
+    reply = _final_reply(str(msg.get("content") or "") if isinstance(msg, dict) else "")
     payload = {"peer": peer_name, "profile": profile,
                "session_id": result.get("session_id") or session_id, "reply": reply}
     return _emit(args, payload, [reply or "(no reply)"])
@@ -486,6 +569,16 @@ def cmd_peer(args) -> int:
         return 2
     handler = _peer_run if action == "run" else _peer_dm
     return handler(args, message, peer_name, profile, base, key)
+
+
+def _wait_seconds(raw: str) -> int:
+    try:
+        seconds = int(raw)
+    except ValueError:
+        seconds = -1
+    if seconds < 0:
+        raise argparse.ArgumentTypeError(f"expected a whole number of seconds >= 0, got {raw!r}")
+    return seconds
 
 
 def build_peer_parser(subparsers) -> None:
@@ -534,6 +627,13 @@ def build_peer_parser(subparsers) -> None:
             if name == "run":
                 sp.add_argument(
                     "--idempotency-key", default=None, help="Stable retry key (generated when omitted)")
+            if name == "dm":
+                sp.add_argument(
+                    "--late-reply-wait", type=_wait_seconds, default=0, metavar="SECONDS",
+                    help="Send as a run (POST /v1/runs) and wait up to SECONDS for that run's own reply, "
+                         "also when the peer's Bot Chat answers after the peer's live wait; only the reply "
+                         "recorded under the run ID the peer issued for this send is printed (default 0: "
+                         "one chat call that reports where a queued message is and exits)")
         sp.add_argument("--json", action="store_true", default=False, help="Emit a JSON result")
 
     _remote("dm", "Message an agent on a peer gateway and print its reply", run_id=False)

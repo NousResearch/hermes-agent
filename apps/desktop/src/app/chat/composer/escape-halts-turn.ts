@@ -3,6 +3,13 @@ import type { KeyboardEvent } from 'react'
 import { triggerHaptic } from '@/lib/haptics'
 import { clearReplyTarget } from '@/store/reply-target'
 
+/**
+ * Escape halts the running turn, and a dictation with it like the Stop button, unless the turn is
+ * parked waiting on the user.
+ */
+export function escapeHaltsTurn(awaitingInput: boolean, busy: boolean): boolean {
+  return busy && !awaitingInput
+}
 
 /** Escape in the composer: cancel the nearest thing first, then the turn. */
 export function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {

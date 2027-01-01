@@ -250,6 +250,11 @@ def serving_authorities(runner):
     return [authority] if authority is not None and not getattr(authority, 'retiring', False) else []
 
 
+def has_viewer(authority) -> bool:
+    """Whether any client is subscribed to one of *authority*'s chats. Readable off the owner loop."""
+    return any(live.subscribers for live in list(authority.sessions.values()))
+
+
 def require_serving(authority):
     """Refuse a verb reached through a stale connection to a retired authority: its ownership is
     released, and until a successor bumps the epoch its own epoch still passes the store fence."""

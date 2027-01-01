@@ -119,7 +119,10 @@ export function useEnvCredentials(
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload per target profile; copy is stable
   }, [profile])
 
-  function patchVar(key: string, patch: Partial<Pick<EnvVarInfo, 'is_set' | 'redacted_value'>>) {
+  function patchVar(
+    key: string,
+    patch: Partial<Pick<EnvVarInfo, 'configured' | 'is_set' | 'redacted_value' | 'source'>>
+  ) {
     setVars(c => (c ? { ...c, [key]: { ...c[key], ...patch } } : c))
   }
 
@@ -182,7 +185,7 @@ export function useEnvCredentials(
 
       // The write landed in the profile it was typed for; a switch since then owns the rows.
       if (!requested.closed) {
-        patchVar(key, { is_set: true, redacted_value: redactedValue(value) })
+        patchVar(key, { configured: true, is_set: true, redacted_value: redactedValue(value), source: 'env_file' })
         markDraft(key, false)
         clearLocalState(key, editKey)
       }
@@ -214,7 +217,7 @@ export function useEnvCredentials(
       await setEnvVar(key, trimmed, profile)
 
       if (!requested.closed) {
-        patchVar(key, { is_set: true, redacted_value: redactedValue(trimmed) })
+        patchVar(key, { configured: true, is_set: true, redacted_value: redactedValue(trimmed), source: 'env_file' })
         markDraft(key, false)
         clearLocalState(key)
       }
@@ -279,7 +282,15 @@ export function useEnvCredentials(
       await deleteEnvVar(key, profile)
 
       if (!requested.closed) {
-        patchVar(key, { is_set: false, redacted_value: null })
+        // Removing the .env key does not unconfigure a provider whose key
+        // lives in the credential pool (`hermes auth add`).
+        const poolConfigured = vars?.[key]?.source === 'credential_pool'
+        patchVar(key, {
+          configured: poolConfigured,
+          is_set: false,
+          redacted_value: null,
+          source: poolConfigured ? 'credential_pool' : null
+        })
         // The backend lists custom keys only while they are on disk, so a removed one goes too.
         markDraft(key, asText(vars?.[key]?.category) === 'custom')
         clearLocalState(key, editKey)

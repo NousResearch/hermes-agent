@@ -294,6 +294,10 @@ export interface EnvVarInfo {
   // the dedicated Messaging page. The Keys page hides these to avoid
   // duplicating the richer channel-configuration UI.
   channel_managed?: boolean
+  // Presence beyond .env: true when is_set, or when the provider holds an
+  // API-key credential in auth.json's credential pool (`hermes auth add`).
+  // Optional so an older backend without the field falls back to is_set.
+  configured?: boolean
   description: string
   is_password: boolean
   is_set: boolean
@@ -311,15 +315,20 @@ export interface EnvVarInfo {
   // credential. It keeps the provider's first credential ahead of aliases.
   provider_primary?: boolean
   redacted_value: null | string
+  // Where `configured` comes from; null when unconfigured.
+  source?: 'credential_pool' | 'env_file' | null
   tools: string[]
   url: null | string
 }
 
 export interface EnvProviderProfile {
+  // Per-provider presence for a shared credential var (see EnvVarInfo).
+  configured?: boolean
   description: string
   primary: boolean
   provider: string
   provider_label: string
+  source?: 'credential_pool' | 'env_file' | null
   url: null | string
 }
 

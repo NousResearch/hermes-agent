@@ -181,6 +181,7 @@ def run_data_use(run_id: str) -> set[str]:
 
 
 def run_check(job: Mapping[str, Any], cancel_event: Optional[Any] = None) -> str:
+    consent.forget_unwatched()
     accounts = consent.watched()
     if not accounts:
         consent.drop_idle_job()

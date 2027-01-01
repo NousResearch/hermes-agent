@@ -207,15 +207,20 @@ def account_removed(connection_id: str) -> bool:
         return False
 
 
-def server_removed(name: str) -> None:
-    """Stop watching an MCP server this profile no longer has, so that a later one of the same name starts unwatched.
-    Never raises: the server is already gone."""
-    try:
-        key = f"{MCP_PREFIX}{name}"
-        if any(account.key == key for account in watched()):
-            set_watching(key, False)
-    except Exception:  # health: allow BLE001 -- the removal itself succeeded and must be reported as such
-        logger.exception("Watched accounts: could not stop watching a removed MCP server")
+def unwatch_server(config: dict[str, Any], name: str) -> None:
+    """Take an MCP server that is being removed off *config*'s watch list, so that a later one of the same name starts
+    unwatched. Takes no lock: the caller holds the config's, and ``set_watching`` takes cron's first. The next check
+    clears the rest (``forget_unwatched``)."""
+    tools = config.get("tools")
+    connectors = tools.get("connectors") if isinstance(tools, dict) else None
+    if isinstance(connectors, dict) and isinstance(watch := connectors.get("watch"), list):
+        connectors["watch"] = [entry for entry in watch if str(entry).strip() != f"{MCP_PREFIX}{name}"]
+
+
+def forget_unwatched() -> None:
+    with jobs._jobs_lock():
+        for key in store.known_accounts() - {account.key for account in watched()}:
+            store.forget(key)
 
 
 def drop_idle_job() -> bool:

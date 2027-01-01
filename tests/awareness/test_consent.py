@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from awareness import consent
+from awareness import consent, store
 from awareness.status import status
 from cron import jobs
 from hermes_cli.config import load_config_readonly, save_config
@@ -86,13 +86,19 @@ def test_removing_an_account_stops_watching_it(apps, tmp_path, monkeypatch, remo
     assert consent.account_removed("ca_2") is True and _jobs() == []
 
 
-def test_removing_an_mcp_server_stops_watching_it(apps):
+def test_removing_an_mcp_server_stops_watching_it(apps, fire, monkeypatch):
     from hermes_cli.mcp_config import _remove_mcp_server
 
     save_config({"mcp_servers": {"mail": {"command": "x"}, "other": {"command": "x"}}})
     consent.set_watching("mcp:mail", True)
-    assert _remove_mcp_server("other") and [a.key for a in consent.watched()] == ["mcp:mail"]
-    assert _remove_mcp_server("mail") and consent.watched() == [] and _jobs() == []
+    fire()
+    with monkeypatch.context() as patch:  # callers hold the config lock, which set_watching takes second
+        patch.setattr(consent.jobs, "_jobs_lock", lambda: pytest.fail("cron's lock inside the config's can deadlock"))
+        assert _remove_mcp_server("other") and [a.key for a in consent.watched()] == ["mcp:mail"]
+        assert _remove_mcp_server("mail") and consent.watched() == []
+    assert store.known_accounts() == {"mcp:mail"}
+    fire()
+    assert store.known_accounts() == set() and _jobs() == []
 
 
 def test_a_named_profile_cannot_watch(apps, tmp_path, monkeypatch):

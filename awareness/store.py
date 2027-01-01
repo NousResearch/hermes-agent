@@ -96,6 +96,10 @@ def note_cut_short(account: str) -> None:
                      " ON CONFLICT(account) DO UPDATE SET last_check_at=excluded.last_check_at", (account, time.time()))
 
 
+def known_accounts() -> set[str]:
+    return {row["account"] for row in _rows("SELECT account FROM accounts")}
+
+
 def untold_failures() -> list[dict[str, Any]]:
     """Accounts that failed twice in a row and whose problem the user was not told."""
     return _rows("SELECT * FROM accounts WHERE failures >= 2 AND told_on IS NULL")

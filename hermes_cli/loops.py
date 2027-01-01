@@ -112,7 +112,7 @@ def parse_loop_args(text: str) -> dict[str, Any]:
     """
     raw = (text or "").strip()
     result: dict[str, Any] = {"interval_seconds": None, "prompt": "", "times": 0, "until": "", "error": None,
-                              "forever": False, "later": False}
+                              "forever": False, "later": False, "grace": None}
     if not raw:
         return {**result, "error": "empty"}
 
@@ -134,6 +134,22 @@ def parse_loop_args(text: str) -> dict[str, Any]:
             return {**result, "error": f"--times expects a positive integer, got {m_times.group(1)!r}"}
         raw = (raw[: m_times.start()] + raw[m_times.end():]).strip()
 
+    # --grace [<duration>]: a human message inside the window before a due
+    # tick restarts the wait. Bare = the whole wait (-1); a duration = that window; absent = off (0).
+    m_grace = re.search(r"(?:^|\s)--grace(?:\s+(\S+))?", raw)
+    if m_grace:
+        _gtok = (m_grace.group(1) or "").strip()
+        if _gtok.startswith("--"):  # the value belongs to another flag: bare --grace
+            m_grace = re.search(r"(?:^|\s)--grace(?=\s|$)", raw)
+            _gtok = ""
+        if not _gtok:
+            result["grace"] = -1
+        else:
+            _gsecs = parse_interval_token(_gtok)
+            if _gsecs is None:
+                return {**result, "error": f"--grace expects a duration (e.g. 10m), got {_gtok!r}"}
+            result["grace"] = int(_gsecs)
+        raw = (raw[: m_grace.start()] + raw[m_grace.end():]).strip()
     m_until = re.search(r"\s--until\s+(.+)$", raw, re.DOTALL)
     if m_until:
         until = m_until.group(1).strip()
@@ -522,6 +538,8 @@ class LoopManager:
         if s.until:
             caps.append(f"until: {s.until}")
         meta = f"{s.cadence_label()}, {', '.join(caps)}"
+        if getattr(s, "grace_seconds", 0):
+            meta += ", grace on" if s.grace_seconds < 0 else f", grace {format_interval(s.grace_seconds)}"
         if s.status == "active":
             remaining = s.remaining_label()
             tail = ", wakeup running" if s.awaiting_response else (f", {remaining}" if remaining else "")
@@ -543,6 +561,7 @@ class LoopManager:
         forever: bool = False,
         later: bool = False,
         files: Optional[list[dict[str, str]]] = None,
+        grace: Optional[int] = None,  # -1 whole wait, N window seconds, None = off
     ) -> LoopState:
         """Start a new loop (replaces any existing one for the session). ``forever`` drops the
         ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay);
@@ -570,6 +589,7 @@ class LoopManager:
             route=dict(route or {}),
             quiet=bool(forever and later),  # the /heartbeat form keeps heartbeat's quiet delivery
             files=list(files or ()),
+            grace_seconds=int(grace or 0),
         )
         if later:
             state.next_due_at = now + state.current_delay
@@ -614,6 +634,33 @@ class LoopManager:
             s is not None and s.status == "active" and not s.awaiting_response
             and (now if now is not None else time.time()) >= s.next_due_at
         )
+
+    def apply_activity_grace(self, last_user_at: Optional[float] = None, now: Optional[float] = None) -> bool:
+        """Defer a due tick when a human message landed inside the grace window.
+
+        The wakeup is pushed to ``last_user_at + wait`` and saved (returns True) when the last human
+        message is newer than ``next_due_at - window``; window is the stored ``grace_seconds``
+        (clamped to the wait) or the whole wait when it is -1. 0 / unset keeps today's behaviour.
+        """
+        s = self._state
+        if s is None or s.status != "active" or not last_user_at:
+            return False
+        g = int(getattr(s, "grace_seconds", 0) or 0)
+        if g == 0:
+            return False
+        wait = float(s.current_delay or s.interval_seconds or self_paced_floor_seconds())
+        if wait <= 0:
+            return False
+        window = wait if g < 0 else min(float(g), wait)
+        if last_user_at <= (s.next_due_at - window):
+            return False
+        now = time.time() if now is None else now
+        new_due = max(last_user_at + wait, now + 1.0)
+        if new_due <= s.next_due_at:
+            return False
+        s.next_due_at = new_due
+        self._save()
+        return True
 
     def fire_tick(self) -> Optional[str]:
         """Claim a due tick; returns the message to inject, or None.
@@ -770,7 +817,8 @@ def goal_blocks_loop_tick(session_id: str) -> bool:
 
 
 LOOP_HELP = (
-    "Usage: /loop [interval] <prompt> [--times N] [--forever] [--later] [--until <condition>]\n"
+    "Usage: /loop [interval] <prompt> [--times N] [--forever] [--later] [--until <condition>] "
+    "[--grace [<duration>]]\n"
     "  /loop 5m check the deploy status      — first run now, then every 5m\n"
     "  /loop every 10m /recap                — loop a slash command\n"
     "  /loop keep fixing tests until green   — self-paced (backs off while output is unchanged)\n"
@@ -781,6 +829,9 @@ LOOP_HELP = (
     "  /loop file 60m [path]                 — orders read FRESH from a file on every wakeup\n"
     "        (default HEARTBEAT.md in hermes home; relative paths anchor there; a blank\n"
     "        file means idle — no wakeup fires until you write orders)\n"
+    "  /loop 30m watch the deploy --grace      — a message restarts the 30m wait\n"
+    "  /loop 30m watch the deploy --grace 15m  — only a message in the last 15m before a wakeup\n"
+    "        restarts it\n"
     "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
     "The loop also stops itself when the agent replies with "
     f"{LOOP_COMPLETE_MARKER}."
@@ -902,6 +953,7 @@ def dispatch_loop_command(
             route=route,
             forever=parsed["forever"],
             later=parsed["later"],
+            grace=parsed.get("grace"),
             **({"files": kept} if kept else {}),
         )
     except ValueError as exc:

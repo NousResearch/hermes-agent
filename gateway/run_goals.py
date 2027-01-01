@@ -837,6 +837,8 @@ class GatewayGoalsMixin:
         mgr = LoopManager(session_id=sid)
         if not mgr.is_due(now):
             return
+        if mgr.apply_activity_grace(getattr(self, "_last_human_message_at", {}).get(session_key), now):
+            return
         # An interval loop that comes due during a reply waits its turn behind it, as a heartbeat did:
         # under a session authority its tick is admitted into the durable FIFO now. A self-paced or
         # slash-command loop (and any loop without an authority) waits for the chat to go idle: it stays

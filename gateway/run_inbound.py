@@ -1391,6 +1391,11 @@ class GatewayInboundMixin(
             return _paused_notice
 
         _quick_key = self._session_key_for_source(source)
+        if not is_internal:  # activity stamp for /loop --grace
+            try:
+                self._last_human_message_at[_quick_key] = time.time()
+            except AttributeError:
+                self._last_human_message_at = {_quick_key: time.time()}
         _answered, _reply = await self._hm_pre_turn_intercepts(event, source, _quick_key, is_internal)
         if _answered:
             return _reply

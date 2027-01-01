@@ -14,17 +14,17 @@ import pytest
               "timeout_hard_exit", "timeout_payload_exception"]
 )
 def test_adopted_worker_failure_is_visible(tmp_path, monkeypatch, manual, death):
-    import cron.executions as executions
-    import cron.scheduler as scheduler
+    from cron import executions
+    from cron import scheduler
     from cron.jobs import claim_job_for_fire, create_job, get_job, use_cron_store
-    from tools.process_registry import GatewayChildDispatch
+    from gateway.systemd_scope import GatewayChildDispatch
 
     print("SCHEDULER", scheduler.__file__, flush=True)
     home = tmp_path / "profile"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(executions, "EXECUTIONS_FILE", home / "cron" / "executions.db")
-    monkeypatch.setattr(scheduler, "load_config_readonly", lambda: {})
+    monkeypatch.setattr(scheduler, "load_config_readonly", dict)
     if death == "concurrent_recovery":
         terminalize = scheduler.terminalize_dead_owner
 
@@ -89,7 +89,7 @@ else:
         return GatewayChildDispatch("degraded", [sys.executable, str(worker), *flags])
 
     monkeypatch.setattr(
-        "tools.process_registry.restart_safe_gateway_child_argv", dispatch
+        "gateway.systemd_scope.restart_safe_gateway_child_argv", dispatch
     )
     with use_cron_store(home):
         # A lost worker must obey the same bounded history as normal finishes.
@@ -141,7 +141,7 @@ def test_terminalizer_refuses_an_attempt_whose_worker_is_still_alive(
 ):
     """The targeted terminalizer must not steal a LIVE worker's attempt: refusing a live
     owner is what keeps the fix from becoming a second way to lose side effects."""
-    import cron.executions as executions
+    from cron import executions
 
     monkeypatch.setattr(executions, "EXECUTIONS_FILE", tmp_path / "executions.db")
 

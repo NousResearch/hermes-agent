@@ -31,8 +31,22 @@ _pricing_provider_cache_keys: dict[tuple[str, str], str] = {}
 # every caller falls back to a curated list meanwhile.
 _FAILED_CATALOG_TTL_SECONDS = 120.0
 
+# A persisted catalog is a restart hand-off, not a second source of truth. In memory a catalog
+# without a policy TTL lives for the process lifetime; on disk that would mean forever, since
+# the picker's refresh path does not force a re-fetch while an entry is resident. Bound the
+# snapshot: once past it, a restart loads nothing and the next fetch (prewarm or refresh)
+# writes a fresh one. A refresh inside the window replaces the snapshot in place.
+_DISK_CATALOG_TTL_SECONDS = 24 * 60 * 60.0
+
 _pricing_cache_retry_after: dict[str, float] = {}
-_disk_cache_checked: set[str] = set()
+# Guards a catalog and its deadline as one unit: expiring one key (reader or sweep) pops two tables, and a
+# refresh landing between the pops would otherwise keep its catalog without its deadline, forever.
+_pricing_cache_lock = threading.Lock()
+
+# (home path, cache key) pairs whose disk file this process already read once. Keyed on the home because the
+# backend multiplexes profiles: get_hermes_home() is context-local, and a miss for one profile must not
+# suppress another profile's lookup of the same key.
+_disk_cache_checked: set[tuple[str, str]] = set()
 _PRICING_DISK_CACHE_NAME = "pricing-cache.json"
 # The prewarm daemon thread and a foreground fetch can both persist a catalog; the
 # save is a read-modify-write of one JSON file, so without a lock the loser's
@@ -46,7 +60,7 @@ def _disk_cache_path() -> Path:
     return get_hermes_home() / _PRICING_DISK_CACHE_NAME
 
 
-def _load_disk_catalog(cache_key: str) -> tuple[dict[str, dict[str, Any]], float | None] | None:
+def _load_disk_catalog(cache_key: str) -> tuple[dict[str, dict[str, Any]], float] | None:
     try:
         with _disk_cache_path().open(encoding="utf-8") as handle:
             payload = json.load(handle)
@@ -55,16 +69,13 @@ def _load_disk_catalog(cache_key: str) -> tuple[dict[str, dict[str, Any]], float
     cached = payload.get(cache_key) if isinstance(payload, dict) else None
     if not isinstance(cached, dict):
         return None
-    # Older files, and no-expiry providers, contain the catalog directly.
-    if "expires_at" not in cached:
-        return cached, None
     catalog = cached.get("catalog")
     expires_at = cached.get("expires_at")
     if not isinstance(catalog, dict):
         return None
-    if expires_at is not None and not isinstance(expires_at, (int, float)):
+    if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
         return None
-    return catalog, float(expires_at) if expires_at is not None else None
+    return catalog, float(expires_at)
 
 
 def _disk_cache_keys() -> list[str]:
@@ -83,7 +94,7 @@ def _save_disk_catalog(
     cache_key: str,
     result: dict[str, dict[str, Any]],
     *,
-    expires_at: float | None = None,
+    expires_at: float,
 ) -> None:
     if not result:
         return
@@ -98,9 +109,7 @@ def _save_disk_catalog(
                 payload = {}
             if not isinstance(payload, dict):
                 payload = {}
-            payload[cache_key] = result
-            if expires_at is not None:
-                payload[cache_key] = {"catalog": result, "expires_at": expires_at}
+            payload[cache_key] = {"catalog": result, "expires_at": expires_at}
             tmp = path.with_suffix(".tmp")
             with tmp.open("w", encoding="utf-8") as handle:
                 json.dump(payload, handle)
@@ -113,26 +122,31 @@ def _save_disk_catalog(
 
 def _cached_catalog(cache_key: str) -> Optional[dict[str, dict[str, Any]]]:
     """The cached catalog for *cache_key*, or None to go fetch it."""
-    cached = _pricing_cache.get(cache_key)
-    if cached is None and cache_key not in _disk_cache_checked:
-        _disk_cache_checked.add(cache_key)
-        loaded = _load_disk_catalog(cache_key)
-        if loaded is not None:
-            cached, expires_at = loaded
-            if expires_at is not None:
-                remaining = expires_at - time.time()
-                if remaining <= 0:
-                    return None
-                _pricing_cache_retry_after[cache_key] = time.monotonic() + remaining
-            _pricing_cache[cache_key] = cached
-    if cached is None:
-        return None
-    retry_after = _pricing_cache_retry_after.get(cache_key)
-    if retry_after is not None and time.monotonic() >= retry_after:
-        _pricing_cache.pop(cache_key, None)
-        _pricing_cache_retry_after.pop(cache_key, None)
-        return None
-    return cached
+    with _pricing_cache_lock:
+        cached = _pricing_cache.get(cache_key)
+        if cached is None:
+            # The in-memory dict is empty after a restart: the previous process persisted
+            # the catalog under the same key (#131240). One disk lookup per key per home; the
+            # deadline rehydrates with the catalog so an expired entry never answers.
+            home_key = str(_disk_cache_path())
+            if (home_key, cache_key) not in _disk_cache_checked:
+                _disk_cache_checked.add((home_key, cache_key))
+                loaded = _load_disk_catalog(cache_key)
+                if loaded is not None:
+                    loaded_catalog, expires_at = loaded
+                    remaining = expires_at - time.time()
+                    if remaining > 0:
+                        _pricing_cache_retry_after[cache_key] = time.monotonic() + remaining
+                        _pricing_cache[cache_key] = loaded_catalog
+                        cached = loaded_catalog
+        if cached is None:
+            return None
+        retry_after = _pricing_cache_retry_after.get(cache_key)
+        if retry_after is not None and time.monotonic() >= retry_after:
+            _pricing_cache.pop(cache_key, None)
+            _pricing_cache_retry_after.pop(cache_key, None)
+            return None
+        return cached
 
 
 def _cache_catalog(
@@ -142,16 +156,28 @@ def _cache_catalog(
 ) -> dict[str, dict[str, Any]]:
     """Cache a catalog result, giving an empty one an expiry. *ttl_seconds* expires a non-empty
     result too — only for a catalog whose contents depend on server-side state the client cannot
-    observe (an org's model policy can change while a long-lived process holds the entry)."""
-    expires_at = time.time() + ttl_seconds if result and ttl_seconds else None
-    _pricing_cache[cache_key] = result
-    _save_disk_catalog(cache_key, result, expires_at=expires_at)
-    if not result:
-        _pricing_cache_retry_after[cache_key] = time.monotonic() + _FAILED_CATALOG_TTL_SECONDS
-    elif ttl_seconds:
-        _pricing_cache_retry_after[cache_key] = time.monotonic() + ttl_seconds
-    else:
-        _pricing_cache_retry_after.pop(cache_key, None)
+    observe (an org's model policy can change while a long-lived process holds the entry).
+    Entries past their deadline are dropped here as the reader would: a rotated credential's
+    catalog is otherwise never read again and stays resident for the life of the process."""
+    with _pricing_cache_lock:
+        now = time.monotonic()
+        for key, deadline in list(_pricing_cache_retry_after.items()):
+            if now >= deadline:
+                _pricing_cache.pop(key, None)
+                _pricing_cache_retry_after.pop(key, None)
+        _pricing_cache[cache_key] = result
+        if not result:
+            _pricing_cache_retry_after[cache_key] = now + _FAILED_CATALOG_TTL_SECONDS
+        elif ttl_seconds:
+            _pricing_cache_retry_after[cache_key] = now + ttl_seconds
+        else:
+            _pricing_cache_retry_after.pop(cache_key, None)
+        if result:
+            _save_disk_catalog(
+                cache_key,
+                result,
+                expires_at=time.time() + (ttl_seconds if ttl_seconds else _DISK_CATALOG_TTL_SECONDS),
+            )
     return result
 
 
@@ -169,6 +195,12 @@ def _pricing_auth_fingerprint(api_key: str | None) -> str:
 
     digest = hashlib.blake2b(api_key.encode("utf-8", errors="replace"), digest_size=8)
     return _PRICING_AUTH_KEY_PREFIX + digest.hexdigest()
+
+
+def cached_nous_row(base_url: str, api_key: str | None, model: str) -> Optional[dict[str, Any]]:
+    """*model*'s row in the unexpired Nous catalog read with this key; never fetches."""
+    key = _strip_v1(base_url.rstrip("/")) + _pricing_auth_fingerprint(api_key)
+    return (_cached_catalog(key) or {}).get(model)
 
 
 def peek_cached_pricing(base_url: str) -> dict[str, dict[str, Any]]:
@@ -240,7 +272,7 @@ def _sale_pct(current: Any, original: Any) -> int | None:
     cur, orig = _price_float(current, positive=True), _price_float(original, positive=True)
     if cur is None or orig is None or cur >= orig:
         return None
-    return int(round((1.0 - (cur / orig)) * 100))
+    return round((1.0 - (cur / orig)) * 100)
 
 
 def compute_sale_discount(prompt: str, completion: str, original: Any) -> tuple[int, str, str] | None:
@@ -318,7 +350,8 @@ def fetch_models_with_pricing(
     another's read. *include_sale_original* (Nous Portal only) copies the gateway's pre-discount
     ``pricing.original`` rates through as a nested ``original`` dict for sale chrome."""
     from hermes_cli.chat_catalog import catalog_item_is_generation
-    from hermes_cli.models import _HERMES_USER_AGENT, _openrouter_model_supports_tools
+    from hermes_cli.models import _openrouter_model_supports_tools
+    from hermes_cli.version_info import hermes_user_agent
     url_root = (base_url or "").rstrip("/")
     cache_key = url_root + _pricing_auth_fingerprint(api_key)
     if not force_refresh:
@@ -327,7 +360,7 @@ def fetch_models_with_pricing(
             return cached
 
     url = url_root + "/v1/models"
-    headers = {"Accept": "application/json", "User-Agent": _HERMES_USER_AGENT}
+    headers = {"Accept": "application/json", "User-Agent": hermes_user_agent()}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     payload = _get_json(url, headers, timeout)
@@ -353,6 +386,16 @@ def fetch_models_with_pricing(
             # Nous Portal-only: the gateway bills this row to a subscription the account holds, not to credits.
             if include_sale_original and item.get("billing_mode") == "subscription":
                 entry["billing_mode"] = "subscription"
+            # Usage-window callers only (only they ever get it): the gateway's cost multiplier against
+            # one base model, already rounded. ``usage_level`` / ``top_tier`` are ignored.
+            if include_sale_original:
+                from hermes_cli.model_picker_usage import usage_multiplier
+                if (multiplier := usage_multiplier(item)) is not None:
+                    entry["usage_multiplier"] = multiplier
+            # Nous only: the catalog's display name, so a limit line can name a model the way the
+            # picker does ("Model A", not the routed id). Sanitized: limit lines print it in a terminal.
+            if include_sale_original and (name := _display_text(item.get("name"))) and name != mid:
+                entry["name"] = name
             # Nous Portal-only: on-sale rows join the picker, which must not offer a tool-less model.
             if include_sale_original and not _openrouter_model_supports_tools(item):
                 entry["tools"] = False
@@ -361,7 +404,54 @@ def fetch_models_with_pricing(
                 entry["generation"] = True
             result[mid] = entry
 
+    # Usage-window callers only: the base model the multipliers are against, named beside ``data``
+    # (``{"model_id", "name"}``), kept with this catalog entry (same key, same lifetime).
+    if include_sale_original:
+        _remember_usage_basis(cache_key, payload.get("usage_basis"))
     return _cache_catalog(cache_key, result, cache_ttl_seconds)
+
+
+# The gateway's ``usage_basis`` per catalog cache key (Nous only), read with that catalog.
+_usage_basis_by_catalog: dict[str, dict[str, str]] = {}
+
+
+# The basis id/name are portal-sent free text printed verbatim in the CLI and TUI pickers: capped so a
+# long one cannot break the layout (control characters are stripped first, ``_display_text``).
+_USAGE_BASIS_TEXT_MAX = 64
+
+
+def _display_text(value: Any, limit: int = _USAGE_BASIS_TEXT_MAX) -> str:
+    """*value* made safe to print in a terminal: ANSI sequences, control characters and invisible Unicode
+    tag characters removed, whitespace collapsed to single spaces, capped at *limit* characters. ``""`` for a
+    non-string or when nothing printable is left."""
+    if not isinstance(value, str):
+        return ""
+    from utils.text import sanitize_display_text, strip_unicode_tags
+    text = " ".join(strip_unicode_tags(sanitize_display_text(value)).split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _remember_usage_basis(cache_key: str, value: Any) -> None:
+    """Keep ``{"model_id", "name"}`` for *cache_key*, sanitized for display; drop it when absent, malformed or
+    empty once sanitized."""
+    model_id = _display_text(value.get("model_id")) if isinstance(value, dict) else ""
+    if not model_id:
+        _usage_basis_by_catalog.pop(cache_key, None)
+        return
+    _usage_basis_by_catalog[cache_key] = {
+        "model_id": model_id,
+        "name": _display_text(value.get("name")) or model_id,
+    }
+
+
+def nous_usage_basis() -> Optional[dict[str, str]]:
+    """``{"model_id", "name"}`` the caller's cached Nous catalog was priced against (window plans), or
+    None. Cache-only: reads what the last ``/v1/models`` fetch for the current credential returned."""
+    from hermes_cli.models import _pricing_profile_key
+    cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), "nous"))
+    if cache_key is None or _cached_catalog(cache_key) is None:
+        return None
+    return _usage_basis_by_catalog.get(cache_key)
 
 
 def fetch_ai_gateway_pricing(timeout: float = 8.0, *, force_refresh: bool = False) -> dict[str, dict[str, str]]:
@@ -387,9 +477,15 @@ def fetch_ai_gateway_pricing(timeout: float = 8.0, *, force_refresh: bool = Fals
     return _cache_catalog(cache_key, result)
 
 
+def _scoped_env(name: str) -> str:
+    """Provider key/base-URL read through the profile secret scope (never another profile's env)."""
+    from hermes_cli.model_switch import _scoped_key_env
+    return _scoped_key_env(name)
+
+
 def _resolve_openrouter_api_key() -> str:
     """Best-effort OpenRouter API key for pricing fetch."""
-    return os.getenv("OPENROUTER_API_KEY", "").strip()
+    return _scoped_env("OPENROUTER_API_KEY")
 
 
 _DEFAULT_NOUS_INFERENCE_BASE = "https://inference-api.nousresearch.com"
@@ -408,17 +504,18 @@ def _resolve_nous_pricing_credentials() -> tuple[str, str]:
         env_base = None
     api_key = creds_base = ""
     try:
+        from hermes_cli.anon_challenge import background_caller
         from hermes_cli.auth import resolve_nous_runtime_credentials
 
-        creds = resolve_nous_runtime_credentials()
+        with background_caller():  # a pricing read never opens a free-tier challenge
+            creds = resolve_nous_runtime_credentials()
         if creds:
             api_key = creds.get("api_key", "") or ""
             creds_base = (creds.get("base_url", "") or "").strip()
     except Exception:
         pass
     base_url = (env_base or creds_base or _DEFAULT_NOUS_INFERENCE_BASE).rstrip("/")
-    if base_url.endswith("/v1"):
-        base_url = base_url[:-3]
+    base_url = base_url.removesuffix("/v1")
     return (api_key, base_url)
 
 
@@ -488,8 +585,12 @@ def _remember_provider_cache_key(provider: str, cache_key: str) -> None:
     _pricing_provider_cache_keys[(_pricing_profile_key(), provider)] = cache_key
 
 
+def _openrouter_pricing_cache_key(api_key: str) -> str:
+    """The key ``fetch_models_with_pricing`` writes OpenRouter's catalog under for *api_key*."""
+    return _OPENROUTER_PRICING_BASE + _pricing_auth_fingerprint(api_key)
+
+
 def _fetch_openrouter_pricing(*, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
-    _remember_provider_cache_key("openrouter", _OPENROUTER_PRICING_BASE)
     return fetch_models_with_pricing(
         api_key=_resolve_openrouter_api_key(),
         base_url=_OPENROUTER_PRICING_BASE,
@@ -507,9 +608,76 @@ def _fetch_novita_pricing_for_provider(*, force_refresh: bool = False) -> dict[s
     return _fetch_novita_pricing(force_refresh=force_refresh)
 
 
+def _kilo_pricing_scope() -> str:
+    """The kilocode provider profile's gateway base (``KILOCODE_BASE_URL`` overrides it) —
+    the endpoint the doctor connectivity probe and chat requests already use, so pricing reads
+    the same server the user is actually wired to."""
+    from providers import get_provider_profile
+
+    base_url = (
+        _scoped_env("KILOCODE_BASE_URL")
+        or getattr(get_provider_profile("kilocode"), "base_url", "")
+        or ""
+    )
+    return base_url.rstrip("/").removesuffix("/v1")
+
+
+def _fetch_kilocode_pricing(timeout: float = 8.0, *, force_refresh: bool = False) -> dict[str, dict[str, str]]:
+    """Kilo Gateway ``{base}/models`` pricing (public OpenRouter-shaped catalog — per-token
+    ``prompt``/``completion``/``input_cache_read`` strings, no key required, attached best-effort
+    so an authenticated read also carries the key), cached on the catalog URL.
+
+    ``isFree`` is the explicit free flag the picker badge needs — authoritative over the
+    rates, because a free router (``kilo-auto/free``) can carry non-zero underlying pricing.
+    The gateway's ``-1`` rate sentinel means "varies" (auto-router models); no price is shown
+    rather than a fabricated one, so such rows are skipped.
+    """
+    from hermes_cli.version_info import hermes_user_agent
+
+    cache_key = _kilo_pricing_scope()
+    if not cache_key:
+        return {}
+    if not force_refresh:
+        cached = _cached_catalog(cache_key)
+        if cached is not None:
+            return cached
+
+    headers = {"Accept": "application/json", "User-Agent": hermes_user_agent()}
+    api_key = _scoped_env("KILOCODE_API_KEY")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    payload = _get_json(cache_key + "/models", headers, timeout)
+    if payload is None:
+        return _cache_catalog(cache_key, {})
+
+    result: dict[str, dict[str, str]] = {}
+    for item in _catalog_items(payload):
+        mid, pricing = item.get("id"), item.get("pricing")
+        if not mid or not isinstance(pricing, dict):
+            continue
+        entry = _pricing_entry(pricing)
+        if item.get("isFree"):
+            entry["prompt"] = entry["completion"] = "0"
+            entry.pop("input_cache_read", None)
+        # The gateway's ``-1`` sentinel means "rate varies" (auto-router models); no price is
+        # shown rather than a fabricated one. _price_float also drops any other unusable value
+        # (blank / non-numeric), so a malformed row cannot poison the rest of the catalog.
+        if _price_float(entry["prompt"], positive=False) is None or _price_float(entry["completion"], positive=False) is None:
+            continue
+        if entry:
+            result[str(mid)] = entry
+
+    return _cache_catalog(cache_key, result)
+
+
 def _fetch_fireworks_pricing_for_provider(*, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
     _remember_provider_cache_key("fireworks", _FIREWORKS_PRICING_KEY)
     return _fireworks_pricing_from_models_dev(force_refresh=force_refresh)
+
+
+def _fetch_kilocode_pricing_for_provider(*, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
+    _remember_provider_cache_key("kilocode", _kilo_pricing_scope())
+    return _fetch_kilocode_pricing(force_refresh=force_refresh)
 
 
 def _fetch_nous_pricing_for_provider(*, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
@@ -537,7 +705,7 @@ def _ai_gateway_pricing_scope() -> str:
 
 
 def _novita_pricing_scope() -> str:
-    return (os.getenv("NOVITA_BASE_URL", "").strip() or "https://api.novita.ai/openai/v1").rstrip("/")
+    return (_scoped_env("NOVITA_BASE_URL") or "https://api.novita.ai/openai/v1").rstrip("/")
 
 
 def get_cached_nous_inference_base_url() -> str:
@@ -559,6 +727,7 @@ _STATIC_PRICING_SCOPES = {
     "openrouter": lambda: _OPENROUTER_PRICING_BASE,
     "ai-gateway": _ai_gateway_pricing_scope,
     "novita": _novita_pricing_scope,
+    "kilocode": _kilo_pricing_scope,
     "fireworks": lambda: _FIREWORKS_PRICING_KEY,
 }
 
@@ -579,18 +748,20 @@ def resolve_pricing_provider(provider: str, *, base_url: str = "") -> str:
         return ""
     try:
         from agent.model_metadata import _URL_TO_PROVIDER, _infer_provider_from_url
-        from utils import base_url_host_matches
+        from providers import get_provider_profile
+        from utils import base_url_host_matches, base_url_hostname
 
         inferred = _infer_provider_from_url(base_url)
+        profile = get_provider_profile(inferred) if inferred else None
     except Exception:
         return ""
-    # ``_infer_provider_from_url`` is deliberately broad for user-facing hints. Pricing is a
-    # trust boundary: require an exact official hostname (or one of its explicit subdomains),
-    # never a mere substring such as ``openrouter.ai.attacker.invalid``.
-    if not inferred or not any(
-        provider == inferred and not host.startswith(".") and base_url_host_matches(base_url, host)
+    # Pricing is a trust boundary: beyond ``_infer_provider_from_url``'s host-or-subdomain match,
+    # require a host-specific table entry. A profile's claimed hosts count only when named exactly.
+    claimed = (*profile.hostnames, *profile.metadata_hostnames) if profile is not None else ()
+    if not inferred or not (base_url_hostname(base_url) in claimed or any(
+        provider == inferred and base_url_host_matches(base_url, host)
         for host, provider in _URL_TO_PROVIDER.items()
-    ):
+    )):
         return ""
     return normalize_provider(inferred)
 
@@ -660,8 +831,12 @@ def _cached_only_pricing(normalized: str) -> dict[str, dict[str, str]]:
         # A restart cleared the raw catalog cache; the derived pricing the previous
         # process cached under the same key survives on disk (#131240).
         return _cached_catalog(cache_key) or {}
+    if normalized == "openrouter":
+        # The entry the fetch writes for this profile's CURRENT key: never the bare endpoint an
+        # anonymous fetch filled, nor a rotated-away key's catalog.
+        return _cached_catalog(_openrouter_pricing_cache_key(_resolve_openrouter_api_key())) or {}
     cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), normalized))
-    if cache_key is None and normalized in ("openrouter", "ai-gateway", "novita", "fireworks"):
+    if cache_key is None and normalized in ("ai-gateway", "novita", "fireworks"):
         cache_key = _STATIC_PRICING_SCOPES[normalized]()
     cached = (_cached_catalog(cache_key) or {}) if cache_key else {}
     if cached or normalized != "nous":
@@ -675,9 +850,9 @@ def get_pricing_for_provider(
     provider: str, *, base_url: str = "", force_refresh: bool = False, cached_only: bool = False
 ) -> dict[str, dict[str, str]]:
     """Return live pricing for providers that support it (openrouter, nous, ai-gateway, novita,
-    deepinfra, fireworks); ``{}`` for everything else. ``cached_only`` never starts provider I/O:
-    normal picker opens use it so cold endpoints cannot hold the response path, while a background
-    prewarm fills the same caches for later opens."""
+    deepinfra, fireworks, kilocode); ``{}`` for everything else. ``cached_only`` never starts
+    provider I/O: normal picker opens use it so cold endpoints cannot hold the response path,
+    while a background prewarm fills the same caches for later opens."""
     normalized = resolve_pricing_provider(provider, base_url=base_url)
     if cached_only:
         return _cached_only_pricing(normalized)
@@ -718,18 +893,18 @@ def _fireworks_pricing_from_models_dev(*, force_refresh: bool = False) -> dict[s
 def _fetch_novita_pricing(timeout: float = 8.0, *, force_refresh: bool = False) -> dict[str, dict[str, str]]:
     """NovitaAI /v1/models pricing (per-million prices in units of 0.0001 USD → per-token strings),
     cached on the resolved base URL so menu renders don't re-hit the network."""
-    from hermes_cli.models import _HERMES_USER_AGENT
-    api_key = os.getenv("NOVITA_API_KEY", "").strip()
+    from hermes_cli.version_info import hermes_user_agent
+    api_key = _scoped_env("NOVITA_API_KEY")
     if not api_key:
         return {}
 
-    cache_key = (os.getenv("NOVITA_BASE_URL", "").strip() or "https://api.novita.ai/openai/v1").rstrip("/")
+    cache_key = (_scoped_env("NOVITA_BASE_URL") or "https://api.novita.ai/openai/v1").rstrip("/")
     if not force_refresh:
         cached = _cached_catalog(cache_key)
         if cached is not None:
             return cached
 
-    headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json", "User-Agent": _HERMES_USER_AGENT}
+    headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json", "User-Agent": hermes_user_agent()}
     payload = _get_json(cache_key + "/models", headers, timeout)
     if payload is None:
         return _cache_catalog(cache_key, {})
@@ -782,5 +957,6 @@ _PRICING_FETCHERS = {
     "novita": _fetch_novita_pricing_for_provider,
     "deepinfra": _fetch_deepinfra_pricing,
     "fireworks": _fetch_fireworks_pricing_for_provider,
+    "kilocode": _fetch_kilocode_pricing_for_provider,
     "nous": _fetch_nous_pricing_for_provider,
 }

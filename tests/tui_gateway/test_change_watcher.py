@@ -9,7 +9,9 @@ and the pet signature only moves for a *renderable* pet.
 
 import os
 import sqlite3
+import sys
 import time
+from contextlib import closing
 
 import pytest
 
@@ -26,15 +28,20 @@ def watcher_home(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_change_sigs", {})
     monkeypatch.setattr(server, "_change_checked_at", {})
     monkeypatch.setattr(server, "_change_broadcast_at", {})
-    monkeypatch.setattr(server, "_bot_relay_outbox_seen", 0)
+    monkeypatch.setattr(server, "_bot_relay_outbox_seen", {})
     monkeypatch.setattr(server, "_pairing_roots_cache", None, raising=False)
     monkeypatch.setattr(server, "_sessions_db_sig_cache", {})
+    server._reset_change_notice_state()
 
     events = []
     monkeypatch.setattr(
         server, "_broadcast_global_event", lambda ev, payload=None: events.append((ev, payload))
     )
     return tmp_path, events
+
+
+def _event_payloads(events, kind):
+    return [payload for ev, payload in events if ev == kind]
 
 
 def _write_session_change(db_path, title):
@@ -79,7 +86,9 @@ def test_state_db_move_broadcasts_sessions_changed(watcher_home):
     _write_session_change(home / "state.db", "created")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("sessions.changed", {}) in events
+    payloads = _event_payloads(events, "sessions.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
 
 
 def _seed_store(db_path):
@@ -118,7 +127,7 @@ def test_activity_heartbeats_do_not_broadcast_sessions_changed(watcher_home):
                    "WHERE id = 's1'", tick * 60.0, f"tool {tick}")
         server._broadcast_watched_changes(now=tick * 10.0)
 
-    assert ("sessions.changed", {}) not in events
+    assert not _event_payloads(events, "sessions.changed")
 
 
 @pytest.mark.parametrize("sql", [
@@ -137,7 +146,36 @@ def test_session_row_changes_broadcast_sessions_changed(watcher_home, sql):
     _write(db, sql)
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("sessions.changed", {}) in events
+    payloads = _event_payloads(events, "sessions.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
+
+
+@pytest.mark.parametrize("probe", ["sessions", "profile", "shared"])
+def test_locked_store_does_not_stall_the_watcher_or_replace_the_store_error(tmp_path, monkeypatch, probe):
+    """One busy store must not hold up every profile on the shared watcher thread."""
+    import storage_user_copy
+    from persistence import StoreContention
+
+    db = tmp_path / "state.db"
+    _seed_store(db)
+    locked = tmp_path / "shared-state.db" if probe == "shared" else db
+
+    def read():
+        if probe == "sessions":
+            return server._session_rows_sig(db, None)
+        return server._room_rows_sig(db, probe, locked, None)
+
+    monkeypatch.setattr(storage_user_copy, "_last_init_error", "previous error")
+    with closing(sqlite3.connect(locked)) as lock:
+        lock.execute("BEGIN EXCLUSIVE")
+        start = time.monotonic()
+        with pytest.raises(StoreContention):
+            read()
+        assert time.monotonic() - start < 2.0
+        assert storage_user_copy.get_last_init_error() == "previous error"
+    _, fallback = read()
+    assert not fallback
 
 
 def test_unreadable_store_keeps_last_digest(watcher_home):
@@ -151,7 +189,7 @@ def test_unreadable_store_keeps_last_digest(watcher_home):
     db.write_text("not-sqlite")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("sessions.changed", {}) not in events
+    assert not _event_payloads(events, "sessions.changed")
 
 
 def test_projects_db_move_broadcasts_projects_changed(watcher_home):
@@ -165,7 +203,9 @@ def test_projects_db_move_broadcasts_projects_changed(watcher_home):
     (home / "projects.db").write_text("x")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("projects.changed", {}) in events
+    payloads = _event_payloads(events, "projects.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
 
 
 def test_served_profile_projects_db_move_broadcasts_projects_changed(watcher_home, monkeypatch):
@@ -182,7 +222,57 @@ def test_served_profile_projects_db_move_broadcasts_projects_changed(watcher_hom
     (coder_home / "projects.db").write_text("x")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("projects.changed", {}) in events
+    payloads = _event_payloads(events, "projects.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["coder"]
+
+
+def test_shared_projects_db_move_broadcasts_every_profile_on_the_host(watcher_home, monkeypatch):
+    """Agents on one host share `<root>/projects.db`; a rename/color/share/delete written there
+    must refresh every served profile's sidebar, not just the launch profile."""
+    home, events = watcher_home
+    coder_home = home / "profiles" / "coder"
+    coder_home.mkdir(parents=True)
+    monkeypatch.setattr(server, "_served_profile_homes", {coder_home})
+    (home / "projects.db").write_text("x", encoding="utf-8")
+    server._broadcast_watched_changes(now=0.0)
+
+    (home / "projects.db").write_text("xx", encoding="utf-8")
+    server._broadcast_watched_changes(now=10.0)
+
+    payloads = _event_payloads(events, "projects.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["coder", "default"]
+
+
+def test_reader_empty_projects_wal_does_not_broadcast_projects_changed(watcher_home):
+    """A WAL-mode reader creates an empty projects.db-wal and deletes it on close. That carries no
+    commit, but counting it fired projects.changed; every client then re-read projects.tree, which
+    opened projects.db again, so the long-RPC pool never drained."""
+    home, events = watcher_home
+    (home / "projects.db").write_text("x", encoding="utf-8")
+    server._broadcast_watched_changes(now=0.0)
+
+    (home / "projects.db-wal").write_bytes(b"")
+    server._broadcast_watched_changes(now=10.0)
+    (home / "projects.db-wal").unlink()
+    server._broadcast_watched_changes(now=20.0)
+
+    assert not _event_payloads(events, "projects.changed")
+
+
+def test_committed_projects_wal_frames_broadcast_projects_changed(watcher_home):
+    """A writer's commit lands as WAL frames before any checkpoint, so a non-empty WAL still moves."""
+    home, events = watcher_home
+    (home / "projects.db").write_text("x", encoding="utf-8")
+    server._broadcast_watched_changes(now=0.0)
+
+    (home / "projects.db-wal").write_bytes(b"frame")
+    server._broadcast_watched_changes(now=10.0)
+
+    payloads = _event_payloads(events, "projects.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
 
 
 def test_projects_sig_does_not_track_state_db_writes(watcher_home):
@@ -194,7 +284,7 @@ def test_projects_sig_does_not_track_state_db_writes(watcher_home):
     (home / "state.db").write_text("x")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("projects.changed", {}) not in events
+    assert not _event_payloads(events, "projects.changed")
 
 
 def test_served_profile_store_move_broadcasts_sessions_changed(watcher_home, monkeypatch):
@@ -211,7 +301,9 @@ def test_served_profile_store_move_broadcasts_sessions_changed(watcher_home, mon
     _write_session_change(bot_home / "state.db", "created")
     server._broadcast_watched_changes(now=10.0)
 
-    assert ("sessions.changed", {}) in events
+    payloads = _event_payloads(events, "sessions.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["bot"]
 
 
 def test_gateway_state_move_broadcasts_platforms_changed(watcher_home):
@@ -290,6 +382,45 @@ def test_pairing_probe_reuses_live_profile_roots_until_the_profile_set_moves(wat
     assert sorted(live_calls) == ["play", "work", "work"]
 
 
+def test_second_ledger_with_the_same_mtime_still_broadcasts_pairing_changed(watcher_home):
+    """Coarse-timestamp filesystems give two ledgers written in one tick the same mtime; a
+    newest-mtime signature cannot see the second one, so the badge for it never appears."""
+    home, events = watcher_home
+    store = home / "platforms" / "pairing"
+    store.mkdir(parents=True)
+    first = store / "telegram-pending.json"
+    first.write_text("{}", encoding="utf-8")
+    server._broadcast_watched_changes(now=0.0)
+
+    second = store / "discord-pending.json"
+    second.write_text("{}", encoding="utf-8")
+    pinned = first.stat().st_mtime_ns
+    os.utime(second, ns=(pinned, pinned))
+    server._broadcast_watched_changes(now=10.0)
+
+    assert events == [("pairing.changed", {})]
+
+
+def test_sibling_projects_db_write_in_the_same_mtime_tick_broadcasts(watcher_home, monkeypatch):
+    """One served profile's projects.db write that lands in the same timestamp tick as
+    another's must not be masked by a newest-mtime-across-homes signature."""
+    home, events = watcher_home
+    coder_home = home / "profiles" / "coder"
+    coder_home.mkdir(parents=True)
+    monkeypatch.setattr(server, "_served_profile_homes", {coder_home})
+    (home / "projects.db").write_text("x", encoding="utf-8")
+    server._broadcast_watched_changes(now=0.0)
+
+    (coder_home / "projects.db").write_text("x", encoding="utf-8")
+    pinned = (home / "projects.db").stat().st_mtime_ns
+    os.utime(coder_home / "projects.db", ns=(pinned, pinned))
+    server._broadcast_watched_changes(now=10.0)
+
+    payloads = _event_payloads(events, "projects.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["coder"]
+
+
 def test_rate_limit_churn_does_not_broadcast_pairing_changed(watcher_home):
     """_rate_limits.json moves on every unauthorized DM, including ones that
     produce no new row — signalling on it would refetch for nothing."""
@@ -305,8 +436,12 @@ def test_rate_limit_churn_does_not_broadcast_pairing_changed(watcher_home):
     assert ("pairing.changed", {}) not in events
 
 
-def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home):
+def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home, monkeypatch):
     home, events = watcher_home
+    interval, read_sigs, *rest = server._CHANGE_WATCHES["sessions.changed"]
+    reads = []
+    counted = (interval, lambda: reads.append(1) or read_sigs(), *rest)
+    monkeypatch.setitem(server._CHANGE_WATCHES, "sessions.changed", counted)
     server._broadcast_watched_changes(now=0.0)
 
     _write_session_change(home / "state.db", "first")
@@ -316,12 +451,34 @@ def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home):
     # A second write lands inside the 2s floor: no broadcast yet…
     time.sleep(0.02)
     _write_session_change(home / "state.db", "second")
+    reads.clear()
     server._broadcast_watched_changes(now=11.0)
     assert events == []
+    assert reads == []  # and no store read whose answer could not be sent
 
     # …but the change is not lost — it fires once the window opens.
     server._broadcast_watched_changes(now=13.0)
-    assert ("sessions.changed", {}) in events
+    payloads = _event_payloads(events, "sessions.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
+
+
+def test_only_the_sessions_probe_waits_for_its_floor(watcher_home, monkeypatch):
+    """Other floored watches keep probing at their own interval while a broadcast is held back."""
+    probes = []
+
+    def watch(event, interval):
+        return interval, lambda: probes.append(event) or len(probes), dict
+
+    monkeypatch.setattr(server, "_CHANGE_WATCHES", {
+        "sessions.changed": watch("sessions.changed", 0.5), "platforms.changed": watch("platforms.changed", 0.5),
+    })
+    server._broadcast_watched_changes(now=0.0)
+    server._broadcast_watched_changes(now=10.0)  # both broadcast: their floors run to 12.0 and 15.0
+    probes.clear()
+
+    server._broadcast_watched_changes(now=11.0)
+    assert probes == ["platforms.changed"]
 
 
 def test_pet_sig_stays_off_without_a_renderable_pet(watcher_home):
@@ -377,6 +534,31 @@ def test_enqueued_envelope_broadcasts_outbox_pending(watcher_home):
     assert ("bot_relay.outbox.pending", {}) in events
 
 
+def test_named_profile_envelope_signals_and_is_delivered_after_an_empty_drain(watcher_home, monkeypatch):
+    """One connection serves every profile of a machine (#171694): mail a named profile queues while the
+    launch profile sends nothing must still signal the Desktop, whose drain then gets the envelope."""
+    from types import SimpleNamespace
+
+    from bots.relay import claim_pending_envelopes, enqueue_envelope
+
+    home, events = watcher_home
+    beta = home / "profiles" / "beta"
+    beta.mkdir(parents=True)
+    runner = SimpleNamespace(_served_profile_homes={"default": home, "beta": beta})
+    monkeypatch.setitem(sys.modules, "gateway.run_api", SimpleNamespace(_ACTIVE_RUNNER=runner))
+    assert claim_pending_envelopes(beta) == []
+    server._broadcast_watched_changes(now=0.0)
+
+    queued = enqueue_envelope(beta, target={"connection_id": "local", "profile": "ada", "handle": "ada"},
+                              message="hi", sender_profile="beta", sender_handle="beta")
+    server._broadcast_watched_changes(now=10.0)
+
+    assert _event_payloads(events, "bot_relay.outbox.pending") == [{}]
+    assert [env["id"] for env in claim_pending_envelopes(beta)] == [queued["id"]]
+    server._broadcast_watched_changes(now=20.0)
+    assert len(_event_payloads(events, "bot_relay.outbox.pending")) == 1
+
+
 def test_drained_outbox_does_not_rebroadcast_pending(watcher_home):
     """Signature is monotone: a drain empties outbox/ (rename → claimed/), and
     that emptying must NOT look like a change — only new envelopes fire."""
@@ -424,7 +606,7 @@ def test_new_envelope_after_drain_fires_pending_again(watcher_home):
 
 
 def test_no_outbox_dir_never_fires_pending(watcher_home):
-    home, events = watcher_home
+    _home, events = watcher_home
     server._broadcast_watched_changes(now=0.0)
     server._broadcast_watched_changes(now=10.0)
 
@@ -438,10 +620,97 @@ def test_broken_probe_never_kills_the_pass(watcher_home, monkeypatch):
     monkeypatch.setitem(
         server._CHANGE_WATCHES,
         "cron.changed",
-        (1.0, lambda: (_ for _ in ()).throw(RuntimeError("boom")), lambda: {}),
+        (1.0, lambda: (_ for _ in ()).throw(RuntimeError("boom")), dict),
     )
     _write_session_change(home / "state.db", "created")
     server._broadcast_watched_changes(now=10.0)
 
     # The broken cron probe is skipped; sessions still broadcasts.
-    assert ("sessions.changed", {}) in events
+    payloads = _event_payloads(events, "sessions.changed")
+    assert len(payloads) == 1
+    assert payloads[0]["profiles"] == ["default"]
+
+
+def test_skill_installed_from_another_terminal_broadcasts_skills_changed(watcher_home, monkeypatch):
+    """CFG-8: the gateway notices a new skill dir and tells attached clients to refetch
+    ``commands.catalog``; clients never rescan disk themselves."""
+    home, events = watcher_home
+    import tools.skills_tool as st
+    skills = home / "skills"
+    skills.mkdir()
+    monkeypatch.setattr(st, "SKILLS_DIR", skills)
+    server._broadcast_watched_changes(now=0.0)
+    assert not [e for e in events if e[0] == "skills.changed"]
+
+    skill = skills / "new-skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: new-skill\ndescription: d\n---\nbody\n")
+    os.utime(skills, (time.time() + 5, time.time() + 5))
+    server._broadcast_watched_changes(now=10.0)
+
+    assert ("skills.changed", {}) in events
+
+
+def test_a_skill_installed_in_another_sessions_repo_broadcasts_skills_changed(watcher_home, monkeypatch, tmp_path):
+    """The gateway runs in repo A; a session's catalog resolved under repo B (its workspace, via the
+    session cwd). Installing a skill in B's ``.hermes/skills`` must still notify viewers: the watcher
+    signs every scope a session resolved commands in, not only the launch repo."""
+    import json
+    import agent.skill_commands as sc
+    import tools.skills_tool as st
+    from agent.runtime_cwd import reset_session_cwd, set_session_cwd
+    home, events = watcher_home
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "skills").mkdir()
+    monkeypatch.setattr(st, "SKILLS_DIR", home / "skills")
+    monkeypatch.setattr(sc, "_skill_commands_by_key", {})
+    monkeypatch.setattr(sc, "_skill_commands_sig_by_key", {})
+    repo_a, repo_b = tmp_path / "repo-a", tmp_path / "repo-b"
+    for repo in (repo_a, repo_b):
+        (repo / ".git").mkdir(parents=True)
+        (repo / ".hermes" / "skills").mkdir(parents=True)
+    (home / "config.yaml").write_text(json.dumps({"skills": {"trusted_project_dirs": [str(repo_a), str(repo_b)]}}))
+    monkeypatch.chdir(repo_a)
+    st.clear_skills_cache()
+    token = set_session_cwd(str(repo_b))
+    try:
+        assert "/workspace-only" not in sc.get_skill_commands()  # B's session catalog: publishes B's scope
+    finally:
+        reset_session_cwd(token)
+    server._broadcast_watched_changes(now=0.0)
+    assert not [e for e in events if e[0] == "skills.changed"]
+
+    skill = repo_b / ".hermes" / "skills" / "workspace-only"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: workspace-only\ndescription: d\n---\nbody\n")
+    server._broadcast_watched_changes(now=10.0)
+    assert ("skills.changed", {}) in events
+    token = set_session_cwd(str(repo_b))
+    try:
+        assert "/workspace-only" in sc.get_skill_commands()
+    finally:
+        reset_session_cwd(token)
+
+
+def test_projects_sig_omits_profiles_with_no_store(watcher_home):
+    assert server._projects_sig() == {}
+
+
+def test_a_plugin_page_replaced_by_an_update_broadcasts_plugins_changed(watcher_home):
+    """An app runs a copy of a plugin's page, so an update from a terminal or the daily check has to be told to it.
+    What the plugin writes beside its page (its data, bytecode) is not an update."""
+    home, events = watcher_home
+    package = home / "plugins" / "board"
+    (package / "desktop").mkdir(parents=True)
+    (package / "plugin.yaml").write_text("name: board\nversion: 1.0.0\n")
+    (package / "desktop" / "plugin.js").write_text("export default 1")
+    server._broadcast_watched_changes(now=0.0)
+    (package / "notes.json").write_text("{}")
+    server._broadcast_watched_changes(now=60.0)
+    assert _event_payloads(events, "plugins.changed") == []
+
+    (package / "desktop" / "plugin.js").write_text("export default 'two'")
+    server._broadcast_watched_changes(now=120.0)
+    server._broadcast_watched_changes(now=180.0)
+
+    assert _event_payloads(events, "plugins.changed") == [{}]

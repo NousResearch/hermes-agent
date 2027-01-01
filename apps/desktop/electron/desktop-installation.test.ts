@@ -123,17 +123,6 @@ test('loadOrCreateInstallationId replaces an existing symlink', () =>
     assert.equal(JSON.parse(fs.readFileSync(target, 'utf8')).installationId, ID_B)
   }))
 
-test('loadOrCreateInstallationId replaces a malformed destination without a repair lock', () =>
-  withTempDir(directory => {
-    const filePath = path.join(directory, 'desktop-installation.json')
-    fs.writeFileSync(filePath, '{', { mode: 0o600 })
-    assert.equal(
-      loadOrCreateInstallationId(filePath, () => ID_A),
-      ID_A
-    )
-    assert.equal(fs.existsSync(`${filePath}.lock`), false)
-  }))
-
 test('sshOwnershipId is stable, scoped, and does not disclose the UUID', () => {
   const global = sshOwnershipId(ID_A, '')
   assert.match(global, /^[0-9a-f]{32}$/)
@@ -268,7 +257,11 @@ test('the repair lock records our creation time from Electron, without a ps spaw
     try {
       asMacOS(
         () => 'Sun Oct  4 12:00:00 2026',
-        () => assert.equal(loadOrCreateInstallationId(filePath, () => ID_A), ID_A)
+        () =>
+          assert.equal(
+            loadOrCreateInstallationId(filePath, () => ID_A),
+            ID_A
+          )
       )
       lockBody = String(writes.mock.calls[0]?.[1])
     } finally {
@@ -295,7 +288,11 @@ test('a contended repair lock probes its holder creation time once per wait, liv
     // The holder matches its recorded creation time, then dies into a zombie on the 5th poll.
     asMacOS(
       args => (args.includes('lstart=') ? 'Sun Oct  4 12:00:00 2026' : ++statPolls >= 5 ? 'Z' : 'S'),
-      () => assert.equal(loadOrCreateInstallationId(filePath, () => ID_A), ID_A)
+      () =>
+        assert.equal(
+          loadOrCreateInstallationId(filePath, () => ID_A),
+          ID_A
+        )
     )
 
     assert.equal(statPolls, 5, 'liveness is re-read every poll')

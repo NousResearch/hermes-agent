@@ -206,7 +206,10 @@ describe.skipIf(process.platform === 'win32')('gate over a dead marker (R6)', ()
       clock += HELD_REPROBE_MS
     }
 
-    assert.ok(states.every(s => s.verdict === 'error' && !s.blocking), 'retries are not a hold: no blocked screen')
+    assert.ok(
+      states.every(s => s.verdict === 'error' && !s.blocking),
+      'retries are not a hold: no blocked screen'
+    )
     assert.equal(await probe(), false, 'retries used up: proceed as for any dead marker')
     assert.equal(helperCalls(home).length, HELPER_ERROR_ATTEMPTS)
     assert.equal(await gate(root, home, () => clock)(), false, 'a later wait (pool backend) proceeds at once')
@@ -358,7 +361,11 @@ describe.skipIf(process.platform === 'win32')('gate over a dead marker (R6)', ()
 
     for (const answer of ['garbage', 'busy']) {
       fs.writeFileSync(path.join(home, 'helper-verdict'), answer)
-      assert.equal(await gate(root, home)(), false, `a helper that cannot answer (${answer}) never blocks a markerless boot`)
+      assert.equal(
+        await gate(root, home)(),
+        false,
+        `a helper that cannot answer (${answer}) never blocks a markerless boot`
+      )
     }
   })
 })
@@ -429,6 +436,85 @@ describe('a live v1 marker and the latest failed receipt', () => {
     fs.writeFileSync(markerPath(home), `${owner.pid}\n${minutesAgo(10)}\nct:${formatCreateTime(ct)}\n`)
     receipt(home, 'failed', minutesAgo(1))
     assert.equal(await probe(), true, 'a v2 owner whose creation time matches is the running update')
+  })
+
+  test('an intervening pm sync in latest.json does not hide a failed update in latest-update.json', async () => {
+    const home = tmpHome('gate-v1-pm-sync')
+    const owner = await liveOwner()
+    fs.writeFileSync(markerPath(home), `${owner.pid}\n${minutesAgo(10)}\n`)
+    const dir = path.join(home, 'logs', 'update_receipts')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, 'latest-update.json'),
+      JSON.stringify({
+        kind: 'update',
+        outcome: 'failed',
+        finished_at: new Date(minutesAgo(1) * 1000).toISOString().replace('Z', '+00:00')
+      })
+    )
+    fs.writeFileSync(
+      path.join(dir, 'latest.json'),
+      JSON.stringify({
+        kind: 'sync',
+        outcome: 'ok',
+        finished_at: new Date(minutesAgo(0.5) * 1000).toISOString().replace('Z', '+00:00')
+      })
+    )
+
+    assert.equal(await liveMarkerProbe({ hermesHome: home, reclaim: null })(), false)
+  })
+
+  test('an unreadable latest-update.json falls to the failure latest.json recorded', async () => {
+    const home = tmpHome('gate-v1-bad-pointer')
+    const owner = await liveOwner()
+    fs.writeFileSync(markerPath(home), `${owner.pid}\n${minutesAgo(10)}\n`)
+    receipt(home, 'failed', minutesAgo(1))
+    fs.writeFileSync(path.join(home, 'logs', 'update_receipts', 'latest-update.json'), '{"outcome": "fail')
+
+    assert.equal(await liveMarkerProbe({ hermesHome: home, reclaim: null })(), false)
+  })
+
+  test("an earlier update in latest-update.json does not hide the v1 updater's failure in latest.json", async () => {
+    // A v1 marker is a pre-PMF-01 updater's: it records its run in latest.json only.
+    const home = tmpHome('gate-v1-stale-pointer')
+    const owner = await liveOwner()
+    fs.writeFileSync(markerPath(home), `${owner.pid}\n${minutesAgo(10)}\n`)
+    receipt(home, 'failed', minutesAgo(1))
+    fs.writeFileSync(
+      path.join(home, 'logs', 'update_receipts', 'latest-update.json'),
+      JSON.stringify({
+        kind: 'update',
+        outcome: 'success',
+        finished_at: new Date(minutesAgo(60) * 1000).toISOString().replace('Z', '+00:00')
+      })
+    )
+
+    assert.equal(await liveMarkerProbe({ hermesHome: home, reclaim: null })(), false)
+  })
+
+  test("a failed `hermes pm update` in latest.json is not the updater's failure", async () => {
+    const home = tmpHome('gate-v1-pm-update')
+    const owner = await liveOwner()
+    fs.writeFileSync(markerPath(home), `${owner.pid}\n${minutesAgo(10)}\n`)
+    const dir = path.join(home, 'logs', 'update_receipts')
+    fs.mkdirSync(dir, { recursive: true })
+    // pm.receipt.begin('update') stamps kind 'update' too, beside the keys only a PM receipt carries.
+    fs.writeFileSync(
+      path.join(dir, 'latest.json'),
+      JSON.stringify({
+        schema: 1,
+        kind: 'update',
+        update_id: null,
+        steps: [],
+        venv_rebuild: null,
+        feature_list: null,
+        refusal: null,
+        outcome: 'failed',
+        finished_at: new Date(minutesAgo(1) * 1000).toISOString().replace('Z', '+00:00')
+      })
+    )
+
+    assert.equal(await liveMarkerProbe({ hermesHome: home, reclaim: null })(), true)
   })
 })
 

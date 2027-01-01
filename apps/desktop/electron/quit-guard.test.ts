@@ -6,6 +6,7 @@ import {
   type ActiveWork,
   backendOwnedByApp,
   mergeActiveWork,
+  NO_ACTIVE_WORK,
   normalizeActiveWork,
   quitPromptFor,
   shouldGuardWindowClose
@@ -38,7 +39,10 @@ test('quitPromptFor stays out of the way when nothing is running', () => {
 })
 
 test('quitPromptFor stays out of the way during an update handoff', () => {
-  assert.equal(quitPromptFor({ count: 2, titles: ['Fix login'] }, true), null)
+  const work = mergeActiveWork([normalizeActiveWork({ count: 2, titles: ['Fix login'] })])
+
+  assert.ok(quitPromptFor(work, false))
+  assert.equal(quitPromptFor(work, true), null)
 })
 
 test('quitPromptFor names the running chats', () => {
@@ -58,15 +62,23 @@ test('quitPromptFor summarizes past the list cap and counts untitled work', () =
   assert.ok(prompt.detail.includes('• 5 more'))
 })
 
-// #79579: only a backend the app owns (spawned locally, or started over SSH)
-// dies with it. A remote URL or Hermes Cloud backend keeps the turn running
+// #79579: only a backend the app owns (started over SSH) dies with it. The
+// local profile gateway is attached (`hermes gateway ensure`), and a remote URL
+// or Hermes Cloud backend is supervised elsewhere: all keep the turn running
 // after the app quits, so the prompt must not claim the work is lost.
-test('backendOwnedByApp: a local primary is owned even before its child attaches', () => {
-  assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: null }), true)
+test('backendOwnedByApp: the local gateway is attached, not owned', () => {
+  assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: null }), false)
 })
 
 test('backendOwnedByApp: an SSH primary is owned (the app starts and stops that server)', () => {
   assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: 'ssh' }), true)
+})
+
+test('backendOwnedByApp: an SSH primary attached to its host gateway is not owned, unless another SSH server is', () => {
+  // The host's gateway keeps the turn running after the app quits; a private serve the app owns does not.
+  assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: 'ssh', primarySshAttached: true }), false)
+  assert.equal(backendOwnedByApp({ ownedBackendCount: 1, primaryRouteKind: 'ssh', primarySshAttached: true }), true)
+  assert.equal(quitPromptFor({ count: 1, titles: ['t'] }, false, false)?.buttons[1], 'Quit')
 })
 
 test('backendOwnedByApp: a remote URL or cloud primary with nothing spawned is not owned', () => {
@@ -79,8 +91,8 @@ test('backendOwnedByApp: a remote primary alongside a spawned backend stays owne
   assert.equal(backendOwnedByApp({ ownedBackendCount: 1, primaryRouteKind: 'remote' }), true)
 })
 
-test('quitPromptFor warns about lost work when the app owns the backend (local)', () => {
-  const owned = backendOwnedByApp({ ownedBackendCount: 1, primaryRouteKind: null })
+test('quitPromptFor warns about lost work when the app owns the backend (SSH)', () => {
+  const owned = backendOwnedByApp({ ownedBackendCount: 1, primaryRouteKind: 'ssh' })
   const prompt = quitPromptFor({ count: 1, titles: ['Fix login'] }, false, owned)
 
   assert.ok(prompt)
@@ -88,8 +100,8 @@ test('quitPromptFor warns about lost work when the app owns the backend (local)'
   assert.deepEqual(prompt.buttons, ['Keep Running', 'Quit Anyway'])
 })
 
-for (const primaryRouteKind of ['remote', 'cloud'] as const) {
-  test(`quitPromptFor says the agent keeps running on a ${primaryRouteKind} backend`, () => {
+for (const primaryRouteKind of [null, 'remote', 'cloud'] as const) {
+  test(`quitPromptFor says the agent keeps running on a ${primaryRouteKind ?? 'local gateway'} backend`, () => {
     const owned = backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind })
     const prompt = quitPromptFor({ count: 1, titles: ['Fix login'] }, false, owned)
 
@@ -138,12 +150,38 @@ test('mergeActiveWork keeps a live count when the per-window map reads empty', (
   assert.deepEqual(merged.titles, ['Fix login'])
 })
 
-test('an idle cache does not resurrect finished work', () => {
-  // The cache is only refreshed by real publishes, so count=0 clears it.
-  const merged = mergeActiveWork([
-    { count: 0, titles: [] },
-    { count: 0, titles: [] }
+// -- unsaved Files-pane edits (Cowork v7.37095.0 parity) ----------------------
+
+test('unsaved edits alone make quitting and closing the last window ask, naming the files', () => {
+  const work = mergeActiveWork([
+    normalizeActiveWork({ count: 0, titles: [], unsavedFiles: ['notes.md', ' '] }),
+    normalizeActiveWork({ count: 0, titles: [], unsavedFiles: ['notes.md', 'plan.txt'] })
   ])
 
-  assert.equal(merged.count, 0)
+  assert.deepEqual(work.unsavedFiles, ['notes.md', 'plan.txt'])
+
+  // The local gateway is attached, so turns alone would not ask; unsaved edits do.
+  const prompt = quitPromptFor(work, false, false)
+
+  assert.ok(prompt)
+  assert.equal(prompt.message, 'You have unsaved changes in 2 files.')
+  assert.ok(prompt.detail.includes('• notes.md') && prompt.detail.includes('• plan.txt'))
+  assert.deepEqual(prompt.buttons, ['Cancel', 'Quit Without Saving'])
+  assert.equal(quitPromptFor(work, true), null, 'an update hand-off is asked before it starts, never here')
+  assert.equal(shouldGuardWindowClose(work, false, false, false), true)
+})
+
+test('unsaved Browser pages ask once for all of them, beside what else a quit would end', () => {
+  const pages = { ...NO_ACTIVE_WORK, unsavedPages: ['Trip report', 'Form'] }
+  const prompt = quitPromptFor(pages, false)
+
+  assert.equal(prompt?.message, 'Leave these 2 pages?')
+  assert.ok(prompt?.detail.includes('Trip report, Form'))
+  assert.deepEqual(prompt?.buttons, ['Stay', 'Quit'])
+  assert.equal(quitPromptFor(pages, true), null, 'an update restart is not held up')
+  assert.equal(shouldGuardWindowClose(pages, false, false, false), true)
+
+  const both = quitPromptFor({ ...pages, unsavedFiles: ['notes.md'] }, false)
+  assert.equal(both?.message, 'You have unsaved changes in 1 file.')
+  assert.ok(both?.detail.includes('Trip report, Form'))
 })

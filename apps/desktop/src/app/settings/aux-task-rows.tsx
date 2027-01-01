@@ -11,7 +11,7 @@ import { useDeepLinkHighlight } from './use-deep-link-highlight'
 // serves them. Friendly labels and hints come from i18n `m.tasks`; raw task keys (vision,
 // mcp, …) are opaque to most users. Plugin-registered tasks are not listed here: the backend
 // appends them to `/api/model/auxiliary` with their own `label`/`hint` (see `auxTaskRows`).
-interface AuxTaskMeta {
+export interface AuxTaskMeta {
   key: string
   /** Server-declared copy for a plugin task; built-ins resolve through i18n instead. */
   label?: string
@@ -23,11 +23,11 @@ interface AuxTaskMeta {
 const AUX_TASKS: readonly AuxTaskMeta[] = [
   { key: 'vision' },
   { key: 'compression' },
-  { key: 'skills_hub' },
   { key: 'approval' },
   { key: 'mcp' },
   { key: 'title_generation' },
   { key: 'review' },
+  { key: 'voice_chat' },
   // Same three canonical slots the backend serves but the list below used to
   // omit (#97297): triage_specifier, kanban_decomposer, profile_describer.
   { key: 'triage_specifier' },

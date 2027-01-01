@@ -45,11 +45,21 @@ def _update_in_progress() -> bool:
         return True  # cannot prove the swap is over: wait
 
 
+def _confirmed(fence, token, confirm: Optional[Callable[[], bool]]) -> bool:
+    """Run ``confirm`` while the prepared fence holds admission frozen; reopen admission when it fails."""
+    if confirm is None or confirm():
+        return True
+    fence.cancel(token)
+    return False
+
+
 def _run_retirement_watchdog(server, *, observe: Callable[[], Optional[str]], fence, poll_s: float,
-                             max_polls: Optional[int], thread_name: str) -> threading.Thread:
-    """Daemon thread shared by the SSH-isolated retirement watchdogs: ``observe`` returns the log
-    reason while retirement is warranted (else None); after ``_CONFIRMATIONS`` consecutive reasons
-    the backend exits only through the retirement fence (proven idle, admission closed first)."""
+                             max_polls: Optional[int], thread_name: str,
+                             confirm: Optional[Callable[[], bool]] = None) -> threading.Thread:
+    """Daemon thread shared by the retirement watchdogs: ``observe`` returns the log reason while
+    retirement is warranted (else None); after ``_CONFIRMATIONS`` consecutive reasons the backend
+    exits only through the retirement fence (proven idle, admission closed first). ``confirm``
+    re-checks, with admission frozen, what the fence's idle proof does not see; False cancels."""
     if fence is None:
         from hermes_cli.backend_retirement import retirement
 
@@ -63,7 +73,8 @@ def _run_retirement_watchdog(server, *, observe: Callable[[], Optional[str]], fe
             seen = seen + 1 if reason else 0
             if seen >= _CONFIRMATIONS:
                 permit = fence.prepare()
-                if permit.get("ok") and fence.commit(permit.get("token")).get("ok"):
+                if (permit.get("ok") and _confirmed(fence, permit.get("token"), confirm)
+                        and fence.commit(permit.get("token")).get("ok")):
                     _log.warning("%s", reason)
                     server.should_exit = True
                     return
@@ -90,8 +101,8 @@ def start_code_skew_watchdog(server, *, skew_fn: Optional[Callable[[], Skew]] = 
         skew = read_skew()
         if not (skew and should_retire_for_skew(skew=skew, update_in_progress=update_probe())):
             return None
-        return ("SSH-isolated backend loaded %s but the install is now at %s; "
-                "retiring so its client respawns it on the new code." % skew)
+        return ("SSH-isolated backend loaded {} but the install is now at {}; "
+                "retiring so its client respawns it on the new code.".format(*skew))
 
     return _run_retirement_watchdog(server, observe=_observe, fence=fence, poll_s=poll_s,
                                     max_polls=max_polls, thread_name="ssh-isolated-skew-watchdog")

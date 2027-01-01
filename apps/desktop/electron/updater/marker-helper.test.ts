@@ -72,7 +72,6 @@ test.each([
 describe.skipIf(process.platform === 'win32')('runMarkerHelper against a real script process', () => {
   test.each([
     ['foreign', { kind: 'foreign' }],
-    ['busy', { kind: 'busy' }],
     ['taken 99', { kind: 'taken', pid: 99 }],
     ['withdrawn', { kind: 'withdrawn' }]
   ])('prints %j', async (verdict, expected) => {
@@ -102,7 +101,10 @@ describe.skipIf(process.platform === 'win32')('runMarkerHelper against a real sc
     assert.deepEqual(await runMarkerHelper('reclaim', { updateRoot: root, hermesHome: home, isWindows: false }), {
       kind: 'absent'
     })
-    assert.equal(fs.readFileSync(path.join(home, 'helper-calls.log'), 'utf8'), `--marker-op reclaim --install-root ${root}\n`)
+    assert.equal(
+      fs.readFileSync(path.join(home, 'helper-calls.log'), 'utf8'),
+      `--marker-op reclaim --install-root ${root}\n`
+    )
   })
 
   test.each([

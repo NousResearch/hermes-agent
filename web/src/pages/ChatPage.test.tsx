@@ -10,90 +10,114 @@ import {
   PTY_TICKET_TIMEOUT_MS,
 } from "@/lib/pty-reconnect";
 
-class FakeFitAddon {
-  fit() {}
-}
+// Static on purpose: a dynamic import inside a test charges ChatPage's cold
+// module transform to that test's timeout, and a test that times out mid-import
+// resumes later and opens a second socket inside the next test.
+import ChatPage from "./ChatPage";
 
-const webglInstances: FakeWebglAddon[] = [];
+// Built in vi.hoisted because ChatPage is imported statically: the mocked
+// modules below are constructed before this file's body runs.
+const {
+  FakeFitAddon,
+  FakeTerminal,
+  FakeWebglAddon,
+  maybeReloadForLoopbackWsAuthFailure,
+  webglInstances,
+} = vi.hoisted(() => {
+  class FakeFitAddon {
+    fit() {}
+  }
 
-class FakeWebglAddon {
-  disposed = false;
-  onContextLoss() {
-    return { dispose() {} };
-  }
-  dispose() {
-    this.disposed = true;
-  }
-  constructor() {
-    webglInstances.push(this);
-  }
-}
+  const webglInstances: FakeWebglAddon[] = [];
 
-class FakeTerminal {
-  options: Record<string, unknown>;
-  rows = 24;
-  cols = 80;
-  parser = {
-    registerOscHandler: vi.fn(),
+  class FakeWebglAddon {
+    disposed = false;
+    onContextLoss() {
+      return { dispose() {} };
+    }
+    dispose() {
+      this.disposed = true;
+    }
+    constructor() {
+      webglInstances.push(this);
+    }
+  }
+
+  class FakeTerminal {
+    options: Record<string, unknown>;
+    rows = 24;
+    cols = 80;
+    parser = {
+      registerOscHandler: vi.fn(),
+    };
+    unicode = { activeVersion: "" };
+
+    constructor(options: Record<string, unknown>) {
+      this.options = options;
+    }
+
+    attachCustomKeyEventHandler() {
+      return true;
+    }
+
+    attachCustomWheelEventHandler() {
+      return true;
+    }
+
+    clearSelection() {}
+
+    clearTextureAtlas() {}
+
+    dispose() {}
+
+    focus() {}
+
+    getSelection() {
+      return "";
+    }
+
+    loadAddon() {}
+
+    onData() {
+      return { dispose() {} };
+    }
+
+    onResize() {
+      return { dispose() {} };
+    }
+
+    onScroll() {
+      return { dispose() {} };
+    }
+
+    get buffer() {
+      // Minimal active-buffer surface for the resume follow-scroll pin
+      // (isViewportPinnedToBottom reads viewportY/baseY).
+      return { active: { baseY: 0, viewportY: 0 } };
+    }
+
+    scrollToBottom() {}
+
+    open() {}
+
+    paste() {}
+
+    refresh() {}
+
+    write() {}
+  }
+
+  const maybeReloadForLoopbackWsAuthFailure = vi.fn(() => false);
+
+  return {
+    FakeFitAddon,
+    FakeTerminal,
+    FakeWebglAddon,
+    maybeReloadForLoopbackWsAuthFailure,
+    webglInstances,
   };
-  unicode = { activeVersion: "" };
+});
 
-  constructor(options: Record<string, unknown>) {
-    this.options = options;
-  }
-
-  attachCustomKeyEventHandler() {
-    return true;
-  }
-
-  attachCustomWheelEventHandler() {
-    return true;
-  }
-
-  clearSelection() {}
-
-  clearTextureAtlas() {}
-
-  dispose() {}
-
-  focus() {}
-
-  getSelection() {
-    return "";
-  }
-
-  loadAddon() {}
-
-  onData() {
-    return { dispose() {} };
-  }
-
-  onResize() {
-    return { dispose() {} };
-  }
-
-  onScroll() {
-    return { dispose() {} };
-  }
-
-  get buffer() {
-    // Minimal active-buffer surface for the resume follow-scroll pin
-    // (isViewportPinnedToBottom reads viewportY/baseY).
-    return { active: { baseY: 0, viewportY: 0 } };
-  }
-
-  scrollToBottom() {}
-
-  open() {}
-
-  paste() {}
-
-  refresh() {}
-
-  write() {}
-}
-
-const maybeReloadForLoopbackWsAuthFailure = vi.fn(() => false);
 const apiMocks = vi.hoisted(() => ({
   buildWsUrl: vi.fn(async () => "ws://localhost/api/pty?channel=chat-1"),
 }));
@@ -282,7 +306,6 @@ describe("ChatPage", () => {
   it("sends a PTY keepalive frame every 20 seconds while the socket is open", async () => {
     vi.useFakeTimers();
     try {
-      const { default: ChatPage } = await import("./ChatPage");
       await render(
         <MemoryRouter initialEntries={["/chat"]}>
           <ChatPage isActive />
@@ -309,7 +332,6 @@ describe("ChatPage", () => {
   it("defers a reconnect while the chat tab is inactive", async () => {
     vi.useFakeTimers();
     try {
-      const { default: ChatPage } = await import("./ChatPage");
       await render(
         <MemoryRouter initialEntries={["/chat"]}>
           <ChatPage isActive />
@@ -337,8 +359,80 @@ describe("ChatPage", () => {
     }
   });
 
+  // #52471: a native/DOM paste (context-menu paste, middle-click, or any
+  // Ctrl+V route that bypasses the keydown interception) must deliver its
+  // text through term.paste() exactly once — never through the browser's
+  // default insertion into xterm's hidden textarea, which leaves a stale
+  // value there and duplicates the next typed character.
+  async function renderChat() {
+    await render(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <ChatPage isActive />
+      </MemoryRouter>,
+    );
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    return container.querySelector(".hermes-chat-xterm-host")!;
+  }
+
+  function textPasteEvent(text: string) {
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", {
+      value: {
+        files: [],
+        getData: (type: string) => (type === "text/plain" ? text : ""),
+        items: [],
+      },
+    });
+    return paste;
+  }
+
+  it("delivers a native text paste through term.paste exactly once (#52471)", async () => {
+    const host = await renderChat();
+    const pasteSpy = vi.spyOn(FakeTerminal.prototype, "paste");
+    try {
+      const paste = textPasteEvent("abc");
+      await act(async () => {
+        host.dispatchEvent(paste);
+      });
+      // Exactly one delivery, via the terminal paste path that resets the
+      // hidden textarea — a paste of "abc" yields "abc", never a stale-value
+      // double send of the last character on the next keystroke.
+      expect(pasteSpy).toHaveBeenCalledTimes(1);
+      expect(pasteSpy).toHaveBeenCalledWith("abc");
+      expect(paste.defaultPrevented).toBe(true);
+      expect(uploadChatImage).not.toHaveBeenCalled();
+    } finally {
+      pasteSpy.mockRestore();
+    }
+  });
+
+  it("keeps the image-paste route working: image pastes upload instead of pasting text", async () => {
+    const host = await renderChat();
+    const pasteSpy = vi.spyOn(FakeTerminal.prototype, "paste");
+    try {
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      const file = new File([new Uint8Array([1, 2, 3])], "shot.png", {
+        type: "image/png",
+      });
+      Object.defineProperty(paste, "clipboardData", {
+        value: {
+          files: [file],
+          getData: () => "",
+          items: [{ getAsFile: () => file, kind: "file", type: "image/png" }],
+        },
+      });
+      await act(async () => {
+        host.dispatchEvent(paste);
+      });
+      await vi.waitFor(() => expect(uploadChatImage).toHaveBeenCalledTimes(1));
+      expect(pasteSpy).not.toHaveBeenCalled();
+      expect(paste.defaultPrevented).toBe(true);
+    } finally {
+      pasteSpy.mockRestore();
+    }
+  });
+
   it("reconnects on tab return after a hidden-tab close even when a stale upload banner is showing", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -389,8 +483,6 @@ describe("ChatPage", () => {
   });
 
   it("treats loopback 4401 closes as stale-token reload candidates", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
-
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -409,7 +501,6 @@ describe("ChatPage", () => {
   });
 
   it("offers a Reload button for an expired login when auto-reload is spent", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -426,7 +517,6 @@ describe("ChatPage", () => {
   });
 
   it("renders Start new session after the server could not start the chat (1011)", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -443,7 +533,6 @@ describe("ChatPage", () => {
   });
 
   it("offers Start new session and Open logs when the agent process ended", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -463,7 +552,6 @@ describe("ChatPage", () => {
   it("stops retrying after the ladder is spent and offers Check server status", async () => {
     vi.useFakeTimers();
     try {
-      const { default: ChatPage } = await import("./ChatPage");
       await render(
         <MemoryRouter initialEntries={["/chat"]}>
           <ChatPage isActive />
@@ -491,8 +579,6 @@ describe("ChatPage", () => {
   });
 
   it("redials after a clean 1012 service-restart close (#95951)", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
-
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -526,8 +612,6 @@ describe("ChatPage", () => {
       configurable: true,
       value: { addEventListener, removeEventListener, width: 1280 },
     });
-
-    const { default: ChatPage } = await import("./ChatPage");
 
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
@@ -565,7 +649,6 @@ describe("ChatPage", () => {
 
 describe("ChatPage side panel collapse", () => {
   async function renderChat() {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -634,7 +717,6 @@ describe("ChatPage bundled font swap-in", () => {
     });
     const clearAtlas = vi.spyOn(FakeTerminal.prototype, "clearTextureAtlas");
     try {
-      const { default: ChatPage } = await import("./ChatPage");
       await render(
         <MemoryRouter initialEntries={["/chat"]}>
           <ChatPage isActive />
@@ -666,7 +748,6 @@ describe("ChatPage PTY ticket connect deadline", () => {
   });
 
   async function renderChat() {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -772,7 +853,6 @@ describe("ChatPage WebGL renderer gating", () => {
   }
 
   async function renderChat() {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />

@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $terminalTakeover, setTerminalTakeover } from '@/app/right-sidebar/store'
 import { registry } from '@/contrib/registry'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { allPaneIds, group, split } from './model'
 import {
@@ -268,34 +270,6 @@ describe('collapsing the active terminal in a shared group with the workspace', 
     expect(isPaneVisible(tilePaneId)).toBe(true)
     expect($terminalTakeover.get()).toBe(true) // toggle store stays truthful
   })
-
-  it('startFreshSessionDraft (⌘N): fronts the workspace and leaves the terminal open behind its tab', () => {
-    focusGroup()
-
-    bindToolPaneCollapse(
-      'terminal',
-      $terminalTakeover,
-      () => setTerminalTakeover(false),
-      () => setTerminalTakeover(true)
-    )
-
-    setTerminalTakeover(true)
-    expect(focusActive()).toBe('terminal')
-
-    // What startFreshSessionDraft does: reveal, and nothing else. It must NOT
-    // clear the takeover atom — that is the terminal's open/closed state, not
-    // a fronting flag.
-    revealTreePane('workspace')
-
-    expect(focusActive()).toBe('workspace')
-    expect(isPaneVisible('workspace')).toBe(true)
-    // Hidden behind the workspace tab, so the overlay stops painting (the
-    // actual cause of the chat being covered) …
-    expect(isPaneVisible('terminal')).toBe(false)
-    // … while the terminal stays OPEN: its PTYs live and clicking the tab
-    // brings back a mounted workspace.
-    expect($terminalTakeover.get()).toBe(true)
-  })
 })
 
 describe('closing an active tool tab (✕ / ⌘W) that shares the chat zone', () => {
@@ -349,66 +323,42 @@ describe('closing an active tool tab (✕ / ⌘W) that shares the chat zone', ()
 })
 
 describe('a terminal that owns its own zone (Default / Terminal deck / Quad)', () => {
-  // Only the Focus preset stacks the terminal with the workspace. Everywhere
-  // else it sits in a group of its own, beside the chat rather than over it —
-  // so a fresh chat has no reason to touch it.
-  it('stays open and visible when a fresh chat fronts the workspace', () => {
-    $layoutTree.set(
-      split('row', [group(['workspace'], { id: 'grp-main' }), group(['terminal'], { id: 'grp-terminal' })], [3, 1])
-    )
-
+  it('reopens a hidden terminal when its surviving workspace-stack tab is selected', () => {
+    $layoutTree.set(group(['workspace', 'terminal'], { active: 'workspace', id: 'g-chat' }))
     bindToolPaneCollapse(
       'terminal',
       $terminalTakeover,
       () => setTerminalTakeover(false),
       () => setTerminalTakeover(true)
     )
-
     setTerminalTakeover(true)
-    expect(isPaneVisible('terminal')).toBe(true)
-
-    revealTreePane('workspace')
-
+    setTerminalTakeover(false)
     expect(isPaneVisible('workspace')).toBe(true)
-    // Regression: clearing takeover inside startFreshSessionDraft minimized
-    // this zone, folding a terminal that was never obscuring anything.
+    expect($terminalTakeover.get()).toBe(false)
+
+    activateTreePane('g-chat', 'terminal')
+
     expect(isPaneVisible('terminal')).toBe(true)
     expect($terminalTakeover.get()).toBe(true)
   })
 
-  it('survives a restart with a clickable, mountable terminal tab', () => {
-    $layoutTree.set(group(['workspace', 'files', 'review', 'terminal'], { active: 'terminal', id: 'g-focus' }))
-
+  // Main only activates a picked tab; reopening its hidden pane is the redesign's.
+  it('in classic, selecting a hidden terminal tab only activates it, as main does', () => {
+    $shellChoice.set(false)
+    $layoutTree.set(group(['workspace', 'terminal'], { active: 'workspace', id: 'g-chat' }))
     bindToolPaneCollapse(
       'terminal',
       $terminalTakeover,
       () => setTerminalTakeover(false),
       () => setTerminalTakeover(true)
     )
-
     setTerminalTakeover(true)
-    revealTreePane('workspace')
+    setTerminalTakeover(false)
 
-    // ── restart: the tree and the takeover atom are both persisted ──
-    const persistedTakeover = $terminalTakeover.get()
+    activateTreePane('g-chat', 'terminal')
 
-    bindToolPaneCollapse(
-      'terminal',
-      $terminalTakeover,
-      () => setTerminalTakeover(false),
-      () => setTerminalTakeover(true)
-    )
-
-    // Regression: a persisted `false` left the tab in the strip and
-    // un-minimized, but PersistentTerminal mounts its workspace only while
-    // takeover is true — so clicking the tab (a bare activateTreePane) fronted
-    // an empty pane.
-    expect(persistedTakeover).toBe(true)
-
-    activateTreePane('g-focus', 'terminal')
-
-    expect(isPaneVisible('terminal')).toBe(true)
-    expect($terminalTakeover.get()).toBe(true)
+    expect($terminalTakeover.get()).toBe(false)
+    $shellChoice.set(null)
   })
 })
 

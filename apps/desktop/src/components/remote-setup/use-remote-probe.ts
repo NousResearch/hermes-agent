@@ -30,7 +30,8 @@ export function useRemoteProbe({ enabled, url, revision, onResult, onReset }: Re
   const invalidateProbe = (): void => {
     targetSeq.current += 1
     setProbe(null)
-    setProbeStatus('idle')
+    // The effect settles the new target; an 'idle' in between would drop the checking row for a frame.
+    setProbeStatus(status => (status === 'idle' ? status : 'probing'))
   }
 
   const acceptProbe = (result: DesktopConnectionProbeResult): void => {
@@ -43,7 +44,7 @@ export function useRemoteProbe({ enabled, url, revision, onResult, onReset }: Re
   acceptProbeRef.current = acceptProbe
 
   // The debounce depends on the target, not on host render callbacks.
-  // eslint-disable-next-line no-restricted-syntax -- request generations, not a reactive value mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- request generations, not a reactive value mirror
   useEffect(() => {
     const seq = ++targetSeq.current
     let timer: number | undefined

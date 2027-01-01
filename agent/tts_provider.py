@@ -38,12 +38,17 @@ class TTSProvider(CatalogProviderBase):
     :meth:`synthesize`, ``stream()`` may run concurrently for consecutive
     sentences of one reply (the speaker prefetches up to 3), so it must be
     thread-safe.
+
+    ``is_available()`` answers both the picker's readiness (``hermes tools``, the desktop Voice
+    settings) and the dispatcher's gate, each inside the target profile's secret scope. Read
+    credentials with :func:`agent.secret_scope.get_secret`, never ``os.environ``: one process serves
+    several profiles and ``os.environ`` holds the launch profile's values.
     """
 
     streams_pcm: bool = False
     stream_sample_rate: Optional[int] = None
 
-    def list_voices(self) -> List[Dict[str, Any]]:
+    def list_voices(self) -> list[dict[str, Any]]:
         """Voice catalog entries: ``{"id"}`` required; ``display`` / ``language``
         / ``gender`` / ``preview_url`` optional. Default: empty."""
         return []

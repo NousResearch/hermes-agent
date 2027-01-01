@@ -1,4 +1,5 @@
 import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-ui/core'
+import { useStore } from '@nanostores/react'
 import { useCallback } from 'react'
 
 import { refChipLabel } from '@/components/assistant-ui/directive-text'
@@ -6,10 +7,16 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import type { HermesGateway } from '@/hermes'
 import { cachedPathCompletion, hasCachedPathCompletion } from '@/lib/slash-completion-cache'
 import { normalize } from '@/lib/text'
+import { $focusedAgentOwner } from '@/store/focused-agent'
+import { $projectScope } from '@/store/project-scope'
+import { $currentCwdExplicit, $newChatWorkspaceTarget } from '@/store/session'
 
+import { useSessionView } from '../../session-view'
 import type { ComposerAtCompletionSource } from '../contrib'
 import { COMPOSER_AREAS } from '../contrib'
 
+import { completionOwner, completionOwnerKey, requestCompletion } from './completion-route'
+import { draftPathKey, draftPathTarget, requestDraftPaths } from './draft-path-target'
 import type { CompletionEntry, CompletionPayload } from './use-live-completion-adapter'
 import { useLiveCompletionAdapter } from './use-live-completion-adapter'
 
@@ -130,6 +137,19 @@ export function useAtCompletions(options: {
 }): { adapter: Unstable_TriggerAdapter; loading: boolean } {
   const { gateway, sessionId, cwd } = options
   const enabled = Boolean(gateway)
+  const focusedOwner = useStore($focusedAgentOwner)
+  // Only main's composer holds a chat with no session at all; elsewhere a missing id is a chat still loading.
+  const view = useSessionView()
+  const unsent = useStore(view.$storedId) === null && view.kind === 'primary' && !sessionId
+  // What else moves an unsent chat's folder; `draftPathTarget` reads them again when asked.
+  const folderPicked = useStore($currentCwdExplicit)
+  const folderTarget = useStore($newChatWorkspaceTarget)
+  const projectScope = useStore($projectScope)
+  const draftEpoch = unsent ? `|${folderPicked}|${folderTarget}|${projectScope}` : ''
+
+  // The composer outlives the chat it shows, and the same `@` means other agents in the next one.
+  const epoch =
+    `${focusedOwner?.connectionId ?? ''}::${focusedOwner?.profile ?? ''}|${sessionId ?? ''}|${cwd ?? ''}` + draftEpoch
 
   const contributed = useContributions(COMPOSER_AREAS.atCompletions)
 
@@ -195,8 +215,19 @@ export function useAtCompletions(options: {
 
   // Cache key: the completion depends on the query AND the directory it's
   // resolved against, so a cwd or session change can't serve another tree's
-  // listing.
-  const cacheKey = useCallback((query: string) => `${cwd ?? ''}|${sessionId ?? ''}|${query}`, [cwd, sessionId])
+  // listing. The owner is part of it too: the listing comes from the session's
+  // owning backend (#141583), and an ambient answer must not stand in for it.
+  // An unsent chat's owner and folder are the ones its Send uses, never the `cwd` chip.
+  const cacheKey = useCallback(
+    (query: string) => {
+      const draft = unsent ? draftPathTarget() : null
+
+      return draft
+        ? `${draftPathKey(draft)}|${query}`
+        : `${completionOwnerKey(completionOwner(sessionId))}|${cwd ?? ''}|${sessionId ?? ''}|${query}`
+    },
+    [cwd, sessionId, unsent]
+  )
 
   const fetcher = useCallback(
     async (query: string): Promise<CompletionPayload> => {
@@ -224,8 +255,17 @@ export function useAtCompletions(options: {
         // segment — and every one of those steps used to be a fresh
         // `git ls-files` + rank on the backend (~40ms of the ~50ms round trip
         // measured on this repo's 8k files).
+        const draft = unsent ? draftPathTarget() : null
+
         const result = await cachedPathCompletion(cacheKey(query), () =>
-          gateway.request<{ items?: CompletionEntry[] }>('complete.path', params)
+          draft
+            ? requestDraftPaths<{ items?: CompletionEntry[] }>(gateway, draft, word)
+            : requestCompletion<{ items?: CompletionEntry[] }>(
+                gateway,
+                completionOwner(sessionId),
+                'complete.path',
+                params
+              )
         )
 
         const items = result.items ?? []
@@ -236,7 +276,7 @@ export function useAtCompletions(options: {
         return { items: mergeCompletionEntries(extras, starters, claimedHandles), query }
       }
     },
-    [cacheKey, contributedEntries, gateway, sessionId, cwd]
+    [cacheKey, contributedEntries, gateway, sessionId, cwd, unsent]
   )
 
   const toItem = useCallback((entry: CompletionEntry, index: number): Unstable_TriggerItem => {
@@ -267,7 +307,7 @@ export function useAtCompletions(options: {
   // nothing when the answer is already in hand.
   const isCached = useCallback((query: string) => hasCachedPathCompletion(cacheKey(query)), [cacheKey])
 
-  return useLiveCompletionAdapter({ enabled, fetcher, isCached, toItem })
+  return useLiveCompletionAdapter({ enabled, epoch, fetcher, isCached, toItem })
 }
 
 /** Re-export `classify` for use by the formatter (insertion side). */

@@ -22,13 +22,14 @@ import os
 import posixpath
 import re
 import uuid
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import Optional
 
 from agent.file_safety import is_project_env_basename
 from gateway.platforms.event import fit_name_component
 from gateway.platforms.base import (
     _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _MEDIA_DELIVERY_DENIED_PREFIXES, _ROOT_CREDENTIAL_PATHS)
+from gateway.session_context import scoped_current_session_id, scoped_session_key
 
 logger = logging.getLogger(__name__)
 
@@ -90,16 +91,23 @@ def _active_remote_env():
     return get_active_env(get_session_env("HERMES_SESSION_ID") or get_session_env("HERMES_SESSION_KEY") or "default")
 
 
-def fetch_remote_media(path: str) -> Optional[str]:
+def fetch_remote_media(path: str, session_key: str = "") -> Optional[str]:
     """Host path of a validated copy of sandbox file ``path``, or None (never raises). Only fires
-    when a remote backend is active; the caller has already failed local validation."""
+    when a remote backend is active; the caller has already failed local validation. A reply is
+    delivered after its turn cleared the session context, so its ``session_key`` names the sandbox:
+    that session's or none, never the one a leftover session id or ``default`` leads to.
+    Blocks for the whole transfer."""
     from gateway.media_policy import media_delivery_strict
     if media_delivery_strict():
         return None
-    env = _active_remote_env()
+    if session_key:
+        with scoped_session_key(session_key), scoped_current_session_id(""):
+            env = _active_remote_env()
+    else:
+        env = _active_remote_env()
     if env is None:
         return None
-    from gateway.platforms.base import DOCUMENT_CACHE_DIR, _normalize_media_tag_path, validate_media_delivery_path
+    from gateway.platforms.base import _normalize_media_tag_path, get_document_cache_dir, validate_media_delivery_path
     from gateway.platforms.base_log_safety import _log_safe_path
     from terminal_backends.environment import FileFetchError
 
@@ -120,7 +128,7 @@ def fetch_remote_media(path: str) -> Optional[str]:
                 or is_project_env_basename(posixpath.basename(resolved))):
             return None
         basename = re.sub(r"[^\w.\-]", "_", posixpath.basename(resolved)) or "file"
-        dest = Path(DOCUMENT_CACHE_DIR) / fit_name_component(f"remote_{uuid.uuid4().hex[:12]}_", basename)
+        dest = get_document_cache_dir() / fit_name_component(f"remote_{uuid.uuid4().hex[:12]}_", basename)
         dest.parent.mkdir(parents=True, exist_ok=True)
         env.fetch_file(resolved, dest, max_bytes=_FETCH_MAX_BYTES)
     except FileFetchError as exc:

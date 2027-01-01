@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 
+import pytest
+
 from hermes_cli.subcommands.cron import build_cron_parser
 
 
@@ -54,6 +56,14 @@ def test_cron_repeat_accepts_user_facing_strings():
         assert ns.repeat == expected, f"{seq} must reach the normalizer as {expected!r}"
 
     assert parser.parse_args(["cron", "create", "in 1h", "x"]).repeat is None
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+@pytest.mark.parametrize("command", [["create", "every 1h", "x"], ["edit", "j"]])
+def test_cron_repeat_rejects_blank_value(command, blank, capsys):
+    with pytest.raises(SystemExit):
+        _build().parse_args(["cron", *command, "--repeat", blank])
+    assert "blank value" in capsys.readouterr().err
 
 
 def test_cron_timezone_and_grace_flags():

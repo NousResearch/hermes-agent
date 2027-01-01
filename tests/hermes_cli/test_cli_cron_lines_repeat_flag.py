@@ -7,7 +7,18 @@ already accepts (``'forever'``, ``'once'``, ...) never reached it.
 
 from __future__ import annotations
 
-from hermes_cli.cli_cron_lines import _parse_cron_flags
+import pytest
+
+from cron.jobs import create_job, get_job, load_jobs
+from hermes_cli.cli_cron_lines import _parse_cron_flags, cron_command_lines
+
+
+@pytest.fixture()
+def tmp_cron_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
+    monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
+    monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
+    return tmp_path
 
 
 def test_repeat_accepts_user_facing_strings():
@@ -32,3 +43,21 @@ def test_repeat_garbage_string_is_not_rejected_at_parse_time():
     opts = _parse_cron_flags(["in 1h", "x", "--repeat", "bogus"])
     assert opts is not None
     assert opts["repeat"] == "bogus"
+
+
+@pytest.mark.parametrize("value", ["bogus", '""', '"  "'])
+def test_edit_with_invalid_repeat_keeps_stored_budget(tmp_cron_dir, value):
+    job = create_job(prompt="Daily report", schedule="every 1h", repeat=3)
+
+    lines = cron_command_lines(f"edit {job['id']} --repeat {value}")
+
+    assert "Failed to update job" in lines[0]
+    assert get_job(job["id"])["repeat"]["times"] == 3
+
+
+@pytest.mark.parametrize("value", ["bogus", '""'])
+def test_add_with_invalid_repeat_creates_nothing(tmp_cron_dir, value):
+    lines = cron_command_lines(f'add "every 1h" report --repeat {value}')
+
+    assert "Failed to create job" in lines[0]
+    assert load_jobs() == []

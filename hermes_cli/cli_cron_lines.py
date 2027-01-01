@@ -214,4 +214,9 @@ def cron_command_lines(arg: str) -> list[str]:
     handler = _CRON_SUBCOMMANDS.get(subcommand)
     if handler is None:
         return [_t("cron.unknown_command", subcommand=subcommand), f"  {_t('cron.available')}"]
+    repeat = opts["repeat"]
+    if repeat is not None and not repeat.strip() and handler in (_add_lines, _edit_lines):
+        # normalize_repeat_value() reads "" as unlimited; don't let a blank clear a budget.
+        key = "cron.update_failed" if handler is _edit_lines else "cron.create_failed"
+        return [_t(key, error="blank --repeat: use an integer, 'forever', or 'once'")]
     return handler(subcommand, opts)

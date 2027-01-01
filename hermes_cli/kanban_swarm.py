@@ -21,6 +21,7 @@ import sqlite3
 import time
 from typing import Any, Iterable, Optional
 
+from agent.skill_commands import _load_skill_payload
 from hermes_cli import kanban_db as kb
 
 BLACKBOARD_PREFIX = "[swarm:blackboard] "
@@ -291,22 +292,41 @@ def latest_blackboard(conn: sqlite3.Connection, root_id: str) -> dict[str, Any]:
     return merged
 
 
+def _is_skill_list(text: str) -> bool:
+    """True when every comma-separated token in *text* loads the way the
+    worker's ``--skills`` load does (``skill_view`` via ``_load_skill_payload``).
+
+    Whitespace is not a discriminator: an installed skill may be named
+    ``deep research``, and ``implement`` is a skill only when it is installed.
+    """
+    tokens = [token.strip() for token in text.split(",")]
+    return all(tokens) and all(_load_skill_payload(token) is not None for token in tokens)
+
+
 def parse_worker_arg(raw: str) -> SwarmWorkerSpec:
-    """Parse CLI ``--worker profile:title[:skill,skill]`` values."""
+    """Parse CLI ``--worker profile:title[:skill,skill]`` values.
+
+    The profile ends at the first colon. The skill list is the text after the
+    first colon whose remainder is entirely loaded skill names, so a title may
+    itself contain ':' — ``planner:Step 1: implement`` and
+    ``planner:Plan: compare two options`` are titles, while
+    ``planner:Plan: compare two options:research,writing`` keeps the suffix.
+    """
     profile, separator, remainder = raw.partition(":")
     if not separator or not profile.strip() or not remainder.strip():
         raise ValueError("worker must be profile:title or profile:title:skill,skill")
 
-    title, separator, skill_text = remainder.partition(":")
-    if not separator:
-        return SwarmWorkerSpec(profile=profile.strip(), title=remainder.strip(), body=remainder.strip())
-
-    # Skill names are identifiers, so whitespace in the suffix means the colon
-    # belongs to the title (for example, ``Plan: compare two options``).
-    candidates = [skill.strip() for skill in skill_text.split(",") if skill.strip()]
-    if not candidates or any(" " in skill for skill in candidates):
-        title = remainder.strip()
-        candidates = []
-    else:
-        title = title.strip()
-    return SwarmWorkerSpec(profile=profile.strip(), title=title, body=title, skills=candidates)
+    title, skills = remainder.strip(), []
+    if title.endswith(":"):
+        title = title[:-1].rstrip()
+    index = remainder.find(":")
+    while index != -1:
+        suffix = remainder[index + 1 :]
+        if suffix.strip() and _is_skill_list(suffix):
+            title = remainder[:index]
+            skills = [token.strip() for token in suffix.split(",")]
+            break
+        index = remainder.find(":", index + 1)
+    if not title:
+        raise ValueError("worker must be profile:title or profile:title:skill,skill")
+    return SwarmWorkerSpec(profile=profile.strip(), title=title.strip(), body=title.strip(), skills=skills)

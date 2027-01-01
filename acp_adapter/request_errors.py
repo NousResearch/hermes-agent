@@ -33,7 +33,7 @@ _NOT_FOUND = ("Hermes cannot find this chat; it may have been closed or deleted.
 _LOST = ("The connection to Hermes' background gateway was lost, and it is not known whether this finished. "
          "Check the chat before you try again.")
 _UNSENT_TIMEOUT = "Hermes is taking too long to answer. Your message was not sent; try again in a moment."
-_RESEND = " Your message may already have reached it: if you send the same message again next, it will not run twice."
+_MAYBE_SENT = " Your message may already have reached it. Check the chat before you send it again."
 
 
 def _config_problem() -> str | None:
@@ -67,7 +67,8 @@ def _explain(exc: Exception) -> tuple[str, str, bool]:
 def request_error(exc: Exception, *, prompt: bool) -> acp.RequestError:
     sentence, code, retryable = _explain(exc)
     if prompt and SENT.get():
-        sentence += _RESEND if code == "gateway_timeout" else ""
+        if code == "gateway_timeout":
+            sentence, retryable = sentence + _MAYBE_SENT, False
     elif prompt and sentence == _LOST:
         sentence, retryable = NOT_SENT, True
     elif prompt and code == "gateway_timeout":

@@ -36,4 +36,6 @@ async def test_a_failed_start_says_why_and_whether_the_message_was_sent(
     assert says in answer["message"] and never_says not in answer["message"], answer
     surface = answer["data"]["error_surface"]
     assert (surface["layer"], surface["code"], surface["message"]) == ("gateway", code, answer["message"])
+    if says == "may already have reached it":
+        assert surface["retryable"] is False  # a client must not resend it by itself
     assert answer["data"]["details"] == (str(error or "not_found") or answer["message"])

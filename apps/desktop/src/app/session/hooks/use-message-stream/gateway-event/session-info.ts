@@ -44,6 +44,7 @@ import {
   noteHeldConfirmedPolicy,
   shouldHoldBackSessionInfoModel
 } from '../../model-pick-ledger'
+import { unsentMessageIndices } from '../../use-prompt-actions/utils'
 import { transcriptRowIds } from '../../use-session-actions/pending-turn-identity'
 import { sessionInfoApprovalOwner } from '../../use-session-actions/runtime-owner'
 import { noteTurnSettled } from '../../use-session-actions/settled-turns'
@@ -471,7 +472,17 @@ function dropRewoundMessages(
         [...transcriptRowIds(message), message.persistedTurn?.row_ids[0] ?? 0].some(id => id >= rowId)
     )
 
-    return cut < 0 ? state : { ...state, messages: [...state.messages.slice(0, cut), ...state.messages.slice(end)] }
+    if (cut < 0) {
+      return state
+    }
+
+    // A prompt that failed to send stays too: the gateway never had it, and nothing else keeps its text.
+    const unsent = unsentMessageIndices(state.messages)
+
+    return {
+      ...state,
+      messages: state.messages.filter((_, index) => index < cut || index >= end || unsent.has(index))
+    }
   })
 }
 

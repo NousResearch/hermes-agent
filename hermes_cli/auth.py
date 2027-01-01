@@ -1429,13 +1429,13 @@ _PROVIDER_ALIASES: dict[str, str] = {
 
 
 def _plugin_aliases() -> dict[str, str]:
-    """``_PROVIDER_ALIASES`` extended with aliases declared in plugins/model-providers/<name>/."""
+    """``_PROVIDER_ALIASES`` plus plugin-declared aliases; the bound home's claims win, as in ``get_provider_profile``."""
     aliases = dict(_PROVIDER_ALIASES)
     try:
-        from providers import list_providers as _lp
-        for _pp in _lp():
-            for _alias in _pp.aliases:
-                aliases.setdefault(_alias, _pp.name)
+        from providers import home_claims, list_providers as _lp
+        for _alias, _name in ((alias, pp.name) for pp in _lp() for alias in pp.aliases):
+            aliases.setdefault(_alias, _name)
+        aliases.update(home_claims())
     except Exception:
         pass
     return aliases

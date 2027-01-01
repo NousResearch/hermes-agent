@@ -55,7 +55,7 @@ def _settings_keys(provider: str) -> list[str]:
 
     layer = providers._home_layer()
     home_key = providers._bound_home_layer()[2]
-    canonical = layer.aliases.get(provider) or providers._ALIASES.get(provider, provider)
+    canonical = providers.canonical_name(layer, provider)
     module = layer.owner.get(canonical, "")
     package = layer.packages.get(module)
     if package is None:

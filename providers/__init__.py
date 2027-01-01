@@ -176,13 +176,60 @@ def _safe_worker() -> bool:
     return safe_worker_enabled()
 
 
+def canonical_name(layer: _HomeLayer, name: str) -> str:
+    """The provider *name* means in *layer*'s home. The home's own aliases and names both come before the
+    process-wide aliases, which other homes read too and so are never edited for one home's sake."""
+    if own := layer.aliases.get(name):
+        return own
+    return name if name in layer.registry else _ALIASES.get(name, name)
+
+
+def home_claims() -> dict[str, str]:
+    """Every name and alias the bound home's plugins claim, mapped to the provider it means there."""
+    layer = _home_layer()
+    return {name: canonical_name(layer, name) for name in (*layer.registry, *layer.aliases)}
+
+
+def warn_name_collision(name: str, profile: ProviderProfile, registry: Mapping[str, ProviderProfile],
+                        aliases: Mapping[str, str]) -> None:
+    """Say which lookups registering *profile* as *name* takes from *registry* and *aliases*."""
+    if registry.get(name, profile) is not profile:
+        logger.warning("Provider '%s' replaces an earlier registration of that name (last writer wins)", name)
+    if (target := aliases.get(name, name)) != name:
+        logger.warning("Provider '%s' replaces the alias of provider '%s' (last writer wins)", name, target)
+
+
+def warn_alias_collision(alias: str, name: str, registry: Mapping[str, ProviderProfile],
+                         aliases: Mapping[str, str]) -> None:
+    """Say which lookups pointing *alias* at provider *name* takes from *registry* and *aliases*."""
+    if alias == name:
+        return
+    if (target := aliases.get(alias, name)) != name:
+        logger.warning("Alias '%s' of provider '%s' replaces the alias of provider '%s' (last writer wins)",
+                       alias, name, target)
+    elif alias in registry and alias not in aliases:
+        logger.warning("Alias '%s' of provider '%s' masks the provider of that name (last writer wins)", alias, name)
+
+
+def _register_into(registry: dict[str, ProviderProfile], aliases: dict[str, str], profile: ProviderProfile) -> None:
+    """Last writer wins across both tables: lookups try aliases first, so a new name drops an alias spelled like it."""
+    warn_name_collision(profile.name, profile, registry, aliases)
+    registry[profile.name] = profile
+    aliases.pop(profile.name, None)
+    for alias in profile.aliases:
+        warn_alias_collision(alias, profile.name, registry, aliases)
+        aliases[alias] = profile.name
+
+
 def register_provider(profile: ProviderProfile) -> None:
     """Register a provider profile by name and aliases.
 
     Later registrations with the same name replace earlier ones — so user
     plugins under ``$HERMES_HOME/plugins/model-providers/`` can override
     bundled profiles without editing repo code. A registration made while a
-    ``$HERMES_HOME`` plugin is being imported lands in that home's layer.
+    ``$HERMES_HOME`` plugin is being imported lands in that home's layer, where
+    publishing it reports what it takes from other plugins and from the
+    process-wide registry.
     """
     global _PROVIDER_LIST_CACHE, _REGISTRY_GENERATION
     collect = _COLLECT.get()
@@ -194,16 +241,12 @@ def register_provider(profile: ProviderProfile) -> None:
     _REGISTRY_GENERATION += 1
     layer = _REGISTRATION_TARGET.get()
     if layer is not None:
-        layer.registry[profile.name] = profile
-        for alias in profile.aliases:
-            layer.aliases[alias] = profile.name
+        _register_into(layer.registry, layer.aliases, profile)
     else:
-        _REGISTRY[profile.name] = profile
+        _register_into(_REGISTRY, _ALIASES, profile)
         _SOURCES[profile.name] = _current_source or "runtime"
         if _BUNDLED_IMPORT.get():
             _BUNDLED[profile.name] = profile
-        for alias in profile.aliases:
-            _ALIASES[alias] = profile.name
         _PROVIDER_LIST_CACHE = None
     if _discovered and not _discovery_active():  # post-discovery registration: mirror it immediately
         _sync_auth_registry()
@@ -230,7 +273,7 @@ def provider_source(name: str) -> str | None:
     ``hermes_cli.auth.PROVIDER_REGISTRY`` too — a bundled profile never rewrites a built-in row.
     """
     layer = _home_layer()
-    canonical = layer.aliases.get(name) or _ALIASES.get(name, name)
+    canonical = canonical_name(layer, name)
     if canonical in layer.registry:
         return "user"
     return _SOURCES.get(canonical)
@@ -344,7 +387,7 @@ def get_provider_profile(name: str) -> ProviderProfile | None:
     checked = _refresh_home_layer(layer, home, key)
 
     def lookup(n: str) -> ProviderProfile | None:
-        canonical = layer.aliases.get(n) or _ALIASES.get(n, n)
+        canonical = canonical_name(layer, n)
         return layer.registry.get(canonical) or _REGISTRY.get(canonical)
 
     profile = lookup(name)
@@ -522,8 +565,7 @@ def bound_profile_resolver():
     layer = _bound_home_layer()[0] if _discovery_active() else _home_layer()
 
     def resolve(name: str) -> tuple[ProviderProfile | None, ProviderProfile | None]:
-        shared = _ALIASES.get(name, name)
-        return layer.registry.get(layer.aliases.get(name) or shared), _REGISTRY.get(shared)
+        return layer.registry.get(canonical_name(layer, name)), _REGISTRY.get(_ALIASES.get(name, name))
     return resolve
 
 

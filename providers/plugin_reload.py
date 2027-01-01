@@ -326,7 +326,9 @@ def _publish(layer, base_name: str, tree: tuple[str, str] | None, staging) -> No
     """Swap *base_name*'s registrations in *layer* for *staging*'s. Lookups take no lock, so a name kept by the
     new release is overwritten in place and the alias table is replaced whole: a reader sees the old entry or
     the new one, never neither. A first import keeps the scan's last-writer-wins order; a reload never takes a
-    name another plugin currently owns."""
+    name another plugin currently owns, whether that lookup is the other plugin's name or its alias. Collisions
+    are reported here, once, when a registration first takes a lookup: only here are the other plugins of the
+    home and the process-wide registry both in view."""
     import providers as P
 
     with P._HOME_LAYERS_LOCK:
@@ -348,12 +350,24 @@ def _publish(layer, base_name: str, tree: tuple[str, str] | None, staging) -> No
                 continue
             if layer.owner.get(name, base_name) != base_name:
                 taken.add(name)
+            if name not in previous:
+                P.warn_name_collision(name, profile, P._REGISTRY | layer.registry, P._ALIASES | layer.aliases)
             layer.registry[name] = profile
             layer.owner[name] = base_name
         # Aliases go with their owner's registrations: one the new release dropped, or one whose name another
         # plugin took over, stops resolving.
-        aliases = {a: t for a, t in layer.aliases.items() if t not in previous | taken}
-        aliases.update({a: t for a, t in staging.aliases.items() if layer.owner.get(t) == base_name})
+        aliases = {a: t for a, t in layer.aliases.items()
+                   if t not in previous | taken and (live is not None or a not in staging.registry)}
+        for alias, target in staging.aliases.items():
+            if layer.owner.get(target) != base_name:
+                continue
+            # On reload, keep aliases this plugin already owns, but don't take another plugin's lookup.
+            claimed = layer.aliases.get(alias, alias)
+            if live is not None and layer.owner.get(claimed, base_name) != base_name:
+                continue
+            if layer.aliases.get(alias) != target and alias not in staging.registry:  # else its import said so
+                P.warn_alias_collision(alias, target, P._REGISTRY | layer.registry, P._ALIASES | aliases)
+            aliases[alias] = target
         for name in previous - staging.registry.keys():
             # Unchanged packages skip import, so restore the most recent surviving publisher here.
             for owner, publication in reversed(layer.publications.items()):
@@ -367,6 +381,12 @@ def _publish(layer, base_name: str, tree: tuple[str, str] | None, staging) -> No
             else:
                 layer.registry.pop(name, None)
                 del layer.owner[name]
+                # The name may have been another plugin's alias before this one took it.
+                for owner, publication in reversed(layer.publications.items()):
+                    target = publication.aliases.get(name)
+                    if target is not None and layer.owner.get(target) == owner:
+                        aliases.setdefault(name, target)
+                        break
         layer.aliases = aliases
         if live is not None:
             layer.hosted.discard(live[1])

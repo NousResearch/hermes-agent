@@ -138,6 +138,8 @@ class TestConfigYamlRouting:
         assert "not a recognized config key" not in captured.err
         config = yaml.safe_load(_read_config(_isolated_hermes_home))
         assert config["tools"]["tool_search"]["defer"] == ["todo_list", "skill_manage"]
+        set_config_value("tools.tool_search.eager", '["mcp-notes"]')
+        assert "not a recognized config key" not in "".join(capsys.readouterr())
 
 
     def test_terminal_docker_shared_key_preserves_string_values(

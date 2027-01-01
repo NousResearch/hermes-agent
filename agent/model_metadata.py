@@ -1130,12 +1130,12 @@ def save_context_length(model: str, base_url: str, length: int, *, source: str =
         logger.debug("Failed to save context length cache: %s", e)
 
 
-def save_provider_context_length(model: str, base_url: str, length: int, provider: str = "") -> None:
+def save_provider_context_length(model: str, base_url: str, length: int, provider: str = "", api_key: object = "") -> None:
     """Persist a provider-confirmed window, distinguishing it from legacy Bedrock fallbacks."""
     if _is_bedrock_context(base_url, provider):
         save_context_length(model, base_url or "bedrock://", length, source="bedrock-confirmed-v1")
     else:
-        save_context_length(model, base_url, length)
+        save_context_length(model, base_url, length, api_key=api_key)
 
 
 def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: bool = False, api_key: object = "") -> Optional[int]:
@@ -1171,9 +1171,9 @@ def _invalidate_cached_context_length(model: str, base_url: str, api_key: object
     rows = _context_cache_rows(model, base_url, api_key)
     # Also drop the in-memory TTL probe entries, or the next resolution inside the TTL window reuses the stale value.
     bare, stripped = _strip_provider_prefix(model), (base_url or "").rstrip("/")
-    if is_local_endpoint(base_url):
-        memo_slot = probe_memo_key(stripped, probe_api_key(api_key, base_url))[1]
-        forget_local_probe_memo(_LOCAL_CTX_PROBE_CACHE, bare, stripped, memo_slot)
+    # A hosted endpoint keeps one shared row, so that row is stale for every credential that probed it.
+    memo_slot = probe_memo_key(stripped, probe_api_key(api_key, base_url))[1] if is_local_endpoint(base_url) else None
+    forget_local_probe_memo(_LOCAL_CTX_PROBE_CACHE, bare, stripped, memo_slot)
     # Same for a memoised Bedrock probe failure (keyed by region, which the caller does not know):
     # the entry being dropped is the reason to ask the probe again, not to wait out its TTL.
     from hermes_constants import hermes_home_key

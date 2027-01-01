@@ -86,3 +86,44 @@ def test_invalidation_evicts_only_the_asking_credentials_probe(monkeypatch):
     assert memo_key("local", "model-a", base_url) in mm._LOCAL_CTX_PROBE_CACHE  # nor the keyless probe
     assert memo_key("local", "model-b", base_url, "stale-credential") in mm._LOCAL_CTX_PROBE_CACHE
     assert not [k for k in mm._BEDROCK_PROBE_FAILURE_CACHE if k[1:3] == (base_url, "model-a")]
+
+
+
+def test_provider_learned_limit_is_saved_for_the_credential_that_hit_it():
+    """Overflow and usage adoption write a provider-confirmed window: a local endpoint's row belongs
+    to the session's own credential, or the write lands under another one's window (#181569)."""
+    import agent.model_metadata as mm
+
+    base_url = "http://127.0.0.1:8080/v1"
+    mm.save_provider_context_length("model-a", base_url, 131_072, "custom", api_key="key-a")
+    mm.save_provider_context_length("model-a", base_url, 65_536, "custom", api_key="key-b")
+
+    assert mm.get_cached_context_length("model-a", base_url, api_key="key-a") == 131_072
+    assert mm.get_cached_context_length("model-a", base_url, api_key="key-b") == 65_536
+    assert mm.get_cached_context_length("model-a", base_url) is None  # no keyless row was written
+
+    def key_from_vault() -> str:  # a credential no other process can address by its identity
+        return "secret"
+
+    mm.save_provider_context_length("model-a", base_url, 32_768, "custom", api_key=key_from_vault)
+    assert len([row for row in mm._load_context_cache() if row.startswith("model-a@")]) == 2  # key-A, key-B
+    assert mm.get_cached_context_length("model-a", base_url, api_key=key_from_vault) is None
+
+
+def test_invalidation_on_a_hosted_url_evicts_every_credentials_ollama_probe():
+    """A hosted endpoint keeps one shared cache row, so dropping it must drop every credential's
+    ``/api/show`` probe too — the local-endpoint rule (only the asking credential) does not apply."""
+    import agent.model_metadata as mm
+
+    base_url = "https://a.example/v1"
+    keyed = mm.local_probe_memo_key("ollama_show", "m", base_url, "key-a")
+    keyless = mm.local_probe_memo_key("ollama_show", "m", base_url)
+    elsewhere = mm.local_probe_memo_key("ollama_show", "m", "https://b.example/v1", "key-a")
+    for key in (keyed, keyless, elsewhere):
+        mm._LOCAL_CTX_PROBE_CACHE[key] = (128_000, 0.0)
+
+    mm._invalidate_cached_context_length("m", base_url)
+
+    assert keyed not in mm._LOCAL_CTX_PROBE_CACHE
+    assert keyless not in mm._LOCAL_CTX_PROBE_CACHE
+    assert elsewhere in mm._LOCAL_CTX_PROBE_CACHE  # another endpoint's probe is not stale

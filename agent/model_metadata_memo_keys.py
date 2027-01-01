@@ -41,14 +41,15 @@ def endpoint_disk_slot(memo_key: tuple[str, str]) -> Optional[str]:
     return None if slot.startswith(_MINTED) else f"{normalized} [{slot}]"
 
 
-def forget_local_probe_memo(cache: dict, model: str, base_url: str, slot: str) -> None:
-    """Drop one credential's local-probe memo entries for ``(model, URL)``.
+def forget_local_probe_memo(cache: dict, model: str, base_url: str, slot: Optional[str]) -> None:
+    """Drop the probe memos of ``(model, URL)``: ``slot``'s entries only, or every credential's.
 
-    Only the invalidated credential's probe is stale: a sibling's result was asked for with another
-    key and is still a fact, so evicting it would make the next resolution re-ask for a value it
-    already knew (#181569).
+    On a local endpoint only the invalidated credential's probe is stale — a sibling's result was
+    asked for with another key and is still a fact, so evicting it would re-ask for a value already
+    known. A hosted endpoint keeps one shared row, so its stale row is stale for every credential
+    that probed it (#181569).
     """
-    scope = (model, (base_url or "").rstrip("/"), slot)
+    url = (base_url or "").rstrip("/")
     for memo_key in list(cache):  # snapshot: another thread may be memoising
-        if memo_key[1:4] == scope:  # (kind, model, URL, credential slot)
+        if memo_key[1:3] == (model, url) and slot in (None, memo_key[3]):  # (kind, model, URL, credential slot)
             cache.pop(memo_key, None)

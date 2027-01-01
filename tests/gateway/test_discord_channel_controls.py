@@ -1,4 +1,4 @@
-"""Tests for Discord ignored_channels and no_thread_channels config."""
+"""Tests for Discord ignored_channels, require_mention_channels and no_thread_channels config."""
 
 from types import SimpleNamespace
 from datetime import datetime, timezone, UTC
@@ -136,6 +136,112 @@ async def test_non_ignored_channel_processes_normally(adapter, monkeypatch):
     await adapter._handle_message(message)
 
     adapter.handle_message.assert_awaited_once()
+
+
+# ── require_mention_channels ─────────────────────────────────────────
+
+
+@pytest.fixture
+def gated_adapter(adapter, monkeypatch):
+    """Mention-free everywhere except channel 500, which is also listed as free-response."""
+    for var in ("DISCORD_REQUIRE_MENTION", "DISCORD_THREAD_REQUIRE_MENTION", "DISCORD_FREE_RESPONSE_CHANNELS",
+                "DISCORD_IGNORED_CHANNELS", "DISCORD_ALLOWED_CHANNELS", "DISCORD_IGNORE_NO_MENTION",
+                "DISCORD_HISTORY_BACKFILL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    adapter.config.extra.update(
+        require_mention=False, free_response_channels="500", require_mention_channels=["500"])
+    adapter._fetch_channel_context = AsyncMock(return_value="[Recent channel messages]\n[Alice] earlier note")
+    return adapter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("required, channel_id, admitted", [
+    (["500"], 500, False),
+    ("500, 600", 600, False),
+    (["#general"], 500, False),
+    ("*", 700, False),
+    (["500"], 700, True),
+])
+async def test_require_mention_channels_gates_only_listed_channels(gated_adapter, required, channel_id, admitted):
+    gated_adapter.config.extra["require_mention_channels"] = required
+    message = make_message(channel=FakeTextChannel(channel_id=channel_id), content="hello")
+
+    assert await gated_adapter._handle_message(message) is admitted
+
+
+@pytest.mark.asyncio
+async def test_require_mention_channels_wins_over_voice_linked_channel(gated_adapter):
+    gated_adapter._voice_text_channels[111] = 500
+    message = make_message(channel=FakeTextChannel(channel_id=500), content="hello")
+
+    assert await gated_adapter._handle_message(message) is False
+
+
+@pytest.mark.asyncio
+async def test_mention_in_required_channel_backfills_the_filtered_messages(gated_adapter):
+    """The gate drops the messages between mentions, so an inline mention must fetch them (global gating off)."""
+    bot_user = gated_adapter._client.user
+    message = make_message(
+        channel=FakeTextChannel(channel_id=500), content=f"<@{bot_user.id}> catch up", mentions=[bot_user])
+
+    assert await gated_adapter._handle_message(message) is True
+    gated_adapter._fetch_channel_context.assert_awaited_once()
+    assert "earlier note" in gated_adapter.handle_message.await_args.args[0].channel_context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("joined, thread_require_mention, admitted", [
+    (True, False, True),
+    (True, True, False),
+    (False, False, False),
+])
+async def test_joined_threads_in_required_channel_follow_thread_require_mention(
+    gated_adapter, joined, thread_require_mention, admitted,
+):
+    gated_adapter.config.extra["thread_require_mention"] = thread_require_mention
+    if joined:
+        gated_adapter._threads.mark("501")
+    thread = FakeThread(channel_id=501, parent=FakeTextChannel(channel_id=500))
+
+    assert await gated_adapter._handle_message(make_message(channel=thread, content="now do Y")) is admitted
+
+
+@pytest.mark.parametrize("required, admitted", [("", True), (["500"], False)])
+def test_message_to_someone_else_is_dropped_in_required_free_channel(gated_adapter, required, admitted):
+    """``free_response_channels`` exempts a third-party mention; ``require_mention_channels`` takes that back."""
+    gated_adapter.config.extra["require_mention_channels"] = required
+    gated_adapter._is_allowed_user = lambda *_a, **_kw: True
+    message = make_message(
+        channel=FakeTextChannel(channel_id=500), content="<@820> can you look?",
+        mentions=[SimpleNamespace(id=820, bot=False)])
+    message.author.bot = False
+    message.type = discord_platform.discord.MessageType.default
+
+    assert gated_adapter._discord_message_admission(message, claim=False)[0] is admitted
+
+
+def test_require_mention_channels_yaml_keeps_auth_extras_and_stays_per_profile(monkeypatch, tmp_path):
+    import hermes_yaml as yaml
+    from gateway.config import Platform, load_gateway_config
+
+    for var in ("DISCORD_ALLOWED_USERS", "DISCORD_ALLOWED_ROLES", "DISCORD_ALLOW_ALL_USERS"):
+        monkeypatch.setenv(var, "")  # registers cleanup for what the bridge writes
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    auth = {"allow_from": ["42"], "allowed_roles": ["7"], "allow_all_users": False}
+
+    def load(discord_cfg):
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({"platforms": {"discord": {"enabled": True}}, "discord": discord_cfg}), encoding="utf-8")
+        return load_gateway_config().platforms[Platform.DISCORD].extra
+
+    listed = load({**auth, "require_mention_channels": ["500"]})
+    unlisted = load(auth)  # another profile, loaded after the first in the same process
+
+    assert listed["require_mention_channels"] == ["500"]
+    assert not unlisted.get("require_mention_channels")
+    for extra in (listed, unlisted):
+        assert (extra["allow_from"], extra["allowed_roles"], extra["allow_all_users"]) == ("42", "7", "false")
 
 
 # ── no_thread_channels ───────────────────────────────────────────────

@@ -1191,9 +1191,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     parent_id = None
                     if hasattr(message.channel, "parent_id") and message.channel.parent_id:
                         parent_id = str(message.channel.parent_id)
-                    free_channels = self._discord_free_response_channels()
-                    channel_keys = self._discord_channel_keys(message, parent_id)
-                    if "*" not in free_channels and not (channel_keys & free_channels):
+                    is_free_channel, _ = self._discord_mention_policy(self._discord_channel_keys(message, parent_id))
+                    if not is_free_channel:
                         # Every other silent return in this function is at least guessable from
                         # the outside; this one is not, and an operator seeing no log line cannot
                         # tell it apart from the gateway never receiving the event.
@@ -2031,12 +2030,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         """Run one recovered message through the live Discord ingress gates."""
         if not isinstance(message.channel, discord.DMChannel):
             parent_id = self._get_parent_channel_id(message.channel)
-            channel_keys = self._discord_channel_keys(message, parent_id)
-            free_channels = self._discord_free_response_channels()
+            _, needs_mention = self._discord_mention_policy(self._discord_channel_keys(message, parent_id))
             if (
-                self._discord_require_mention()
-                and "*" not in free_channels
-                and not (channel_keys & free_channels)
+                needs_mention
                 and not self._in_bot_thread(message)
                 and not self._self_is_explicitly_mentioned(message)
             ):
@@ -4392,6 +4388,17 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             raw = self._gate_env("DISCORD_FREE_RESPONSE_CHANNELS")
         return self._gate_csv_set(raw)
 
+    def _discord_mention_policy(self, channel_keys: set, *, voice_linked: bool = False) -> tuple[bool, bool]:
+        """``(is_free_channel, needs_mention)`` for a server channel; callers exempt joined threads.
+        ``require_mention_channels`` wins over every channel-level exemption. It has no env var, so one
+        profile's list never reaches another."""
+        required = self._gate_csv_set(self.config.extra.get("require_mention_channels"))
+        if "*" in required or channel_keys & required:
+            return False, True
+        free = self._discord_free_response_channels()
+        is_free_channel = voice_linked or "*" in free or bool(channel_keys & free)
+        return is_free_channel, self._discord_require_mention() and not is_free_channel
+
     def _raw_mentioned_user_ids(self, message: Any) -> set:
         """Extract user-mention IDs (``<@ID>`` and legacy ``<@!ID>``) from raw content,
         since ``message.mentions`` isn't always populated (mobile/edited/relayed)."""
@@ -5416,6 +5423,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         # Config (discord.* in config.yaml or DISCORD_* env vars):
         #   discord.require_mention: Require @mention in server channels (default: true)
         #   discord.free_response_channels: Channel IDs where bot responds without mention
+        #   discord.require_mention_channels: Channel IDs that always need a mention (wins over both)
         #   discord.ignored_channels: Channel IDs where bot NEVER responds (even when mentioned)
         #   discord.allowed_channels: If set, bot ONLY responds in these channels (whitelist)
         #   discord.no_thread_channels: Channel IDs where bot responds directly without creating thread
@@ -5454,19 +5462,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             if "*" in ignored_channels or (channel_keys & ignored_channels):
                 logger.debug("[%s] Ignoring message in ignored channel: %s", self.name, channel_keys)
                 return False
-            free_channels = self._discord_free_response_channels()
-            require_mention = self._discord_require_mention()
             # Voice-linked text channel is free-response while voice is active (exact channel only).
             voice_linked_ids = {str(ch_id) for ch_id in self._voice_text_channels.values()}
             current_channel_id = str(message.channel.id)
             is_voice_linked_channel = current_channel_id in voice_linked_ids
-            is_free_channel = (
-                "*" in free_channels
-                or bool(channel_keys & free_channels)
-                or is_voice_linked_channel
-            )
-            in_bot_thread = self._in_bot_thread(message)
-            if require_mention and not is_free_channel and not in_bot_thread:
+            is_free_channel, needs_mention = self._discord_mention_policy(
+                channel_keys, voice_linked=is_voice_linked_channel)
+            needs_mention = needs_mention and not self._in_bot_thread(message)
+            if needs_mention:
                 if (
                     not self._self_is_explicitly_mentioned(message)
                     and not mention_prefix
@@ -5572,9 +5575,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if not _is_dm and self._discord_history_backfill():
             # Backfill on a gap: mention-gated channels, any thread (processing/restart gaps), any
             # reply (hydrate context around the referenced message). DMs/fresh auto-threads: nothing.
-            _has_mention_gap = require_mention and not is_free_channel and not in_bot_thread
             _is_reply = _msg_text.is_reply(message)
-            if (_has_mention_gap or is_thread or _is_reply) and auto_threaded_channel is None:
+            if (needs_mention or is_thread or _is_reply) and auto_threaded_channel is None:
                 _backfill_text = await self._fetch_channel_context(
                     message.channel, before=message,
                     reply_target=self._reply_target(message.reference) if _is_reply else None,

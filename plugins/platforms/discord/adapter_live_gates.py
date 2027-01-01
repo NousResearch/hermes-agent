@@ -19,7 +19,7 @@ _PASTED_USER_ENTRY = re.compile(r"<@!?([0-9]+)>|[Uu][Ss][Ee][Rr]:([0-9]+)")
 # extra never disagree about which config they came from.
 _LIVE_GATE_EXTRA_KEYS = (
     "allow_from", "allowed_users", "allowed_roles", "allowed_channels", "ignored_channels",
-    "no_thread_channels", "free_response_channels", "allow_all_users", "allow_bots",
+    "no_thread_channels", "free_response_channels", "require_mention_channels", "allow_all_users", "allow_bots",
 )
 
 

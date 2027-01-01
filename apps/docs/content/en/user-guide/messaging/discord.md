@@ -17,6 +17,7 @@ Before setup, here's the part most people want to know: how Hermes behaves once 
 | **DMs** | Hermes responds to every message. No `@mention` needed. Each DM has its own session. |
 | **Server channels** | By default, Hermes only responds when you `@mention` it. If you post in a channel without mentioning it, Hermes ignores the message. |
 | **Free-response channels** | You can make specific channels mention-free with `DISCORD_FREE_RESPONSE_CHANNELS`, or disable mentions globally with `DISCORD_REQUIRE_MENTION=false`. Messages in these channels are answered inline by default — auto-threading is skipped so the channel stays a lightweight chat. Set `discord.free_response_auto_thread: true` to get both mention-free replies and a thread per top-level message. |
+| **Mention-required channels** | List channels in `discord.require_mention_channels` to require an `@mention` there even when mentions are disabled globally. Threads Hermes has joined stay mention-free unless `discord.thread_require_mention` is `true`. |
 | **Threads** | Hermes replies in the same thread. Mention rules still apply unless that thread or its parent channel is configured as free-response. Threads stay isolated from the parent channel for session history. |
 | **Shared channels with multiple users** | By default, Hermes isolates session history per user inside the channel for safety and clarity. Two people talking in the same channel do not share one transcript unless you explicitly disable that. |
 | **Messages mentioning other users** | When `DISCORD_IGNORE_NO_MENTION` is `true` (the default), Hermes stays silent if a message @mentions other users but does **not** mention the bot. This prevents the bot from jumping into conversations directed at other people. Set to `false` if you want the bot to respond to all messages regardless of who is mentioned. This only applies in server channels, not DMs. |
@@ -373,6 +374,7 @@ discord:
   thread_require_mention: false   # If true, require @mention in threads too (multi-bot threads)
   bots_require_inline_mention: true  # Bot authors must type a literal @mention (default: true)
   free_response_channels: ""      # Comma-separated channel IDs (or YAML list)
+  require_mention_channels: ""    # Channels that always need an @mention (IDs or names)
   auto_thread: true               # Auto-create threads on @mention
   free_response_auto_thread: false # If true, free_response_channels also auto-thread (default: inline)
   reactions: true                 # Add emoji reactions during processing
@@ -445,6 +447,23 @@ If a thread's parent channel is in this list, the thread also becomes mention-fr
 Free-response channels also **skip auto-threading** by default — the bot replies inline rather than spinning off a new thread per message. This keeps the channel usable as a lightweight chat surface.
 
 To opt in to threading for free-response channels, set `discord.free_response_auto_thread: true` (or `DISCORD_FREE_RESPONSE_AUTO_THREAD=true`). In that mode each new top-level message in a free channel still gets its own thread, but the channel remains @mention-free. Requires `discord.auto_thread: true`.
+
+#### `discord.require_mention_channels`
+
+**Type:** string or list — **Default:** `""`
+
+Channels where the bot responds only when `@mentioned`, even when `require_mention` is `false`. Accepts channel IDs or names, as a comma-separated string or a YAML list. It wins over `free_response_channels` and the voice-linked channel exemption. DMs are unaffected.
+
+```yaml
+discord:
+  require_mention: false
+  require_mention_channels:
+    - "1234567890"
+```
+
+Threads inherit the rule from their parent channel until the bot joins them. After that, [`thread_require_mention`](#discordthread_require_mention) decides, as in any other mention-gated channel: by default follow-ups need no `@mention`, and `thread_require_mention: true` requires one on every message.
+
+This setting has no environment variable, so each profile keeps its own list.
 
 #### `discord.free_response_auto_thread`
 

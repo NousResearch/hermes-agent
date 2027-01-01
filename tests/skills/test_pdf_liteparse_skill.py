@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PDF_SKILL = REPO_ROOT / "skills" / "productivity" / "pdf"
 SCRIPT = PDF_SKILL / "scripts" / "extract_liteparse.py"
@@ -51,7 +53,8 @@ def test_ocr_backend_is_explicit_so_pulled_models_never_switch_it(tmp_path):
         "    def __init__(self, **kw): self.kw = kw\n"
         "    def parse(self, path):\n"
         "        print('BACKEND=' + str(self.kw.get('ocr_backend')), file=sys.stderr)\n"
-        "        return type('R', (), {'text': 'ok'})()\n",
+        "        page = type('P', (), {'page_num': 1, 'text': 'ok'})()\n"
+        "        return type('R', (), {'text': 'ok', 'pages': [page]})()\n",
         encoding="utf-8",
     )
     (tmp_path / "liteparse" / "types.py").write_text("class ParseError(Exception): pass\n", encoding="utf-8")
@@ -69,3 +72,31 @@ def test_ocr_backend_is_explicit_so_pulled_models_never_switch_it(tmp_path):
         assert proc.returncode == 0, proc.stderr
         seen.append(proc.stderr.strip().splitlines()[-1])
     assert seen == ["BACKEND=tesseract", "BACKEND=ocria-nano"]
+
+
+@pytest.mark.parametrize("pages,code,stderr", [
+    (["", "", ""], 1, "liteparse returned no text (image-only pages? rerun with --ocr)"),
+    (["cover", "", "", "end"], 0, "No text on page(s) 2, 3 (image-only pages? rerun with --ocr)"),
+    (["cover", "end"], 0, ""),
+])
+def test_scanned_pages_are_named_instead_of_passing_as_text(tmp_path, pages, code, stderr):
+    """LiteParse joins pages with separators, so the joined Markdown of a blank scan is never empty."""
+    pdf = tmp_path / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    (tmp_path / "liteparse").mkdir()
+    (tmp_path / "liteparse" / "__init__.py").write_text(
+        "from types import SimpleNamespace as N\n"
+        f"PAGES = {pages!r}\n"
+        "class LiteParse:\n"
+        "    def __init__(self, **kw): pass\n"
+        "    def parse(self, path):\n"
+        "        return N(text='\\n-----\\n'.join(t or '```text\\n\\n```' for t in PAGES),\n"
+        "                 pages=[N(page_num=i, text=t) for i, t in enumerate(PAGES, 1)])\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "liteparse" / "types.py").write_text("class ParseError(Exception): pass\n", encoding="utf-8")
+    run = (f"import sys, runpy; sys.path.insert(0, {str(tmp_path)!r}); "
+           f"sys.argv = ['extract_liteparse.py', {str(pdf)!r}]; runpy.run_path({str(SCRIPT)!r}, run_name='__main__')")
+    proc = subprocess.run([sys.executable, "-I", "-c", run], check=False, capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
+    assert (proc.returncode, proc.stderr.strip()) == (code, stderr)

@@ -112,15 +112,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"liteparse failed: {exc}", file=sys.stderr)
         return 1
 
-    text = getattr(result, "text", None)
-    # A page with no text layer renders as an empty fenced block, not "".
-    body = text.replace("```text", "").replace("```", "") if isinstance(text, str) else ""
-    if not body.strip():
-        hint = "" if args.ocr else " (image-only pages? rerun with --ocr)"
+    hint = "" if args.ocr else " (image-only pages? rerun with --ocr)"
+    # Ask each page: in the joined Markdown, empty pages still leave fences and separators.
+    empty = [str(page.page_num) for page in result.pages if not page.text.strip()]
+    if len(empty) == len(result.pages):
         print(f"liteparse returned no text{hint}", file=sys.stderr)
         return 1
 
-    print(text)
+    print(result.text)
+    if empty:
+        print(f"No text on page(s) {', '.join(empty)}{hint}", file=sys.stderr)
     return 0
 
 

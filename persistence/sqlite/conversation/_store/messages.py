@@ -26,7 +26,7 @@ from persistence.sqlite.conversation._store.sql_common import (
 from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
     _clone_message_rows, carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
-    prepare_repaired_replies,
+    prepare_repaired_replies, retire_pre_compaction_rows,
 )
 from persistence.sqlite.conversation._store.display_reconcile import DisplayCheck, check_display_keys, reconcile_display_orders
 from persistence.sqlite.conversation._store.local_lineage import is_overflow_reset
@@ -461,7 +461,7 @@ def set_latest_matching_message_display_kind(holder: StoreHolder, session_id: st
     return holder._execute_write(_do)
 
 
-def _reaction_list(holder: StoreHolder, meta: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+def _reaction_list(meta: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
     """Well-formed (dict) reactions stored under ``REACTIONS_METADATA_KEY``."""
     reactions = (meta or {}).get(REACTIONS_METADATA_KEY)
     return [r for r in reactions if isinstance(r, dict)] if isinstance(reactions, list) else []
@@ -469,27 +469,26 @@ def _reaction_list(holder: StoreHolder, meta: Optional[dict[str, Any]]) -> list[
 
 def set_message_reaction(holder: StoreHolder, session_id: str, message_row_id: int, emoji: Optional[str], *,
                          author: str = "user") -> Optional[list[dict[str, Any]]]:
-    """Set (``emoji=None``: clear) *author*'s reaction. Tapback semantics: one per author per message;
+    """Set (``emoji=None``: clear) *author*'s reaction on every stored copy of the message. One per author;
     the same emoji again clears, a different one replaces. Returns the list after the write, or
     ``None`` for a row outside the session's visible resume lineage (see ``_reaction_row_query``)."""
     if not session_id or message_row_id is None:
         return None
     sql, params = _reaction_row_query(holder, session_id, message_row_id)
     def _do(conn):
-        row = conn.execute(sql, params).fetchone()
-        if row is None:
+        rows = conn.execute(sql, params).fetchall()
+        if not rows or rows[0]["id"] != message_row_id:
             return None
-        meta = _decode_display_metadata(row[0]) or {}
-        existing = _reaction_list(holder, meta)
+        existing = _reaction_list(_decode_display_metadata(rows[0]["display_metadata"]))
         reactions = [r for r in existing if r.get("author") != author]
         previous = next((r for r in existing if r.get("author") == author), None)
         if emoji and (previous is None or previous.get("emoji") != emoji):
             reactions.append({"emoji": _scrub_surrogates(emoji), "author": author, "at": time.time()})
-        if reactions:
-            meta[REACTIONS_METADATA_KEY] = reactions
-        else:
-            meta.pop(REACTIONS_METADATA_KEY, None)
-        conn.execute(_SET_DISPLAY_META_SQL, (_encode_display_metadata(meta) if meta else None, message_row_id))
+        for row in rows:
+            meta = {**(_decode_display_metadata(row["display_metadata"]) or {}), REACTIONS_METADATA_KEY: reactions}
+            if not reactions:
+                del meta[REACTIONS_METADATA_KEY]
+            conn.execute(_SET_DISPLAY_META_SQL, (_encode_display_metadata(meta) if meta else None, row["id"]))
         return reactions
     return holder._execute_write(_do)
 
@@ -500,41 +499,56 @@ def _reaction_row_query(holder: StoreHolder, session_id: str, message_row_id: in
     its owner is any lineage segment, not only the tip, and a rewound row is not. Explicit ``/branch``
     copies keep their own rows (``_resume_lineage_ids``)."""
     lineage = _resume_lineage_ids(holder, session_id, display=True)
-    return _DISPLAY_META_ROW_SQL.format(ids=_placeholders(lineage)), (message_row_id, *lineage)
+    return _DISPLAY_META_ROW_SQL.format(ids=_placeholders(lineage)), (*lineage, *[message_row_id] * 3)
 
 
-def take_unseen_reactions(holder: StoreHolder, session_id: str, *, author: str = "user") -> list[dict[str, Any]]:
-    """Return *author*'s not-yet-surfaced reactions and mark them seen. Reactions are announced on the
-    NEXT user turn (never by rewriting the reacted message: cache-safe); ``seen`` makes it exactly once.
-    Include compaction-archived history that remains visible, but exclude rewound/superseded rows."""
+def _unseen_reactions(rows, author: str) -> list[tuple[Any, dict[str, Any], dict[str, Any]]]:
+    """``(row, its metadata, reaction)`` for each reaction of *author*'s not yet announced."""
+    return [(row, meta, reaction) for row in rows if (meta := _decode_display_metadata(row["display_metadata"]))
+            for reaction in _reaction_list(meta) if reaction.get("author") == author and not reaction.get("seen")]
+
+
+def take_unseen_reactions(holder: StoreHolder, session_id: str, *, author: str = "user", mark: bool = True,
+                          only: Optional[set[tuple[int, str]]] = None) -> list[dict[str, Any]]:
+    """Return *author*'s not-yet-surfaced reactions and mark them seen (``mark=False``: only read them; ``only``: the
+    ``(row_id, emoji)`` pairs of such a read). Reactions are announced on the NEXT user turn (never by rewriting the
+    reacted message: cache-safe); ``seen`` makes it exactly once, also for a message stored in several copies.
+    Compaction-archived rows count, rewound/superseded ones do not."""
     if not session_id:
         return []
-    lineage = _resume_lineage_ids(holder, session_id)
+    lineage = tuple(_resume_lineage_ids(holder, session_id))
+    # Only reaction-bearing rows cross into Python: display_metadata also carries delivery /
+    # attachment markers on most rows, and the lineage scan grows with the session's age.
+    sql = ("SELECT id, message_uid, role, content, display_metadata FROM messages "
+           f"WHERE session_id IN ({_placeholders(lineage)}){_DISPLAY_ACTIVE_CLAUSE} "
+           f"AND {_sql_json_extract('display_metadata', '$.' + REACTIONS_METADATA_KEY)} IS NOT NULL ORDER BY id")
+
+    def key(row, reaction):
+        return row["message_uid"] or row["id"], str(reaction.get("emoji") or "")
+
+    def collect(found):
+        pending: dict[tuple[Any, str], dict[str, Any]] = {}
+        for row, _meta, reaction in found:
+            content = _decode_content(row["content"])
+            pending.setdefault(key(row, reaction), {
+                "row_id": row["id"], "role": row["role"], "emoji": str(reaction.get("emoji") or ""),
+                "text": content if isinstance(content, str) else ""})
+        return list(pending.values())
+
+    unseen = _unseen_reactions(holder._read_all(sql, lineage), author)
+    if not mark or not unseen:  # nothing to write: never take the writer lock for the scan
+        return collect(unseen)
+
     def _do(conn):
-        pending = []
-        # Only reaction-bearing rows cross into Python: display_metadata also carries delivery /
-        # attachment markers on most rows, and the lineage scan grows with the session's age.
-        for row in conn.execute("SELECT id, role, content, display_metadata FROM messages "
-                f"WHERE session_id IN ({_placeholders(lineage)}){_DISPLAY_ACTIVE_CLAUSE} "
-                f"AND {_sql_json_extract('display_metadata', '$.' + REACTIONS_METADATA_KEY)} IS NOT NULL "
-                "ORDER BY id", tuple(lineage)).fetchall():
-            meta = _decode_display_metadata(row["display_metadata"])
-            reactions = meta.get(REACTIONS_METADATA_KEY) if meta else None
-            if not isinstance(reactions, list):
-                continue
-            changed = False
-            for reaction in reactions:
-                if not isinstance(reaction, dict) or reaction.get("author") != author or reaction.get("seen"):
-                    continue
-                reaction["seen"] = True
-                changed = True
-                content = _decode_content(row["content"])
-                pending.append({
-                    "row_id": row["id"], "role": row["role"], "emoji": reaction.get("emoji") or "",
-                    "text": content if isinstance(content, str) else ""})
-            if changed:
-                conn.execute(_SET_DISPLAY_META_SQL, (_encode_display_metadata(meta), row["id"]))
-        return pending
+        found = _unseen_reactions(conn.execute(sql, lineage).fetchall(), author)
+        if only is not None:
+            # A compaction may have copied the message since the read: every copy goes by its identity.
+            wanted = {key(row, r) for row, _meta, r in found if (row["id"], str(r.get("emoji") or "")) in only}
+            found = [entry for entry in found if key(entry[0], entry[2]) in wanted]
+        for row, meta, reaction in found:
+            reaction["seen"] = True
+            conn.execute(_SET_DISPLAY_META_SQL, (_encode_display_metadata(meta), row["id"]))
+        return collect(found)
     return holder._execute_write(_do)
 
 
@@ -702,9 +716,12 @@ def replace_messages_in_transaction(holder: StoreHolder, conn, session_id: str, 
         kept = _stamp_kept_live_prefix(holder, live, messages)
         kept_tool_calls = sum(_tool_calls_len(row[4], scalar=1) for row in live[:kept])
         if kept < len(live):
+            anchor_id = live[kept][0]
+            if len(messages) <= kept + 1:  # an edited prompt at most: no later turn comes back
+                retire_pre_compaction_rows(conn, session_id, anchor_id)
             # FTS triggers don't fire on `active`: replaced turns stay searchable (include_inactive=True).
             conn.execute("UPDATE messages SET active = 0 WHERE session_id = ? AND active = 1 AND id >= ?",
-                         (session_id, live[kept][0]))
+                         (session_id, anchor_id))
     else:
         conn.execute(f"DELETE FROM messages WHERE session_id = ?{' AND active = 1' if active_only else ''}", (session_id,))
     inserted, inserted_tool_calls = _insert_message_rows(holder, conn, session_id, messages[kept:])
@@ -905,7 +922,7 @@ def _archive_and_compact_on_conn(
     # rewrite landing between precheck and BEGIN IMMEDIATE was archived and its stale held
     # body republished. Re-verify on the connection this commit holds, before any row moves.
     if held_for_cas:
-        mismatches = partial(held_row_mismatches, holder)
+        mismatches = partial(held_row_mismatches, holder, committing=True)
         if callable(mismatches) and mismatches(conn, session_id, held_for_cas):
             from persistence.sqlite._state.errors import HeldRowRewrittenError
             raise HeldRowRewrittenError(
@@ -1524,17 +1541,20 @@ def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_a
         include_summary_markers=repair_alternation)
 
 
-def conversation_revision(holder: StoreHolder, session_id: str, include_ancestors: bool = False) -> tuple:
-    """A cheap fingerprint of what ``get_messages_as_conversation`` (live rows) would load: the
-    lineage ids, the active rows' count and highest id, and the sessions' write-side
-    ``transcript_revision`` (bumped by a trigger on every in-place row rewrite). Any append,
-    rewind, undo, compaction or rewrite moves it, so a payload derived from the transcript can be
-    reused while it holds."""
-    ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
+def conversation_revision(holder: StoreHolder, session_id: str, include_ancestors: bool = False, *,
+                          display: bool = False) -> tuple:
+    """A cheap fingerprint of what ``get_messages_as_conversation`` would load: the lineage ids, the
+    counted rows' count and highest id, and the sessions' write-side ``transcript_revision`` (bumped
+    by a trigger on every in-place row rewrite). Any append, rewind, undo, compaction or rewrite moves
+    it, so a payload derived from the transcript can be reused while it holds. *display*: the rows a
+    DISPLAY page reads (live and compaction-archived rows, over a lineage that also crosses an
+    overflow reset), which is what the Desktop Library extracts its items from."""
+    ids = _resume_lineage_ids(holder, session_id, display=display) if include_ancestors else [session_id]
     marks = _placeholders(ids)
+    shown = "(active = 1 OR compacted = 1)" if display else "active = 1"
     row = holder._read_one(
         f"SELECT COUNT(*), COALESCE(MAX(id), 0), (SELECT COALESCE(SUM(transcript_revision), 0) FROM sessions"
-        f" WHERE id IN ({marks})) FROM messages WHERE session_id IN ({marks}) AND active = 1", (*ids, *ids))
+        f" WHERE id IN ({marks})) FROM messages WHERE session_id IN ({marks}) AND {shown}", (*ids, *ids))
     if row is None:
         return (tuple(ids), 0, 0, 0)
     return (tuple(ids), int(row[0]), int(row[1]), int(row[2]))

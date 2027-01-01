@@ -15,6 +15,15 @@ export const $signedOutMachines = atom<Readonly<Record<string, () => void>>>({})
  *  after another one's socket opened. */
 const reconnects = new Map<string, () => void>()
 
+const answered = new Set<(connectionId: string) => void>()
+
+/** *listener* runs whenever a machine takes this app's sign-in: a confirmed login, or a socket that opened. */
+export function onMachineSignedIn(listener: (connectionId: string) => void): () => void {
+  answered.add(listener)
+
+  return () => void answered.delete(listener)
+}
+
 const noticeId = (connectionId: string) => `machine-signed-out:${connectionId}`
 
 /** Open *target*'s own sign-in window, and once signed in reconnect every agent parked on that machine.
@@ -96,11 +105,17 @@ export function offerMachineSignIn(connectionId: null | string, error: unknown, 
   })
 }
 
-/** The machine answered: its sign-in prompts no longer apply. */
-export function machineSignedIn(connectionId: null | string): void {
-  if (connectionId && $signedOutMachines.get()[connectionId]) {
+/** The machine answered: its sign-in prompts no longer apply, on the notice or on a chat. */
+export function machineSignedIn(connectionId: null | string | undefined): void {
+  if (!connectionId) {
+    return
+  }
+
+  if ($signedOutMachines.get()[connectionId]) {
     dismissNotification(noticeId(connectionId))
     const { [connectionId]: _answered, ...rest } = $signedOutMachines.get()
     $signedOutMachines.set(rest)
   }
+
+  answered.forEach(listener => listener(connectionId))
 }

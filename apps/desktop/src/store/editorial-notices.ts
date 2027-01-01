@@ -64,6 +64,7 @@ const GLYPHS: Readonly<Record<string, PixelIconName>> = {
   article: 'book-open',
   cloud: 'cloud',
   code: 'code',
+  error: 'warning-diamond',
   feedback: 'comment',
   intro: 'leaf',
   mobile: 'smartphone',

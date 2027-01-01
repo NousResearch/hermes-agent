@@ -325,14 +325,16 @@ export function getActionStatus(
 }
 
 /** `owner` = the recording's owner, resolved when the mic opened: the audio is
- *  decoded on the backend its STT warm-up targeted. Omitted → the active scope. */
+ *  decoded on the backend its STT warm-up targeted. Omitted → the active scope.
+ *  `handsFree`: an open-mic take, which comes back empty when nobody spoke in it. */
 export function transcribeAudio(
   dataUrl: string,
   mimeType?: string,
-  owner?: ResolvedOwner
+  owner?: ResolvedOwner,
+  handsFree = false
 ): Promise<AudioTranscriptionResponse> {
   const request = {
-    path: '/api/audio/transcribe',
+    path: handsFree ? '/api/audio/transcribe?purpose=conversation' : '/api/audio/transcribe',
     method: 'POST',
     body: {
       data_url: dataUrl,

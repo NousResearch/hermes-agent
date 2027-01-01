@@ -58,7 +58,8 @@ def _post_setup_chromium() -> bool:
     Docker image (its baked build) own their payloads, so a miss there is a failure to report, not a
     silent success."""
     import pm
-    from hermes_cli.browser_runtime import baked_marker_present, chromium_executable, chromium_missing_hint
+    from hermes_cli.browser_runtime import (
+        baked_marker_present, chromium_executable, chromium_missing_hint, resolved_chromium_executable)
     from hermes_constants import is_termux
 
     _ensure_browser_use_cli()
@@ -69,7 +70,7 @@ def _post_setup_chromium() -> bool:
             _print_warning(f"    Chromium install failed: {exc}")
             _info_lines("Retry with: hermes tools post-setup chromium")
             return False
-    found = chromium_executable()
+    found = resolved_chromium_executable()
     if found is None:
         _print_warning(f"    {chromium_missing_hint()}")
         return False
@@ -94,10 +95,6 @@ def _python_hook(module, extra, label, installing, on_install=(), always=()) -> 
 
 
 _PYTHON_POST_SETUP_HOOKS: dict = {
-    "faster_whisper": _python_hook(
-        "faster_whisper", "stt-whisper", "faster-whisper", "Installing faster-whisper (model ~150MB downloads on first use)...",
-        on_install=(f"Model sizes: {_LOCAL_STT_MODEL_SUMMARY}",
-                    "Change via stt.local.model in config.yaml")),
     "kittentts": _python_hook(
         "kittentts", "kittentts", "kittentts", "Installing kittentts (~25-80MB model, CPU-only)...",
         on_install=("Voices: Jasper, Bella, Luna, Bruno, Rosie, Hugo, Kiki, Leo",
@@ -129,6 +126,37 @@ def _post_setup_python(spec: dict) -> bool:
     _info_lines(*spec["on_install"], *spec["always"])
     return True
 
+
+
+def _post_setup_local_stt(stt_config: dict | None = None) -> bool:
+    """Fetch what local speech-to-text runs on: TinyASR's engine and models, or Whisper's packages for a
+    config that needs Whisper. ``stt_config`` is a pick not saved yet; None reads the saved one."""
+    from speech.transcription import tinyasr, transcriber, whisper_cpp
+
+    config = transcriber._load_stt_config() if stt_config is None else stt_config
+    if not transcriber._uses_tinyasr(config) and not whisper_cpp.supported():
+        return _post_setup_python(_python_hook(
+            "faster_whisper", "whisper", "faster-whisper", "Installing Whisper (its model downloads on first use)...",
+            on_install=("Change the model via stt.local.model in config.yaml",)))
+    _print_info("    Preparing local speech-to-text (about 40 MB, once)...")
+    try:
+        if transcriber._uses_tinyasr(config):
+            tinyasr.warm(config, explicit=True)
+        else:
+            import pm
+            pm.ensure("whispercpp-cpu", explicit=True)
+    except Exception as exc:  # health: allow BLE001 -- any download failure is reported with its retry
+        _print_warning(f"    Local speech-to-text is not ready: {getattr(exc, 'cause', None) or exc}")
+        _info_lines("Retry with: hermes tools")
+        return False
+    _print_success("    Local speech-to-text is ready.")
+    _info_lines(f"Models: {_LOCAL_STT_MODEL_SUMMARY}", "Change via stt.local.model in config.yaml")
+    return True
+
+
+def _local_stt_ready() -> bool:
+    from hermes_cli.nous_subscription import _local_stt_backend_available
+    return _local_stt_backend_available()
 
 
 def _post_setup_xai_grok() -> None:
@@ -282,6 +310,7 @@ _POST_SETUP_HOOKS: dict = {
     # Cloud browser rows (plugins.browser.*): the vendor hosts Chromium; browser_exec attaches over CDP.
     "browserbase": lambda: _ensure_browser_use_cli(),
     "cua_driver": lambda: install_cua_driver(upgrade=False),
+    "local_stt": _post_setup_local_stt,
     "xai_grok": _post_setup_xai_grok,
     "xai_oauth": _post_setup_xai_oauth,
     "openai_codex": _post_setup_openai_codex,
@@ -373,9 +402,9 @@ def _module_installed(module_name: str) -> bool:
 def _chromium_installed() -> bool:
     """Everything ``_run_post_setup("chromium")`` provides is present: browser-harness and a Chromium, so
     "Run setup" flips to installed only when re-running it would be a no-op."""
-    from hermes_cli.browser_runtime import chromium_executable
+    from hermes_cli.browser_runtime import resolved_chromium_executable
 
-    return _browser_harness_installed() and chromium_executable() is not None
+    return _browser_harness_installed() and resolved_chromium_executable() is not None
 
 
 def _browser_harness_installed() -> bool:
@@ -401,6 +430,7 @@ def _lightpanda_installed() -> bool:
 _POST_SETUP_READY: dict = {
     **{key: (lambda m=spec["module"]: _module_installed(m)) for key, spec in _PYTHON_POST_SETUP_HOOKS.items()},
     "chromium": lambda: _chromium_installed(),
+    "local_stt": lambda: _local_stt_ready(),
     "browserbase": lambda: _browser_harness_installed(),
     "lightpanda": lambda: _lightpanda_installed(),
     "cua_driver": lambda: _cua_driver_install_ready()}

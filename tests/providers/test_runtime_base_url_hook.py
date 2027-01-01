@@ -444,3 +444,46 @@ def test_bundled_registration_survives_another_thread_resetting_the_import_sourc
     finally:
         providers._BUNDLED_IMPORT.reset(token)
     assert "bundled-race-probe" in bundled
+
+
+def test_model_options_does_not_wait_on_zai_detection_but_its_background_reads_do(monkeypatch):
+    """Regression for #172595: the model picker must not wait on endpoint detection, while a background
+    refresh it spawns (context copied) still resolves the detected endpoint."""
+    import contextvars
+    import threading
+
+    from hermes_cli import auth_zai_kimi, inventory
+
+    default = "https://api.z.ai/api/paas/v4"
+    coding = "https://api.z.ai/api/coding/paas/v4"
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_failed_until", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_unpersisted_endpoints", {})
+    monkeypatch.setattr(auth_zai_kimi, "_zai_probe_outcomes", {})
+    release, answered = threading.Event(), threading.Event()
+    background, workers = [], []
+
+    def detect(api_key, timeout=8.0):
+        release.wait(timeout=10)
+        answered.set()
+        return {"id": "coding-global", "base_url": coding, "model": "glm-test", "label": "Global"}
+
+    def resolve():
+        return auth_zai_kimi.detect_cached_zai_base_url("glm-slow", default)
+
+    def build(ctx, **kwargs):
+        assert resolve() == default
+        assert not answered.is_set()
+        worker = threading.Thread(target=contextvars.copy_context().run, args=(lambda: background.append(resolve()),))
+        worker.start()
+        workers.append(worker)
+        return {"providers": [], "model": "", "provider": ""}
+
+    monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", detect)
+    monkeypatch.setattr(inventory, "build_models_payload", build)
+    monkeypatch.setattr(inventory, "_prewarm_pricing_async", lambda *args, **kwargs: None)
+    try:
+        inventory.build_model_options_payload(inventory.load_picker_context())
+    finally:
+        release.set()
+    workers[0].join(timeout=10)
+    assert background == [coding]

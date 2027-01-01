@@ -20,8 +20,8 @@ metadata:
 > **Catalog stub.** This entry is maintained upstream at
 > [Oldcircle/geo-sleuth](https://github.com/Oldcircle/geo-sleuth): the project
 > ships a self-contained skill directory (`skills/geo-sleuth/`) with the
-> `SKILL.md`, 20 Python scripts, offline lookup tables and the method
-> references. `hermes skills install official/research/geo-sleuth` pulls the
+> `SKILL.md`, its Python scripts, offline lookup tables, per-country clue packs
+> and the method references. `hermes skills install official/research/geo-sleuth` pulls the
 > current tree live from that repo (quarantined and scanned like any hub
 > install) — this directory holds only the catalog metadata, so the scripts you
 > run can never lag the upstream method.
@@ -56,9 +56,9 @@ confidence, each line pointing at the command and file that produced it.
   run them with a generous timeout (10 min) or in the background, and use
   native-script place names (`臺灣`, `江苏省`) — English names often do not
   resolve against OSM relations.
-- Lookup tables are split by scope: PRC plates, landline area codes and the
-  administrative tree are local JSON; calling codes, driving side and
-  dependent territories are global. Open `intake/ocr.png` before registering
+- Lookup tables are split by scope: calling codes, driving side and dependent
+  territories are global; plates, area codes and other local clues come from
+  the per-country packs in `regions/`, which cover only some countries. Open `intake/ocr.png` before registering
   OCR text as `read` — low-confidence tile-pass hits are frequently texture
   false positives, which is why the report labels them hypotheses.
 - The upstream instructions reference `${CLAUDE_SKILL_DIR}` for the skill's
@@ -67,11 +67,6 @@ confidence, each line pointing at the command and file that produced it.
   `export CLAUDE_SKILL_DIR=<absolute path of the installed skill>` once per
   shell (or substitute the path) before the first command, exactly as the
   upstream `SKILL.md` tells other agents to do.
-- The upstream `SKILL.md` and references are written in **Chinese** (the
-  description carries the English triggers); the model reads them fine, but
-  users browsing the installed files should expect zh-CN prose and CJK
-  examples (Chinese plates, area codes, Baidu panoramas) alongside the global
-  tables.
 - Network, no API keys: OpenStreetMap Overpass mirrors + Nominatim, AWS
   Terrarium elevation tiles, ArcGIS World Imagery and Google map tiles,
   Google Street View's thumbnail/metadata endpoints, and Baidu / Yandex /

@@ -286,10 +286,17 @@ def _launch(browser_name: str, source: str) -> tuple[Optional[str], Optional[str
     except OSError as exc:
         return None, f"{_RP}{_unknown_copy_error(exc)}"
 
+    def forget_cookie_count() -> None:
+        try:
+            Path(copy_dir, _COPIED_COOKIES_FILE).unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("real-profile: could not remove the saved cookie count in %s: %s", copy_dir, exc)
+
     def overlay() -> Optional[str]:
         # The snapshot overlay rewrites Cookies / Login Data, so it runs inside the launcher's cross-process
         # step on the copy dir: never beside another process's copy, never under a live copy-browser (maybe
         # from an earlier Hermes process; the launcher ATTACHES to that one instead).
+        forget_cookie_count()  # an earlier copy's count must not outlive it if saving the new one fails
         copied, err = snapshot_real_profile(browser_name, choice=(browser_name, source), dst=copy_dir)
         if err or not copied:
             snapshot_failure.append(_snapshot_error(err))
@@ -315,7 +322,10 @@ def _launch(browser_name: str, source: str) -> tuple[Optional[str], Optional[str
         if not expected:
             return None
         live = _live_cookie_count(launched.cdp_url)
-        if live is None or live >= expected * _MIN_SURVIVING_COOKIE_SHARE:
+        if live is None:  # unanswered: the saved count stays, so the next attach checks again
+            return None
+        if live >= expected * _MIN_SURVIVING_COOKIE_SHARE:
+            forget_cookie_count()  # Chrome purges only at startup: cookies lost after this are the user's doing
             return None
         logger.warning("real-profile: %s deleted the snapshot's cookies at startup (%d of %d left)",
                        browser_name, live, expected)

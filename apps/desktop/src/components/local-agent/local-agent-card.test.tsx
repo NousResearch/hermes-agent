@@ -337,3 +337,19 @@ it.each(['local', null])('recovery treats a profile routed elsewhere as remote (
     $openingProfile.set(null)
   }
 })
+
+it('recovery follows the route Electron recorded for a local startup default', async () => {
+  vi.stubGlobal('hermesDesktop', {
+    getConnectionTarget: async (profile?: null | string) => (profile ? 'lab' : 'local'),
+    localAgent: fakeLocalAgent({ status: 'ready' }).bridge,
+    remoteOnlyBackend: true
+  })
+  $openingProfile.set('work')
+
+  try {
+    render(<LocalAgentRecovery onRecovered={vi.fn()} />)
+    expect(await screen.findByRole('button', { name: 'Repair' })).toBeTruthy()
+  } finally {
+    $openingProfile.set(null)
+  }
+})

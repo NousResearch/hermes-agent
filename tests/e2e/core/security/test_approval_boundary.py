@@ -93,10 +93,10 @@ def _tool_results(requests: list[dict]) -> dict[str, dict[str, Any]]:
 
 
 def _parse_tool_content(content: str) -> dict[str, Any]:
-    """The terminal tool's JSON payload; the loop may append plain-text notes after it."""
+    """The terminal tool's JSON payload; a ``Wall time`` line may precede it and plain-text notes follow."""
     text = content if isinstance(content, str) else json.dumps(content)
     try:
-        payload, _ = json.JSONDecoder().raw_decode(text.lstrip())
+        payload, _ = json.JSONDecoder().raw_decode(text[max(text.find("{"), 0):])
     except json.JSONDecodeError:
         payload = {}
     return {**(payload if isinstance(payload, dict) else {}), "_raw": text}

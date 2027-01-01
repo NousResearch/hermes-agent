@@ -1133,6 +1133,7 @@ def _commit_tool_result(
     from hermes_cli.observability.shared_metrics_harness import observe_tool_outcome
 
     observe_tool_outcome(agent, function_name, is_error)
+    refused = turn_tool_tally._guard_refused(function_name, function_result)  # read before the notes below are appended to it
     if not (blocked or is_error):
         function_result = observe_onboarding_result(agent, function_name, function_args, function_result)
     if observed:
@@ -1185,7 +1186,7 @@ def _commit_tool_result(
             logging.debug("Tool result metadata callback error: %s", callback_error)
     stamp_data_use(tool_message, sorted(facts.data_use))
     # A call that ran to its end; any other result is synthetic. ``video_read`` ships as a typed object, not as text.
-    if not blocked and effect_disposition is None and function_name != "video_read":
+    if not (blocked or refused) and effect_disposition is None and function_name != "video_read":
         tool_message[WALL_TIME_KEY] = max(round(tool_duration * 1000), 0)
     if land is None:
         messages.append(tag_turn_row(tool_message))

@@ -5,6 +5,7 @@ absent for synthetic/blocked results; display_metadata untouched) and ``build_ap
 renders it into the wire copy only — persisted content stays the raw tool output.
 """
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -42,6 +43,9 @@ def test_executor_records_duration_ms_but_not_for_blocked_calls():
     assert real["display_metadata"] == {"inline_diff": "x"}  # display sidecar untouched
 
     _commit(agent, messages, '{"error": "blocked by policy"}', blocked=True, duration=0.5)
+    assert "duration_ms" not in messages[-1]
+    denied = '{"output": "", "exit_code": -1, "error": "Denied", "status": "blocked"}'  # refused inside the tool
+    _commit(agent, messages, denied, blocked=False, duration=30.0)
     assert "duration_ms" not in messages[-1]
     # The Responses adapter parses this result into a typed item, so no text line may precede it.
     _commit(agent, messages, '{"duration_seconds": 12.0}', blocked=False, duration=0.5, name=VIDEO_READ_TOOL)
@@ -109,3 +113,25 @@ def test_measured_time_survives_resume_and_an_unmigrated_store_stays_readable(tm
     with open_persistence_reader(path) as reader:
         row = storage_read.conversation(reader, "timed")[-1]
     assert row["content"] == "ok" and "duration_ms" not in row
+
+
+def test_copied_and_selected_rows_send_the_same_bytes_as_the_original():
+    """/branch, the gateway's own writes and a context engine returning stored rows keep the header."""
+    from agent.conversation_loop import _apply_context_engine_selection
+    from gateway.session_transcript import transcript_append_kwargs
+    from gateway.slash_commands_session import _branch_message
+    from hermes_cli.cli_commands_mixin import _BRANCH_COPY_KEYS
+
+    row = {**make_tool_result_message("terminal", "ok", "c1"), "duration_ms": 2346}
+    assert _branch_message(row).duration_ms == transcript_append_kwargs("s", row)["duration_ms"] == 2346
+    assert "duration_ms" in _BRANCH_COPY_KEYS
+
+    class Engine:
+        context_length = 1000
+
+        def select_context(self, api_messages, *, conversation_messages, **_kwargs):
+            return conversation_messages
+
+    sent = _apply_context_engine_selection(
+        SimpleNamespace(context_compressor=Engine()), [], [row], None, logger=logging.getLogger("t"))
+    assert sent[0]["content"] == "Wall time: 2.346 seconds\nok" and row["content"] == "ok"

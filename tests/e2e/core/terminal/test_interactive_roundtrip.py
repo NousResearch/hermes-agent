@@ -175,7 +175,7 @@ def _drive(backend: Backend, script: Script, kind: str, how: str, tag: str) -> N
         assert "denied by user" in result, f"tool result does not report the denial: {result[:300]}"
     else:
         assert not victim.exists(), f"approved command did not run: {result[:300]}"
-        payload = json.loads(result)
+        payload = json.loads(result.partition("\n")[2])  # after the ``Wall time`` line
         assert payload.get("exit_code") == 0 and "approved by the user" in str(payload.get("approval")), payload
 
     if responder is not a and not a.dropped:

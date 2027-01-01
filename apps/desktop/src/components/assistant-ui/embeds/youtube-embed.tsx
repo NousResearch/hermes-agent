@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react'
 
+import { useI18n } from '@/i18n'
+
 import type { FrameEmbed } from './providers/types'
 import { useIsDark } from './use-is-dark'
 
@@ -63,6 +65,7 @@ function usePlayerSrc(embedUrl: string): null | string {
 
 // Keep this as a plain iframe and let YouTube render its native player/error UI.
 export default function YouTubeEmbedRenderer({ descriptor }: { descriptor: FrameEmbed }) {
+  const { t } = useI18n()
   const isDark = useIsDark()
   const src = usePlayerSrc(descriptor.embedUrl)
 
@@ -81,7 +84,7 @@ export default function YouTubeEmbedRenderer({ descriptor }: { descriptor: Frame
       scrolling="no"
       src={src}
       style={{ colorScheme: isDark ? 'dark' : 'light' }}
-      title="YouTube embed"
+      title={t.assistant.embeds.youtube}
     />
   )
 }

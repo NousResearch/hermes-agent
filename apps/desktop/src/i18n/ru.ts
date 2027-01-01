@@ -74,6 +74,7 @@ export const ruOverrides = {
   firstRun: ruFirstRun,
   sessionImport: ruConnectors.sessionImport,
   common: {
+    moreActions: 'Ещё действия',
     apply: 'Применить',
     back: 'Назад',
     save: 'Сохранить',
@@ -131,6 +132,10 @@ export const ruOverrides = {
     download: 'Скачать',
     downloadSaved: 'Сохранено',
     downloadFailed: 'Не удалось скачать',
+    openAudioFile: 'Открыть аудиофайл',
+    openVideoFile: 'Открыть видеофайл',
+    openName: (name: string) => `Открыть ${name}`,
+    couldntFetch: (name: string) => `Не удалось получить ${name} с шлюза (файл отсутствует, не читается или слишком большой).`,
     rename: 'Переименовать…',
     delete: 'Удалить',
     renameTitle: 'Переименование',
@@ -1997,8 +2002,9 @@ export const ruOverrides = {
   },
   starmap: {
     title: 'Граф памяти',
-    subtitle: (nodes, clusters) =>
-      `${nodes} ${RU_NOUN(nodes, 'навык', 'навыка', 'навыков')} в ${clusters} ${RU_NOUN(clusters, 'категория', 'категории', 'категорий')}`,
+    playTimeline: 'Воспроизвести таймлайн',
+    timelineScrubber: 'Ползунок таймлайна',
+    subtitle: (nodes, clusters) => `${nodes} ${RU_NOUN(nodes, 'навык', 'навыка', 'навыков')} в ${clusters} ${RU_NOUN(clusters, 'категории', 'категориях', 'категориях')}`,
     close: 'Закрыть граф памяти',
     refresh: 'Обновить',
     memory: 'Память',
@@ -4332,6 +4338,7 @@ export const ruOverrides = {
       errorResolvedNote: title => `${title} · Решено: следующий ответ прошёл.`,
       loadingSession: 'Загрузка сеанса',
       showEarlier: 'Показать ранние сообщения',
+      conversationTimeline: 'Таймлайн беседы',
       showNewer: 'Показать более новые сообщения',
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
@@ -4464,6 +4471,31 @@ export const ruOverrides = {
       reloadFailed: 'Сервер сохранён, но перезагрузка MCP-инструментов не удалась — они загрузятся в следующем сеансе',
       gatewayDisconnected: 'Шлюз Hermes не подключён'
     },
+    reactions: {
+      loading: 'Загрузка эмодзи…',
+      empty: 'Эмодзи не найдены.',
+      more: 'Ещё эмодзи',
+      reactedByHermes: 'Реакция от Hermes'
+    },
+    reactions: {
+      loading: 'Загрузка эмодзи…',
+      empty: 'Эмодзи не найдены.',
+      more: 'Ещё эмодзи',
+      reactedByHermes: 'Реакция от Hermes'
+    },
+    embeds: {
+      spotify: 'Встраивание Spotify',
+      youtube: 'Встраивание YouTube',
+      openDiagram: 'Открыть диаграмму',
+      holdToZoom: 'Удерживайте ⌘ для масштабирования',
+      failedToLoad: (label: string) => `Не удалось загрузить встраивание ${label}`
+    },
+    interAgent: {
+      messageFrom: (name: string) => `Сообщение от ${name}`,
+      repliedTo: (name: string) => `Ответ ${name}`,
+      showMessage: 'Показать сообщение',
+      showReply: 'Показать ответ'
+    },
     tool: {
       copyCode: 'Копировать код',
       renderingImage: 'Рендеринг изображения',
@@ -4475,6 +4507,8 @@ export const ruOverrides = {
       copyQuery: 'Копировать запрос',
       copyFile: 'Копировать файл',
       copyPath: 'Копировать путь',
+      payload: 'Данные инструмента',
+      steps: (count: number) => `${count} ${RU_NOUN(count, 'шаг', 'шага', 'шагов')}`,
       failedCalls: (count: number) => `Вызовов с ошибкой: ${count}`,
       notRecordedCalls: (count: number) => `Ещё вызовов без записи: ${count}`,
       drafting: {
@@ -4767,6 +4801,8 @@ export const ruOverrides = {
     previousImage: 'Предыдущее изображение',
     nextImage: 'Следующее изображение',
     imagePreviewFailed: 'Предпросмотр изображения не удался',
+    couldnLoadImage: (name: string) => `Не удалось загрузить ${name}.`,
+    loadingImage: (name: string) => `Загрузка ${name}…`,
     imageAttach: 'Прикрепление изображения',
     imageWriteFailed: 'Не удалось записать изображение на диск.',
     imageAttachFailed: 'Прикрепление изображения не удалось',

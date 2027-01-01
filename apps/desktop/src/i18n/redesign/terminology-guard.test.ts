@@ -159,6 +159,12 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'cron.createDesc',
     'cron.customHint',
     'tips.items.cron.text'
+  ),
+  // The media-open note names the gateway a file is fetched from — the file source, in the
+  // wording both shells share.
+  ...keep(
+    'the gateway a media file is fetched from',
+    'fileMenu.couldntFetch'
   )
 }
 

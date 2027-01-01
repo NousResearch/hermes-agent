@@ -381,6 +381,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     importError: string
   }
   common: {
+    moreActions: string
     apply: string
     back: string
     save: string
@@ -441,6 +442,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     download: string
     downloadSaved: string
     downloadFailed: string
+    openAudioFile: string
+    openVideoFile: string
+    openName: (name: string) => string
+    couldntFetch: (name: string) => string
     rename: string
     delete: string
     renameTitle: string
@@ -2285,6 +2290,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   starmap: {
     title: string
+    playTimeline: string
+    timelineScrubber: string
     subtitle: (nodes: number, clusters: number) => string
     close: string
     refresh: string
@@ -4539,6 +4546,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     thread: DataPolicyErrorCopy & {
       loadingSession: string
       showEarlier: string
+      conversationTimeline: string
       showNewer: string
       loadingResponse: string
       loadingLocalModel: (model: string) => string
@@ -4773,6 +4781,25 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       reloadFailed: string
       gatewayDisconnected: string
     }
+    reactions: {
+      loading: string
+      empty: string
+      more: string
+      reactedByHermes: string
+    }
+    embeds: {
+      spotify: string
+      youtube: string
+      openDiagram: string
+      holdToZoom: string
+      failedToLoad: (label: string) => string
+    }
+    interAgent: {
+      messageFrom: (name: string) => string
+      repliedTo: (name: string) => string
+      showMessage: string
+      showReply: string
+    }
     tool: {
       copyCode: string
       renderingImage: string
@@ -4784,6 +4811,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyQuery: string
       copyFile: string
       copyPath: string
+      payload: string
+      steps: (count: number) => string
       failedCalls: (count: number) => string
       notRecordedCalls: (count: number) => string
       drafting: {
@@ -5046,6 +5075,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     zoomOut: string
     resetZoom: string
     imagePreviewFailed: string
+    couldnLoadImage: (name: string) => string
+    loadingImage: (name: string) => string
     imageAttach: string
     imageWriteFailed: string
     imageAttachFailed: string

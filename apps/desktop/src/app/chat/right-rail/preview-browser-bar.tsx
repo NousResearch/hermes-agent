@@ -514,7 +514,7 @@ function BrowserMoreMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <PortalBarButton aria-label="More actions">
+        <PortalBarButton aria-label={t.common.moreActions}>
           <Codicon name="ellipsis" size="0.8125rem" />
         </PortalBarButton>
       </DropdownMenuTrigger>

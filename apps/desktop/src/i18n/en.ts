@@ -335,6 +335,7 @@ export const en: Translations = {
     importError: 'Could not import this conversation.'
   },
   common: {
+    moreActions: 'More actions',
     apply: 'Apply',
     back: 'Back',
     save: 'Save',
@@ -393,6 +394,10 @@ export const en: Translations = {
     download: 'Download',
     downloadSaved: 'Saved',
     downloadFailed: 'Download failed',
+    openAudioFile: 'Open audio file',
+    openVideoFile: 'Open video file',
+    openName: (name: string) => `Open ${name}`,
+    couldntFetch: (name: string) => `Couldn't fetch ${name} from the gateway (missing, unreadable, or too large).`,
     rename: 'Rename…',
     delete: 'Delete',
     renameTitle: 'Rename',
@@ -2528,6 +2533,8 @@ export const en: Translations = {
 
   starmap: {
     title: 'Memory Graph',
+    playTimeline: 'Play timeline',
+    timelineScrubber: 'Timeline scrubber',
     subtitle: (nodes, clusters) => `${nodes} skills across ${clusters} categories`,
     close: 'Close memory graph',
     refresh: 'Refresh',
@@ -5073,6 +5080,7 @@ export const en: Translations = {
     thread: {
       loadingSession: 'Loading session',
       showEarlier: 'Show earlier messages',
+      conversationTimeline: 'Conversation timeline',
       showNewer: 'Show newer messages',
       loadingResponse: 'Hermes is loading a response',
       loadingLocalModel: model => `Loading ${model} into memory`,
@@ -5267,6 +5275,25 @@ export const en: Translations = {
       reloadFailed: 'Server saved, but reloading MCP tools failed — they load next session',
       gatewayDisconnected: 'Hermes is offline right now. Reconnect, then send it again.'
     },
+    reactions: {
+      loading: 'Loading emoji…',
+      empty: 'No emoji found.',
+      more: 'More emoji',
+      reactedByHermes: 'Reacted by Hermes'
+    },
+    embeds: {
+      spotify: 'Spotify embed',
+      youtube: 'YouTube embed',
+      openDiagram: 'Open diagram',
+      holdToZoom: 'Hold ⌘ to zoom',
+      failedToLoad: (label: string) => `Failed to load ${label} embed`
+    },
+    interAgent: {
+      messageFrom: (name: string) => `Message from ${name}`,
+      repliedTo: (name: string) => `Replied to ${name}`,
+      showMessage: 'show message',
+      showReply: 'show reply'
+    },
     tool: {
       copyCode: 'Copy code',
       renderingImage: 'Rendering image',
@@ -5278,6 +5305,8 @@ export const en: Translations = {
       copyQuery: 'Copy query',
       copyFile: 'Copy file',
       copyPath: 'Copy path',
+      payload: 'Tool payload',
+      steps: (count: number) => `${count} ${count === 1 ? 'step' : 'steps'}`,
       failedCalls: (count: number) => `${count} tool call${count === 1 ? '' : 's'} failed`,
       notRecordedCalls: (count: number) => `${count} more tool call${count === 1 ? '' : 's'} not recorded`,
       drafting: {
@@ -5597,6 +5626,8 @@ export const en: Translations = {
     zoomOut: 'Zoom out',
     resetZoom: 'Reset zoom',
     imagePreviewFailed: 'Image preview failed',
+    couldnLoadImage: (name: string) => `Couldn't load ${name}.`,
+    loadingImage: (name: string) => `Loading ${name}…`,
     imageAttach: 'Image attach',
     imageWriteFailed: 'Failed to write image to disk.',
     imageAttachFailed: 'Image attach failed',

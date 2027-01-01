@@ -6,6 +6,7 @@ import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { TranscriptVideo } from '@/components/chat/transcript-video'
 import { useTranscriptOrigin } from '@/hooks/use-local-file'
 import { useMediaPlaybackSrc } from '@/hooks/use-media-playback-src'
+import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { isUserDeviceFile, userDevicePath } from '@/lib/local-file'
 import { downloadGatewayMediaFile, isRemoteGateway, mediaExternalUrl, mediaName } from '@/lib/media'
@@ -43,14 +44,16 @@ export function useOpenMediaFile(path: string) {
 }
 
 export function OpenMediaFailedNote({ name }: { name: string }) {
+  const { t } = useI18n()
   return (
     <span className="mt-1 block text-xs text-muted-foreground">
-      Couldn&apos;t fetch {name} from the gateway (missing, unreadable, or too large).
+      {t.fileMenu.couldntFetch(name)}
     </span>
   )
 }
 
 function OpenMediaButton({ kind, path }: { kind: 'audio' | 'video'; path: string }) {
+  const { t } = useI18n()
   const { open, openFailed } = useOpenMediaFile(path)
 
   return (
@@ -60,7 +63,7 @@ function OpenMediaButton({ kind, path }: { kind: 'audio' | 'video'; path: string
         onClick={open}
         type="button"
       >
-        Open {kind} file
+        {kind === 'audio' ? t.fileMenu.openAudioFile : t.fileMenu.openVideoFile}
       </button>
       {openFailed && <OpenMediaFailedNote name={mediaName(path)} />}
     </span>
@@ -68,6 +71,7 @@ function OpenMediaButton({ kind, path }: { kind: 'audio' | 'video'; path: string
 }
 
 export function OpenMediaAttachmentLink({ path }: { path: string }) {
+  const { t } = useI18n()
   const { open, openFailed } = useOpenMediaFile(path)
   const name = mediaName(path)
 
@@ -81,7 +85,7 @@ export function OpenMediaAttachmentLink({ path }: { path: string }) {
           open()
         }}
       >
-        Open {name}
+        {t.fileMenu.openName(name)}
       </a>
       <ShowInFolder className="ms-1 inline-grid align-middle" path={path} />
       {openFailed && <OpenMediaFailedNote name={name} />}

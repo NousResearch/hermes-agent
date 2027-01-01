@@ -171,6 +171,7 @@ const TOOL_PAYLOAD_PRE_CLASS = cn(
  * nothing else here.
  */
 function ToolPayloadDisclosure({ args, maxChars, result }: { args: unknown; maxChars?: number; result: unknown }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
 
   return (
@@ -186,7 +187,7 @@ function ToolPayloadDisclosure({ args, maxChars, result }: { args: unknown; maxC
         type="button"
       >
         <DisclosureCaret className="text-(--ui-text-tertiary)" open={open} size="0.625rem" />
-        Tool payload
+        {t.assistant.tool.payload}
       </button>
       {open && (
         <pre className={cn(TOOL_PAYLOAD_PRE_CLASS, 'mt-1 whitespace-pre-wrap wrap-anywhere')}>
@@ -1301,6 +1302,7 @@ interface TerminalTranscriptProps {
 }
 
 function TerminalTranscript({ command, exitCode }: TerminalTranscriptProps) {
+  const { t } = useI18n()
   if (!command && exitCode === undefined) {
     return null
   }
@@ -1322,7 +1324,7 @@ function TerminalTranscript({ command, exitCode }: TerminalTranscriptProps) {
             exitCode === 0 ? 'text-ds-success' : 'text-ds-warning'
           )}
         >
-          exit {exitCode}
+          {t.statusStack.exit(exitCode)}
         </span>
       )}
     </div>
@@ -1404,6 +1406,7 @@ function ToolRunHeader({
   /** A call in the run acted on the user's computer: the collapsed line says so too. */
   userDevice: boolean
 }) {
+  const { t } = useI18n()
   const portal = usePortalShell()
 
   if (portal) {
@@ -1435,7 +1438,7 @@ function ToolRunHeader({
             <DrawerSummary instant={instant} text={summary} />
           </FadeText>
           {userDevice && <UserDeviceMark />}
-          <span className="tool-summary-count">{count} steps</span>
+          <span className="tool-summary-count">{t.assistant.tool.steps(count)}</span>
           <span className="tool-summary-duration">
             <TimelineTimestamp completedAt={completedAt} timestamp={startedAt} />
           </span>

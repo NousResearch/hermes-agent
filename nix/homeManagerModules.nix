@@ -190,7 +190,9 @@
             ThrottleInterval = cfg.restartSec;
             StandardOutPath = "${config.home.homeDirectory}/Library/Logs/${logName}.log";
             StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/${logName}.err.log";
-            ProcessType = "Background";
+            # People wait on its replies. Background, and no value at all, make
+            # launchd throttle CPU and I/O.
+            ProcessType = "Interactive";
           };
         };
 

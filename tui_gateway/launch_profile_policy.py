@@ -153,12 +153,19 @@ def _revoke_launch_env_write(home: str, name: str) -> None:
             _snapshot[name] = rec[2]
 
 
+def _env_key(name: str, *, is_windows: Optional[bool] = None) -> str:
+    """``os.environ`` folds case on Windows but the frozen launch env is a plain dict: a mixed-case ``.env``
+    line has to normalize to the spelling the YAML bridge wrote, or the pop misses its own entry."""
+    return name.upper() if (os.name == "nt" if is_windows is None else is_windows) else name
+
+
 def publish_launch_env_edit(name: str, value: Optional[str]) -> None:
     """The launch profile saved (*value*) or removed (None) *name* in its own ``.env`` outside any scope.
     ``_publish_env_value`` leaves the process env alone once multiplexing is active, so the old value would
     stay there and in the frozen launch env, which supplies every name the ``.env`` lacks. Never call it
     for another profile's value."""
     from hermes_cli.env_loader import disown_launch_value
+    name = _env_key(name)
     disown_launch_value(name)  # .env owns it now, as after a single-profile save
     with _lock:
         for env in (os.environ, _snapshot):
@@ -168,6 +175,55 @@ def publish_launch_env_edit(name: str, value: Optional[str]) -> None:
                 env.pop(name, None)
             else:
                 env[name] = value
+
+
+def clear_launch_env_override(name: str) -> Optional[str]:
+    """*name* left the launch profile's own ``.env``: drop the override, then re-read the ``config.yaml``
+    value that supplies it now, so a YAML-bridged setting keeps resolving instead of vanishing until the
+    next reload (#181656). Returns that fallback, None when YAML does not bridge the key."""
+    from gateway.config import load_gateway_config
+    from gateway.platforms._shared import bridged_env_marker, launch_env_refresh
+
+    name = _env_key(name)
+    marker = bridged_env_marker(name)
+    with launch_env_refresh(name):
+        # A live value short-circuits the bridge ("already the YAML value"/operator precedence), so the
+        # .env value has to go before the reload can publish what config.yaml says. The marker goes too:
+        # what this load writes it for is the one proof the key is bridged NOW (the .env publication
+        # record outlives the deleted line, so ``bridge_owns_env`` keeps calling it operator-supplied).
+        os.environ.pop(name, None)
+        os.environ.pop(marker, None)
+        try:
+            load_gateway_config(strict=True)
+        except Exception:
+            logger.warning("launch .env edit: could not re-read config.yaml for %s", name, exc_info=True)
+            fallback = None
+        else:
+            fallback = os.environ.get(name) if marker in os.environ else None
+        publish_launch_env_edit(name, None)
+        if fallback is not None:
+            os.environ[name] = fallback  # the bridge's own value, marker included
+        return fallback
+
+
+def apply_launch_env_edit(key: str, value: Optional[str]) -> Optional[str]:
+    """Publish the launch profile's own ``.env`` save (*value*) or removal (None) of *key*, and say what an
+    in-request scope read of it must see.
+
+    An enabled external secret source that applied *key* over the ``.env`` (``override_existing``) owns it:
+    the ``.env`` write stands, but neither ``os.environ`` nor the frozen launch env may shadow the source.
+    A removal falls back to the ``config.yaml`` value that now supplies *key*, if any."""
+    from hermes_cli.env_loader import get_secret_source_record
+    from hermes_constants import get_hermes_home
+
+    source_values, authoritative = get_secret_source_record(get_hermes_home())
+    name = _env_key(key)
+    if name in authoritative:
+        return source_values[name]
+    if value is None:
+        return clear_launch_env_override(name)
+    publish_launch_env_edit(name, value)
+    return value
 
 
 def activate_multi_profile_hosting() -> None:

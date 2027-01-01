@@ -2252,8 +2252,8 @@ def _publish_env_value(key: str, value: Optional[str]) -> None:
         scope, routed = None, False
     targets = [scope] if isinstance(scope, dict) else []
     if routed and not is_launch_only_env_key(key) and is_process_home(get_hermes_home()):
-        from tui_gateway.launch_profile_policy import publish_launch_env_edit
-        publish_launch_env_edit(key, value)
+        from tui_gateway.launch_profile_policy import apply_launch_env_edit
+        value = apply_launch_env_edit(key, value)
     elif not routed and not is_launch_only_env_key(key) and (scope is None or isinstance(scope, dict)):
         from hermes_cli.env_loader import disown_launch_value
         disown_launch_value(key)  # .env owns it now, so /reload drops it once the line goes (#69738)

@@ -530,3 +530,88 @@ class TestMultiplexedLaunchProfileEnvClear:
         assert os.environ["API_SERVER_KEY"] == "k" * 32
         worker_api = _api_server(client.get("/api/messaging/platforms", params={"profile": "worker_alpha"}).json())
         assert all(field["is_set"] is False for field in worker_api["env_vars"] if field["key"] in self.CLEARED)
+
+
+class TestLaunchProfileEnvPublish:
+    """What a launch-profile ``.env`` edit publishes beyond the file: the ``config.yaml`` fallback a
+    removed setting now resolves from, a process-only credential a refused delete must not evict, and an
+    external secret source that outranks the ``.env`` (#181656)."""
+
+    KEY = "TELEGRAM_REQUIRE_MENTION"
+
+    def _boot_multiplexed_launch(self, monkeypatch, default_home, *, dotenv="", environ=None, config=None):
+        """Dashboard boot on a multi-profile host: YAML bridges, then the launch env is frozen."""
+        (default_home / ".env").write_text(dotenv, encoding="utf-8")
+        (default_home / "config.yaml").write_text(yaml.safe_dump(config or {}), encoding="utf-8")
+        from gateway.config import load_gateway_config
+        from hermes_cli.env_loader import load_hermes_dotenv
+        from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
+
+        # As at boot: the launch .env reaches the process env, with its dotenv publication record.
+        load_hermes_dotenv(hermes_home=default_home, project_env=default_home / "absent.env",
+                           load_external_secrets=False)
+        for key, value in (environ or {}).items():
+            monkeypatch.setenv(key, value)  # a source / systemd value that outranks the .env
+        load_gateway_config()  # config.yaml's bridges
+        activate_multi_profile_hosting()
+
+    @pytest.mark.parametrize("stored", [False, True])
+    def test_launch_clear_falls_back_to_yaml(self, monkeypatch, isolated_profiles, stored):
+        """The YAML bridge supplies the key once the ``.env`` line is gone, so clearing must re-publish
+        that value instead of leaving the launch env without it until the next reload."""
+        from hermes_cli.config import remove_env_value
+        from tui_gateway.launch_profile_policy import capture_launch_env
+
+        default_home = isolated_profiles["default"]
+        self._boot_multiplexed_launch(
+            monkeypatch, default_home, config={"telegram": {"require_mention": True}},
+            dotenv=f"{self.KEY}=false\n" if stored else "",
+            environ={self.KEY: "false"} if stored else None,
+        )
+        assert os.environ[self.KEY] == ("false" if stored else "true")
+
+        remove_env_value(self.KEY)
+
+        assert self.KEY not in (default_home / ".env").read_text(encoding="utf-8")
+        assert os.environ[self.KEY] == "true"  # config.yaml's value, not the cleared .env one
+        assert self.KEY not in capture_launch_env()  # a YAML bridge is read live, never frozen in
+
+    def test_delete_env_404_keeps_process_only_launch_key(self, client, isolated_profiles, monkeypatch):
+        """``DELETE /api/env`` answers 404 for a key that was never in ``.env``: the process-only launch
+        credential it did not remove must still be live and still be in the frozen launch env."""
+        from tui_gateway.launch_profile_policy import capture_launch_env
+
+        self._boot_multiplexed_launch(monkeypatch, isolated_profiles["default"],
+                                      environ={"OPENROUTER_API_KEY": "sk-or-v1-process-only"})
+
+        resp = client.request("DELETE", "/api/env", json={"key": "OPENROUTER_API_KEY"})
+
+        assert resp.status_code == 404
+        assert os.environ["OPENROUTER_API_KEY"] == "sk-or-v1-process-only"
+        assert capture_launch_env()["OPENROUTER_API_KEY"] == "sk-or-v1-process-only"
+
+    @pytest.mark.parametrize("action", ["save", "clear"])
+    def test_authoritative_secret_source_survives_launch_dotenv_edit(self, monkeypatch, isolated_profiles, action):
+        """A source that applied the key over the ``.env`` (``override_existing``) keeps it: the ``.env``
+        edit persists, but neither ``os.environ`` nor the frozen launch env shadows the source's value."""
+        from hermes_cli import env_loader
+        from hermes_cli.config import remove_env_value, save_env_value
+        from tui_gateway.launch_profile_policy import capture_launch_env
+
+        default_home = isolated_profiles["default"]
+        self._boot_multiplexed_launch(monkeypatch, isolated_profiles["default"],
+                                      dotenv="OPENROUTER_API_KEY=dotenv-key\n",
+                                      environ={"OPENROUTER_API_KEY": "vault-key"})
+        monkeypatch.setattr(env_loader, "get_secret_source_record",
+                            lambda _home: ({"OPENROUTER_API_KEY": "vault-key"},
+                                           frozenset({"OPENROUTER_API_KEY"})))
+
+        if action == "save":
+            save_env_value("OPENROUTER_API_KEY", "rotated-key")
+            assert "OPENROUTER_API_KEY=rotated-key" in (default_home / ".env").read_text(encoding="utf-8")
+        else:
+            remove_env_value("OPENROUTER_API_KEY")
+            assert "OPENROUTER_API_KEY" not in (default_home / ".env").read_text(encoding="utf-8")
+
+        assert os.environ["OPENROUTER_API_KEY"] == "vault-key"
+        assert capture_launch_env()["OPENROUTER_API_KEY"] == "vault-key"

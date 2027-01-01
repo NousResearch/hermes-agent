@@ -1495,7 +1495,8 @@ async def remove_env_var(body: EnvVarDelete, profile: Optional[str] = None):
 
         def _remove():
             with SAVE_GATE.save():  # .env, then the config.yaml copies of the value
-                return remove_provider_env_credential(body.key)
+                # 404 below means "not in .env": a process-only credential must survive that answer.
+                return remove_provider_env_credential(body.key, only_if_stored=True)
 
         result = await scoped_to_thread(body.profile or profile, _remove)
         if not result.get("found"):

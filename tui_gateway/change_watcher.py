@@ -573,7 +573,9 @@ def _watched_homes() -> tuple[Path, ...]:
     return (_watcher_home(), *_served_profile_homes)
 
 
-_RESOLVED_PATHS_MAX = 256
+# Every pass asks for each served home and its store. A bound below that empties the cache on every pass and resolves
+# every path again (#180911: 231 profiles, 462 paths), so it sits far above any real roster; it only stops a leak.
+_RESOLVED_PATHS_MAX = 8192
 _resolved_paths_cache: dict[str, Path] = {}
 _watched_homes_cache: tuple[tuple, dict[str, Path]] | None = None
 

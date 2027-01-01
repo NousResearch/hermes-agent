@@ -289,3 +289,21 @@ def test_watched_profile_homes_reuses_resolved_paths_across_idle_ticks(isolated_
     updated = server._watched_profile_homes()
     assert extra in updated.values()
     assert resolve_calls > after_first
+
+
+def test_a_large_roster_is_resolved_once_not_on_every_tick(isolated_watcher, monkeypatch, tmp_path):
+    """Two paths per served home overflowed the path cache past 128 profiles: every tick emptied it and resolved
+    all of them again (#180911)."""
+    homes = [tmp_path / "profiles" / f"p{i}" for i in range(300)]
+    monkeypatch.setattr(server, "_served_profile_homes", set(homes))
+
+    def tick():
+        for home in server._served_skin_roots():
+            server._resolve_path_cached(home / "state.db")
+
+    tick()
+    resolved = []
+    real = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, *a, **k: (resolved.append(self), real(self, *a, **k))[1])
+    tick()
+    assert resolved == []

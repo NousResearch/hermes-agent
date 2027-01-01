@@ -129,12 +129,15 @@ uses the full description.
 Writes go only to the first location. Use `services.profile_home` to reopen legacy files
 in the serving profile. New plugin files belong in `services.data_dir`.
 
-`services.shared_data_dir` is one folder for your plugin across every profile of the install,
-`<install root>/shared-plugin-data/<plugin id>`. Use it only for data that must be the same everywhere,
+`services.shared_data_dir` is one folder for your plugin across every profile of the install, normally under
+`<install root>/shared-plugin-data`. Use it only for data that must be the same everywhere,
 such as one install-wide key. Create it before writing, and lock or atomically replace files, because
-several profiles can write at once. Hermes raises `PermissionError` unless the plugin is bundled or
-installed from the catalog at tier verified or official and at the reviewed commit. `ModelServices` has no
-shared folder.
+several profiles can write at once. Any enabled plugin can use it. `ModelServices` has no shared folder.
+
+Use `services.shared_data_dir` rather than building the path from the plugin ID. Profiles normally share a
+folder when their plugins use the same data directory name. Native and portable packages with the same ID can
+use different names, and renamed catalog plugins may keep an older folder. Other installs that share your
+folder can read and change its files.
 
 ## Work in the serving profile
 

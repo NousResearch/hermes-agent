@@ -218,13 +218,7 @@ def test_each_request_gets_its_own_profiles_settings_and_secrets(panel, discover
 
 
 @pytest.mark.platforms("posix")
-def test_routes_of_every_profile_reach_one_shared_folder_once_the_install_is_reviewed(panel):
-    if not panel.in_process[panel.beta]:  # a user plugin with no catalog record yet
-        assert [panel.get("shared", beta=beta)["error"] for beta in (False, True)] == ["PermissionError"] * 2
-    block = {"name": NAME, "repo": "https://example.invalid/r", "tier": "official", "pin": "a" * 40, "sha": "a" * 40}
-    for home in (panel.launch, panel.beta):
-        (home / "plugins").mkdir(exist_ok=True)
-        (home / "plugins" / ".install-metadata.json").write_text(json.dumps({NAME: {"catalog": block}}))
+def test_routes_of_every_profile_reach_one_shared_folder(panel):
     launch, beta = (Path(panel.get("shared", beta=beta)["value"]) for beta in (False, True))
     assert launch == beta and launch.parent == panel.launch / "shared-plugin-data"
     assert NAME in launch.name and not launch.parent.exists()

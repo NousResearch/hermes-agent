@@ -926,10 +926,7 @@ class FakeServices:
 
     @property
     def shared_data_dir(self) -> Path:
-        """Temporary stand-in for the folder every profile shares, removed on ``dispose()``. Not created.
-
-        Always available here. Hermes raises `PermissionError` for a plugin that is not a reviewed one.
-        """
+        """Temporary stand-in for the folder every profile shares, removed on ``dispose()``. Not created."""
         self._check()
         return self._root / "shared-data"
 

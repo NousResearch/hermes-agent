@@ -382,8 +382,6 @@ FakeServices.legacy_data_dir: Path
 
 Temporary stand-in for the folder every profile shares, removed on `dispose()`. Not created.
 
-Always available here. Hermes raises `PermissionError` for a plugin that is not a reviewed one.
-
 ```python
 FakeServices.shared_data_dir: Path
 ```

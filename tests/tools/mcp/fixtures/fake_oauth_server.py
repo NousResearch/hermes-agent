@@ -21,6 +21,7 @@ class OAuthServerConfig:
     dcr_error_page: str = ""
     reject_refresh: bool = False
     refresh_failure: tuple[int, str | None] | None = None  # (status, Retry-After) while the token endpoint is down
+    refresh_gate: threading.Event | None = None  # the refresh token is replaced at once, the answer waits for this
     require_bearer: bool = False  # answer an unauthenticated GET of the resource path with 401
     refuses_refresh_grant: bool = False  # not advertised, refused at registration, never issued
     device_pending_polls: int = 1
@@ -207,6 +208,8 @@ class RunningFakeOAuthServer:
                             self._send(400, {"error": "invalid_grant"})
                             return
                         parent.config._refresh_count += 1
+                        if parent.config.refresh_gate:
+                            parent.config.refresh_gate.wait(timeout=10)
                         self._send(200, {
                             "access_token": parent.config.refreshed_token,
                             "token_type": "Bearer",

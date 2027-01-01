@@ -22,7 +22,7 @@ import psutil
 from hermes_cli.process_identity import release_process_groups
 from hermes_constants import get_hermes_home
 from tools.context import is_interrupted
-from tools.mcp.auth.refresh import is_refresh_exchange
+from tools.mcp.auth.refresh import is_refresh_exchange, settle_refreshes
 from tools.mcp.models import ServerSpec
 from tools.mcp.models import (
     _key_name,
@@ -458,7 +458,7 @@ async def _drain_mcp_loop_tasks(*, timeout: Optional[float] = None) -> None:
         if task not in exchanges:
             task.cancel()
     if exchanges:
-        # Direct cancellation defeats the caller's shield. Reserve part of the same
+        # A refresh saves its own answer once its caller is gone. Reserve part of the same
         # drain budget for cleanup if the server never returns the rotated grant.
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
@@ -621,6 +621,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
             for server, result in zip(servers_snapshot, results):
                 if isinstance(result, Exception):
                     logger.debug("Error closing MCP server '%s': %s", server.name, result)
+            await settle_refreshes({server.name for server in servers_snapshot})
             with _store.lock:
                 for key in selected:
                     _store.servers.pop(key, None)

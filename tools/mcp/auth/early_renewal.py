@@ -12,6 +12,7 @@ import logging
 import time
 from typing import Any
 
+from tools.mcp.auth.refresh import LATE_ANSWER_SECONDS, save_renewed, track_refresh
 from tools.mcp.auth.storage import RefreshFenceTimeout, acquire_refresh_fence, release_refresh_fence
 from tools.mcp.call_failures import _KEEPALIVE_PROBE
 
@@ -36,13 +37,13 @@ class EarlyRenewal:
         """Called with the sign-in settled, as *provider* sends a resource request."""
         if _KEEPALIVE_PROBE.get() and (self.task is None or self.task.done()):
             self.task = asyncio.create_task(self._renew(provider))
+            track_refresh(self.task, provider._hermes_server_name)
 
     async def _renew(self, provider: Any) -> None:
         from pydantic import ValidationError  # health: allow PLC0415 -- loads with the mcp SDK
         from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
         from mcp.client.auth.oauth2 import OAuthClientProvider  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-        from mcp.shared.auth import OAuthToken  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-        from tools.mcp.auth.coordinator import _MAX_REFRESH_WAIT_SECONDS, _metadata_issuer  # health: allow PLC0415 -- coordinator imports this module
+        from tools.mcp.auth.coordinator import _MAX_REFRESH_WAIT_SECONDS  # health: allow PLC0415 -- coordinator imports this module
         from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- avoid coordinator<->client cycle
 
         context, held, httpx = provider.context, provider._hermes_storage(), sdk_httpx()
@@ -73,23 +74,13 @@ class EarlyRenewal:
                 return  # renewed or signed out meanwhile
             provider._coerce_client_secret_post()
             request = provider._prepare_token_request(await OAuthClientProvider._refresh_token(provider))
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with (httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=LATE_ANSWER_SECONDS)) as client,
+                        asyncio.timeout(LATE_ANSWER_SECONDS)):
                 response = await client.send(request)
             if response.status_code == 429:
                 from agent.retry_utils import parse_retry_after_seconds  # health: allow PLC0415 -- only on a failed refresh
                 self.retry_at += min(parse_retry_after_seconds(response.headers) or 0, _MAX_REFRESH_WAIT_SECONDS)
-            response.raise_for_status()
-            renewed = OAuthToken.model_validate_json(response.content)
-            # A refresh response may omit what did not change (RFC 6749 §6).
-            renewed.refresh_token = renewed.refresh_token or prior.refresh_token
-            renewed.scope = renewed.scope or prior.scope
-            storage.bind_issuer(_metadata_issuer(context) or storage.loaded_issuer)
-            with storage.holding(prior) as unchanged:  # a new sign-in or a logout meanwhile wins
-                if unchanged:
-                    await storage.set_tokens(renewed)
-                    asked_with, not_granted = provider._hermes_not_granted
-                    if asked_with == prior.access_token:
-                        provider._hermes_not_granted = (renewed.access_token, not_granted)
+            await save_renewed(provider, storage, prior, response)
         except (httpx.HTTPError, OAuthFlowError, ValidationError, OSError, RefreshFenceTimeout) as exc:
             logger.info("MCP OAuth '%s': early token renewal did not succeed (%s); keeping the current token",
                         provider._hermes_server_name, type(exc).__name__)

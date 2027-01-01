@@ -89,7 +89,8 @@ def test_refresh_in_flight(hermes_home, monkeypatch, caplog, leave):
                 async with signed_in.provider.context.lock:
                     pass
         if leave == 'save_error':
-            assert 'OSError' in caplog.text and 'after cancellation' in caplog.text
+            await refresh.settle_refreshes({'srv'})  # the refresh outlives its caller and reports the failure itself
+            assert 'OSError' in caplog.text and 'was not saved' in caplog.text
             assert 'private-test-detail' not in caplog.text
             return
         if leave in ('timeout', 'drain_timeout'):
@@ -119,7 +120,7 @@ def test_refresh_in_flight(hermes_home, monkeypatch, caplog, leave):
 @pytest.mark.parametrize('names', [None, {'srv'}])
 def test_reload_during_stalled_refresh(hermes_home, monkeypatch, names):
     # Scale down the grace and shutdown deadlines, not the ordinary exchange timeout.
-    monkeypatch.setattr(refresh, '_CANCEL_GRACE_SECONDS', 0.1)
+    monkeypatch.setattr(refresh, '_SHUTDOWN_GRACE_SECONDS', 0.1)
     started = threading.Event()
     exchange = refresh._exchange
 

@@ -169,10 +169,17 @@ def _build_mcp_http_client(
         from tools.mcp.auth.coordinator import HermesMCPOAuthProvider  # health: allow PLC0415 -- optional MCP SDK
 
         if isinstance(oauth_auth, HermesMCPOAuthProvider):
-            # The provider is shared; the HTTP client (proxy, TLS, body cap) belongs to this connection.
+            # The provider is shared; the HTTP settings (proxy, TLS, body cap) belong to this connection.
+            def new_refresh_client():
+                refresher = _build_mcp_http_client(
+                    httpx_mod, url, headers=None, timeout=timeout, ssl_verify=effective_verify, client_cert=None,
+                    server_name=server_name)
+                refresher.event_hooks = client.event_hooks
+                return refresher
+
             class ConnectionAuth(httpx_mod.Auth):
                 def async_auth_flow(self, request):
-                    return oauth_auth.async_auth_flow(request, refresh_client=client)
+                    return oauth_auth.async_auth_flow(request, new_refresh_client=new_refresh_client)
 
             client.auth = ConnectionAuth()
     return client

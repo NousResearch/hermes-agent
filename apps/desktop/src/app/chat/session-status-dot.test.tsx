@@ -75,7 +75,11 @@ it('draws the color as a bar beside the state, never as a dot', () => {
     const { container, unmount } = render(<SessionStatusDotView color={color} state={state} />)
     const bar = container.querySelector<HTMLElement>('[data-slot="session-color"]')
     const dots = [...container.querySelectorAll<HTMLElement>('[class*="size-1"]')]
-    const seen = { bar: Boolean(bar), dots: dots.map(dot => dot.className), inked: dots.some(dot => dot.style.backgroundColor) }
+    const seen = {
+      bar: Boolean(bar),
+      dots: dots.map(dot => dot.className),
+      inked: dots.some(dot => dot.style.backgroundColor)
+    }
     unmount()
 
     return seen

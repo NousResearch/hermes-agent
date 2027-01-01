@@ -36,11 +36,7 @@ import type { ProfileOwnerRoute } from './delete-profile-dialog'
 const identity = (raw: string) => raw
 
 /** Update renderer tile/sidebar/Portal caches after a non-default profile rename succeeds. */
-async function migrateRenamedProfileState(
-  currentName: string,
-  nextName: string,
-  connectionId: string
-): Promise<void> {
+async function migrateRenamedProfileState(currentName: string, nextName: string, connectionId: string): Promise<void> {
   moveRecentPages(recentPagesOwner(currentName, connectionId), recentPagesOwner(nextName, connectionId))
   announceAgentChange(connectionId, currentName, nextName)
 

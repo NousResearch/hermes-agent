@@ -711,7 +711,9 @@ export const requestComposerGetDraft = (
   const token = ++draftToken
 
   const promise =
-    cleaned.length || active ? requestDraftOnce('get', GET_DRAFT_EVENT, { active, held: opts?.held, ids: cleaned, token }) : null
+    cleaned.length || active
+      ? requestDraftOnce('get', GET_DRAFT_EVENT, { active, held: opts?.held, ids: cleaned, token })
+      : null
 
   if (!promise) {
     return Promise.resolve(null)
@@ -734,7 +736,9 @@ export const requestComposerSetDraft = (
   const token = ++draftToken
 
   const promise =
-    cleaned.length || active ? requestDraftOnce('set', SET_DRAFT_EVENT, { active, held: opts?.held, ids: cleaned, text, token }) : null
+    cleaned.length || active
+      ? requestDraftOnce('set', SET_DRAFT_EVENT, { active, held: opts?.held, ids: cleaned, text, token })
+      : null
 
   return promise ? promise.then(reply => reply?.ok === true) : Promise.resolve(false)
 }

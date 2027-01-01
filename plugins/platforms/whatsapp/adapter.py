@@ -2,6 +2,7 @@
 client; messages are polled over a local HTTP API and responses are posted back through it."""
 
 import asyncio
+import json
 import logging
 import mimetypes
 import os
@@ -10,6 +11,7 @@ import re
 import signal
 import subprocess
 import threading
+import time
 from contextlib import ExitStack, contextmanager, suppress
 from functools import wraps
 from pathlib import Path
@@ -657,6 +659,59 @@ def _needs_bridge(method):
     return _guarded
 
 
+# Crash-loop breaker: the gateway reconnect lane retries a failed bridge forever (30s→5min backoff), which is right
+# for a transient death but turns a deterministic one (revoked session, missing creds, broken native module) into an
+# endless spawn/exit cycle that hides the cause behind a "retrying" status. After this many crash exits inside the
+# window the adapter reports a NON-retryable fatal instead, so the reconnect lane parks the platform and `hermes
+# status` / the bridge-down alarm say what happened. A successful attach clears the record, so transient crashes
+# spread over a day never accumulate toward the limit.
+_BRIDGE_CRASH_WINDOW_SECS = 1800
+_BRIDGE_CRASH_LIMIT = 5
+
+
+def _bridge_crash_record_path(session_path: Path) -> Path:
+    """File holding the crash streak: per-profile state beside the session directory (next to ``bridge.log``)."""
+    return session_path.parent / "bridge_crashes.json"
+
+
+def _record_bridge_crash(session_path: Path, now: Optional[float] = None) -> tuple[int, int, bool]:
+    """Record one crash exit → ``(crashes_in_window, seconds_spanned, parked)``. Never raises."""
+    now = time.time() if now is None else now
+    path = _bridge_crash_record_path(session_path)
+    stamps: list[float] = []
+    with suppress(OSError, ValueError):
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        if isinstance(raw, list):
+            stamps = [float(t) for t in raw if isinstance(t, (int, float))]
+    stamps = [t for t in stamps if now - t < _BRIDGE_CRASH_WINDOW_SECS] + [now]
+    with suppress(OSError):
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(stamps), encoding="utf-8")
+        tmp.replace(path)
+    return len(stamps), int(now - min(stamps)), len(stamps) >= _BRIDGE_CRASH_LIMIT
+
+
+def _same_session_path(a, b) -> bool:
+    """Same session directory even when one side is a symlinked alias.
+
+    The pairing wizard pairs under ``<profile>/whatsapp/session`` while the adapter's default is
+    ``<profile>/platforms/whatsapp/session``; when the two are linked by a symlink the bridge's
+    ``/health`` can name one spelling while the adapter holds the other. Comparing raw strings then
+    reads a healthy bridge as another profile's session — the adapter parks the platform
+    (``whatsapp_bridge_foreign_session``) while the bridge runs.
+    """
+    try:
+        return os.path.realpath(str(a)) == os.path.realpath(str(b))
+    except (OSError, TypeError, ValueError):
+        return str(a) == str(b)
+
+
+def _clear_bridge_crashes(session_path: Path) -> None:
+    """The bridge attached: the crash streak is over."""
+    with suppress(OSError):
+        _bridge_crash_record_path(session_path).unlink()
+
+
 class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     """Transport over a local Node.js (Baileys) HTTP bridge; behavior lives in ``WhatsAppBehaviorMixin``. config.extra: bridge_script /
     bridge_port (3000) / session_path, dm_policy / group_policy (open|allowlist|disabled|pairing), allow_from / group_allow_from, send_read_receipts."""
@@ -780,6 +835,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
     def _attach_to_bridge(self, managed_process) -> None:
         import aiohttp
+        _clear_bridge_crashes(self._session_path)  # attached: the crash streak (crash-loop breaker) is over
         self._bridge_process = managed_process
         # Default headers: every send/edit/media/typing/read/poll call is authenticated without per-call-site changes.
         self._http_session = aiohttp.ClientSession(headers=_bridge_auth_headers(self._bridge_token))
@@ -823,7 +879,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             # startup, reconnect or QR wait reports "disconnected". A bridge without ``session`` predates the
             # field, so its scriptHash no longer matches bridge.js and it restarts as stale below.
             reported_session = data.get("session")
-            if reported_session and reported_session != str(self._session_path):
+            if reported_session and not _same_session_path(reported_session, self._session_path):
                 self._foreign_bridge_session = reported_session
                 return False
             bridge_status = data.get("status", "unknown")
@@ -902,6 +958,20 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         print(f"[{self.name}] {detail}")
         print(f"[{self.name}] Check log: {self._bridge_log}")
         self._close_bridge_log()
+        if not needs_passkey:
+            crashes, spanned, parked = _record_bridge_crash(self._session_path)
+            if parked:
+                # Crash-loop breaker: a non-retryable fatal makes the reconnect lane park the platform instead of
+                # spawning the bridge again, so a deterministic crash cannot loop forever silently.
+                logger.error("[%s] WhatsApp bridge crashed %d times in %ds — parking the platform instead of "
+                             "retrying (crash-loop breaker).", self.name, crashes, spanned)
+                detail = (f"WhatsApp bridge crashed {crashes} times in {spanned}s; restart loop stopped. "
+                          f"Fix the cause, then run `hermes gateway restart`. Last error: {detail}")
+                code = "whatsapp_bridge_crash_loop"
+                self._set_fatal_error(code, f"{detail} (see {self._bridge_log})", retryable=False)
+                return False
+            logger.warning("[%s] WhatsApp bridge crash %d/%d in the last %ds (crash-loop limit).",
+                           self.name, crashes, _BRIDGE_CRASH_LIMIT, _BRIDGE_CRASH_WINDOW_SECS)
         # Named so the reconnect status and connect telemetry say why instead of an unclassified failure.
         self._set_fatal_error(code, f"{detail} (see {self._bridge_log})", retryable=not needs_passkey)
         return False
@@ -1716,7 +1786,7 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
                     "nothing was sent.")
             health = health or {}
             reported_session = health.get("session")
-            if reported_session and reported_session != own_session:
+            if reported_session and not _same_session_path(reported_session, own_session):
                 return send_error(
                     f"WhatsApp bridge on port {bridge_port} serves another profile's session ({reported_session}); "
                     "nothing was sent. Give each profile its own platforms.whatsapp.extra.bridge_port.")

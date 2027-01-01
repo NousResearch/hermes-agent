@@ -18,6 +18,7 @@ package.json changes, not only when node_modules is missing.
 
 import asyncio
 import os
+import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -47,10 +48,12 @@ def _pm_node(monkeypatch):
 
 
 def _make_adapter(bridge_script: str = "/tmp/test-bridge.js",
-                  session_path: Path = Path("/tmp/test-wa-session")):
+                  session_path: Path | None = None):
     """Create a WhatsAppAdapter with test attributes (bypass __init__)."""
     from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
 
+    if session_path is None:
+        session_path = Path(tempfile.mkdtemp(prefix="test-wa-session-")) / "session"  # the crash-loop record lives beside it
     adapter = WhatsAppAdapter.__new__(WhatsAppAdapter)
     adapter.platform = Platform.WHATSAPP
     adapter.config = MagicMock()

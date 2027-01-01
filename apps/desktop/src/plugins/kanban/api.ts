@@ -555,6 +555,9 @@ export const fetchLog = (id: string) => call<WorkerLog>(withBoard(`/tasks/${id}/
 
 export const fetchBoards = () => call<BoardsResponse>('/boards')
 
+/** Archived boards included: their slugs stay taken on disk. */
+export const fetchAllBoards = () => call<BoardsResponse>('/boards?include_archived=true')
+
 export const fetchProfiles = () => call<{ profiles: KanbanProfile[] }>('/profiles')
 
 /** First-class Hermes projects, for scoping a board's default workspace. */

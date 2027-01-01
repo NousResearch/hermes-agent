@@ -15,17 +15,21 @@ from gateway.config import PlatformConfig
 from plugins.platforms.discord.adapter import DiscordAdapter
 from plugins.platforms.discord.voice.receiver import VoiceReceiver
 
-_GUILD, _SSRC, _ALLOWED, _STRANGER, _WAIT = 1, 7, 42, 43, 20
+_GUILD, _SSRC, _ALLOWED, _STRANGER, _MUSIC_BOT, _WAIT = 1, 7, 42, 43, 44, 20
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("speaker,stays", [(_ALLOWED, True), (_STRANGER, False), (None, False)],
-                         ids=["allowed", "not-allowed", "unknown-noise"])
+@pytest.mark.parametrize("speaker,stays", [(_ALLOWED, True), (_STRANGER, False), (_MUSIC_BOT, False), (None, False)],
+                         ids=["allowed", "not-allowed", "allowed-bot", "unknown-noise"])
 async def test_unfinished_speech_of_an_allowed_user_restarts_the_inactivity_timer(
     speaker: int | None, stays: bool,
 ) -> None:
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
-    adapter._is_allowed_user = MagicMock(side_effect=lambda user_id, **_kw: user_id == str(_ALLOWED))
+    adapter._is_allowed_user = MagicMock(side_effect=lambda user_id, **_kw: user_id in {str(_ALLOWED), str(_MUSIC_BOT)})
+    guild = MagicMock()
+    guild.get_member = lambda uid: MagicMock(bot=True) if uid == _MUSIC_BOT else None  # a person may be uncached
+    adapter._client = MagicMock()
+    adapter._client.get_guild.return_value = guild
     receiver = adapter._voice_receivers[_GUILD] = VoiceReceiver(MagicMock())
     receiver._running = True
     if speaker:

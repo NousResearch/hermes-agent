@@ -212,9 +212,24 @@ def test_a_cd_inside_a_substitution_does_not_move_another_shell(command):
     # group, whose own command must not pop the outer group twice.
     "(cd ~/.hermes && (sleep 1) && sed -i 's/a/b/' config.yaml)",
     "(cd ~/.hermes && (true) && sudo sed -i 's/a/b/' config.yaml)",
+    # A pipe binds the command right before it, not the `cd` two operators earlier: the enclosing
+    # scope's `cd` still lands in this shell.
+    "cd ~/.hermes && (true) | cat; sed -i s/a/b/ config.yaml",
+    "cd ~/.hermes && (true) | sed -i s/a/b/ config.yaml",
+    # An assignment or an option value before the `cd` opens and closes its own scope first.
+    "FOO=$(true) cd ~/.hermes && sed -i s/a/b/ config.yaml",
+    "sudo -u $(whoami) cd ~/.hermes && sed -i 's/a/b/' config.yaml",
 ])
 def test_each_shell_scope_keeps_its_own_directory(command):
     assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
+    # The `cd` itself was a pipeline stage, so its directory never reached this shell.
+    "cd ~/.hermes | (true) && sed -i s/a/b/ config.yaml",
+])
+def test_a_piped_cd_does_not_move_the_shell(command):
+    assert _hit(command) is None, command
 
 
 @pytest.mark.parametrize("command", [
@@ -227,6 +242,10 @@ def test_each_shell_scope_keeps_its_own_directory(command):
     # perl's -0 takes its octal digits and keeps reading the switch cluster.
     "perl -0pi fix.pl ~/.hermes/config.yaml",
     "perl -0777pi fix.pl ~/.hermes/config.yaml",
+    # A `$` that is not the operand's first character no longer discards it, and a `.` in the path is
+    # normalized away before the name is compared.
+    "cd ~/.hermes && sed -i s/a/b/ 'profiles/*/config.yaml${u}'",
+    "sed -i s/a/b/ '~/.hermes/./profiles/*/config.yaml*'",
 ])
 def test_globs_expansions_and_perl_record_separators_still_name_the_file(command):
     assert _hit(command) == DESCRIPTION, command
@@ -256,9 +275,15 @@ def test_an_ssh_payload_is_read_as_the_remote_command(command):
     "ssh box 'sed -i s|~/.hermes/config.yaml|x| README.md'",
     # A redirect among ssh's own words leaves the payload unreadable as argv: it is read as text.
     "ssh 2>/dev/null box 'cat ~/.hermes/config.yaml'",
+    "ssh 2>/dev/null box 'sed --in-place s/a/b/ /tmp/notes.txt'",
 ])
 def test_benign_ssh_payloads_stay_clean(command):
     assert _hit(command) is None, command
+
+
+def test_the_text_fallback_reads_the_long_in_place_flag():
+    """An unreadable payload is read as text, where `--in-place` counts as much as `-i`."""
+    assert _hit("ssh 2>/dev/null box 'sed --in-place s/a/b/ ~/.hermes/config.yaml'") == DESCRIPTION
 
 
 def test_the_folded_rows_keep_their_approval_keys():

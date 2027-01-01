@@ -15,7 +15,6 @@ sibling or the prose of an `ssh` payload therefore reads as what it is.
 Note it stays inside the dangerous (approvable) layer: nothing here is a hardline floor.
 """
 
-import bisect
 import functools
 import posixpath
 import re
@@ -62,9 +61,11 @@ _HOME_SPELLINGS = (
 _EXPANSION_TAIL_RE = re.compile(r"[${`*?]")
 _QUOTES_RE = re.compile(r"['\"]")
 # An editor word carrying an in-place flag, for a command whose quoting keeps the walk from finding
-# command words at all. Flag spelling as loose as the removed rows' (`-i`, `-pi`, `-i.bak`); the gap
-# between the two is bounded so a long line of editor words stays linear.
-_IN_PLACE_FLAG_RE = re.compile(r"\b(?:sed|perl|ruby)\b[^\n;&|]{0,300}?(?:^|\s)-[^\s]*i\b")
+# command words at all. Flag spelling as loose as the removed rows' (`-i`, `-pi`, `-i.bak`), plus the
+# long spelling and the prefixes getopt accepts (`--in-place`, `--in-place=`, `--in`); the gap between
+# the two is bounded so a long line of editor words stays linear.
+_IN_PLACE_FLAG_RE = re.compile(
+    r"\b(?:sed|perl|ruby)\b[^\n;&|]{0,300}?(?:^|\s)(?:-[^\s]*i\b|--in(?:-place)?(?:=|\b))")
 
 
 def _has_unbalanced_quote(text: str) -> bool:
@@ -100,21 +101,12 @@ def _blocked(gap: str) -> bool:
     return False
 
 
-def _carried(
-    chain: list[tuple[int, ...]], directories: dict[tuple[int, ...], str | None],
-    pending: dict[tuple[int, ...], str | None], blocked: bool,
-) -> str | None:
-    """The directory a command in this scope chain sees.
+def _carried(chain: list[tuple[int, ...]], directories: dict[tuple[int, ...], str | None]) -> str | None:
+    """The directory a command in this scope chain sees: its own scope's, else the enclosing one's.
 
-    A `cd` the scope is about to reach wins over the directory the scope reached before it, and a
-    nested scope inherits the enclosing one's — so `cd X && (cmd)` reads X there while the subshell's
-    own `cd`s stay inside it. *blocked* (a pipe or background operator in between) drops the `cd`."""
-    for scope in chain:
-        if not blocked and scope in pending:
-            return pending[scope]
-        if scope in directories:
-            return directories[scope]
-    return None
+    A `cd` has already been folded into the directory of the scope it applies to (see ``_walk``), so a
+    `cd` in a subshell reaches the commands of that subshell and nothing outside it."""
+    return next((directories[scope] for scope in chain if scope in directories), None)
 
 
 def _pipes_into(gap: str) -> bool:
@@ -145,13 +137,13 @@ def _is_absolute(word: str) -> bool:
 def _spelled(word: str, cwd: str | None) -> str | None:
     """A file operand with its home spelling folded and a relative one joined to *cwd*.
 
-    ``None`` when an expansion this cannot evaluate comes first (`$DIR/x`, `~other/x`). The result is
-    not normalized, so a caller can split an expansion off before `.`/`..` are collapsed."""
+    ``None`` when the operand LEADS with an expansion this cannot evaluate (`$DIR/x`, `~other/x`); one
+    further in (`config.yaml${u}`) stays, since a caller splits it off before `.`/`..` collapse."""
     lowered = word.lower()
     for spelling, root in _HOME_SPELLINGS:
         if lowered == spelling or lowered.startswith(spelling + "/"):
             return root + word[len(spelling):]
-    if "$" in word or word.startswith("~"):
+    if word.startswith(("$", "~")):
         return None
     if not _is_absolute(word):
         return None if cwd is None else f"{cwd}/{word}"
@@ -188,7 +180,7 @@ def _protected_word(word: str, cwd: str | None) -> bool:
     directory, name = posixpath.split(spelled)
     trimmed = _EXPANSION_TAIL_RE.split(name, maxsplit=1)[0]
     prefix = _EXPANSION_TAIL_RE.split(spelled, maxsplit=1)[0]
-    return (trimmed != name and _is_protected(f"{directory}/{trimmed}")) or (
+    return (trimmed != name and _is_protected(posixpath.normpath(f"{directory}/{trimmed}"))) or (
         prefix != spelled and _is_protected(posixpath.normpath(prefix)))
 
 
@@ -364,28 +356,33 @@ class InPlaceHermesEditMatcher:
 
     def _walk(self, text: str, depth: int = 0) -> str | None:
         from approval.detection.patterns import (
-            _deobfuscate_shell_word_for_detection, _iter_shell_command_starts,
-            _iter_shell_command_word_spans, _shell_command_segment, _shell_segment_tokens,
+            _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
+            _shell_command_segment, _shell_segment_tokens,
         )
         from approval.detection.self_repo_guard import _scope_keys
 
-        starts = sorted(set(_iter_shell_command_starts(text)))
-        scopes = _scope_keys(text, starts)  # each command start -> its enclosing `(`/`$(`/backtick
+        spans = sorted(_iter_shell_command_word_spans(text))
+        # Each word's own enclosing `(`/`$(`/backtick: an assignment or an option value before it
+        # (`FOO=$(true) cd X`, `sudo -u $(whoami) cd X`) opened and closed its own scope.
+        scopes = _scope_keys(text, [word_start for word_start, _end, _word in spans])
         directories: dict[tuple[int, ...], str | None] = {(): None}  # what each shell scope reached
         pending: dict[tuple[int, ...], str | None] = {}  # the `cd` its next command will see
         last_end: dict[tuple[int, ...], int] = {}  # end of the last command read in that scope
-        for word_start, word_end, word in _iter_shell_command_word_spans(text):
-            scope = scopes[starts[max(0, bisect.bisect_right(starts, word_start) - 1)]]
+        for word_start, word_end, word in spans:
+            scope = scopes[word_start]
             chain = [scope[:depth_] for depth_ in range(len(scope), -1, -1)]
             gap = text[max(last_end.get(key, 0) for key in chain):word_start]
-            blocked = _blocked(gap)
             for key in chain:
+                # The `cd` this scope was about to reach: an operator between it and this command (a
+                # pipe binding the command that ran it) means it never moved this shell.
+                if key in pending:
+                    if _blocked(text[last_end.get(key, 0):word_start]):
+                        pending.pop(key)
+                    else:
+                        directories[key] = pending.pop(key)
                 last_end[key] = word_end
-            if blocked:
-                pending.pop(scope, None)
-            directory = _carried(chain, directories, pending, blocked)
+            directory = _carried(chain, directories)
             directories[scope] = directory
-            pending.pop(scope, None)
             segment = _shell_command_segment(text, word_start)
             name = _command_name(_deobfuscate_shell_word_for_detection(word))
             if name is None:

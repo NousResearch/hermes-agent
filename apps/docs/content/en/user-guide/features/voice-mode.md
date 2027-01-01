@@ -631,7 +631,7 @@ DISCORD_ALLOWED_USERS=284102345871466496
 ### config.yaml
 
 ```yaml
-# Voice recording (CLI)
+# Voice recording (CLI). A Desktop take is transcribed in one piece of up to 25 MB, about two hours of speech.
 voice:
   record_key: "ctrl+b"            # Key to start/stop recording
   max_recording_seconds: 120       # Maximum recording length (CLI, TUI, Desktop); 0 = no limit

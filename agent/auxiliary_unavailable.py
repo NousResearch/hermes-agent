@@ -86,13 +86,14 @@ def pool_cooldown_message(provider_id: str, *, rate_limited_only: bool = False, 
     stored for the address in use, when the provider has keys for several.
     """
     from agent.credential_pool import STATUS_DEAD, PooledCredential, _exhausted_until
+    from agent.credential_pool_selection import rows_for_publisher
     from hermes_cli.auth import read_credential_pool
 
     here = "" if entries is None else " for this address"
     with contextlib.suppress(Exception):
         entries = entries if entries is not None else [PooledCredential.from_dict(provider_id, e)
                    for e in read_credential_pool(provider_id) if isinstance(e, dict)]
-    live = [e for e in entries or () if e.last_status != STATUS_DEAD]
+    live = [e for e in rows_for_publisher(provider_id, entries or []) if e.last_status != STATUS_DEAD]
     if not live or (rate_limited_only and any(e.last_error_code != 429 for e in live)):
         return None
     now = time.time()
@@ -155,6 +156,7 @@ def pool_billing_message(
         PooledCredential,
         _exhausted_until,
     )
+    from agent.credential_pool_selection import rows_for_publisher
 
     entries: list = []
     with contextlib.suppress(Exception):
@@ -165,7 +167,7 @@ def pool_billing_message(
 
             entries = [PooledCredential.from_dict(provider_id, e)
                        for e in read_credential_pool(provider_id) if isinstance(e, dict)]
-    live = [e for e in entries if getattr(e, "last_status", None) != STATUS_DEAD]
+    live = [e for e in rows_for_publisher(provider_id, entries) if getattr(e, "last_status", None) != STATUS_DEAD]
     if not live:
         return None
     now = time.time()

@@ -274,11 +274,10 @@ const CLOSE_TIMEOUT_MS = 15_000
 export const ICE_GATHER_TIMEOUT_MS = 400
 // Vendor cap: 500 tokens per append. ~4 chars/token, keep headroom.
 const APPEND_CHAR_LIMIT = 1_400
-// How much conversation the backend receives per delegation.
-const CONTEXT_WINDOW_MS = 5 * 60_000
-// Bound by characters, not fragments: transcript deltas are a few words each, so a fragment cap
-// silently dropped everything but the last ~30-60s of a long spoken request. Matches the gateway's
-// voice_context limit (which keeps the newest tail).
+// How much conversation the backend receives per delegation. Bound by characters only: a cap on
+// fragments (a word or less each) or on age drops the start of a long dictation, and words of a
+// request that never reached Hermes, while they still fit. Matches the gateway's voice_context
+// limit (which keeps the newest tail).
 const CONTEXT_MAX_CHARS = 6_000
 
 function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
@@ -364,23 +363,30 @@ export async function fetchVoiceLiveStatus(
   }
 }
 
-/** The recent conversation a delegation carries, oldest first, bounded by time and total
- *  characters (newest kept). Shared by every engine's transcript. */
-export function transcriptWindow(transcript: LiveTranscriptFragment[]): LiveTranscriptFragment[] {
-  const last = transcript.at(-1)
-
-  if (!last) {
-    return []
+/** Add to an engine's transcript, forgetting only what `transcriptWindow` can no longer reach. */
+export function keepFragment(transcript: LiveTranscriptFragment[], fragment: LiveTranscriptFragment): void {
+  if (!fragment.text) {
+    return
   }
 
-  const floor = last.endMs - CONTEXT_WINDOW_MS
+  transcript.push(fragment)
+
+  // Even one-character deltas fill the window in this many fragments. Trim in batches.
+  if (transcript.length > 2 * CONTEXT_MAX_CHARS) {
+    transcript.splice(0, transcript.length - CONTEXT_MAX_CHARS)
+  }
+}
+
+/** The recent conversation a delegation carries, oldest first, bounded by total characters
+ *  (newest kept). Shared by every engine's transcript. */
+export function transcriptWindow(transcript: LiveTranscriptFragment[]): LiveTranscriptFragment[] {
   const kept: LiveTranscriptFragment[] = []
   let chars = 0
 
   for (let i = transcript.length - 1; i >= 0; i--) {
     const fragment = transcript[i]
 
-    if (fragment.endMs < floor || chars + fragment.text.length > CONTEXT_MAX_CHARS) {
+    if (chars + fragment.text.length > CONTEXT_MAX_CHARS) {
       break
     }
 
@@ -955,11 +961,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       this.noteCallClock(event.end_ms)
     }
 
-    this.transcript.push(fragment)
-
-    if (this.transcript.length > 2_000) {
-      this.transcript.splice(0, this.transcript.length - 1_500)
-    }
+    keepFragment(this.transcript, fragment)
 
     const said = fragment.text.trim() !== ''
 

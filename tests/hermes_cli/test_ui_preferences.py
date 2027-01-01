@@ -148,7 +148,8 @@ def test_the_webapp_reads_and_writes_the_machine_store_behind_the_session_gate(w
     assert not store.exists()
 
     tab = _client(token=True)
-    assert tab.get("/api/ui-preferences").json() == {"exists": False, "revision": 0, "values": {}}
+    assert tab.get("/api/ui-preferences").json() == {
+        "exists": False, "revision": 0, "values": {}, "orderAccount": "owner"}
     written = tab.patch("/api/ui-preferences", json={"values": {"hermes-desktop-mode-v1": "dark"}})
     assert written.status_code == 200
     assert json.loads(store.read_text())["values"] == {"hermes-desktop-mode-v1": "dark"}
@@ -301,3 +302,86 @@ def test_rebase_round_trips_lone_surrogates_through_patch_and_get(webapp_state):
     fetched = tab.get("/api/ui-preferences")
     assert fetched.status_code == 200
     assert fetched.json()["values"][key] == merged.json()["values"][key]
+
+
+ORDER = "hermes.desktop.portalSidebar.agentOrderByMachine.v1"
+
+
+@pytest.fixture
+def signed_in(monkeypatch, tmp_path):
+    """``as_account(provider, user)``: a client whose requests carry that verified session."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI, Request
+
+    from hermes_cli.dashboard_auth import registry
+    from hermes_cli.web_routers import ui_preferences as route
+
+    providers = {"oidc": SimpleNamespace(single_account=False), "password": SimpleNamespace(single_account=True)}
+    monkeypatch.setattr(registry, "get_provider", lambda name, **_: providers.get(name))
+    monkeypatch.setattr(ui_preferences, "store_path", lambda root=None: tmp_path / "ui-preferences.json")
+
+    def as_account(provider: str | None, user: str = "") -> TestClient:
+        app = FastAPI()
+        app.include_router(route.router)
+
+        @app.middleware("http")
+        async def _session(request: Request, call_next):
+            if provider:
+                request.state.session = SimpleNamespace(provider=provider, issuer="https://idp", user_id=user)
+            return await call_next(request)
+
+        return TestClient(app)
+
+    return as_account
+
+
+def _get(client: TestClient) -> dict:
+    return client.get("/api/ui-preferences").json()
+
+
+def _set(client: TestClient, values: dict, **more) -> dict:
+    response = client.patch("/api/ui-preferences", json={"values": values, **more})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_each_account_has_its_own_sidebar_order_and_sees_no_other(signed_in, tmp_path):
+    ada, bo, owner = signed_in("oidc", "ada"), signed_in("oidc", "bo"), signed_in(None)
+    _set(owner, {ORDER: '{"local":["o"]}', "hermes-desktop-mode-v1": "dark"})
+    _set(ada, {ORDER: '{"local":["a"]}'})
+
+    assert _get(ada)["values"][ORDER] == '{"local":["a"]}'
+    # Stated as empty: a browser that changes accounts must not keep or upload the last one's.
+    assert _get(bo)["values"][ORDER] == "{}"
+    assert _get(owner)["values"] == {ORDER: '{"local":["o"]}', "hermes-desktop-mode-v1": "dark"}
+    # Everything else still belongs to the machine.
+    assert _get(ada)["values"]["hermes-desktop-mode-v1"] == "dark"
+    assert not [key for key in _get(ada)["values"] if ".account." in key]
+    assert len({_get(client)["orderAccount"] for client in (ada, bo, owner)}) == 3
+    assert "ada" not in (tmp_path / "ui-preferences.json").read_text()
+
+
+def test_token_password_and_no_session_are_one_owner_an_unknown_provider_is_not(signed_in):
+    _set(signed_in(None), {ORDER: '{"local":["o"]}'})
+
+    assert _get(signed_in("password", "admin"))["values"][ORDER] == '{"local":["o"]}'
+    assert _get(signed_in("password", "admin"))["orderAccount"] == "owner"
+    assert _get(signed_in("gone", "admin"))["values"][ORDER] == "{}"
+
+
+def test_an_accounts_order_is_seeded_rebased_and_reset_on_its_own(signed_in):
+    ada, owner = signed_in("oidc", "ada"), signed_in(None)
+    _set(owner, {ORDER: '{"local":["o"]}'})
+    _set(ada, {ORDER: '{"local":["a"]}'}, seed=True)
+    merged = _set(ada, {ORDER: '{"local":["a"],"two":["b"]}'}, bases={ORDER: "{}"})
+    assert json.loads(merged["values"][ORDER]) == {"local": ["a"], "two": ["b"]}
+
+    assert _set(ada, {ORDER: None})["values"][ORDER] == "{}"
+    assert _get(owner)["values"][ORDER] == '{"local":["o"]}'
+
+
+def test_an_account_cannot_name_anothers_key(signed_in):
+    response = signed_in("oidc", "ada").patch(
+        "/api/ui-preferences", json={"values": {ORDER + ".account." + "0" * 24: "{}"}})
+    assert response.status_code == 400

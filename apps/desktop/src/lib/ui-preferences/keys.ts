@@ -43,6 +43,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.hiddenSidebarAgents.v1',
   // Hand-made order of the redesigned sidebar: machines, agents, their projects and the user's sections.
   'hermes.desktop.portalSidebar.agentOrderByMachine.v1',
+  'hermes.desktop.portalSidebar.followGatewayOrder.v1',
   'hermes.desktop.portalSidebar.machineOrder.v1',
   'hermes.desktop.portalSidebar.projectOrderByAgent.v1',
   'hermes.desktop.portalSidebar.sectionOrder.v1',

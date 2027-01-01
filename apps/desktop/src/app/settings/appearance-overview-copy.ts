@@ -14,6 +14,8 @@ interface AppearanceOverviewCopy {
   artworkDescription: string
   artworkDisabledNote: string
   switchToPortal: string
+  followGatewayOrder: string
+  followGatewayOrderDescription: string
 }
 
 const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
@@ -29,7 +31,9 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'Background artwork',
     artworkDescription: 'Paints an artwork behind the app. Off leaves the plain background and its grain.',
     artworkDisabledNote: 'Background artwork is only available on the default Portal theme.',
-    switchToPortal: 'Switch to Portal'
+    switchToPortal: 'Switch to Portal',
+    followGatewayOrder: 'Same agent order on connected machines',
+    followGatewayOrderDescription: 'Keeps the order of a remote machine\'s agents, projects and sections on that machine, so this app and its Webapp show the same. Only for the account you are connected with; other accounts keep their own order.'
   },
   zh: {
     intro: '选择 Hermes 的外观。所有外观设置都在此页面上。',
@@ -41,7 +45,9 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: '背景图案',
     artworkDescription: '在应用背景中显示图案。关闭后只保留纯色背景和颗粒质感。',
     artworkDisabledNote: '背景图案仅在默认的 Portal 主题中可用。',
-    switchToPortal: '切换到 Portal'
+    switchToPortal: '切换到 Portal',
+    followGatewayOrder: '已连接的机器使用相同的智能体顺序',
+    followGatewayOrderDescription: '将远程机器的智能体、项目和分组顺序保存在该机器上，让本应用与它的网页版显示一致。仅适用于你连接时使用的账户；其他账户保留各自的顺序。'
   },
   'zh-hant': {
     intro: '選擇 Hermes 的外觀。所有外觀設定都在此頁面上。',
@@ -53,7 +59,9 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: '背景圖案',
     artworkDescription: '在應用程式背景中顯示圖案。關閉後只保留純色背景和顆粒質感。',
     artworkDisabledNote: '背景圖案僅在預設的 Portal 主題中可用。',
-    switchToPortal: '切換到 Portal'
+    switchToPortal: '切換到 Portal',
+    followGatewayOrder: '已連線的機器使用相同的代理順序',
+    followGatewayOrderDescription: '將遠端機器的代理、專案和分組順序保存在該機器上，讓本應用程式與其網頁版顯示一致。僅適用於你連線時使用的帳號；其他帳號保留各自的順序。'
   },
   ja: {
     intro: 'Hermes の外観を選びます。外観の設定はすべてこのページにあります。',
@@ -65,7 +73,9 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: '背景アートワーク',
     artworkDescription: 'アプリの背景にアートワークを表示します。オフにすると、無地の背景と粒状感だけになります。',
     artworkDisabledNote: '背景アートワークは既定の Portal テーマでのみ利用できます。',
-    switchToPortal: 'Portal に切り替える'
+    switchToPortal: 'Portal に切り替える',
+    followGatewayOrder: '接続先のマシンとエージェントの並び順を揃える',
+    followGatewayOrderDescription: 'リモートマシンのエージェント、プロジェクト、セクションの並び順をそのマシンに保存し、このアプリとその Web アプリで同じ表示にします。接続に使っているアカウントだけに適用され、他のアカウントの並び順はそのままです。'
   },
   ar: {
     intro: 'اختر مظهر Hermes. كل إعدادات المظهر في هذه الصفحة.',
@@ -77,7 +87,9 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'صورة الخلفية',
     artworkDescription: 'تعرض صورة فنية خلف التطبيق. عند الإيقاف تبقى الخلفية السادة وحبيباتها فقط.',
     artworkDisabledNote: 'صورة الخلفية متاحة فقط في سمة Portal الافتراضية.',
-    switchToPortal: 'التبديل إلى Portal'
+    switchToPortal: 'التبديل إلى Portal',
+    followGatewayOrder: 'ترتيب الوكلاء نفسه على الأجهزة المتصلة',
+    followGatewayOrderDescription: 'يحفظ ترتيب وكلاء الجهاز البعيد ومشاريعه وأقسامه على ذلك الجهاز، فيظهر الترتيب نفسه في هذا التطبيق وفي تطبيق الويب الخاص به. يسري ذلك على الحساب الذي تتصل به فقط، وتحتفظ الحسابات الأخرى بترتيبها.'
   },
   ru: {
     intro: 'Выберите внешний вид Hermes. Все параметры оформления — на этой странице.',
@@ -89,7 +101,9 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'Фоновое изображение',
     artworkDescription: 'Показывает изображение за интерфейсом. Если выключить, останутся ровный фон и его зернистость.',
     artworkDisabledNote: 'Фоновое изображение доступно только в стандартной теме Portal.',
-    switchToPortal: 'Переключиться на Portal'
+    switchToPortal: 'Переключиться на Portal',
+    followGatewayOrder: 'Одинаковый порядок агентов на подключённых машинах',
+    followGatewayOrderDescription: 'Хранит порядок агентов, проектов и разделов удалённой машины на ней самой, чтобы это приложение и её веб-версия показывали одно и то же. Только для учётной записи, с которой вы подключены; у других остаётся свой порядок.'
   },
   fr: {
     intro: 'Choisissez l’apparence de Hermes. Tous les réglages d’apparence sont sur cette page.',
@@ -101,7 +115,9 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'Illustration d’arrière-plan',
     artworkDescription: 'Affiche une illustration derrière l’application. Désactivée, il reste le fond uni et son grain.',
     artworkDisabledNote: 'L’illustration d’arrière-plan n’est disponible que sur le thème Portal par défaut.',
-    switchToPortal: 'Passer à Portal'
+    switchToPortal: 'Passer à Portal',
+    followGatewayOrder: 'Même ordre des agents sur les machines connectées',
+    followGatewayOrderDescription: 'Conserve l’ordre des agents, projets et sections d’une machine distante sur celle-ci, pour que cette app et sa version web affichent la même chose. Uniquement pour le compte avec lequel vous êtes connecté ; les autres comptes gardent leur ordre.'
   },
   de: {
     intro: 'Wähle das Aussehen von Hermes. Alle Darstellungsoptionen findest du auf dieser Seite.',
@@ -113,7 +129,9 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'Hintergrundbild',
     artworkDescription: 'Zeigt ein Bild hinter der App. Ausgeschaltet bleiben der einfarbige Hintergrund und seine Körnung.',
     artworkDisabledNote: 'Das Hintergrundbild ist nur im Standarddesign Portal verfügbar.',
-    switchToPortal: 'Zu Portal wechseln'
+    switchToPortal: 'Zu Portal wechseln',
+    followGatewayOrder: 'Gleiche Agenten-Reihenfolge auf verbundenen Rechnern',
+    followGatewayOrderDescription: 'Speichert die Reihenfolge der Agenten, Projekte und Abschnitte eines entfernten Rechners auf diesem Rechner, damit diese App und seine Web-App dasselbe zeigen. Nur für das Konto, mit dem du verbunden bist; andere Konten behalten ihre eigene Reihenfolge.'
   },
   es: {
     intro: 'Elige el aspecto de Hermes. Todos los ajustes de apariencia están en esta página.',
@@ -125,7 +143,9 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'Imagen de fondo',
     artworkDescription: 'Muestra una imagen detrás de la app. Desactivada, queda el fondo liso con su grano.',
     artworkDisabledNote: 'La imagen de fondo solo está disponible en el tema Portal predeterminado.',
-    switchToPortal: 'Cambiar a Portal'
+    switchToPortal: 'Cambiar a Portal',
+    followGatewayOrder: 'Mismo orden de agentes en las máquinas conectadas',
+    followGatewayOrderDescription: 'Guarda el orden de los agentes, proyectos y secciones de una máquina remota en esa máquina, para que esta app y su versión web muestren lo mismo. Solo para la cuenta con la que estás conectado; las demás cuentas conservan su propio orden.'
   }
 }
 

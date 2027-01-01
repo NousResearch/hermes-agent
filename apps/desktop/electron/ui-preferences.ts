@@ -36,6 +36,8 @@ const WATCH_POLL_INTERVAL_MS = 5000
 
 export interface UiPreferencesSnapshot {
   exists: boolean
+  /** Over HTTP: whose sidebar order `values` holds, an opaque name of the signed-in account. */
+  orderAccount?: string
   /** One store's lifetime; a replaced (deleted or corrupt) store gets a new one. */
   generation?: string
   revision: number

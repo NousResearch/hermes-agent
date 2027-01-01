@@ -60,6 +60,7 @@ import { $desktopBoot } from './store/boot'
 import { installBrowserTabIcon } from './store/browser-tab-icon'
 import { installBrowserTabTitle } from './store/browser-tab-title'
 import { showCrashRecoveryNotices } from './store/crash-recovery-notice'
+import { startGatewaySidebarOrder } from './store/gateway-sidebar-order'
 import { recomputeLaunchRestore } from './store/launch-restore'
 import { installRemoteLaunchBoot } from './store/remote-launch'
 import { installShellAttribute } from './store/shell-variant'
@@ -108,6 +109,7 @@ if (isMainWindow() && !isHelperWindow) {
   installBootFrame()
   installRemoteLaunchBoot($desktopBoot)
   recomputeLaunchRestore()
+  startGatewaySidebarOrder()
 }
 if (!isAuxiliaryWindow()) {
   installSidebarSnapshotBoot()

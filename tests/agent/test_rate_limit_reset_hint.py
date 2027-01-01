@@ -221,6 +221,20 @@ def test_vendor_reset_headers_feed_reset_at(headers, expected_seconds):
     assert "reset_at" not in extract_api_error_context(past)
 
 
+@pytest.mark.parametrize("stated, seconds", [("8s", 8), ("20ms", 1)])
+def test_the_delay_a_429_states_outranks_the_refill_time_of_its_buckets(stated, seconds):
+    """``x-ratelimit-reset-*`` says when a bucket is full again, also one that refused nothing. Read as the limit's
+    reset, an idle request bucket's 6 minutes benched the key and the primary for an 8 second token limit."""
+    message = f"Rate limit reached for m on tokens per min (TPM): Limit 30000, Used 29900, Requested 1000. Please try again in {stated}."
+    err = Exception("Error code: 429")
+    err.body = {"error": {"message": message, "type": "tokens", "code": "rate_limit_exceeded"}}
+    err.response = MagicMock(headers={
+        "x-ratelimit-remaining-requests": "9999", "x-ratelimit-reset-requests": "6m0s",
+        "x-ratelimit-remaining-tokens": "100", "x-ratelimit-reset-tokens": "59s",
+    })
+    assert extract_api_error_context(err)["reset_at"] == pytest.approx(time.time() + seconds, abs=0.5)
+
+
 def _unified_headers(status, five_hours, seven_days=None):
     from datetime import UTC, datetime, timedelta
 

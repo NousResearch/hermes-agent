@@ -364,9 +364,17 @@ class FallbackSection(SectionSchema):
             FieldKind.BOOL,
             hint="Set fallback.on_usage_window to true or false.",
         ),
+        FieldSpec(
+            "rate_limit_retries",
+            0,
+            FieldKind.INT,
+            min_value=0,
+            hint="Set fallback.rate_limit_retries to a non-negative integer (0 disables).",
+        ),
     )
     min_switch_reset_seconds: float
     on_usage_window: bool
+    rate_limit_retries: int
 
 
 class DatabaseSection(SectionSchema):

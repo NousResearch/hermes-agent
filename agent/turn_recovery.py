@@ -28,9 +28,12 @@ from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.compaction.modes.native import is_native_compaction_rejection, native_compaction_enabled
-from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
+from agent.retry_utils import (
+    is_zai_coding_overload_error, provider_retry_after_seconds, zai_coding_overload_retry_ceiling,
+)
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, _extract_status_code, classify_api_error
 from agent.error_surface import auth_kind
+from agent.fallback_cooldown import claim_primary_retry
 from agent.post_fallback_transition import FallbackResume, PostFallbackTransition, activate_fallback_transition
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
@@ -1475,9 +1478,10 @@ def reset_hint(api_error: Exception) -> str:
 
 def compute_error_backoff(
     agent: Any, api_error: Exception, *, retry_count: int, max_retries: int, is_rate_limited: bool,
-    is_zai_coding_overload: bool, base_url: Any, model: Any,
+    is_zai_coding_overload: bool, base_url: Any, model: Any, primary_wait: Optional[float] = None,
 ) -> float:
-    """Pick the wait before the next API retry and announce it. Retry-After wins for
+    """Pick the wait before the next API retry and announce it. ``primary_wait``
+    (``claim_primary_retry``) already covers the provider's reset. Otherwise Retry-After wins for
     rate limits and any other retryable error (capped at ``RETRY_AFTER_CAP_S``), except a
     CDN-generated error page met by an attended turn: its first one per turn retries in under a
     second; otherwise jittered backoff, replaced by the adaptive policy for 429s / Z.AI overloads. Retries are
@@ -1487,7 +1491,7 @@ def compute_error_backoff(
     # ``adaptive_rate_limit_backoff`` (incl. the run_agent conftest fast-backoff fixture) intercept.
     from agent.retry_utils import (
         LIVE_RETRY_WAIT_CAP_S, RETRY_AFTER_CAP_S, adaptive_rate_limit_backoff, jittered_backoff,
-        edge_error_page, in_flight_credit_hold, provider_retry_after_seconds,
+        edge_error_page, in_flight_credit_hold,
     )
     from agent.session_source import is_attended
     from hermes_cli.anon_auth import on_free_model
@@ -1496,7 +1500,7 @@ def compute_error_backoff(
     # 5xx responses (e.g. Cloudflare 520/524) also carry the header or a structured
     # ``retry_after`` problem-detail body field; ignoring either turns an origin
     # outage into a retry storm.
-    _retry_after = provider_retry_after_seconds(api_error)
+    _retry_after = primary_wait or provider_retry_after_seconds(api_error)
     if _retry_after is None:
         wait_time = jittered_backoff(retry_count, base_delay=2.0, max_delay=60.0)
     else:
@@ -1555,7 +1559,7 @@ def free_tier_cooldown_ends_turn(agent: Any, api_error: Exception, base_url: Any
     the sign-in / model doors). Every other provider, and every unattended run (cron, messaging,
     ``hermes chat -q``), waits out its ``Retry-After``: a paid bucket reopens on time, and
     ``fallback.min_switch_reset_seconds`` relies on that wait."""
-    from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S, provider_retry_after_seconds
+    from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
     from agent.session_source import is_attended
     from hermes_cli.anon_auth import on_free_model
     if not (on_free_model(agent, base_url) and is_attended(agent)):
@@ -1693,6 +1697,7 @@ class ClassifiedErrorVerdict:
     is_rate_limited: bool
     wrapped_output_cap_budget: Optional[int]
     is_zai_coding_overload: bool
+    primary_wait: Optional[float] = None  # claimed from fallback.rate_limit_retries: wait, then ask the primary again
 
     def end(self, action: _RouteAction, result: Optional[dict[str, Any]] = None) -> bool:
         self.action, self.result = action, result
@@ -1854,17 +1859,23 @@ def _wants_eager_fallback(agent: Any, classified: Any, v: ClassifiedErrorVerdict
 
 
 def _switch_provider(
-    agent: Any, classified: Any, _retry: TurnRetryState, v: ClassifiedErrorVerdict, error_context: Any,
+    agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, v: ClassifiedErrorVerdict,
+    error_context: Any,
 ) -> Optional[PostFallbackTransition]:
-    """Move to the next provider of the fallback chain when this failure calls for it."""
+    """Move to the next provider of the fallback chain when this failure calls for it, unless the primary has an
+    opted-in retry left: then ``v.primary_wait`` is set and nothing moves."""
     if _wants_eager_fallback(agent, classified, v):
-        agent._buffer_diagnostic_status(_eager_fallback_status(
-            classified, classified.reason == FailoverReason.upstream_rate_limit,
-            classified.reason in _TRANSPORT_FAILURE_REASONS))
         reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
         if reset_at is None and _classified_context(classified).get("usage_window"):
             # Bench the refused model until the plan resets, not just the default cooldown.
             reset_at = _usage_window_reset_context(agent).get("reset_at")
+        v.primary_wait = claim_primary_retry(
+            agent, _retry, classified, reset_at, retry_after=provider_retry_after_seconds(api_error))
+        if v.primary_wait is not None:
+            return None
+        agent._buffer_diagnostic_status(_eager_fallback_status(
+            classified, classified.reason == FailoverReason.upstream_rate_limit,
+            classified.reason in _TRANSPORT_FAILURE_REASONS))
         switched = activate_fallback_transition(
             agent, FallbackResume.RESTART_ATTEMPT, retry=_retry, reason=classified.reason, reset_at=reset_at)
         if switched is not None:
@@ -1938,7 +1949,7 @@ def route_classified_error(
     v.is_zai_coding_overload = is_zai_coding_overload_error(base_url=str(base_url), model=model, error=api_error)
     if v.is_zai_coding_overload:
         v.max_retries = max(max_retries, zai_coding_overload_retry_ceiling())
-    if (switched := _switch_provider(agent, classified, _retry, v, error_context)) is not None:
+    if (switched := _switch_provider(agent, api_error, classified, _retry, v, error_context)) is not None:
         v.retry_count, v.compression_attempts = switched.restart_counters
         v.end("break")
     # Nous Portal: a genuine account-level 429 is recorded to a shared file so ALL

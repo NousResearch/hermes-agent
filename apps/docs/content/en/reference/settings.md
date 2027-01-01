@@ -704,6 +704,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 |---|---|---|---|---|
 | `fallback.min_switch_reset_seconds` | `0` |  |  | [Fallback Providers](../user-guide/features/fallback-providers.md) |
 | `fallback.on_usage_window` | `false` |  |  | [Fallback Providers](../user-guide/features/fallback-providers.md) |
+| `fallback.rate_limit_retries` | `0` |  |  | [Fallback Providers](../user-guide/features/fallback-providers.md) |
 
 ## fallback_providers [#fallback_providers]
 

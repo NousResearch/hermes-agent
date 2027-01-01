@@ -309,7 +309,7 @@ _CATEGORY_MERGE: dict[str, str] = {
     "nous": "agent",
     "connections": "agent",
     "auth": "security",
-    # `fallback.min_switch_reset_seconds` and `fallback.on_usage_window` are the schema-surfaced fallback fields.
+    # The `fallback.*` fields of `FallbackSection`; the chain itself is the top-level `fallback_providers`.
     "fallback": "agent",
 }
 

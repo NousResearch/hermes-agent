@@ -49,6 +49,7 @@ fallback:
 | Key | Default | Effect |
 |-----|---------|--------|
 | `fallback.min_switch_reset_seconds` | `0` (off) | A rate-limited primary whose declared reset is sooner than this many seconds is not swapped for a fallback; the retry backoff waits out the window instead. |
+| `fallback.rate_limit_retries` | `0` (off) | Extra requests per model call that a rate-limited primary gets before Hermes switches to a fallback. Hermes waits for the reset the provider named before each one. A limit that names no reset, reopens later than 60 seconds, or belongs to the upstream provider behind OpenRouter switches at once. The requests count toward `agent.api_max_retries`. Use this to try the primary again and then switch; `min_switch_reset_seconds` never switches while the reset is near, and still applies after the last retry. |
 | `fallback.on_usage_window` | `false` (off) | A Nous usage-window plan limit (HTTP 402 `usage_window_and_credits_exhausted`) normally ends the turn, because picking another model is your call. With `true`, that 402 walks `fallback_providers` like a rate limit, and the primary is benched until the plan's reset, then used again. Useful for unattended gateway channels and cron jobs. |
 
 Gemini fallback entries accept `gemini`, `google`, `google-gemini`, and
@@ -138,7 +139,7 @@ fallback_providers:
 
 The fallback activates automatically when the primary model fails with:
 
-- **Rate limits** (HTTP 429) — after exhausting retry attempts
+- **Rate limits** (HTTP 429) — immediately, or after the requests that `fallback.rate_limit_retries` gives the primary
 - **Server errors** (HTTP 500, 502, 503) — after exhausting retry attempts
 - **Auth failures** (HTTP 401, 403) — immediately (no point retrying)
 - **Not found** (HTTP 404) — immediately

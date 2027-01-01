@@ -6,6 +6,7 @@ import time
 import hermes_time
 
 from agent.error_classifier import FailoverReason
+from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,37 @@ def _provider_reset_delay(reset_at) -> float | None:
     return None
 
 
+def _fallback_section():
+    """The profile's ``fallback:`` settings; every opt-in is off when config.yaml cannot be read."""
+    from hermes_cli.config import load_config
+    from hermes_cli.config_schema import FallbackSection
+    try:
+        return FallbackSection.from_config(load_config())
+    except Exception:
+        logger.debug("Could not read the fallback settings; keeping every opt-in off", exc_info=True)
+        return FallbackSection.parse({})
+
+
+def claim_primary_retry(agent, retry, classified, reset_at, *, retry_after: float | None = None) -> float | None:
+    """Opt-in ``fallback.rate_limit_retries`` (default 0 = off): claim one more request to the rate-limited
+    primary before the fallback walk. Returns the seconds to wait first, or None to switch now.
+
+    The reset decides, not the wording: a plan window that reopens in 30 s is worth waiting for, a throttle that
+    reopens in an hour is not, and a limit that names no reset gives nothing to wait for. ``retry_after`` and
+    ``reset_at`` can disagree; the request goes out once both have passed. The chain is not consulted: when none of
+    it can answer, this wait is what still gets the turn its answer. The caller's retry loop ends at
+    ``agent.api_max_retries``, which therefore caps this count too."""
+    if (classified.reason != FailoverReason.rate_limit or not classified.retryable
+            or getattr(agent, "_fallback_activated", False)
+            or retry.primary_rate_limit_retries >= _fallback_section().rate_limit_retries):
+        return None
+    wait = max(_provider_reset_delay(reset_at) or 0.0, retry_after or 0.0)
+    if not 0.0 < wait <= LIVE_RETRY_WAIT_CAP_S:
+        return None
+    retry.primary_rate_limit_retries += 1
+    return wait
+
+
 def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> bool:
     """Opt-in ``fallback.min_switch_reset_seconds`` (default 0 = off, #117484): when the primary's
     rate limit reopens sooner than N seconds, switching model mid-task costs more than waiting, so
@@ -46,13 +78,7 @@ def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> 
     rate-limit failovers leaving the primary with a valid future ``reset_at``."""
     if reason not in _RATE_LIMIT_FAILOVER_REASONS or getattr(agent, "_fallback_activated", False):
         return False
-    try:
-        from hermes_cli.config import load_config
-        from hermes_cli.config_schema import FallbackSection
-
-        threshold = FallbackSection.from_config(load_config()).min_switch_reset_seconds
-    except Exception:
-        return False
+    threshold = _fallback_section().min_switch_reset_seconds
     if threshold <= 0:
         return False
     delay = _provider_reset_delay(reset_at)

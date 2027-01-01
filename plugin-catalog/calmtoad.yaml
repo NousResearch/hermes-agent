@@ -1,0 +1,28 @@
+name: calmtoad
+title: Calm Toad
+repo: https://github.com/abrudtkuhl/hermes-plugin-calmtoad
+sha: 73c84f2230bc0485ef8ab6bd0ba2f8d2c7e12b63
+version: "0.1.0"
+description: >-
+  Local technical SEO and accessibility audits with the Calm Toad desktop app, through Calm Toad's own
+  built-in stdio MCP server (17 tools: start and follow crawls, read summaries and ranked fixes, list
+  findings, inspect URL evidence, compare runs, check AI crawler access, export CSV or HTML reports),
+  with workflow skills for technical SEO audits and accessibility audits bundled. Portable Agent
+  Plugins v1 package (mcp.json + skills/). Needs Calm Toad 0.30.0 or newer installed, open, with AI
+  access on (Tools > AI Connections), and python3 on PATH for the launcher. Disclosure: runs the
+  installed Calm Toad executable locally with --mcp-stdio through a small launcher that only finds it;
+  downloads, installs and updates nothing; crawls go only to the site you ask for and results stay on
+  your computer; Calm Toad collects no telemetry and the plugin adds none; writes report files only
+  when asked; no credentials needed. macOS and Linux; on Windows a config.yaml mcp_servers entry can
+  point at Calm Toad.exe.
+maintainer: abrudtkuhl
+tier: community
+category: tools
+docs_url: https://calmtoad.com
+requires_hermes: ">=1.0.0"
+platforms: [macos, linux]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

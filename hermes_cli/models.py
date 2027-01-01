@@ -26,6 +26,7 @@ from typing import Any, NamedTuple, Optional
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
+from hermes_cli.catalog_reach import catalog_request
 from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, _live_result_entry, discovery_route
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
@@ -71,7 +72,7 @@ logger = logging.getLogger(__name__)
 
 def _urlopen_model_catalog_request(req: urllib.request.Request, *, timeout: float, ssl_context=None):
     """Open catalog requests without forwarding headers across origins."""
-    return open_credentialed_url(req, timeout=timeout, ssl_context=ssl_context)
+    return catalog_request()(open_credentialed_url)(req, timeout=timeout, ssl_context=ssl_context)
 
 
 def _get_json(
@@ -85,7 +86,6 @@ def _get_json(
         if req.get_header("Accept-encoding") == "gzip" and resp.headers.get("Content-Encoding", "").lower() == "gzip":
             body = gzip.decompress(body)
         return json.loads(body.decode())
-
 
 
 def _read_json_cache(path: Path, *, errors=Exception) -> Optional[dict]:

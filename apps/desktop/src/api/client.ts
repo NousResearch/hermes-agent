@@ -31,6 +31,7 @@ import {
   canonicalPromptParams,
   canonicalSessionKey,
   openGatewaySocket,
+  ownPluginRequest,
   recordCanonicalOwner,
   splitRewindSubmit
 } from './canonical-protocol'
@@ -50,7 +51,7 @@ import {
   stopPin,
   USER_STOP
 } from './pending-stops'
-import { QuestionSets, reportAnswerReceipt } from './prompt-answers'
+import { QuestionSets, reportAnswerReceipt, trackReply } from './prompt-answers'
 
 // Desktop startup fires a burst of read-only data calls (config, profiles,
 // model info/options, cron) the moment the backend passes readiness. On a
@@ -176,7 +177,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const off = super.onRequest(request => {
       this.questionSets.remember(request)
 
-      return handler(request)
+      return handler(ownPluginRequest(request, sid => this.frameProfiles(sid), this.displayProfiles))
     })
 
     return () => {
@@ -236,9 +237,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
             ? { answer: typeof result.answer === 'string' ? result.answer : '' }
             : { choice: result.choice, ...(Array.isArray(result.include) ? { include: result.include } : {}) }
 
-        void this.request(`${kind}.respond`, { session_id: sid, profile, request_id: id, ...answer }).catch(() =>
-          this.recoverCanonicalPrompt(id, sid, profile, generation)
-        )
+        const reply = this.request(`${kind}.respond`, { session_id: sid, profile, request_id: id, ...answer })
+        trackReply(id, reply)
+        void reply.catch(() => this.recoverCanonicalPrompt(id, sid, profile, generation))
 
         return true
       },
@@ -1384,8 +1385,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  /** Which of the window's sockets this is, for its close line: `secondary` sockets of a saved
-   *  connection other than this device's log as `saved-connection`. */
+  /** This socket's name in its close line; a saved connection's `secondary` logs as `saved-connection`. */
   private readonly role: GatewaySocketRole
 
   constructor({
@@ -1394,7 +1394,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     focusedRuntimeId = () => null,
     role = 'primary',
     ...options
-  }: Pick<GatewayClientOptions, 'workingSessionCount'> & {
+  }: Pick<GatewayClientOptions, 'freshAnswer' | 'onSilence' | 'workingSessionCount'> & {
     closeLogTarget?: () => GatewayDialTarget | null
     dialTarget?: () => GatewayDialTarget | null
     focusedRuntimeId?: () => string | null | undefined
@@ -1402,6 +1402,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   } = {}) {
     super({
       ...options,
+      catchUpLiveGaps: true,
       replySurface: 'desktop',
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',

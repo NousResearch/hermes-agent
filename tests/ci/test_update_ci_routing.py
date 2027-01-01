@@ -299,6 +299,7 @@ _R15_CASES = {
     "hermes_cli/memory_provider_migration.py": ("e2e_upgrade", "e2e_desktop_update"),
     "hermes_cli/source_build.py": ("e2e_upgrade", "e2e_desktop_update"),
     "hermes_cli/source_completion.py": ("e2e_upgrade", "e2e_desktop_update"),
+    "hermes_cli/web_routers/update_wait.py": ("e2e_upgrade", "e2e_desktop_update"),
     "apps/desktop/electron/update-marker.ts": ("desktop_updater", "e2e_desktop_update"),
     "apps/desktop/electron/handoff-result.ts": ("desktop_updater", "e2e_desktop_update"),
 }

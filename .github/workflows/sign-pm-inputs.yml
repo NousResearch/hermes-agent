@@ -38,7 +38,7 @@ concurrency:
 
 jobs:
   sign:
-    name: Sign on-demand Windows llama.cpp archives
+    name: Sign on-demand Windows PM archives
     if: >-
       github.repository == 'NousResearch/hermes-agent' &&
       github.event_name != 'pull_request' &&
@@ -235,4 +235,4 @@ jobs:
           git push --force origin HEAD:"$BOT_BRANCH"
           gh pr create --head "$BOT_BRANCH" --base main \
             --title "chore(pm): update signed Windows engine artifact hashes" \
-            --body "Updates \`pm/signed-artifacts.json\` after Azure Trusted Signing verified and uploaded the pinned Windows \`llama.cpp\` and \`hermes-asr\` ZIP archives under \`signed/sha256/\` on the artifact mirror. Every mapped object passed a public HEAD check."
+            --body "Updates \`pm/signed-artifacts.json\` after Azure Trusted Signing verified and uploaded the pinned Windows \`llama.cpp\`, \`hermes-asr\` and \`chromium\` ZIP archives under \`signed/sha256/\` on the artifact mirror. Every mapped object passed a public HEAD check."

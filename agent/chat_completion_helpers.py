@@ -36,6 +36,7 @@ from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
+from agent.dsml_markup import strip_dsml_markup
 from agent.fast_mode import effective_request_overrides
 from agent.iteration_summary import managed_summary_call
 from agent.reasoning_effort import clamp_config_to_levels, is_gpt6_family
@@ -52,8 +53,7 @@ from session_rules.tool_call_entries import is_no_arguments
 from agent.message_metadata import append_message, drop_request_reasoning_tokens, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_surrogates, _repair_tool_call_arguments, repair_would_run_a_cut_call,
-    PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
-)
+    PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model)
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
@@ -2087,7 +2087,7 @@ def _summary_text(agent, response, **normalize_kwargs) -> str:
         # No summary path executes tool calls; log so a tool-only response that falls into the
         # empty-summary retry is diagnosable.
         logger.warning("Iteration summary emitted tool calls; discarding them")
-    return "" if getattr(normalized, "finish_reason", None) in PROVIDER_ERROR_FINISH_REASONS else (normalized.content or "").strip()
+    return "" if getattr(normalized, "finish_reason", None) in PROVIDER_ERROR_FINISH_REASONS else strip_dsml_markup(normalized.content or "").strip()
 
 
 def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
@@ -2484,7 +2484,7 @@ class _BedrockStream:
             wants_reasoning = agent.reasoning_callback or agent.stream_delta_callback or plugin_reasoning_observer
             try:
                 streamed_response = stream_converse_with_callbacks({"stream": stream},
-                    on_text_delta=self._after_first(agent._fire_stream_delta) if agent._has_stream_consumers() else None,
+                    on_text_delta=self._after_first(agent._fire_stream_delta) if agent.stream_delta_callback or agent._has_stream_consumers() else None,
                     on_tool_start=self._after_first(agent._fire_tool_gen_started),
                     on_reasoning_delta=self._after_first(agent._fire_reasoning_delta) if wants_reasoning else None,
                     on_interrupt_check=lambda: agent._interrupt_requested, on_event=_stamp_event)
@@ -2714,10 +2714,10 @@ class _StreamingCall(StreamingWaitMonitor):
         self.agent._fire_tool_gen_started(name)
 
     def _route_suppressed_text(self, text: str) -> None:
-        """Tool-call turns suppress preambles, but the CLI delta callback extracts
-        reasoning tags (and drops non-reasoning text once its stream box closes)."""
+        """Tool-call turns suppress preambles, but the CLI delta callback extracts reasoning tags (and drops other
+        text once its box closes). An onlooker has no such filter: it gets the cleaned interim message."""
         from agent.reply_delivery import reply_held
-        if self.agent.stream_delta_callback and not reply_held(self.agent):
+        if self.agent.stream_delta_callback and getattr(self.agent.stream_delta_callback, "onlooker", False) is not True and not reply_held(self.agent):
             self._quiet(lambda: (self.agent.stream_delta_callback(text), self.agent._record_streamed_assistant_text(text)))
 
     def _new_diag(self) -> dict:

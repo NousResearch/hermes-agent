@@ -28,6 +28,14 @@ VENV_FILES_NAME = ".venv-files.json"
 _PE_CHECKSUM = 64  # offset in the optional header, PE32 and PE32+ alike
 
 
+def _typed_row(row: object, *types: tuple[type, ...]) -> list:
+    """*row* as a JSON list with one value of each of *types* (a boolean is not an int), or a ``ValueError``."""
+    if (not isinstance(row, list) or len(row) != len(types)
+            or not all(type(value) in allowed for value, allowed in zip(row, types))):
+        raise ValueError(f"malformed record {str(row)[:200]}")
+    return row
+
+
 @dataclass(frozen=True)
 class _Signable:
     """What signing changes in one executable: its original checksum, table entry and tail."""
@@ -68,8 +76,11 @@ class _Signable:
                 base64.b64encode(self.tail).decode("ascii")]
 
     @classmethod
-    def from_json(cls, row: list) -> _Signable:
-        return cls(row[0], bytes.fromhex(row[1]), row[2], bytes.fromhex(row[3]), row[4], base64.b64decode(row[5]))
+    def from_json(cls, row: object) -> _Signable:
+        checksum_at, checksum, table_at, table, cut, tail = _typed_row(
+            row, (int,), (str,), (int,), (str,), (int,), (str,))
+        return cls(checksum_at, bytes.fromhex(checksum), table_at, bytes.fromhex(table), cut,
+                   base64.b64decode(tail, validate=True))
 
 
 @dataclass(frozen=True)
@@ -82,6 +93,16 @@ class VenvFile:
     source: str
     member: str | None
     signable: _Signable | None
+
+    @classmethod
+    def from_json(cls, filename: str, row: object) -> VenvFile:
+        size, digest, source, member, signable = _typed_row(
+            row, (int,), (str,), (str,), (str, type(None)), (list, type(None)))
+        if size < 0:
+            raise ValueError(f"negative size for {filename}")
+        _member_parts(source)
+        return cls(filename, size, digest, source, member,
+                   None if signable is None else _Signable.from_json(signable))
 
 
 CacheMember = tuple[tuple[str, ...], zipfile.ZipInfo | VenvFile]
@@ -131,7 +152,8 @@ def _member_parts(filename: str) -> tuple[str, ...]:
     """Validate and split one member path; reject escapes and drive prefixes."""
     normalized = filename.replace("\\", "/")
     parts = tuple(part for part in normalized.split("/") if part)
-    if normalized.startswith("/") or not parts or any(part in (".", "..") or ":" in part for part in parts):
+    if normalized.startswith("/") or not parts or any(
+            part in (".", "..") or ":" in part or "\0" in part for part in parts):
         raise OSError(f"unsafe uv-cache archive member: {filename!r}")
     return parts
 
@@ -159,9 +181,8 @@ class PayloadCacheArchive:
             manifest = json.loads(self._zip.read(VENV_FILES_NAME))
             if manifest["schema"] != 1:
                 raise ValueError(f"schema {manifest['schema']}")
-            return [VenvFile(name, size, digest, source, member, signable and _Signable.from_json(signable))
-                    for name, (size, digest, source, member, signable) in manifest["files"].items()]
-        except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+            return [VenvFile.from_json(name, row) for name, row in manifest["files"].items()]
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise OSError(f"unreadable uv-cache venv file list: {exc}") from exc
 
     def members(self, skip: Iterable[str] = ()) -> list[CacheMember]:

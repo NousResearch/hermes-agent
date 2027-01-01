@@ -25,5 +25,7 @@ Nothing to do for an agent whose `config.yaml` is from before the move. Every su
 
 An agent that sets SimpleX Chat up after upgrading gets nothing installed: Hermes Labs code is installed only when you ask, so the agent and gateway print one line naming `hermes plugins install simplex`. The dashboard and Desktop Channels pages do not offer Hermes Labs platforms in their list of platforms to add, but once the plugin is enabled and loaded SimpleX Chat appears there and is configured like any other channel.
 
-"From before the move" means the agent's `config.yaml` carries a schema stamp below 66 (`_config_version`), or recorded SimpleX Chat use when it reached 66. An agent with SimpleX Chat settings only in `.env` and no stamped `config.yaml` looks exactly like a new setup, so it is told the command instead: if you ran SimpleX Chat that way before upgrading, run `hermes plugins install simplex` once.
+"From before the move" means the agent's `config.yaml` carries a schema stamp below 66 (`_config_version`), or recorded SimpleX Chat use when it reached 66. An agent with SimpleX Chat settings only in `.env` and no stamped `config.yaml` looks like a new setup. It gets the plugin when its gateway ran SimpleX Chat before the upgrade, which the gateway's own record shows; without that record it is told the command instead, and `hermes plugins install simplex` does it.
+
+One exception: an agent that sets `plugins.isolation: host` loads catalog plugins in the plugin host, where platform adapters cannot run. The plugin installs, but SimpleX Chat stays off there until that agent loads plugins in-process; the upgrade notice names the setting to change.
 :::

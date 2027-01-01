@@ -38,6 +38,7 @@ from tools.mcp.models import get_runtime_store
 _store = get_runtime_store()
 from tools.mcp import models as _models
 from tools.mcp.saved_tools import saved_list_changes, saved_tools_lock, stand_ins
+from tools.mcp.unsent_calls import wake_unattended
 
 _stdio_pids: dict[int, str] = {}
 _orphan_stdio_pids: set[int] = set()
@@ -154,11 +155,15 @@ def _signal_reconnect(server: Any) -> bool:
     event = getattr(server, "_reconnect_event", None)
     if event is None:
         return False
+    def _wake() -> None:
+        server._reconnect_unattended = False
+        event.set()
+
     loop = _store.loop
     if isinstance(event, asyncio.Event) and loop is not None and loop.is_running():
-        loop.call_soon_threadsafe(event.set)
+        loop.call_soon_threadsafe(_wake)
     else:
-        event.set()
+        _wake()
     return True
 
 
@@ -187,7 +192,7 @@ def _wake_if_disconnected(server: Any) -> bool:
         if not _can_proactively_wake(server):
             return
         server._woken_by_call = True
-        event.set()
+        wake_unattended(server)
 
     loop = _store.loop
     if isinstance(event, asyncio.Event) and loop is not None and loop.is_running():
@@ -291,9 +296,8 @@ def _wake_if_disconnected_and_wait(
         if not _can_proactively_wake(srv):
             blocked.set()
             return
-        reconnect_event = getattr(srv, "_reconnect_event", None)
-        if hasattr(reconnect_event, "set"):
-            reconnect_event.set()
+        if hasattr(getattr(srv, "_reconnect_event", None), "set"):
+            wake_unattended(srv)
 
     logger.info("MCP server '%s': %s requesting conditional wake", server_name, op_description)
     loop.call_soon_threadsafe(_wake)
@@ -313,7 +317,9 @@ def _signal_reconnect_and_wait(
     op_description: str,
     timeout: float = 15.0,
     stop_on_failure: bool = False,
+    survive_failures: int = 0,
 ) -> bool:
+    """*stop_on_failure* ends the wait at the first failed attempt after *survive_failures* others."""
     loop = _store.loop
     if loop is None or not loop.is_running():
         return False
@@ -326,6 +332,8 @@ def _signal_reconnect_and_wait(
     start_failure_seq = _failure_seq(srv) if stop_on_failure else None
 
     def _request_reconnect() -> None:
+        if survive_failures and start_failure_seq is not None and _failure_seq(srv) > start_failure_seq:
+            return  # an attempt has just failed: its pause gives the next one a chance
         if getattr(srv, "_in_connect_attempt", False) is True:
             return
         cur_session = getattr(srv, "session", None)
@@ -336,6 +344,7 @@ def _signal_reconnect_and_wait(
             ready.clear()
         reconnect_event = getattr(srv, "_reconnect_event", None)
         if hasattr(reconnect_event, "set"):
+            srv._reconnect_unattended = False
             reconnect_event.set()
 
     logger.info("MCP server '%s': %s requesting transport reconnect", server_name, op_description)
@@ -344,7 +353,7 @@ def _signal_reconnect_and_wait(
         srv,
         old_session=old_session,
         timeout=timeout,
-        stop_on_failure_after=start_failure_seq,
+        stop_on_failure_after=None if start_failure_seq is None else start_failure_seq + survive_failures,
     )
 
 

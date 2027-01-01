@@ -28,6 +28,7 @@ from speech.transcription.settings import (
     DEFAULT_GROQ_STT_MODEL, DEFAULT_LOCAL_MODEL, DEFAULT_MISTRAL_STT_MODEL, DEFAULT_PROVIDER,
     DEFAULT_STT_MODEL, LOCAL_STT_COMMAND_ENV, LOCAL_STT_LANGUAGE_ENV, TINYASR_MODEL,
     normalize_xai_stt_model, _error_result, _get_stt_section, _ok_result)
+from speech.transcription.languages import single_language
 from speech.transcription.audio import (
     _convert_caf_to_wav, _prepare_audio_for_transcription, _trim_silence_for_cloud_stt,
     _validate_audio_file, _validate_audio_source_file)
@@ -37,7 +38,7 @@ from speech.transcription.local import (
     _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model, mark_cuda_unusable,
     _normalize_local_stt_language, _transcribe_local_command, _try_lazy_install_stt,
     _whisper_model, build_local_transcribe_kwargs, lazy_install_failure)
-from speech.transcription import tinyasr, whisper_cpp
+from speech.transcription import speech_check, tinyasr, whisper_cpp
 # The ``_transcribe_<provider>`` handlers are looked up in this module's globals by _dispatch_stt_provider.
 from speech.transcription.cloud import (
     _has_xai_stt_credentials, _resolve_openai_audio_client_config, _transcribe_deepinfra,
@@ -448,7 +449,7 @@ def _transcribe_local(
             return _error_result("Local whisper model failed to load")
         # pre_transcription hook overrides win over config-resolved values.
         transcribe_kwargs = build_local_transcribe_kwargs(stt_config)
-        effective_language = language if language is not None else transcribe_kwargs.get("language")
+        effective_language = single_language(language) if language is not None else transcribe_kwargs.get("language")
         normalized_language = _normalize_local_stt_language(
             effective_language, getattr(model, "supported_languages", None))
         if normalized_language:
@@ -501,7 +502,7 @@ def _read_block_error(file_path: str) -> Optional[dict[str, Any]]:
 
 def _transcribe_prepared_audio(
     file_path: str, model: Optional[str] = None, source: Optional[str] = None, *,
-    route: Optional[tuple[str, dict[str, Any]]] = None) -> dict[str, Any]:
+    route: Optional[tuple[str, dict[str, Any]]] = None, hands_free: bool = False) -> dict[str, Any]:
     """Transcribe a validated audio file with the configured STT provider. ``model`` overrides the
     config default; ``source`` is a caller-surface label (``"gateway"``, ``"voice_mode"``) forwarded
     to the ``pre_transcription`` hook only. ``route`` is a ``(provider, stt config)`` pair the caller
@@ -515,6 +516,9 @@ def _transcribe_prepared_audio(
     if not is_stt_enabled(stt_config):
         return _error_result("STT is disabled in config.yaml (stt.enabled: false).")
     provider = provider or _action_provider(stt_config)
+    # Which local engine runs is known only once the hints are resolved: see _dispatch_hands_free_local.
+    if hands_free and provider not in ("local", "none") and (silent := _nobody_spoke(file_path, provider)):
+        return silent
     remote = not _is_local_stt_provider(provider)
     with ExitStack() as cleanup:
         # Never overwrite a neighboring WAV or leave converted voice notes behind.
@@ -537,7 +541,17 @@ def _transcribe_prepared_audio(
                 hints = _resolve_dispatch_hints(file_path, provider, stt_config, model, source)
                 return transcribe_oversized(
                     file_path, limit, lambda part: _route_stt_provider(part, provider, stt_config, *hints))
+        if hands_free and provider == "local":
+            return _dispatch_hands_free_local(file_path, stt_config, model, source)
         return _dispatch_stt_provider(file_path, provider, stt_config, model, source)
+
+
+def _nobody_spoke(file_path: str, provider: str) -> Optional[dict[str, Any]]:
+    """The ``no_speech`` answer when the voice detector is sure that nobody speaks in the clip."""
+    if speech_check.speech_in(file_path) is not False:
+        return None
+    logger.info("No speech in %s; not transcribed", Path(file_path).name)
+    return _error_result("No speech in the recording", provider=provider, no_speech=True)
 
 
 def _limit_model_name(provider: str, stt_config: dict[str, Any], model: Optional[str]) -> Optional[str]:
@@ -590,6 +604,17 @@ def _dispatch_stt_provider(
     """Route *file_path* to the handler for *provider* (built-in > command > plugin)."""
     return _route_stt_provider(
         file_path, provider, stt_config, *_resolve_dispatch_hints(file_path, provider, stt_config, model, source))
+
+
+def _dispatch_hands_free_local(
+    file_path: str, stt_config: dict[str, Any], model: Optional[str], source: Optional[str]) -> dict[str, Any]:
+    """A hands-free clip on the local provider. TinyASR runs the voice detector itself; Whisper does not, also
+    when a caller's model or a hook's language sends the clip there."""
+    hints = _resolve_dispatch_hints(file_path, "local", stt_config, model, source)
+    engine = _normalize_local_model(_builtin_model_name("local", stt_config, hints[0]))
+    checks_itself = engine == TINYASR_MODEL and tinyasr.covers(stt_config, hints[1])
+    silent = None if checks_itself else _nobody_spoke(file_path, "local")
+    return silent or _route_stt_provider(file_path, "local", stt_config, *hints)
 
 
 def _route_stt_provider(
@@ -648,10 +673,12 @@ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, A
 
 def transcribe_audio(
     file_path: str, model: Optional[str] = None, source: Optional[str] = None, *,
-    route: Optional[tuple[str, dict[str, Any]]] = None) -> dict[str, Any]:
+    route: Optional[tuple[str, dict[str, Any]]] = None, hands_free: bool = False) -> dict[str, Any]:
     """Validate, preprocess supported inputs, and dispatch transcription. ``source`` is a caller-surface
     label (``"gateway"``, ``"voice_mode"``) forwarded to the ``pre_transcription`` hook only; ``route``
-    pins a checked ``(provider, stt config)`` pair (see :func:`_transcribe_prepared_audio`)."""
+    pins a checked ``(provider, stt config)`` pair (see :func:`_transcribe_prepared_audio`). ``hands_free``:
+    the clip came from an open microphone, so one with no speech in it answers ``no_speech`` untranscribed.
+    Leave it off for audio somebody chose to send."""
     from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("transcription", "Transcription"):
         return {"success": False, "transcript": "", "error": refusal}
@@ -670,7 +697,7 @@ def transcribe_audio(
         return prep_error or _error_result("Audio preprocessing did not produce a file for transcription.")
     try:
         return (_validate_audio_file(prepared_path, enforce_size_limit=False)
-                or _transcribe_prepared_audio(prepared_path, model, source, route=route))
+                or _transcribe_prepared_audio(prepared_path, model, source, route=route, hands_free=hands_free))
     finally:
         if cleanup_dir:
             shutil.rmtree(cleanup_dir, ignore_errors=True)
@@ -696,3 +723,12 @@ def transcribe_audio_local_fallback(file_path: str, model: Optional[str] = None)
     if _has_local_command():
         return _transcribe_local_command(file_path, _whisper_model(local_model))
     return _error_result("No installed local STT backend is available.", provider="local")
+
+
+def second_opinion(file_path: str, first: dict[str, Any]) -> Optional[str]:
+    """What an already installed TinyASR hears in a clip the configured engine found no words in, or None.
+    Only TinyASR: it writes nothing for noise, where Whisper invents sentences. Never downloads or uses a cloud."""
+    stt_config = _load_stt_config()
+    if first.get("model") == TINYASR_MODEL or not tinyasr.covers(stt_config) or tinyasr.engine_path() is None:
+        return None
+    return tinyasr.transcribe(file_path, stt_config, download=False)["transcript"].strip() or None

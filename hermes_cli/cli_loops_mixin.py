@@ -360,6 +360,15 @@ class CLILoopsMixin:
         with self._busy_command(self._slow_command_status(cmd_original)):
             self._handle_skills_command(cmd_original)
 
+    def _handle_mail_command(self, cmd_original: str):
+        from hermes_cli.mail_ui import run_mail_cli
+
+        parts = cmd_original.split()
+        sub = parts[1].lower() if len(parts) > 1 else None
+        arg = parts[2] if len(parts) > 2 else None
+        rotate = "--rotate" in parts[2:]
+        run_mail_cli(subcommand=sub, username=arg, rotate=rotate)
+
     def _cmd_statusbar(self, cmd_original: str):
         # ``/statusbar battery|indicator [args]`` are what /battery and /indicator do.
         parts = cmd_original.split(None, 2)
@@ -1001,8 +1010,10 @@ class CLILoopsMixin:
         # empty stream): judging would say "continue" and trip the parse-failure backstop.
         # A failed turn (a refused one: its folder is gone) or a cut-off one has no answer of its own, so
         # the judge would grade the previous reply or a fragment and burn the whole budget.
-        last_response = "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
-        if not last_response.strip():
+        # A turn the model ended with no reply goes to the manager as "": it pauses the goal and says so.
+        no_reply = getattr(self, "_last_turn_no_reply", False) and mgr.is_active()
+        last_response = "" if no_reply or getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
+        if not last_response.strip() and not no_reply:
             if verify_at and not mgr.is_active():
                 _print_decision_message(mgr.abandon_blocker_verify(verify_at=verify_at))
             return

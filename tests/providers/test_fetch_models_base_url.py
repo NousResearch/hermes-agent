@@ -1,5 +1,6 @@
 """Tests for ProviderProfile.fetch_models base_url override (issue #47009)."""
 
+import gzip
 import json
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from threading import Thread
@@ -207,3 +208,44 @@ def test_profiles_without_model_listing_never_hit_the_network():
         for profile in flagged:
             assert profile.fetch_models(api_key="k", base_url=profile.base_url) is None, profile.name
     opener.assert_not_called()
+
+
+class _GzipModelHandler(BaseHTTPRequestHandler):
+    """Serves /models with a gzip-encoded body (what api.kimi.com actually does
+    when the profile's default_headers advertise ``Accept-Encoding: gzip``)."""
+
+    def do_GET(self):
+        if self.path.rstrip("/") == "/models":
+            body = gzip.compress(json.dumps({"data": [{"id": "gz-model-1"}]}).encode())
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, format, *args):
+        pass
+
+
+class TestFetchModelsContentEncoding:
+    """fetch_models must decode compressed bodies instead of silently falling
+    back to the static catalog (Kimi regression: gzip body -> decode error ->
+    stale curated list without k3.1-pro / k3.2-flash)."""
+
+    def test_gzip_body_decoded(self):
+        server = HTTPServer(("127.0.0.1", 0), _GzipModelHandler)
+        port = server.server_address[1]
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            profile = ProviderProfile(
+                name="test",
+                base_url=f"http://127.0.0.1:{port}",
+                default_headers={"Accept-Encoding": "gzip"},
+            )
+            assert profile.fetch_models(api_key="k") == ["gz-model-1"]
+        finally:
+            server.shutdown()

@@ -233,14 +233,19 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
     "kimi-coding": [
         "kimi-k3", "kimi-k2.7-code", "kimi-k2.6", "kimi-k2.5", "kimi-for-coding", "kimi-for-coding-highspeed",
         "kimi-k2-thinking", "kimi-k2-thinking-turbo", "kimi-k2-turbo-preview", "kimi-k2-0905-preview",
+        # Live on api.kimi.com/coding (unprefixed wire IDs — the coding endpoint serves k3*, not kimi-k3*).
+        "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash",
     ],
     "kimi-coding-cn": [
         "kimi-k3", "kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k2.6", "kimi-k2.5",
         "kimi-k2-thinking", "kimi-k2-turbo-preview", "kimi-k2-0905-preview",
+        # Moonshot China endpoint serves kimi-prefixed IDs.
+        "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3.2-flash",
     ],
     "stepfun": ["step-3.7-flash", "step-3.5-flash", "step-3.5-flash-2603"],
     "moonshot": [
-        "kimi-k3", "kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking", "kimi-k2-turbo-preview", "kimi-k2-0905-preview",
+        "kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3.2-flash",
+        "kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking", "kimi-k2-turbo-preview", "kimi-k2-0905-preview",
     ],
     "minimax": list(_MINIMAX_MODELS),
     "minimax-oauth": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "DeepSeek-Flash", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],

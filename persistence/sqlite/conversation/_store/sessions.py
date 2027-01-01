@@ -10,18 +10,19 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, Sequence
 from session_rules.activity import ActivityProvenance
 from persistence.sqlite._state.errors import SessionActiveWriteGuardError
-from persistence.sqlite._state.common import _shape_preview
+from persistence.sqlite._state.common import _shape_preview, casefold_sql
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
 from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND
 from persistence.conversation.search import SenderScope
+from persistence.conversation.sessions import path_text, repo_root_text, LOCAL_CHAT_PREFIX
 from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_last_message_at, _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
-    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
+    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql, _NOT_A_BARE_ONESHOT_SQL,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
@@ -84,7 +85,7 @@ def _parse_model_config(raw: Any) -> dict[str, Any]:
 
 
 def _cwd_prefix_clause(cwd_prefix: str) -> tuple[str, list[str]]:
-    prefix = cwd_prefix.rstrip("/\\") or cwd_prefix
+    prefix = path_text(cwd_prefix.rstrip("/\\") or cwd_prefix)
     # ``_``/``%`` are LIKE wildcards but ordinary path characters: unescaped, a
     # prefix also matches sibling directories. The ``=`` arm keeps the raw prefix.
     esc = _escape_like(prefix)
@@ -97,7 +98,7 @@ def _cwd_prefix_clause(cwd_prefix: str) -> tuple[str, list[str]]:
 def _workspace_key_clause(key: str) -> tuple[str, list[str]]:
     """WHERE for ``workspace_key(row) == key``: git_repo_root equals ``key``, or (rows predating
     per-session git metadata) cwd is at/under ``key``."""
-    prefix = key.rstrip("/\\") or key
+    prefix = path_text(key.rstrip("/\\") or key)
     cwd_clause, cwd_params = _cwd_prefix_clause(prefix)
     return (
         f"(s.git_repo_root = ? OR (COALESCE(s.git_repo_root, '') = '' AND {cwd_clause}))",
@@ -145,7 +146,7 @@ def _session_filter_where(
     session_key: str | None = None, exclude_sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, archived_only: bool = False, include_archived: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None, include_hidden: bool = True,
+    workspace_key: str | None = None, include_hidden: bool = True, exclude_oneshot_runs: bool = False,
 ) -> tuple[list[str], list[Any]]:
     """Shared ``sessions s`` WHERE builder so counts line up with listed rows. ``exclude_children``
     hides sub-agent runs and compression continuations but keeps branch/reset children
@@ -178,6 +179,8 @@ def _session_filter_where(
         if values:
             where.append(clause)
             params.extend(values)
+    if exclude_oneshot_runs:
+        where.append(_NOT_A_BARE_ONESHOT_SQL)
     if archived_only:
         where.append("s.archived = 1")
     elif not include_archived:
@@ -385,16 +388,25 @@ class _HasDbPath(Protocol):
 def _own_profile_name(holder: _HasDbPath) -> Optional[str]:
     """The profile owning THIS store, from ``db_path`` alone (``<root>/state.db`` → default,
     ``<root>/profiles/<name>/state.db`` → name): a gateway serving a NON-launch profile opens that
-    profile's store. None outside the profile tree — NULL beats a fabricated owner."""
+    profile's store. None outside the profile tree — NULL beats a fabricated owner. A shared holder has the
+    resolved path, so for a ``state.db`` linked to another disk the owner is the one profile holding that link."""
     try:
         from hermes_constants import PROFILE_ID_RE, get_default_hermes_root
         root = get_default_hermes_root().resolve()
-        parent = Path(holder.db_path).resolve().parent
-        if parent == root:
-            return "default"
-        is_profile_dir = parent.parent == root / "profiles"
-        if is_profile_dir and PROFILE_ID_RE.fullmatch(parent.name):
-            return parent.name
+        path = Path(holder.db_path)
+        target = path.resolve()
+
+        def named(folder: Path) -> Optional[str]:
+            if folder == root:
+                return "default"
+            return folder.name if folder.parent == root / "profiles" and PROFILE_ID_RE.fullmatch(folder.name) else None
+        if owner := named(path.parent.resolve()) or named(target.parent):
+            return owner
+        links = [link for link in (root / "state.db", *(root / "profiles").glob("*/state.db"))
+                 if link.is_symlink() and link.resolve() == target]
+        links = [link for link in links if link.parent / link.readlink() not in links]  # a link to an owner's own link
+        if len(links) == 1:
+            return named(links[0].parent)
     except Exception:  # health: allow BLE001 -- an underivable profile is None
         logger.debug("own-profile derivation failed", exc_info=True)
     return None
@@ -583,7 +595,8 @@ def update_session_cwd(
     if not session_id or not cwd:
         return None
     branch = (git_branch or "").strip()
-    repo_root = (git_repo_root or "").strip()
+    repo_root = repo_root_text(cwd, git_repo_root)
+    cwd = path_text(cwd)
     def _do(conn):
         current = conn.execute("SELECT cwd FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if current is None:
@@ -616,7 +629,8 @@ def publish_session_git_metadata(
         return False
     fields = [
         (col, val) for col, val in (
-            ("git_branch", (git_branch or "").strip()), ("git_repo_root", (git_repo_root or "").strip()),
+            ("git_branch", (git_branch or "").strip()),
+            ("git_repo_root", repo_root_text(cwd, git_repo_root)),
         ) if val
     ]
     if not fields:
@@ -624,7 +638,7 @@ def publish_session_git_metadata(
     return holder._write_rowcount(
         f"UPDATE sessions SET {', '.join(f'{col} = ?' for col, _ in fields)} "
         "WHERE id = ? AND cwd = ? AND git_metadata_generation = ?",
-        [val for _, val in fields] + [session_id, cwd, generation],
+        [val for _, val in fields] + [session_id, path_text(cwd), generation],
     ) == 1
 
 
@@ -1094,16 +1108,19 @@ def _chain_search_where(where_sql: str, id_needle: str, search_needle: str) -> t
         )
         params.append(like(id_needle))
     if search_needle:
-        compact_needle = re.sub(r"[\W_]+", "", search_needle)
+        # Titles compare casefolded in any script; ids stay on LOWER(), which folds ASCII only.
+        title_sql = casefold_sql("COALESCE(cs.title, '')")
+        # Stripped before folding: casefold() can split a letter into marks the strip would drop.
+        compact_needle = re.sub(r"[\W_]+", "", search_needle).casefold()
         search_clause = (
             "EXISTS (SELECT 1 FROM chain cq JOIN sessions cs ON cs.id = cq.cur_id"
-            " WHERE cq.root_id = s.id AND (LOWER(COALESCE(cs.title, '')) LIKE ? ESCAPE '\\'"
+            f" WHERE cq.root_id = s.id AND ({title_sql} LIKE ? ESCAPE '\\'"
             " OR LOWER(cq.cur_id) LIKE ? ESCAPE '\\'"
         )
-        params.extend([like(search_needle)] * 2)
+        params.extend([like(search_needle.casefold()), like(search_needle.lower())])
         if compact_needle:
             search_clause += (
-                " OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(COALESCE(cs.title, '')),"
+                f" OR REPLACE(REPLACE(REPLACE(REPLACE({title_sql},"
                 " '-', ''), '_', ''), '.', ''), ' ', '') LIKE ? ESCAPE '\\'"
             )
             params.append(like(compact_needle))
@@ -1311,7 +1328,7 @@ def list_sessions_rich(
     id_query: str | None = None, search_query: str | None = None, compact_rows: bool = False,
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None, include_preview: bool = True,
+    workspace_key: str | None = None, include_preview: bool = True, exclude_oneshot_runs: bool = False,
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1325,6 +1342,7 @@ def list_sessions_rich(
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, workspace_key=workspace_key, include_hidden=include_hidden,
+        exclude_oneshot_runs=exclude_oneshot_runs,
     )
     heads = {}
     from persistence.sqlite.conversation._store.local import exclude_superseded_segments
@@ -1364,7 +1382,7 @@ def list_sessions_rich(
         # every page: ~12s of a 13s list on a 25k-session store where 1 row had
         # a child, at LIMIT 1 or 200.
         id_needle = (id_query or "").strip().lower()
-        search_needle = (search_query or "").strip().lower()
+        search_needle = (search_query or "").strip()
         seed_where = where_sql if (id_needle or search_needle) else _where_sql(where_clauses + [
             "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
         outer_where, id_params = _chain_search_where(where_sql, id_needle, search_needle)
@@ -1437,6 +1455,7 @@ def list_sessions_rich(
             min_message_count=min_message_count, archived_only=False, include_archived=True,
             include_subagents=include_subagents, local_created_sources=local_created_sources,
             workspace_key=workspace_key, include_hidden=include_hidden or archived_only,
+            exclude_oneshot_runs=exclude_oneshot_runs,
         )
         if heads:
             exclude_superseded_segments(holder, pinned_clauses, pinned_params)
@@ -1607,7 +1626,7 @@ def session_count(
     holder: StoreHolder, source: str | None = None, sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, include_archived: bool = False, archived_only: bool = False,
     exclude_children: bool = False, exclude_sources: list[str] | None = None, include_subagents: bool = False,
-    local_created_sources: Sequence[str] | None = None, include_hidden: bool = True,
+    local_created_sources: Sequence[str] | None = None, include_hidden: bool = True, exclude_oneshot_runs: bool = False,
 ) -> int:
     """Count sessions with list_sessions_rich's filters so a paired "load more" total matches."""
     where_clauses, params = _session_filter_where(
@@ -1615,6 +1634,7 @@ def session_count(
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, include_hidden=include_hidden,
+        exclude_oneshot_runs=exclude_oneshot_runs,
     )
     if exclude_children:
         from persistence.sqlite.conversation._store.local import exclude_superseded_segments

@@ -1,8 +1,10 @@
 """Hypothesis properties of the typed ``CompactionPolicy`` and the pure ``plan_compaction_cut`` seam (no mocks).
 
 The planner is a function of the transcript snapshot, the policy and a per-row price. These properties pin
-its index bounds, the protected head and tail, tool-group integrity and determinism, and prove it cuts exactly
-where the production ``ContextCompressor`` cuts for the same snapshot and its own policy.
+its index bounds, the protected head and tail, tool-group integrity and determinism, and prove it is the one cut
+the production ``ContextCompressor`` makes: ``_find_tail_cut_by_tokens`` returns the planner's ``tail_start`` for
+the same snapshot and its own policy, lean or legacy, with a budget override, a split-turn veto, N protected user
+turns, unread delegation results and post-compaction handoff rows.
 """
 
 from __future__ import annotations
@@ -15,9 +17,10 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from agent.compaction.attempt import tail_cut_pricer
-from agent.compaction.context_compressor import ContextCompressor
-from agent.compaction.cut_plan import find_last_user_idx
+from agent.compaction import assembly
+from agent.compaction._cut_planner import _unread_results_cut, is_delegation_result
+from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
+from agent.compaction.cut_plan import find_last_user_idx, real_user_indices_desc
 from agent.compaction.policy import (
     MAX_TAIL_MESSAGE_FLOOR,
     CompactionPolicy,
@@ -58,12 +61,27 @@ _BLOCKS = {
 }
 
 
-@st.composite
-def _transcripts(draw: st.DrawFn) -> list[dict[str, Any]]:
-    msgs: list[dict[str, Any]] = [{"role": "system", "content": "sys"}] if draw(st.booleans()) else []
-    for i in range(draw(st.integers(min_value=0, max_value=18))):
-        msgs.extend(_BLOCKS[draw(st.sampled_from(sorted(_BLOCKS)))](draw, i))
-    return msgs
+# Rows a compacted or delegating session carries: an in-transcript handoff and async subagent results.
+_RICH_BLOCKS = {
+    **_BLOCKS,
+    "handoff": lambda draw, i: [{"role": "user", "content": f"{SUMMARY_PREFIX}\nEarlier turns {i} summarized."}],
+    "delegation_result": lambda draw, i: [
+        {"role": "user", "content": _text(draw, i), "display_kind": "async_delegation_complete"}],
+}
+
+
+def _blocks(blocks: dict[str, Any]):
+    @st.composite
+    def transcripts(draw: st.DrawFn) -> list[dict[str, Any]]:
+        msgs: list[dict[str, Any]] = [{"role": "system", "content": "sys"}] if draw(st.booleans()) else []
+        for i in range(draw(st.integers(min_value=0, max_value=18))):
+            msgs.extend(blocks[draw(st.sampled_from(sorted(blocks)))](draw, i))
+        return msgs
+    return transcripts
+
+
+_transcripts = _blocks(_BLOCKS)
+_rich_transcripts = _blocks(_RICH_BLOCKS)
 
 
 @st.composite
@@ -206,11 +224,11 @@ def test_plan_is_deterministic_and_reads_the_snapshot_only(
 
 # --------------------------------------------------------------------------- production parity
 
-def _compressor(policy: CompactionPolicy) -> ContextCompressor:
+def _compressor(policy: CompactionPolicy, **kwargs: Any) -> ContextCompressor:
     return ContextCompressor(
         model="test-model", config_context_length=policy.context_length, quiet_mode=True,
         protect_first_n=policy.protect_first_n, protect_last_n=policy.protect_last_n,
-        threshold_tokens_cap=policy.threshold,
+        threshold_tokens_cap=policy.threshold, **kwargs,
     )
 
 
@@ -259,7 +277,7 @@ def test_plan_cuts_where_the_production_compressor_cuts(
     compressor.compression_count = int(compacted_before)  # protect_first_n decays after the first compaction
     head_end = compressor._align_boundary_forward(messages, compressor._protect_head_size(messages))
     fact = plan_compaction_cut(
-        messages, compressor.policy, price=tail_cut_pricer(compressor, messages, head_end),
+        messages, compressor.policy, price=compressor._tail_row_pricer(messages),
         protect_first_n=compressor._effective_protect_first_n(messages), lean=compressor.tail_mode == "lean",
     )
     assert fact.head_end == min(head_end, len(messages))
@@ -277,10 +295,99 @@ def test_lean_share_of_a_small_trigger_bounds_the_optional_tail(lean: bool) -> N
     )
     live = compressor.policy
     head_end = plan_head_end(messages, live.protect_first_n)
-    price = tail_cut_pricer(compressor, messages, head_end)
+    price = compressor._tail_row_pricer(messages)
     fact = plan_compaction_cut(messages, live, price=price, lean=lean)
     assert fact.tail_start == compressor._find_tail_cut_by_tokens(messages, head_end)
     kept = sum(map(price, range(fact.tail_start, len(messages))))
     assert kept <= (live.threshold // 2 if lean else live.soft_ceiling)
     if lean:  # the soft ceiling alone would keep more rows than the lean share allows
         assert plan_compaction_cut(messages, live, price=price, lean=False).tail_start < fact.tail_start
+
+
+@given(
+    messages=_rich_transcripts(), policy=_policies(), tail_mode=st.sampled_from(["lean", "legacy"]),
+    n_users=st.integers(1, 4), compacted_before=st.booleans(), allow_split=st.booleans(),
+    budget=st.sampled_from([None, 0, 60, 2_000, 20_000]),
+)
+@_PARITY_SETTINGS
+def test_production_tail_cut_is_the_planner_cut(
+    messages: list[dict[str, Any]], policy: CompactionPolicy, tail_mode: str, n_users: int,
+    compacted_before: bool, allow_split: bool, budget: int | None,
+) -> None:
+    """Every knob ``_find_tail_cut_by_tokens`` has maps onto one ``plan_compaction_cut`` call: the planner is the
+    only cut, including N protected user turns, unread delegation results and post-compaction handoffs."""
+    compressor = _compressor(policy, tail_mode=tail_mode, min_tail_user_messages=n_users)
+    compressor.compression_count = int(compacted_before)
+    head_end = compressor._align_boundary_forward(messages, compressor._protect_head_size(messages))
+    live = compressor.policy if budget is None else dataclasses.replace(compressor.policy, tail_budget=budget)
+    fact = plan_compaction_cut(
+        messages, live, price=compressor._tail_row_pricer(messages), head_end=head_end,
+        lean=budget is None and tail_mode == "lean", allow_split_turn=allow_split, min_tail_user_messages=n_users,
+    )
+    assert compressor._find_tail_cut_by_tokens(messages, head_end, budget, allow_split_turn=allow_split) == fact.tail_start
+    assert fact.head_end == min(head_end, len(messages))
+    for group in _tool_groups(messages):  # no anchor or floor may split an assistant(tool_calls) from its results
+        assert not (group.start < fact.tail_start < group.stop), (fact.tail_start, group)
+
+
+@given(messages=_rich_transcripts(), policy=_policies(), head_end=st.integers(0, 40))
+@_PARITY_SETTINGS
+def test_any_head_end_cuts_where_production_cuts(
+    messages: list[dict[str, Any]], policy: CompactionPolicy, head_end: int,
+) -> None:
+    """Callers hand ``_find_tail_cut_by_tokens`` arbitrary heads (0 under a system prompt, past the end)."""
+    compressor = _compressor(policy)
+    fact = plan_compaction_cut(messages, compressor.policy, price=compressor._tail_row_pricer(messages), head_end=head_end)
+    assert compressor._find_tail_cut_by_tokens(messages, head_end) == fact.tail_start
+    assert fact.tail_start == len(messages) if head_end >= len(messages) else fact.tail_start > head_end
+
+
+@given(messages=_transcripts(), policy=_policies(), n_users=st.integers(2, 5))
+@_SETTINGS
+def test_n_protected_user_turns_stay_verbatim(
+    messages: list[dict[str, Any]], policy: CompactionPolicy, n_users: int,
+) -> None:
+    """The N-user promise outranks the budget and the split: the Nth newest real user turn past the head is kept."""
+    fact = plan_compaction_cut(messages, policy, price=_price(messages), min_tail_user_messages=n_users)
+    users = real_user_indices_desc(messages, fact.head_end)
+    if users and (nth := users[min(n_users, len(users)) - 1]) > fact.head_end:
+        assert fact.tail_start <= nth
+    single = plan_compaction_cut(messages, policy, price=_price(messages))
+    assert fact.tail_start <= single.tail_start  # more protected turns only ever grow the tail
+
+
+@given(messages=_rich_transcripts(), cut=st.integers(0, 60), budget=st.integers(0, 40_000))
+@_SETTINGS
+def test_unread_delegation_results_only_grow_the_tail_within_budget(
+    messages: list[dict[str, Any]], cut: int, budget: int,
+) -> None:
+    """Async results after the model's last turn pull the cut back onto the oldest one whose tail fits *budget*;
+    the cut never moves forward and never lands anywhere but an unread result row."""
+    cut = min(cut, len(messages))
+    price = _price(messages)
+    kept = _unread_results_cut(messages, 0, cut, price, budget)
+    assert kept <= cut
+    if kept < cut:
+        last_asst = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=-1)
+        assert kept > last_asst and is_delegation_result(messages[kept])
+        assert sum(map(price, range(kept, len(messages)))) <= budget
+
+
+def test_find_tail_cut_by_tokens_only_forwards_to_the_planner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production owns no cut math: whatever the planner returns is the cut."""
+    calls: list[dict[str, Any]] = []
+
+    def planner(messages: Any, policy: CompactionPolicy, **kwargs: Any) -> CutPlanFact:
+        calls.append({"policy": policy, **kwargs})
+        return CutPlanFact(n_messages=len(messages), head_end=kwargs["head_end"], tail_start=len(messages) - 1)
+
+    monkeypatch.setattr(assembly, "plan_compaction_cut", planner)
+    compressor = ContextCompressor(
+        model="test-model", config_context_length=256_000, quiet_mode=True, min_tail_user_messages=3, tail_mode="legacy",
+    )
+    messages = [{"role": "user", "content": f"u{i}"} for i in range(6)]
+    assert compressor._find_tail_cut_by_tokens(messages, 1, 500, allow_split_turn=False) == 5
+    (call,) = calls
+    assert call["policy"] == dataclasses.replace(compressor.policy, tail_budget=500)
+    assert (call["head_end"], call["lean"], call["allow_split_turn"], call["min_tail_user_messages"]) == (1, False, False, 3)
+

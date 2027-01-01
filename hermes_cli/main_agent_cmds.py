@@ -49,8 +49,10 @@ def _cmd_memory_reset(args):
             print("  Cancelled.\n")
             return
 
+    from tools.memory_tool_store import store_file_lock
     for f, desc in existing:
-        (mem_dir / f).unlink()
+        with store_file_lock(mem_dir / f):
+            (mem_dir / f).unlink(missing_ok=True)
         print(f"  ✓ Deleted {f} ({desc})")
 
     print("\n  Memory reset complete. New sessions will start with a blank slate.")

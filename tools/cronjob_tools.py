@@ -70,6 +70,7 @@ from cron.job_args import (
     _validate_cron_script_path)
 from cron.inbox import default_deliver as _inbox_default_deliver
 from cron.inbox import script_job_error as _inbox_script_job_error
+from gateway.early_attach import still_connecting
 from cron import scheduler_preflight, scheduler_provider
 from agent.subagents.config import _get_max_async_children
 from tools.registry import registry, tool_error
@@ -107,6 +108,13 @@ def _relay_fronted_delivery_platforms(job: dict[str, Any]) -> set:
     except Exception:
         return set()
     return {t.get("platform") for t in targets if t.get("platform")} & fronted
+
+
+def _needs_a_bot(job: dict[str, Any]) -> bool:
+    """Whether a run's result goes to a chat platform (not only to local chats, rooms and the Inbox)."""
+    from cron.scheduler_delivery import BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox, _resolve_delivery_targets  # health: allow PLC0415 -- the scheduler is heavy; only a run during the logins needs it
+    return any(target["platform"] not in ("local", BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM)
+               for target in _resolve_delivery_targets(job))
 
 
 def _api_server_base_url() -> str:
@@ -872,6 +880,8 @@ def _action_run(job: dict[str, Any], a: dict[str, Any]) -> str:
         scan_error = _scan_cron_prompt(extra_prompt)
         if scan_error:
             return tool_error(scan_error, success=False)
+    if (waiting := still_connecting()) and _needs_a_bot(job):
+        return tool_error(waiting, success=False)
     # Primary-routed satellite delivery has no sender outside the gateway: hand the run to its ticker.
     handed_off = _hand_off_primary_routed_run(job, extra_prompt=extra_prompt)
     if handed_off is not None:

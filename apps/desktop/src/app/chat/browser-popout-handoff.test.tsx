@@ -75,6 +75,19 @@ async function expectGuestWithUrl(rendered: ReturnType<typeof render>, url: stri
   expect((rendered.container.querySelector('input') as HTMLInputElement | null)?.value).toContain('127.0.0.1')
 }
 
+it('pops in by a close that main can hold for unsaved text', async () => {
+  const close = vi.fn()
+  vi.stubGlobal('hermesDesktop', { windowControls: { close } })
+  const url = 'http://127.0.0.1:5173/form'
+  window.localStorage.setItem(TABS_KEY, JSON.stringify({ '': [tabRow('url:form', url)] }))
+
+  const rendered = await renderFreshPopout('url:form')
+  await expectGuestWithUrl(rendered, url)
+  act(() => (rendered.container.querySelector('[aria-label="Pop in"]') as HTMLElement).click())
+  expect(close).toHaveBeenCalledOnce()
+  vi.unstubAllGlobals()
+})
+
 describe('browser pop-out content handoff', () => {
   it('hands the persisted tab URL to a guest (pre-scoping single-array storage)', async () => {
     const id = 'url:browser-legacy-1'

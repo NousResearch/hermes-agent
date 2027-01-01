@@ -3,8 +3,11 @@ import { useEffect, useRef, useState } from 'react'
 
 import { hostHas } from '@/lib/host-capabilities'
 import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
+import { isWindowsPlatform } from '@/lib/platform'
+import { openVoiceMicrophone } from '@/lib/voice-input-device'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
-import { createSharedMic, type SharedMic } from '@/lib/voice-shared-mic'
+import { createSharedMic, SHARED_MIC_AUDIO, type SharedMic } from '@/lib/voice-shared-mic'
+import { SOUND_GAP_MS, SOUND_LEVEL } from '@/lib/voice-silent-take'
 import { openUncancelled } from '@/lib/voice-talk-over'
 
 type BrowserAudioContext = typeof AudioContext
@@ -46,10 +49,13 @@ export interface MicRecording {
   /** Epoch ms the level meter first heard speech; absent when it never did
    *  (or the meter failed first). */
   speechStartedAt?: number
+  /** How long the level meter heard any sound (short pauses included); absent when it failed. */
+  soundMs?: number
 }
 
 export interface MicRecorderErrorCopy {
   microphoneAccessDenied: string
+  microphoneBlockedByWindows: string
   microphoneConstraintsUnsupported: string
   microphoneInUse: string
   microphoneNeedsHttps: string
@@ -79,37 +85,36 @@ function unsupportedMicrophone(copy: MicRecorderErrorCopy): string {
  *  copy, and anything else keeps its own message (non-mic failures must not be
  *  mislabeled as microphone problems). */
 export function micError(error: unknown, copy: MicRecorderErrorCopy): Error {
-  const name = error instanceof DOMException ? error.name : ''
+  if (error instanceof DOMException) {
+    // `cause` carries the browser's own name and message into desktop.log.
+    return new Error(micErrorCopy(error, copy), { cause: error })
+  }
 
+  return error instanceof Error ? error : new Error(copy.microphoneStartFailed)
+}
+
+function micErrorCopy({ message, name }: DOMException, copy: MicRecorderErrorCopy): string {
   if (name === 'NotAllowedError' || name === 'SecurityError') {
-    return new Error(copy.microphonePermissionDenied)
+    // Chromium's wording when Windows itself refused the device; a refusal by the app
+    // reads "Permission denied". In a browser tab, Windows names the browser, not Hermes.
+    return message === 'Permission denied by system' && isWindowsPlatform() && !hostHas('webappCopy')
+      ? copy.microphoneBlockedByWindows
+      : copy.microphonePermissionDenied
   }
 
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-    return new Error(copy.noMicrophone)
+    return copy.noMicrophone
   }
 
   if (name === 'NotReadableError' || name === 'TrackStartError') {
-    return new Error(copy.microphoneInUse)
+    return copy.microphoneInUse
   }
 
   if (name === 'OverconstrainedError') {
-    return new Error(copy.microphoneConstraintsUnsupported)
+    return copy.microphoneConstraintsUnsupported
   }
 
-  if (name === 'NotSupportedError') {
-    return new Error(unsupportedMicrophone(copy))
-  }
-
-  if (error instanceof DOMException) {
-    return new Error(copy.microphoneStartFailed)
-  }
-
-  if (error instanceof Error) {
-    return error
-  }
-
-  return new Error(copy.microphoneStartFailed)
+  return name === 'NotSupportedError' ? unsupportedMicrophone(copy) : copy.microphoneStartFailed
 }
 
 function createMicRecorder(stream: MediaStream, mimeType: string, copy: MicRecorderErrorCopy, owned: boolean) {
@@ -155,9 +160,7 @@ export async function openSharedMic(
   let stream: MediaStream
 
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true }
-    })
+    stream = await openVoiceMicrophone(SHARED_MIC_AUDIO)
   } catch (error) {
     checkCurrent()
     throw micError(error, copy)
@@ -243,6 +246,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
   const startedAtRef = useRef(0)
   const heardSpeechRef = useRef(false)
   const speechStartedAtRef = useRef<number | undefined>(undefined)
+  const soundRef = useRef<{ lastAt: null | number; ms: number }>({ lastAt: null, ms: 0 })
   const meterFailedRef = useRef(false)
   const silenceTriggeredRef = useRef(false)
   const silenceStartedAtRef = useRef<number | null>(null)
@@ -283,7 +287,10 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     silenceTriggeredRef.current = false
   }
 
-  useEffect(() => () => cleanup(), [])
+  // A take being stopped for its owner (stop() is waiting) still reaches onstop, which cleans up.
+  const unmountRef = useRef(cleanup)
+  unmountRef.current = () => void (stopResolverRef.current ?? cleanup())
+  useEffect(() => () => unmountRef.current(), [])
 
   /** Speech/silence tracking for one take's level frames. `isLive` fences a
    *  replaced meter; `meterStartedAt` anchors the idle (no speech) timer. */
@@ -299,6 +306,13 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       }
 
       options.onLevel?.(normalized)
+
+      if (normalized >= SOUND_LEVEL) {
+        const sound = soundRef.current
+        const gap = now - (sound.lastAt ?? now)
+        sound.ms += gap <= SOUND_GAP_MS ? gap : 0
+        sound.lastAt = now
+      }
 
       if (!isLive()) {
         return
@@ -379,11 +393,22 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     const offLevel = mic.onLevel(levelHandler(options, live, () => startedAt))
     const offPcm = options.onPcm ? mic.onPcm(options.onPcm) : () => undefined
     const offFailure = mic.onFailure(failMeter)
+    const recorder = recorderRef.current
+
+    // The conversation moved to another microphone: a recorder cannot follow, so its take ends here,
+    // kept, as when the OS ends the capture.
+    const offSwitch = mic.onSwitch(() => {
+      if (recorder && recorder.state !== 'inactive') {
+        captureStoppingRef.current = true
+        recorder.stop()
+      }
+    })
 
     sharedUnsubscribeRef.current = () => {
       offLevel()
       offPcm()
       offFailure()
+      offSwitch()
     }
     stopMeterRef.current = offLevel
 
@@ -467,9 +492,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     let stream: MediaStream
 
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true }
-      })
+      stream = await openVoiceMicrophone({ echoCancellation: true, noiseSuppression: true })
     } catch (error) {
       checkCurrent()
       throw micError(error, copy)
@@ -516,6 +539,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     })
     heardSpeechRef.current = false
     speechStartedAtRef.current = undefined
+    soundRef.current = { lastAt: null, ms: 0 }
     meterFailedRef.current = false
     silenceTriggeredRef.current = false
     silenceStartedAtRef.current = null
@@ -538,6 +562,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       const heardSpeech = heardSpeechRef.current
       const meterFailed = meterFailedRef.current
       const speechStartedAt = speechStartedAtRef.current
+      const soundMs = meterFailed ? undefined : soundRef.current.ms
 
       chunksRef.current = []
       cleanup()
@@ -546,7 +571,14 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       stopResolverRef.current = null
 
       const take = chunks.length
-        ? { audio: new Blob(chunks, { type: recordingType }), durationMs, heardSpeech, meterFailed, speechStartedAt }
+        ? {
+            audio: new Blob(chunks, { type: recordingType }),
+            durationMs,
+            heardSpeech,
+            meterFailed,
+            soundMs,
+            speechStartedAt
+          }
         : null
 
       if (resolver) {

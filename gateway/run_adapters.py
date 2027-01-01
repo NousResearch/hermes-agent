@@ -35,6 +35,7 @@ from gateway.run_adapters_recovery import (
     _adapter_unavailable_message,
     discount_suspended_wait,
 )
+from gateway.run_first_login import after_first_login, holds_handoff
 from gateway.run_shutdown import _log_suppressed
 from gateway.session import SessionSource
 from hermes_cli.env_loader import resolve_home_dotenv
@@ -557,6 +558,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         → running), re-bind the home channel to the CLI session_id, dispatch a synthetic event, mark
         ``completed``/``failed``."""
         from gateway.run import _async_profile_runtime_scope, _reclaim_stale, _resolve_handoff_watch_scopes
+        from gateway.early_attach import answers_first
         from gateway.run_idle_gates import profile_has_pending_handoff, scopes_with_work
         await asyncio.sleep(5)  # let platforms connect before dispatching through them
         # Does _process_handoff accept the profile argument? Test stand-ins bind a one-arg callable.
@@ -593,7 +595,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             pending = await store.aio.coordination.list_pending_handoffs()
             for handoff in pending:
                 session_id = handoff.session_id
-                if not session_id or session_id in inflight:
+                if not session_id or session_id in inflight or holds_handoff(self, profile_name, handoff):
+                    continue
+                if answers_first(self, session_id):
                     continue
                 if not await store.aio.coordination.claim_handoff(session_id=session_id):
                     # Another tick or another gateway already claimed it.
@@ -930,6 +934,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             recover_api_turns(adapter)
         self._sync_voice_mode_state_to_adapter(adapter)
         self._bind_voice_input_callback(adapter)
+        after_first_login(self, None, platform, adapter)
 
     async def _install_reconnected_adapter(self, platform, adapter) -> None:
         """Publish a freshly reconnected primary adapter and replay what it missed while down."""
@@ -1454,6 +1459,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         for claim in item.non_none_claims:
             claimed[claim] = profile_name
         logger.info("✓ %s connected (profile: %s)", platform.value, profile_name)
+        after_first_login(self, profile_name, platform, adapter)
         return 1
 
     async def _start_one_profile_adapters(

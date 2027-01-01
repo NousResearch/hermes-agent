@@ -228,19 +228,8 @@ def _pending_reaction_notes(session: dict) -> str:
     except Exception:
         logger.debug("Failed to read pending reactions", exc_info=True)
         return ""
-    notes = []
-    for entry in pending or ():
-        snippet = (entry.text or "").strip().replace("\n", " ")
-        if len(snippet) > 120:
-            snippet = snippet[:120] + "…"
-        emoji = entry.emoji or ""
-        whose = "their own" if entry.role == "user" else "your"
-        if snippet:
-            notes.append(f'[The user reacted {emoji} to {whose} message: "{snippet}"]')
-        else:
-            # Attachment-only / tool-call-only rows: no quote beats an empty quote.
-            notes.append(f"[The user reacted {emoji} to {whose} earlier message]")
-    return "\n".join(notes)
+    from gateway.reaction_notes import reaction_notes_text
+    return reaction_notes_text(pending)
 
 
 # ── prompt.submit pieces ────────────────────────────────────────────────────
@@ -786,7 +775,7 @@ def _run_after_agent_ready(
             error_surface=session.get("agent_error_surface") or {"layer": "runtime", "code": "agent_init_failed", "retryable": True})
         settled = _settle_unstarted_turn(sid, session, claim, error=message)  # ty: ignore[unresolved-reference]  # server globals
         _emit("session.info", sid, _session_info(session.get("agent"), session))
-        if settled and claim is not None and claim.reason is not None:  # a Stop while this failure settled
+        if settled:  # a message sent while this failure settled was queued behind it, and no other turn follows
             _drain_after_stop(rid, sid, session)
         return
     if abandoned:
@@ -1009,6 +998,10 @@ def _(rid, params: dict) -> dict:
         # A rewind replays what the transcript shows: re-expand a skill invocation or
         # `/work fix it` sends nine literal chars.
         text = _expand_skill_invocation_for_replay(text, str(session.get("session_key") or ""))
+        from session_rules.typed_ask import job_prompt_replay  # bodies run on server.py's globals
+        row_id = params.get("truncate_before_row_id")
+        text = job_prompt_replay(text, next((m for m in list(session.get("history") or ())
+                                             if row_id is not None and _message_row_id(m) == row_id), None))
     turn_isolation = _session_uses_compute_host(session, _load_dashboard_process_isolation_config())
     if internal_hosted_submit and turn_isolation:
         return _err(rid, 4121, "hosted room turns do not support isolated compute workers yet")
@@ -1424,7 +1417,7 @@ def _(rid, params: dict) -> dict:
                 # all of them for the gateway's life (#50197).
                 with contextlib.suppress(Exception):
                     agent.close()
-        return _final_response_text(result)
+        return _background_answer(result)
 
     return _spawn_side_agent(rid, session, task_id, parent, "background.complete", body)
 
@@ -1696,6 +1689,14 @@ def _final_response_text(result) -> str:
     return (result.get("final_response", str(result)) if isinstance(result, dict) else str(result))
 
 
+def _background_answer(result) -> dict:
+    """``background.complete``'s fields for a finished ``/bg`` run, shared with the gateway's transport.
+    ``silent`` marks an answer the task tagged as not for the chat; its own session keeps the text."""
+    from gateway.response_filters import is_silent_task_result
+    text = str(_final_response_text(result) or "")
+    return {"text": text, **({"silent": True} if is_silent_task_result(result, text) else {})}
+
+
 def _preview_restart_prompt(url: str, cwd: str, context: str, has_history: bool) -> str:
     """The hidden restart agent's task, shared by this transport and the gateway's
     (``gateway/session_tui_side.py``) so the two cannot drift."""
@@ -1740,8 +1741,9 @@ def _spawn_side_agent(
         # the task_id and tear down the very server the restart just started.
         try:
             with _session_profile_runtime_scope(session):
-                text = body()
-            _emit(event, parent, {"task_id": task_id, **extra, "text": text})
+                answer = body()
+            fields = answer if isinstance(answer, dict) else {"text": answer}
+            _emit(event, parent, {"task_id": task_id, **extra, **fields})
         except Exception as e:
             _emit(event, parent, {"task_id": task_id, **extra, "text": f"error: {e}"})
         finally:

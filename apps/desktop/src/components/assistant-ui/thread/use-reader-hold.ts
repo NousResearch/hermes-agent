@@ -74,7 +74,7 @@ export function useReaderHold(
 }
 
 /**
- * A reader who opens a "Worked for" line at the end of the chat reads down from it. Following the grown
+ * A reader who opens a "Worked for" line or a long command answer at the end of the chat reads down from it. Following the grown
  * bottom would scroll the line they pressed out of view, so the view holds, and lets go again when the
  * line leaves it at the end (it was closed, or its rows fit), or when `foldHoldIsOver`.
  */
@@ -106,7 +106,7 @@ function useFoldHold(
 }
 
 /**
- * Whether no "Worked for" line is open any more and the transcript is no taller than before the hold. A page
+ * Whether no "Worked for" line or long command answer is open any more and the transcript is no taller than before the hold. A page
  * re-read while a line is open can leave the view short of the end after that, though the reader never moved.
  * Anything new below makes it taller, and the view stays where the reader is. At another width the text wraps
  * again and the heights no longer compare, so the view stays then too, as it does beside a line still open.
@@ -116,7 +116,9 @@ export function foldHoldIsOver({ fold }: ReaderHold, scroller: HTMLElement, tran
     fold !== undefined &&
     scroller.clientWidth === fold.width &&
     transcriptHeight <= fold.height + threadScrollEndTolerance() &&
-    !scroller.querySelector('[data-slot="aui_turn-work-summary"] [aria-expanded="true"]')
+    !scroller.querySelector(
+      '[data-slot="aui_turn-work-summary"] [aria-expanded="true"], [data-slot="aui_command-output"][data-opened]'
+    )
   )
 }
 

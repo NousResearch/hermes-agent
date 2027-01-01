@@ -603,6 +603,18 @@ See [`SpeechSettings`](./services.md#speech-settings).
 
 Transcribe with the profile's selected provider and the host's file and upload checks.
 
+`Transcript.language` is a two-letter ISO 639-1 code (`en`), or the three-letter ISO 639-3 code
+of a language without one (`yue`), whichever provider answered. Region and script are dropped:
+Brazilian Portuguese is `pt`. `Transcript.language_probability` is there only when the provider
+detected the language itself, not when the user set one.
+
+TinyASR, faster-whisper and ElevenLabs Scribe report both. For a short clip TinyASR chooses, and
+rates its choice, among the languages this user is known to speak. xAI, Gemini and OpenAI's
+`gpt-transcribe` report the language only; Gemini and `gpt-transcribe` leave it out when they
+heard several. Other built-in providers and command providers report neither. A transcription
+plugin can report both. A recording split for upload has a language when all its parts agree,
+and no probability.
+
 ```python
 MediaService.transcribe(path: str, *, model: str | None = None) -> Transcript
 ```
@@ -623,8 +635,12 @@ See [`Transcript`](./services.md#transcript).
 
 Speak with the configured backend. A long reply can produce several files.
 
+`previous_text` is what was said just before, so the tone carries over when a plugin speaks an
+answer sentence by sentence. It is a hint and is never spoken. ElevenLabs uses it, except on its
+Eleven v3 models; every other provider ignores it.
+
 ```python
-MediaService.synthesize(text: str) -> SpeechAudio
+MediaService.synthesize(text: str, *, previous_text: str | None = None) -> SpeechAudio
 ```
 
 See [`SpeechAudio`](./services.md#speech-audio).
@@ -634,10 +650,10 @@ See [`SpeechAudio`](./services.md#speech-audio).
 Send mono signed PCM16 chunks and their sample rate to a synchronous receiver.
 
 Return anything but `True` from the receiver to stop after that chunk. The result is
-`False` when no audio was delivered.
+`False` when no audio was delivered. `previous_text` works as in `synthesize`.
 
 ```python
-MediaService.stream_pcm(text: str, receive: Callable[[bytes, int], bool]) -> bool
+MediaService.stream_pcm(text: str, receive: Callable[[bytes, int], bool], *, previous_text: str | None = None) -> bool
 ```
 
 ### MediaService.cache [#media-service-cache]
@@ -722,6 +738,18 @@ Not created. Hermes' own Sign in adds pooled accounts in folders inside it.
 ModelServices.login_dir: Path
 ```
 
+### ModelServices.inherited_login_dir [#model-services-inherited-login-dir]
+
+This package's `login_dir` in the default profile, while the serving profile inherits its logins.
+
+`None` in the default profile and with `auth.inherit_default_logins: false`. Refreshing an inherited
+login may need files kept there. Not created. Raises `PermissionError` unless the package is bundled or
+an official or verified catalog install at the reviewed pin.
+
+```python
+ModelServices.inherited_login_dir: Path | None
+```
+
 ### ModelServices.cli_prefix [#model-services-cli-prefix]
 
 How a command for the serving profile starts, for instructions a user copies.
@@ -745,17 +773,114 @@ the install's default profile. The serving profile's own config never counts. Ra
 ModelServices.owner_setting(key: str) -> tuple[object, ...]
 ```
 
+### ModelServices.plugin_setting [#model-services-plugin-setting]
+
+This plugin's own setting *key* in the serving profile's config, or *default* when it is not set.
+
+Read-only and read fresh on every call, from `plugins.entries.<id>.settings`. Dots select nested
+values. A package shipped inside another plugin (`provides_model_providers`) reads that plugin's
+settings. YAML dates and times arrive as ISO 8601 strings. For a guard a served profile must not
+lift, use `owner_setting`.
+
+```python
+ModelServices.plugin_setting(key: str, default: object = None) -> object
+```
+
+### ModelServices.serves_other_profile [#model-services-serves-other-profile]
+
+Whether this call serves a profile other than the one this Hermes process started for.
+
+Also `True` where Hermes cannot tell: in a gateway's separate cron worker when that gateway
+serves several profiles, and in a call with no profile bound there.
+
+```python
+ModelServices.serves_other_profile: bool
+```
+
+### ModelServices.owner_secret [#model-services-owner-secret]
+
+A declared variable as the profile this Hermes process started for holds it, to share its login.
+
+`None` when that profile has no value, in a gateway's separate cron worker, and while an owner
+config turns on the package's `owner_secret_opt_out` setting or cannot be read. *name* needs
+`requires_env` or `optional_env`. Raises `ValueError` when either declaration is missing and
+`PermissionError` unless the package is bundled or an official or verified catalog install.
+
+```python
+ModelServices.owner_secret(name: str) -> str | None
+```
+
+### ModelServices.is_owner_path [#model-services-is-owner-path]
+
+Whether the absolute *path* is the location `owner_secret(name)` holds, without revealing it.
+
+Answers while the owner's opt-out is on, so a package can refuse a served profile pointed at the
+owner's login folder. Links are followed. `None` means unknown: in a gateway's separate cron worker, or
+when the owner's value is a relative path. Needs the same declaration and install as `owner_secret`.
+
+```python
+ModelServices.is_owner_path(name: str, path: str | PathLike[str]) -> bool | None
+```
+
 ### ModelServices.process_env [#model-services-process-env]
 
 A new environment for a process this package starts, with Hermes' secrets removed.
 
-Built by Hermes for the serving profile. Each name in *keep* carries that profile's own value.
-Hermes passes basic runtime variables such as PATH and HOME. Each additional name
-needs `requires_env` or `optional_env`. Names Hermes never passes to a child raise `ValueError`.
+Built by Hermes for the serving profile. Hermes passes basic runtime variables such as PATH, HOME,
+USER and TZ, and the standard proxy and CA bundle variables. A proxy URL may contain a user name
+and password, so do not log this mapping.
+
+Each name in *keep* carries that profile's own value and needs `requires_env` or `optional_env`.
+Names Hermes never passes to a child raise `ValueError`.
 
 ```python
 ModelServices.process_env(keep: Sequence[str] = ()) -> dict[str, str]
 ```
+
+### ModelServices.env_present [#model-services-env-present]
+
+Which of *names* are set to a non-empty value for the serving profile. Returns no values.
+
+Counts variables Hermes removes from a child, such as another provider's base URL, so a package
+can refuse a conflicting setup. So a name can be reported as set although `process_env(keep)` does
+not pass it to a served profile's child. Each name needs `requires_env` or `optional_env`; any other
+raises `ValueError`.
+
+```python
+ModelServices.env_present(names: Sequence[str]) -> frozenset[str]
+```
+
+### ModelServices.logins [#model-services-logins]
+
+The pooled logins of *provider*, an OAuth or external-process provider this package published.
+
+Any enabled plugin may use it, however it was installed. Any provider of someone else raises
+`PermissionError`, and so does a name that another loaded plugin, Hermes or an endpoint in
+`config.yaml` also uses. Logins another package saved through this handle are not listed, and Hermes
+never picks one while this package publishes the provider. An inherited login saved any other way is
+listed only for a package that is bundled or an official or verified catalog install at the reviewed pin.
+
+`subject_extra_keys` names the fields where logins this plugin saved without `add` keep their account
+ID, as in `OAuthPKCEConfig`. `add` then finds and replaces those too. Naming a token field raises
+`ValueError`.
+
+```python
+ModelServices.logins(provider: str, *, subject_extra_keys: Sequence[str] = ()) -> OwnedLogins
+```
+
+See [`OwnedLogins`](./models.md#owned-logins).
+
+### ModelServices.external_logins [#model-services-external-logins]
+
+`logins` for an `ExternalProcess` provider, which can also read the stored references.
+
+Raises `ValueError` for an OAuth provider: Hermes never hands out its tokens this way.
+
+```python
+ModelServices.external_logins(provider: str) -> OwnedExternalLogins
+```
+
+See [`OwnedExternalLogins`](./models.md#owned-external-logins).
 
 ## NavigationDecision [#navigation-decision]
 
@@ -1275,6 +1400,18 @@ Where `ctx.state.data_dir` kept this plugin's files, for moving them to `data_di
 Services.legacy_data_dir: Path
 ```
 
+### Services.shared_data_dir [#services-shared-data-dir]
+
+One folder for this plugin across every profile of the install. Not created.
+
+Only for data that is the same in all profiles, such as one install-wide key. Processes of several
+profiles can write here at once, so lock or replace files atomically. Raises `PermissionError`
+unless the plugin is bundled with Hermes or installed from its catalog at tier verified or official.
+
+```python
+Services.shared_data_dir: Path
+```
+
 ### Services.curated_memory [#services-curated-memory]
 
 Text of the serving profile's curated memory file, read-only. Empty when missing or unreadable.
@@ -1486,6 +1623,31 @@ runs the usual cleanup and `hooks.session.deleted` subscribers after the delete.
 SessionReader.delete(session_id: str) -> tuple[str, ...]
 ```
 
+### SessionReader.record_delivery [#session-reader-record-delivery]
+
+Save a delivered notice as a new session holding one assistant message, and return it.
+
+For a notification channel that keeps a transcript per delivery: send a preview, and link the
+full text by `session_id`. Skip it when the message names a session already
+(`Outbound.metadata["session_id"]`). Hermes picks the ID (`<platform>_delivery_<hex>`) and the
+source: your platform, or `cron` when `scheduled`. A title is cut to 80 characters and numbered
+when taken. `platform` is needed only by a plugin that registered several.
+
+The gateway serving the profile writes it, so this works from its process, `hermes send` and
+standalone cron alike. It can wait several seconds: in async code, call it from a thread.
+
+Raises `PermissionError` unless the plugin is bundled or a verified or official catalog install
+and registered the platform, `ValueError` for empty text or text over 1 MiB, and
+`SessionStoreError` when no gateway serves the profile, its store failed, or the save is
+unconfirmed. The message says whether the delivery was not saved, was saved but could not be
+read back, or is unconfirmed. Repeat the call only when it was not saved.
+
+```python
+SessionReader.record_delivery(text: str, *, title: str | None = None, scheduled: bool = False, platform: str | None = None) -> SessionInfo
+```
+
+See [`SessionInfo`](./services.md#session-info).
+
 ## SessionService [#session-service]
 
 The session a call serves: its identity, workspace and chat.
@@ -1639,6 +1801,23 @@ Clients showing this session now, one per connection. Empty in a delegated child
 
 ```python
 SessionService.viewers: tuple[ClientPresence, ...]
+```
+
+See [`ClientPresence`](./services.md#client-presence).
+
+### SessionService.active_clients [#session-service-active-clients]
+
+Every client connected to this gateway now, whichever session or profile it shows.
+
+Tells whether the user is active anywhere. Each entry has only `kind`, `idle_seconds`, `basis`
+and `can_alert`: `name` and `connection_id` stay empty. Empty in a delegated child and outside a
+gateway.
+
+Raises `PermissionError` unless the plugin is bundled with Hermes or installed from the Hermes
+plugin catalog at tier verified or official.
+
+```python
+SessionService.active_clients: tuple[ClientPresence, ...]
 ```
 
 See [`ClientPresence`](./services.md#client-presence).
@@ -1891,7 +2070,7 @@ ClientInfo(name: str | None = None, version: str | None = None, kind: str | None
 
 ## ClientPresence [#client-presence]
 
-One client connection showing the calling session. Reported by the client, not verified.
+One live client connection. Reported by the client, not verified.
 
 `from hermes_sdk.services import ClientPresence`
 
@@ -2163,12 +2342,18 @@ SpeechSettings(
 
 ## Transcript [#transcript]
 
-Transcribed text and the provider that produced it.
+Transcribed text and the provider that produced it. `language` is the language spoken, as a code such as `en`, and `language_probability` (0 to 1) how sure the provider was when it detected it. Either is `None` when not reported; `MediaService.transcribe` lists who reports what.
 
 `from hermes_sdk.services import Transcript`
 
 ```python
-Transcript(text: str, provider: str)
+Transcript(
+    text: str,
+    provider: str,
+    *,
+    language: str | None = None,
+    language_probability: float | None = None,
+)
 ```
 
 ## TranscriptView [#transcript-view]

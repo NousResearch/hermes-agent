@@ -693,6 +693,11 @@ CREATE TABLE session_runtime (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX session_runtime_activity ON session_runtime(activity_at) WHERE activity_at IS NOT NULL;
 CREATE INDEX session_runtime_close ON session_runtime(session_id) WHERE viewer_close_record IS NOT NULL;
+-- No foreign key: a viewer close or refresh epoch is stored for its id whether or not the session row exists.
+CREATE TRIGGER sessions_delete_runtime BEFORE DELETE ON sessions
+BEGIN
+    DELETE FROM session_runtime WHERE session_id = old.id;
+END;
 
 CREATE TABLE subscription_runtime (
     subscription_id        TEXT PRIMARY KEY,

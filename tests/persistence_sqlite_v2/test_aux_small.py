@@ -508,6 +508,18 @@ def test_a_redaction_changes_no_other_field(store: SQLiteV2Store, update: str):
             conn.execute(update)
 
 
+# ------------------------------------------------------------------ session deletion
+
+def test_deleting_a_session_deletes_its_runtime_row_only(store: SQLiteV2Store):
+    with store.holder().write_txn() as conn:
+        _add_chain(conn, ["gone", "kept"])
+        conn.executemany("INSERT INTO session_runtime(session_id, compaction_cooldown_until, compaction_error, "
+                         "viewer_closed_at, viewer_close_record, updated_at) VALUES (?, 9.0, 'error', 1.0, '{}', 1.0)",
+                         [("gone",), ("kept",)])
+        conn.execute("DELETE FROM sessions WHERE id = 'gone'")
+        assert conn.execute("SELECT session_id FROM session_runtime").fetchall() == [("kept",)]
+
+
 # ------------------------------------------------------------------ production connections
 
 def test_a_write_and_a_read_run_on_the_production_connections(store: Any, monkeypatch: pytest.MonkeyPatch):

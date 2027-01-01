@@ -70,6 +70,10 @@ GROQ_MODELS = frozenset(STT_MODEL_CATALOG["groq"])
 RETIRED_GROQ_MODELS = frozenset({"distil-whisper-large-v3-en"})
 # OpenAI models that take a ``languages`` list, one code per item, instead of a single ``language``.
 OPENAI_LANGUAGE_LIST_MODELS = frozenset({"gpt-transcribe", "gpt-live-transcribe"})
+# OpenAI shuts these down on 2027-02-26 and names ``gpt-transcribe`` as the replacement
+# (developers.openai.com/api/docs/deprecations). They keep being used until OpenAI refuses them.
+RETIRING_OPENAI_MODELS = frozenset({"whisper-1", "gpt-4o-mini-transcribe", "gpt-4o-transcribe"})
+OPENAI_SUCCESSOR_MODEL = "gpt-transcribe"
 
 # Providers with native handlers. ``agent.transcription_registry`` rejects plugins registering
 # under these names, and the dispatcher short-circuits them before command/plugin lookup.
@@ -193,14 +197,19 @@ def is_managed_audio_gateway(base_url: Any) -> bool:
     return str(base_url or "").rstrip("/").startswith(build_vendor_gateway_url("openai-audio").rstrip("/"))
 
 
+def serves_openai_models(base_url: Optional[str]) -> bool:
+    """OpenAI itself or the Nous gateway to it, never someone's own OpenAI-compatible server."""
+    return (base_url_host_matches(base_url or OPENAI_BASE_URL, "api.openai.com")
+            or is_managed_audio_gateway(base_url))
+
+
 def served_stt_model(provider: str, model: str, base_url: Optional[str]) -> str:
     """*model*, or the provider's default when *model* belongs to the other vendor or was shut down.
     Behind ``openai`` may be someone's own server, which can serve any name: replaced only for OpenAI itself and
     the Nous gateway to it."""
     if provider == "groq":
         foreign, default = OPENAI_MODELS, DEFAULT_GROQ_STT_MODEL
-    elif provider == "openai" and (base_url_host_matches(base_url or OPENAI_BASE_URL, "api.openai.com")
-                                   or is_managed_audio_gateway(base_url)):
+    elif provider == "openai" and serves_openai_models(base_url):
         foreign, default = GROQ_MODELS, DEFAULT_STT_MODEL
     else:
         return model

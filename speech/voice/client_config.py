@@ -167,8 +167,9 @@ def _resolve_stt_client_config() -> dict[str, Any]:
             return _relay(f"openai resolution failed: {exc}")
         if tc.is_managed_audio_gateway(base_url):
             return _relay(MANAGED_GATEWAY_RELAY)
-        return direct(STT_WIRE_OPENAI, base_url, api_key,
-                      tc.served_stt_model(provider, section.get("model") or tc.DEFAULT_STT_MODEL, base_url),
+        from speech.transcription.cloud import served_openai_model
+        model = tc.served_stt_model(provider, section.get("model") or tc.DEFAULT_STT_MODEL, base_url)
+        return direct(STT_WIRE_OPENAI, base_url, api_key, served_openai_model(api_key, model, base_url),
                       prompt_field)
     if provider == "xai":
         # API key only: an xAI OAuth bearer refreshes server-side mid-session and

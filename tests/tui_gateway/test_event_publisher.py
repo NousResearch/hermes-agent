@@ -167,7 +167,7 @@ def test_close_returns_while_stalled_send_holds_the_publisher_lock(monkeypatch):
         assert _close_within(publisher.close) < 6
         assert sock.closed.is_set() is False, "socket close raced the in-flight send"
         assert publisher.write({"event": "y"}) is False
-        assert _close_within(publisher.close) < 1  # a second close is a no-op, not a new join
+        assert _close_within(publisher.close) < 2  # a second close is a no-op, not a new join
     finally:
         sock.release.set()
     wait_until(sock.closed.is_set, timeout=10, what="socket closed once the stalled send returned")

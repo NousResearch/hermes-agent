@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import {
   $sidebarFiltersActive,
+  $sidebarHideMessaging,
   $sidebarProjectFilter,
   $sidebarStatusFilter,
   clearSidebarFilters,
   resetSidebarView,
+  setSidebarHideMessaging,
   toggleSidebarProjectFilter,
   toggleSidebarStatusFilter
 } from '@/store/layout'
@@ -25,7 +27,7 @@ beforeEach(() => {
 function renderEmpty() {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
-      <SidebarFilterEmptyState />
+      <SidebarFilterEmptyState hideMessaging />
     </I18nProvider>
   )
 }
@@ -34,18 +36,19 @@ describe('SidebarFilterEmptyState', () => {
   it('names the active filters and clears only those when clicked', () => {
     toggleSidebarStatusFilter('working')
     toggleSidebarProjectFilter('ceo-system')
+    setSidebarHideMessaging(true)
 
     expect($sidebarFiltersActive.get()).toBe(true)
 
     renderEmpty()
 
-    expect(screen.getByText('No sessions match the active filters.')).toBeTruthy()
-    expect(screen.getByText('Active: Status · Project')).toBeTruthy()
+    expect(screen.getByText('Active: Status · Project · Hide messaging chats')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
 
     expect($sidebarStatusFilter.get()).toEqual([])
     expect($sidebarProjectFilter.get()).toEqual([])
+    expect($sidebarHideMessaging.get()).toBe(false)
     expect($sidebarFiltersActive.get()).toBe(false)
   })
 

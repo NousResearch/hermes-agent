@@ -265,6 +265,7 @@ class LoadedPlugin:
     publication: tuple[int, str] | None = None
     reload_failure: ReloadFailure | None = None
     latest_reload: tuple[int, str] | None = None
+    drift_reported: bool = False
 
 
 def _resolve_hook_callback_timeout() -> float:
@@ -321,6 +322,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
         # before the first.
         self._reload_requests: dict = {}
+        # key -> an unloaded tool-only SDK package and its last registry entries, until the next load settles it
+        self._idle_sdk_packages: dict[str, tuple[types.ModuleType, dict[str, Any]]] = {}
         self._publication_index: dict | None = None
         self._staged_sources: dict[str, tuple[dict[str, bytes], bool] | None] = {}
         self.tree_signature: Optional[tuple] = None
@@ -506,6 +509,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         return plugins_tool_reload.reload_changed_plugins(self, keys, automatic=automatic)
 
     def _unload_scoped(self, plugin: str | PluginManifest | LoadedPlugin | None = None) -> bool:
+        from hermes_cli.plugin_sdk import _declaration
         from tools.registry import registry
 
         target_keys = (
@@ -513,7 +517,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             if plugin is None
             else self._unload_target_keys(self._resolve_plugin_key(plugin))
         )
-        frozen_tool_retirements: list[tuple[types.ModuleType, dict[str, Any], list[PluginRegistration]]] = []
+        frozen_tool_retirements: list[tuple[str, types.ModuleType, dict[str, Any], list[PluginRegistration]]] = []
         for key in target_keys:
             loaded = self._plugins.get(key)
             if loaded is None or loaded.module is None:
@@ -529,17 +533,29 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 entry = registry.snapshot_registration(name, scope=self.scope_key)
                 if entry is not None and registry._plugin_owner_of(entry.handler) == module_name:
                     entries[name] = entry
-            frozen_tool_retirements.append((loaded.module, entries, prior))
+            frozen_tool_retirements.append((key, loaded.module, entries, prior))
 
         found = super()._unload_scoped(plugin)
-        for module, entries, prior in frozen_tool_retirements:
+        for key, module, entries, prior in frozen_tool_retirements:
             for registration in prior:
                 registration.release = lambda: None
-            if entries:
-                plugins_tool_reload.retire_tool_module(module, entries)
+            if _declaration(module) is not None:
+                self._idle_sdk_packages[key] = module, entries
             else:
-                _evict_modules(module.__name__)
+                self._retire_package(module, entries)
         return found
+
+    @staticmethod
+    def _retire_package(module: types.ModuleType, entries: dict[str, Any]) -> None:
+        if entries:
+            plugins_tool_reload.retire_tool_module(module, entries)
+        else:
+            _evict_modules(module.__name__)
+
+    def _retire_idle_sdk_package(self, key: str) -> None:
+        """A load of *key* did not take its unloaded SDK package back: it goes once its last handler does."""
+        if idle := self._idle_sdk_packages.pop(key, None):
+            self._retire_package(*idle)
 
     def tree_changed(self) -> bool:
         """Whether the plugin tree differs from the one the last sweep ran against. Read under this

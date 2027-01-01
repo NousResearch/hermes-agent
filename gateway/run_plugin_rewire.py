@@ -157,7 +157,8 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop, *,
                  else contextlib.nullcontext())
         before = _on_loop(loop, _live_adapters(runner, profile_name), 5.0) or {}
         with scope:
-            from hermes_cli.plugins_revision import activate_published, publication_versions
+            from hermes_cli.plugins_revision import (
+                RETAINED_RELEASE, activate_published, publication_versions, retained_release)
             applied = activate_published(get_plugin_manager(), updated) if updated else None
             if updated and applied is None:
                 # Non-selective-tool published plugins (platform, dashboard, provider, portable,
@@ -169,7 +170,9 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop, *,
                 except (OSError, ValueError):
                     applied = False
             if applied is False:
-                return {"reloaded": False, "home": str(requested), "error": "Previous plugin version retained"}
+                retained = bool(updated) and retained_release(get_plugin_manager(), updated)
+                return {"reloaded": False, "home": str(requested),
+                        "error": RETAINED_RELEASE if retained else "Previous plugin version retained"}
             if applied is None:
                 discover_plugins(force=True)
             manager = get_plugin_manager()

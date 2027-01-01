@@ -913,8 +913,9 @@ class PluginsManageResult(Result):
     ok payload; ``inspect`` → ``ok``/``agent``/``desktop``/``agent_name``/``desktop_name``/``sha`` (the commit
     read)/``warnings``/``insecure`` or ``ok=false`` + ``error``; ``toggle``/``install``/``update`` that loaded a plugin also carry ``gateway_reloaded`` (the
     running gateway picked it up and re-wired its handlers), ``activation`` — the honest split of what is
-    live now vs deferred, so ``restart_required`` is True only when no gateway answered or the running
-    gateway/backend cannot import the plugin's Python dependencies (``activation.missing_dependencies``) —
+    live now vs deferred, so ``restart_required`` is True only when no gateway answered, the running
+    gateway/backend cannot import the plugin's Python dependencies (``activation.missing_dependencies``) or a
+    published plugin did not load there for a reason a restart can fix —
     and optional ``backend_error`` / ``gateway_error`` strings when in-process backend or running-gateway
     activation failed; ``update`` → ``ok``/``unchanged``/``sha``, or ``ok=false`` + ``consent_required`` with the
     ``delta`` (``{surface: [added...]}``) / ``delta_lines`` a widened pin adds — nothing changed until the

@@ -133,7 +133,7 @@ def _watch_plugin_updates(homes: tuple[Path, ...], multiplex: bool, audit: bool)
     from gateway.run import _profile_runtime_scope
     from gateway.run_turn import GatewayTurnMixin
     from hermes_constants import hermes_home_key
-    from hermes_cli.plugins_revision import publication_versions, reconcile_publications
+    from hermes_cli.plugins_revision import reconcile_publications
 
     plugins = sys.modules.get("hermes_cli.plugins")
     providers = sys.modules.get("providers")
@@ -150,8 +150,7 @@ def _watch_plugin_updates(homes: tuple[Path, ...], multiplex: bool, audit: bool)
                 if manager is not None:
                     reconcile_publications(manager, audit=audit)
                 if check_providers and providers is not None:
-                    publication_versions(home)  # no tool manager is required to have a pending install
-                    providers.refresh_bound_home()
+                    providers.refresh_published_home()  # needs no tool manager
         except (Exception, ConfigBackendUnavailable):
             logger.warning("Plugin revision check failed for %s; retaining the active version", home, exc_info=True)
 

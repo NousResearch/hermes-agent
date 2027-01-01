@@ -3056,7 +3056,8 @@ re-discovery. Every one of those paths runs a **real forced rescan** (`discover_
 
 Install surfaces report exactly this split: `hermes plugins install/enable` prints it after nudging the running
 gateway (`reload-plugins` control-socket verb), `plugins.manage install/toggle/update` returns `activation` +
-`gateway_reloaded` (`restart_required` is true only when no gateway answered).
+`gateway_reloaded` (`restart_required` is true when no gateway answered, or when a restart is needed to load
+the plugin; see below).
 
 A CLI install also asks the running dashboard / Desktop backend to load the plugin for the requested
 agent. This activation POST accepts the backend's existing process credential even when dashboard
@@ -3065,8 +3066,9 @@ use dashboard login, and activation still validates the plugin name and agent ho
 
 If the backend activation request fails, the activation result includes `backend_error` and the CLI
 reports the failure separately. A successful gateway reload does not mean that the dashboard / Desktop
-backend loaded the plugin. `backend_error` alone does not change `restart_required`; missing backend
-dependencies still do.
+backend loaded the plugin. For a plugin installed through the package manager, `backend_error` also sets
+`restart_required`, unless the new version's own code failed: then the previous version keeps running, a restart
+would only lose it, and the log has the reason. Missing backend dependencies always set it.
 
 :::tip
 This guide covers **general plugins** (tools, hooks, slash commands, CLI commands). The sections below sketch the authoring pattern for each specialized plugin type; each links to its full guide for field reference and examples.
@@ -3575,20 +3577,24 @@ next session. If a hot replacement fails to import or register, the running vers
 discovery unloads first, so a version that fails there leaves the plugin unloaded until it is fixed.
 
 An explicit update requests activation. A background check after startup catches missed
-notifications. Editing an installed file does not publish a new generation: the edit
+notifications for tool-only plugins and for model providers. It runs a provider's code again only when a new
+generation was published. Editing an installed file does not publish a new generation: the edit
 takes effect at the next restart or forced reload. A failed replacement keeps the previous registrations.
 If the host cannot read the candidate during preflight, automatic checks retry after
 one minute and double the delay up to 15 minutes. Once import or registration fails,
 the running manager waits for an explicit activation request or another published
 version. Keep registration free of external side effects because the host cannot undo them.
 
-Each activation has its own module name. A pickle of your plugin's classes still loads after an update or a
+An SDK `Plugin()` whose version and code did not change keeps its modules, and the state in them, when another
+plugin is enabled, disabled or updated. Every other activation has its own module name. A pickle of your plugin's classes still loads after an update or a
 restart, as long as the class keeps its module and name inside the plugin. While the version that wrote the
 pickle is still in memory, the pickle yields that version's class, so an `isinstance` check against the new class
 fails. That lasts until its last handler is released, or until a restart for a plugin that registers more than
 tools. Store plain data if an update may change the class.
 
-Version isolation covers Python source loaded by package-relative imports. It does not
+Version isolation covers Python source loaded by package-relative imports in standalone plugins and model
+providers. A platform or backend plugin still resolves a module it first imports after an update from the new
+version. So can a background thread that outlives its handler. Isolation does not
 freeze a file reopened by path, an external service, a native extension or a process
 started by the plugin. Store version-dependent data separately when old calls need it.
 

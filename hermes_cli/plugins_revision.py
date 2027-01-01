@@ -220,6 +220,18 @@ def reload_revision(plugin_dir: Path, *, sources: dict[str, bytes] | None = None
     return digest.hexdigest()
 
 
+RETAINED_RELEASE = "The new version failed to load, so the previous version is still running. The log has the reason"
+
+
+def retained_release(manager: Any, key: str) -> bool:
+    """Whether *key* still runs its previous version because the published one's code failed. A restart would
+    load that code again without the previous version to fall back on, so it must not be advised."""
+    with manager._discovery_lock:
+        current = manager._plugins.get(key)
+        failure = getattr(current, "reload_failure", None)
+        return bool(failure is not None and current.enabled and not failure.ineligible and not failure.delay)
+
+
 def activate_published(manager: Any, key: str) -> bool | None:
     """True if activated, False if the running version must stay, None for ordinary discovery."""
     can_reload = getattr(manager, "can_reload_tools", None)
@@ -277,12 +289,13 @@ def _audit_publications(home: Path, active: dict, versions: dict) -> None:
     logger = logging.getLogger("hermes_cli.plugins")
     for key, plugin in active.items():
         version = versions.get(key)
-        if not version or plugin.publication != version:
+        if not version or plugin.publication != version or plugin.drift_reported:
             continue
         root = home / "plugins" / key
         try:
             if root.is_symlink() or not root.is_dir() or tree_digest(root) != version[1]:
                 logger.warning("Plugin %s differs from the published version; retaining its loaded code", key)
+                plugin.drift_reported = True
         except OSError:
             logger.warning("Cannot verify plugin %s; retaining its loaded code", key, exc_info=True)
 

@@ -270,6 +270,7 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
             plugin_dir, base_name, layer.trees.get(base_name), scan.verify)
     except OSError as exc:
         layer.errors[plugin_dir.name] = f"{type(exc).__name__}: {exc}"
+        scan.repeat = True
         return  # An unreadable candidate cannot supersede the published tree.
     with _in_flight_lock:  # guards the table only; never held across an import or a wait
         live = layer.trees.get(base_name)

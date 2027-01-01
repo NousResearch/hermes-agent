@@ -141,6 +141,13 @@ def _plugin_load_failed(manager: Any, name: str) -> bool:
     return False
 
 
+def failed_activation(name: str) -> str:
+    """What to tell the owner when ``name`` did not go live in this process."""
+    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins_revision import RETAINED_RELEASE, retained_release
+    return RETAINED_RELEASE if retained_release(get_plugin_manager(), name) else "Plugin did not load in the backend"
+
+
 def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]:
     """After an install/enable/update: load the plugin in THIS process (so ``on_plugin_loaded``
     subscribers here — the TUI/Desktop server — see it), connect its MCP servers and hand them plus
@@ -161,19 +168,20 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     ``backend``, the Desktop / dashboard process): a running process never switches to the dependency
     generation an enable just installed, so only restarting that process loads them. ``backend_error``,
     when present, reports a separate dashboard / Desktop activation failure even if the gateway
-    reloaded successfully. A published update refused by either process also requires a restart."""
+    reloaded successfully. A published update refused by either process also requires a restart, unless its own
+    code failed: then the previous version keeps running and only a fixed release helps."""
     from hermes_constants import get_hermes_home
     activation: Optional[dict[str, Any]]
     if in_process:
         activation, failed = go_live_outcome(name)
-        backend_error = "Plugin did not load in the backend" if failed and activation is None else None
+        backend_error = failed_activation(name) if failed and activation is None else None
     else:
         backend = notify_serve_backend(name, Path(get_hermes_home())) or {}
         activation = backend.get("activation")
         backend_error = backend.get("error")
     # Old or unmanaged installations keep the original discovery request. A publication
     # in flight cannot safely fall back to unloading the running version.
-    from hermes_cli.plugins_revision import publication_versions
+    from hermes_cli.plugins_revision import RETAINED_RELEASE, publication_versions
     try:
         published = name in publication_versions(Path(get_hermes_home()))
     except (OSError, ValueError):
@@ -196,15 +204,17 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
         live: dict[str, Any] = (activation or {}).get("activated_now") or {}
         now = {k: v for k, v in live.items() if k != "provider"}
         activation = {**(activation or gateway_activation or {}), "activated_now": now, "load_error": gateway_error}
+    gateway_refusal = (answer or {}).get("error") if published and not reloaded else None
     result = {"gateway_reloaded": reloaded, "activation": activation,
-              "restart_required": not reloaded or bool(missing) or (published and bool(backend_error))}
+              "restart_required": (not reloaded and gateway_refusal != RETAINED_RELEASE) or bool(missing)
+              or (published and bool(backend_error) and backend_error != RETAINED_RELEASE)}
     if reloaded and (answer or {}).get("platforms_restarted"):
         # The gateway rebuilt these adapters from the plugin's new code: no restart is owed for them.
         result["platforms_restarted"] = list((answer or {})["platforms_restarted"])
     if backend_error:
         result["backend_error"] = backend_error
-    if published and not reloaded and answer and answer.get("error"):
-        result["gateway_error"] = answer["error"]
+    if gateway_refusal:
+        result["gateway_error"] = gateway_refusal
     return result
 
 
@@ -406,6 +416,7 @@ def report_activation(console, name: str) -> None:
 def activation_hint(result: dict[str, Any]) -> str:
     """One honest sentence for CLI surfaces from an :func:`activate_plugin_now` result; empty when
     there is nothing to say."""
+    from hermes_cli.plugins_revision import RETAINED_RELEASE
     act = result.get("activation") or {}
     live = act.get("live_now") or {}
     connected = [s for s in live.get("mcp_servers") or () if s.get("connected")]
@@ -417,10 +428,11 @@ def activation_hint(result: dict[str, Any]) -> str:
                  for s in live.get("mcp_servers") or () if not s.get("connected"))
     has_activation_details = bool(lines)
     if result.get("backend_error"):
-        lines.insert(0, f"Dashboard / Desktop backend activation failed: {result['backend_error']}. "
-                     "Restart that backend to load the plugin.")
+        lines.insert(0, f"Dashboard / Desktop backend activation failed: {result['backend_error']}."
+                     + ("" if result["backend_error"] == RETAINED_RELEASE else " Restart that backend to load the plugin."))
     if result.get("gateway_error"):
-        lines.append(f"Gateway activation failed: {result['gateway_error']}. Restart the gateway to apply the update.")
+        lines.append(f"Gateway activation failed: {result['gateway_error']}."
+                     + ("" if result["gateway_error"] == RETAINED_RELEASE else " Restart the gateway to apply the update."))
     if missing := act.get("missing_dependencies"):
         return "\n".join([*lines, dependency_restart_hint(missing, act.get("missing_in") or [])])
     if failed := act.get("dashboard_api_failed"):

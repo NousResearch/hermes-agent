@@ -325,7 +325,7 @@ async def post_agent_plugin_activate(request: Request):
     profile = profile_name_for_home(home) if str(home) not in ("", ".") else None
     if profile is None:
         raise HTTPException(status_code=400, detail="Not a Hermes profile home.")
-    from hermes_cli.plugins_activation import go_live_outcome
+    from hermes_cli.plugins_activation import failed_activation, go_live_outcome
 
     def _run():
         with _config_profile_scope(None if profile == "default" else profile):
@@ -334,7 +334,7 @@ async def post_agent_plugin_activate(request: Request):
             activation, failed = go_live_outcome(name)
             # No summary is also the answer for a deferred bundled platform; only a failed load errors.
             if activation is None and failed:
-                return {"ok": False, "error": "Plugin did not load in the backend"}
+                return {"ok": False, "error": failed_activation(name)}
         _invalidate_plugins_hub_cache()
         return {"ok": True, "activation": activation}
 

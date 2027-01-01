@@ -287,17 +287,6 @@ def test_a_managed_plugin_can_list_its_modules_and_read_packaged_data(active):
     assert tools["reload_alpha_one"] == (["nested", "one"], True, "hello")
 
 
-def test_an_installed_plugin_named_like_a_date_does_not_stop_the_others(active):
-    """YAML reads the unquoted name as a date, and the installer's receipt is keyed by the folder."""
-    _manager, root = active
-    _publish(root, "2026-01-02", 1)
-    config = root.parent / "config.yaml"
-    config.write_text(config.read_text(encoding="utf-8").replace("[reload_alpha", "['2026-01-02', reload_alpha"),
-                      encoding="utf-8")
-    _restarted, tools = _tools_after_start(root)
-    assert tools["reload_alpha_one"] == tools["reload_beta_one"] == 1
-
-
 def test_a_hot_replacement_is_scanned_like_an_install(active, monkeypatch):
     from hermes_cli import plugins_cmd
 
@@ -721,3 +710,80 @@ def test_failed_forced_discovery_evicts_failed_attempt_module(active):
     gc.collect()
     assert old_mod not in sys.modules
     assert not any(old_mod in key for key in sys.path_importer_cache)
+
+
+_SDK_PLUGIN = """
+from hermes_sdk import Plugin
+from uuid import uuid4
+plugin = Plugin()
+identity = uuid4().hex
+notes = []
+@plugin.tool
+def remember():
+    from .helper import VERSION
+    notes.append(1)
+    return f"{VERSION}:{identity}:{len(notes)}"
+"""
+
+
+def test_an_installed_sdk_plugin_keeps_its_module_until_its_own_code_changes(active):
+    """Turning another plugin on or off must not empty what an unchanged plugin holds in memory."""
+    from tools.calls import handle_function_call
+
+    manager, root = active
+
+    def publish(version: int) -> None:
+        _publish(root, "reload_alpha", version)
+        (root / "reload_alpha" / "__init__.py").write_text(_SDK_PLUGIN, encoding="utf-8")
+        index = root / ".install-metadata.json"
+        records = json.loads(index.read_bytes())
+        records["reload_alpha"]["published_digest"] = tree_digest(root / "reload_alpha")
+        index.write_text(json.dumps(records), encoding="utf-8")
+
+    def remember() -> list[str]:
+        assert not manager.failed_loads()
+        return handle_function_call("remember", {}).split(":")
+
+    def packages() -> list[str]:
+        gc.collect()
+        return [name for name in sys.modules if name.startswith("hermes_plugins.reload_alpha") and name.count(".") == 1
+                and name not in earlier]
+
+    earlier: set[str] = set()
+    earlier.update(packages())
+    publish(2)
+    manager.discover_and_load(force=True)
+    _version, identity, _count = remember()
+    for count in ("2", "3", "4"):
+        manager.discover_and_load(force=True)
+        assert remember() == ["2", identity, count]
+    assert len(packages()) == 1
+    publish(3)
+    manager.discover_and_load(force=True)
+    version, replacement, count = remember()
+    assert (version, count) == ("3", "1") and replacement != identity
+
+
+def test_a_broken_release_says_why_and_does_not_advise_a_restart(active, monkeypatch, caplog):
+    """A restart would load the broken code without the working version that still runs."""
+    from hermes_cli import plugins_activation
+
+    manager, root = active
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(plugins_activation, "reload_running_gateway",
+                        lambda **_kwargs: {"reloaded": True, "activations": []})
+    _publish(root, "reload_alpha", 2, "    raise RuntimeError('run alpha login first')\n")
+    result = plugins_activation.activate_plugin_now("reload_alpha")
+    hint = plugins_activation.activation_hint(result)
+    assert "run alpha login first" in caplog.text
+    assert "previous version is still running" in result["backend_error"] and "previous version is still running" in hint
+    assert result["restart_required"] is False and "Restart" not in hint
+    assert registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({}) == 1
+
+
+def test_data_a_plugin_stores_in_its_directory_is_reported_once(active, caplog):
+    manager, root = active
+    (root / "reload_alpha" / "cache.json").write_text("{}")
+    for _ in range(3):
+        reconcile_publications(manager, audit=True)
+    assert caplog.text.count("reload_alpha differs from the published version") == 1

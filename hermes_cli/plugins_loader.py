@@ -1084,13 +1084,18 @@ class PluginLoaderMixin:
                 and not self._is_manifest_only_language_pack(manifest))
             else None
         )
-        if pinned is not None:
+        running = self._unchanged_sdk_package(base_module_name, pinned)
+        if running is not None:
+            self._idle_sdk_packages.pop(plugin_key, None)
+            module_name = running
+        elif pinned is not None:
             from uuid import uuid4
 
             version = pinned[1]
             module_name = f"{base_module_name}__attempt_{uuid4().hex}__rev_{version[0]}_{version[1][:16]}"
         else:
             module_name = base_module_name
+        self._retire_idle_sdk_package(plugin_key)
         self._track_tool_override_policy(manifest, module_name)
         ctx = PluginContext(manifest, self)
 
@@ -1338,8 +1343,7 @@ class PluginLoaderMixin:
     def _managed_package(manifest: PluginManifest, record: Any) -> tuple[Path, tuple[int, str]] | None:
         if (manifest.source == "user" and manifest.kind == "standalone" and manifest.path
                 and (version := publication_id(record)) is not None
-                # str(): YAML reads an unquoted ``name: 2026-01-02`` as a date.
-                and Path(manifest.path) == Path(get_hermes_home()) / "plugins" / str(manifest.name)):
+                and Path(manifest.path) == Path(get_hermes_home()) / "plugins" / manifest.name):
             return Path(manifest.path), version
         return None
 
@@ -1364,6 +1368,25 @@ class PluginLoaderMixin:
             return None
         pinned = self._staged_sources[key] if key in self._staged_sources else installed_sources(*package)
         return None if pinned is None else (*package, *pinned)
+
+    @staticmethod
+    def _unchanged_sdk_package(base_name: str, pinned: tuple[Path, tuple[int, str], dict[str, bytes], bool] | None) -> str | None:
+        """The loaded module of an SDK ``Plugin()`` whose version and code are still the ones on disk. Every
+        discovery binds it again without importing it, so what it keeps in its modules outlives a change to
+        another plugin, as :func:`load_package` does for an unmanaged one."""
+        from hermes_cli.plugin_sdk import _declaration
+
+        if pinned is None:
+            return None
+        directory, version, sources, _attested = pinned
+        names = _EarlierName.loaded.get(_stable_name(base_name), ())
+        name = next((n for n in reversed(names) if n in sys.modules), "")
+        module = sys.modules.get(name)
+        archive = vars(module).get("__plugin_archive__") if isinstance(module, types.ModuleType) else None
+        if (isinstance(archive, _FrozenPackage) and name.endswith(f"__rev_{version[0]}_{version[1][:16]}")
+                and archive.directory == directory and archive.sources == sources and _declaration(module) is not None):
+            return name
+        return None
 
     def _initial_package(self, manifest: PluginManifest, name: str, loaded: LoadedPlugin,
                          pinned: tuple[Path, tuple[int, str], dict[str, bytes], bool] | None) -> types.ModuleType:

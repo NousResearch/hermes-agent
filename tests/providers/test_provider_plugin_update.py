@@ -595,6 +595,69 @@ def test_a_hosted_provider_with_a_linked_readme_loads_updates_and_answers(plugin
             host.shutdown()
 
 
+def _receipt(plugin: Path, generation: int) -> None:
+    from pm.store import tree_digest
+
+    (plugin.parent / ".install-metadata.json").write_text(json.dumps(
+        {plugin.name: {"generation": generation, "published_digest": tree_digest(plugin)}}))
+
+
+@pytest.mark.parametrize("change", ["broken", "edited"])
+def test_the_update_watch_runs_provider_code_only_for_a_new_release(tmp_path, monkeypatch, change):
+    """An import that failed is not repeated every tick, and a half-made edit is not picked up."""
+    import providers
+    from gateway.run_profile_reconcile import _watch_plugin_updates
+
+    plugin = tmp_path / "plugins" / "demo-provider"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
+    runs = tmp_path / "runs"
+    runs.write_text("")
+    count = f"open({str(runs)!r}, 'a').write('x')\n"
+    _reset_providers()
+    try:
+        _write(plugin, 1, broken=change == "broken")
+        (plugin / "__init__.py").write_text(count + (plugin / "__init__.py").read_text())
+        _receipt(plugin, 1)
+        providers.refresh_bound_home()
+        if change == "edited":
+            _write(plugin, 2)
+        before = runs.read_text()
+        for _ in range(3):
+            _watch_plugin_updates((tmp_path,), False, False)
+        assert before and runs.read_text() == before
+        if change == "edited":
+            assert providers.get_provider_profile("demo-provider").create_client().version == "v1"
+        _write(plugin, 3)
+        _receipt(plugin, 2)
+        _watch_plugin_updates((tmp_path,), False, False)
+        assert providers.get_provider_profile("demo-provider").create_client().version == "v3"
+    finally:
+        _reset_providers()
+
+
+def test_a_first_lookup_during_another_install_finds_the_provider(tmp_path, monkeypatch):
+    import providers
+    from hermes_cli import plugins_revision
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _write(tmp_path / "plugins" / "demo-provider", 1)
+    _reset_providers()
+
+    def installing(_home):
+        raise BlockingIOError("publication pending")
+
+    try:
+        with monkeypatch.context() as during:
+            during.setattr(plugins_revision, "publication_versions", installing)
+            assert providers.get_provider_profile("demo-provider").create_client().version == "v1"
+        providers.refresh_published_home()
+        assert providers._home_layer().published is not None
+        assert providers.get_provider_profile("demo-provider").create_client().version == "v1"
+    finally:
+        _reset_providers()
+
+
 def test_the_update_watch_refreshes_each_profiles_own_provider(tmp_path, monkeypatch):
     from gateway.run_profile_reconcile import _watch_plugin_updates
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -614,8 +677,10 @@ def test_the_update_watch_refreshes_each_profiles_own_provider(tmp_path, monkeyp
     try:
         for home in homes:
             _write(home / "plugins" / "demo-provider", 1)
+            _receipt(home / "plugins" / "demo-provider", 1)
             assert served(home) == "v1"
         _write(homes[1] / "plugins" / "demo-provider", 2)
+        _receipt(homes[1] / "plugins" / "demo-provider", 2)
         # Discovery's own periodic check would hide a watch that refreshed the wrong home.
         monkeypatch.setattr("providers._PLUGIN_DIR_STAMP_TTL_SECONDS", 10**6)
         _watch_plugin_updates(homes, True, False)

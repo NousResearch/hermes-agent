@@ -23,7 +23,7 @@ from hermes_cli.plugins_context import PluginContext
 from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins, gate_manifest, resolve_manifest_winners
 from hermes_cli.plugins_ledger import PluginRegistration
 from hermes_cli.plugins_loader import (
-    _evict_modules, _plugin_home_scope, hermes_fit_error, in_plugin_load_worker, load_package,
+    _evict_modules, _load_error_text, _plugin_home_scope, hermes_fit_error, in_plugin_load_worker, load_package,
     revision_package_name, run_with_load_deadline,
 )
 from hermes_cli.plugins_manifest import PluginManifest
@@ -171,8 +171,9 @@ def reload_changed_plugins(manager: PluginManager, keys: set[str], *, automatic:
                 if result is ReloadResult.ACTIVATED:
                     switched.add(key)
                     notify.add(key)
-            except (Exception, SystemExit):
-                logger.warning("Plugin %s could not be replaced, keeping its current activation", key,
+            except (Exception, SystemExit) as exc:
+                logger.warning("Plugin %s could not be replaced, keeping its current activation: %s", key,
+                               _load_error_text(exc),
                                exc_info=logger.isEnabledFor(logging.DEBUG))
             finally:
                 with manager._discovery_lock:

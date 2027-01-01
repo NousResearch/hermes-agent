@@ -125,6 +125,8 @@ class _HomeLayer:
     # plugin module base name -> its package directory, for the packages the last scan found without their
     # ``__init__.py``: rebuilt by every scan, reported as load errors on top of ``errors``
     incomplete: dict[str, Path] = field(default_factory=dict)
+    # The install receipts the last complete scan ran against; None when it has to be repeated.
+    published: dict[str, tuple[int, str]] | None = None
 
 
 _HOME_LAYERS: dict[str, _HomeLayer] = {}
@@ -481,6 +483,20 @@ def refresh_bound_home() -> None:
     _refresh_home_layer(layer, home, key, force=True, rescan=True)
 
 
+def refresh_published_home() -> None:
+    """:func:`refresh_bound_home`, but only once a provider package here has another install receipt than the last
+    scan saw. Nobody asked for this check, so it must neither run a broken import again nor pick up a half-made edit."""
+    from hermes_cli.plugins_revision import publication_versions
+
+    layer, home, _key = _bound_home_layer()
+    if home is None:
+        return
+    versions = publication_versions(home)
+    names = {name for path in list(layer.packages.values()) for name in path.parts[-2:]}
+    if layer.published is None or any(versions.get(name) != layer.published.get(name) for name in names):
+        refresh_bound_home()
+
+
 def _bound_home_layer() -> tuple[_HomeLayer, Path | None, str]:
     try:
         from hermes_constants import get_hermes_home, hermes_home_key
@@ -531,7 +547,7 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
         if os.path.normcase(os.path.realpath(home)) != key:
             return False
         try:
-            _scan_home_layer(layer, key, rescan=rescan)
+            settled = _scan_home_layer(layer, key, rescan=rescan) and settled
         except _PendingPublication as error:
             logger.debug("Deferring provider discovery: %s", error)
             layer.stamps = ()  # retry even when a rollback restores the directory stamps
@@ -666,22 +682,32 @@ class _PendingPublication(RuntimeError):
 class _ProviderScan:
     home: Path
     verify: bool
+    first: bool = False  # nothing is loaded for this home yet
     versions: dict[str, tuple[int, str]] | None = None
+    repeat: bool = False  # an unreadable package, or a scan that could not wait for an install
+    unattested: bool = False
 
     def check(self) -> None:
         # Import installer code only for a real user provider, never for bundled or empty homes.
         from hermes_cli.plugins_revision import publication_versions
 
+        if self.unattested:
+            return
         try:
             versions = publication_versions(self.home)
         except (OSError, ValueError) as error:
+            if self.first and self.versions is None:
+                # Another plugin is being installed. There is no previous version to keep serving, so load what
+                # is on disk rather than report every provider as unknown, and scan again afterwards.
+                self.unattested = self.repeat = True
+                return
             raise _PendingPublication(str(error)) from error
         if self.versions is not None and self.versions != versions:
             raise _PendingPublication("Plugin installation changed during provider discovery")
         self.versions = versions
 
 
-def _scan_home_layer(layer: _HomeLayer, key: str, *, rescan: bool = False) -> None:
+def _scan_home_layer(layer: _HomeLayer, key: str, *, rescan: bool = False) -> bool:
     """Import the bound home's not-yet-imported provider plugins into *layer*.
 
     ``$HERMES_HOME/plugins/model-providers/<name>/`` first, then plugins cloned flat by
@@ -689,9 +715,10 @@ def _scan_home_layer(layer: _HomeLayer, key: str, *, rescan: bool = False) -> No
     ``kind: model-provider`` (PluginManager owns every other kind there), and the packages such a plugin
     lists under ``provides_model_providers``. Per-home module names let two profiles carry the same plugin
     without aliasing each other's registrations. A package this scan no longer loads is disposed of.
+    False when the scan ran during an install and must be repeated once that settles.
     """
     previous = getattr(_SCANNING_HOME, "scan", None)
-    _SCANNING_HOME.scan = scan = _ProviderScan(Path(key), rescan)
+    _SCANNING_HOME.scan = scan = _ProviderScan(Path(key), rescan, first=not layer.packages)
     token = _REGISTRATION_TARGET.set(layer)
     _SCANNING_HOME.depth = getattr(_SCANNING_HOME, "depth", 0) + 1
     live: dict[str, Path] = {}
@@ -720,6 +747,8 @@ def _scan_home_layer(layer: _HomeLayer, key: str, *, rescan: bool = False) -> No
             scan.check()
             _dispose_package(layer, base_name)
         layer.incomplete = {base: path for base, path in incomplete.items() if base not in live}
+        layer.published = None if scan.repeat else scan.versions or {}
+        return not scan.unattested
     finally:
         _SCANNING_HOME.scan = previous
         _REGISTRATION_TARGET.reset(token)

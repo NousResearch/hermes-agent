@@ -321,7 +321,8 @@ def reinstall_primary_runtime(
     agent.reasoning_config, agent._fallback_reasoning = reasoning, None
     _rebind_primary_credential_pool(
         agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched,
-        explicit_credential=bool(rt.get("explicit_credential")),
+        # A route's own key started without a pool too; the provider's would swap in the shared account.
+        explicit_credential=bool(rt.get("explicit_credential")) or agent._own_route_key,
     )
     from agent.route_verdicts import restore_primary_route_verdicts
     restore_primary_route_verdicts(agent, rt)

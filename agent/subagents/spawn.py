@@ -418,8 +418,10 @@ def _build_child_agent(
             effective_requested_provider=rt.get("requested_provider"),
         )
     child._print_fn = getattr(parent_agent, "_print_fn", None)
-    # An inherited launch key stays the child's credential too (#142362); a different key never matches it.
-    child._launch_api_key = getattr(parent_agent, "_launch_api_key", None)
+    # An inherited launch key stays the child's credential too (#142362); a different key never matches it. A route's
+    # own key is this child's launch key: no refresh replaces it with the provider's shared account.
+    child._launch_api_key = override_api_key if override_own_key else getattr(parent_agent, "_launch_api_key", None)
+    child._own_route_key = override_own_key
     _apply_child_cache_ttl(child)
     if child_session_db is not None:
         child._owns_session_db = True  # released by the child's close(), never by the parent

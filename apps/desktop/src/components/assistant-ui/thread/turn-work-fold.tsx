@@ -4,7 +4,7 @@ import { createContext, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { cronCreatedJobs } from '@/components/assistant-ui/tool/cron-undo'
-import { delegateRowsFromCall } from '@/components/assistant-ui/tool/delegate-model'
+import { delegateRowsFromCall, traceOfChild } from '@/components/assistant-ui/tool/delegate-model'
 import { formatDurationSeconds, parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
 import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
 import { useTranscriptMcpServerLogos } from '@/components/assistant-ui/tool/use-transcript-mcp-logos'
@@ -825,7 +825,8 @@ const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly Tur
       return {
         ...task,
         ...(sessionId ? { sessionId } : {}),
-        activity: [...steps, ...task.activity]
+        activity: [...steps, ...task.activity],
+        trace: traceOfChild(child)
       }
     })
   }, [live, tasks])

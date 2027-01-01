@@ -5919,6 +5919,8 @@ export const esOverrides = {
       delegateRunning: count => `${count} en ejecución`,
       delegateWaiting: count => `${count} en espera`,
       delegateCancelled: count => `${count} cancelados`,
+      delegateQuiet: duration => `Sin actividad desde hace ${duration}`,
+      delegateHelpersWorking: 'Esperando a sus ayudantes',
       statusError: 'Error',
       statusRecovered: 'Recuperado',
       statusDone: 'Listo',

@@ -13,6 +13,12 @@ export interface SubagentStreamEntry {
   text: string
 }
 
+/** One tool call, as the live trace draws it. */
+export interface SubagentStep {
+  at: number
+  tool: string
+}
+
 export interface SubagentProgress {
   id: string
   parentId: null | string
@@ -35,6 +41,8 @@ export interface SubagentProgress {
   filesRead: string[]
   filesWritten: string[]
   stream: SubagentStreamEntry[]
+  /** Every recent tool call. Apart from `stream`, whose few entries are shared with thoughts and progress lines. */
+  steps?: SubagentStep[]
   summary?: string
   /** Active tool while running — cleared on terminal status. */
   currentTool?: string
@@ -48,6 +56,7 @@ export type SubagentPayload = Record<string, unknown>
 
 const TERMINAL: ReadonlySet<SubagentStatus> = new Set(['completed', 'failed', 'interrupted'])
 const MAX_STREAM = 24
+const MAX_STEPS = 256
 const PREVIEW_MAX = 220
 const TOOL_PREVIEW_MAX = 96
 
@@ -56,7 +65,18 @@ export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
 /** How one pruned child ended: what its delegate card row needs, nothing more. */
 export type SettledSubagentOutcome = Pick<
   SubagentProgress,
-  'delegationId' | 'durationSeconds' | 'goal' | 'id' | 'model' | 'sessionId' | 'status' | 'taskIndex'
+  | 'delegationId'
+  | 'durationSeconds'
+  | 'goal'
+  | 'id'
+  | 'model'
+  | 'parentId'
+  | 'sessionId'
+  | 'startedAt'
+  | 'status'
+  | 'steps'
+  | 'taskIndex'
+  | 'updatedAt'
 > & { stream: SubagentStreamEntry[] }
 
 /**
@@ -126,10 +146,14 @@ const settledOutcome = (item: SubagentProgress): SettledSubagentOutcome => ({
   goal: item.goal,
   id: item.id,
   model: item.model,
+  parentId: item.parentId,
   sessionId: item.sessionId,
+  startedAt: item.startedAt,
   status: item.status,
+  steps: item.steps,
   stream: item.stream.slice(-1),
-  taskIndex: item.taskIndex
+  taskIndex: item.taskIndex,
+  updatedAt: item.updatedAt
 })
 
 // A continued run reuses its subagent_id under a new delegation_id; each run settles separately.
@@ -382,6 +406,10 @@ function streamFromPayload(
   return out
 }
 
+/** Only a live `subagent.tool` frame is a call being made now; rosters and replays name past ones. */
+const stepsAfter = (steps: SubagentStep[] | undefined, tool: string, eventType: string, at: number) =>
+  tool && eventType === 'subagent.tool' ? [...(steps ?? []), { at, tool }].slice(-MAX_STEPS) : steps
+
 function progressStatus(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType: string) {
   // A queued announcement replayed after start must not move a child back to waiting.
   return eventType === 'subagent.spawn_requested'
@@ -421,6 +449,7 @@ function toProgress(
   const stream = streamFromPayload(payload, status, eventType, at).reduce(appendStream, runPrev?.stream ?? [])
   const filesRead = strList(payload.files_read)
   const filesWritten = strList(payload.files_written)
+  const steps = stepsAfter(runPrev?.steps, tool, eventType, at)
 
   return {
     id: prev?.id ?? idOf(payload),
@@ -439,6 +468,7 @@ function toProgress(
     filesRead: filesRead.length ? filesRead : (runPrev?.filesRead ?? []),
     filesWritten: filesWritten.length ? filesWritten : (runPrev?.filesWritten ?? []),
     stream,
+    steps,
     summary: str(payload.summary) || timeoutSummary(payload) || runPrev?.summary || undefined,
     currentTool: TERMINAL.has(status) ? undefined : tool || runPrev?.currentTool
   }

@@ -113,7 +113,8 @@ function fromSubagent(live: SettledSubagentOutcome, fallbackId: string, fallback
     id: live.id || fallbackId,
     model: live.model,
     sessionId: live.sessionId,
-    status: live.status
+    status: live.status,
+    step: live.stream.findLast(entry => entry.kind === 'tool')?.text
   }
 }
 
@@ -226,10 +227,13 @@ function scenario(seed: number) {
       goal: pick(GOALS),
       id: pick([`sub-${index}`, `delegate-tool:call:${Math.floor(rand() * count)}`, '']),
       model: undefined,
+      parentId: null,
       sessionId: pick([undefined, `s${index}`]),
+      startedAt: 0,
       status: pick(STATUSES),
       stream: [{ at: 0, kind: 'tool', text: pick(['step', '']) }],
-      taskIndex: Math.floor(rand() * (count + 1)) - 1
+      taskIndex: Math.floor(rand() * (count + 1)) - 1,
+      updatedAt: 0
     }))
 
   const outcomes = Array.from({ length: Math.floor(rand() * 4) }, (): DelegationTaskOutcome => ({
@@ -293,9 +297,12 @@ describe('delegate rows agree with the original joins', () => {
       delegationId: 'del-1',
       goal,
       id: `sub-${taskIndex}`,
+      parentId: null,
+      startedAt: 0,
       status: 'running',
       stream: [],
-      taskIndex
+      taskIndex,
+      updatedAt: 0
     }))
 
     const before = mergeDelegateRows(called, live, 'call')

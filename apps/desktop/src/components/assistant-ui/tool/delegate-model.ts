@@ -6,6 +6,7 @@ import {
   type SubagentStatus
 } from '@/store/subagents'
 
+import type { AgentTrace } from './agent-trace-model'
 import { numberValue, parseMaybeObject } from './fallback-model'
 
 /**
@@ -30,6 +31,12 @@ export interface DelegateRow {
   /** No child was ever built for this task (its backend, or the whole call,
    *  was refused), so no live or settled child can describe it. */
   refused?: boolean
+  /** The latest tool call, as a line of text. */
+  step?: string
+  /** When it started, ended and called its tools; absent when nothing live ever described it. */
+  trace?: AgentTrace
+  /** Set on a helper: an agent that one of this call's own agents started. */
+  helper?: { depth: number; parentId: string }
 }
 
 /**
@@ -178,6 +185,18 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
 /** A child as the card reads it: a live store row, or a pruned child's compact outcome. */
 type DelegateChild = SettledSubagentOutcome
 
+export function traceOfChild(child: DelegateChild): AgentTrace | undefined {
+  if (child.status === 'queued' || !child.startedAt) {
+    return undefined
+  }
+
+  return {
+    ...(child.status === 'running' ? {} : { endedAt: child.updatedAt }),
+    startedAt: Math.min(child.startedAt, child.steps?.[0]?.at ?? child.startedAt),
+    steps: child.steps ?? []
+  }
+}
+
 function fromSubagent(live: DelegateChild, fallbackId: string, fallbackGoal: string): DelegateRow {
   return {
     activity: live.stream.map(entry => entry.text).filter(Boolean),
@@ -186,7 +205,9 @@ function fromSubagent(live: DelegateChild, fallbackId: string, fallbackGoal: str
     id: live.id || fallbackId,
     model: live.model,
     sessionId: live.sessionId,
-    status: live.status
+    status: live.status,
+    step: live.stream.findLast(entry => entry.kind === 'tool')?.text,
+    trace: traceOfChild(live)
   }
 }
 
@@ -390,6 +411,54 @@ export function applyDelegationOutcomes(
 
     return outcome ? rowWithOutcome(row, outcome.status) : row
   })
+}
+
+const helperRows = new WeakMap<DelegateChild, DelegateRow>()
+
+function helperRow(child: DelegateChild, parentId: string, depth: number): DelegateRow {
+  const known = helperRows.get(child)
+
+  if (known?.helper?.depth === depth && known.helper.parentId === parentId) {
+    return known
+  }
+
+  const row = { ...fromSubagent(child, child.id, child.goal), helper: { depth, parentId } }
+  helperRows.set(child, row)
+
+  return row
+}
+
+/** The call's rows, each followed by the agents it started itself, and theirs. */
+export function withHelperRows(rows: readonly DelegateRow[], children: readonly DelegateChild[]): DelegateRow[] {
+  const byParent = new Map<string, DelegateChild[]>()
+
+  for (const child of children) {
+    if (child.parentId) {
+      byParent.set(child.parentId, [...(byParent.get(child.parentId) ?? []), child])
+    }
+  }
+
+  if (byParent.size === 0) {
+    return [...rows]
+  }
+
+  const own = new Set(rows.map(row => row.id))
+  const out: DelegateRow[] = []
+
+  const add = (row: DelegateRow, depth: number) => {
+    out.push(row)
+
+    for (const child of byParent.get(row.id) ?? []) {
+      if (!own.has(child.id)) {
+        own.add(child.id)
+        add(helperRow(child, row.id, depth + 1), depth + 1)
+      }
+    }
+  }
+
+  rows.forEach(row => add(row, 0))
+
+  return out
 }
 
 /** Only a running child ticks: a queued one has not started, so it shows no live mark or timer. */

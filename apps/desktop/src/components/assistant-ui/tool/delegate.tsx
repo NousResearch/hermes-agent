@@ -7,7 +7,6 @@ import { useSessionView } from '@/app/chat/session-view'
 import { SCAFFOLD_META_CLASS } from '@/components/chat/scaffold-row'
 import { useI18n } from '@/i18n'
 import { useStoresSelector } from '@/lib/use-session-slice'
-import { cn } from '@/lib/utils'
 import { $delegationOutcomesBySession, $settledSubagentsBySession, $subagentsBySession } from '@/store/subagents'
 
 import {
@@ -16,7 +15,8 @@ import {
   type DelegateRow,
   delegateRowsFromCall,
   mergeDelegateRows,
-  settledOutcomesForCall
+  settledOutcomesForCall,
+  withHelperRows
 } from './delegate-model'
 import type { ToolPart } from './fallback-model'
 import { WorkTaskList, type WorkTaskRowModel, workTaskStatus } from './work-task'
@@ -35,9 +35,12 @@ function taskOf(row: DelegateRow): WorkTaskRowModel {
     activity: row.activity,
     ...(row.durationSeconds !== undefined ? { durationSeconds: row.durationSeconds } : {}),
     goal: row.goal,
+    ...(row.helper ? { helper: row.helper } : {}),
     id: row.id,
     ...(row.sessionId ? { sessionId: row.sessionId } : {}),
-    status: workTaskStatus(row.status)
+    status: workTaskStatus(row.status),
+    ...(row.step ? { step: row.step } : {}),
+    ...(row.trace ? { trace: row.trace } : {})
   }
 
   rowTasks.set(row, task)
@@ -80,9 +83,12 @@ function useDelegateRows(args: unknown, result: unknown, toolCallId: string | un
 
       seen = [live, settled, outcomes]
 
-      const next = applyDelegationOutcomes(
-        mergeDelegateRows(called, [...live, ...settledOutcomesForCall(settled, called, toolCallId)], toolCallId),
-        outcomes
+      const next = withHelperRows(
+        applyDelegationOutcomes(
+          mergeDelegateRows(called, [...live, ...settledOutcomesForCall(settled, called, toolCallId)], toolCallId),
+          outcomes
+        ),
+        [...live, ...settled]
       )
 
       if (next.length !== rows.length || next.some((row, index) => row !== rows[index])) {
@@ -114,7 +120,7 @@ function DelegateProgressLine({ rows }: { rows: readonly DelegateRow[] }) {
   ].filter(Boolean)
 
   return (
-    <div className={cn(SCAFFOLD_META_CLASS, 'px-1')} data-conversation-scaffold="" data-slot="delegate-progress">
+    <div className={SCAFFOLD_META_CLASS} data-conversation-scaffold="" data-slot="delegate-progress">
       {parts.join(' · ')}
     </div>
   )
@@ -139,6 +145,8 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
 }) {
   const rows = useDelegateRows(args, result, toolCallId)
   const tasks = useMemo(() => rows.map(taskOf), [rows])
+  // The counts are this call's own tasks; a helper belongs to the agent that started it.
+  const own = useMemo(() => rows.filter(row => !row.helper), [rows])
 
   if (tasks.length === 0) {
     return null
@@ -146,7 +154,7 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
 
   return (
     <div data-delegate-card="" data-slot="tool-block">
-      {rows.length > 1 && <DelegateProgressLine rows={rows} />}
+      {own.length > 1 && <DelegateProgressLine rows={own} />}
       <WorkTaskList tasks={tasks} />
     </div>
   )

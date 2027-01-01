@@ -5213,6 +5213,8 @@ export const zhOverrides = {
       delegateRunning: count => `${count} 个运行中`,
       delegateWaiting: count => `${count} 个等待中`,
       delegateCancelled: count => `${count} 个已取消`,
+      delegateQuiet: duration => `已静默 ${duration}`,
+      delegateHelpersWorking: '正在等待其助手',
       statusError: '错误',
       statusRecovered: '已恢复',
       statusDone: '完成',

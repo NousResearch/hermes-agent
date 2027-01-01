@@ -5936,6 +5936,8 @@ export const deOverrides = {
       delegateRunning: count => `${count} laufen`,
       delegateWaiting: count => `${count} warten`,
       delegateCancelled: count => `${count} abgebrochen`,
+      delegateQuiet: duration => `Seit ${duration} still`,
+      delegateHelpersWorking: 'Wartet auf seine Helfer',
       statusError: 'Fehler',
       statusRecovered: 'Wiederhergestellt',
       statusDone: 'Fertig',

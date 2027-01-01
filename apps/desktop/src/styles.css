@@ -2497,7 +2497,89 @@ body.guest-pointer-lock :is(webview, iframe) {
    here rather than as a utility on the element: the rule above sets width on
    every tool block and would win over it. */
 [data-slot='aui_assistant-message-content'] [data-slot='tool-block'][data-delegate-card] {
-  max-width: 75%;
+  max-width: 100%;
+}
+
+/* A task list row: name, live line, latest step or result. The line is one canvas over all
+   rows (agent-trace.tsx), placed on the empty lane cells. */
+.work-task-frame {
+  container: work-tasks / inline-size;
+  min-width: 0;
+}
+
+.work-task-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  align-items: center;
+  column-gap: 0.75rem;
+  min-height: 1.75rem;
+}
+
+[data-traced] > li > .work-task-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.15fr);
+}
+
+.work-task-lane {
+  display: none;
+  align-self: stretch;
+}
+
+[data-traced] > li > .work-task-row > .work-task-lane {
+  display: block;
+}
+
+.work-task-name {
+  min-width: 0;
+  font-weight: 550;
+  padding-inline-start: calc(var(--work-task-depth, 0) * 0.75rem);
+}
+
+.work-task-detail {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.work-task-detail-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--conversation-scaffold-text);
+  font-size: var(--conversation-tool-font-size);
+  line-height: var(--conversation-line-height);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-task-detail-text[data-quiet] {
+  color: var(--agent-trace-warm, var(--ui-text-secondary));
+}
+
+/* Narrow chat: the name sits over its step, the line beside both. */
+@container work-tasks (max-width: 30rem) {
+  [data-traced] > li > .work-task-row {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    padding-block: 0.25rem;
+  }
+
+  [data-traced] > li > .work-task-row > .work-task-lane {
+    grid-area: 1 / 2 / span 2 / 3;
+  }
+
+  [data-traced] > li > .work-task-row > .work-task-detail {
+    grid-area: 2 / 1;
+    padding-inline-start: calc(var(--work-task-depth, 0) * 0.75rem);
+  }
+}
+
+/* The three inks, as properties a canvas can read back resolved. */
+.agent-trace-canvas {
+  position: absolute;
+  top: 0;
+  color: var(--agent-trace-line, var(--ui-accent));
+  outline-color: var(--agent-trace-strong, var(--foreground));
+  pointer-events: none;
+  text-decoration-color: var(--agent-trace-warm, var(--destructive));
 }
 
 [data-slot='aui_assistant-message-content'] .aui-md [data-streamdown='code-block'] code {

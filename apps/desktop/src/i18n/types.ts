@@ -4782,6 +4782,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Children not started yet or not being watched. */
       delegateWaiting: (count: number) => string
       delegateCancelled: (count: number) => string
+      delegateQuiet: (duration: string) => string
+      delegateHelpersWorking: string
       statusError: string
       statusRecovered: string
       statusDone: string

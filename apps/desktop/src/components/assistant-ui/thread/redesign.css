@@ -1727,13 +1727,17 @@
 
 /* ── Work summary task list (HADESK-1189) ─────────────────────────────────
    A running or settled delegation is a list of the goals the user gave. Each
-   row's status is words first (`Checking`, `Complete`, `Failed`); colour only
-   reinforces it. Activity belongs to its task alone: 8px in from the task
+   row says in words what its agent does or how it ended; the line and its
+   colour only reinforce it. Activity belongs to its task alone: 8px in from the task
    label, with no second vertical rail — the row already names its owner. */
 
 :root[data-shell='portal'] [data-slot='aui_work-task-list'] {
+  --agent-trace-line: var(--portal-text-brand);
+  --agent-trace-strong: var(--portal-text-primary);
+  --agent-trace-warm: var(--portal-status-pending);
+
   display: grid;
-  gap: 0.5rem;
+  gap: 0.125rem;
   margin: 0;
   padding: 0;
   list-style: none;

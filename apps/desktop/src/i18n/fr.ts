@@ -5943,6 +5943,8 @@ export const frOverrides = {
       delegateRunning: count => `${count} en cours`,
       delegateWaiting: count => `${count} en attente`,
       delegateCancelled: count => `${count} annulés`,
+      delegateQuiet: duration => `Silencieux depuis ${duration}`,
+      delegateHelpersWorking: 'Attend ses assistants',
       statusError: 'Erreur',
       statusRecovered: 'Récupéré',
       statusDone: 'Terminé',

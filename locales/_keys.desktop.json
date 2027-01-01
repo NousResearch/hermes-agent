@@ -606,6 +606,8 @@
     "assistant.tool.cronRow.unnamed.update",
     "assistant.tool.delegateCancelled",
     "assistant.tool.delegateDone",
+    "assistant.tool.delegateHelpersWorking",
+    "assistant.tool.delegateQuiet",
     "assistant.tool.delegateRunning",
     "assistant.tool.delegateWaiting",
     "assistant.tool.drafting.browser",

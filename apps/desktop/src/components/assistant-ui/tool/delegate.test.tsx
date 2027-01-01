@@ -139,7 +139,7 @@ describe('delegate tasks', () => {
     const activity = container.querySelector('[data-slot="aui_work-task-activity"]')
 
     expect(activity?.textContent).toBe('Checked calendar connection · 56s')
-    expect(container.textContent).not.toContain('Checked inbox connection')
+    expect(activity?.textContent).not.toContain('Checked inbox connection')
     expect(getByRole('button', { name: /Tomorrow's events/ }).getAttribute('aria-expanded')).toBe('true')
   })
 
@@ -169,6 +169,65 @@ describe('delegate tasks', () => {
 
     fireEvent.click(getByRole('button', { name: 'Open Inspect logs in new window' }))
     expect(openSpy).toHaveBeenCalledWith('child-sess-42', { parentSessionId: null, watch: true })
+  })
+})
+
+describe('live rows', () => {
+  const child = (id: string, extra: Record<string, unknown> = {}) => ({
+    delegation_id: 'deleg_trace',
+    goal: id,
+    subagent_id: id,
+    task_index: 0,
+    ...extra
+  })
+
+  const details = (container: HTMLElement) =>
+    [...container.querySelectorAll('[data-slot="aui_work-task-detail"]')].map(node => node.textContent)
+
+  it('shows the latest step, then the result, and lists a helper under the agent that started it', () => {
+    upsertSubagent(SESSION, child('Audit'), true, 'subagent.start')
+    upsertSubagent(SESSION, child('Audit', { tool_name: 'terminal', tool_preview: 'git log' }), false, 'subagent.tool')
+    const helper = { delegation_id: 'deleg_inner', parent_id: 'Audit' }
+    upsertSubagent(SESSION, child('Read docs', helper), true, 'subagent.start')
+    upsertSubagent(SESSION, child('Read docs', { ...helper, tool_name: 'web_search' }), false, 'subagent.tool')
+
+    const { container } = renderCard(
+      { tasks: [{ goal: 'Audit' }] },
+      { delegation_id: 'deleg_trace', goals: ['Audit'], status: 'dispatched' }
+    )
+
+    expect(details(container)).toEqual(['Waiting for its helpers', 'Web Search'])
+    // One task was asked for: the helper is no second task of this call.
+    expect(progressLine(container)).toBeUndefined()
+
+    act(() => upsertSubagent(SESSION, child('Read docs', { ...helper, status: 'completed', summary: 'Nothing new' }), false, 'subagent.complete'))
+    expect(details(container)).toEqual(['Terminal("git log")', 'Nothing new'])
+
+    act(() => upsertSubagent(SESSION, child('Audit', { status: 'completed', summary: 'Two gaps found' }), false, 'subagent.complete'))
+    act(() => pruneFinishedSessionSubagents(SESSION))
+    // The next turn prunes finished agents from the live list; the rows stay.
+    expect(details(container)).toEqual(['Two gaps found', 'Nothing new'])
+  })
+
+  it('calls an agent quiet after five minutes without a step', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+
+    try {
+      upsertSubagent(SESSION, child('Audit'), true, 'subagent.start')
+      upsertSubagent(SESSION, child('Audit', { tool_name: 'terminal' }), false, 'subagent.tool')
+
+      const { container } = renderCard(
+        { tasks: [{ goal: 'Audit' }] },
+        { delegation_id: 'deleg_trace', goals: ['Audit'], status: 'dispatched' }
+      )
+
+      act(() => void vi.advanceTimersByTime(299_000))
+      expect(details(container)).toEqual(['Terminal'])
+      act(() => void vi.advanceTimersByTime(2_000))
+      expect(details(container)[0]).toMatch(/^Quiet for 5/)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

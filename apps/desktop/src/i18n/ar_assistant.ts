@@ -544,6 +544,8 @@ export const arAssistant = {
       delegateRunning: count => `قيد التشغيل: ${count}`,
       delegateWaiting: count => `في الانتظار: ${count}`,
       delegateCancelled: count => `ملغاة: ${count}`,
+      delegateQuiet: duration => `بلا نشاط منذ ${duration}`,
+      delegateHelpersWorking: 'بانتظار مساعديه',
       statusError: 'خطأ',
       statusRecovered: 'تم الاسترداد',
       statusDone: 'تم',

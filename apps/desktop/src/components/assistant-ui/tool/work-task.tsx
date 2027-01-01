@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useCallback, useState } from 'react'
+import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import {
@@ -13,6 +13,8 @@ import { ArrowUpRight } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { openSessionInNewWindow } from '@/store/windows'
 
+import { AgentTraceCanvas } from './agent-trace'
+import { type AgentTrace, lastHeardAt, QUIET_AFTER_MS } from './agent-trace-model'
 import { formatDurationSeconds } from './fallback-model'
 
 /** How a delegated child stands, in the words the task list says aloud. */
@@ -24,10 +26,16 @@ export interface WorkTaskRowModel {
   /** The child's own measured length, when its result carried one. */
   durationSeconds?: number
   goal: string
+  /** Set when another agent of the list started this one. */
+  helper?: { depth: number; parentId: string }
   id: string
   /** The child's own session id, when it reported one — opens its watch window. */
   sessionId?: string
   status: WorkTaskStatus
+  /** The latest tool call, as a line of text. */
+  step?: string
+  /** Its tool calls over time; without it the row has no line. */
+  trace?: AgentTrace
 }
 
 /** Map a backend / subagent status onto the task list's status vocabulary. */
@@ -60,8 +68,64 @@ const STATUS_LABEL = {
   queued: (t: Translations) => t.agents.queued
 } satisfies Record<WorkTaskStatus, (t: Translations) => string>
 
-/** One named task, its status read in text, and its own activity folded underneath. */
-export const WorkTaskRow = memo(function WorkTaskRow({ task }: { task: WorkTaskRowModel }): ReactNode {
+/** The first line of an answer, without its Markdown marks: what a finished task's row says. */
+function headline(text: string | undefined): string {
+  const line = text?.split('\n').find(candidate => /[\p{L}\p{N}]/u.test(candidate)) ?? ''
+
+  return line.replace(/^[\s#>*-]+/, '').replace(/\*\*|__|`/g, '').trim()
+}
+
+/** Minutes of silence of a working task, 0 while it is being heard from. */
+function useQuietMs(trace: AgentTrace | undefined, working: boolean): number {
+  const heardAt = trace && working ? lastHeardAt(trace) : null
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (heardAt === null) {
+      return
+    }
+
+    const wait = Math.max(0, heardAt + QUIET_AFTER_MS - Date.now())
+    let interval: ReturnType<typeof setInterval> | undefined
+
+    const timeout = setTimeout(() => {
+      setNow(Date.now())
+      interval = setInterval(() => setNow(Date.now()), 60_000)
+    }, wait)
+
+    return () => {
+      clearTimeout(timeout)
+      clearInterval(interval)
+    }
+  }, [heardAt])
+
+  const quiet = heardAt === null ? 0 : now - heardAt
+
+  return quiet >= QUIET_AFTER_MS ? quiet : 0
+}
+
+/** What the row says on the right: the latest step, or how it ended. */
+function taskDetail(task: WorkTaskRowModel, quietMs: number, waiting: boolean, t: Translations): string {
+  if (task.status !== 'checking') {
+    return headline(task.activity.at(-1))
+  }
+
+  if (waiting) {
+    return t.assistant.tool.delegateHelpersWorking
+  }
+
+  return quietMs ? t.assistant.tool.delegateQuiet(formatDurationSeconds(quietMs / 1000)) : (task.step ?? '')
+}
+
+/** One named task: its name, its live line, and what it is doing or how it ended. Its activity folds underneath. */
+export const WorkTaskRow = memo(function WorkTaskRow({
+  helpersWorking = false,
+  task
+}: {
+  /** An agent this one started is still at work, so its own silence is waiting. */
+  helpersWorking?: boolean
+  task: WorkTaskRowModel
+}): ReactNode {
   const view = useSessionView()
   const { t } = useI18n()
   const copy = t.assistant.thread.work
@@ -74,39 +138,60 @@ export const WorkTaskRow = memo(function WorkTaskRow({ task }: { task: WorkTaskR
       void openSessionInNewWindow(sessionId, { watch: true, parentSessionId: view.$storedId.get() })
     }
   }, [sessionId, view])
+  const quietMs = useQuietMs(task.trace, task.status === 'checking' && !helpersWorking)
+  const detail = taskDetail(task, quietMs, helpersWorking, t)
+  // The latest step or the result already says "working" or "done"; anything else is said in its own word.
+  const wordShown = !detail || (task.status !== 'checking' && task.status !== 'complete')
 
   return (
     <li data-slot="aui_work-task" data-task-id={task.id}>
-      <div className="flex min-w-0 items-center gap-1" data-conversation-scaffold="">
-        <ScaffoldRow onToggle={hasActivity ? toggleOpen : undefined} open={open}>
-          <span className={cn(SCAFFOLD_LABEL_CLASS, 'truncate')}>{task.goal}</span>
-          <span aria-hidden className={SCAFFOLD_META_CLASS}>
-            {' · '}
-          </span>
+      <div
+        className="work-task-row"
+        data-conversation-scaffold=""
+        style={task.helper ? ({ '--work-task-depth': task.helper.depth } as CSSProperties) : undefined}
+      >
+        <div className="work-task-name" title={task.goal}>
+          <ScaffoldRow onToggle={hasActivity ? toggleOpen : undefined} open={open}>
+            <span className={cn(SCAFFOLD_LABEL_CLASS, 'truncate')}>{task.goal}</span>
+          </ScaffoldRow>
+        </div>
+        <span aria-hidden className="work-task-lane" data-trace-lane={task.id} />
+        <div className="work-task-detail">
           <span
             aria-live="polite"
-            className={cn(SCAFFOLD_META_CLASS, STATUS_CLASS[task.status])}
+            className={cn(SCAFFOLD_META_CLASS, STATUS_CLASS[task.status], !wordShown && 'sr-only')}
             data-slot="aui_work-task-status"
             data-status={task.status}
             role="status"
           >
             {STATUS_LABEL[task.status](t)}
           </span>
-          {!hasActivity && task.durationSeconds !== undefined && (
-            <span className={SCAFFOLD_META_CLASS}> · {formatDurationSeconds(task.durationSeconds)}</span>
+          {detail && (
+            <span
+              className="work-task-detail-text"
+              data-quiet={quietMs ? '' : undefined}
+              data-slot="aui_work-task-detail"
+              data-status={task.status}
+              title={detail}
+            >
+              {detail}
+            </span>
           )}
-        </ScaffoldRow>
-        {sessionId && (
-          <button
-            aria-label={copy.openTask(task.goal)}
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded text-(--conversation-scaffold-meta) transition-colors hover:text-(--conversation-scaffold-text) focus-visible:text-(--conversation-scaffold-text) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-(--ui-focus)"
-            data-slot="aui_work-task-open"
-            onClick={openSession}
-            type="button"
-          >
-            <ArrowUpRight aria-hidden className="size-3" />
-          </button>
-        )}
+          {!hasActivity && task.durationSeconds !== undefined && (
+            <span className={SCAFFOLD_META_CLASS}>{formatDurationSeconds(task.durationSeconds)}</span>
+          )}
+          {sessionId && (
+            <button
+              aria-label={copy.openTask(task.goal)}
+              className="ms-auto inline-flex size-5 shrink-0 items-center justify-center rounded text-(--conversation-scaffold-meta) transition-colors hover:text-(--conversation-scaffold-text) focus-visible:text-(--conversation-scaffold-text) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-(--ui-focus)"
+              data-slot="aui_work-task-open"
+              onClick={openSession}
+              type="button"
+            >
+              <ArrowUpRight aria-hidden className="size-3" />
+            </button>
+          )}
+        </div>
       </div>
       {open && hasActivity && (
         <div className="grid min-w-0 gap-0.5" data-slot="aui_work-task-activity">
@@ -127,13 +212,40 @@ export const WorkTaskRow = memo(function WorkTaskRow({ task }: { task: WorkTaskR
   )
 })
 
-/** A run of delegated children, in dispatch order. A settled row keeps its place as its status changes. */
+/** A run of delegated children, in dispatch order. A settled row keeps its place, its line and its result. */
 export const WorkTaskList = memo(function WorkTaskList({ tasks }: { tasks: readonly WorkTaskRowModel[] }): ReactNode {
+  const listRef = useRef<HTMLUListElement>(null)
+  const traced = tasks.some(task => task.trace)
+
+  const rows = useMemo(
+    () =>
+      tasks.map(task => ({
+        failed: task.status === 'failed',
+        id: task.id,
+        parentId: task.helper?.parentId,
+        trace: task.trace
+      })),
+    [tasks]
+  )
+
+  const busyParents = useMemo(
+    () => new Set(tasks.flatMap(task => (task.helper && task.status === 'checking' ? [task.helper.parentId] : []))),
+    [tasks]
+  )
+
   return (
-    <ul className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1" data-slot="aui_work-task-list">
-      {tasks.map(task => (
-        <WorkTaskRow key={task.id} task={task} />
-      ))}
-    </ul>
+    <div className="work-task-frame">
+      <ul
+        className="relative grid min-w-0 grid-cols-[minmax(0,1fr)]"
+        data-slot="aui_work-task-list"
+        data-traced={traced ? '' : undefined}
+        ref={listRef}
+      >
+        {tasks.map(task => (
+          <WorkTaskRow helpersWorking={busyParents.has(task.id)} key={task.id} task={task} />
+        ))}
+        {traced && <AgentTraceCanvas listRef={listRef} rows={rows} />}
+      </ul>
+    </div>
   )
 })

@@ -3290,14 +3290,10 @@ def _should_skip_same_provider_retry(task: Optional[str], failure: aux_errors.Fa
 
 
 def _evict_cached_clients(provider: str) -> None:
-    """Drop this profile's cached auxiliary clients for a provider so fresh creds are used.
+    """Drop only the calling profile's clients cached under this provider.
 
-    Scoped to the calling profile (``hermes_home_key()`` is the first key slot): a rotation in
-    one profile must not drop another profile's client for the same provider in a multiplexing
-    gateway, since that profile's credentials did not change. Entries are popped, not closed:
-    a concurrent caller may be mid-request on the shared client (closing it raises ReadError /
-    "client has been closed" for them); the dropped client is retired by GC like the FIFO
-    overflow path in ``_get_cached_client``.
+    Other profiles have independent credentials. Leave dropped clients open for in-flight
+    callers, as in the FIFO eviction in ``_get_cached_client``.
     """
     normalized = _normalize_aux_provider(provider)
     home = hermes_home_key()
@@ -3308,10 +3304,8 @@ def _evict_cached_clients(provider: str) -> None:
 
 
 def _evict_cached_client_instance(target: Any) -> bool:
-    """Drop cache entries whose stored client (or its ``_real_client``) is *target*; True if any evicted.
-
-    Used when a cached client is poisoned (closed transport after a timeout). Async wrappers must
-    expose the same ``_real_client`` as their sync sibling or the async entry survives.
+    """Evict a failed client by identity across route labels. Return True if any entry was dropped.
+    Async wrappers expose ``_real_client`` so eviction of the underlying transport also reaches them.
     """
     if target is None:
         return False
@@ -7458,9 +7452,14 @@ def _failure_pool(route: _LadderRoute, failure: aux_errors.Failure) -> tuple[Opt
 
 def _recover_failure_pool(route: _LadderRoute, failure: aux_errors.Failure) -> bool:
     pool_provider, failed_api_key = _failure_pool(route, failure)
-    return bool(pool_provider) and _recover_provider_pool(
-        pool_provider, failure.error, failed_api_key=failed_api_key, failed_entry_id=client_pool_entry(sender := _failure_sender(route, failure))[1],
+    sender = _failure_sender(route, failure)
+    recovered = bool(pool_provider) and _recover_provider_pool(
+        pool_provider, failure.error, failed_api_key=failed_api_key, failed_entry_id=client_pool_entry(sender)[1],
         verdict=failure.verdict, base_url=str(getattr(sender, "base_url", "") or ""))
+    if recovered:
+        # An auto route can stay keyed on the chat login while its auxiliary login rotates.
+        _evict_cached_client_instance(sender)
+    return recovered
 
 
 def _ladder_credential_rungs(

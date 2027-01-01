@@ -75,7 +75,8 @@ async function mountCold(language: string) {
   )
 
   const failed = () => waitFor(() => expect(isBundledCatalogFailed('fr')).toBe(true), { timeout: 4000 })
-  const french = () => waitFor(() => expect(screen.getByRole('button').textContent).toBe('Enregistrer'), { timeout: 4000 })
+  const french = () =>
+    waitFor(() => expect(screen.getByRole('button').textContent).toBe('Enregistrer'), { timeout: 4000 })
 
   return {
     $gatewayState,

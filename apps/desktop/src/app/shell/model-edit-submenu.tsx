@@ -269,7 +269,13 @@ export function ModelOptionsContent({
       ) : hasFast ? (
         <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
           {copy.fast}
-          <Switch aria-label={copy.fast} checked={fastOn} className="ml-auto" onCheckedChange={checked => void setFast(checked)} size="xs" />
+          <Switch
+            aria-label={copy.fast}
+            checked={fastOn}
+            className="ml-auto"
+            onCheckedChange={checked => void setFast(checked)}
+            size="xs"
+          />
         </DropdownMenuItem>
       ) : null}
       {ultrafastSupported ? (

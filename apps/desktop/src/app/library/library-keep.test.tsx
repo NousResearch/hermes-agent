@@ -259,7 +259,7 @@ it('keeps the saved list rules under a source filter', async () => {
 })
 
 it('keeps an older saved item previewable when its chat left the index', async () => {
-  updateLibraryKeep('local', setListed('favorites', 'local', oldSaved, true));
+  updateLibraryKeep('local', setListed('favorites', 'local', oldSaved, true))
   mount()
   await pickSaved('menuitemradio', /^Favorites/)
   fireEvent.click(file('old.txt')!)

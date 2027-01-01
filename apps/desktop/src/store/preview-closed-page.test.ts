@@ -167,25 +167,28 @@ describe('two agents with a chat of the same id', () => {
     { connection_id: 'attic', id: 'twin', profile: 'red' }
   ]
 
-  it.each([twins, twins.toReversed()])('records, deletes and reopens the page of its own agent and machine', (...rows) => {
-    $sessions.set(rows as never)
-    front('twin', 'red')
-    const page = closedPage('red', { connectionId: 'local' })
-    front('chat-b')
+  it.each([twins, twins.toReversed()])(
+    'records, deletes and reopens the page of its own agent and machine',
+    (...rows) => {
+      $sessions.set(rows as never)
+      front('twin', 'red')
+      const page = closedPage('red', { connectionId: 'local' })
+      front('chat-b')
 
-    dropClosedChat(['twin'], { connectionId: 'local', profile: 'blue' })
-    dropClosedChat(['twin'], { connectionId: 'attic', profile: 'red' })
-    reopenLastClosedTile(goTo)
-    expect(goTo.mock.lastCall![0]).toMatchObject({ chat: 'twin', machine: 'local', profile: 'red' })
-    expect(previewTabOwnerProfile(page.id)).toBe('red')
+      dropClosedChat(['twin'], { connectionId: 'local', profile: 'blue' })
+      dropClosedChat(['twin'], { connectionId: 'attic', profile: 'red' })
+      reopenLastClosedTile(goTo)
+      expect(goTo.mock.lastCall![0]).toMatchObject({ chat: 'twin', machine: 'local', profile: 'red' })
+      expect(previewTabOwnerProfile(page.id)).toBe('red')
 
-    closeRightRailTab(page.id)
-    dropClosedChat(['twin'], { connectionId: 'local', profile: 'red' })
-    goTo.mockClear()
-    front('chat-b')
-    reopenLastClosedTile(goTo)
-    expect(goTo).not.toHaveBeenCalled()
-  })
+      closeRightRailTab(page.id)
+      dropClosedChat(['twin'], { connectionId: 'local', profile: 'red' })
+      goTo.mockClear()
+      front('chat-b')
+      reopenLastClosedTile(goTo)
+      expect(goTo).not.toHaveBeenCalled()
+    }
+  )
 
   it('does not follow the new id that the other chat got', () => {
     $sessions.set(twins as never)

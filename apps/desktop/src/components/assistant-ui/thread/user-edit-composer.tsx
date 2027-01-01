@@ -29,7 +29,11 @@ import {
   releaseActiveComposer
 } from '@/app/chat/composer/focus'
 import { useAtCompletions } from '@/app/chat/composer/hooks/use-at-completions'
-import { rebuildAroundCaret, triggerKeyUpHandler, triggerMouseUpHandler } from '@/app/chat/composer/hooks/use-composer-trigger'
+import {
+  rebuildAroundCaret,
+  triggerKeyUpHandler,
+  triggerMouseUpHandler
+} from '@/app/chat/composer/hooks/use-composer-trigger'
 import { useComposerUndo } from '@/app/chat/composer/hooks/use-composer-undo'
 import { useEmojiCompletions } from '@/app/chat/composer/hooks/use-emoji-completions'
 import { useSlashCompletions } from '@/app/chat/composer/hooks/use-slash-completions'
@@ -73,7 +77,10 @@ import {
   USER_BUBBLE_BASE_CLASS,
   userBubbleDragClass
 } from '@/components/assistant-ui/thread/user-message'
-import { USER_ACTION_ICON_BUTTON_CLASS, USER_ACTION_ICON_SIZE } from '@/components/assistant-ui/thread/user-reply-header'
+import {
+  USER_ACTION_ICON_BUTTON_CLASS,
+  USER_ACTION_ICON_SIZE
+} from '@/components/assistant-ui/thread/user-reply-header'
 import { Codicon } from '@/components/ui/codicon'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -553,7 +560,12 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
 
       // A warning, as in the main composer, so the same drop looks the same wherever it lands.
       if (failures.length) {
-        notify({ kind: 'warning', durationMs: 0, title: t.desktop.dropFiles, ...dropWarning(failures, t.desktop.dropFilesMore) })
+        notify({
+          kind: 'warning',
+          durationMs: 0,
+          title: t.desktop.dropFiles,
+          ...dropWarning(failures, t.desktop.dropFilesMore)
+        })
       }
 
       return refs

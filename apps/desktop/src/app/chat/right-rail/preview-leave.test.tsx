@@ -108,7 +108,12 @@ async function openForm(visible = true) {
   act(() => void page.dispatchEvent(new Event('did-stop-loading')))
 
   const go = () =>
-    act(() => void page.dispatchEvent(Object.assign(new Event('did-start-navigation'), { isInPlace: false, isMainFrame: true })))
+    act(
+      () =>
+        void page.dispatchEvent(
+          Object.assign(new Event('did-start-navigation'), { isInPlace: false, isMainFrame: true })
+        )
+    )
 
   const input = () => page.dispatchEvent(Object.assign(new Event('ipc-message'), { channel: 'preview-user-input' }))
   /** The page objects to what was announced last, or to `details`. */
@@ -206,13 +211,21 @@ it.each([
   const form = await openForm()
 
   await leave(form)
-  act(() => void form.page.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), { isMainFrame: true, url: PAGE })))
+  act(
+    () =>
+      void form.page.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), { isMainFrame: true, url: PAGE }))
+  )
   await form.refuse()
   expect(screen.queryByRole('form')).not.toBeNull()
-  act(() => void form.page.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), { isMainFrame: true, url: PAGE })))
+  act(
+    () =>
+      void form.page.dispatchEvent(Object.assign(new Event('did-navigate-in-page'), { isMainFrame: true, url: PAGE }))
+  )
   expect(screen.queryByRole('form')).not.toBeNull()
 
-  act(() => void form.page.dispatchEvent(Object.assign(new Event('did-navigate'), { url: 'https://docs.example/next' })))
+  act(
+    () => void form.page.dispatchEvent(Object.assign(new Event('did-navigate'), { url: 'https://docs.example/next' }))
+  )
   expect(screen.queryByRole('form')).toBeNull()
   expect($previewTabs.get()).toHaveLength(1)
 })
@@ -328,7 +341,9 @@ it('closes a tab at once when nobody used its page, or the page does not object'
 
 it('tells an agent that the page stayed, and asks nobody while the page is off screen', async () => {
   const { input, page, refuse, tab } = await openForm(false)
-  page.reloadIgnoringCache.mockImplementation(() => void stay({ command: 'reload', question: ++questions, webContentsId: 7 }))
+  page.reloadIgnoringCache.mockImplementation(
+    () => void stay({ command: 'reload', question: ++questions, webContentsId: 7 })
+  )
 
   let result!: Awaited<ReturnType<typeof actOnActivePreview>>
   await act(async () => {

@@ -37,7 +37,11 @@ describe('a CLI sign-in from the Webapp on another computer', () => {
               : { ok: true }
       }
     })
-    const claude = { ...makeOAuthProvider('claude-cli', 'Claude'), cli_login: { accounts: true }, flow: 'external' as const }
+    const claude = {
+      ...makeOAuthProvider('claude-cli', 'Claude'),
+      cli_login: { accounts: true },
+      flow: 'external' as const
+    }
 
     await startCliSignIn(claude, { requestGateway: async () => undefined as never, scope: { connectionId: 'local' } })
     await vi.waitFor(() => expect(opened.length).toBe(1), { timeout: 5000 })

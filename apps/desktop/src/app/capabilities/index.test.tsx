@@ -282,7 +282,7 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     expect(screen.queryByRole('button', { name: EN_CATALOG.skills.openAgentSettings })).toBeNull()
   })
 
-  it('hands off to the agent\'s settings from Skills, where its switches are', async () => {
+  it("hands off to the agent's settings from Skills, where its switches are", async () => {
     await act(async () => {
       render(
         <QueryClientProvider client={queryClient}>
@@ -316,7 +316,7 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
       })
     }
 
-    it('the agent\'s settings page lists only what is installed: no library, no way to install', async () => {
+    it("the agent's settings page lists only what is installed: no library, no way to install", async () => {
       await pinned({ fixedMode: 'plugins', installedPluginsOnly: true })
 
       await screen.findByRole('link', { name: 'Browse the plugin catalog' })
@@ -334,7 +334,7 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     })
   })
 
-  it('holds the Connectors controls until another machine\'s roster says which profile serves the agent', async () => {
+  it("holds the Connectors controls until another machine's roster says which profile serves the agent", async () => {
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = {
       connections: {
         list: vi.fn().mockResolvedValue({
@@ -1254,9 +1254,7 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
 
     fireEvent.click(within(slot('page-sticky-row')!).getByRole('tab', { name: /^Skills/ }))
 
-    await waitFor(() =>
-      expect(actions().getByRole('button', { name: EN_CATALOG.skills.hub.updateAll })).toBeTruthy()
-    )
+    await waitFor(() => expect(actions().getByRole('button', { name: EN_CATALOG.skills.hub.updateAll })).toBeTruthy())
     expect(actions().queryByRole('button', { name: 'Install from Git' })).toBeNull()
     expect(actions().queryByRole('button', { name: 'Plugin options' })).toBeNull()
   })
@@ -1274,9 +1272,7 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     expect(screen.getByText(p.updatesSection)).toBeTruthy()
     expect(screen.getByText(p.localFilesSection)).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: new RegExp(p.reloadLocalPlugins) })).toBeTruthy()
-    expect(
-      screen.getByRole('menuitem', { name: EN_CATALOG.settings.plugins.openFolder })
-    ).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: EN_CATALOG.settings.plugins.openFolder })).toBeTruthy()
   })
 
   it('stands Sort beside Filters on Skills, never inside the Filters popover', async () => {

@@ -92,10 +92,14 @@ def runtime_stt_config(stt: dict) -> dict:
     """*stt* as this machine runs it: a seeded Whisper `base` stays while Whisper is installed and TinyASR
     can neither run nor be installed. Never save the result, or that fallback becomes a choice."""
     effective = without_seeded_whisper(stt)
-    if (effective is not stt and _HAS_FASTER_WHISPER
-            and tinyasr.engine_path() is None and not tinyasr.installable()):
+    if effective is stt or not _HAS_FASTER_WHISPER:
+        return effective
+    try:
+        available = tinyasr.engine_path() is not None or tinyasr.installable()
+    except Exception:  # health: allow BLE001 -- a failed engine lookup must not discard the user's settings
+        logger.debug("TinyASR lookup failed", exc_info=True)
         return stt
-    return effective
+    return effective if available else stt
 
 
 def _load_stt_config() -> dict:

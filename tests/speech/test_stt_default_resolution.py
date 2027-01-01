@@ -102,6 +102,22 @@ def test_hermes_tools_marks_the_row_the_default_runs(home, monkeypatch):
     assert rows[_detect_active_provider_index(rows, load_config())].get("managed_nous_feature") == "stt"
 
 
+@pytest.mark.parametrize("lookup", ["engine_path", "installable"])
+def test_engine_lookup_failure_keeps_stt_settings(home, monkeypatch, lookup):
+    def unavailable():
+        raise RuntimeError("unsupported architecture")
+
+    monkeypatch.setattr(tr, "_HAS_FASTER_WHISPER", True)
+    monkeypatch.setattr(tr.tinyasr, lookup, unavailable)
+    (home / "config.yaml").write_text(
+        "_config_version: 59\nstt: {enabled: false, provider: local, local: {model: base}}\n", encoding="utf-8")
+
+    stt = tr._load_stt_config()
+    assert not tr.is_stt_enabled(stt)
+    assert stt["provider"] == "local"
+    assert stt["local"]["model"] == "base"
+
+
 @pytest.mark.parametrize("provider", ["", "local"])
 @pytest.mark.parametrize("installable", [False, True])
 def test_old_default_keeps_working_local_engine(home, monkeypatch, provider, installable):

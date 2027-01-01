@@ -773,6 +773,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       className="library-page"
       data-page-surface=""
       data-preview-beside={beside ? '' : undefined}
+      data-selecting={selection.ids.size > 0 ? '' : undefined}
       onKeyDown={event => {
         // Beside the list, Escape closes the preview from the list too.
         if (beside && event.key === 'Escape' && !event.defaultPrevented) {
@@ -783,13 +784,13 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     >
       {opened ? (
         <div className="library-artifact-stage">
+          {/* The viewer names the artifact and holds its menu: this bar is only the way back and the way out. */}
           <div className="library-artifact-bar">
             <Button onClick={() => setOpened(null)} size="sm" variant="ghost">
               <PixelIcon name="chevron-left" />
-              {artifactsCopy.back}
+              {copy.tabs[tab]}
             </Button>
-            <span className="library-artifact-title" />
-            <Button onClick={() => openArtifactInPortal(hosted.portalUrl, opened.id)} size="sm" variant="secondary">
+            <Button onClick={() => openArtifactInPortal(hosted.portalUrl, opened.id)} size="sm" variant="ghost">
               {artifactsCopy.openInPortal}
               <PixelIcon name="external-link" />
             </Button>

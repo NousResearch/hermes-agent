@@ -24,8 +24,6 @@ export interface LibraryArtifactsCopy {
   /** The Artifacts service could not be asked; the kept list is shown. */
   offline: string
   noMatches: string
-  /** The way back from an open artifact. */
-  back: string
   opening: (title: string) => string
   failed: string
   retry: string
@@ -54,7 +52,6 @@ const en: LibraryArtifactsCopy = {
   actions: title => `Actions for ${title}`,
   offline: 'Nous Portal could not be reached. This is the last list it gave.',
   noMatches: 'No matching artifacts',
-  back: 'Library',
   opening: title => `Opening ${title}`,
   failed: 'This artifact could not be opened.',
   retry: 'Try again',
@@ -83,7 +80,6 @@ const fr: LibraryArtifactsCopy = {
   actions: title => `Actions pour ${title}`,
   offline: 'Nous Portal est injoignable. Voici la dernière liste reçue.',
   noMatches: 'Aucun artefact correspondant',
-  back: 'Bibliothèque',
   opening: title => `Ouverture de ${title}`,
   failed: 'Impossible d’ouvrir cet artefact.',
   retry: 'Réessayer',
@@ -112,7 +108,6 @@ const de: LibraryArtifactsCopy = {
   actions: title => `Aktionen für ${title}`,
   offline: 'Nous Portal ist nicht erreichbar. Dies ist die zuletzt erhaltene Liste.',
   noMatches: 'Keine passenden Artefakte',
-  back: 'Bibliothek',
   opening: title => `${title} wird geöffnet`,
   failed: 'Dieses Artefakt konnte nicht geöffnet werden.',
   retry: 'Erneut versuchen',
@@ -141,7 +136,6 @@ const es: LibraryArtifactsCopy = {
   actions: title => `Acciones de ${title}`,
   offline: 'No se pudo contactar con Nous Portal. Esta es la última lista recibida.',
   noMatches: 'Ningún artefacto coincide',
-  back: 'Biblioteca',
   opening: title => `Abriendo ${title}`,
   failed: 'No se pudo abrir este artefacto.',
   retry: 'Reintentar',
@@ -170,7 +164,6 @@ const ja: LibraryArtifactsCopy = {
   actions: title => `${title} の操作`,
   offline: 'Nous Portal に接続できません。前回取得した一覧を表示しています。',
   noMatches: '一致するアーティファクトはありません',
-  back: 'ライブラリ',
   opening: title => `${title} を開いています`,
   failed: 'このアーティファクトを開けませんでした。',
   retry: '再試行',
@@ -199,7 +192,6 @@ const zh: LibraryArtifactsCopy = {
   actions: title => `${title} 的操作`,
   offline: '无法连接 Nous Portal。这是上次获取的列表。',
   noMatches: '没有匹配的工件',
-  back: '资料库',
   opening: title => `正在打开 ${title}`,
   failed: '无法打开此工件。',
   retry: '重试',
@@ -228,7 +220,6 @@ const zhHant: LibraryArtifactsCopy = {
   actions: title => `${title} 的操作`,
   offline: '無法連線到 Nous Portal。這是上次取得的清單。',
   noMatches: '沒有相符的成品',
-  back: '資料庫',
   opening: title => `正在開啟 ${title}`,
   failed: '無法開啟此成品。',
   retry: '重試',
@@ -257,7 +248,6 @@ const ru: LibraryArtifactsCopy = {
   actions: title => `Действия: ${title}`,
   offline: 'Не удалось связаться с Nous Portal. Показан последний полученный список.',
   noMatches: 'Подходящих артефактов нет',
-  back: 'Библиотека',
   opening: title => `Открывается: ${title}`,
   failed: 'Не удалось открыть этот артефакт.',
   retry: 'Повторить',
@@ -286,7 +276,6 @@ const ar: LibraryArtifactsCopy = {
   actions: title => `إجراءات ${title}`,
   offline: 'تعذّر الوصول إلى Nous Portal. هذه آخر قائمة وردت منه.',
   noMatches: 'لا توجد منشورات مطابقة',
-  back: 'المكتبة',
   opening: title => `جارٍ فتح ${title}`,
   failed: 'تعذّر فتح هذا المنشور.',
   retry: 'إعادة المحاولة',

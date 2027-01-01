@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -16,7 +16,7 @@ import {
   resolveMediaDisplaySrc,
   resolveMediaPlaybackSrc
 } from '@/lib/media'
-import { fmtDayTime } from '@/lib/time'
+import { coarseElapsed, fmtDayTime } from '@/lib/time'
 import type { IndexedChat } from '@/store/library-items'
 
 import { type ArtifactFilter, type ArtifactRecord, paginationItems } from '../artifacts/artifact-utils'
@@ -36,6 +36,42 @@ import { isTextFileItem } from './library-text-search'
 import { ShowItemInFolder } from './show-item-in-folder'
 
 export const formatItemTime = (timestamp: number) => fmtDayTime.format(new Date(timestamp))
+
+/** How long ago, in the fewest letters a locale has for it ("5m ago", "3h ago", "2d ago"); past a week,
+ *  the day, with its year when that is not this one. */
+export function shortAge(timestamp: number, locale: string, now = Date.now()): string {
+  const { unit, value } = coarseElapsed(now - timestamp)
+
+  if (unit === 'day' && value > 6) {
+    const sameYear = new Date(timestamp).getFullYear() === new Date(now).getFullYear()
+
+    return new Intl.DateTimeFormat(locale, {
+      day: 'numeric',
+      month: 'short',
+      year: sameYear ? undefined : 'numeric'
+    }).format(timestamp)
+  }
+
+  return new Intl.RelativeTimeFormat(locale, {
+    numeric: unit === 'second' ? 'auto' : 'always',
+    style: 'narrow'
+  }).format(unit === 'second' ? 0 : -value, unit)
+}
+
+/** A card's second line: whose or what it is, cut short when the card is narrow, then how long ago,
+ *  which is never cut. */
+export function CardByline({ children, timestamp }: { children: ReactNode; timestamp: number }) {
+  const { locale } = useI18n()
+
+  return (
+    <span className="library-card-sub">
+      <span className="library-card-who">{children}</span>
+      <time dateTime={new Date(timestamp).toISOString()} title={formatItemTime(timestamp)}>
+        {shortAge(timestamp, locale)}
+      </time>
+    </span>
+  )
+}
 
 /** The short type tag a row wears (MD, PNG): the extension, else the kind. */
 export function itemTypeTag(item: ArtifactRecord): string {
@@ -296,9 +332,7 @@ export const ItemCard = memo(function ItemCard({ chat, item, onOpen }: ItemCardP
           <ItemPicture chat={chat} className="library-card-thumb" item={item} />
           <span className="library-card-meta">
             <span className="library-card-name">{item.label}</span>
-            <span className="library-card-sub">
-              {chat?.title ?? item.sessionTitle} · {formatItemTime(item.timestamp)}
-            </span>
+            <CardByline timestamp={item.timestamp}>{chat?.title ?? item.sessionTitle}</CardByline>
           </span>
         </button>
         <LibrarySelectBox item={item} />

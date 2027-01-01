@@ -4,13 +4,11 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { getHostedArtifactThumbnail, type HostedArtifact, type HostedAudience } from '@/api/hosted-artifacts'
 import { ActionsMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { useSeenOnce } from '@/hooks/use-seen-once'
 import { openExternalLink } from '@/lib/external-link'
 import { normalize } from '@/lib/text'
-import { relativeTime } from '@/lib/time'
 import { refreshAccountFeatures, useAccountFeature } from '@/store/account-features'
 import { $activeConnectionId } from '@/store/connections'
 import {
@@ -29,6 +27,7 @@ import {
   useLibraryArtifactsCopy
 } from './library-artifacts-copy'
 import { Choice } from './library-browse'
+import { CardByline } from './library-collections'
 
 export interface HostedArtifactsView extends HostedArtifacts {
   /** The account has hosted artifacts: without it nothing is asked, kept or shown. */
@@ -96,7 +95,19 @@ function pictureOf(owner: string, id: string, version: number): Promise<null | s
 
 const SEEN = { rootMargin: '160px', rootSelector: '.library-stage' }
 
-/** The artifact's cover, drawn from its title, with the picture of its page over it once there is one. */
+/** A string hash (FNV-1a), so the same artifact always draws the same cover. */
+function hashOf(text: string): number {
+  let hash = 2166136261
+
+  for (const char of text) {
+    hash = Math.imul(hash ^ char.charCodeAt(0), 16777619)
+  }
+
+  return hash >>> 0
+}
+
+/** The artifact's cover: a drawn page, its lines set by the artifact's id and its title's first letters
+ *  across the foot, with the picture of the real page over it once there is one. */
 function ArtifactCover({ item, owner }: { item: HostedArtifact; owner: string }) {
   const ref = useRef<HTMLSpanElement>(null)
   const near = useSeenOnce(ref, true, SEEN)
@@ -119,8 +130,15 @@ function ArtifactCover({ item, owner }: { item: HostedArtifact; owner: string })
 
   return (
     <span className="library-card-thumb library-artifact-cover" data-slot="library-thumb" ref={ref}>
-      <span aria-hidden className="library-artifact-letters">
-        {(item.title.match(/[\p{L}\p{N}]/gu) ?? ['?']).slice(0, 2).join('')}
+      <span aria-hidden className="library-artifact-drawn" data-draw={hashOf(id) % 4}>
+        <span className="library-artifact-lines">
+          <i />
+          <i />
+          <i />
+        </span>
+        <span className="library-artifact-letters">
+          {(item.title.match(/[\p{L}\p{N}]/gu) ?? ['?']).slice(0, 2).join('')}
+        </span>
       </span>
       {picture && <img alt="" decoding="async" draggable={false} src={picture} />}
     </span>
@@ -137,17 +155,26 @@ const ACCESS_ICON: Record<HostedAudience, 'globe' | 'link' | 'lock' | 'mail' | '
   team: 'users'
 }
 
-/** Who can open it: who shared it with this person, else how far its owner shared it. */
-function accessLabel(item: HostedArtifact, copy: LibraryArtifactsCopy): string {
-  if (item.relation === 'reader') {
-    return copy.sharedBy(item.shared_by?.display_name ?? '')
+/** Whose it is, in the few words a card has room for: the person who shared it with this one, else how
+ *  far its owner shared it. `said` is the whole sentence, for a screen reader and the pointer. */
+function artifactAccess(
+  item: HostedArtifact,
+  copy: LibraryArtifactsCopy
+): { icon: (typeof ACCESS_ICON)[HostedAudience] | 'user'; said?: string; shown: string } {
+  const sharer = item.shared_by?.display_name
+
+  if (item.relation === 'reader' && sharer) {
+    return { icon: 'user', said: copy.sharedBy(sharer), shown: sharer }
   }
 
   if (item.suspended) {
-    return copy.suspended
+    return { icon: ACCESS_ICON[item.audience], shown: copy.suspended }
   }
 
-  return item.audience === 'emails' ? copy.invited(item.email_count ?? 0) : copy.access[item.audience]
+  return {
+    icon: ACCESS_ICON[item.audience],
+    shown: item.audience === 'emails' ? copy.invited(item.email_count ?? 0) : copy.access[item.audience]
+  }
 }
 
 interface ArtifactCardProps {
@@ -181,29 +208,30 @@ const ArtifactCard = memo(function ArtifactCard({ item, onOpen, owner, portalUrl
     </>
   )
 
+  const access = artifactAccess(item, copy)
+
   return (
     <div className="library-card-frame">
       <button className="library-card" data-library-id={item.id} onClick={() => onOpen(item)} type="button">
         <ArtifactCover item={item} owner={owner} />
         <span className="library-card-meta">
           <span className="library-card-name">{item.title}</span>
-          <span className="library-card-sub">
-            <PixelIcon className="library-artifact-access" name={ACCESS_ICON[item.audience]} />
-            {accessLabel(item, copy)} · {relativeTime(item.updated_at)}
-          </span>
+          <CardByline timestamp={item.updated_at}>
+            <PixelIcon className="library-artifact-access" name={access.icon} />
+            <span title={access.said}>
+              {access.said && <span className="sr-only">{access.said}</span>}
+              <span aria-hidden={access.said ? true : undefined}>{access.shown}</span>
+            </span>
+          </CardByline>
         </span>
       </button>
-      <ActionsMenu ariaLabel={copy.actions(item.title)} items={actions}>
-        <Button
-          aria-label={copy.actions(item.title)}
-          className="library-keep-item"
-          size="icon-xs"
-          type="button"
-          variant="ghost"
-        >
-          <Codicon name="ellipsis" size="1rem" />
-        </Button>
-      </ActionsMenu>
+      <span className="library-keep-item">
+        <ActionsMenu ariaLabel={copy.actions(item.title)} items={actions}>
+          <Button aria-label={copy.actions(item.title)} size="icon-xs" type="button" variant="ghost">
+            <PixelIcon name="more-horizontal" />
+          </Button>
+        </ActionsMenu>
+      </span>
     </div>
   )
 })

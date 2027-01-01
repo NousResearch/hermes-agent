@@ -102,7 +102,7 @@ def test_codex_user_interrupt_is_reported_and_cleared():
 
     assert result["interrupted"] is True
     assert result["interrupt_message"] == "new correction"
-    assert result["turn_exit_reason"] == "interrupted_by_user"
+    assert "turn_exit_reason" not in result  # a person's stop; only a system producer is named there
     assert result["tool_interrupt_reason"] == "explicit stop requested"
     agent.clear_interrupt.assert_called_once_with()
     assert agent._interrupt_requested is False
@@ -250,7 +250,7 @@ def test_codex_system_stop_reason_is_persisted_for_reopen_parity():
         assert closing["role"] == "assistant"
         assert closing["content"] == expected
         assert closing["finish_reason"] == "interrupted"
-        assert closing["display_metadata"] == {"interrupted": True}
+        assert closing["display_metadata"] == {"interrupted": True, "stop_cause": "gateway_shutdown"}
     finally:
         import shutil
 

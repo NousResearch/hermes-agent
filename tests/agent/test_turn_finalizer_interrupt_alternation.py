@@ -190,7 +190,7 @@ def test_interrupt_alternation_sentinel_becomes_reasoned():
     expected = "Operation interrupted: system stop (gateway shutdown)."
     assert messages[-1]["role"] == "assistant"
     assert messages[-1]["content"] == expected
-    assert messages[-1]["display_metadata"] == {"interrupted": True}
+    assert messages[-1]["display_metadata"] == {"interrupted": True, "stop_cause": "gateway_shutdown"}
     assert messages[-1]["finish_reason"] == "interrupted"
     assert result["final_response"] == expected
     assert "error" not in result
@@ -215,7 +215,7 @@ def test_model_wait_system_stop_persists_closing_row_without_tool_tail():
     assert messages[-1]["role"] == "assistant"
     assert messages[-1]["content"] == expected
     assert messages[-1]["finish_reason"] == "interrupted"
-    assert messages[-1]["display_metadata"] == {"interrupted": True}
+    assert messages[-1]["display_metadata"] == {"interrupted": True, "stop_cause": "gateway_shutdown"}
     # Reopen parity: the persisted transcript carries exactly the line delivered.
     assert agent.persisted_messages is not None
     assert agent.persisted_messages[-1]["content"] == result["final_response"]
@@ -237,8 +237,11 @@ def test_model_wait_user_stop_is_silent_and_adds_no_bubble():
     assert messages == [{"role": "user", "content": "hi"}]
 
 
-def test_system_stop_with_partial_prose_surfaces_reason_and_appends_closing_row():
-    """A system stop keeps the streamed partial and adds one closing reasoned row."""
+def test_system_stop_with_partial_prose_keeps_one_row_and_carries_the_cause():
+    """The streamed partial stays the reply and the turn's only assistant row; what stopped it is
+    metadata on that row and a notice for the surface, never a second assistant message."""
+    from agent.interrupt_control import partial_stop_notice
+
     agent = _StubAgent()
     agent._tool_interrupt_reason = "gateway shutdown"
     partial = "Here is the partial answer."
@@ -247,17 +250,17 @@ def test_system_stop_with_partial_prose_surfaces_reason_and_appends_closing_row(
         {"role": "assistant", "content": partial, "finish_reason": "interrupted",
          "display_metadata": {"interrupted": True}},
     ]
-    expected = "Operation interrupted: system stop (gateway shutdown)."
     result = _finalize(
         agent, messages, interrupted=True, final_response=partial,
-        _turn_exit_reason="interrupted_by_system(gateway_shutdown)",
+        _turn_exit_reason="interrupted_during_api_call(gateway_shutdown)",
     )
 
-    assert result["final_response"] == expected
-    assert [m["content"] for m in messages] == ["hi", partial, expected]
+    assert result["final_response"] == partial
+    assert [(m["role"], m["content"]) for m in messages] == [("user", "hi"), ("assistant", partial)]
     assert messages[-1]["finish_reason"] == "interrupted"
-    assert messages[-1]["display_metadata"] == {"interrupted": True}
-    assert agent.persisted_messages[-1]["content"] == expected
+    assert messages[-1]["display_metadata"] == {"interrupted": True, "stop_cause": "gateway_shutdown"}
+    assert agent.persisted_messages[-1]["display_metadata"]["stop_cause"] == "gateway_shutdown"
+    assert partial_stop_notice(result, partial) == "Operation interrupted: system stop (gateway shutdown)."
 
 
 def test_interrupted_closing_row_is_not_duplicated():
@@ -278,7 +281,7 @@ def test_interrupted_closing_row_is_not_duplicated():
     assert result["final_response"] == expected
     assert len(messages) == 2
     assert messages[-1]["content"] == expected
-    assert messages[-1]["display_metadata"] == {"interrupted": True}
+    assert messages[-1]["display_metadata"] == {"interrupted": True, "stop_cause": "gateway_shutdown"}
 
 
 

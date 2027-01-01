@@ -287,30 +287,18 @@ def terminal_run_status(
     if not finished and result.get("turn_exit_reason"):
         fields["turn_exit_reason"] = str(result["turn_exit_reason"])
     if interrupted:
-        # Always put a human-readable reason on cancelled runs so clients never show
-        # bare "Run interrupted" / empty content. The result normalization already ran
-        # upstream; this is the last defense for legacy/test producers. Redaction is
-        # applied by public callers exactly like the failed branch.
-        from agent.interrupt_control import (
-            ensure_interrupt_result_text,
-            is_bare_interrupt_text,
-            is_interrupt_status_text,
-        )
+        # A cancelled run with no reply always says why, so clients never show bare "Run interrupted" /
+        # empty content. A partial reply stays the output and is never copied into ``error`` (ADR-003):
+        # there ``error`` carries only the cause of a system stop, and is absent for a person's.
+        # Redaction is applied by public callers exactly like the failed branch.
+        from agent.interrupt_control import ensure_interrupt_result_text, is_partial_reply, system_stop_notice
 
         final_text = result.get("final_response")
-        has_real_reply = (
-            isinstance(final_text, str) and bool(final_text.strip())
-            and not is_bare_interrupt_text(final_text)
-            and not is_interrupt_status_text(final_text)
-        )
-        if not has_real_reply:
-            # Only a turn with no real reply text carries the reasoned line in ``error``;
-            # a partial assistant reply is never duplicated into ``error`` (ADR-003).
-            fallback = (
-                final_text if isinstance(final_text, str) and final_text.strip()
-                else result.get("error")
-            )
+        text = system_stop_notice(result)
+        if text is None and not is_partial_reply(final_text):
+            fallback = final_text if isinstance(final_text, str) and final_text.strip() else result.get("error")
             text = ensure_interrupt_result_text(result, final_response=fallback)
+        if text:
             fields["error"] = redact_error(text) if redact_error is not None else text
     if result.get("pending_steer"):
         # Undelivered steer text rides on every terminal event/status for client replay.

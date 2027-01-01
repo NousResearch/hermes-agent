@@ -124,7 +124,7 @@ from gateway.platforms.api_server_run_idempotency import RunIdempotencyStore
 from gateway.platforms.api_server_response_store import ResponseStore
 from agent.i18n import t
 from agent.redact import redact_sensitive_text
-from agent.interrupt_compat import request_hard_interrupt
+from agent.interrupt_compat import request_hard_interrupt, request_labelled_interrupt
 from gateway.readiness import collect_runtime_readiness
 from gateway.parked_route_refusal import ParkedRouteRefused
 from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port, get_scoped_secret as _get_scoped_secret, secrets_match
@@ -3124,7 +3124,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     await task
             return
         with suppress(Exception):
-            agent.interrupt(interrupt_message, tool_reason=interrupt_message.lower())
+            request_labelled_interrupt(agent, interrupt_message, tool_reason=interrupt_message.lower())
         if not task.done():
             with suppress(Exception):
                 await (asyncio.shield(task) if shield_wait else task)

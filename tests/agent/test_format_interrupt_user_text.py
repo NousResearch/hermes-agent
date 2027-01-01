@@ -4,7 +4,6 @@ import inspect
 
 from agent.interrupt_control import (
     BARE_INTERRUPT_PLACEHOLDER,
-    INTERRUPT_UNKNOWN_REASON_TEXT,
     INTERRUPT_WAITING_FOR_MODEL_STEM,
     USER_INTERRUPT_REASONS,
     abort_turn_exit_reason,
@@ -13,6 +12,7 @@ from agent.interrupt_control import (
     humanize_reason_code,
     humanize_turn_exit_reason,
     interrupt_reason_phrase,
+    interrupt_stop_cause,
     interrupted_result_text,
     interrupted_turn_result,
     is_bare_interrupt_text,
@@ -21,6 +21,7 @@ from agent.interrupt_control import (
     is_synthetic_interrupt_text,
     is_user_interrupt,
     is_user_interrupt_result,
+    partial_stop_notice,
 )
 
 SENTINEL = "Operation interrupted: waiting for model response (1.2s elapsed)."
@@ -134,13 +135,30 @@ def test_system_reasoned_line_with_mismatched_issuer_is_rebuilt():
     assert text == "Operation interrupted: client disconnected."
 
 
-def test_system_stop_with_partial_prose_surfaces_system_cause():
-    text = interrupted_result_text(
-        "Here is the partial answer before the stop.",
-        "interrupted_by_system(gateway_shutdown)",
-        "gateway shutdown",
+def test_system_stop_keeps_partial_prose_and_carries_its_cause_beside_it():
+    partial = "Here is the partial answer before the stop."
+    result = interrupted_turn_result(
+        partial, [], 1, "interrupted_by_system(gateway_shutdown)", "gateway shutdown",
     )
-    assert text == "Operation interrupted: system stop (gateway shutdown)."
+    assert result["final_response"] == partial
+    assert partial_stop_notice(result, partial) == "Operation interrupted: system stop (gateway shutdown)."
+    assert interrupt_stop_cause(result["turn_exit_reason"], result["tool_interrupt_reason"]) == "gateway_shutdown"
+
+
+def test_a_persons_stop_or_steer_has_no_cause_and_no_notice():
+    for reason in USER_INTERRUPT_REASONS:
+        result = interrupted_turn_result("Partial.", [], 1, "interrupted_during_api_call", reason)
+        assert result["final_response"] == "Partial."
+        assert partial_stop_notice(result, "Partial.") is None
+        assert interrupt_stop_cause("interrupted_during_api_call", reason) is None
+        assert is_user_interrupt_result(result)
+
+
+def test_a_reasoned_line_is_not_announced_twice():
+    line = "Operation interrupted: system stop (gateway shutdown)."
+    result = interrupted_turn_result("", [], 1, "interrupted_by_system(gateway_shutdown)", "gateway shutdown")
+    assert result["final_response"] == line
+    assert partial_stop_notice(result, line) is None
 
 
 def test_user_stop_with_synthetic_retry_line_is_silent():
@@ -210,18 +228,13 @@ def test_unknown_exit_code_prefix_is_not_claimed_as_known_reason():
     assert humanize_turn_exit_reason("client_gone") == "client disconnected"
 
 
-def test_desktop_copy_parity_with_python_constants():
-    from pathlib import Path
-
-    from agent.interrupt_control import USER_REASON_COPY
-
-    ts = (
-        Path(__file__).resolve().parents[2]
-        / "apps/desktop/src/lib/chat-messages/interrupt-reason.ts"
-    ).read_text(encoding="utf-8")
-    assert f"'{INTERRUPT_WAITING_FOR_MODEL_STEM}'" in ts
-    assert f"'Operation interrupted: {INTERRUPT_UNKNOWN_REASON_TEXT}.'" in ts
-    assert f"'Operation interrupted: {USER_REASON_COPY['explicit stop requested']}.'" in ts
+def test_wire_lines_a_client_matches_on():
+    """Desktop classifies these exact lines (interrupt-reason.test.ts holds its half of the contract)."""
+    assert SENTINEL.startswith(INTERRUPT_WAITING_FOR_MODEL_STEM)
+    assert format_interrupt_user_text() == UNKNOWN_LINE
+    assert format_interrupt_user_text(tool_reason="explicit stop requested") == (
+        "Operation interrupted: stopped by user."
+    )
 
 
 def test_format_user_stop_reads_as_plain_user_copy():

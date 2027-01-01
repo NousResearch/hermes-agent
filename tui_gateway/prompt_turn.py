@@ -504,9 +504,8 @@ def _turn_outcome(result: Any, error_surface: dict | None = None) -> tuple[Any, 
     if status == "interrupted":
         from agent.interrupt_control import interrupted_result_text
 
-        # User stops stay silent (no synthetic assistant prose bubble; a real partial
-        # reply already streamed is kept); system stops surface their attributed line
-        # even over stale site copy or partial prose (ADR-001).
+        # A real partial reply stays the text whoever stopped the turn. Without one a user stop is
+        # silent (no synthetic assistant bubble) and a system stop surfaces its attributed line (ADR-001).
         raw = interrupted_result_text(
             raw if isinstance(raw, str) else "",
             result.get("turn_exit_reason"),
@@ -1226,14 +1225,10 @@ def _pause_mark(session: dict, status: str) -> dict:
 
 def _interrupted_complete_reason(result: Any, raw: Any, error_value: Any) -> str:
     """Reasoned line for an interrupted ``message.complete``; never the wait sentinel."""
-    from agent.interrupt_control import ensure_interrupt_result_text, is_synthetic_interrupt_text
+    from agent.interrupt_control import ensure_interrupt_result_text, is_partial_reply, system_stop_notice
 
-    candidate = None
-    for value in (raw, error_value):
-        if isinstance(value, str) and value.strip() and not is_synthetic_interrupt_text(value):
-            candidate = value
-            break
-    return ensure_interrupt_result_text(result, final_response=candidate)
+    return system_stop_notice(result) or ensure_interrupt_result_text(
+        result, final_response=next((value for value in (raw, error_value) if is_partial_reply(value)), None))
 
 
 def _apply_complete_status_fields(
@@ -1252,7 +1247,7 @@ def _apply_complete_status_fields(
             from hermes_cli.provider_auth_monitor import notify_auth_surface_failure
             notify_auth_surface_failure(_error_surface)
     elif status == "interrupted":
-        from agent.interrupt_control import interrupted_result_text, is_user_interrupt_result
+        from agent.interrupt_control import interrupted_result_text, is_user_interrupt_result, partial_stop_notice
 
         if isinstance(raw, str) and raw.strip():
             raw = interrupted_result_text(
@@ -1264,6 +1259,9 @@ def _apply_complete_status_fields(
             if raw.strip():
                 # A reasoned stop line or a real partial answer is already the payload text;
                 # do not duplicate it into ``error`` (ADR-003: no error on every interrupted success).
+                # Why a system producer cut a partial short goes in ``warning``, which every viewer renders.
+                if notice := partial_stop_notice(result, raw):
+                    payload["warning"] = "\n".join(filter(None, (payload.get("warning"), notice)))
                 return raw
         if is_user_interrupt_result(result):
             return ""

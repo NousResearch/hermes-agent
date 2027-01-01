@@ -280,8 +280,9 @@ def _close_transcript_tail(agent, messages, final_response, interrupted, _recove
     # An interrupt can leave a tool result as the tail; close the sequence so strict
     # providers don't see ``tool → user`` (placeholder: final_response is usually empty).
     if interrupted:
+        from agent.interrupt_control import interrupt_issuer
         from agent.message_sanitization import close_interrupted_turn_tail
-        close_interrupted_turn_tail(messages, final_response)
+        close_interrupted_turn_tail(messages, final_response, stop_cause=interrupt_issuer(agent))
 
     # Recovery ``break`` sites can return a final_response with no closing assistant
     # row; enforce "delivered final_response ⇒ assistant row" here. Compare content,
@@ -931,6 +932,8 @@ def finalize_turn(
         "failed": failed,
         "partial": False,  # True only when stopped due to invalid tool calls
         "interrupted": interrupted,
+        # Read before the turn-end settlement clears it: who stopped the turn, beside the reply it kept.
+        **({"tool_interrupt_reason": getattr(agent, "_tool_interrupt_reason", None)} if interrupted else {}),
         "response_transformed": _response_transformed,
         "pre_transform_response": public_pre_transform(agent, _pre_transform_response),
         "response_previewed": getattr(agent, "_response_was_previewed", False),

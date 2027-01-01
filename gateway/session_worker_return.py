@@ -67,3 +67,21 @@ def spare_finished_agent(authority, session_id, generation, agent):
         return None, agent
     authority.pending_stops[session_id] = generation
     return agent, None
+
+
+def latch_stop(authority, session_id, generation, tool_reason):
+    """Keep a Stop for the agent *generation* has yet to adopt, with its system issuer (callers hold
+    ``event_stream.lock``). The person's Stop (no issuer) wins in either order: latched first it takes no
+    label, and one that follows drops the label."""
+    if tool_reason is None:
+        authority.pending_stop_reasons.pop(session_id, None)
+    elif authority.pending_stops.get(session_id) != generation:
+        authority.pending_stop_reasons[session_id] = (generation, tool_reason)
+    authority.pending_stops[session_id] = generation
+
+
+def clear_turn_latches(authority, session_id):
+    """Drop what was held for a turn that ended: its Stop and steers, and the agent it adopted."""
+    for latch in (authority.pending_stops, authority.pending_stop_causes, authority.pending_stop_reasons,
+                  authority.pending_steers, authority.adopted):
+        latch.pop(session_id, None)

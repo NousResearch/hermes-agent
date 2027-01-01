@@ -91,7 +91,7 @@ def release_returned(authority, ref, live):
     authority._pause(ref, 'runtime_draining')
 
 
-async def stop_returned(authority, actor, ref, live, on_stopped):
+async def stop_returned(authority, actor, ref, live, on_stopped, tool_reason=None):
     """A Stop of a turn whose claim is going, or went, back to the queue ends its message, as it ends any turn
     that has not reached its agent. What waits behind it follows the caller's own choice (*on_stopped*)."""
     from gateway.session_runtime_workers import track_mutation
@@ -105,4 +105,4 @@ async def stop_returned(authority, actor, ref, live, on_stopped):
                 if (started := await authority.cancel_or_claimed(actor, ref, member.admission_id)) is not None:
                     return started['generation']  # the stop was called off and the row claimed again
     again = await asyncio.shield(track_mutation(authority, end()))
-    return authority._handle(ref) if again is None else await authority.interrupt(actor, ref, again)
+    return authority._handle(ref) if again is None else await authority.interrupt(actor, ref, again, tool_reason=tool_reason)

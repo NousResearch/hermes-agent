@@ -40,6 +40,7 @@ def abort_turn_on_interrupt(
     # result must be the same reasoned line, so normalize before closing.
     from agent.interrupt_control import (
         abort_turn_exit_reason,
+        interrupt_stop_cause,
         interrupted_result_text,
         interrupted_turn_result,
     )
@@ -52,7 +53,8 @@ def abort_turn_on_interrupt(
     agent._drop_trailing_empty_response_scaffolding(messages)
     from agent.interrupt_control import take_back_undispatched_steers
     take_back_undispatched_steers(agent, messages)
-    close_interrupted_turn_tail(messages, interrupt_text)
+    close_interrupted_turn_tail(
+        messages, interrupt_text, stop_cause=interrupt_stop_cause(turn_exit_reason, tool_reason))
     from agent.turn_usage import flush_pending_moa_usage
     flush_pending_moa_usage(agent, interrupt=True)
     agent._persist_session(messages, conversation_history)

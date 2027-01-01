@@ -61,6 +61,13 @@ def test_cancelled_partial_reply_is_not_duplicated_into_error():
     assert "error" not in fields
 
 
+def test_system_stop_names_its_cause_beside_a_partial_reply():
+    status, fields = terminal_run_status(_interrupted_result(
+        final_response="Here is the partial answer.", error=None))
+    assert status == "cancelled"
+    assert fields["error"] == SYSTEM_LINE
+
+
 def test_cancelled_error_is_redacted_like_failed_errors():
     status, fields = terminal_run_status(
         _interrupted_result(), redact_error=lambda text: f"<redacted:{len(text)}>",

@@ -1667,7 +1667,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             _current_max_iterations, _normalize_empty_agent_response, _reload_runtime_env_preserving_config_authority,
             _sanitize_gateway_final_response,
         )
-        from agent.interrupt_control import is_bare_interrupt_text
+        from agent.interrupt_control import interrupted_response_needs_normalization
         ctx = self._ctx
         runner = self._runner
         # Platform.LOCAL ("local") maps to the "cli" hint key the agent understands.
@@ -1868,6 +1868,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "messages": result.get("messages", []), "api_calls": result.get("api_calls", 0),
             "failed": result.get("failed", False), "failure_reason": result.get("failure_reason"),
             "turn_exit_reason": result.get("turn_exit_reason"),
+            **({"tool_interrupt_reason": result["tool_interrupt_reason"]} if result.get("tool_interrupt_reason") else {}),
             # Usage-window limit (agent/plan_limits.py): the gateway offers the plan's model as a button.
             "usage_limit": result.get("usage_limit"),
             "partial": result.get("partial", False), "completed": result.get("completed"),
@@ -1909,12 +1910,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # A machinery turn the model chose to leave unanswered (``notification_no_reply``) stays
         # empty: the delivery seam gates that silence by turn kind, and a "no response" notice
         # filled in here would reach the chat for a turn no human started (#135816).
-        # Interrupted turns normalize whenever they carry reasonless text (empty/bare/sentinel),
-        # so the boundary's reasoned-line branch is reachable for real finalizer/legacy results.
+        # Interrupted turns normalize whenever they carry no real reply (empty/bare/site copy), so the
+        # boundary's reasoned-line branch is reachable for real finalizer/legacy results.
         if (
             (
                 not final_response
-                or (result.get("interrupted") and is_bare_interrupt_text(final_response))
+                or interrupted_response_needs_normalization(result, final_response)
             )
             and not is_intentional_silence_agent_result(result, final_response)
         ):

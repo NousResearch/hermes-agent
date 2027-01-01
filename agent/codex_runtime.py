@@ -602,7 +602,8 @@ CODEX_TURN_INTERRUPTED_EXIT = "codex_turn_interrupted"
 
 
 def _capture_interrupt_attribution(agent, active: bool = True) -> dict[str, str]:
-    """Classified ``turn_exit_reason`` / ``tool_interrupt_reason`` before the interrupt is cleared.
+    """Classified ``turn_exit_reason`` / ``tool_interrupt_reason`` before the interrupt is cleared. Only a system
+    producer is named in ``turn_exit_reason``, as at the loop's abort exit (``interrupted_turn_result``).
 
     ``_consume_user_interrupt`` calls ``clear_interrupt()``, which wipes the agent-level reason,
     so capture it first: an unattributed interrupted result would otherwise read as a system
@@ -610,10 +611,12 @@ def _capture_interrupt_attribution(agent, active: bool = True) -> dict[str, str]
     """
     if not (active and getattr(agent, "_interrupt_requested", False)):
         return {}
-    from agent.interrupt_control import interrupt_attribution
+    from agent.interrupt_control import interrupt_attribution, interrupt_stop_cause
 
     raw_reason = getattr(agent, "_tool_interrupt_reason", None)
     exit_reason, tool_reason = interrupt_attribution(raw_reason)
+    if interrupt_stop_cause(exit_reason, tool_reason) is None:
+        return {"tool_interrupt_reason": tool_reason}
     return {"turn_exit_reason": exit_reason, "tool_interrupt_reason": tool_reason}
 
 
@@ -830,7 +833,8 @@ def _redact_projected_assistant_row(message: dict[str, Any]) -> None:
     redact_reasoning_fields(message)
 
 
-def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]], *, closing_text: Any = None) -> bool:
+def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]], *, closing_text: Any = None,
+                                stop_cause: str | None = None) -> bool:
     """Splice the projected messages into ``messages``, close an interrupted tail, and flush them
     to the session DB; True when the rows are durable in the session DB (the codex thread binding
     may then be published).
@@ -858,7 +862,7 @@ def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]], *, 
         # The surfaced stop line (reasoned system stop, or a real partial on a user stop) must
         # be the durable closing assistant row, not only what the gateway delivers (ADR-002).
         from agent.message_sanitization import close_interrupted_turn_tail
-        close_interrupted_turn_tail(messages, closing_text)
+        close_interrupted_turn_tail(messages, closing_text, stop_cause=stop_cause)
     if getattr(agent, "_session_db", None) is None:
         return False
     flush_ok = False
@@ -980,9 +984,9 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     retire = bool(getattr(turn, "should_retire", False))
     try:
         reply = _transform_codex_reply(agent, turn, turn_id)
-        closing_text = None
+        closing_text = stop_cause = None
         if turn.interrupted:
-            from agent.interrupt_control import interrupted_result_text
+            from agent.interrupt_control import interrupt_stop_cause, interrupted_result_text
             reply["final_response"] = interrupted_result_text(
                 reply.get("final_response") or "",
                 attribution.get("turn_exit_reason"),
@@ -990,9 +994,11 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
                 interrupt_message=interrupt[1],
             )
             closing_text = reply["final_response"]
+            stop_cause = interrupt_stop_cause(
+                attribution.get("turn_exit_reason"), attribution.get("tool_interrupt_reason"))
         # The binding is published only once the transcript it belongs to is durable, and never for a
         # retired thread (the next agent would only resume into the same wedge).
-        if _persist_projected_messages(agent, turn, messages, closing_text=closing_text) and not retire:
+        if _persist_projected_messages(agent, turn, messages, closing_text=closing_text, stop_cause=stop_cause) and not retire:
             _store_codex_thread_id(agent, turn.thread_id)
         usage_result = _finish_codex_turn(
             agent, turn, messages, original_user_message=original_user_message,

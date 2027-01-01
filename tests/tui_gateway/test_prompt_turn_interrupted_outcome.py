@@ -41,12 +41,19 @@ def test_turn_outcome_replaces_stale_site_copy_with_system_cause():
     assert "retrying API call" not in raw
 
 
-def test_turn_outcome_system_stop_with_partial_prose_surfaces_cause():
-    raw, status, _ = srv._turn_outcome(
-        _system_result(final_response="Here is the partial answer.", error=None)
-    )
-    assert raw == SYSTEM_LINE
-    assert status == "interrupted"
+def test_system_stop_keeps_the_partial_text_and_warns_with_its_cause():
+    partial = "Here is the partial answer."
+    result = _system_result(final_response=partial, error=None)
+    raw, status, _ = srv._turn_outcome(result)
+    assert (raw, status) == (partial, "interrupted")
+
+    payload = {"text": raw}
+    assert srv._apply_complete_status_fields(payload, raw, status, None, True, None, result) == partial
+    assert payload == {"text": partial, "warning": SYSTEM_LINE}
+    # A warning the turn already carries is kept above it.
+    payload = {"text": raw, "warning": "History changed."}
+    srv._apply_complete_status_fields(payload, raw, status, None, True, None, result)
+    assert payload["warning"] == f"History changed.\n{SYSTEM_LINE}"
 
 
 def test_turn_outcome_user_stop_is_silent():
@@ -83,6 +90,7 @@ def test_interrupted_complete_does_not_duplicate_partial_answer_into_error():
     )
     assert raw == "Here is the partial answer."
     assert "error" not in payload
+    assert "warning" not in payload
 
 
 def test_user_stop_during_retry_backoff_does_not_surface_site_copy():

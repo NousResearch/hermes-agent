@@ -125,20 +125,27 @@ def test_turn_tail_close_persists_non_tool_stop_text_once():
     assert len(messages) == 2
 
 
-def test_turn_tail_close_reopens_persisted_matching_tail_metadata():
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+def test_turn_tail_close_marks_a_stored_reply_in_place():
+    """A reply already closes the turn: it takes the marks, and never an assistant row behind it."""
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     messages = [
         {"role": "user", "content": "hi"},
-        {"role": "assistant", "content": "Operation interrupted: system stop (gateway shutdown).",
+        {"role": "assistant", "content": "Half an answer", "display_metadata": {"reactions": []},
          _DB_PERSISTED_MARKER: True},
     ]
-    assert close_interrupted_turn_tail(
-        messages, "Operation interrupted: system stop (gateway shutdown)."
-    ) is False
-    assert _DB_PERSISTED_MARKER not in messages[-1]
+    line = "Operation interrupted: system stop (gateway shutdown)."
+    assert close_interrupted_turn_tail(messages, line, stop_cause="gateway_shutdown") is False
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[-1]["content"] == "Half an answer"
     assert messages[-1]["finish_reason"] == "interrupted"
-    assert messages[-1]["display_metadata"] == {"interrupted": True}
+    assert messages[-1]["display_metadata"] == {
+        "reactions": [], "interrupted": True, "stop_cause": "gateway_shutdown"}
+    # Changed after it was stored, so the next flush must visit it; a second close changes nothing.
+    assert _DB_PERSISTED_MARKER not in messages[-1]
+    messages[-1][_DB_PERSISTED_MARKER] = True
+    assert close_interrupted_turn_tail(messages, line, stop_cause="gateway_shutdown") is False
+    assert messages[-1][_DB_PERSISTED_MARKER] is True
 
 
 def test_turn_tail_close_leaves_silent_user_stop_alone_without_tool_tail():

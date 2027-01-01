@@ -187,3 +187,28 @@ def test_timeout_reports_the_idle_sample_the_watchdog_tripped_on(monkeypatch):
                 "probe", "probe", "probe", None)
     finally:
         finish.set()
+
+
+@pytest.mark.parametrize("takes_label", [True, False], ids=["labelled", "older_agent"])
+def test_a_lost_fire_claim_stops_the_agent_as_the_system(takes_label):
+    """Nobody pressed Stop: the run ends naming its claim, and an agent that knows no label still stops."""
+    from cron import scheduler
+
+    lost, stops = threading.Event(), []
+
+    class Agent:
+        def run_conversation(self, *args, **kwargs):
+            lost.set()
+            return {"final_response": "finished"}
+
+    def labelled(self, message, *, tool_reason=None):
+        stops.append(tool_reason)
+
+    def older(self, message):
+        stops.append(None)
+
+    Agent.interrupt = labelled if takes_label else older
+    with pytest.raises(RuntimeError, match="was stopped"):
+        scheduler._run_agent_with_watchdog(
+            Agent(), "probe", {"schedule": {"kind": "every"}}, "probe", "probe", "probe", lost)
+    assert stops == ["cron fire claim lost" if takes_label else None]

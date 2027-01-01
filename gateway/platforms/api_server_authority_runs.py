@@ -169,7 +169,7 @@ async def respond_run(adapter, run_id, body, *, kind):
         await authority.detach(actor, snapshot.subscription_id)
 
 
-async def interrupt_claim(authority, actor, ref, generation):
+async def interrupt_claim(authority, actor, ref, generation, *, tool_reason=None):
     """Stop this exact claim -> whether the Stop reached its turn: delivered to its agent or latched
     for the agent it adopts, as ``SessionAuthority.interrupt`` decided under its lock (a turn that
     already returned is not stopped)."""
@@ -179,11 +179,13 @@ async def interrupt_claim(authority, actor, ref, generation):
         nonlocal stopped
         stopped = landed
 
-    await authority.interrupt(actor, ref, generation, on_stopped=note_stopped)
+    await authority.interrupt(actor, ref, generation, on_stopped=note_stopped, tool_reason=tool_reason)
     return stopped
 
 
-async def stop_run(adapter, run_id):
+async def stop_run(adapter, run_id, *, tool_reason=None):
+    """Stop an owned API run. ``tool_reason`` labels a stop a system producer asked for
+    (e.g. a streaming client that left); the default None is the person's own Stop."""
     owned = run_admission(adapter, run_id)
     if owned is None:
         raise AuthorityRefusal('not_found')
@@ -207,7 +209,7 @@ async def stop_run(adapter, run_id):
                 waiter.set_result(None)
             return run_projection(adapter, run_id)
     if row['status'] == 'started':
-        if not await interrupt_claim(authority, actor, ref, row['generation']):
+        if not await interrupt_claim(authority, actor, ref, row['generation'], tool_reason=tool_reason):
             return run_projection(adapter, run_id)  # it already returned: it settles as it finished
         adapter._stopping_run_ids.add(run_id)
         return {'run_id': run_id, 'status': 'stopping', 'admission_id': row['admission_id']}

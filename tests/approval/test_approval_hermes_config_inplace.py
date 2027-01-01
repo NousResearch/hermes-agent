@@ -280,6 +280,35 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
 
 
 @pytest.mark.parametrize("command", [
+    # A launcher word hands its argv to the editor, which the word walk stops before.
+    "busybox sed -i 's/a/b/' ~/.hermes/config.yaml",
+    "cd ~/.hermes && busybox sed -i 's/a/b/' config.yaml",
+    "xargs sed -i 's/a/b/' ~/.hermes/config.yaml",
+    "xargs -0 -n 1 sed -i 's/a/b/' ~/.hermes/.env",
+    "xargs -I {} sed -i 's/a/b/' {} ~/.hermes/config.yaml",
+    # `find … -exec` names its file at run time (`{}`), so the search's own directory decides.
+    "find ~/.hermes -name config.yaml -exec sed -i 's/a/b/' {} +",
+    "find ~/.hermes -name .env -exec sed -i 's/a/b/' {} \\;",
+    "cd ~/.hermes && find . -name config.yaml -exec sed -i 's/a/b/' {} +",
+    "find ~/.hermes/profiles/work -name .env -execdir perl -pi -e 's/a/b/' {} +",
+])
+def test_an_editor_behind_a_launcher_is_read(command):
+    assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
+    # The protected path is the editor's program text, and the launcher's search is elsewhere.
+    "busybox sed -i 's|~/.hermes/config.yaml|x|' README.md",
+    "find /tmp -name '*.md' -exec sed -i 's|~/.hermes/config.yaml|x|' {} +",
+    "find /tmp -name '*.md' -exec sed -i 's/a/b/' {} +",
+    "find ~/.hermes -name '*.md' -exec ls {} \\;",
+    "xargs ls ~/.hermes/config.yaml",
+])
+def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
+    assert _hit(command) is None, command
+
+
+@pytest.mark.parametrize("command", [
     "ssh workstation 'sed -i s/a/b/ ~/.hermes/config.yaml'",
     "ssh box 'cd ~/.hermes && sed -i s/a/b/ config.yaml'",
     "ssh -p 22 box \"cd ~/.hermes && sed -i s/a/b/ config.yaml\"",

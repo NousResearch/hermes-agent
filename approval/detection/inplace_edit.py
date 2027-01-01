@@ -43,6 +43,10 @@ _SCRIPT_SOURCE_LONG = frozenset({"--expression", "--file"})
 _IN_PLACE_EDITORS = frozenset(_SCRIPT_SOURCE_SHORT)
 # Commands that may run another shell command: `ssh host '<shell>'` is inspected the same way.
 _CARRIERS = frozenset({"cd", "ssh"})
+# Programs that hand their argv to another program, which the word walk stops before.
+_LAUNCHERS = frozenset({"busybox", "xargs", "find"})
+# xargs' options that take the next word as their value (`-n 1`, `-I {}`); the rest are flags.
+_XARGS_VALUE_OPTIONS = frozenset("adILnPsE")
 _MAX_REMOTE_DEPTH = 3
 # The Hermes home in the canonical form _resolve() returns, and the file names it (or a profile)
 # keeps the approval policy and credentials in. Neighbours (config.yaml.bak, .env.example) are not
@@ -124,7 +128,7 @@ def _basename(word: str) -> str:
 def _command_name(word: str) -> str | None:
     """``cd``, ``ssh`` or an in-place editor family for a command word, else ``None``."""
     name = _basename(word)
-    if name in _CARRIERS:
+    if name in _CARRIERS or name in _LAUNCHERS:
         return name
     match = _EDITOR_NAME_RE.fullmatch(name)
     return match.group(1) if match else None
@@ -298,7 +302,49 @@ def _file_operands(editor: str, args: list[str]) -> tuple[bool, list[str], list[
     return in_place, programs, operands
 
 
-def _editor_hit(editor: str, args: list[str], cwd: str | None) -> str | None:
+def _is_protected_dir(path: str | None) -> bool:
+    """Whether *path* is the Hermes home or a profile directory: the `config.yaml`/`.env` homes."""
+    if path is None:
+        return False
+    if path == _HERMES_HOME:
+        return True
+    tail = path[len(_HERMES_HOME) + 1:] if path.startswith(_HERMES_HOME + "/") else ""
+    return tail.startswith("profiles/") and tail.count("/") == 1
+
+
+def _find_start(args: list[str], cwd: str | None) -> str | None:
+    """The directory a `find` search starts from: its first path operand (`~/.hermes`), else the cwd."""
+    for argument in args:
+        if argument.startswith(("-", "(", "!")):
+            break  # the expression starts here; find's default path is `.`
+        return _resolve(argument, cwd)
+    return _resolve(".", cwd)
+
+
+def _launched_editors(name: str, args: list[str]) -> list[tuple[str, list[str]]]:
+    """The in-place editors a launcher word runs, as ``(family, the editor's own args)``.
+
+    `busybox sed -i …`, `xargs [-options] sed -i …` and every `find … -exec/-execdir sed -i … {} ;|+`
+    hand their argv to a program that the word walk stops at, so the editor behind them is read here.
+    """
+    from approval.detection.shell_commands import _find_actions
+
+    if name == "busybox":  # busybox [applet] [args...]
+        candidates = [args]
+    elif name == "xargs":  # xargs [options] [command [args...]]
+        index = 0
+        while index < len(args) and args[index].startswith("-") and args[index] != "-":
+            index += 2 if len(args[index]) == 2 and args[index][1] in _XARGS_VALUE_OPTIONS else 1
+        candidates = [args[index:]]
+    else:  # find [paths] [expression] -exec|-execdir [command [args...]] {} ;|+
+        candidates = list(_find_actions(["find", *args]))
+    return [(family, candidate[1:]) for candidate in candidates
+            if candidate and (family := _command_name(candidate[0])) in _IN_PLACE_EDITORS]
+
+
+def _editor_hit(
+    editor: str, args: list[str], cwd: str | None, placeholder: str | None = None,
+) -> str | None:
     """The protected path one in-place editor invocation rewrites, if any."""
     in_place, programs, operands = _file_operands(editor, args)
     if not in_place:
@@ -309,6 +355,10 @@ def _editor_hit(editor: str, args: list[str], cwd: str | None) -> str | None:
     for word in (*operands, *programs):
         if _protected_word(word, cwd):
             return word
+    # `find <dir> -name config.yaml -exec sed -i … {} +` names its file at run time: the search's own
+    # directory decides, and only a protected one counts.
+    if _is_protected_dir(placeholder) and (not operands or any("{}" in word for word in operands)):
+        return placeholder
     return None
 
 
@@ -406,10 +456,21 @@ class InPlaceHermesEditMatcher:
                 # merely backgrounded (`cd X &`) still ran here, and the operator after it decides.
                 if not _pipes_into(gap):
                     pending[scope] = _cd_target(tokens[1:], directory)
+            elif name in _LAUNCHERS:
+                if (hit := self._launcher_hit(name, tokens[1:], directory)) is not None:
+                    return hit
             elif name == "ssh":
                 if (hit := self._remote_hit(_shell_command_segment(text, word_end), depth)) is not None:
                     return hit
             elif (hit := _editor_hit(name, tokens[1:], directory)) is not None:
+                return hit
+        return None
+
+    def _launcher_hit(self, name: str, args: list[str], cwd: str | None) -> str | None:
+        """The protected path an in-place editor behind a launcher (`busybox`, `xargs`, `find`) rewrites."""
+        placeholder = _find_start(args, cwd) if name == "find" else None
+        for family, launched in _launched_editors(name, args):
+            if (hit := _editor_hit(family, launched, cwd, placeholder)) is not None:
                 return hit
         return None
 

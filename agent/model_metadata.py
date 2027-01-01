@@ -647,14 +647,14 @@ def _is_codex_route(provider: str, base_url: str, custom_providers: list | None)
 def _save_unless_skipped(model: str, base_url: str, ctx: int, provider: str) -> None:
     """Persist ``ctx`` unless the provider opts out of the disk cache."""
     if not _skip_persistent_context_cache(base_url, provider):
-        save_context_length(model, base_url, ctx)
+        save_context_length(model, base_url, ctx, provider=provider)
 
 
-def _maybe_cache_local_context_length(model: str, base_url: str, length: int) -> None:
+def _maybe_cache_local_context_length(model: str, base_url: str, length: int, provider: str = "") -> None:
     """Persist a probed local window only at/above MINIMUM_CONTEXT_LENGTH: sub-minimum windows are
     still returned so agent_init can reject them, but must not be blessed into the disk cache."""
     if length >= MINIMUM_CONTEXT_LENGTH:
-        save_context_length(model, base_url, length)
+        save_context_length(model, base_url, length, provider=provider)
 
 
 @model_metadata_http.offline_skip()
@@ -664,12 +664,12 @@ def _probe_local_context_length(model: str, base_url: str, api_key: str, provide
     if not (local_ctx and local_ctx > 0):
         return None
     if not _skip_persistent_context_cache(base_url, provider):
-        _maybe_cache_local_context_length(model, base_url, local_ctx)
+        _maybe_cache_local_context_length(model, base_url, local_ctx, provider=provider)
     return local_ctx
 
 
 @model_metadata_http.offline_skip(lambda model, base_url, cached, **_kw: cached)
-def _reconcile_local_cached_context_length(model: str, base_url: str, cached: int, api_key: str = "") -> int:
+def _reconcile_local_cached_context_length(model: str, base_url: str, cached: int, api_key: str = "", provider: str = "") -> int:
     """*cached* unless a live local probe reports a different limit (operators restart
     vLLM/Ollama with a new --max-model-len / num_ctx under the same id). A failed
     probe keeps the disk entry; sub-minimum live windows invalidate but are not persisted."""
@@ -682,7 +682,7 @@ def _reconcile_local_cached_context_length(model: str, base_url: str, cached: in
         logger.info("Reconciling stale local cache entry %s@%s: %s -> %s (live probe)", model, base_url, f"{cached:,}", f"{live_ctx:,}")
     _invalidate_cached_context_length(model, base_url)
     if live_ctx >= MINIMUM_CONTEXT_LENGTH:
-        _maybe_cache_local_context_length(model, base_url, live_ctx)
+        _maybe_cache_local_context_length(model, base_url, live_ctx, provider=provider)
     return live_ctx
 
 
@@ -1085,7 +1085,7 @@ def _load_context_cache_document() -> dict:
             data = yaml.safe_load(f)
             if not isinstance(data, dict):
                 return {}
-            for section in ("context_lengths", "bedrock_confirmed_v1"):
+            for section in ("context_lengths", "bedrock_confirmed_v1", "provider_confirmed_v1"):
                 if not isinstance(data.get(section), dict):
                     data[section] = {}
             return data
@@ -1105,57 +1105,156 @@ def _context_cache_key(model: str, base_url: str) -> str:
     return f"{model}@{(base_url or '').rstrip('/')}"
 
 
+def _context_cache_key_aliases(model: str, base_url: str) -> tuple[str, str, str]:
+    """Every key shape ``get_cached_context_length`` consults for one route."""
+    key = _context_cache_key(model, base_url)
+    return key, f"{model}@{base_url}", f"{key}/"
+
+
+def _canonical_provider_for_floor(provider: str) -> str:
+    """Canonical provider id for floor decisions (``google``/``google-ai-studio`` -> ``gemini``)."""
+    slug = (provider or "").strip().lower()
+    if not slug:
+        return ""
+    try:
+        from hermes_cli.auth import _plugin_aliases  # authoritative alias table (plugins included)
+        slug = _plugin_aliases().get(slug, slug)
+    except Exception:
+        pass
+    return slug
+
+
+def _context_cache_known_floor(model: str, base_url: str, provider: str = "") -> Optional[int]:
+    """Catalog floor for Gemini-family routes whose sub-floor cache rows need provenance.
+
+    The native Gemini host, Vertex hosts (``*-aiplatform.googleapis.com``) and explicit provider
+    slugs/aliases (``google``, ``google-ai-studio``, ``gemini``, ``vertex`` and its aliases) all
+    identify the family. Non-Gemini models on the same Vertex host (e.g. Claude) keep their own
+    windows; routes whose provider/host is not Gemini-family are untouched."""
+    if "gemini" not in (model or "").lower():
+        return None
+    identities = {
+        _canonical_provider_for_floor(provider),
+        _canonical_provider_for_floor(_infer_provider_from_url(base_url or "") or ""),
+    }
+    if identities & {"gemini", "vertex"} or any("gemini" in slug or "vertex" in slug for slug in identities):
+        return DEFAULT_CONTEXT_LENGTHS["gemini"]
+    return None
+
+
+def _provider_confirmed_matches(confirmed: dict, aliases: tuple[str, ...], length: int) -> bool:
+    return any(type(confirmed.get(k)) is int and confirmed.get(k) == length for k in aliases)
+
+
+def _cached_context_below_gemini_floor(model: str, base_url: str, cached: int, provider: str = "") -> bool:
+    """True when *cached* is stale Gemini metadata: below the catalog floor and not provider-confirmed.
+
+    Provider-confirmed smaller windows (e.g. a proxy that states its own limit) stay authoritative;
+    legacy rows and probe guesses have no ``provider_confirmed_v1`` marker and are dropped."""
+    floor = _context_cache_known_floor(model, base_url, provider)
+    if floor is None or cached >= floor:
+        return False
+    document = _load_context_cache_document()
+    confirmed = document.get("provider_confirmed_v1")
+    if isinstance(confirmed, dict) and _provider_confirmed_matches(
+        confirmed, _context_cache_key_aliases(model, base_url), cached
+    ):
+        return False
+    return True
+
+
 @locked_context_cache
-def save_context_length(model: str, base_url: str, length: int, *, source: str = "") -> None:
-    """Persist a discovered context length under ``model@base_url`` (same model, different providers, different limits)."""
+def save_context_length(
+    model: str, base_url: str, length: int, *, provider: str = "", source: str = ""
+) -> None:
+    """Persist a discovered context length under ``model@base_url`` (same model, different providers, different limits).
+
+    Unconfirmed writes below a known Gemini floor are refused (and a stale legacy row for that route
+    evicted); ``source="provider-confirmed-v1"`` / ``"bedrock-confirmed-v1"`` marks a provider-stated
+    or probed limit authoritative even below the catalog default."""
     # 0/negative is always a bug and would make get_model_context_length() return 0 (`0 is not None`).
     if length <= 0:
         logger.warning("Refusing to cache non-positive context length %s -> %s tokens", f"{model}@{base_url}", length)
         return
     key = _context_cache_key(model, base_url)
+    aliases = _context_cache_key_aliases(model, base_url)
     document = _load_context_cache_document()
     cache = document.get("context_lengths") or {}
-    confirmed = document.get("bedrock_confirmed_v1") or {}
-    confirmed = confirmed if isinstance(confirmed, dict) else {}
-    old_confirmed = confirmed.copy()
+    bedrock_confirmed = document.get("bedrock_confirmed_v1") or {}
+    bedrock_confirmed = bedrock_confirmed if isinstance(bedrock_confirmed, dict) else {}
+    provider_confirmed = document.get("provider_confirmed_v1") or {}
+    provider_confirmed = provider_confirmed if isinstance(provider_confirmed, dict) else {}
+    confirmed_source = source in {"bedrock-confirmed-v1", "provider-confirmed-v1"}
+    if not confirmed_source:
+        floor = _context_cache_known_floor(model, base_url, provider)
+        if floor is not None and length < floor:
+            existing = next((cache.get(k) for k in aliases if type(cache.get(k)) is int), None)
+            existing_confirmed = existing is not None and (
+                _provider_confirmed_matches(bedrock_confirmed, aliases, existing)
+                or _provider_confirmed_matches(provider_confirmed, aliases, existing)
+            )
+            if existing is not None and existing < floor and not existing_confirmed:
+                for alias in aliases:
+                    cache.pop(alias, None)
+                    bedrock_confirmed.pop(alias, None)
+                    provider_confirmed.pop(alias, None)
+                try:
+                    _write_context_cache(cache, bedrock_confirmed, provider_confirmed)
+                except Exception:
+                    logger.debug("Failed to invalidate stale context cache entry %s", key, exc_info=True)
+            logger.info(
+                "Ignoring context length cache %s -> %s below known floor %s",
+                key, length, floor,
+            )
+            return
+    old_bedrock, old_provider = bedrock_confirmed.copy(), provider_confirmed.copy()
     # Generic writes revoke provenance even for the same number. The marker
     # binds to the value, so an older writer cannot leave mismatched evidence.
-    for alias in (key, f"{model}@{base_url}", f"{key}/"):
-        confirmed.pop(alias, None)
+    for alias in aliases:
+        bedrock_confirmed.pop(alias, None)
+        provider_confirmed.pop(alias, None)
     if source == "bedrock-confirmed-v1":
-        confirmed[key] = length
-    if cache.get(key) == length and confirmed == old_confirmed:
+        bedrock_confirmed[key] = length
+    elif source == "provider-confirmed-v1":
+        provider_confirmed[key] = length
+    if cache.get(key) == length and bedrock_confirmed == old_bedrock and provider_confirmed == old_provider:
         return  # already stored
     cache[key] = length
     try:
-        _write_context_cache(cache, confirmed)
+        _write_context_cache(cache, bedrock_confirmed, provider_confirmed)
         logger.info("Cached context length %s -> %s tokens", key, f"{length:,}")
     except Exception as e:
         logger.debug("Failed to save context length cache: %s", e)
 
 
 def save_provider_context_length(model: str, base_url: str, length: int, provider: str = "") -> None:
-    """Persist a provider-confirmed window, distinguishing it from legacy Bedrock fallbacks."""
+    """Persist a provider-confirmed window, distinguishing it from probe guesses and legacy Bedrock fallbacks."""
     if _is_bedrock_context(base_url, provider):
-        save_context_length(model, base_url or "bedrock://", length, source="bedrock-confirmed-v1")
+        save_context_length(model, base_url or "bedrock://", length, provider=provider, source="bedrock-confirmed-v1")
     else:
-        save_context_length(model, base_url, length)
+        save_context_length(model, base_url, length, provider=provider, source="provider-confirmed-v1")
 
 
-def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: bool = False) -> Optional[int]:
+def get_cached_context_length(
+    model: str, base_url: str, *, bedrock_confirmed: bool = False, provider_confirmed: bool = False
+) -> Optional[int]:
     """Look up a previously discovered context length for model+provider."""
-    key = _context_cache_key(model, base_url)
     document = _load_context_cache_document()
     cache = document.get("context_lengths") or {}
     if not isinstance(cache, dict):
         return None
     # Legacy rows may carry a trailing slash, so probe the canonical key, the literal form and the slashed canonical form.
-    matched_key = next((k for k in (key, f"{model}@{base_url}", f"{key}/") if cache.get(k) is not None), None)
+    matched_key = next((k for k in _context_cache_key_aliases(model, base_url) if cache.get(k) is not None), None)
     length = cache.get(matched_key)
     if type(length) is not int:
         return None
     if bedrock_confirmed:
         confirmed = document.get("bedrock_confirmed_v1")
+        marker = confirmed.get(matched_key) if isinstance(confirmed, dict) else None
+        if type(marker) is not int or marker != length:
+            return None
+    if provider_confirmed:
+        confirmed = document.get("provider_confirmed_v1")
         marker = confirmed.get(matched_key) if isinstance(confirmed, dict) else None
         if type(marker) is not int or marker != length:
             return None
@@ -2086,7 +2185,7 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
         ctx, source, persist_on = sourced()
         if ctx:
             if base_url and source == persist_on:
-                save_context_length(model, base_url, ctx)
+                save_context_length(model, base_url, ctx, provider=effective_provider)
             if source != persist_on and model_metadata_http.is_offline():  # the account's own catalog, not asked, decides
                 mark_context_unconfirmed(defaulted=is_codex_context_variant(model))  # no alias names the extended cap
             return ctx
@@ -2185,7 +2284,7 @@ def get_model_context_length(
     codex_route = _is_codex_route(provider, base_url, custom_providers)
     # 1. Persistent cache (LM Studio / Codex routes excluded — see _skip_persistent_context_cache).
     cached = get_cached_context_length(model, base_url) if base_url and not is_bedrock_context and not codex_route and not _skip_persistent_context_cache(base_url, provider) else None
-    validated = validate_cached_context_length(model, base_url, cached, api_key=api_key) if cached is not None else None
+    validated = validate_cached_context_length(model, base_url, cached, api_key=api_key, provider=provider) if cached is not None else None
     if validated is not None:
         return validated
     # 1b. AWS Bedrock. Must run BEFORE the custom-endpoint step: bedrock-runtime.* is not in
@@ -2197,7 +2296,7 @@ def get_model_context_length(
         ctx = _resolve_endpoint_context_length(model, base_url or "https://api.novita.ai/openai/v1", api_key=api_key)
         if ctx is not None:
             if base_url:
-                save_context_length(model, base_url, ctx)
+                save_context_length(model, base_url, ctx, provider=provider)
             return ctx
     # 2. Live /models for truly custom endpoints. Known providers skip this: their /models may
     # report a provider-imposed limit (e.g. 128k) rather than the window. The native

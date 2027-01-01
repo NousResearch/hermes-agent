@@ -461,20 +461,22 @@ def agent_context_suffix(agent) -> str:
     return _MARKER_SUFFIX[agent_context_marker(agent)]
 
 
-def advertised_context_length(model: str, base_url: str = "") -> Optional[int]:
+def advertised_context_length(model: str, base_url: str = "", provider: str = "") -> Optional[int]:
     """Provider-advertised window from LOCAL sources only (persistent cache learned on this
     endpoint, models.dev disk cache, hardcoded catalog). Never a network probe: users pin
     precisely when the endpoint cannot report its window, so the check must not add startup
-    latency or a failing request."""
+    latency or a failing request. A stale low Gemini cache row (below the known floor and not
+    provider-confirmed) is ignored."""
     from agent.model_metadata import (
-        DEFAULT_CONTEXT_LENGTHS, _load_model_metadata_disk_cache, _longest_key_match,
-        _strip_provider_prefix, get_cached_context_length,
+        DEFAULT_CONTEXT_LENGTHS, _cached_context_below_gemini_floor, _load_model_metadata_disk_cache,
+        _longest_key_match, _strip_provider_prefix, get_cached_context_length,
     )
     model = _strip_provider_prefix(str(model or ""))
     if not model:
         return None
     if base_url and (cached := get_cached_context_length(model, base_url)):
-        return int(cached)
+        if not _cached_context_below_gemini_floor(model, base_url, cached, provider):
+            return int(cached)
     entry = _load_model_metadata_disk_cache().get(model)
     ctx = entry.get("context_length") if isinstance(entry, dict) else None
     if isinstance(ctx, int) and ctx > 0:
@@ -483,12 +485,12 @@ def advertised_context_length(model: str, base_url: str = "") -> Optional[int]:
     return hit[1] if hit else None
 
 
-def warn_once_on_pin_disagreement(model: str, base_url: str, config_context_length) -> bool:
+def warn_once_on_pin_disagreement(model: str, base_url: str, config_context_length, provider: str = "") -> bool:
     """Log ONE warning per (model, pin) when ``model.context_length`` disagrees with the
     advertised window. Returns True when the warning fired (the pin still wins)."""
     if not is_context_pinned(config_context_length, config_context_length):
         return False
-    advertised, key = advertised_context_length(model, base_url), (str(model), int(config_context_length))
+    advertised, key = advertised_context_length(model, base_url, provider), (str(model), int(config_context_length))
     if not advertised or advertised == config_context_length or key in _warned_pins:
         return False
     _warned_pins.add(key)

@@ -818,7 +818,7 @@ class TestReconcileSelfHealsPoisonedCache:
         assert result == 1048576
         mock_invalidate.assert_called_once()
         mock_save.assert_called_once_with(
-            "deepseek-v4-flash", "http://127.0.0.1:8080/v1", 1048576
+            "deepseek-v4-flash", "http://127.0.0.1:8080/v1", 1048576, provider=""
         )
 
 

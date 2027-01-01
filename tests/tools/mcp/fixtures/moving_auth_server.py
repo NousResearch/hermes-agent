@@ -32,6 +32,8 @@ class MovingAuthServer:
         self.metadata_issuer: str | None = None  # the issuer every metadata document claims, if not its own
         self.discovery_down = False  # every well-known fetch fails at the network
         self.configured_client = True  # False: no oauth.client_id, the client registers dynamically
+        self.auth_methods: list[str] | None = None  # token_endpoint_auth_methods_supported, if listed
+        self.sent_methods: list[str] = []  # how each /token POST carried its secret
         self.discovery_fetches = 0  # well-known fetches attempted, failed ones included
         self.token_posts: list[tuple[str, str, bool]] = []
         self.grants: list[str] = []  # grant_type of each /token POST, in order
@@ -69,13 +71,16 @@ class MovingAuthServer:
                 "authorization_endpoint": f"{server}/authorize",
                 "token_endpoint": f"{server}/token", "device_authorization_endpoint": f"{server}/device",
                 "registration_endpoint": f"{server}/register", "response_types_supported": ["code"],
-                "code_challenge_methods_supported": ["S256"]})
+                "code_challenge_methods_supported": ["S256"],
+                **({"token_endpoint_auth_methods_supported": self.auth_methods} if self.auth_methods else {})})
         server, _, endpoint = f"{origin}{url.path}".rpartition("/")
         if endpoint == "register":
             return response(201, json={**json.loads(request.content), "client_id": self.registered_client_id or f"dcr-{url.netloc}",
                                        "token_endpoint_auth_method": "none"})
         form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
         self.grants.append(form.get("grant_type", ""))
+        self.sent_methods.append("post" if "client_secret" in form else
+                                 "basic" if request.headers.get("authorization", "").startswith("Basic ") else "none")
         self.token_posts.append((server, form.get("client_id", ""), self.SECRET in (
             form.get("client_secret"), *self._basic_secret(request.headers.get("authorization", "")))))
         if endpoint == "device":
@@ -127,8 +132,8 @@ class MovingAuthServer:
         if metadata is not None:
             storage._meta_path().write_bytes(metadata)
 
-    def device_login(self) -> None:  # `hermes mcp login --flow device`: unlike the browser flow, no wipe first
-        asyncio.run(login_device(self.name, self.MCP_URL, self._configured_oauth()))
+    def device_login(self, **oauth_extra) -> None:  # `hermes mcp login --flow device`: unlike the browser flow, no wipe first
+        asyncio.run(login_device(self.name, self.MCP_URL, {**self._configured_oauth(), **oauth_extra}))
 
     def _configured_oauth(self) -> dict:
         return {"client_id": "configured", "client_secret": self.configured_secret} if self.configured_client else {}

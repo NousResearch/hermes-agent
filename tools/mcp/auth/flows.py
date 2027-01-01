@@ -840,6 +840,11 @@ def cimd_provider_kwargs(cfg: dict) -> dict[str, Any]:
     return {"client_metadata_url": url} if url else {}
 
 
+def secret_method_unset(cfg: dict) -> bool:
+    """The configured client's secret goes the way Hermes picks: config names no method."""
+    return bool(cfg.get("client_id") and cfg.get("client_secret") and not cfg.get("token_endpoint_auth_method"))
+
+
 def token_request_user_agent(cfg: dict) -> str | None:
     """Configured ``oauth.user_agent`` for token-endpoint requests (exchange + refresh only, never MCP
     traffic or discovery), or None; a null/empty YAML value never sends a blank header. No other
@@ -1510,6 +1515,7 @@ async def login_device(name, server_url, oauth_config, headers=None):
         storage=storage,
         client_metadata=_build_client_metadata(cfg),
         token_user_agent=cfg.get("user_agent"),
+        secret_method_unset=secret_method_unset(cfg),
     )
     httpx = sdk_httpx()
     try:

@@ -794,6 +794,27 @@ def test_configured_client_record_keeps_its_mark_through_the_auth_method_rewrite
     assert HermesTokenStorage("coerced").configured_client_issuer("configured") == "https://as1.example.com"
 
 
+@pytest.mark.parametrize(("listed", "configured", "sent"), [
+    (["client_secret_basic"], None, "basic"),
+    (["client_secret_basic", "client_secret_post"], None, "post"),
+    (None, None, "post"),
+    (["client_secret_basic"], "client_secret_post", "post"),
+])
+def test_configured_secret_is_sent_the_way_the_server_lists(hermes_home, monkeypatch, listed, configured, sent) -> None:
+    """A server that lists only HTTP Basic gets Basic: at sign-in, at refresh and at device login. Anything
+    else keeps the form post, and so does a method the user set."""
+    srv = _MovingAuthServer(hermes_home, monkeypatch)
+    srv.auth_methods, srv.refresh_tokens = listed, True
+    extra = {"token_endpoint_auth_method": configured} if configured else {}
+    srv.connect(srv.provider(**extra))
+    srv.expire_tokens()
+    srv.connect(srv.provider(**extra))
+    assert (srv.grants, srv.sent_methods) == (["authorization_code", "refresh_token"], [sent, sent])
+    srv.sent_methods.clear()
+    srv.device_login(**extra)
+    assert set(srv.sent_methods) == {sent}
+
+
 def test_a_new_client_secret_keeps_the_sign_in_and_a_new_client_id_drops_it(hermes_home, monkeypatch) -> None:
     """The provider rotates the secret of the configured client. A refresh token belongs to the client it was
     issued to, not to the secret, so the stored one renews with the new secret and no browser opens."""

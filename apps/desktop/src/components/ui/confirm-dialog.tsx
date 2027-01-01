@@ -46,7 +46,7 @@ interface ConfirmSecondaryAction {
 }
 
 // Shared confirmation dialog: opens focused on Confirm, Enter confirms (from
-// anywhere in the dialog but Cancel), Esc/Cancel/backdrop dismiss. Owns the pending → done
+// anywhere but another button), Esc/Cancel/backdrop dismiss. Owns the pending → done
 // → close beat and inline error, so callers pass only an async onConfirm that
 // does the work. The redesign has one confirm anatomy: no corner X, a bordered
 // Cancel beside the solid action, and a destructive confirm opens on Cancel,
@@ -160,10 +160,10 @@ export function ConfirmDialog({
           // React events bubble through portals: a dialog behind this one must not act on its keys.
           event.stopPropagation()
 
-          // Enter/Space confirm wherever focus is in the dialog, except on Cancel: that is a no.
-          const onCancel = event.target === cancelRef.current
+          // Enter/Space confirm, unless another button or link has the focus: then the key is its own.
+          const other = event.target !== confirmRef.current && (event.target as Element).closest('button, a')
 
-          if ((event.key === 'Enter' || event.key === ' ') && !busy && !safeDefault && !onCancel) {
+          if ((event.key === 'Enter' || event.key === ' ') && !busy && !safeDefault && !other) {
             event.preventDefault()
             void run()
           }

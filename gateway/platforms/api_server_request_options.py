@@ -11,6 +11,8 @@ lazily (call time) to avoid an import cycle.
 import re
 from typing import Any, Dict, Optional
 
+from agent.models_dev import cached_catalog_only
+
 
 def _names_routable_provider(name: str) -> bool:
     """Whether ``<name>::`` in a model id is provider routing, not part of the model id.
@@ -27,7 +29,11 @@ def _names_routable_provider(name: str) -> bool:
     # ``providers:`` / ``custom_providers:`` entries resolve through the full provider chain.
     from hermes_cli.runtime_provider_custom import is_routable_provider
 
-    return is_routable_provider(name)
+    # That chain asks models.dev, whose miss path downloads the whole catalog for up to 15s.
+    # An unknown prefix arrives on the request path (``connection::<id>`` from Unsloth Desktop),
+    # so answer from the cache the process already holds and let the network stay out of it.
+    with cached_catalog_only():
+        return is_routable_provider(name)
 
 
 def split_provider_prefixed_model(model: str) -> tuple[str, str]:

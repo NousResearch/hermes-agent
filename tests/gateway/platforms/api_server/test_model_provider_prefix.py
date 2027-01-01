@@ -10,10 +10,35 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from agent import models_dev
 from gateway.config import PlatformConfig
 from gateway.platforms.api_server import APIServerAdapter
+from hermes_cli import runtime_provider_custom
 
 UNSLOTH_MODEL = "connection::qe-gl-262k-64934e2f6c61ba4b270cf5a7"
+
+
+@pytest.fixture(autouse=True)
+def _pinned_catalog(monkeypatch):
+    """Record how each routable-provider resolution runs, and refuse models.dev downloads.
+
+    Provider resolution reaches the catalog, whose miss path downloads it (up to 15s on the
+    event loop). ``True`` in the returned list means that resolution was pinned to the cache
+    the process already holds, so a miss could not download.
+    """
+    pinned: list[bool] = []
+    real_resolve = runtime_provider_custom.is_routable_provider
+
+    def spy(name):
+        pinned.append(models_dev._cached_only.get())
+        return real_resolve(name)
+
+    def blocked(*args, **kwargs):
+        raise RuntimeError("models.dev download attempted")
+
+    monkeypatch.setattr(runtime_provider_custom, "is_routable_provider", spy)
+    monkeypatch.setattr(models_dev, "_fetch_models_dev_from_network", blocked)
+    return pinned
 
 
 def _adapter() -> APIServerAdapter:
@@ -44,6 +69,21 @@ def test_routable_provider_prefix_still_splits(prefixed, provider, model):
     assert runtime_request["requested"] == {
         "provider": provider, "model": model, "raw_model": prefixed}
     assert runtime_request["route"] == {"provider": provider, "model": model}
+
+
+def test_registry_only_provider_prefix_splits_from_the_cached_catalog(_pinned_catalog):
+    """``openai-api`` is a registry id with no provider profile: the provider chain answers for
+    it, so the prefix still splits — from the cache, never by downloading the catalog."""
+    runtime_request = _adapter()._session_runtime_request_from_body({"model": "openai-api::gpt-4o"})
+    assert runtime_request["requested"] == {
+        "provider": "openai-api", "model": "gpt-4o", "raw_model": "openai-api::gpt-4o"}
+    assert _pinned_catalog == [True]
+
+
+def test_unknown_prefix_never_downloads_the_catalog(_pinned_catalog):
+    runtime_request = _adapter()._session_runtime_request_from_body({"model": UNSLOTH_MODEL})
+    assert runtime_request["route"] == {"model": UNSLOTH_MODEL}
+    assert _pinned_catalog == [True]
 
 
 @pytest.mark.asyncio

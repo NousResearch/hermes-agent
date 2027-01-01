@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,7 +16,7 @@ const freePort = () => new Promise((resolve, reject) => {
   });
 });
 
-test('same-account groups reject outbound echoes even when sends time out or have not completed', { timeout: 15000 }, async () => {
+async function withBridge({ policy = 'allowlist', allowed = GROUP, enabled = 'true', mode = 'bot' }, check) {
   const dir = mkdtempSync(path.join(tmpdir(), 'hermes-group-echo-'));
   const bridge = new URL('./bridge.js', import.meta.url);
   const baileys = import.meta.resolve('@whiskeysockets/baileys');
@@ -37,6 +37,12 @@ test('same-account groups reject outbound echoes even when sends time out or hav
         return { state: { creds }, saveCreds() {} };
       }
       export async function fetchLatestBaileysVersion() { return { version: [2, 3000, 1] }; }
+      export async function fetchLatestWaWebVersion() { return { version: [2, 3000, 1] }; }
+      const downloads = [];
+      export async function downloadMediaMessage(msg) {
+        downloads.push(msg.key.id);
+        return Buffer.from('test image');
+      }
       export function makeWASocket({ auth }) {
         const pending = new Map();
         let sequence = 0;
@@ -60,12 +66,15 @@ test('same-account groups reject outbound echoes even when sends time out or hav
           } else if (command.action === 'inject') {
             const event = { type: 'notify', messages: [{
               key: { id: command.id, remoteJid: ${JSON.stringify(GROUP)},
-                participant: '15551234567@s.whatsapp.net', fromMe: true },
+                participant: command.fromMe === false ? '15550002222@s.whatsapp.net' : '15551234567@s.whatsapp.net',
+                fromMe: command.fromMe ?? true },
               messageTimestamp: Math.floor(Date.now() / 1000),
-              message: { conversation: command.body },
+              message: command.message || (command.image
+                ? { imageMessage: { caption: '@hermes inspect', mimetype: 'image/jpeg' } }
+                : { conversation: command.body }),
             }] };
             await Promise.all(socket.ev.listeners('messages.upsert').map(listener => listener(event)));
-            process.send({ event: 'injected', id: command.id });
+            process.send({ event: 'injected', id: command.id, downloads });
           }
         });
         setImmediate(() => {
@@ -85,15 +94,15 @@ test('same-account groups reject outbound echoes even when sends time out or hav
     `);
     const port = await freePort();
     child = spawn(process.execPath, ['--no-warnings', '--experimental-loader', pathToFileURL(loader).href,
-      fileURLToPath(bridge), '--session', path.join(dir, 'session'), '--port', String(port), '--mode', 'bot'], {
+      fileURLToPath(bridge), '--session', path.join(dir, 'session'), '--port', String(port), '--mode', mode], {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dir, TEMP: dir, TMP: dir,
         HERMES_HOME: dir, HERMES_WHATSAPP_BRIDGE_TOKEN: token,
         HERMES_IMAGE_CACHE_DIR: path.join(dir, 'images'), HERMES_AUDIO_CACHE_DIR: path.join(dir, 'audio'),
         HERMES_DOCUMENT_CACHE_DIR: path.join(dir, 'documents'),
-        WHATSAPP_PROCESS_FROM_ME_GROUPS: 'true', WHATSAPP_GROUP_POLICY: 'allowlist',
-        WHATSAPP_GROUP_ALLOWED_USERS: GROUP, WHATSAPP_DM_POLICY: 'disabled', WHATSAPP_SEND_TIMEOUT_MS: '50' },
+        WHATSAPP_PROCESS_FROM_ME_GROUPS: enabled, WHATSAPP_GROUP_POLICY: policy,
+        WHATSAPP_GROUP_ALLOWED_USERS: allowed, WHATSAPP_DM_POLICY: 'disabled', WHATSAPP_SEND_TIMEOUT_MS: '50' },
     });
     child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
     child.stderr.setEncoding('utf8').on('data', chunk => { output += chunk; });
@@ -108,10 +117,33 @@ test('same-account groups reject outbound echoes even when sends time out or hav
       child.send(payload);
       const response = await ack;
       assert.equal(response.id, payload.id, output);
+      return response;
     };
+    // Every poll also carries a session health report, even when the queue is empty.
+    const poll = async () => {
+      const response = await request('GET', '/messages');
+      assert.equal(response.status, 200, output);
+      return (await response.json()).filter(item => item.event !== 'session_health');
+    };
+    const images = path.join(dir, 'images');
+    const cached = () => existsSync(images) ? readdirSync(images) : [];
+    await check({ command, request, nextMessage, poll, cached, output });
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+    assert.equal(path.dirname(dir), tmpdir());
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('same-account groups reject outbound echoes even when sends time out or have not completed', { timeout: 15000 }, async () => {
+  await withBridge({}, async ({ command, request, nextMessage, poll, cached, output }) => {
     // A same-account message not sent by Hermes still reaches intake without owner-DM handover.
     await command({ action: 'inject', id: 'OWNER-TYPED', body: '@hermes status' });
-    const inbound = await (await request('GET', '/messages')).json();
+    const inbound = await poll();
     assert.equal(inbound.length, 1, output);
     assert.equal(inbound[0].body, '@hermes status');
     assert.equal(inbound[0].fromOwner, false);
@@ -125,17 +157,47 @@ test('same-account groups reject outbound echoes even when sends time out or hav
       assert.equal(response.status, 500);
       assert.match((await response.json()).error, /timed out/);
       if (phase === 'after-completion') await command({ action: 'complete', id });
-      await command({ action: 'inject', id, body: 'agent reply' });
-      assert.deepEqual(await (await request('GET', '/messages')).json(), [], `${phase}: an outbound echo reached intake`);
+      const { downloads } = await command({ action: 'inject', id, image: true });
+      assert.deepEqual(downloads, [], 'an outbound echo triggered a download');
+      assert.deepEqual(cached(), []);
+      assert.deepEqual(await poll(), [], `${phase}: an outbound echo reached intake`);
       if (phase === 'before-completion') await command({ action: 'complete', id });
+      const quote = async stanzaId => {
+        const contextInfo = { stanzaId, participant: '15551234567@s.whatsapp.net' };
+        await command({ action: 'inject', id: 'REPLY-' + stanzaId, fromMe: false,
+          message: { extendedTextMessage: { text: 'thanks', contextInfo } } });
+      };
+      await quote('OWNER-TYPED');
+      await quote(id);
+      assert.deepEqual((await poll()).map(m => m.quotedFromAgent), [false, true]);
     }
-  } finally {
-    if (child && child.exitCode === null && child.signalCode === null) {
-      const exited = once(child, 'exit');
-      child.kill();
-      await exited;
-    }
-    assert.equal(path.dirname(dir), tmpdir());
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
+});
+
+for (const [name, options, admitted] of [
+  ['unlisted group', { allowed: '999999999999@g.us' }, false],
+  ['empty allowlist', { allowed: '' }, false],
+  ['disabled policy', { policy: 'disabled', allowed: '*' }, false],
+  ['pairing policy', { policy: 'pairing', allowed: '*' }, false],
+  ['listed group', {}, true],
+  ['open policy', { policy: 'open', allowed: '' }, true],
+  ['opt-in off', { enabled: 'false' }, false],
+  ['self-chat', { mode: 'self-chat' }, false],
+]) {
+  test(`same-account group media admission: ${name}`, { timeout: 15000 }, async () => {
+    await withBridge(options, async ({ command, poll, cached }) => {
+      const { downloads } = await command({ action: 'inject', id: 'PHOTO', image: true });
+      const messages = (await poll()).map(m => [m.messageId, m.fromOwner]);
+      assert.deepEqual({ downloads, cached: cached().length, messages }, admitted
+        ? { downloads: ['PHOTO'], cached: 1, messages: [['PHOTO', false]] }
+        : { downloads: [], cached: 0, messages: [] });
+    });
+  });
+}
+
+test('other group participants still use group policy with the opt-in off and DMs disabled', async () => {
+  await withBridge({ enabled: 'false' }, async ({ command, poll }) => {
+    await command({ action: 'inject', id: 'OTHER', fromMe: false, body: '@hermes status' });
+    assert.deepEqual((await poll()).map(m => [m.messageId, m.fromOwner]), [['OTHER', false]]);
+  });
 });

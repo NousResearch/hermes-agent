@@ -169,14 +169,22 @@ def test_dm_policy_disabled_still_allows_groups():
 
 def test_same_account_group_payload_still_obeys_allowlist_and_mention_gate():
     """Bridge-admitted same-account traffic still goes through Python policy gates."""
-    adapter = _make_adapter(
-        dm_policy="disabled",
-        group_policy="allowlist",
-        group_allow_from=["120363001234567890@g.us"],
-        require_mention=True,
-        mention_patterns=[r"^\s*@?hermes\b"],
-    )
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
 
+    adapter = WhatsAppAdapter(PlatformConfig(enabled=True, extra={
+        "process_from_me_groups": True,
+        "dm_policy": "disabled",
+        "group_policy": "allowlist",
+        "group_allow_from": ["120363001234567890@g.us"],
+        "require_mention": True,
+        "mention_patterns": [r"^\s*@?hermes\b"],
+    }))
+
+    # Both a human and Hermes appear under the same quoted participant.
+    quote = _group_message("hello", quotedParticipant="15551230000@lid", fromOwner=False)
+    assert not adapter._should_process_message(quote)
+    assert adapter._should_process_message({**quote, "quotedFromAgent": True})
+    assert adapter._should_process_message({**quote, "mentionedIds": ["15551230000@lid"]})
     assert adapter._should_process_message(
         _group_message("hello everyone", fromOwner=False)
     ) is False

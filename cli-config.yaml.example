@@ -1611,6 +1611,14 @@ platform_toolsets:
 #       # `events: true` POST event deliveries to <public_url>/webhooks/<route>.
 #       public_url: "https://hermes.example.com"
 #
+# WhatsApp groups in bot mode (top-level). Use your group's JID.
+# whatsapp:
+#   process_from_me_groups: false  # Enable to address Hermes from the linked account
+#   group_policy: allowlist
+#   group_allow_from: ["120363001234567890@g.us"]
+#   require_mention: true
+#   mention_patterns: ['^\s*@?hermes\b']
+#
 # Discord-specific settings (config.yaml top-level, not under platforms:):
 #
 # discord:

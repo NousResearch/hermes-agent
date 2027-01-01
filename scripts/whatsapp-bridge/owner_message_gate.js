@@ -58,10 +58,8 @@ export function classifyOwnerMessageGate({
 /**
  * Classify a fromMe group message before it can enter the inbound queue.
  *
- * Same-account group processing is intentionally separate from the owner-DM
- * path above: group authorization and mention handling belong to the Python
- * adapter, while this bridge-level gate only enforces the explicit opt-in and
- * suppresses echoes of messages sent through the bridge itself.
+ * A forward_group decision still requires the shared group JID check in
+ * bridge.js. Groups never take the owner-DM path or bypass mention rules.
  */
 export function classifyFromMeGroupGate({
   mode,

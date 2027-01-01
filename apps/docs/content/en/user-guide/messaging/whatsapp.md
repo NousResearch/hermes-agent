@@ -115,23 +115,6 @@ gateway reports `No WhatsApp bridge token`. A bridge launched by hand without
 | **Separate bot number** (recommended) | Dedicate a phone number to the bot. People message that number directly. | Clean UX, multiple users, lower ban risk |
 | **Personal self-chat** | Use your own WhatsApp. You message yourself to talk to the agent. | Quick setup, single user, testing |
 
-### Advanced: Same-Account Groups
-
-If Hermes shares your WhatsApp account and should respond in a dedicated group, enable same-account group intake in `~/.hermes/config.yaml`:
-
-```yaml
-whatsapp:
-  process_from_me_groups: true
-  group_policy: allowlist
-  group_allow_from:
-    - "120363001234567890@g.us"
-  require_mention: true
-  mention_patterns:
-    - '^\s*@?hermes\b'
-```
-
-Run the bridge in `bot` mode for this setup. Messages sent by the linked account are admitted only when `process_from_me_groups` is enabled; Hermes's own outbound replies are suppressed as echoes. Admitted messages still must pass the configured group allowlist and mention gates. Keep the default `false` unless you intentionally use this same-account group pattern.
-
 ---
 
 ## Prerequisites
@@ -270,7 +253,34 @@ A captionless voice note can only match them with `voice_mention_patterns: true`
 voice note first (off by default: every unaddressed voice note then goes to your speech-to-text provider; the
 turn reuses that transcript).
 
-Then start the gateway:
+#### Using the linked account in a group
+
+By default, Hermes ignores group messages you send from its linked WhatsApp account.
+To address Hermes from that account, set `WHATSAPP_MODE=bot` and enable
+`whatsapp.process_from_me_groups` in your profile's `config.yaml`. Replace the example
+group JID with yours. This example disables DMs. Omit `dm_policy` to keep your current DM settings.
+
+```yaml
+whatsapp:
+  process_from_me_groups: true
+  dm_policy: disabled
+  group_policy: allowlist
+  group_allow_from:
+    - "120363001234567890@g.us"
+  require_mention: true
+  mention_patterns:
+    - '^\s*@?hermes\b'
+```
+
+Start a message with `Hermes` or `@Hermes` to trigger the example wake word. The bridge
+checks the group policy before downloading attachments or queuing messages. It ignores
+its own recent sends. The gateway still checks sender permissions and mentions.
+
+A reply to the shared number counts as a mention only when the bridge recognizes
+the quoted message as a recent Hermes send. After a restart, use an explicit mention
+or wake word to reply to older messages. Self-chat mode continues to ignore groups.
+
+#### Start the gateway
 
 ```bash
 hermes gateway              # Foreground

@@ -741,8 +741,6 @@ async function startSocket() {
             });
             continue;
           }
-          // The Python adapter remains authoritative for group_policy,
-          // group_allow_from, and mention requirements.
         } else if (WHATSAPP_MODE === 'bot') {
           // Bot mode: separate bot number. fromMe inbound is either
           //   (a) an echo of our own /send (recentlySentIds will catch it), or
@@ -805,12 +803,10 @@ async function startSocket() {
         }
       }
 
-      // Handle !fromMe messages (from other people) based on mode.
-      // Self-chat mode only responds to the user's own messages to
-      // themselves — stranger DMs / group pings must never reach the
-      // Python gateway, otherwise a pairing-code reply fires in response
-      // to arbitrary incoming messages (#8389).
-      if (!msg.key.fromMe) {
+      // All groups must pass the group JID policy before media extraction.
+      // Only fromMe DMs have already completed admission above.
+      if (isGroup || !msg.key.fromMe) {
+        // Never send pairing codes to strangers from a self-chat account (#8389).
         if (WHATSAPP_MODE === 'self-chat') {
           try {
             writeJsonLine({
@@ -838,9 +834,9 @@ async function startSocket() {
             writeJsonLine({
               event: 'ignored',
               reason: isGroup ? 'group_policy_rejected' : 'allowlist_mismatch',
-              chatId,
-              senderId,
-              senderAltId,
+              chatId: redactWhatsAppId(chatId),
+              senderId: redactWhatsAppId(senderId),
+              senderAltId: redactWhatsAppId(senderAltId),
             });
           } catch {}
           continue;
@@ -933,8 +929,13 @@ async function startSocket() {
       inboundExtractions.remember({ key: { id: `${chatId}:${msg.key.id}` }, extraction });
       const event = await extraction;
       event.fromOwner = fromOwner;
+      if (isGroup && PROCESS_FROM_ME_GROUPS && event.quotedMessageId) {
+        // The linked account also writes human messages. Only a known send can wake Hermes by quote.
+        event.quotedFromAgent = (!event.quotedRemoteJid || event.quotedRemoteJid === chatId)
+          && recentlySentIds.has(event.quotedMessageId);
+      }
 
-      // Ignore Hermes' own reply messages in self-chat mode to avoid loops.
+      // Keep the prefix fallback for replies sent before the bridge restarted.
       if (msg.key.fromMe && ((REPLY_PREFIX && event.body.startsWith(REPLY_PREFIX)) || recentlySentIds.has(msg.key.id))) {
         if (WHATSAPP_DEBUG) {
           emitDebugEvent({

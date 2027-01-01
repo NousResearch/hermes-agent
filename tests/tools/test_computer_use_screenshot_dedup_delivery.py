@@ -5,6 +5,7 @@ import contextlib
 import json
 import struct
 import threading
+import time
 import zlib
 from unittest.mock import Mock, patch
 
@@ -260,6 +261,12 @@ def test_abandoned_capture_is_not_counted_as_delivered(agent, capture, monkeypat
     monkeypatch.setattr(cu_tool, "_should_route_through_aux_vision", lambda: True)
     monkeypatch.setattr(cu_tool, "_route_capture_through_aux_vision", slow_description)
     if cause == "timeout":
+        # A busy runner can expire the call before the worker even captures.
+        # Hold only the executor clock until the description is in flight.
+        clock = Mock(wraps=time)
+        started = time.monotonic()
+        clock.monotonic.side_effect = lambda: time.monotonic() if describing.is_set() else started
+        monkeypatch.setattr("agent.tool_executor.time", clock)
         monkeypatch.setattr("agent.tool_dispatch_helpers._extend_tool_timeout", lambda name, default: default)
         monkeypatch.setattr("agent.tool_executor._resolve_sequential_tool_timeout", lambda: 2.0)
         monkeypatch.setattr("agent.tool_executor._resolve_concurrent_tool_timeout", lambda: 2.0)
@@ -268,6 +275,9 @@ def test_abandoned_capture_is_not_counted_as_delivered(agent, capture, monkeypat
         if cause == "stop":
             stopper.start()
         reported = _run_capture_call(agent, capture, path)
+        assert describing.is_set()
+        if cause == "timeout":
+            assert "timed out" in reported
         assert "vision_analysis" not in reported
         agent.clear_interrupt()  # the next turn starts while the worker is still waiting on the description
         release.set()

@@ -123,6 +123,41 @@ def test_unverifiable_distinct_from_success_and_failure():
     assert res.effect == "unverifiable"
 
 
+@pytest.mark.parametrize("effect", [None, "unverifiable"])
+def test_unconfirmed_input_allows_direct_evidence_before_any_retry(effect, grant_computer_use_approvals):
+    import tools.computer_use_tool
+    from tools.computer_use import tool as cu
+    from tools.computer_use.backend import ActionResult
+    from tools.registry import registry
+
+    backend = NoopBackend()
+    result = ActionResult(ok=True, action="click", effect=effect)
+    with patch.object(cu, "_new_backend", return_value=backend), patch.object(backend, "click", return_value=result) as click:
+        payload = json.loads(registry.dispatch("computer_use", {"action": "click", "element": 5}))
+    click.assert_called_once()
+    verdict = payload["verdict"]
+    assert verdict["decision"] == "verify_fresh_state"
+    assert "recommended" not in verdict
+    hint = verdict["hint"].lower()
+    assert "file" in hint and "capture" in hint
+    assert "do not repeat" in hint
+
+
+@pytest.mark.parametrize("pid", [None, 4242])
+def test_missing_window_requires_a_target_instead_of_delivery_escalation(pid):
+    from tools.computer_use.tool import _step_stops, _text_response
+
+    session = _FakeSession({})
+    backend = _make_backend(session)
+    backend._active_pid = pid
+    backend._active_window_id = None
+    payload = json.loads(_text_response(backend.click(x=10, y=20)))
+    assert session.calls == []
+    assert not payload["ok"] and _step_stops(payload)
+    assert payload["verdict"]["decision"] == "verify_fresh_state"
+    assert "focus_app" in payload["message"] and "screen" in payload["message"]
+
+
 def test_degraded_capture_signal_preserved():
     out = {
         "isError": False, "data": {},
@@ -197,6 +232,7 @@ def test_text_response_surfaces_fields_additively():
                      path="ax", verified=False)
     payload = json.loads(_text_response(r))
     assert payload["effect"] == "suspected_noop"
+    assert "confirm it had no effect" in payload["verdict"]["hint"]
     assert payload["escalation"] == {"recommended": "foreground"}
     assert payload["code"] == "background_unavailable"
     assert payload["verified"] is False

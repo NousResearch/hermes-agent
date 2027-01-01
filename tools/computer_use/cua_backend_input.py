@@ -10,7 +10,8 @@ from tools.computer_use.backend import ActionResult, UIElement
 from tools.computer_use.cua_backend_capture import _BTF_UNSUPPORTED_MSG, _window_elements
 from tools.computer_use.cua_backend_parse import _KEY_ALIASES, _parse_key_combo
 
-_NO_TARGET_MSG = "No active window — call capture() first."
+_NO_TARGET_MSG = ("No target window. Capture the app window or use focus_app to select one. "
+                  "A whole-screen capture does not select a window.")
 _FOREGROUND_UNSUPPORTED_MSG = ("The connected cua-driver action schema does not accept delivery_mode, so foreground "
                                "delivery is unavailable. Use another verified rung without assuming the reported "
                                "package version describes the live schema.")
@@ -133,7 +134,7 @@ class _InputMixin:
     def _target_args(self, action: str, *, need_window: bool = False) -> tuple[Optional[ActionResult], dict[str, Any]]:
         """``(refusal, base args)`` for an input action against the sticky target."""
         if self._active_pid is None or (need_window and self._active_window_id is None):
-            return _refuse(action, _NO_TARGET_MSG), {}
+            return _refuse(action, _NO_TARGET_MSG, code="window_target_required"), {}
         return None, {"pid": self._active_pid, **({"window_id": self._active_window_id} if need_window else {})}
 
     def _pointer_args(self, tool: str, args: dict[str, Any], variants: Sequence[_Variant],
@@ -143,7 +144,7 @@ class _InputMixin:
         for what, extra in variants:
             if extra is not None:
                 if self._active_window_id is None:
-                    return _refuse(tool, f"No active window_id for {what}.")
+                    return _refuse(tool, f"Cannot send {what}. {_NO_TARGET_MSG}", code="window_target_required")
                 if isinstance(extra, dict):
                     args.update(extra)
                 elif callable(extra):

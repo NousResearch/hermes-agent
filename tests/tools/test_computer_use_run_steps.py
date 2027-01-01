@@ -91,3 +91,20 @@ def test_takeover_or_suspected_noop_after_step_one_sends_no_later_input(tmp_path
     noop = _Recorder(effect="suspected_noop")
     out = json.loads(tool._dispatch(noop, "run_steps", _BATCH))
     assert noop.sent == [("type", "a")] and (out["completed"], out["failed_step"]) == (0, 1)
+
+
+@pytest.mark.parametrize("status", [{}, {"verified": True}, {"effect": "confirmed"}])
+def test_partial_typing_stops_before_the_next_click(monkeypatch, status):
+    backend = _Recorder()
+    counts = {"delivered_chars": 7, "requested_chars": 11}
+
+    def partial(text, **_):
+        backend.sent.append(("type", text))
+        return tool.ActionResult(ok=True, action="type_text", code="type_text_incomplete", meta=counts, **status)
+
+    monkeypatch.setattr(backend, "type_text", partial)
+    steps = [{"action": "type", "text": "hello world"}, {"action": "click", "element": 3}]
+    out = json.loads(tool._dispatch(backend, "run_steps", {"steps": steps}))
+    assert backend.sent == [("type", "hello world")]
+    assert out["failed_step"] == 1 and out["steps"][0]["meta"] == counts
+    assert out["verdict"]["decision"] == "verify_fresh_state"

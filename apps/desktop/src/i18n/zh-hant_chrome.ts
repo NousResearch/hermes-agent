@@ -308,6 +308,10 @@ export const zhHantChrome = {
       editModels: '編輯模型…',
       followDefault: '使用設定中的預設模型',
       refreshModels: '重新整理模型',
+      refreshModelsUpdated: '模型清單已更新。',
+      refreshModelsUnchanged: '模型清單沒有變更。',
+      refreshModelsFailed: '無法重新整理模型清單。',
+      refreshModelsUnreachable: (names: string) => `無法連線：${names}`,
       favorites: '我的最愛',
       addFavorite: '加入我的最愛',
       removeFavorite: '從我的最愛移除',
@@ -587,6 +591,10 @@ export const zhHantChrome = {
     terminalGatewayRemovedBody: '此終端機所在的閘道已被移除，無法重新開啟。請關閉此分頁。',
     terminalGatewayNoShellBody: '此閘道不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
     terminalGatewayTooOldBody: '此閘道上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
+    terminalGatewayUnsupportedSurfaceBody:
+      '那裡的 Hermes 以儀表板方式執行，沒有終端機。請在那台電腦上執行 `hermes gateway migrate --backends --apply`，然後開啟新的終端機。',
+    terminalGatewayNoTerminalBody:
+      '該位址沒有開啟終端機，也沒有說明原因：它可能不提供終端機，或那裡的 Hermes 版本太舊。請檢查位址並在那裡更新 Hermes。',
     terminalGatewayUnresolvedBody: 'Desktop 無法載入已儲存的閘道，此終端機暫時無法開啟。載入完成後會自動開啟。',
     terminalPasteRefused: '瀏覽器封鎖了貼上。請按 Shift+Insert，或在瀏覽器設定中允許貼上後再試一次。',
     terminalDisconnectedBody: '終端機已中斷連線。按 Enter 啟動新的 shell；捲動記錄會保留。',

@@ -821,6 +821,10 @@ export const arSettings = {
       clear: 'مسح'
     },
     gateway: {
+      sshErrTimeout:
+        'انتهت مهلة اتصال SSH. قد يكون المضيف غير قابل للوصول أو في وضع السكون. إذا كان مفتاح SSH لديك يتطلب موافقة، فتحقّق من وجود طلب معلّق.',
+      sshErrInteractiveAuth:
+        'يتطلب Tailscale SSH تحققًا تفاعليًا في المتصفح. شغّل `ssh <host> true` في الطرفية وأكمل التحقق ثم أعد المحاولة؛ يشغّل Hermes اتصال SSH دون تفاعل.',
       sshRetryPaused: (seconds: number) => `أُوقفت إعادة المحاولة مؤقتًا لمدة ${seconds} ث.`,
       loading: 'جار تحميل إعدادات البوابة...',
       unavailableTitle: 'إعدادات البوابة غير متاحة',
@@ -1161,6 +1165,9 @@ export const arSettings = {
       disconnectInTerminal: 'قطع الاتصال (يشغّل أمر الإزالة في الطرفية)',
       removeConfirm: provider => `إزالة ${provider}؟`,
       removeExternalGeneric: provider => `${provider} يُدار عبر CLI خاص به — أزله من هناك.`,
+      openDefaultProfile: 'افتح حسابات الملف الشخصي الافتراضي',
+      removeInherited: (provider, command) =>
+        `${provider} مسجّل الدخول عبر الملف الشخصي الافتراضي؛ افصله من هناك. يمنحك \`${command}\` تسجيل دخول خاصًا بهذا الملف الشخصي.`,
       removeKeyManaged: provider => `${provider} مُعدّ من مفتاح API. أزله من مفاتيح API.`,
       removeTerminalConfirm: (provider, command) =>
         `قطع اتصال ${provider}؟ هذا يشغّل "${command}" في الطرفية لمسح بيانات الاعتماد.`,

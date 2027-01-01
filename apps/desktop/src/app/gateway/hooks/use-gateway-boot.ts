@@ -27,6 +27,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { browserLaunchProfile } from '@/lib/platform'
 import {
   BACKEND_BOOT_WAIT_TIMEOUT_MS,
+  localTicketWaitMs,
   RECONNECT_ATTEMPT_TIMEOUT_MS,
   withPausableTimeout,
   withTimeout
@@ -80,6 +81,7 @@ import {
 } from '@/store/gateway-reconnect'
 import { primaryDialTarget } from '@/store/gateway-registry-state'
 import { setFocusedRuntimeIdReader } from '@/store/gateway-socket-entry'
+import { noteGatewayStopped } from '@/store/gateway-stopped'
 import {
   $gatewaySwitching,
   beginGatewaySwitch,
@@ -538,9 +540,12 @@ export function useGatewayBoot({
         // explicit auth rejection asks for sign-in; transport failures stay in
         // this reconnect loop. For local/token gateways the URL carries a
         // long-lived token and the re-mint is a cheap no-op.
+        const ticketWait = localTicketWaitMs(conn)
+        const dialBudget = () => budget() + ticketWait
+
         const wsUrl = await withTimeout(
           cloudPrimary.wakingPrimary(source, resolveDesktopGatewayWsUrl(desktop, conn, userWakeOpts(source))),
-          budget(),
+          dialBudget(),
           'Timed out re-minting the gateway WebSocket URL'
         )
 
@@ -554,7 +559,7 @@ export function useGatewayBoot({
         // minting above re-ensured main's descriptor, so re-read and publish it
         // when the minted origin moved (#162473).
         conn = await syncMovedPrimaryConnection({
-          budget,
+          budget: dialBudget,
           conn,
           fetchPrimaryConnection,
           isCurrent: () => !cancelled && dialRevision === primaryRouteRevision,
@@ -611,11 +616,13 @@ export function useGatewayBoot({
         }
 
         cloudPrimary.notePrimaryDialOutcome(null, answeredRow())
+        noteGatewayStopped(null, null)
         wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
       } catch (err) {
         const reauthError = wakeRecovery.isRouteCurrent(attempt) ? primaryReauth.recordFailure(err) : null
         cloudPrimary.notePrimaryDialOutcome(err, answeredRow())
         void (isActivePrimary() && noteMachineUpdating(err))
+        noteGatewayStopped(null, err, isActivePrimary())
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
         // A Cloud primary's real failure waits on the user (its reason shown); no background redial.
@@ -982,7 +989,7 @@ export function useGatewayBoot({
         // ticket mint would otherwise hang the gateway switch forever.
         const wsUrl = await withTimeout(
           resolveDesktopGatewayWsUrl(desktop, conn),
-          RECONNECT_ATTEMPT_TIMEOUT_MS,
+          RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
           'Timed out re-minting the gateway WebSocket URL'
         )
 
@@ -1763,7 +1770,7 @@ export function useGatewayBoot({
                 attemptWsUrl ??
                 (await withTimeout(
                   resolveDesktopGatewayWsUrl(desktop, conn),
-                  RECONNECT_ATTEMPT_TIMEOUT_MS,
+                  RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
                   'Timed out minting the gateway WebSocket URL'
                 ))
 

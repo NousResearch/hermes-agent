@@ -581,6 +581,11 @@ the stage (white on light), with no shadow, and its resting prompt is the card's
 tertiary ink, not Figma's full ink: a hint in the ink of typed text reads as already typed; Figma's dim second line ("Prompt suggestions or processing...") is template
 copy and is not built, with model/effort as quiet right-aligned text above the input and attachment, microphone, and labeled Send
 controls below. Browser touch targets keep their larger accessibility sizing.
+A new chat's project tab and the card are one outline, like the status tray and the card: the card's
+fill and its hairline in each state, no line between them. The dock paints nothing
+that shows on the page: on a plain page its floor is the page's own layers, on a page with a picture or
+texture (artwork, Backdrop, Glass, another theme's CSS) the transcript fades out behind it instead, and
+an empty chat has neither (`app/chat/stage.css`).
 Gateway menus distinguish connection from inference
 readiness. Simple mode keeps reconnect and lazy recent activity; Advanced adds
 system/restart/logs, with 28px icon controls and destructive restart styling at rest.
@@ -1812,7 +1817,7 @@ Settings → Appearance → Window layout offers **Minimize to tray**, off by de
 local to this desktop installation. When enabled, minimizing ordinary windows
 hides them without stopping their work. Close, Alt+F4, and Cmd+Q keep their
 normal behavior. The tray's **Show Hermes** restores hidden windows;
-**Quit Hermes** keeps the ordinary active-work confirmation and teardown.
+**Quit Hermes** asks and tears down like any other quit (see **Leaving the app**).
 On macOS the tray lives in the menu bar; the Dock icon hides only when no normal
 window remains visible and returns on restore. If the tray is unavailable,
 ordinary minimize/close behavior is retained rather than hiding an unreachable app.
@@ -1894,7 +1899,7 @@ Exit fades over 100ms and moves 0.125rem toward the anchor; reduced motion
 disables the exit animation. `OverflowTip` stays on its own longer delay
 (list titles must not trail while scanning). Bubbles use a 0.25rem radius.
 
-**Tooltip placement.** Choose intent through `placement`: `control` above (default), `toolbar` below, `row` to the right, and `left-rail` / `right-rail` inward. Explicit `side` and `align` override the preference. Radix flips and shifts for collisions, keeps the arrow attached, and hides detached triggers. Controls and toolbars use their owning pane as a boundary; row descriptions and rails may extend into the window. Use `boundary="viewport"` for an intentional escape. Short labels size to content; descriptions wrap within 24rem and the available space, in one rounded bubble.
+**Tooltip placement.** Choose intent through `placement`: `control` above (default), `toolbar` below, `row` to the right, and `left-rail` / `right-rail` inward. Explicit `side` and `align` override the preference. Radix flips and shifts for collisions, keeps the arrow attached, and hides detached triggers. Controls and toolbars use their owning pane as a boundary; row descriptions and rails may extend into the window. Use `boundary="viewport"` for an intentional escape. For clipped text inside a row, pass `rowSelector` to `OverflowTip` so the tooltip opens beside the whole row and leaves the row's own buttons uncovered. Short labels size to content; descriptions wrap within 24rem and the available space, in one rounded bubble.
 
 **Slash descriptions.** Keep autocomplete rows single-line and ellipsized, but reveal the complete catalog description to the right of the hovered row. Use the shared bounded tooltip, collision padding, and word wrapping; it must not intercept row selection. Catalog and completion producers preserve the full author-supplied description.
 
@@ -2056,6 +2061,14 @@ so glass and message-bubble transparency do not reveal scrolling text.
   that wants the answer inline instead of a mounted dialog calls `confirm()`
   from `src/store/confirm.ts`, which renders this same primitive through the
   single `ConfirmHost` at the shell — the way `notify()` backs notifications.
+- **Leaving the app:** quitting or closing a window asks when it would lose
+  something: unsaved file edits, unsaved text in a Browser page, or, when the app
+  owns a server that stops with it (some SSH connections), a running chat. A
+  chat that keeps running on its gateway is not a reason to ask. The question is
+  the same `ConfirmDialog`, opened on the safe answer (`electron/app-question.ts`).
+  Restarting to update asks about file edits the same way. The native box stays for
+  a window that cannot show it, for a reload, and for prompts raised before any
+  window exists.
 
 ## Chat typography
 
@@ -2178,8 +2191,8 @@ ink beside the brand pixel.
   `--z-modal-backdrop` / `--z-modal` / `--z-modal-popover`, `--z-over-modal`
   (toasts, tooltips, command surfaces) and `--z-over-modal-content`,
   `--z-switcher-backdrop` / `--z-switcher`, then the boot chain
-  `--z-connecting` → `--z-onboarding` → `--z-setup` → `--z-crash`. Plain
-  `z-10`/`z-20` are still right for stacking _within_ one component.
+  `--z-connecting` → `--z-onboarding` → `--z-setup` → `--z-crash`, then
+  `--z-app-question` (whether to quit). Plain `z-10`/`z-20` are still right for stacking _within_ one component.
 
 ## Iconography & brand
 

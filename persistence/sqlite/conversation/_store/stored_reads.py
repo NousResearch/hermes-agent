@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable, Optional
 
-from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND
+from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND, TranscriptCursor, TranscriptView
+from persistence.core.identity import MessageId, SessionId
 from session_rules.turns import flatten_message_text, project_compaction_message_for_display, refused_turn_notice
 
 from persistence.sqlite._holder import StoreHolder
@@ -17,14 +18,18 @@ from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_copy_sql
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
+from persistence.sqlite.conversation._store.lineage_tail import _reach, _read_suffix, _suffix_starts
 from persistence.sqlite.conversation._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
 from persistence.sqlite.conversation._store.core import row_dict
 from persistence.sqlite.conversation._store.messages import (
     _decode_content, _decode_display_metadata, _dedupe_display_generations, _display_rows_from_conn,
     _encode_content, _fetch_conversation_rows, _message_column_names, _resume_lineage_ids, _row_to_message_dict, _rows_to_conversation,
 )
-from persistence.sqlite.conversation._store.messages_sql import _DISPLAY_INDEX_MISSING_SQL, DISPLAY_VISIBLE_SQL
+from persistence.sqlite.conversation._store.messages_sql import (
+    _DISPLAY_ACTIVE_CLAUSE, _DISPLAY_INDEX_MISSING_SQL, DISPLAY_VISIBLE_SQL,
+)
 from persistence.sqlite.conversation._store.uid_projection import slot_sql, uid_admit_sql
+from persistence.sqlite.conversation._store.uid_rows import uid_source
 from persistence.sqlite.conversation._store.sessions import _workspace_key_clause, get_session
 from persistence.sqlite.conversation._store.sql_common import (
     _CONTINUATION_EDGE_SQL, _in_one_read, _placeholders, _sql_last_message_at, _sql_preview_raw, _sql_session_last_active,
@@ -120,6 +125,185 @@ def display_generations(holder: StoreHolder, session_id: str, lineage_ids: list[
     messages = _rows_to_conversation(holder, rows, session_id=session_id, include_ancestors=True,
                                      repair_alternation=False, include_row_ids=True)
     return [(message, first_ids.get(message["_row_id"], message["_row_id"])) for message in messages]
+
+
+_CURSOR_INT_LIMIT = (1 << 63) - 1
+
+
+def _slice_tail_window(
+    tail_rows: list[Any],
+    tail_messages: list[dict[str, Any]],
+    first_ids: dict[int, int],
+    after: Optional[tuple[int, ...]],
+    count: int,
+    handoff_bound: int,
+) -> Optional[tuple[list[tuple[dict[str, Any], int]], list[tuple[int, int]], bool, Optional[tuple[int, int]], list[int], int]]:
+    """Slice a ``latest=True`` window from *tail_messages* when its prefix barriers every cross-message
+    normalization pass (legacy ``tool_call_uid`` pairing and adjacent replayed-user deduplication)."""
+    keys = [(int(first_ids.get(m["_row_id"], m["_row_id"])),) * 2 for m in tail_messages]
+    durable = [k[1] for k in keys]
+    exact = None if after is None else next((idx for idx, k in enumerate(durable) if k == after[1]), None)
+    if exact is not None and after is not None and len(after) > 2:
+        exact += 1
+    end = len(keys) if after is None else exact if exact is not None else next(
+        (idx for idx, k in enumerate(durable) if k >= after[1]), len(keys))
+    start = max(0, end - count)
+    if start <= 0:
+        return None
+    prefix_msgs = tail_messages[:start]
+    if not any(m.get("role") == "user" for m in prefix_msgs):
+        return None
+    window_msgs = tail_messages[start:end]
+    has_assistant_barrier = any(
+        m.get("role") == "assistant" and (m.get("content") or m.get("tool_calls"))
+        for m in prefix_msgs
+    )
+    if not has_assistant_barrier and any(m.get("role") == "user" for m in window_msgs):
+        return None
+    # A preceding background-review harness row at or below ``reach`` can strip ``tail_rows[0]``
+    # (when assistant) or flip consecutive-harness parity when ``tail_rows[0]`` itself was stripped.
+    first_msg_id = int(tail_messages[0]["_row_id"])
+    first_raw_id = int(tail_rows[0]["id"])
+    if first_msg_id != first_raw_id:
+        handoff_bound = max(handoff_bound, first_msg_id - 1)
+    elif tail_rows[0]["role"] == "assistant":
+        handoff_bound = max(handoff_bound, first_raw_id)
+    window_pairs = [(tail_messages[i], keys[i][1]) for i in range(start, end)]
+    window_keys = keys[start:end]
+    tail_pre_ids = [int(m["_row_id"]) for m in prefix_msgs if m.get("_row_id")]
+    return (
+        window_pairs,
+        window_keys,
+        True,
+        window_keys[0] if window_keys else None,
+        tail_pre_ids,
+        handoff_bound,
+    )
+
+
+def lineage_window_generations(
+    holder: StoreHolder,
+    session_id: str,
+    lineage_ids: list[str],
+    *,
+    latest: bool,
+    after: Optional[tuple[int, ...]],
+    count: int,
+) -> Optional[tuple[list[tuple[dict[str, Any], int]], list[tuple[int, int]], bool, Optional[tuple[int, int]], list[int], int]]:
+    """Fast reverse-segment suffix window for multi-segment ``session.transcript`` (``latest=True``).
+
+    Walks progressively wider suffixes via ``lineage_tail._suffix_starts``, ``_read_suffix`` and ``_reach``
+    (tip tail cuts when the uid/rare-row indexes cover history, then the newest ``1, 2, 4, ...`` segments)
+    so opening or paging the tail of a compressed lineage never loads older ancestor segments that provably
+    cannot reach the page. Returns ``None`` whenever whole-lineage ``display_generations`` is required.
+    """
+    if not latest or count <= 0 or len(lineage_ids) <= 1:
+        return None
+    cursor = None
+    if after is not None:
+        after_durable = int(after[1])
+        if after_durable <= 0 or after_durable > _CURSOR_INT_LIMIT:
+            return None
+        cursor = TranscriptCursor.for_lineage(
+            position=after_durable,
+            durable_id=MessageId(after_durable),
+            view=TranscriptView.DISPLAY,
+            lineage_root=SessionId(lineage_ids[0]),
+        )
+    for seg_start, since in _suffix_starts(holder, lineage_ids, 4 * count, cursor):
+        suffix = _read_suffix(
+            holder, lineage_ids, seg_start,
+            display=True, active_clause=_DISPLAY_ACTIVE_CLAUSE, since=since,
+        )
+        if suffix is None:
+            return None
+        suffix_rows = [row_dict(row) for row in suffix.rows]
+        first_ids: dict[int, int] = {}
+        sort_positions: dict[int, int] = {}
+        members: dict[Any, list[int]] = {}
+        deduped = _dedupe_display_generations(
+            holder, suffix_rows, drop_removed=True,
+            first_ids=first_ids, sort_positions=sort_positions, members=members,
+        )
+        reach = _reach(suffix, since, members)
+        if after is not None and int(after[1]) <= reach:
+            continue
+        elsewhere = {row_id for ids in members.values() if not suffix.settled.isdisjoint(ids) for row_id in ids}
+        tail_rows = [row for row in deduped if sort_positions[row["id"]] > reach and row["id"] not in elsewhere]
+        if not tail_rows:
+            continue
+        tail_messages = _rows_to_conversation(
+            holder, tail_rows, session_id=session_id,
+            include_ancestors=True, repair_alternation=False, include_row_ids=True,
+        )
+        if not tail_messages:
+            continue
+        excluded_max = max(
+            (int(row["id"]) for row in deduped if sort_positions[row["id"]] <= reach or row["id"] in elsewhere),
+            default=0,
+        )
+        result = _slice_tail_window(tail_rows, tail_messages, first_ids, after, count, max(int(reach), excluded_max))
+        if result is not None:
+            return result
+    return None
+
+
+def any_handoff_at_or_below(
+    holder: StoreHolder,
+    segment_ids: list[str],
+    max_id: int,
+    handoffs: Iterable[tuple[Any, Any]],
+) -> bool:
+    """Whether any stored compaction-handoff row in *segment_ids* with ``id <= max_id`` matches *handoffs*."""
+    bound = int(max_id)
+    unique_segments = list(dict.fromkeys(segment_ids))
+    if bound <= 0 or not unique_segments:
+        return False
+    items = list(handoffs)
+    uids = sorted({uid for uid, _ in items if uid})
+    contents = sorted({
+        _encode_content(content) for uid, content in items
+        if not uid and isinstance(content, (str, list, dict))
+    })
+    if not uids and not contents:
+        return False
+    with holder._read_ctx() as conn:
+        if uids and _any_uid_handoff_at_or_below(conn, unique_segments, bound, json.dumps(uids)):
+            return True
+        if contents and _any_content_handoff_at_or_below(conn, unique_segments, bound, json.dumps(contents)):
+            return True
+    return False
+
+
+def _any_uid_handoff_at_or_below(conn, unique_segments: list[str], bound: int, uids_json: str) -> bool:
+    by_uid = uid_source(conn)
+    if by_uid is not None:
+        return conn.execute(
+            f"SELECT 1 FROM {by_uid.format('g')} WHERE g.session_id IN (SELECT value FROM json_each(:segments))"
+            " AND g.message_uid IS NOT NULL AND g.message_uid IN (SELECT value FROM json_each(:uids))"
+            f" AND g.id <= :max_id AND{_HANDOFF_ROW_SQL} LIMIT 1",
+            {"segments": json.dumps(unique_segments), "uids": uids_json, "max_id": bound},
+        ).fetchone() is not None
+    sql = (
+        "SELECT 1 FROM messages g WHERE g.session_id = :sid AND g.id <= :max_id"
+        f" AND g.message_uid IN (SELECT value FROM json_each(:uids)) AND{_HANDOFF_ROW_SQL} LIMIT 1"
+    )
+    return any(
+        conn.execute(sql, {"sid": sid, "max_id": bound, "uids": uids_json}).fetchone() is not None
+        for sid in unique_segments
+    )
+
+
+def _any_content_handoff_at_or_below(conn, unique_segments: list[str], bound: int, contents_json: str) -> bool:
+    sql = (
+        "SELECT 1 FROM messages g WHERE g.session_id = :sid AND g.id <= :max_id"
+        " AND (g.message_uid IS NULL OR g.message_uid = '')"
+        f" AND g.content IN (SELECT value FROM json_each(:contents)) AND{_HANDOFF_ROW_SQL} LIMIT 1"
+    )
+    return any(
+        conn.execute(sql, {"sid": sid, "max_id": bound, "contents": contents_json}).fetchone() is not None
+        for sid in unique_segments
+    )
 
 
 def transcript_lineage_ids(holder: StoreHolder, session_id: str) -> list[str]:
@@ -311,12 +495,51 @@ def _transcript_durable_firsts(conn, segment: str, raw) -> dict[int, int]:
 
 def transcript_tool_calls_before(holder: StoreHolder, segment_ids: list[str], before_id: int, limit: int = 16) -> list[tuple[Any, Any]]:
     """``(tool_calls, tool_call_uids)`` JSON of the *limit* newest assistant rows with tool calls among
-    *segment_ids* below row id *before_id*, nearest first."""
+    *segment_ids* below row id *before_id*, nearest first.
+
+    Queries each unique segment directly with ``WHERE session_id = ? ... ORDER BY id DESC LIMIT ?`` so
+    SQLite walks ``idx_messages_assistant_calls_by_session`` in reverse rowid order and stops at *limit*
+    without materializing a temporary B-tree or scanning unrelated sessions. Iterates newest segments first
+    and tightens the lower ``id`` bound once *limit* candidates are held, so older segments with lower ids
+    exit on a single index seek.
+    """
+    lim = int(limit)
+    if lim <= 0 or not segment_ids:
+        return []
+    unique_segments = list(dict.fromkeys(segment_ids))
+    bound_before = int(before_id)
     with holder._read_ctx() as conn:
-        return [tuple(row) for row in conn.execute(
-            "SELECT tool_calls, tool_call_uids FROM messages WHERE session_id IN (SELECT value FROM json_each(?))"
-            " AND role = 'assistant' AND tool_calls IS NOT NULL AND id < ? ORDER BY id DESC LIMIT ?",
-            (json.dumps(list(segment_ids)), int(before_id), int(limit))).fetchall()]
+        if len(unique_segments) == 1:
+            return [tuple(row) for row in conn.execute(
+                "SELECT tool_calls, tool_call_uids FROM messages WHERE session_id = ?"
+                " AND role = 'assistant' AND tool_calls IS NOT NULL AND id < ? ORDER BY id DESC LIMIT ?",
+                (unique_segments[0], bound_before, lim),
+            ).fetchall()]
+        candidates: list[tuple[int, Any, Any]] = []
+        min_kept_id: Optional[int] = None
+        for sid in reversed(unique_segments):
+            if min_kept_id is None:
+                rows = conn.execute(
+                    "SELECT id, tool_calls, tool_call_uids FROM messages WHERE session_id = ?"
+                    " AND role = 'assistant' AND tool_calls IS NOT NULL AND id < ? ORDER BY id DESC LIMIT ?",
+                    (sid, bound_before, lim),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, tool_calls, tool_call_uids FROM messages WHERE session_id = ?"
+                    " AND role = 'assistant' AND tool_calls IS NOT NULL AND id > ? AND id < ?"
+                    " ORDER BY id DESC LIMIT ?",
+                    (sid, min_kept_id, bound_before, lim),
+                ).fetchall()
+            if not rows:
+                continue
+            candidates.extend((int(row[0]), row[1], row[2]) for row in rows)
+            if len(candidates) >= lim:
+                candidates.sort(key=lambda item: item[0], reverse=True)
+                del candidates[lim:]
+                min_kept_id = candidates[-1][0]
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [(calls, uids) for _, calls, uids in candidates[:lim]]
 
 
 # -- session.list picker fields ----------------------------------------------------------------------

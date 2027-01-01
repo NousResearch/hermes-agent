@@ -105,6 +105,20 @@
   animation-play-state: paused !important;
 }
 
+/* Kill every CSS transition and animation while the window is hidden. Chromium
+   keeps a transition's target, and its detached DOM subtree, alive on the
+   document timeline until the transition ends; a hidden window's timeline
+   never finishes, so session switches and live updates leaked rows while the
+   window was hidden (#161224). Motion is invisible while hidden anyway; a
+   visible transition restarts on the next real change. Mirrors the blanket
+   reduced-motion override above. */
+:root[data-renderer-animations-paused] *,
+:root[data-renderer-animations-paused] *::before,
+:root[data-renderer-animations-paused] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
 /* Sidebar sections: tall viewports give each its own scroller; compact ones
    (this variant) flatten everything into one shared scroll. See ChatSidebar. */
 @custom-variant compact (@media (max-height: 768px));

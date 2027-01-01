@@ -1,7 +1,7 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type FC, useState } from 'react'
+import { type FC, useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/utils'
@@ -20,6 +20,7 @@ import {
   mediaExternalUrl,
   mediaName
 } from '@/lib/media'
+import { RENDERER_ANIMATIONS_PAUSED_ATTRIBUTE } from '@/lib/renderer-loop-pause'
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
@@ -74,10 +75,36 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
   const { src, loaded, failed } = media
   const [canvasGone, setCanvasGone] = useState<string | null>(null)
   const [lightboxOpen, setLightboxOpen] = useState<string | null>(null)
+  const placeholderRef = useRef<HTMLDivElement>(null)
   const { download, saving } = useImageDownload(src)
   const view = useSessionView()
   const storedSessionId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
+
+  // While the renderer is paused the app-wide CSS disables transitions (#161224),
+  // so the fade-out never runs and `transitionend` never fires. A fade that is
+  // already running when the window hides is cancelled the same way. Retire the
+  // placeholder as soon as the image lands in either state instead of leaving
+  // the diffusion canvas mounted behind an invisible frame.
+  useEffect(() => {
+    if (!loaded) {
+      return
+    }
+
+    const node = placeholderRef.current
+
+    if (!node || document.documentElement.hasAttribute(RENDERER_ANIMATIONS_PAUSED_ATTRIBUTE)) {
+      setCanvasGone(media.key)
+
+      return
+    }
+
+    const settle = () => setCanvasGone(media.key)
+
+    node.addEventListener('transitioncancel', settle)
+
+    return () => node.removeEventListener('transitioncancel', settle)
+  }, [loaded, media.key])
 
   // Completed but no usable image (generation failed): the agent's prose carries
   // the explanation, so render nothing here.
@@ -132,6 +159,7 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
           <div
             className={cn('absolute inset-0 transition-opacity duration-500 ease-out', loaded && 'opacity-0')}
             onTransitionEnd={() => loaded && setCanvasGone(media.key)}
+            ref={placeholderRef}
           >
             <DiffusionCanvas />
           </div>

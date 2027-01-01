@@ -315,6 +315,36 @@ def self_paced_ceiling_seconds() -> int:
     return _config_int("self_paced_ceiling_seconds", max(floor, DEFAULT_SELF_PACED_CEILING_SECONDS), floor)
 
 
+_LAST_LOOP_FILE = "loop_last.json"  # /loop again — a file, not state_meta
+
+
+def _last_loop_path():
+    """``$HERMES_HOME/loop_last.json`` — the last-loop record."""
+    from hermes_constants import get_hermes_home
+
+    return get_hermes_home() / _LAST_LOOP_FILE
+
+
+def _remember_last_loop(spec: dict[str, Any]) -> None:
+    """Record the last loop spec for ``/loop again`` (atomic write, best-effort)."""
+    try:
+        path = _last_loop_path()
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        logger.debug("loop_last record write failed", exc_info=True)
+
+
+def _load_last_loop() -> Optional[dict[str, Any]]:
+    """The last loop spec ``set()`` recorded, or None."""
+    try:
+        spec = json.loads(_last_loop_path().read_text(encoding="utf-8"))
+        return spec if isinstance(spec, dict) else None
+    except Exception:
+        return None
+
+
 class LoopState(_StoredLoopState):
     """Serializable /loop state stored per session; its fields and codec live in ``session_rules.automation``
     (the one owner, so worker compression and the store migrations round-trip every field)."""
@@ -552,6 +582,10 @@ class LoopManager:
     def status_line(self) -> str:
         s = self._state
         if s is None or s.status == "cleared":
+            _last = _load_last_loop()  # /loop again
+            if _last and _last.get("prompt"):
+                return (f"No loop set. Start one with /loop [interval] <prompt>. "
+                        f"Last loop: {_prompt_display(_last['prompt'])} — /loop again to restore it.")
             return "No loop set. Start one with /loop [interval] <prompt>."
         fired = _ticks_label(s.ticks_fired)
         if s.times:
@@ -622,7 +656,18 @@ class LoopManager:
         if delay is not None:  # --delay <duration|HH:MM>
             state.next_due_at = now + max(1, int(delay))
         self._state = state
-        return self._save()
+        _saved = self._save()
+        _remember_last_loop({  # /loop again
+            "prompt": state.prompt,
+            "interval_seconds": None if state.mode == "self_paced" else int(state.interval_seconds),
+            "times": state.times,
+            "until": state.until,
+            "forever": bool(not state.max_ticks),
+            "later": bool(later),
+            "grace": grace,
+            "delay": delay,
+        })
+        return _saved
 
     def keep_files(self, files: list[tuple[str, str]]) -> list[dict[str, str]]:
         """``[(path, mime)]`` -> copies the loop can still open after the originals are cleaned up."""
@@ -862,6 +907,7 @@ LOOP_HELP = (
     "        restarts it\n"
     "  /loop 30m check --delay 3h           — first wakeup three hours out\n"
     "  /loop 30m check --delay 22:00        — first wakeup at 22:00 (bare --delay = --later)\n"
+    "  /loop again                            — restore the last loop set in this profile\n"
     "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
     "The loop also stops itself when the agent replies with "
     f"{LOOP_COMPLETE_MARKER}."
@@ -934,6 +980,11 @@ def _heartbeat_control(mgr: LoopManager, heartbeat: Any, word: str) -> Optional[
     return {"output": handler(heartbeat), "created": False, "heartbeat": word}
 
 
+def _loop_again(mgr: LoopManager, route: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """``/loop again`` — restore the last loop spec set in this profile."""
+    return _loop_from_spec(mgr, _load_last_loop() or {}, route, "Restored last loop")
+
+
 def dispatch_loop_command(
     mgr: LoopManager,
     args: str,
@@ -951,6 +1002,8 @@ def dispatch_loop_command(
     the arguments go to every run; ``files_used`` says a new loop took what the command carried.
     """
     refs, arg = _split_refs(args)
+    if arg.lower() in {"again", "last"}:  # /loop again — restore the last loop spec
+        return _loop_again(mgr, route=route)
     control = _CONTROL_COMMANDS.get(arg.lower())
     if control is not None:
         return _heartbeat_control(mgr, heartbeat, arg.lower()) or {"output": control(mgr), "created": False}

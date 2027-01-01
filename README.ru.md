@@ -1,83 +1,119 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Hermes Agent" width="100%">
+  <a href="https://hermesagent.com/"><img src="assets/banner.png" alt="Hermes Agent" width="100%"></a>
 </p>
 
-# Hermes Agent ☤
+<h1 align="center">Hermes Agent ☤</h1>
+
 <p align="center">
-  <a href="https://hermes-agent.nousresearch.com/">Hermes Agent</a> | <a href="https://hermes-agent.nousresearch.com/">Hermes Desktop</a>
+  <strong>Самообучающийся ИИ-агент от <a href="https://nousresearch.com">Nous Research</a></strong>
 </p>
+
 <p align="center">
-  <a href="https://hermes-agent.nousresearch.com/docs/"><img src="https://img.shields.io/badge/Docs-hermes--agent.nousresearch.com-FFD700?style=for-the-badge" alt="Документация"></a>
-  <a href="https://discord.gg/NousResearch"><img src="https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
-  <a href="https://github.com/NousResearch/hermes-agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
-  <a href="https://nousresearch.com"><img src="https://img.shields.io/badge/Built%20by-Nous%20Research-blueviolet?style=for-the-badge" alt="Built by Nous Research"></a>
-  <a href="README.md"><img src="https://img.shields.io/badge/Lang-English-blue?style=for-the-badge" alt="English"></a>
-  <a href="README.zh-CN.md"><img src="https://img.shields.io/badge/Lang-中文-red?style=for-the-badge" alt="中文"></a>
-  <a href="README.ur-pk.md"><img src="https://img.shields.io/badge/Lang-اردو-green?style=for-the-badge" alt="اردو"></a>
-  <a href="README.es.md"><img src="https://img.shields.io/badge/Lang-Español-orange?style=for-the-badge" alt="Español"></a>
+  <a href="https://hermesagent.com/">hermesagent.com</a> ·
+  <a href="https://hermesagent.com/docs/">Документация</a> ·
+  <a href="https://discord.gg/NousResearch">Discord</a> ·
+  <a href="LICENSE">MIT</a>
 </p>
 
-**Самообучающийся AI-агент от [Nous Research](https://nousresearch.com).** Это единственный агент со встроенным циклом обучения: он создаёт навыки из опыта, улучшает их в процессе работы, напоминает себе сохранять знания, ищет по своим прошлым разговорам и постепенно строит более глубокую модель того, кто вы — между сессиями. Запускайте на VPS за $5, на GPU-кластере или на serverless-инфраструктуре, которая почти ничего не стоит в простое. Он не привязан к ноутбуку — пишите ему в Telegram, пока он работает на облачной VM.
+<p align="center" dir="ltr">
+  <a href="https://apps.apple.com/us/app/hermes-agent-by-nous-research/id6807440627"><img src="assets/app-store-badge.svg" height="40" alt="Скачать Hermes Agent для iPhone в App Store"></a>&nbsp;
+  <a href="https://play.google.com/store/apps/details?id=ai.nousresearch.hermes.mobile"><img src="assets/google-play-badge.png" width="134" height="40" alt="Скачать Hermes Agent для Android в Google Play"></a>
+</p>
 
-Используйте любую модель — [Nous Portal](https://portal.nousresearch.com), OpenRouter, OpenAI, свой endpoint и [многие другие](https://hermes-agent.nousresearch.com/docs/integrations/providers). Переключайтесь через `hermes model` — без правок кода и без vendor lock-in.
+<p align="center" dir="ltr"><a href="README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ur-pk.md">اردو</a> · <strong>Русский</strong></p>
+
+Hermes запоминает ваши предпочтения, находит информацию в прошлых беседах и превращает опыт решения сложных задач в навыки, которые можно использовать повторно. Запустите его на ноутбуке или сервере и продолжите разговор с телефона.
+
+<details>
+<summary><strong>Что умеет Hermes?</strong></summary>
+
+Выберите модель в [Nous Portal](https://portal.nousresearch.com), OpenRouter, OpenAI или у [другого провайдера](https://hermesagent.com/docs/integrations/providers). Можно подключить и собственный сервер. Команда `hermes model` позволяет сменить модель или провайдера без правок в коде.
 
 <table>
-<tr><td><b>Настоящий терминальный интерфейс</b></td><td>Полноценный TUI: многострочное редактирование, автодополнение slash-команд, история диалогов, прерывание и перенаправление, потоковый вывод инструментов.</td></tr>
-<tr><td><b>Живёт там, где вы</b></td><td>Telegram, Discord, Slack, WhatsApp, Signal и CLI — всё из одного gateway-процесса. Транскрипция голосовых, непрерывность разговоров между платформами.</td></tr>
-<tr><td><b>Замкнутый цикл обучения</b></td><td>Память, которую курирует сам агент, с периодическими «подталкиваниями». Автономное создание skills после сложных задач. Skills самоулучшаются в работе. Поиск сессий FTS5 + LLM-суммаризация для recall между сессиями. Диалектическое моделирование пользователя <a href="https://github.com/plastic-labs/honcho">Honcho</a>. Совместимость с открытым стандартом <a href="https://agentskills.io">agentskills.io</a>.</td></tr>
-<tr><td><b>Плановые автоматизации</b></td><td>Встроенный cron с доставкой на любую платформу. Ежедневные отчёты, ночные бэкапы, еженедельные аудиты — на естественном языке, без присмотра.</td></tr>
-<tr><td><b>Делегирует и параллелит</b></td><td>Изолированные субагенты для параллельных потоков работы. Python-скрипты, вызывающие tools через RPC, сжимают многошаговые пайплайны в ходы с нулевой стоимостью контекста.</td></tr>
-<tr><td><b>Работает где угодно, не только на ноутбуке</b></td><td>Семь terminal backends — local, Docker, SSH, Singularity, Modal, Daytona и Vercel Sandbox. Daytona и Modal дают serverless-персистентность: окружение агента «засыпает» в простое и просыпается по запросу, почти без стоимости между сессиями. VPS за $5 или GPU-кластер.</td></tr>
-<tr><td><b>Готов к research</b></td><td>Пакетная генерация trajectories, сжатие trajectories для обучения следующего поколения tool-calling моделей.</td></tr>
+<tr><td><b>Работа в терминале</b></td><td>В текстовом интерфейсе можно редактировать многострочные сообщения, пользоваться автодополнением команд с косой чертой, просматривать историю бесед, прерывать работу агента и менять задачу. Результаты работы инструментов видны по мере поступления.</td></tr>
+<tr><td><b>Общение на разных платформах</b></td><td>Один процесс шлюза обслуживает Telegram, Discord, Slack, WhatsApp, Signal и командную строку. Hermes расшифровывает голосовые сообщения и позволяет продолжить беседу на другой платформе.</td></tr>
+<tr><td><b>Обучение на собственном опыте</b></td><td>Агент сам ведёт записи в памяти и периодически получает напоминания их обновить. Решив сложную задачу, он создаёт навык и совершенствует его по мере использования. Полнотекстовый поиск FTS5 по прошлым сеансам и резюме от языковой модели помогают восстановить контекст. <a href="https://github.com/plastic-labs/honcho">Honcho</a> строит модель пользователя на основе диалога. Поддерживается открытый стандарт <a href="https://agentskills.io">agentskills.io</a>.</td></tr>
+<tr><td><b>Задачи по расписанию</b></td><td>Встроенный планировщик cron отправляет результаты на любую платформу. Опишите своими словами, какие отчёты готовить каждый день, что копировать по ночам и что проверять раз в неделю. Дальше задания выполняются автоматически.</td></tr>
+<tr><td><b>Делегирование и параллельная работа</b></td><td>Запускайте изолированных субагентов для параллельных задач. В Hermes Desktop откройте Settings → Model → Subagents, выберите провайдера, модель и лимиты, затем нажмите Apply, чтобы применить все настройки сразу. Сценарии на Python могут вызывать инструменты по RPC и выполнять цепочки действий за один ход, не расходуя контекст на промежуточные результаты.</td></tr>
+<tr><td><b>Выбор среды запуска</b></td><td>Встроены шесть вариантов работы с терминалом — локально, в Docker, по SSH, в Modal, Daytona или Vercel Sandbox. Другие среды, например Singularity/Apptainer, подключаются через плагины. В Daytona и Modal бессерверное окружение агента сохраняет состояние, засыпает при простое и просыпается по запросу. Между сеансами расходы минимальны. Hermes можно запустить и на VPS за 5 долларов, и на кластере с GPU.</td></tr>
+<tr><td><b>Инструменты для исследований</b></td><td>Пакетная генерация траекторий действий агента для обучения новых моделей, которые умеют вызывать инструменты.</td></tr>
 </table>
 
----
+</details>
 
 ## Быстрая установка
 
-### Linux, macOS, WSL2, Termux
+<table dir="ltr">
+<tr>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/desktop#downloads"><img src="assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
+    <p dir="auto">Приложение для macOS, Windows и Linux.</p>
+    <a href="https://hermesagent.com/desktop#downloads"><strong>Скачать Hermes Desktop →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="#hermes-cli"><img src="assets/install-cli.svg" width="32" height="32" alt=""><br><strong>Hermes CLI</strong></a>
+    <p dir="auto">Работайте в терминале, запускайте скрипты или подключайтесь по SSH.</p>
+    <a href="#hermes-cli"><strong>Установить CLI →</strong></a>
+  </td>
+  <td width="33%" align="center" valign="top">
+    <a href="https://hermesagent.com/mobile#download"><img src="assets/install-mobile.svg" width="32" height="32" alt=""><br><strong>Hermes Mobile</strong></a>
+    <p dir="auto">Продолжайте беседу на iPhone или Android.</p>
+    <a href="https://hermesagent.com/mobile#download"><strong>Скачать приложение →</strong></a>
+  </td>
+</tr>
+</table>
+
+### Hermes CLI
+
+#### Linux, macOS, WSL2
 
 ```bash
-curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+curl -fsSL https://hermesagent.com/install.sh | bash
 ```
 
-### Windows (нативно, PowerShell)
+#### Windows без WSL (PowerShell)
 
-> **Важно:** На native Windows Hermes работает **без WSL** — CLI, gateway, TUI и tools. Если удобнее WSL2, используйте one-liner Linux/macOS выше. Нашли баг? Пожалуйста, [откройте issue](https://github.com/NousResearch/hermes-agent/issues).
+> **Обратите внимание.** Командная строка, шлюз, текстовый интерфейс и инструменты Hermes работают в Windows без WSL. Если вы предпочитаете WSL2, воспользуйтесь командой для Linux и macOS выше. Об ошибках [сообщайте на GitHub](https://github.com/NousResearch/hermes-agent/issues).
 
-В PowerShell:
+Выполните в PowerShell следующую команду.
 
 ```powershell
-iex (irm https://hermes-agent.nousresearch.com/install.ps1)
+iex (irm https://hermesagent.com/install.ps1)
 ```
 
-Установщик делает всё сам: uv, Python 3.11, Node.js, ripgrep, ffmpeg и **портативный Git Bash** (MinGit в `%LOCALAPPDATA%\hermes\git` — без admin, изолирован от системного Git). Hermes использует этот Git Bash для shell-команд.
+При установке из исходного кода менеджер пакетов PM устанавливает Python 3.14, Node.js, npm, pnpm, ripgrep, FFmpeg
+и зависимости Python. Если Git отсутствует, установщик помещает проверенный архив Git for Windows
+в хранилище инструментов Hermes. Системная версия Git остаётся без изменений.
+В разделе [«Способы установки»](https://hermesagent.com/docs/getting-started/installation) описаны отдельный пакет MSIX, его установка через App Installer
+и порядок его обновления.
 
-Если Git уже установлен, installer его подхватит. Иначе скачается ~45MB MinGit — без вмешательства в системный Git.
-
-> **Android / Termux:** Проверенный ручной путь — в [гайде Termux](https://hermes-agent.nousresearch.com/docs/getting-started/termux). На Termux ставится curated-extra `.[termux]`, потому что полный `.[all]` тянет voice-зависимости, несовместимые с Android.
+> **Android / Termux.** Для устройств aarch64 доступен репозиторий APT с цифровой подписью. Канал `stable` содержит выпуски с тегами, а `canary` — предварительные сборки. В пакет входят Python, Node.js и текстовый интерфейс. Для установки в Termux следуйте [отдельной инструкции](https://hermesagent.com/docs/getting-started/termux). Скрипт для компьютеров и серверов здесь не подходит.
 >
-> **Windows:** Native Windows полностью поддерживается — PowerShell one-liner выше ставит всё. WSL2 — тот же Linux-путь. Native install: `%LOCALAPPDATA%\hermes`; WSL2/Linux: `~/.hermes`.
+> **Windows.** Команда PowerShell выше устанавливает всё необходимое для полноценной работы в Windows. В WSL2 используйте команду для Linux. В Windows Hermes устанавливается в `%LOCALAPPDATA%\hermes`, а в WSL2 — в `~/.hermes`, как и в Linux.
 
-После установки:
+После установки перечитайте настройки оболочки и запустите Hermes.
 
 ```bash
-source ~/.bashrc    # перезагрузить shell (или: source ~/.zshrc)
-hermes              # начать чат!
+source ~/.bashrc    # reload shell (or: source ~/.zshrc)
+hermes              # start chatting!
 ```
 
 ### Устранение неполадок
 
-#### Windows Defender / антивирус помечает `uv.exe` как malware
+#### Защитник Windows или другой антивирус считает `uv.exe` вредоносным
 
-Если антивирус (Bitdefender, Windows Defender и т.п.) карантинит `uv.exe` из папки Hermes `bin` (`%LOCALAPPDATA%\hermes\bin\uv.exe`) — это **ложное срабатывание**. Файл — `uv` от Astral: Rust-менеджер Python-пакетов, который Hermes бандлит. ML-движки часто флагуют unsigned Rust-бинари, качающие пакеты.
+Если антивирус (например, Bitdefender или Защитник Windows) поместил в карантин файл `uv.exe` из папки `bin` в каталоге Hermes (`%LOCALAPPDATA%\hermes\bin\uv.exe`), это может быть **ложным срабатыванием**. В комплект Hermes входит `uv` от Astral — написанный на Rust менеджер пакетов для управления окружением Python. Антивирусы на основе машинного обучения часто реагируют на неподписанные программы на Rust, которые скачивают и устанавливают пакеты.
 
-**Проверить подлинность:**
+**Как проверить подлинность файла**
 
 ```powershell
-# При необходимости: winget install --id GitHub.cli
-# gh auth login
+# Install GitHub CLI if needed
+winget install --id GitHub.cli
 
+# Login to GitHub
+gh auth login
+
+# Run verification
 $uv = "$env:LOCALAPPDATA\hermes\bin\uv.exe"
 $ver = (& $uv --version).Split(' ')[1]
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -88,168 +124,153 @@ Expand-Archive $zip "$env:TEMP\uv_x" -Force
 (Get-FileHash "$env:TEMP\uv_x\uv.exe").Hash -eq (Get-FileHash $uv).Hash
 ```
 
-Если attestation: «Verification succeeded», а последняя строка — `True`, всё в порядке.
+Если вы видите сообщение «Verification succeeded», а последняя команда выводит `True`, хеш файла совпадает с хешем проверенной версии.
 
-**Whitelist Hermes:**
-- **Windows Defender:** PowerShell as Admin → `Add-MpPreference -ExclusionPath "$env:LOCALAPPDATA\hermes\bin"`
-- **Bitdefender:** исключение в консоли (Protection > Antivirus > Settings > Manage Exceptions)
-- Whitelist **папки**, не hash файла — Hermes обновляет `uv`, hash меняется
+**Как добавить Hermes в исключения после проверки**
+- **Защитник Windows.** Запустите PowerShell от имени администратора → `Add-MpPreference -ExclusionPath "$env:LOCALAPPDATA\hermes\bin"`
+- **Bitdefender.** Добавьте исключение в консоли Bitdefender (Protection → Antivirus → Settings → Manage Exceptions).
+- При обновлении `uv` меняется хеш файла, поэтому в исключениях указывают **папку**.
 
-Контекст upstream: [astral-sh/uv#13553](https://github.com/astral-sh/uv/issues/13553), [astral-sh/uv#15011](https://github.com/astral-sh/uv/issues/15011), [astral-sh/uv#10079](https://github.com/astral-sh/uv/issues/10079).
+Подробности есть в обсуждениях проекта Astral [astral-sh/uv#13553](https://github.com/astral-sh/uv/issues/13553), [astral-sh/uv#15011](https://github.com/astral-sh/uv/issues/15011) и [astral-sh/uv#10079](https://github.com/astral-sh/uv/issues/10079).
 
 ---
 
-## С чего начать
+## Начало работы
 
 ```bash
-hermes              # Интерактивный CLI — начать разговор
-hermes model        # Выбрать LLM-провайдера и модель
-hermes tools        # Настроить, какие tools включены
-hermes config set   # Задать отдельные значения config
-hermes config get   # Прочитать отдельные значения config
-hermes gateway      # Запустить messaging gateway (Telegram, Discord, …)
-hermes setup        # Полный setup-wizard (всё сразу)
-hermes claw migrate # Миграция с OpenClaw
-hermes update       # Обновить до последней версии
-hermes doctor       # Диагностика проблем
+hermes              # Interactive CLI — start a conversation
+hermes model        # Choose your LLM provider and model
+hermes tools        # Configure which tools are enabled
+hermes config set   # Set individual config values
+hermes config get   # Print individual config values
+hermes gateway      # Start the messaging gateway (Telegram, Discord, etc.)
+hermes setup        # Run the full setup wizard (configures everything at once)
+hermes update       # Update to the latest version
+hermes doctor       # Diagnose any issues
 ```
 
-📖 **[Полная документация →](https://hermes-agent.nousresearch.com/docs/)**
+📖 **[Полная документация →](https://hermesagent.com/docs/)**
 
 ---
 
-## Без коллекции API-ключей — Nous Portal
+## Nous Portal — одна подписка вместо пяти ключей API
 
-Hermes работает с любым провайдером — это не меняется. Но если не хочется собирать пять отдельных ключей (модель, web search, image gen, TTS, cloud browser), **[Nous Portal](https://portal.nousresearch.com)** закрывает всё одной подпиской:
+Hermes по-прежнему поддерживает провайдера по вашему выбору. С подпиской **[Nous Portal](https://portal.nousresearch.com)** не придётся получать отдельные ключи API для модели, веб-поиска, генерации изображений, синтеза речи и облачного браузера.
 
-- **300+ моделей** — `/model <name>`
-- **Tool Gateway** — web search (Firecrawl), image generation (FAL), TTS (OpenAI), cloud browser (Browser Use) — всё через вашу подписку, без лишних аккаунтов
+- **Более 300 моделей** — любую из них можно выбрать командой `/model <name>`.
+- **Tool Gateway** — доступ к веб-поиску, генерации изображений (FAL), синтезу речи (OpenAI) и облачному браузеру (Browser Use) по одной подписке. Дополнительные учётные записи не нужны.
 
-Одна команда после чистой установки:
+Сразу после установки достаточно одной команды.
 
 ```bash
 hermes setup --portal
 ```
 
-OAuth-логин, Nous как провайдер, Tool Gateway включён. Состояние: `hermes portal info`. Подробности: [Tool Gateway docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/tool-gateway).
+Она запустит авторизацию по OAuth, выберет Nous в качестве провайдера и включит Tool Gateway. В любой момент можно проверить подключения командой `hermes portal info`. Подробнее см. в [документации Tool Gateway](https://hermesagent.com/docs/user-guide/features/tool-gateway).
 
-Свои ключи per-tool по-прежнему можно — gateway per-backend, не all-or-nothing.
+Для каждого инструмента можно в любой момент указать свой ключ. Подключение через шлюз настраивается отдельно для каждого сервиса.
 
 ---
 
-## CLI vs Messaging — краткая шпаргалка
+## Краткий справочник по командам в терминале и мессенджерах
 
-Две точки входа: TUI через `hermes`, или gateway + Telegram / Discord / Slack / WhatsApp / Signal / Email. Многие slash-команды общие.
+Чтобы открыть текстовый интерфейс в терминале, выполните `hermes`. Чтобы общаться с Hermes через Telegram, Discord, Slack, WhatsApp, Signal или электронную почту, запустите шлюз. Во время беседы многие команды с косой чертой работают одинаково в обоих интерфейсах.
 
-| Действие | CLI | Messaging |
-| -------- | --- | --------- |
-| Начать чат | `hermes` | `hermes gateway setup` + `hermes gateway start`, затем сообщение боту |
-| Новый разговор | `/new` или `/reset` | `/new` или `/reset` |
+| Действие | Командная строка | Мессенджеры |
+| --- | --- | --- |
+| Начать общение | `hermes` | Выполните `hermes gateway setup` и `hermes gateway start`, затем напишите боту |
+| Начать новую беседу | `/new` или `/reset` | `/new` или `/reset` |
 | Сменить модель | `/model [provider:model]` | `/model [provider:model]` |
-| Личность | `/personality [name]` | `/personality [name]` |
-| Retry / undo | `/retry`, `/undo` | `/retry`, `/undo` |
-| Сжать контекст / usage | `/compress`, `/usage`, `/insights [--days N]` | `/compress`, `/usage`, `/insights [days]` |
-| Skills | `/skills` или `/<skill-name>` | `/<skill-name>` |
-| Прервать работу | `Ctrl+C` или новое сообщение | `/stop` или новое сообщение |
-| Статус платформы | `/platforms` | `/status`, `/sethome` |
+| Выбрать характер агента | `/personality [name]` | `/personality [name]` |
+| Повторить или отменить последний ход | `/retry`, `/undo` | `/retry`, `/undo` |
+| Сжать контекст или посмотреть статистику | `/compress`, `/usage`, `/insights [--days N]` | `/compress`, `/usage`, `/insights [days]` |
+| Посмотреть навыки | `/skills` или `/<skill-name>` | `/<skill-name>` |
+| Прервать текущую задачу | `Ctrl+C` или новое сообщение | `/stop` или новое сообщение |
+| Проверить состояние подключения к платформе | `/platforms` | `/status`, `/sethome` |
 
-Полные списки: [CLI guide](https://hermes-agent.nousresearch.com/docs/user-guide/cli) и [Messaging Gateway](https://hermes-agent.nousresearch.com/docs/user-guide/messaging).
+Полные списки команд приведены в [руководстве по CLI](https://hermesagent.com/docs/user-guide/cli) и [руководстве по шлюзу сообщений](https://hermesagent.com/docs/user-guide/messaging).
 
 ---
 
 ## Документация
 
-Вся документация: **[hermes-agent.nousresearch.com/docs](https://hermes-agent.nousresearch.com/docs/)**:
+Вся документация доступна на **[hermesagent.com/docs](https://hermesagent.com/docs/)**.
 
-| Раздел | О чём |
-| ------ | ----- |
-| [Quickstart](https://hermes-agent.nousresearch.com/docs/getting-started/quickstart) | Install → setup → первый разговор за 2 минуты |
-| [CLI Usage](https://hermes-agent.nousresearch.com/docs/user-guide/cli) | Команды, keybindings, personalities, sessions |
-| [Configuration](https://hermes-agent.nousresearch.com/docs/user-guide/configuration) | Config, провайдеры, модели, все опции |
-| [Messaging Gateway](https://hermes-agent.nousresearch.com/docs/user-guide/messaging) | Telegram, Discord, Slack, WhatsApp, Signal, Home Assistant |
-| [Security](https://hermes-agent.nousresearch.com/docs/user-guide/security) | Approval команд, DM pairing, container isolation |
-| [Tools & Toolsets](https://hermes-agent.nousresearch.com/docs/user-guide/features/tools) | 40+ tools, toolsets, terminal backends |
-| [Skills System](https://hermes-agent.nousresearch.com/docs/user-guide/features/skills) | Procedural memory, Skills Hub, создание skills |
-| [Memory](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory) | Persistent memory, user profiles, best practices |
-| [MCP Integration](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) | Любой MCP server для расширенных возможностей |
-| [Cron Scheduling](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron) | Плановые задачи с доставкой на платформы |
-| [Context Files](https://hermes-agent.nousresearch.com/docs/user-guide/features/context-files) | Контекст проекта для каждого разговора |
-| [Architecture](https://hermes-agent.nousresearch.com/docs/developer-guide/architecture) | Структура, agent loop, ключевые классы |
-| [Contributing](https://hermes-agent.nousresearch.com/docs/developer-guide/contributing) | Dev setup, PR process, code style |
-| [CLI Reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) | Все команды и флаги |
-| [Environment Variables](https://hermes-agent.nousresearch.com/docs/reference/environment-variables) | Полный справочник env vars |
-
----
-
-## Миграция с OpenClaw
-
-Если вы пришли из OpenClaw, Hermes может автоматически импортировать настройки, memories, skills и API keys.
-
-**При первой настройке:** wizard (`hermes setup`) находит `~/.openclaw` и предлагает миграцию до конфигурации.
-
-**В любой момент после install:**
-
-```bash
-hermes claw migrate              # Интерактивная миграция (full preset)
-hermes claw migrate --dry-run    # Превью без изменений
-hermes claw migrate --preset user-data   # Без секретов
-hermes claw migrate --overwrite  # Перезаписать конфликты
-```
-
-Что импортируется:
-
-- **SOUL.md** — persona
-- **Memories** — MEMORY.md и USER.md
-- **Skills** — user skills → `~/.hermes/skills/openclaw-imports/`
-- **Command allowlist** — паттерны approval
-- **Messaging settings** — платформы, allowed users, working directory
-- **API keys** — allowlisted secrets (Telegram, OpenRouter, OpenAI, Anthropic, ElevenLabs)
-- **TTS assets** — audio workspace
-- **Workspace instructions** — AGENTS.md (с `--workspace-target`)
-
-См. `hermes claw migrate --help` или skill `openclaw-migration` для guided-миграции с dry-run.
+| Раздел | Содержание |
+| --- | --- |
+| [Быстрый старт](https://hermesagent.com/docs/getting-started/quickstart) | От установки и настройки до первой беседы за 2 минуты |
+| [Работа в командной строке](https://hermesagent.com/docs/user-guide/cli) | Команды, сочетания клавиш, характер агента и сеансы |
+| [Настройка](https://hermesagent.com/docs/user-guide/configuration) | Файл конфигурации, провайдеры, модели и все параметры |
+| [Шлюз сообщений](https://hermesagent.com/docs/user-guide/messaging) | Telegram, Discord, Slack, WhatsApp, Signal, Home Assistant |
+| [Безопасность](https://hermesagent.com/docs/user-guide/security) | Подтверждение команд, привязка через личные сообщения, изоляция контейнеров |
+| [Инструменты и их наборы](https://hermesagent.com/docs/user-guide/features/tools) | Более 40 инструментов, объединение в наборы, среды выполнения команд |
+| [Система навыков](https://hermesagent.com/docs/user-guide/features/skills) | Процедурная память, каталог Skills Hub и создание навыков |
+| [Память](https://hermesagent.com/docs/user-guide/features/memory) | Долговременная память, профили пользователей и рекомендации |
+| [Интеграция с MCP](https://hermesagent.com/docs/user-guide/features/mcp) | Подключение любого MCP-сервера для расширения возможностей |
+| [Планировщик cron](https://hermesagent.com/docs/user-guide/features/cron) | Запуск задач по расписанию и доставка результатов на выбранную платформу |
+| [Файлы контекста](https://hermesagent.com/docs/user-guide/features/context-files) | Сведения о проекте, которые учитываются в каждой беседе |
+| [Архитектура](https://hermesagent.com/docs/developer-guide/architecture) | Структура проекта, рабочий цикл агента и основные классы |
+| [Участие в разработке](https://hermesagent.com/docs/developer-guide/contributing) | Настройка окружения, оформление кода и порядок отправки PR |
+| [Справочник по CLI](https://hermesagent.com/docs/reference/cli-commands) | Все команды и флаги |
+| [Переменные окружения](https://hermesagent.com/docs/reference/environment-variables) | Полный справочник переменных окружения |
 
 ---
 
-## Участие (Contributing)
+## Переход с OpenClaw или другого агента
 
-Приветствуем вклад! См. [Contributing Guide](https://hermes-agent.nousresearch.com/docs/developer-guide/contributing): dev setup, code style, PR process.
+Если вы переходите с OpenClaw, Claude Code, Codex CLI или Cursor, Hermes может перенести настройки, записи из памяти и навыки. Из OpenClaw по вашему запросу можно также перенести ключи API.
 
-Быстрый старт для контрибьюторов — стандартный installer, затем работа в полном git checkout `$HERMES_HOME/hermes-agent` (обычно `~/.hermes/hermes-agent`). Так совпадает layout с `hermes update`, managed venv, gateway и docs tooling.
+**Во время настройки** команда `hermes setup` предложит импортировать данные и заранее отметит найденные установки (`~/.openclaw`, `~/.claude`, `~/.codex`, `~/.cursor`). Затем она установит официальный плагин `agent-importers` и перед импортом покажет, какие данные будут перенесены.
 
-```bash
-curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
-cd "${HERMES_HOME:-$HOME/.hermes}/hermes-agent"
-uv pip install -e ".[all,dev]"
-scripts/run_tests.sh
-```
-
-Fallback: ручной clone (throwaway / CI без managed layout).
-
-venv **вне** дерева исходников — venv внутри workspace агент может снести relative-path командой:
+**В любое время после установки** можно выполнить следующие команды.
 
 ```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-uv venv ~/.hermes/venvs/hermes-dev --python 3.11
-source ~/.hermes/venvs/hermes-dev/bin/activate
-uv pip install -e ".[all,dev]"
-scripts/run_tests.sh
+hermes plugins install agent-importers          # once per profile
+hermes import-agent openclaw                    # interactive migration (full preset)
+hermes import-agent openclaw --dry-run          # preview what would be migrated
+hermes import-agent openclaw --migrate-secrets  # also bring allowlisted API keys
+hermes import-agent claude-code                 # or codex / cursor
 ```
+
+Из OpenClaw можно перенести следующие данные.
+
+- **SOUL.md** — описание характера агента.
+- **Память** — записи из MEMORY.md и USER.md.
+- **Навыки** — созданные пользователем навыки помещаются в `~/.hermes/skills/openclaw-imports/`.
+- **Список разрешённых команд** — шаблоны команд, не требующих подтверждения.
+- **Настройки обмена сообщениями** — конфигурации платформ, список разрешённых пользователей и рабочий каталог.
+- **Ключи API** — только разрешённые секреты (Telegram, OpenRouter, OpenAI, Anthropic, ElevenLabs) и только с флагом `--migrate-secrets`.
+- **Аудиофайлы для синтеза речи** из рабочего каталога.
+- **Инструкции для рабочего пространства** — файл AGENTS.md (с параметром `--workspace-target`).
+
+Прежняя команда `hermes claw migrate` тоже работает. Подробнее см. в [руководстве по переходу с OpenClaw](https://hermesagent.com/docs/guides/migrate-from-openclaw) и [инструкции по импорту из других агентов](https://hermesagent.com/docs/user-guide/import-from-other-agents).
+
+---
+
+## Участие в разработке
+
+Будем рады вашей помощи! В [руководстве для участников](https://hermesagent.com/docs/developer-guide/contributing) описаны настройка окружения, стиль кода и порядок отправки PR.
+
+Начните с [руководства по работе с PM](apps/docs/content/en/reference/package-management.md#developer-workflow-developer-workflow).
+В нём описаны активация окружения, повседневная работа, изменение зависимостей и выход из окружения.
+В разделе [«Настройка среды разработки»](CONTRIBUTING.md#development-setup) описаны отдельное тестовое окружение и команды для проверки изменений.
 
 ---
 
 ## Сообщество
 
 - 💬 [Discord](https://discord.gg/NousResearch)
-- 📚 [Skills Hub](https://agentskills.io)
-- 🐛 [Issues](https://github.com/NousResearch/hermes-agent/issues)
-- 🔌 [computer-use-linux](https://github.com/avifenesh/computer-use-linux) — Linux desktop-control MCP server для Hermes и других MCP hosts: AT-SPI, Wayland/X11 input, screenshots, compositor window targeting.
-- 🔌 [HermesClaw](https://github.com/AaronWong1999/hermesclaw) — community WeChat bridge: Hermes Agent и OpenClaw на одном WeChat-аккаунте.
+- 📚 [Каталог навыков Skills Hub](https://agentskills.io)
+- 🐛 [Сообщить о проблеме](https://github.com/NousResearch/hermes-agent/issues)
+- 🔌 [computer-use-linux](https://github.com/avifenesh/computer-use-linux) — MCP-сервер для управления рабочим столом Linux из Hermes и других MCP-клиентов. Поддерживает деревья доступности AT-SPI, ввод в Wayland и X11, снимки экрана и выбор окна через композитный менеджер.
+- 🔌 [HermesClaw](https://github.com/AaronWong1999/hermesclaw) — мост для WeChat от сообщества. Позволяет использовать Hermes Agent и OpenClaw с одной учётной записью WeChat.
 
 ---
 
 ## Лицензия
 
-MIT — см. [LICENSE](LICENSE).
+Условия лицензии MIT приведены в файле [LICENSE](LICENSE).
 
-Сделано [Nous Research](https://nousresearch.com).
+**Форки и сторонние учётные данные.** Для форков с открытым исходным кодом и сборок Hermes Agent, распространяемых третьими лицами, нужен собственный клиент Google Cloud OAuth. Использовать Client ID компании Nous Research нельзя. Функция Connect with Gemini станет доступна для клиента форка только после одобрения Google.
+
+Разработано командой [Nous Research](https://nousresearch.com).

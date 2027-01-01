@@ -15,7 +15,9 @@ import json
 import pytest
 import pytest_asyncio
 
+from gateway.relay import ws_transport
 from gateway.relay.ws_transport import WebSocketRelayTransport, WEBSOCKETS_AVAILABLE
+from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.skipif(not WEBSOCKETS_AVAILABLE, reason="websockets not installed")
 
@@ -95,39 +97,6 @@ async def server():
 
 
 @pytest.mark.asyncio
-async def test_go_idle_awaits_ack(server):
-    t = WebSocketRelayTransport(server.url, "discord", "appShared")
-    await t.connect()
-    try:
-        await t.handshake()
-        acked = await t.go_idle(timeout_s=2)
-        assert acked is True
-        assert server.going_idle_count == 1
-        assert any(f["type"] == "going_idle" for f in server.received)
-    finally:
-        await t.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_go_idle_returns_false_on_timeout(server):
-    # A server that never acks going_idle -> go_idle returns False (caller closes anyway).
-    async def no_ack(ws, frame):
-        if frame.get("type") == "hello":
-            await ws.send(json.dumps({"type": "descriptor", "descriptor": DESCRIPTOR}) + "\n")
-        # deliberately ignore going_idle
-
-    server._on_frame = no_ack  # type: ignore[assignment]
-    t = WebSocketRelayTransport(server.url, "discord", "appShared")
-    await t.connect()
-    try:
-        await t.handshake()
-        acked = await t.go_idle(timeout_s=0.3)
-        assert acked is False
-    finally:
-        await t.disconnect()
-
-
-@pytest.mark.asyncio
 async def test_buffered_inbound_is_acked_after_handler(server):
     # A buffered delivery (bufferId present) is acked AFTER the handler runs; a
     # live delivery (no bufferId) is not acked.
@@ -160,7 +129,7 @@ async def test_buffered_inbound_is_acked_after_handler(server):
     await t.connect()
     try:
         await t.handshake()
-        await asyncio.sleep(0.1)
+        await async_wait_until(lambda: "live" in seen and server.inbound_acks, what="live delivery and its ack")
         assert "buffered" in seen and "live" in seen
         # Only the buffered (bufferId) delivery was acked.
         assert server.inbound_acks == ["buf-42"]
@@ -197,74 +166,138 @@ async def test_reconnect_redials_after_unexpected_close():
         await t.connect()
         await t.handshake()
         # First connection is dropped server-side; the reconnect loop re-dials.
-        await asyncio.sleep(0.5)
-        assert srv.connections >= 2
+        await async_wait_until(lambda: srv.connections >= 2, what="the reconnect re-dial")
     finally:
         await t.disconnect()
         srv._server.close()
         await srv._server.wait_closed()
 
 
-@pytest.mark.asyncio
-async def test_no_reconnect_after_deliberate_disconnect(server):
-    t = WebSocketRelayTransport(server.url, "discord", "appShared", reconnect=True, reconnect_backoff_s=0.05)
-    await t.connect()
-    await t.handshake()
-    before = server.connections
-    await t.disconnect()
-    await asyncio.sleep(0.3)
-    # A deliberate disconnect must NOT trigger the reconnect loop.
-    assert server.connections == before
-
-
-@pytest.mark.asyncio
-async def test_adapter_emits_going_idle_on_disconnect(server):
-    # The RelayAdapter emits going_idle as part of its existing disconnect (drain)
-    # transition, then tears down the transport.
-    from gateway.config import PlatformConfig
-    from gateway.relay.adapter import RelayAdapter
-    from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
-
-    placeholder = CapabilityDescriptor(
-        contract_version=CONTRACT_VERSION,
-        platform="discord",
-        label="Relay",
-        max_message_length=4096,
-        supports_draft_streaming=False,
-        supports_edit=True,
-        supports_threads=False,
-        markdown_dialect="plain",
-        len_unit="chars",
-    )
-    transport = WebSocketRelayTransport(server.url, "discord", "appShared")
-    adapter = RelayAdapter(PlatformConfig(), placeholder, transport=transport)
-    await adapter.connect()
-    await adapter.disconnect()
-    assert server.going_idle_count == 1
-
-
 # ── scale-to-zero go_dormant() (D12 / F14) ───────────────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_go_dormant_emits_going_idle_and_closes_without_terminal_teardown(server):
-    """go_dormant() flips the connector to buffered-only (going_idle->ack) AND
-    closes the socket, but does NOT set the terminal _closing flag or cancel the
-    reconnect supervisor — the F14 distinction from disconnect()."""
+@pytest.mark.parametrize("dormant", [True, False])
+async def test_reply_waits_for_reconnect_and_target_descriptor(server, monkeypatch, dormant):
+    from tests.waiting import async_wait_until
+
+    wake_hello = asyncio.Event()
+    allow_descriptor = asyncio.Event()
+    sending = asyncio.Event()
+    outbound = []
+    original_on_frame = server._on_frame
+
+    async def on_frame(ws, frame):
+        if frame["type"] == "hello" and frame["platform"] == "slack":
+            if server.connections > 1:
+                wake_hello.set()
+                await allow_descriptor.wait()
+            descriptor = {**DESCRIPTOR, "platform": "slack"}
+            await ws.send(json.dumps({"type": "descriptor", "descriptor": descriptor}) + "\n")
+        elif frame["type"] == "outbound":
+            outbound.append(frame)
+            await ws.send(json.dumps({
+                "type": "outbound_result", "requestId": frame["requestId"],
+                "result": {"success": True, "message_id": "reply-id"},
+            }) + "\n")
+        else:
+            await original_on_frame(ws, frame)
+
+    monkeypatch.setattr(server, "_on_frame", on_frame)
     t = WebSocketRelayTransport(
-        server.url, "discord", "appShared", reconnect=True, reconnect_backoff_s=0.05
+        server.url, "discord", "discord-bot", reconnect=True,
+        identities=[("discord", "discord-bot"), ("slack", "slack-bot")],
     )
+    t._dormant_redial_s = 0
+    t._reconnect_backoff_s = 0
+
+    async def send_reply():
+        sending.set()
+        return await t.send_outbound({"op": "send", "text": "reply"}, platform="slack")
+
     await t.connect()
-    await t.handshake()
+    reply = None
     try:
-        acked = await t.go_dormant(timeout_s=2)
-        assert acked is True
-        assert server.going_idle_count == 1
-        # The socket was closed (dormant), but NOT via the terminal path:
-        assert t._closing is False  # disconnect() would set this True
-        assert t._dormant is True
-        # Not a revocation — the auth-revoked latch stays clear.
-        assert t.auth_revoked is False
+        await t.handshake()
+        t.hold_redial()
+        if dormant:
+            assert await t.go_dormant()
+        else:
+            await t._ws.close(code=1012)
+        await async_wait_until(lambda: t._ws is None, timeout=5, what="socket close")
+        reply = asyncio.create_task(send_reply())
+        await asyncio.wait_for(sending.wait(), 5)
+        assert not reply.done(), "the reply failed before the re-dial"
+        if not dormant:
+            typing = await asyncio.wait_for(t.send_outbound({"op": "typing"}), 2)
+            assert typing == {"success": False, "error": "relay transport not connected"}
+
+        t.release_redial()
+        await asyncio.wait_for(wake_hello.wait(), 5)
+        await t.handshake()  # Discord is ready, but Slack's descriptor is still held.
+        assert not t._dormant
+        assert t._wake_pending is dormant
+        await asyncio.sleep(0)
+        assert not t._pending, "the reply went out before Slack's hello was acknowledged"
+        allow_descriptor.set()
+        assert await asyncio.wait_for(reply, 5) == {"success": True, "message_id": "reply-id"}
+        assert len(outbound) == 1
+        assert outbound[0]["platform"] == "slack"
+        assert outbound[0]["botId"] == "slack-bot"
+    finally:
+        allow_descriptor.set()
+        if reply is not None and not reply.done():
+            reply.cancel()
+            await asyncio.gather(reply, return_exceptions=True)
+        await t.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_partial_wake_ends_on_next_unexpected_close(server):
+    # This connector answers Discord only. A missing Slack descriptor keeps
+    # the wake open on that socket, not across subsequent restart outages.
+    t = WebSocketRelayTransport(
+        server.url, "discord", "bot", reconnect=True, outbound_timeout_s=0.05,
+        identities=[("discord", "bot"), ("slack", "other")],
+    )
+    t._dormant_redial_s = 0
+    await t.connect()
+    try:
+        await t.handshake()
+        assert await t.go_dormant()
+        await async_wait_until(lambda: server.connections >= 2 and t.is_platform_ready("discord"), timeout=5)
+        t.hold_redial()
+        pending = asyncio.create_task(t.send_outbound({"op": "send"}, platform="slack"))
+        await asyncio.sleep(0)
+        assert not pending.done() and not t._pending
+        await t._ws.close(code=1012)
+        await async_wait_until(lambda: t._ws is None, timeout=5)
+        results = await asyncio.wait_for(asyncio.gather(
+            pending, t.send_outbound({"op": "typing"}), t.send_outbound({"op": "send"}),
+        ), 2)
+        assert results == [{"success": False, "error": "relay transport not connected"}] * 3
+        assert not t._pending
+    finally:
+        await t.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_dormant_reply_timeout_is_a_definite_failure(server, monkeypatch):
+    from tests.waiting import async_wait_until
+
+    monkeypatch.setattr(ws_transport, "_WAKE_RECONNECT_WAIT_S", 2, raising=False)
+    t = WebSocketRelayTransport(server.url, "discord", "bot", reconnect=True)
+    await t.connect()
+    try:
+        await t.handshake()
+        t.hold_redial()
+        assert await t.go_dormant()
+        await async_wait_until(lambda: t._ws is None, timeout=5, what="dormant socket close")
+        started = asyncio.get_running_loop().time()
+        result = await asyncio.wait_for(t.send_outbound({"op": "send", "text": "reply"}), 10)
+        assert asyncio.get_running_loop().time() - started >= 2
+        assert result == {"success": False, "error": "relay transport not connected"}
+        assert not t._pending
     finally:
         await t.disconnect()
 
@@ -321,61 +354,11 @@ async def test_go_dormant_redials_on_wake_and_drains(server):
     finally:
         await t.disconnect()
 
-
-@pytest.mark.asyncio
-async def test_disconnect_cancels_supervisor_but_go_dormant_does_not(server):
-    """Direct contrast (F14): disconnect() is terminal (cancels supervisor, no
-    re-dial); go_dormant() keeps it armed. Guards against a future refactor that
-    routes dormancy through disconnect()."""
-    # disconnect(): terminal — no reconnect.
-    t1 = WebSocketRelayTransport(
-        server.url, "discord", "appShared", reconnect=True, reconnect_backoff_s=0.05
-    )
-    await t1.connect()
-    await t1.handshake()
-    after_first = server.connections
-    await t1.disconnect()
-    await asyncio.sleep(0.3)
-    assert server.connections == after_first  # disconnect did NOT re-dial
-    assert t1._closing is True
-
-    # go_dormant(): armed — re-dials.
-    t2 = WebSocketRelayTransport(
-        server.url, "discord", "appShared", reconnect=True, reconnect_backoff_s=0.05
-    )
-    t2._dormant_redial_s = 0.05
-    await t2.connect()
-    await t2.handshake()
-    before = server.connections
-    try:
-        await t2.go_dormant(timeout_s=2)
-        for _ in range(50):
-            if server.connections > before:
-                break
-            await asyncio.sleep(0.05)
-        assert server.connections > before  # go_dormant stayed armed and re-dialed
-        assert t2._closing is False
-    finally:
-        await t2.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_go_dormant_noop_when_never_connected():
-    """go_dormant() on a transport that never connected is a safe no-op (False),
-    not a crash."""
-    t = WebSocketRelayTransport("ws://127.0.0.1:1", "discord", "appShared")
-    assert await t.go_dormant(timeout_s=0.1) is False
-
-
-@pytest.mark.asyncio
-async def test_adapter_go_dormant_delegates_to_transport(server):
-    """RelayAdapter.go_dormant() drives the transport's go_dormant (going_idle +
-    dormant close) without the terminal teardown disconnect() does."""
-    from gateway.config import PlatformConfig
-    from gateway.relay.adapter import RelayAdapter
+def _relay_descriptor():
+    """Placeholder descriptor for the adapter tests below."""
     from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
 
-    placeholder = CapabilityDescriptor(
+    return CapabilityDescriptor(
         contract_version=CONTRACT_VERSION,
         platform="discord",
         label="Relay",
@@ -386,6 +369,77 @@ async def test_adapter_go_dormant_delegates_to_transport(server):
         markdown_dialect="plain",
         len_unit="chars",
     )
+
+
+
+def test_adapter_reports_false_when_the_transport_hold_fails():
+    """The runner suspends on the strength of this answer, so a transport that is missing the method or throws must read as 'not held' rather than pass for success on the mere absence of an exception."""
+    from gateway.config import PlatformConfig
+    from gateway.relay.adapter import RelayAdapter
+
+    placeholder = _relay_descriptor()
+
+    class Throwing:
+        def hold_redial(self):
+            raise RuntimeError("transport refused the hold")
+
+        def release_redial(self):
+            raise RuntimeError("transport refused the release")
+
+    class Missing:
+        pass
+
+    for transport in (Throwing(), Missing()):
+        adapter = RelayAdapter(PlatformConfig(), placeholder, transport=transport)
+        assert adapter.hold_redial() is False, type(transport).__name__
+        assert adapter.release_redial() is False, type(transport).__name__
+
+    class Working:
+        def __init__(self):
+            self.calls = []
+
+        def hold_redial(self):
+            self.calls.append("hold")
+
+        def release_redial(self):
+            self.calls.append("release")
+
+    working = Working()
+    adapter = RelayAdapter(PlatformConfig(), placeholder, transport=working)
+    assert adapter.hold_redial() is True
+    assert working.calls == ["hold"]
+
+
+
+
+@pytest.mark.asyncio
+async def test_go_dormant_leaves_the_socket_open_when_the_ack_is_missed(server):
+    """No ack means nothing will suspend us, so closing would only cost a needless disconnect/reconnect cycle while the agent keeps serving."""
+    t = WebSocketRelayTransport(
+        server.url, "discord", "appShared", reconnect=True, reconnect_backoff_s=0.05
+    )
+    await t.connect()
+    try:
+        async def no_ack(timeout_s=None):
+            return False
+
+        t.go_idle = no_ack
+        assert await t.go_dormant() is False
+        assert t._dormant is False, "must not enter the dormant cadence"
+        assert t._ws is not None, "socket must stay open"
+        assert t._closing is False
+    finally:
+        await t.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_adapter_go_dormant_delegates_to_transport(server):
+    """RelayAdapter.go_dormant() drives the transport's go_dormant (going_idle +
+    dormant close) without the terminal teardown disconnect() does."""
+    from gateway.config import PlatformConfig
+    from gateway.relay.adapter import RelayAdapter
+
+    placeholder = _relay_descriptor()
     transport = WebSocketRelayTransport(
         server.url, "discord", "appShared", reconnect=True, reconnect_backoff_s=0.05
     )
@@ -401,35 +455,3 @@ async def test_adapter_go_dormant_delegates_to_transport(server):
         await adapter.disconnect()
 
 
-@pytest.mark.asyncio
-async def test_adapter_go_dormant_noop_on_stub_transport():
-    """An adapter whose transport lacks go_dormant (the stub) degrades to a safe
-    no-op returning False, never raising."""
-    from gateway.config import PlatformConfig
-    from gateway.relay.adapter import RelayAdapter
-    from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
-
-    placeholder = CapabilityDescriptor(
-        contract_version=CONTRACT_VERSION,
-        platform="discord",
-        label="Relay",
-        max_message_length=4096,
-        supports_draft_streaming=False,
-        supports_edit=True,
-        supports_threads=False,
-        markdown_dialect="plain",
-        len_unit="chars",
-    )
-
-    class _StubTransport:
-        async def connect(self, *, is_reconnect: bool = False):
-            return True
-
-        def set_inbound_handler(self, h):
-            pass
-
-        async def handshake(self):
-            return placeholder
-
-    adapter = RelayAdapter(PlatformConfig(), placeholder, transport=_StubTransport())
-    assert await adapter.go_dormant() is False

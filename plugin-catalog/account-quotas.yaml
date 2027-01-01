@@ -1,0 +1,21 @@
+name: account-quotas
+title: Account Quotas
+repo: https://github.com/dvmrmc/hermes-account-quotas
+sha: "620b98d01d0626acf9003d61292430300f791011"
+version: "1.1.0"
+description: "One chip per AI account with the session and week quota left, as numbers or traffic-light dots, under the chat input or in the status bar; click it for limits, reset times and which local agents share the account, or open the Accounts page. Disclosure — desktop only, no backend; reads no files or credentials; asks the Hermes gateway for the local agent list and each agent's model options (which can make Hermes fetch usage from your providers); stores two display preferences; no telemetry or network calls of its own. Accounts are matched by reset times, so two could be merged."
+maintainer: dvmrmc
+tier: community
+category: desktop
+platforms: [macos]
+docs_url: https://github.com/dvmrmc/hermes-account-quotas#readme
+image: https://raw.githubusercontent.com/dvmrmc/hermes-account-quotas/620b98d01d0626acf9003d61292430300f791011/docs/cover.png
+screenshots:
+  - https://raw.githubusercontent.com/dvmrmc/hermes-account-quotas/620b98d01d0626acf9003d61292430300f791011/docs/screen-1.png
+  - https://raw.githubusercontent.com/dvmrmc/hermes-account-quotas/620b98d01d0626acf9003d61292430300f791011/docs/screen-2.png
+  - https://raw.githubusercontent.com/dvmrmc/hermes-account-quotas/620b98d01d0626acf9003d61292430300f791011/docs/screen-3.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

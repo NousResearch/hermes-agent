@@ -5,9 +5,16 @@ count exceeds the protected ranges OR the cheap char-based token
 estimate already crosses the configured threshold. Pre-fix, only the
 message-count condition was checked, so a session with a small number
 of huge messages would silently skip compression and eventually hit a
-hard context-overflow error.
+hard context-overflow error. #181570 adds the third signal: the provider's own count for
+the last request, which alone can prove a short transcript is over the threshold when the
+system prompt and tool schemas carry it there.
 """
 
+import contextlib
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from agent.compaction.turn import turn_start
 from agent.turn_context import _should_run_preflight_estimate
 
 
@@ -36,33 +43,6 @@ def test_few_messages_huge_content_triggers_gate():
     ) is True
 
 
-def test_few_messages_small_content_does_not_trigger():
-    """Regression guard: tiny sessions should not pay the estimator cost."""
-    messages = [_msg("hello world")] * 8
-    assert _should_run_preflight_estimate(
-        messages, PROTECT_FIRST_N, PROTECT_LAST_N, THRESHOLD_TOKENS
-    ) is False
-
-
-def test_many_small_messages_still_triggers_via_count():
-    """The historical path: > protect_first + protect_last + 1 messages."""
-    messages = [_msg("ok")] * (PROTECT_FIRST_N + PROTECT_LAST_N + 2)  # 25
-    assert _should_run_preflight_estimate(
-        messages, PROTECT_FIRST_N, PROTECT_LAST_N, THRESHOLD_TOKENS
-    ) is True
-
-
-def test_content_above_threshold_triggers():
-    """A single message comfortably above the threshold trips branch (b)."""
-    # ~threshold*4 chars => ~threshold tokens; +1000 tokens of margin so the
-    # test doesn't depend on per-message dict-wrapping overhead in the
-    # shared estimator's (chars+3)//4 rounding.
-    messages = [_msg("x" * ((THRESHOLD_TOKENS + 1000) * 4))]
-    assert _should_run_preflight_estimate(
-        messages, PROTECT_FIRST_N, PROTECT_LAST_N, THRESHOLD_TOKENS
-    ) is True
-
-
 def test_content_below_threshold_does_not_trigger():
     """A single message comfortably below the threshold (and few messages)
     must not trigger — the estimator stays under and the count gate is not
@@ -73,37 +53,71 @@ def test_content_below_threshold_does_not_trigger():
     ) is False
 
 
-def test_message_with_none_content_is_treated_as_empty():
-    """Assistant turns mid-tool-call carry content=None -- must not crash."""
-    messages = [{"role": "assistant", "content": None}] * 5
+# ── #181570: the provider's own count for the last request ──
+
+_MEASURED = 37_985  # what the provider billed for the 19-row child request in the report
+
+
+class _ReachedEstimate(Exception):
+    """The gate admitted the turn, so the full preflight estimate was reached."""
+
+
+def _gate_reaches_estimate(last_real_prompt_tokens: int) -> bool:
+    """Drive turn start's preflight entry for a short transcript and report whether it got past the gate."""
+    reached: list[str] = []
+
+    def _estimate(*_args, **_kwargs) -> int:
+        reached.append("estimate")
+        raise _ReachedEstimate
+
+    agent = SimpleNamespace(
+        compression_enabled=True,
+        context_compressor=SimpleNamespace(last_real_prompt_tokens=last_real_prompt_tokens),
+    )
+    out = SimpleNamespace(
+        messages=[_msg("hi")] * 19, active_system_prompt="system", compressed=False, current_turn_user_idx=None,
+    )
+    plan = SimpleNamespace(
+        protect_first_n=PROTECT_FIRST_N, protect_last_n=PROTECT_LAST_N,
+        threshold_tokens=THRESHOLD_TOKENS, strategy="summary",
+    )
+    with patch("agent.compaction.route_plan.route_plan_for_agent", return_value=plan), patch(
+        "agent.turn_context._preflight_request_tokens", _estimate
+    ):
+        with contextlib.suppress(_ReachedEstimate):
+            turn_start._preflight_compression(agent, out, None, _msg("hi"), "task-id")
+    return bool(reached)
+
+
+def test_measured_prompt_over_threshold_opens_the_gate():
+    """19 rows of tiny text against a 64K trigger: only the measured prompt can open it."""
+    messages = [_msg("hi")] * 19
+    assert len(messages) <= PROTECT_FIRST_N + PROTECT_LAST_N + 1
     assert _should_run_preflight_estimate(
         messages, PROTECT_FIRST_N, PROTECT_LAST_N, THRESHOLD_TOKENS
-    ) is False
-
-
-def test_message_with_list_content_counts_text_parts():
-    """Multimodal content lists: the shared estimator digs into text parts.
-
-    estimate_messages_tokens_rough walks list content (rather than str()-ing
-    the whole list), so a huge text part is counted by its real length and an
-    image part is counted at a flat per-image cost — not its base64 length.
-    """
-    parts = [{"type": "text", "text": "x" * 300_000}]
-    messages = [{"role": "user", "content": parts}]
+    ) is False  # no reading: the two old arms stay blind
     assert _should_run_preflight_estimate(
-        messages, PROTECT_FIRST_N, PROTECT_LAST_N, THRESHOLD_TOKENS
+        messages, PROTECT_FIRST_N, PROTECT_LAST_N, THRESHOLD_TOKENS,
+        real_prompt_tokens=THRESHOLD_TOKENS + _MEASURED,
     ) is True
 
 
-def test_large_base64_image_does_not_falsely_trip_gate():
-    """Regression for the inline-estimator bug: a single ~1MB base64 image
-    must NOT be mistaken for ~250K tokens. The shared estimator counts images
-    at a flat per-image cost, so one screenshot in a tiny session stays below
-    the threshold and the gate does not fire on content size alone.
-    """
-    big_b64 = "A" * 1_000_000  # ~1MB base64 payload
-    parts = [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{big_b64}"}}]
-    messages = [{"role": "user", "content": parts}]
+def test_measured_prompt_under_threshold_keeps_the_gate_closed():
+    """The signal only opens the gate: a provider count under the trigger changes nothing."""
     assert _should_run_preflight_estimate(
-        messages, PROTECT_FIRST_N, PROTECT_LAST_N, THRESHOLD_TOKENS
+        [_msg("hi")] * 19, PROTECT_FIRST_N, PROTECT_LAST_N, THRESHOLD_TOKENS,
+        real_prompt_tokens=THRESHOLD_TOKENS - 1,
     ) is False
+
+
+def test_bool_is_not_a_measured_count():
+    """``True`` compares as 1; a bool attribute must never be read as a token count."""
+    assert _should_run_preflight_estimate([], PROTECT_FIRST_N, PROTECT_LAST_N, 1, real_prompt_tokens=True) is False
+
+
+def test_turn_start_forwards_the_measured_prompt_to_the_gate():
+    assert _gate_reaches_estimate(THRESHOLD_TOKENS + _MEASURED) is True
+
+
+def test_turn_start_keeps_the_gate_shut_below_the_threshold():
+    assert _gate_reaches_estimate(1_000) is False

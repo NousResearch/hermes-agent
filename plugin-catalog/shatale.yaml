@@ -1,0 +1,17 @@
+name: shatale
+title: Shatale
+repo: https://github.com/Shatale-SASU/hermes-plugin-shatale
+sha: 2aca376508079d4bf3313cf72e4b33e271dd0c3d
+description: "Your AI agent can now pay. You still decide. Set a monthly limit and an approval amount once, and Hermes asks you before any purchase above that amount. Hermes asks Shatale for the purchase; Shatale checks it against the limits you set and, when it's above your approval amount, waits for you to approve on your phone. Then Hermes gets a Shatale card that can pay for that purchase, up to the amount you approved. Your own card never reaches the agent. The money is held on your card and charged for the purchase. If the purchase doesn't go through, it is released. Disclosure — with a live Shatale account this spends real money from the card you chose, within the limits and approval amount you set in Shatale; purchases below that amount need no approval there. To pay, Hermes receives the full number, expiry and CVV of the Shatale card for that purchase. Those details, and your name, email and delivery address, go to the model provider you use and stay in your Hermes session history. Your own card number is never shared with the agent. Hermes asks before every Shatale tool call and refuses in unattended runs, unless you have turned approvals off or allowed the tool. Emails that shops send to the relay address also reach the model. All tool calls go to mcp.shatale.com, and its tools can change without a plugin update."
+maintainer: Shatale-SASU
+tier: community
+category: tools
+docs_url: https://github.com/Shatale-SASU/hermes-plugin-shatale#readme
+version: "1.0.0"
+requires_hermes: ">=1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

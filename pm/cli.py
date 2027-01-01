@@ -221,7 +221,10 @@ def _live_progress(name: str):
     return report
 
 
-def _install_names(names: list[str], target: str | None = None, *, verify: bool = True) -> int:
+def _install_names(
+    names: list[str], target: str | None = None, *, verify: bool = True,
+    publish_python_launcher: bool = True,
+) -> int:
     from pm.install import _install_operation
 
     failed = 0
@@ -235,7 +238,7 @@ def _install_names(names: list[str], target: str | None = None, *, verify: bool 
                     print(f"✓ {name} (staged for {target}: {entry.name})")
                 else:
                     ensure(name, explicit=True, verify=verify, progress=progress, _operation=operation)
-                    if name == "python":
+                    if name == "python" and publish_python_launcher:
                         from hermes_cli.venv_sync import publish_launchers
 
                         publish_launchers(repo_root(), create=False)
@@ -397,7 +400,9 @@ def cmd_install(args) -> int:
 
     tool_names = [*(names if args.names else tool_roots(names)),
                   *(developer_tools(_lockfile().names()) if test_environment is not None else ())]
-    if _install_names(tool_names, target=cross_target, verify=not trust_recorded):
+    # Test activation can use a disposable store; keep durable launchers bound to the install.
+    if _install_names(tool_names, target=cross_target, verify=not trust_recorded,
+                      publish_python_launcher=test_environment is None):
         return 1
     if args.names and not cross_target:
         from pm.defaults import record_declined

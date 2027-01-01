@@ -11,9 +11,11 @@ import pytest
 
 from hermes_cli import main, plugins
 from hermes_cli.default_soul import DEFAULT_SOUL_MD
+from hermes_cli.plugin_sdk.policy import owner_profile_scope
 from hermes_sdk import Plugin
 from hermes_sdk.testing import TestHost
 from tests.hermes_cli.test_profile_provision_gateway import _creating, _gateway
+from tools.skills_tool import skill_view
 
 pytestmark = pytest.mark.platforms("posix")  # the host is a real child process, and the tests make links
 
@@ -389,6 +391,50 @@ def test_a_skill_that_makes_its_own_name_ambiguous_is_a_conflict(world, installe
     assert {path: after[path] for path in before} == before and (skills / "demo").exists() == installed
     (staged / "extra" / "SKILL.md").write_text(SKILL)  # an identical deeper copy still resolves
     assert world.run(install, name="beta")["answers"][0]["status"] == ("replaced" if installed else "added")
+
+
+_SHARED = _skill("shared")
+_OTHER = _SHARED + "Differently.\n"
+
+
+@pytest.mark.parametrize(("installed", "nested", "status"), [
+    ({"shared": _SHARED}, _SHARED, "added"),
+    ({"shared": _OTHER}, _SHARED, "conflict"),
+    ({"shared": _SHARED}, _OTHER, "conflict"),
+    ({"x/y/z/shared": _SHARED}, _SHARED, "conflict"),
+    ({"x/y/z/deep/shared": _SHARED}, _SHARED, "conflict"),
+    ({}, _SHARED, "conflict"),
+], ids=["shallower", "shallower-differs", "copies-differ", "same-depth", "deeper", "none"])
+def test_two_nested_copies_are_judged_with_the_installed_one(world, installed, nested, status):
+    """The answer is what ``skill_view`` says about the same files once they are all in place."""
+    world.open(_record())
+    skills, merged = (world.profile(name) / "skills" for name in ("beta", "merged"))
+    bundle = {"SKILL.md": _skill("pack"), "a/shared/SKILL.md": _SHARED, "b/shared/SKILL.md": nested}
+    for root, files in ((skills, {}), (merged, {f"demo/pack/{path}": text for path, text in bundle.items()})):
+        for path, text in {**{f"{folder}/SKILL.md": text for folder, text in installed.items()}, **files}.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+    with owner_profile_scope(merged.parent):
+        found = json.loads(skill_view("shared"))
+    assert found["success"] == (status == "added"), found
+    assert found["success"] or "Ambiguous" in found["error"]
+    install = _call("install_skill", "demo", "pack", str(world.stage("pack", **bundle)))
+    answers = [world.run(install, name="beta", dry_run=dry)["answers"][0] for dry in (True, False)]
+    assert answers[0] == answers[1] and answers[0]["status"] == status
+    assert _tree(skills / "demo") == (_tree(merged / "demo") if status == "added" else {})
+
+
+def test_a_previewed_skill_can_settle_the_name_of_nested_copies(world):
+    world.open(_record())
+    world.profile("beta")
+    pack = _call("install_skill", "demo", "pack", str(world.stage("pack", **{
+        "SKILL.md": _skill("pack"), "a/shared/SKILL.md": _SHARED, "b/shared/SKILL.md": _SHARED})))
+    shared = _call("install_skill", "", "shared", str(world.stage("shared", **{"SKILL.md": _SHARED})))
+    changed = _call("install_skill", "", "shared", str(world.stage("changed", **{"SKILL.md": _OTHER})), replace=True)
+    preview, real = (world.run(pack, shared, pack, pack, changed, name="beta", dry_run=dry)["answers"]
+                     for dry in (True, False))
+    assert [a["status"] for a in real] == ["conflict", "added", "added", "unchanged", "conflict"]
+    assert preview == real
 
 
 def test_a_name_the_lookup_still_resolves_is_no_conflict(world):

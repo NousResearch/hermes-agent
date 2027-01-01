@@ -242,18 +242,18 @@ def _taken_name(target: Target, staged_root: Path, destination: Path) -> str:
             if not name or skill_lookup_path_error(name):  # nothing the lookup accepts
                 continue
             incoming = [(staged_root, md) for _, md in _collect_skill_candidates(name, None, [staged_root])]
-            if tied(incoming):
-                return f"The skill itself uses the name {name!r} more than once: " + ", ".join(
-                    sorted(where(*found) for found in incoming))
             on_disk = _collect_skill_candidates(name, None, [root]) if root.is_dir() else ()
             now = [(root, md) for folder, md in on_disk
                    if not within(md, replaced) and not load_refusal(md, folder, root.parent)]
             now += [(accepted, md) for _, md in _collect_skill_candidates(name, None, [accepted])]
             others = [(base, md) for base, md in now if not (
                 md.is_relative_to(accepted / place) if base == accepted else within(md, [destination]))]
-            if not others or (len(others) < len(now) and tied(now)):  # the skill being replaced shares it already
+            if not tied([*others, *incoming]):  # a shallower copy in the profile can settle a tie within the skill
                 continue
-            if tied([*others, *incoming]):
+            if tied(incoming):
+                return f"The skill itself uses the name {name!r} more than once: " + ", ".join(
+                    sorted(where(*found) for found in incoming))
+            if len(others) == len(now) or not tied(now):  # else the skill being replaced shares it already
                 return f"Another skill already uses the name {name!r}: {where(*others[0])}"
     return ""
 

@@ -173,7 +173,10 @@ def test_blank_placeholder_fields_match_patch_shape_contract(tmp_path, monkeypat
     tid = f"blank-{tmp_path.name}"
 
     # All blank placeholder shapes match single-edit, deletion, and V4A across approval + device consent.
-    all_blanks = ([], "", [""], [{}], [{"old_string": "", "new_string": ""}])
+    all_blanks = (
+        [], "", [""], [{}], [{"old_string": "", "new_string": ""}],
+        [{"old_string": ""}], [{"new_string": ""}], [{}, {"new_string": ""}],
+    )
     v4a = f"*** Begin Patch\n*** Update File: {path}\n@@\n-alpha\n+V4A\n*** End Patch"
     for blank_edits in all_blanks:
         s_args = {"path": str(path), "old_string": "alpha", "new_string": "ALPHA", "edits": blank_edits}
@@ -283,3 +286,32 @@ def test_batch_keeps_a_utf16_file_in_its_encoding(tmp_path, monkeypatch, enc):
         "path": str(path), "edits": [edit("tail", "last"), edit("α\n", "one\ntwo\n")]}))
     assert result.get("success"), result
     assert path.read_bytes() == "\ufeffhead\r\none\r\ntwo\r\nlast\r\n".encode(enc)
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_no_op_patch_never_claims_an_external_edit(tmp_path, monkeypatch, batch):
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    path = tmp_path / "shared.txt"
+    task = f"no-op-{tmp_path.name}"
+    path.write_text("untouched section", encoding="utf-8")
+    # Supply two known versions to the real ledger. The behavior under test
+    # is whether a no-op claims a write, independent of the host file clock.
+    ledger = tool.file_state.get_ledger()
+    resolved = str(path.resolve())
+    ledger.saw(task, resolved, tool.file_state.Version("original"), complete=True)
+    before = ledger.view_of(task, resolved)
+    path.write_text("untouched section plus an external edit", encoding="utf-8")
+    external = tool.file_state.Version("external")
+    monkeypatch.setattr(tool, "_current_version_for_ops", lambda *args, **kwargs: external)
+    replacement = edit("untouched section", "untouched section")
+    args = {"edits": [replacement]} if batch else replacement
+    raw = registry.dispatch("patch", {"path": str(path), **args}, task_id=task)
+    assert isinstance(raw, str)
+    receipt = json.loads(raw)
+    assert receipt.get("no_change") and receipt["success"], receipt
+    assert ledger.view_of(task, resolved) == before
+    refused = json.loads(tool.write_file_tool(str(path), "stale replacement", task_id=task))
+    assert refused.get("stale_write_blocked") is True, refused
+    assert not receipt.get("files_modified")
+    assert path.read_text(encoding="utf-8") == "untouched section plus an external edit"

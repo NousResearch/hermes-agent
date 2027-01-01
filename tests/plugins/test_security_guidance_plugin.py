@@ -309,7 +309,7 @@ class TestPreToolCallHook:
 
         # Blank edit-object placeholders never act as a write payload on their own,
         # and empty writes to non-workflow paths produce no findings.
-        for blank_obj in ([{}], [{"old_string": "", "new_string": ""}]):
+        for blank_obj in ([{}], [{"old_string": "", "new_string": ""}], [{"new_string": ""}], [{}, {}]):
             assert mod._on_pre_tool_call(
                 tool_name="patch",
                 args={"path": ".github/workflows/release.yml", "edits": blank_obj},

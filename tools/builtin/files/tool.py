@@ -1370,7 +1370,9 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
             result_dict = result.to_dict()
             if stale_warnings:
                 result_dict["_warning"] = " | ".join(stale_warnings)
-            if not result_dict.get("error"):
+            # A no-op did not write or verify the file. It cannot establish a
+            # fresh overwrite baseline for edits made by another process.
+            if not result_dict.get("error") and not result_dict.get("no_change"):
                 _resolved_modified = [_path_to_entry.get(_p) or _path_to_resolved.get(_p) or _p
                                       for _p in _paths_to_check]
                 result_dict["files_modified"] = _resolved_modified

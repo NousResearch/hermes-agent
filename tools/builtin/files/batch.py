@@ -13,7 +13,18 @@ def has_batch_edits(edits) -> bool:
     ``""``, ``[""]`` (after ``coerce_tool_args`` wraps ``""`` into a list), ``[{}]``,
     or ``[{"old_string": "", "new_string": ""}]``.
     """
-    return edits not in (None, [], "", [""], [{}], [{"old_string": "", "new_string": ""}])
+    if edits is None or edits == "":
+        return False
+    # Ignore a list only when every entry is a placeholder. Keep malformed
+    # or mixed batches intact so validate_batch can reject them.
+    return not isinstance(edits, list) or any(
+        item != "" and not (
+            isinstance(item, dict)
+            and item.keys() <= {"old_string", "new_string"}
+            and all(value == "" for value in item.values())
+        )
+        for item in edits
+    )
 
 
 def validate_batch(

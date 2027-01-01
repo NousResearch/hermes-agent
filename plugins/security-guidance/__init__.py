@@ -91,17 +91,17 @@ def _scan_content(path: str, content: str) -> list[tuple[str, str]]:
     return [(e["ruleName"], e["reminder"]) for e in _COMPILED if _rule_matches(e, path, content)]
 
 
-_EMPTY_BATCH_PLACEHOLDERS = (None, [], "", [""], [{}], [{"old_string": "", "new_string": ""}])
-
-
 def _iter_scan_contents(tool_name: str, args: dict[str, Any], content_keys: tuple[str, ...]) -> tuple[list[str], bool]:
     """Return ``(non_empty_contents, has_write_payload)`` for *tool_name*."""
     contents = [val for ck in content_keys if isinstance(val := args.get(ck), str) and val]
     has_payload = any(isinstance(args.get(ck), str) for ck in content_keys)
     edits = args.get("edits") if tool_name == "patch" else None
-    if isinstance(edits, list) and edits not in _EMPTY_BATCH_PLACEHOLDERS:
+    if isinstance(edits, list):
         for item in edits:
             if isinstance(item, dict) and isinstance(ns := item.get("new_string"), str):
+                # A deletion has an old string. An empty schema placeholder does not.
+                if not ns and not item.get("old_string"):
+                    continue
                 has_payload = True
                 if ns:
                     contents.append(ns)

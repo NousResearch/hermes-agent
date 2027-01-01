@@ -16,7 +16,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from agent.agent_init_session import agent_interface
+from agent.agent_init_session import agent_interface, release_closed_store
 from agent.quoted_memory_block import relabel_imitated_memory_block
 from persistence.core.errors import STORE_FAILURES
 from process_identity import holder_namespace_token
@@ -132,11 +132,13 @@ class DurableTurnLease:
 
     def release(self) -> None:
         """Release the row and drop the agent's holder attrs (only if they still name this lease).
-        A refused release retries on the shared scheduler (``_retry_release``)."""
-        agent = self.agent
+        A refused release retries on the shared scheduler (``_retry_release``). An agent closed during the
+        turn gives up its store here, after the last write that needs it."""
+        agent, released = self.agent, True
         try:
             self._release_row()
         except Exception:
+            released = False
             logger.error("Failed to release session turn lease (retrying every %.0fs until it lands or "
                          "expires): %s", _RELEASE_RETRY_S, self.session_id, exc_info=True)
             from agent.periodic_scheduler import schedule
@@ -144,17 +146,21 @@ class DurableTurnLease:
         if getattr(agent, "_active_session_turn_lease_holder", None) == self.holder:
             agent._active_session_turn_lease_holder = None
             agent._active_session_turn_lease_ttl_seconds = None
+        if released:
+            release_closed_store(agent)
 
     def _retry_release(self) -> Optional[bool]:
         """One retry of a refused release; False stops it. The release is holder-qualified, so a late
         one never frees a successor's lease, and past the row's expiry any acquirer reclaims it."""
         if time.time() >= self._authority_deadline:
+            release_closed_store(self.agent)
             return False
         try:
             self._release_row()
         except (OSError, sqlite3.Error, *STORE_FAILURES):
             return None  # still refused: the next tick tries again
         logger.info("Released session turn lease after a refused release: %s", self.session_id)
+        release_closed_store(self.agent)
         return False
 
     def is_owned(self) -> bool:

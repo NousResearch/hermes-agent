@@ -99,6 +99,25 @@ def test_finalize_after_the_owned_handle_closed_skips_the_token_flush():
         agent.close()
 
 
+def test_an_agent_closed_during_its_turn_keeps_its_store_until_the_turn_ends():
+    """A parent's teardown closes its running children: the turn still saves its last rows and frees the
+    session's lease, and only then is the handle released (#181054)."""
+    from agent.turn_facade_lease import admit_durable_turn_lease
+    from persistence_assembly import open_persistence, profile_scope
+    agent = _agent()
+    handle = agent._get_session_db_for_recall()
+    agent._ensure_db_session()
+    admission = admit_durable_turn_lease(agent, session_id=agent.session_id, relay_turn_id="t",
+                                         task_context={"platform": "cli"}, conversation_history=[])
+    agent.close()
+    assert agent._persist_session([{"role": "user", "content": "go"}, {"role": "assistant", "content": "done"}], [])
+    admission.lease.release()
+    assert agent.persistence is None and handle._release is None
+    with open_persistence(profile_scope(home=get_hermes_home())) as store:
+        assert [row.content for row in store.messages.read_transcript(agent.session_id)] == ["go", "done"]
+        assert store.coordination.try_acquire_turn_lease(session_id=agent.session_id, holder="next", ttl_seconds=5)
+
+
 def test_lookup_reader_yields_the_label_reader_when_its_handle_cannot_open(monkeypatch):
     import persistence_assembly
     from hermes_cli import main

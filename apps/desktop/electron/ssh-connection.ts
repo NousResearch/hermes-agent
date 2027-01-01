@@ -29,12 +29,13 @@
  * rather than retrying in place.
  */
 
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
 
 import { platformDefaultHermesHome } from './data-paths'
 import { type ControlMasterHolders, sharedControlMasterHolders } from './ssh-control-master-holders'
@@ -401,6 +402,43 @@ function buildControlArgs(conn, op, extra: string[] = [], connectTimeoutMs?) {
 // fails with "Connection closed" (#181416). Queued behind the first dial, the
 // second opener's liveness check finds that master and attaches to it.
 const controlPathOpens = new Map<string, Promise<void>>()
+
+// The process group each master was dialed in, by ControlPath. `-f` moves the
+// master into a session of its own and leaves its ProxyCommand in this group.
+const masterDialGroups = new Map<string, number>()
+
+// Stop the master behind `controlPath`, and its ProxyCommand, by process: for a
+// master that no longer answers its socket. Only processes naming this exact
+// socket, or still in the group we dialed it in, are touched.
+async function killMaster(controlPath: string): Promise<number> {
+  const dialGroup = masterDialGroups.get(controlPath)
+  masterDialGroups.delete(controlPath)
+  const { stdout } = await promisify(execFile)('ps', ['-axww', '-o', 'pid=,pgid=,args='], {
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: 5_000
+  })
+  const rows = [...stdout.matchAll(/^\s*(\d+)\s+(\d+)\s(.*)$/gm)].map(([, pid, group, args]) => ({
+    pid: Number(pid),
+    group: Number(group),
+    args
+  }))
+  // The dialing ssh exited when the master went to the background. A live
+  // process with that pid is a stranger that got a reused number, and so is its group.
+  const reused = rows.some(row => row.pid === dialGroup)
+  const doomed = rows.filter(
+    row => row.args.includes(`ControlPath=${controlPath} `) || (!reused && row.group === dialGroup)
+  )
+
+  for (const { pid } of doomed) {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // already gone
+    }
+  }
+
+  return doomed.length
+}
 
 function cancelledOpen(): Error & { kind: string } {
   return Object.assign(new Error('SSH operation was cancelled.'), { kind: 'superseded' })
@@ -784,7 +822,7 @@ function runSsh(args, { timeoutMs, spawnFn = spawn, command = 'ssh', stdin = 'ig
       settled = true
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
-      resolve({ code, signal: closeSignal || null, stdout, stderr })
+      resolve({ code, signal: closeSignal || null, stdout, stderr, group: ownsGroup ? child.pid : undefined })
     })
   })
 }
@@ -1116,6 +1154,10 @@ class SshConnection {
       throw this._connectFailed(result)
     }
 
+    if (result.group) {
+      masterDialGroups.set(this.controlPath, result.group)
+    }
+
     this._opened = true
     this._logLine('control master established')
   }
@@ -1203,19 +1245,34 @@ class SshConnection {
     }
   }
 
+  async _stopStuckMaster() {
+    try {
+      const stopped = await killMaster(this.controlPath)
+
+      if (stopped > 0) {
+        this._logLine(`stopped a control master that did not answer (${stopped} process(es))`)
+      }
+    } catch (error: any) {
+      this._logLine(`could not look for a stuck control master: ${error.message}`)
+    }
+  }
+
   // -O exit (best-effort) then drop the socket so ControlMaster=auto cannot
-  // re-attach to the corpse. (The orphaned master process is left to
-  // ControlPersist; a wedged channel can pin it, but without its socket it is
-  // inert.)
+  // re-attach to the corpse. A master that does not take the exit is stopped by
+  // process: without its socket nothing could ever reach it again (#181631).
   async _evictStaleMaster() {
     try {
-      await runSsh(buildControlArgs(this, 'exit', [], this._connectTimeoutMs), {
+      const result = await runSsh(buildControlArgs(this, 'exit', [], this._connectTimeoutMs), {
         timeoutMs: this._controlSocketTimeoutMs,
         spawnFn: this._spawnFn,
         command: this.sshBinary
       })
+
+      if (!sshCloseOk(result)) {
+        await this._stopStuckMaster()
+      }
     } catch {
-      void 0
+      await this._stopStuckMaster()
     }
 
     try {
@@ -1600,12 +1657,13 @@ class SshConnection {
         throw this._fail(result)
       }
 
+      masterDialGroups.delete(this.controlPath)
       this._logLine('control master closed')
     } catch (error: any) {
-      // A master that refuses -O exit is the wedge that poisons re-attach;
-      // disown it. (Without its socket the orphan is inert; ControlPersist may
-      // not reap it if a wedged channel never idles.)
+      // A master that refuses -O exit is the wedge that poisons re-attach, and a
+      // wedged channel keeps ControlPersist from ever reaping it: stop it (#181631).
       this._logLine(`close failed; removing control socket: ${error.message}`)
+      await this._stopStuckMaster()
 
       try {
         fs.unlinkSync(this.controlPath)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 
 import { test } from 'vitest'
 
-import { runSsh, SSH_ERROR } from './ssh-connection'
+import { runSsh, SSH_ERROR, SshConnection } from './ssh-connection'
 
 const execFileAsync = promisify(execFile)
 
@@ -38,7 +38,7 @@ test.runIf(process.platform !== 'win32' && fs.existsSync('/usr/bin/ssh'))(
       for (const mode of ['abort', 'timeout']) {
         const pidFile = path.join(dir, mode + '.pid')
         const controller = new AbortController()
-        const command = 'exec ' + [process.execPath, proxy, pidFile].map(quote).join(' ')
+        const command = [process.execPath, proxy, pidFile].map(quote).join(' ')
         const invocation = runSsh(
           [
             '-F',
@@ -68,7 +68,11 @@ test.runIf(process.platform !== 'win32' && fs.existsSync('/usr/bin/ssh'))(
           assert.ok(fs.existsSync(pidFile), 'the local ProxyCommand actually started')
           pid = Number(fs.readFileSync(pidFile, 'utf8'))
           assert.ok(await ownedProxyAlive(pid))
-          if (mode === 'abort') controller.abort()
+
+          if (mode === 'abort') {
+            controller.abort()
+          }
+
           await rejected
           for (let i = 0; i < 50 && (await ownedProxyAlive(pid)); i++) {
             await wait(20)
@@ -79,8 +83,13 @@ test.runIf(process.platform !== 'win32' && fs.existsSync('/usr/bin/ssh'))(
           await rejected.catch(() => {})
           // Base-red cleanup checks the exact private fixture path so it can
           // never terminate an unrelated SSH connection or a reused PID.
-          if (!pid && fs.existsSync(pidFile)) pid = Number(fs.readFileSync(pidFile, 'utf8'))
-          if (pid > 0 && (await ownedProxyAlive(pid))) process.kill(pid, 'SIGKILL')
+          if (!pid && fs.existsSync(pidFile)) {
+            pid = Number(fs.readFileSync(pidFile, 'utf8'))
+          }
+
+          if (pid > 0 && (await ownedProxyAlive(pid))) {
+            process.kill(pid, 'SIGKILL')
+          }
         }
       }
     } finally {
@@ -89,3 +98,28 @@ test.runIf(process.platform !== 'win32' && fs.existsSync('/usr/bin/ssh'))(
   },
   15000
 )
+
+// Main removed such a master's socket and left the process, with its ProxyCommand, running for good.
+test.runIf(process.platform !== 'win32')('close() stops a control master that refuses to exit', async () => {
+  const conn: any = new SshConnection(
+    { host: 'hermes-test-stuck.invalid' },
+    { mux: true, controlDir: fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ssh-stuck-')), sshBinary: '/bin/false' }
+  )
+
+  const standIn = (controlPath: string) =>
+    spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', '--', `ControlPath=${controlPath}`, 'box'])
+
+  const master = standIn(conn.controlPath)
+  const other = standIn(`${conn.controlPath}.other`)
+  const masterExit = new Promise(resolve => master.once('exit', (_code, signal) => resolve(signal)))
+
+  try {
+    conn._opened = true
+    await conn.close()
+    assert.equal(await masterExit, 'SIGKILL')
+    assert.equal(other.exitCode ?? other.signalCode, null, 'another connection keeps its master')
+  } finally {
+    master.kill('SIGKILL')
+    other.kill('SIGKILL')
+  }
+})

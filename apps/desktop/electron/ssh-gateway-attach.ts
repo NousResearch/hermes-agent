@@ -35,6 +35,7 @@ import {
 } from './remote-lifecycle'
 import { controlSocketPath, SSH_ERROR, withRemoteTimeout } from './ssh-connection'
 import { createSshLineChannel, type RemoteLineStream, type SshLineChannel } from './ssh-line-channel'
+import { sshBootstrapFailure } from './ssh-machine-updating'
 
 export const GATEWAY_TICKETS_PROTOCOL = 1
 // The ticket channel can reopen on a warm descriptor OR be replaced by a full redial.
@@ -111,6 +112,16 @@ function gatewayRetry(ssh: SshGatewayExec, profile: string, now = Date.now) {
         admitted = undefined
       }
     }
+  }
+}
+
+/** Rejects while this target's attach retry is paused. A connect asks before it dials: a pause found only
+ *  after the handshake opened and closed a whole SSH connection on every retry (#181631). */
+export async function assertSshGatewayRetryDue(ssh: SshGatewayExec, profile: string, now = Date.now): Promise<void> {
+  try {
+    gatewayRetry(ssh, profile, now).check(true)
+  } catch (cause) {
+    throw await sshBootstrapFailure(cause, ssh, ssh.host ?? '')
   }
 }
 

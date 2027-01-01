@@ -660,7 +660,7 @@ import { resolveSshBinary, windowsSshEnv } from './ssh-binary'
 import { createBootstrapCoordinator, sshConfigFingerprint } from './ssh-bootstrap-coordinator'
 import { SshConfigProbe } from './ssh-config-probe'
 import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
-import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayAttachErrorKind, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor, withSshGatewayAttachKind } from './ssh-gateway-attach'
+import { assertSshGatewayRetryDue, connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayAttachErrorKind, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor, withSshGatewayAttachKind } from './ssh-gateway-attach'
 import { registerSshIpc } from './ssh-ipc'
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
 import { answerUpdateStatus, assertMachineNotUpdating, sshBootstrapFailure, startFailureProgress } from './ssh-machine-updating'
@@ -8508,6 +8508,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
         effectiveConfigFingerprint: sshConfig.effectiveConfigFingerprint
       }
     )
+    await assertSshGatewayRetryDue(ssh, resolveRemoteSshDashboardProfile(sshConfig.remoteProfile, profile))
     removeForceCleanup = lease.onForceCleanup(() => ssh.close())
     await ssh.open({ signal: lease.signal })
   }
@@ -8525,11 +8526,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
     const error = await sshBootstrapFailure(cause, ssh, machine)
 
     if (created) {
-      try {
-        await ssh.close()
-      } catch {
-        void 0
-      }
+      await ssh.close().catch(() => undefined)
     } else {
       // The cached master was reused but the lifecycle probe against it
       // failed ("Could not verify the existing SSH backend"). Keeping the

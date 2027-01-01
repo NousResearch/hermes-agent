@@ -23,12 +23,12 @@ from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import delete_spans, media_link_spans, pad_inline_flags
-from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.platforms.base_kanban_media import _in_own_cache, _kanban_attachment_roots, _kanban_board_db_paths, _sandbox_dirs, _store_homes_in
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
-from agent.file_safety import is_project_env_basename
+from agent.file_safety import get_read_block_error, is_project_env_basename
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from agent.proxy_bypass import first_proxy_env_value, should_bypass_proxy as _should_bypass_proxy
@@ -768,7 +768,7 @@ _MEDIA_DELIVERY_DENIED_PREFIXES = (
 
 # Credential / config dirs denied under $HOME (Library/Keychains = macOS), resolved at check time.
 _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS = (
-    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config", ".azure", ".gcloud",
+    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config", ".config/gh", ".config/gcloud", ".azure", ".gcloud",
     ".claude", ".claude.json", ".codex", "Library/Keychains", *HOME_CREDENTIAL_FILES)
 
 def _sqlite_files(name: str) -> tuple[str, ...]:
@@ -842,9 +842,8 @@ def _media_delivery_denied_paths() -> list[Path]:
     """Paths never delivered; homes are ~, $HOME, HERMES_REAL_HOME, {home}/home and all profiles' Docker homes."""
     real_home = _or_default(get_real_home, "", exc=(OSError, RuntimeError, ValueError))
     homes = dict.fromkeys(Path(h) for h in (os.path.expanduser("~"), os.environ.get("HOME"), real_home) if h)
-    active = _or_default(lambda: [get_sandbox_dir()], [], exc=(OSError,))
     homes.update(dict.fromkeys([*(r / "home" for r in _credential_home_roots()), *(
-        h for d in (*active, *(r / "sandboxes" for r in _credential_home_roots()))
+        h for d in _sandbox_dirs()
         for h in _or_default(lambda d=d: list(d.glob("docker/*/home")), [], exc=(OSError,)))]))
     return [*map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES),
             *(home / sub for home in homes for sub in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS),
@@ -861,17 +860,17 @@ def _resolve_path(path: Path, *, strict: bool = False, expand: bool = False) -> 
         return None
 
 
-def _path_under_denied_prefix(resolved: Path) -> bool:
+def _path_under_denied_prefix(resolved: Path, homes: Optional[list[Path]] = None, listed: Optional[Path] = None) -> bool:
     """True if ``resolved`` lives under a deny-listed system path — except a denied prefix that
     IS the running user's own home: ``/root`` is listed so a non-root gateway can't deliver
     another user's home, but a root-run gateway's own deliverables live under ``$HOME=/root``.
-    Credential sub-dirs (``~/.ssh``, ``~/.hermes/.env``) stay blocked (more-specific entries)."""
+    Credential sub-dirs (``~/.ssh``, ``~/.hermes/.env``) stay blocked (more-specific entries). ``homes``, ``listed``: see ``_store_homes_in``."""
     home = _resolve_path(Path(os.path.expanduser("~")))
     for denied in _media_delivery_denied_paths():
         resolved_denied = _resolve_path(denied, expand=True)
-        if resolved_denied is None:
-            continue
-        if deny_path_under(resolved, resolved_denied) and resolved_denied != home:
+        if (resolved_denied and deny_path_under(resolved, resolved_denied) and resolved_denied != home
+                and (homes is None or (str(denied) not in _MEDIA_DELIVERY_DENIED_PREFIXES and any(h in (p, *p.parents) for p in (denied, resolved_denied) for h in homes)
+                                       and not (listed and any(deny_path_under(listed.parent, p) for p in (denied, resolved_denied)))))):
             return True
     return False
 
@@ -1041,11 +1040,12 @@ def validate_media_delivery_path(
 def _delivery_verdict(resolved: Path) -> Optional[bool]:
     """False: never deliverable (env file / denylisted). True: under a cache / operator allowlist root. None: neither."""
     # Read-blocked anywhere by agent/file_safety, so denied even under an allowlist root (resolved, case-folded).
-    if is_project_env_basename(resolved.name):
+    if is_project_env_basename(resolved.name) or get_read_block_error(str(resolved)):
         return False
+    own = _in_own_cache(resolved)
     for root in _media_delivery_allowed_roots():
-        resolved_root = _resolve_path(root, expand=True)
-        if resolved_root is not None and _path_is_within(resolved, resolved_root):
+        if (at := _resolve_path(root, expand=True)) and _path_is_within(resolved, at) and (
+                own or not ((stores := _store_homes_in(root, at))[0] and _path_under_denied_prefix(resolved, *stores))):
             return True
     return False if _path_under_denied_prefix(resolved) else None
 

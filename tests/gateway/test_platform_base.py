@@ -641,6 +641,220 @@ class TestMediaDeliveryDefaultMode:
         assert BasePlatformAdapter.validate_media_delivery_path(str(secret)) is None
 
 
+    @pytest.mark.parametrize("strict", ["0", "1"])
+    def test_a_credential_store_inside_an_allowed_folder_is_not_delivered(self, tmp_path, monkeypatch, strict):
+        """An operator folder that contains the Hermes home trusts the files in it, not its credential
+        stores and chat history: neither a ``MEDIA:`` tag nor a bare path in the reply attaches one."""
+        self._patch_roots(monkeypatch)
+        hermes_dir = tmp_path / "home" / ".hermes"
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("HERMES_HOME", str(hermes_dir))
+        monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", hermes_dir)
+        monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", hermes_dir)
+        # The folder lies below a denied system prefix, as a home in /var/lib does: it stays allowed.
+        monkeypatch.setattr("gateway.platforms.base._MEDIA_DELIVERY_DENIED_PREFIXES", (str(tmp_path),))
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path / "home"))
+        monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", strict)
+
+        stores = ["auth.json", "auth.json.corrupt", "vault/vault.json", "platforms/whatsapp/session/creds.json",
+                  "profiles/beta/mcp-tokens/github.json", "config.yaml", "state.db", "sessions/a.json",
+                  "profiles/beta/state.db"]
+        ordinary = ["report.pdf", "profiles/beta/notes.json", "cache/images/a.png"]
+        for rel in stores + ordinary:
+            path = hermes_dir / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("tok-TEST", encoding="utf-8")
+
+        def delivered(rel):
+            path = str(hermes_dir / rel)
+            tagged = BasePlatformAdapter.filter_media_delivery_paths([(path, False)])
+            return bool(tagged) or bool(BasePlatformAdapter.extract_local_files(f"see {path} now")[0])
+
+        assert [rel for rel in stores if delivered(rel)] == []
+        assert [rel for rel in ordinary if not delivered(rel)] == []
+
+        # A folder listed for itself inside the home is the operator's choice, whatever the order.
+        for dirs in (["home", "home/.hermes/sessions"], ["home/.hermes/sessions", "home"]):
+            monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", os.pathsep.join(str(tmp_path / d) for d in dirs))
+            assert (delivered("sessions/a.json"), delivered("state.db")) == (True, False)
+        # A folder that holds only an agent's home, and a home that is a denied prefix itself.
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(hermes_dir / "profiles"))
+        assert (delivered("profiles/beta/state.db"), delivered("profiles/beta/notes.json")) == (False, True)
+        monkeypatch.setattr("gateway.platforms.base._MEDIA_DELIVERY_DENIED_PREFIXES", (str(hermes_dir),))
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path / "home"))
+        assert (delivered("state.db"), delivered("report.pdf")) == (False, True)
+
+    @pytest.mark.parametrize("home_is_link", [True, False])
+    def test_an_allowed_folder_recognises_a_home_reached_through_a_link(self, tmp_path, monkeypatch, home_is_link):
+        """``HERMES_HOME`` and the kanban home spell one folder differently: by a link and by its real path."""
+        self._patch_roots(monkeypatch)
+        real, link = tmp_path / "home" / "real", tmp_path / "link"
+        board = real / "kanban" / "boards" / "team-a" / "kanban.db"
+        board.parent.mkdir(parents=True)
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks not available here")
+        for path in (board, real / "state.db", real / "report.pdf"):
+            path.write_text("tok-TEST", encoding="utf-8")
+        hermes_home, kanban_home = (link, real) if home_is_link else (real, link)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(kanban_home))
+        monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", hermes_home)
+        monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", hermes_home)
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path / "home"))
+        validate = BasePlatformAdapter.validate_media_delivery_path
+        assert [validate(str(p)) for p in (board, real / "state.db")] == [None, None]
+        assert validate(str(real / "report.pdf"))
+
+    def _homes(self, tmp_path, monkeypatch, *roots):
+        """A user home holding a Hermes home, with default-mode delivery and no allowed folder yet."""
+        self._patch_roots(monkeypatch, *roots)
+        hermes_dir = tmp_path / "home" / ".hermes"
+        hermes_dir.mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("HERMES_HOME", str(hermes_dir))
+        monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", hermes_dir)
+        monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", hermes_dir)
+        for name in ("HERMES_KANBAN_HOME", "HERMES_KANBAN_ATTACHMENTS_ROOT", "TERMINAL_SANDBOX_DIR", "HERMES_MEDIA_ALLOW_DIRS"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "0")
+        return hermes_dir
+
+    @staticmethod
+    def _delivered(folder, names):
+        """The *names* below *folder* that a ``MEDIA:`` tag attaches, each written first."""
+        for name in names:
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text("tok-TEST", encoding="utf-8")
+        return [n for n in names if BasePlatformAdapter.filter_media_delivery_paths([(str(folder / n), False)])]
+
+    @pytest.mark.parametrize("allowed", ["", "home", "home/shared", "home/boxes"])
+    def test_boards_and_sandboxes_outside_the_home_keep_their_stores(self, tmp_path, monkeypatch, allowed):
+        """``HERMES_KANBAN_HOME`` and ``TERMINAL_SANDBOX_DIR`` move stores out of the Hermes home: an allowed
+        folder that contains them trusts the ordinary files there, not the stores."""
+        self._homes(tmp_path, monkeypatch)
+        user = tmp_path / "home"
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(user / "shared"))
+        monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(user / "boxes"))
+        if allowed:
+            monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path / allowed))
+        stores = ["shared/kanban.db", "shared/kanban.db-wal", "shared/kanban/boards/team/kanban.db",
+                  "shared/kanban/boards/team/kanban.db-wal", "shared/kanban/boards/_archived/old-1/kanban.db", "boxes/docker/t/home/.ssh/id_rsa",
+                  "boxes/docker/t/home/.codex/auth.json", "boxes/docker/t/home/.claude.json"]
+        ordinary = ["shared/report.pdf", "shared/kanban/boards/team/attachments/a.pdf",
+                    "boxes/docker/t/home/out.pdf", "boxes/docker/t/workspace/out.pdf"]
+        assert self._delivered(user, stores + ordinary) == ordinary
+
+    @pytest.mark.parametrize("moved", [True, False])
+    @pytest.mark.parametrize("allowed", ["{boxes}/docker/t", "{boxes}/docker/t/home", "{kanban}/kanban/boards", "{kanban}/kanban/boards/team",
+                                         "home/.hermes/profiles/beta/sandboxes/docker/t", "home/.hermes/home", "home/.hermes/profiles/beta/home"])
+    def test_a_folder_listed_inside_the_boards_or_an_agent_home_shares_their_files_only(self, tmp_path, monkeypatch, moved, allowed):
+        """Listing one sandbox, an agent's subprocess home or the boards shares the output and attachments there,
+        not sign-in files and databases."""
+        self._homes(tmp_path, monkeypatch)
+        if moved:
+            monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "home/shared"))
+            monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(tmp_path / "home/boxes"))
+        folder = tmp_path / allowed.format(boxes="home/boxes" if moved else "home/.hermes/sandboxes",
+                                           kanban="home/shared" if moved else "home/.hermes")
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(folder))
+        monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "1")  # only the listed folder can admit a file
+        stores, ordinary = {
+            "t": (["home/.codex/auth.json", "home/.claude.json", "home/.ssh/id_rsa"], ["home/out.pdf", "workspace/out.pdf"]),
+            "home": ([".codex/auth.json", ".claude.json", ".ssh/id_rsa", ".config/gh/hosts.yml"], ["out.pdf"]),
+            "boards": (["team/kanban.db", "team/kanban.db-wal", "_archived/old-1/kanban.db"], ["team/attachments/a.pdf", "team/notes.pdf"]),
+            "team": (["kanban.db", "kanban.db-wal"], ["attachments/a.pdf", "notes.pdf"]),
+        }[folder.name]
+        assert self._delivered(folder, stores + ordinary) == ordinary
+
+    @pytest.mark.parametrize("agent_home", ["sandboxes/docker/t/home", "home", "profiles/beta/home"])
+    def test_an_output_folder_listed_below_a_denied_folder_delivers_its_files(self, tmp_path, monkeypatch, agent_home):
+        """``.config`` and ``.codex`` are denied whole. A folder listed below one is the operator's choice; the denied
+        folder itself and the sign-in folders in it are not shared by listing them."""
+        home = self._homes(tmp_path, monkeypatch) / agent_home
+        monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "1")
+        files = [".config/app/exports/a.pdf", ".codex/generated_images/t/b.png", ".config/gh/hosts.yml", ".config/gcloud/creds.db",
+                 ".codex/auth.json", ".ssh/id_rsa"]
+        for name in files:
+            monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str((home / name).parent))
+            attached = self._delivered(home, [name])
+            assert bool(BasePlatformAdapter.extract_local_files(f"see {home / name} now")[0]) == bool(attached)
+            assert attached == ([name] if name in files[:2] else [])
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(home / ".config"))
+        assert self._delivered(home, files[:1]) == []
+
+    @pytest.mark.parametrize("listed", [True, False])
+    def test_a_board_attachments_folder_set_below_a_denied_folder_still_delivers(self, tmp_path, monkeypatch, listed):
+        folder = self._homes(tmp_path, monkeypatch) / "profiles/beta/home/.config/kanban/attachments"
+        monkeypatch.setenv("HERMES_KANBAN_ATTACHMENTS_ROOT", str(folder))
+        if listed:
+            monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(folder))
+        assert self._delivered(folder, ["report.pdf"]) == ["report.pdf"]
+
+    def test_a_credential_file_linked_into_a_cache_is_not_delivered(self, tmp_path, monkeypatch):
+        """A sign-in file may be a link. Its target stays refused in Hermes' own cache, under both names."""
+        hermes_dir = self._homes(tmp_path, monkeypatch, tmp_path / "home/.hermes/cache/documents")
+        assert self._delivered(hermes_dir, ["cache/documents/shared.json"]) == ["cache/documents/shared.json"]
+        try:
+            (hermes_dir / "auth.json").symlink_to(hermes_dir / "cache/documents/shared.json")
+        except OSError:
+            pytest.skip("symlinks not available here")
+        assert self._delivered(hermes_dir, ["cache/documents/shared.json", "auth.json"]) == []
+
+    def test_a_sandbox_or_kanban_folder_that_is_the_user_home_leaves_other_folders_deliverable(self, tmp_path, monkeypatch):
+        """Only the sandboxes and boards below such a folder hold stores of Hermes, not the folder around them."""
+        self._homes(tmp_path, monkeypatch)
+        user = tmp_path / "home"
+        monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(user))
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(user))
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(user))
+        names = [".config/app/report.pdf", "docker/t/home/.ssh/id_rsa", "kanban.db", "kanban/boards/team/kanban.db"]
+        assert self._delivered(user, names) == names[:1]
+
+    @pytest.mark.parametrize("strict", ["0", "1"])
+    def test_an_automatic_folder_linked_into_the_history_does_not_deliver_it(self, tmp_path, monkeypatch, strict):
+        """Hermes trusts its caches and board attachments by itself; nobody chose the history one of them links to."""
+        hermes_dir = tmp_path / "home" / ".hermes"
+        self._homes(tmp_path, monkeypatch, hermes_dir / "cache" / "images", hermes_dir / "cache" / "videos")
+        monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", strict)
+        beta, disk = hermes_dir / "profiles" / "beta", tmp_path / "disk"
+        for link, target in ((hermes_dir / "cache/images", hermes_dir / "sessions"), (beta / "cache/images", beta / "sessions"),
+                             (hermes_dir / "kanban/attachments", hermes_dir / "sessions/old"), (hermes_dir / "cache/videos", disk)):
+            target.mkdir(parents=True, exist_ok=True)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                link.symlink_to(target, target_is_directory=True)
+            except OSError:
+                pytest.skip("symlinks not available here")
+        names = ["cache/images/a.json", "profiles/beta/cache/images/b.json", "kanban/attachments/c.json", "cache/videos/d.mp4"]
+        assert self._delivered(hermes_dir, names) == ["cache/videos/d.mp4"]  # a cache moved to another disk still works
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(hermes_dir / "sessions"))
+        assert self._delivered(hermes_dir, ["sessions/a.json"]) == ["sessions/a.json"]
+
+    def test_a_cached_file_is_delivered_without_resolving_the_delivery_denylist(self, tmp_path, monkeypatch):
+        """A reply can carry many cached images, and the list grows with the number of profiles."""
+        images = tmp_path / "home" / ".hermes" / "cache" / "images"
+        self._homes(tmp_path, monkeypatch, images)
+        looked = []
+        monkeypatch.setattr("gateway.platforms.base._path_under_denied_prefix", lambda *a: looked.append(a))
+        assert self._delivered(images, ["a.png", ".env"]) == ["a.png"]
+        assert self._delivered(tmp_path / "home/.hermes/profiles/beta/cache/images", ["b.png"]) == ["b.png"]
+        assert looked == []
+
+    @pytest.mark.platforms("macos")
+    def test_an_allowed_folder_in_another_letter_case_recognises_the_home(self, tmp_path, monkeypatch):
+        """macOS opens ``HOME`` as ``home``, while ``resolve`` keeps the typed case."""
+        self._patch_roots(monkeypatch)
+        hermes_dir, typed = tmp_path / "home" / ".hermes", tmp_path / "HOME"
+        hermes_dir.mkdir(parents=True)
+        (hermes_dir / "config.yaml").write_text("tok-TEST", encoding="utf-8")
+        monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", hermes_dir)
+        monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", hermes_dir)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_dir))
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(typed))
+        assert BasePlatformAdapter.validate_media_delivery_path(str(typed / ".hermes" / "config.yaml")) is None
+
     def test_denylist_blocks_google_token_default_mode(self, tmp_path, monkeypatch):
         """Integration credentials at the HERMES_HOME root (google_token.json)
         must never be deliverable, even though they aren't the historically

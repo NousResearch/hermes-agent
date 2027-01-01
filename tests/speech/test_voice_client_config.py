@@ -201,6 +201,18 @@ def test_edge_tts_relays_openai_goes_direct(voice_home, monkeypatch):
     assert _resolve()["tts"]["extra_body"] == {"consent_attestation": "I own this voice"}
 
 
+def test_direct_openai_stt_names_the_replacement_once_openai_refused_the_model(voice_home, monkeypatch):
+    from speech.transcription import cloud
+    monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "sk-test")
+    monkeypatch.setattr(cloud, "_refused_openai_models", set())
+    voice_home({"stt": {"provider": "openai", "openai": {"model": "whisper-1"}}})
+    assert _resolve()["stt"]["model"] == "whisper-1"
+    cloud._refused_openai_models.add(("sk-test", "whisper-1"))
+    assert _resolve()["stt"]["model"] == "gpt-transcribe"
+    voice_home({"stt": {"provider": "openai", "openai": {"model": "whisper-1", "base_url": "http://speech.example/v1"}}})
+    assert _resolve()["stt"]["model"] == "whisper-1"
+
+
 def test_direct_openai_tts_carries_the_voice_and_pcm_rate_its_endpoint_takes(voice_home, monkeypatch):
     """An unset voice is marin only for gpt-*-tts at OpenAI; tts-1 and a compatible server get
     alloy. The PCM rate a compatible server streams at reaches the renderer."""

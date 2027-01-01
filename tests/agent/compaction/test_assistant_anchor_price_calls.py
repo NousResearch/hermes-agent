@@ -175,6 +175,51 @@ def test_anchor_matches_per_span_definition_on_seeded_transcripts() -> None:
     assert judged > 200
 
 
+def test_short_tool_reply_after_long_history_does_not_price_the_history() -> None:
+    """5000 earlier user/assistant pairs + a short tool reply: only the rows of the candidate span are priced.
+
+    Before the pass started at the earliest candidate, it began at ``head_end + 1`` and priced 10003 rows where the
+    stock per-span definition priced 2 (rows 10002 and 10003); the cut was the same in both."""
+    rows: list[dict] = [{"role": "user", "content": "head"}]
+    for i in range(5_000):
+        rows += [
+            {"role": "user", "content": str(i)},
+            {"role": "assistant", "content": "done"},
+        ]
+    rows += [
+        {"role": "user", "content": "recent tool request"},
+        {
+            "role": "assistant",
+            "content": "looking up",
+            "tool_calls": [
+                {
+                    "id": "recent",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": "{}"},
+                },
+            ],
+        },
+        {"role": "tool", "content": "tool result", "tool_call_id": "recent"},
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "new request"},
+    ]
+    calls: list[int] = []
+    kwargs = {
+        "allow_split_turn": True,
+        "soft_ceiling": 100,
+        "is_summary": lambda _row: False,
+    }
+
+    cut = _assistant_anchored_cut(
+        rows, 10_004, 0, lambda i: calls.append(i) or 20, **kwargs
+    )
+    want = _reference_anchor(rows, 10_004, 0, lambda i: 20, **kwargs)
+    assert cut == want == 10_002
+    # Span [10002, 10004): two rows, on par with the 2 calls the stock definition made.
+    assert sorted(set(calls)) == [10_002, 10_003]
+    assert len(calls) <= 4
+
+
 def test_reply_without_tool_calls_in_its_span_prices_nothing() -> None:
     """No candidate is rejected, so the anchor never needs the span prices (same as before the fix)."""
     messages = [

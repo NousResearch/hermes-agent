@@ -19,7 +19,7 @@ from pathlib import Path
 from rich.markup import escape as _escape
 
 from agent.i18n import t
-from agent.think_scrubber import THINK_CLOSE_TAGS, THINK_OPEN_TAGS
+from agent.think_scrubber import THINK_CLOSE_TAGS, THINK_OPEN_TAGS, ascii_lower
 from hermes_cli.cli_stream_output import worker_output
 
 # Model-generated reasoning tags: suppressed during streaming (they'd display as raw XML;
@@ -423,10 +423,10 @@ class CLIStreamMixin:
             self._stream_last_was_newline = True
 
         if not getattr(self, "_in_reasoning_block", False):
-            # Lowercased view catches mixed-case variants (<Think>, <THINKING>, …).
-            prefilt_lower = self._stream_prefilt.lower()
+            # ASCII-only folding preserves 1:1 offsets for Unicode text (e.g. 'İ').
+            prefilt_lower = ascii_lower(self._stream_prefilt)
             for tag in _OPEN_TAGS:
-                tag_lower = tag.lower()
+                tag_lower = ascii_lower(tag)
                 search_start = 0
                 while True:
                     idx = prefilt_lower.find(tag_lower, search_start)
@@ -452,7 +452,7 @@ class CLIStreamMixin:
                 # Hold back a possible partial open tag at the end (case-insensitive).
                 safe = self._stream_prefilt
                 for tag in _OPEN_TAGS:
-                    tag_lower = tag.lower()
+                    tag_lower = ascii_lower(tag)
                     for i in range(1, len(tag)):
                         if prefilt_lower.endswith(tag_lower[:i]):
                             safe = self._stream_prefilt[:-i]
@@ -466,9 +466,9 @@ class CLIStreamMixin:
         # Inside a reasoning block — look for a close tag; keep accumulating because close tags
         # can arrive split across tokens ("</REASONING_SCRATCH" + "PAD>...").
         if getattr(self, "_in_reasoning_block", False):
-            prefilt_lower = self._stream_prefilt.lower()
+            prefilt_lower = ascii_lower(self._stream_prefilt)
             for tag in _CLOSE_TAGS:
-                idx = prefilt_lower.find(tag.lower())
+                idx = prefilt_lower.find(ascii_lower(tag))
                 if idx != -1:
                     self._in_reasoning_block = False
                     if self.show_reasoning:

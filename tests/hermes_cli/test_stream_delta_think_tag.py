@@ -112,6 +112,20 @@ class TestRealReasoningBlock:
         assert full == "Visible answer"
         assert "hidden reasoning" not in full
 
+    def test_expanding_unicode_preserves_tag_offsets(self):
+        """Characters whose str.lower() expands length (e.g. 'İ') must not leak tags or corrupt slices."""
+        cli = _make_cli_stub()
+        cli._stream_delta("İstanbul\n<think>İ secret</think>Visible")
+        assert not cli._in_reasoning_block
+        assert "".join(cli._emitted) == "İstanbul\nVisible"
+
+        cli_show = _make_cli_stub()
+        cli_show.show_reasoning = True
+        cli_show._stream_delta("İ\n<THINK>İİİ secret</THINK>Visible")
+        assert not cli_show._in_reasoning_block
+        assert "".join(cli_show._emitted) == "İ\nVisible"
+        assert "".join(cli_show._reasoning_emitted) == "İİİ secret"
+
 
 class TestFlushRecovery:
     """_flush_stream should recover content from false-positive reasoning blocks."""

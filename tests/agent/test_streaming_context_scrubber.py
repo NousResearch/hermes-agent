@@ -100,6 +100,28 @@ class TestStreamingContextScrubberCaseInsensitivity:
         assert out == "visible"
         assert "secret" not in out
 
+    def test_expanding_unicode_preserves_memory_context_offsets(self):
+        """Characters whose str.lower() expands length (e.g. 'İ') must not shift tag indices."""
+        s = StreamingContextScrubber()
+        out = s.feed("İstanbul\n<memory-context>\nsecret\n</memory-context>Visible") + s.flush()
+        assert out == "İstanbul\nVisible"
+
+        s2 = StreamingContextScrubber()
+        out2 = (
+            s2.feed("<memory-context>\n")
+            + s2.feed("İİİ İstanbul</MEMORY-CONTEXT>Visible")
+            + s2.flush()
+        )
+        assert out2 == "Visible"
+
+        s3 = StreamingContextScrubber()
+        out3 = (
+            s3.feed("İ\n<MEMORY")
+            + s3.feed("-CONTEXT>\nİ secret\n</MEMORY-CONTEXT>Visible")
+            + s3.flush()
+        )
+        assert out3 == "İ\nVisible"
+
 
 class TestSanitizeContextUnchanged:
     """Smoke test that the one-shot sanitize_context still works for whole strings."""

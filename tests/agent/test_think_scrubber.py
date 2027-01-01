@@ -191,3 +191,64 @@ class TestNamespacedReasoningTags:
 
         out = strip_think_blocks(None, "a <mm:think>hidden</mm:think> b. Report.</mm:think>Fixed.\n<mm:think>open")
         assert out == "a  b. Report.Fixed."
+
+
+class TestUnicodeCaseFoldingOffsets:
+    """Characters whose str.lower() expands length (e.g. 'İ' U+0130 -> 'i\\u0307')
+    must never shift tag offsets or corrupt visible/hidden slices."""
+
+    def test_turkish_capital_i_inside_block_preserves_following_visible_text(self) -> None:
+        s = StreamingThinkScrubber()
+        assert _drive(s, ["<think>", "İstanbul</think>Visible"]) == "Visible"
+        assert s.last_hidden == "İstanbul"
+
+    def test_multiple_expanding_unicode_chars_inside_block(self) -> None:
+        s = StreamingThinkScrubber()
+        assert s.feed("<think>") == ""
+        assert s.feed("İİİ İstanbul</THINK>Visible") == "Visible"
+        assert s.last_hidden == "İİİ İstanbul"
+        assert s.flush() == ""
+
+    def test_expanding_unicode_prefix_before_closed_pair(self) -> None:
+        s = StreamingThinkScrubber()
+        assert s.feed("İ<think>secret</think>Visible") == "İVisible"
+        assert s.last_hidden == "secret"
+        assert s.flush() == ""
+
+        s2 = StreamingThinkScrubber()
+        assert _drive(s2, ["İstanbul <think>İ secret</think>Visible"]) == "İstanbul Visible"
+
+        s3 = StreamingThinkScrubber()
+        assert _drive(s3, ["İİİ<think>secret</think>world"]) == "İİİworld"
+
+        s4 = StreamingThinkScrubber()
+        assert _drive(s4, ["İ<REASONING_SCRATCHPAD>İ</REASONING_SCRATCHPAD>done"]) == "İdone"
+
+        s5 = StreamingThinkScrubber()
+        assert _drive(s5, ["İ<思考>İstanbul</思考>答案"]) == "İ答案"
+
+        s6 = StreamingThinkScrubber()
+        assert _drive(s6, ["İ<MM:THINK>İstanbul</MM:THINK>ok"]) == "İok"
+
+    def test_expanding_unicode_before_boundary_open_tag(self) -> None:
+        s = StreamingThinkScrubber()
+        assert _drive(s, ["İ\n<think>secret", "</think>Visible"]) == "İ\nVisible"
+
+    def test_expanding_unicode_before_orphan_close_tag(self) -> None:
+        s = StreamingThinkScrubber()
+        assert _drive(s, ["İstanbul</think>Visible"]) == "İstanbulVisible"
+        s2 = StreamingThinkScrubber()
+        assert _drive(s2, ["İstanbul</THINK>   Visible"]) == "İstanbulVisible"
+
+    def test_expanding_unicode_with_partial_tag_split_across_deltas(self) -> None:
+        s = StreamingThinkScrubber()
+        assert _drive(s, ["İ<", "think>İstanbul</think>Visible"]) == "İVisible"
+        s2 = StreamingThinkScrubber()
+        assert _drive(s2, ["<think>İstanbul<", "/think>Visible"]) == "Visible"
+
+    def test_char_by_char_with_expanding_unicode(self) -> None:
+        s = StreamingThinkScrubber()
+        text = "İstanbul\n<think>İstanbul</think>Visible"
+        assert _drive(s, list(text)) == "İstanbul\nVisible"
+        s2 = StreamingThinkScrubber()
+        assert _drive(s2, ["İstanbul<think>İstanbul</think>Visible"]) == "İstanbulVisible"

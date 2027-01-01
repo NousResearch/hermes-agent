@@ -949,6 +949,19 @@ class TestFilterAndAccumulate:
         c._flush_think_buffer()
         assert c._accumulated == "<thi"
 
+    def test_expanding_unicode_preserves_think_tag_offsets(self):
+        """Characters whose str.lower() expands length (e.g. 'İ') must not leak tags or eat prose."""
+        c = _make_consumer()
+        c._filter_and_accumulate("İstanbul\n<think>İ secret</think>Visible")
+        c._flush_think_buffer()
+        assert c._accumulated == "İstanbul\nVisible"
+
+        c2 = _make_consumer()
+        c2._filter_and_accumulate("İ\n<THINK>İİİ secret")
+        c2._filter_and_accumulate("</THINK>Visible")
+        c2._flush_think_buffer()
+        assert c2._accumulated == "İ\nVisible"
+
 
 class TestFilterAndAccumulateIntegration:
     """Integration: verify think blocks don't leak through the full run() path."""

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 
-from agent.think_scrubber import THINK_CLOSE_TAGS, THINK_OPEN_TAGS
+from agent.think_scrubber import THINK_CLOSE_TAGS, THINK_OPEN_TAGS, ascii_lower
 from agent.think_scrubber import StreamingThinkScrubber as _Scrubber
 
 logger = logging.getLogger("gateway.stream_consumer")
@@ -39,7 +39,7 @@ class StreamThinkFilterMixin:
         """(index, length) of the earliest block-boundary opening tag, or (-1, 0)."""
         best_idx, best_len = -1, 0
         for tag in self._OPEN_THINK_TAGS:
-            tag_lower = tag.lower()
+            tag_lower = ascii_lower(tag)
             search_start = 0
             while (idx := lower_buf.find(tag_lower, search_start)) != -1:
                 if self._at_block_boundary(buf, idx):
@@ -59,8 +59,8 @@ class StreamThinkFilterMixin:
         self._think_buffer = ""
 
         while buf:
-            # Case-insensitive: models emit <Think>, <THINKING>, …
-            lower_buf = buf.lower()
+            # Case-insensitive ASCII folding preserves 1:1 offsets for Unicode text (e.g. 'İ').
+            lower_buf = ascii_lower(buf)
             if self._in_think_block:
                 best_idx, best_len = _Scrubber._find_first_tag(buf, self._CLOSE_THINK_TAGS)
                 if best_len:

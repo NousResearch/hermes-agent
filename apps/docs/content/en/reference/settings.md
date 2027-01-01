@@ -407,6 +407,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `computer_use.capability_manifest` | empty |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 | `computer_use.capture_after_mode` | `"som"` |  |  | [Advanced settings](./advanced-settings.md) |
 | `computer_use.cua_telemetry` | `false` |  |  | [Computer Use](../user-guide/features/computer-use.md) |
+| `computer_use.foreground` | `"allow"` |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 | `computer_use.max_image_dimension` | `1456` |  |  | [Advanced settings](./advanced-settings.md) |
 | `computer_use.native_wayland` | `false` |  |  | [Computer Use](../user-guide/features/computer-use.md) |
 | `computer_use.no_overlay` | unset |  |  | [Computer Use](../user-guide/features/computer-use.md) |

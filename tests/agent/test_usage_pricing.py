@@ -204,6 +204,50 @@ def test_deepseek_deprecated_aliases_price_as_flash():
 
 
 
+def test_custom_named_deepseek_provider_prices_from_official_snapshot():
+    """A renamed paid DeepSeek provider (custom provider block on api.deepseek.com)
+    must resolve to the DeepSeek official-snapshot route — otherwise worker
+    sessions on that name record tokens with cost_status=unknown and $0 cost."""
+    flash = get_pricing_entry("deepseek-flash", provider="deepseek")
+    assert flash is not None
+    for name in ("deepseek-paid", "deepseek-local"):
+        route = resolve_billing_route(
+            "deepseek-flash", provider=name, base_url="https://api.deepseek.com/v1"
+        )
+        assert route.provider == "deepseek", name
+        assert route.billing_mode == "official_docs_snapshot", name
+        entry = get_pricing_entry(
+            "deepseek-flash", provider=name, base_url="https://api.deepseek.com/v1"
+        )
+        assert entry is not None, name
+        assert entry.input_cost_per_million == flash.input_cost_per_million, name
+        assert entry.output_cost_per_million == flash.output_cost_per_million, name
+        assert entry.cache_read_cost_per_million == flash.cache_read_cost_per_million, name
+
+
+def test_deepseek_alias_without_base_url_prices_but_self_hosted_does_not():
+    """Legacy `deepseek-*` provider names carry no base_url once removed from config;
+    they still mean the DeepSeek first-party API (backups: deepseek-local ->
+    https://api.deepseek.com/v1). A non-DeepSeek host under an alias name must NOT
+    be priced at DeepSeek's rates."""
+    flash = get_pricing_entry("deepseek-flash", provider="deepseek")
+    assert flash is not None
+    route = resolve_billing_route("deepseek-flash", provider="deepseek-local", base_url=None)
+    assert route.provider == "deepseek"
+    assert route.billing_mode == "official_docs_snapshot"
+    entry = get_pricing_entry("deepseek-flash", provider="deepseek-local", base_url=None)
+    assert entry is not None
+    assert entry.input_cost_per_million == flash.input_cost_per_million
+    assert entry.output_cost_per_million == flash.output_cost_per_million
+    self_hosted = resolve_billing_route(
+        "deepseek-flash", provider="deepseek-custom", base_url="http://127.0.0.1:8000/v1"
+    )
+    assert self_hosted.billing_mode == "unknown"
+    assert get_pricing_entry(
+        "deepseek-flash", provider="deepseek-custom", base_url="http://127.0.0.1:8000/v1"
+    ) is None
+
+
 def test_bedrock_claude_rows_all_carry_cache_pricing():
     """Invariant: every Bedrock Claude pricing row must carry cache-read AND
     cache-write rates, otherwise a cached session prices as ``unknown``.

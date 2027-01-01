@@ -604,7 +604,7 @@ Send a message while the agent is working to correct the active turn:
 - **Model generation restarts with context** — reasoning already shown and visible partial text are retained as an ordinary assistant checkpoint
 - **Completed work stays available** — prior tool calls and results remain in the turn
 - **Running tools finish safely** — the correction is applied at the next tool-result boundary instead of killing the tool
-- **`/stop` remains a hard stop** — use it to cancel the active turn and foreground work
+- **`/stop` remains a hard stop** — use it to cancel the active turn and foreground work. A message you sent just before `/stop` that Hermes was still collecting is dropped with it; anything you send after `/stop` runs as a new message
 
 ### Queue vs interrupt vs steer (busy-input mode)
 

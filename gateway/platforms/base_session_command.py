@@ -5,10 +5,16 @@ The adapter cancels the session's task only on the runner's verdict: its stop/re
 past admission and slash access and mark the event (``MessageEvent.accept_interrupt``). A refused
 sender in a shared session must not abort another user's turn or drop their held input (#136759).
 An adapter with no authorization check registered has no verdict to wait for and always cancels.
+
+Also keeps slash commands out of the shared text batch (``_enqueue_text_event``), on every adapter.
 """
 import asyncio
+import copy
 import logging
 import weakref
+
+from gateway.platforms.event import shared_sender_suffix, text_batch_slot
+from hermes_cli.commands import is_interrupt_then_dispatch
 
 logger = logging.getLogger(__name__)
 
@@ -82,3 +88,64 @@ async def _restore_after_refused_command(adapter, session_key, command_guard, cu
         await adapter._flush_text_debounce_now(session_key)
         return
     await adapter._drain_pending_after_session_command(session_key, command_guard)
+
+
+def dispatch_command_without_batching(adapter, event) -> bool:
+    """True when *event* is a slash command, which runs at once as its own event: joined behind earlier
+    text it would lose its leading slash and never run, and joined ahead of later text it would swallow
+    it (#162716). Text already held keeps its own timer. A command as long as ``_COMMAND_PASTE_LEN`` may
+    be the first piece of a longer paste, so it opens a batch of its own for the pieces that follow."""
+    if not event.get_command():
+        return False
+    if len(event.text or "") >= (adapter._COMMAND_PASTE_LEN or adapter._SPLIT_THRESHOLD):
+        _close_text_batch(adapter, event)
+        return False
+    close_text_batch_at_stop(adapter, event)
+    task = asyncio.create_task(adapter._dispatch_text_batch(event))
+    background = adapter.__dict__.setdefault("_background_tasks", set())
+    background.add(task)
+    task.add_done_callback(background.discard)
+    return True
+
+
+def close_text_batch_at_stop(adapter, event) -> None:
+    """``/stop``, ``/new`` or ``/reset`` arrived: text its sender sends from now on starts a new batch, so
+    an accepted command can drop what came before it and keep what comes after. Drops nothing itself."""
+    if is_interrupt_then_dispatch(event.get_command()):
+        _close_text_batch(adapter, event)
+
+
+def _close_text_batch(adapter, event) -> None:
+    """Move the sender's held text to a slot no later text can join, under a fresh flush timer."""
+    pending, tasks = adapter._pending_text_batches, adapter._pending_text_batch_tasks
+    if not pending:
+        return
+    key = text_batch_slot(pending, adapter._text_batch_key(copy.copy(event)), event)
+    held = pending.get(key)
+    if held is None or held._received_at > event._received_at:
+        return
+    _take_text_batch(adapter, key)
+    closed = (key if isinstance(key, str) else key[0], f"{shared_sender_suffix(event)}:before:{event._received_at}")
+    pending[closed] = held
+    tasks[closed] = asyncio.create_task(adapter._flush_text_batch(closed))
+
+
+def drop_text_sent_before(adapter, event) -> None:
+    """An accepted ``/stop``, ``/new`` or ``/reset`` drops its own sender's text still waiting for its quiet
+    period, so it never becomes a turn after the command. Other members' text and later text stay."""
+    if not getattr(adapter, "_pending_text_batches", None):
+        return
+    key, sender = adapter._text_batch_key(copy.copy(event)), shared_sender_suffix(event)
+    for slot, held in list(adapter._pending_text_batches.items()):
+        if ((slot if isinstance(slot, str) else slot[0]) == key and shared_sender_suffix(held) == sender
+                and held._received_at <= event._received_at):
+            _take_text_batch(adapter, slot)
+            logger.info("[%s] Dropped held text (%d chars) sent before /%s", adapter.name,
+                        len(held.text or ""), event.get_command())
+
+
+def _take_text_batch(adapter, slot) -> None:
+    adapter._pending_text_batches.pop(slot, None)
+    task = adapter._pending_text_batch_tasks.pop(slot, None)
+    if task is not None and not task.done():
+        task.cancel()

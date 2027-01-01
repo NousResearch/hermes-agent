@@ -88,3 +88,40 @@ def test_a_lone_surrogate_never_enters_history(content):
     """Literal text can carry half a surrogate pair from an outside source, which no UTF-8 request can encode."""
     message = make_tool_result_message("discord", content, "call-1")
     json.dumps(message["content"], ensure_ascii=False).encode("utf-8")
+
+
+def test_memory_rejection_keeps_text_literal():
+    from tools.memory_tool import MemoryStore, memory_tool
+
+    _assert_literal(memory_tool(action="add", target=_TEXT, content="x", store=MemoryStore()))
+
+
+def test_refused_tool_search_keeps_queries_literal():
+    from tools.deferral import dispatch_tool_search
+    from tools.managed_gateway_identity import CallRef
+
+    for i in range(8):
+        result = dispatch_tool_search({"queries": [f"{_TEXT}{i}"]}, current_tool_defs=[],
+                                      call=CallRef(turn_id="non-ascii-turn"))
+    assert json.loads(result)["results"][0]["refused"]
+    _assert_literal(result)
+
+
+def test_context_engine_error_keeps_text_literal():
+    from types import SimpleNamespace
+
+    from agent.tool_executor import _resolve_sequential_dispatch, _ToolCallRef
+
+    agent = SimpleNamespace(
+        _context_engine_tool_names={"probe"}, context_compressor=SimpleNamespace(), quiet_mode=False,
+        _should_emit_quiet_tool_messages=lambda: False, _should_start_quiet_spinner=lambda: False)
+    dispatch = _resolve_sequential_dispatch(agent, _ToolCallRef("probe", {}, "task", "c1", []), [])
+    _assert_literal(dispatch.error_result(ValueError(_TEXT)))
+
+
+def test_screenshot_captions_are_masked_like_other_desktop_text():
+    secret = "ghp_" + "Ab3dE6gH9jK2mN5pQ8sT" * 2
+    content = {"_multimodal": True, "content": [{"type": "text", "text": f"window {secret}"}],
+               "text_summary": f"window {secret}"}
+    message = make_tool_result_message("computer_use", content, "call-1")
+    assert secret not in json.dumps(message["content"])

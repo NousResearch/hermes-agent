@@ -257,3 +257,13 @@ def test_paging_while_rows_move(backend, scope_a, seed):
     assert {f"c{n:02}" for n in range(24)} - touched <= set(served)
     _catch_up(store, query, held, mark, limit=7)
     assert _shape(held) == _shape(_truth(store, query))
+
+
+def test_inclusive_bound_keeps_the_row_at_the_key(backend, scope_a):
+    store = backend.open(scope_a)
+    for n in range(4):
+        _chat(store, f"c{n}", n, pinned=n == 0 or None)
+    keys = store.sessions.list_sessions_page(RECENT, limit=None).keys
+    page = store.sessions.list_sessions_page(RECENT, limit=None, after=keys[1], inclusive=True)
+    assert _ids(page.entries) == ["c2", "c1"] and page.pinned == ()
+    assert _ids(store.sessions.list_sessions_page(RECENT, limit=None, after=keys[1]).entries) == ["c1"]

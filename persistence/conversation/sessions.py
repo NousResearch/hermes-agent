@@ -1390,10 +1390,11 @@ class SessionRepository(Protocol):
         *,
         limit: Optional[int],
         after: Optional[SessionListKey] = None,
+        inclusive: bool = False,
         count: bool = False,
         compact_rows: bool = False,
     ) -> SessionListPage:
-        """The ``limit`` rows of ``list_sessions`` strictly after the key ``after`` (from the top when None), with their keys. With ``include_pinned`` the first page carries the pins it missed and every later page leaves pinned rows out. ``count`` fills ``total`` in the same pass. ``ValueError`` for a query :func:`check_paged_query` refuses or ``limit < 1``."""
+        """The ``limit`` rows of ``list_sessions`` strictly after the key ``after`` (from the top when None; ``inclusive`` keeps the row at ``after`` itself), with their keys. With ``include_pinned`` the first page carries the pins it missed and every later page leaves pinned rows out. ``count`` fills ``total`` in the same pass. ``ValueError`` for a query :func:`check_paged_query` refuses or ``limit < 1``."""
         ...
 
     def session_change_mark(self) -> Optional[SessionChangeMark]:

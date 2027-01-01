@@ -1,89 +1,29 @@
 """Cursor paging and change reads on the session list routes."""
 
-import base64
-import hashlib
-import json
 import os
 import shutil
 import sqlite3
-import time
-from contextlib import contextmanager
 
 import pytest
 from starlette.testclient import TestClient
 
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
-from persistence_assembly import close_stores_under, open_persistence, open_store_admin, profile_scope
+from persistence_assembly import close_stores_under, open_store_admin
 from tests.fixtures.storage_seed import seed_admission, seed_session
-
-T = time.time() + 1000
-ONE, MANY, SIDE = "/api/sessions", "/api/profiles/sessions", "/api/profiles/sessions/sidebar"
-CHANGES = {ONE: "/api/sessions/changes", MANY: MANY}
+from tests.fixtures.session_list_cursor import (
+    CHANGES, MANY, ONE, SIDE, T, chat, fill, forge, get, ids, make_client, make_failing, make_homes, opened, store, walk,
+)
 
 
 @pytest.fixture
 def homes(monkeypatch, _isolate_hermes_home):
-    from hermes_cli import profiles
-    from hermes_cli.web_routers import profiles as routes
-    from hermes_constants import get_hermes_home
-
-    root = get_hermes_home()
-    found = {"default": root, "worker": root / "profiles" / "worker"}
-    for home in found.values():
-        home.mkdir(parents=True, exist_ok=True)
-        (home / "config.yaml").write_text("{}\n", encoding="utf-8")
-    monkeypatch.setattr(profiles, "_get_default_hermes_home", lambda: root)
-    monkeypatch.setattr(profiles, "_get_profiles_root", lambda: root / "profiles")
-    monkeypatch.setattr(routes, "_SIDEBAR_CACHE_TTL_SECONDS", 0.0)
-    routes._sidebar_profile_cache_clear()
-    return found
+    return make_homes(monkeypatch)
 
 
 @pytest.fixture
 def client(homes):
-    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
-    http = TestClient(app)
-    http.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
-    return http
-
-
-@contextmanager
-def store(home):
-    with open_persistence(profile_scope(home=home)) as handle:
-        yield handle
-
-
-def chat(s, sid, at, source="cli", **kw):
-    seed_session(s, sid, source, **kw)
-    s.messages.append(sid, NewMessage(role="user", content=f"hello {sid}", timestamp=T + at))
-
-
-def fill(home, prefix="c", n=12, step=1, start=0):
-    with store(home) as s:
-        for i in range(n):
-            chat(s, f"{prefix}{i:02}", start + i * step)
-
-
-def get(client, path, **params):
-    reply = client.get(path, params=params)
-    assert reply.status_code == 200, reply.text
-    return reply.json()
-
-
-def ids(rows):
-    return [r["id"] for r in rows]
-
-
-def walk(client, path, limit=3, **params):
-    params = {"order": "recent", "limit": limit, **params}
-    first = page = get(client, path, cursor_paging=1, **params)
-    rows = list(page["sessions"])
-    while page["next_cursor"]:
-        page = get(client, path, before_cursor=page["next_cursor"], **params)
-        assert "changes_token" not in page and page["total"] == first["total"]
-        rows += page["sessions"]
-    return first, rows
+    return make_client()
 
 
 def catch_up(client, path, token, **params):
@@ -99,16 +39,6 @@ def catch_up(client, path, token, **params):
         token = body["next_token"]
         if not body["has_more"]:
             return changed, gone, token
-
-
-def forge(payload):
-    body = base64.urlsafe_b64encode(json.dumps(payload).encode()).rstrip(b"=").decode()
-    return f"{body}.{hashlib.blake2b(body.encode(), digest_size=6).hexdigest()}"
-
-
-def opened(token):
-    body = token.split(".")[0]
-    return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
 
 
 @pytest.mark.parametrize("path", [ONE, MANY])
@@ -282,15 +212,7 @@ def test_later_pages_do_not_count_and_idle_changes_read_no_sessions(client, home
 
 @pytest.fixture
 def failing(monkeypatch):
-    from hermes_cli.web_routers import profiles as routes
-    down, real = set(), routes._open_session_db_at_path
-
-    def opener(db_path, **kw):
-        if db_path.parent in down:
-            raise sqlite3.OperationalError("disk I/O error")
-        return real(db_path, **kw)
-    monkeypatch.setattr(routes, "_open_session_db_at_path", opener)
-    return down
+    return make_failing(monkeypatch)
 
 
 def test_profiles_merge_and_a_failed_one_keeps_its_place(client, homes, failing):
@@ -470,6 +392,58 @@ def test_sort_keys_place_every_row(client, homes):
         chat(s, "newer", 60)
     body = get(client, CHANGES[ONE], since=token, with_totals=1, sort_keys=1)
     assert body["total"] == 7 and body["sort_keys"][0][2] == "newer"
+
+
+def test_changes_keep_the_single_list_order(client, homes):
+    fill(homes["default"], n=2)
+    first = get(client, ONE, cursor_paging=1, sort_keys=1)
+    with store(homes["default"]) as s:
+        s.messages.append("c00", NewMessage(role="user", content="new", timestamp=T + 60))
+    delta = get(client, CHANGES[ONE], since=first["changes_token"], sort_keys=1)
+    fresh = get(client, ONE, cursor_paging=1, sort_keys=1)
+    assert ids(delta["sessions"]) == ["c00"]
+    assert delta["sort_keys"] == [fresh["sort_keys"][ids(fresh["sessions"]).index("c00")]]
+
+
+def test_profiles_with_identical_imports(client, homes):
+    for home in homes.values():
+        with store(home) as s:
+            assert s.maintenance.import_sessions([{
+                "id": "same", "source": "cli", "started_at": 1_780_000_000.0,
+                "messages": [{"role": "user", "content": "x", "timestamp": 1_780_000_050.0}]}]).ok
+    first, rows = walk(client, MANY, limit=1)
+    assert first["total"] == 2
+    assert [row["profile"] for row in rows] == ["worker", "default"]
+
+
+def test_search_removes_the_old_id_after_compression(client, homes):
+    with store(homes["default"]) as s:
+        chat(s, "old", 1)
+    first = get(client, MANY, cursor_paging=1, search="hello")
+    assert ids(first["sessions"]) == ["old"]
+    with store(homes["default"]) as s:
+        s.lineage.publish_compression_child(
+            "old", NewSession(session_id="next", source="cli", parent_session_id="old"),
+            [NewMessage(role="user", content="summary", timestamp=T + 60)], require_compression_lease=False)
+    delta = get(client, MANY, search="hello", since=first["changes_token"])
+    assert get(client, MANY, cursor_paging=1, search="hello")["sessions"] == delta["sessions"] == []
+    assert "old" in delta["deleted_ids"]
+
+
+def test_sidebar_change_total_includes_quiet_profiles(client, homes):
+    for name, home in homes.items():
+        with store(home) as s:
+            chat(s, name, 1, "telegram")
+    first = get(client, SIDE, cursor_paging=1, messaging_sources="telegram")
+    with store(homes["default"]) as s:
+        s.sessions.set_title("default", "changed")
+    delta = get(client, SIDE, since=first["changes_token"], messaging_sources="telegram")
+    assert delta["messaging"]["profile_totals"] == {"default": 1}
+    assert delta["messaging"]["total"] == first["messaging"]["total"] == 2
+    with store(homes["worker"]) as s:
+        chat(s, "more", 3, "telegram")
+    delta = get(client, SIDE, since=delta["next_token"], messaging_sources="telegram")
+    assert delta["messaging"]["total"] == 3
 
 
 def test_changes_need_auth(client, homes):

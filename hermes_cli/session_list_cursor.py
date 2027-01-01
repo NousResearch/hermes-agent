@@ -153,7 +153,7 @@ class ListFilters:
                        self.cwd_prefix, self.include_internal, *extra])
 
     def changes_fingerprint(self, *extra: Any) -> str:
-        """A token's scope: the order a list was read in does not change what belongs to it."""
+        """A token's scope. The order a list was read in does not change what belongs to it; tokens carry it."""
         return replace(self, order="").fingerprint(*extra)
 
     def query(self, home, *, searching: bool = False) -> SessionQuery:
@@ -206,14 +206,27 @@ def one_cursor(token: Optional[str], filters: ListFilters, profile: str) -> Opti
     return cursor
 
 
+def order_out(order: str) -> dict[str, Any]:
+    """The order a token's list was read in, so its changes come back in that order and with those keys."""
+    return {"o": "created"} if order == "created" else {}
+
+
+def order_in(payload: dict) -> str:
+    return _need(payload.get("o", "recent") in ("recent", "created"), payload.get("o", "recent"))
+
+
+OneMark = tuple[str, SessionChangeMark, str]
+
+
 def one_token(mark: Optional[SessionChangeMark], filters: ListFilters, profile: str, query: SessionQuery) -> Optional[str]:
     if mark is None:
         return None
-    return encode("t1", {"f": filters.changes_fingerprint(profile, query.include_subagents), "m": mark_out(mark)})
+    return encode("t1", {"f": filters.changes_fingerprint(profile, query.include_subagents), "m": mark_out(mark),
+                         **order_out(filters.order)})
 
 
-def one_mark(token: str) -> tuple[str, SessionChangeMark]:
-    return decode("t1", token, lambda p: (as_digest(p["f"]), mark_in(p["m"])), "since")
+def one_mark(token: str) -> OneMark:
+    return decode("t1", token, lambda p: (as_digest(p["f"]), mark_in(p["m"]), order_in(p)), "since")
 
 
 def count_of(store, query: SessionQuery) -> int:
@@ -230,11 +243,12 @@ def keyed(keys, wanted: bool) -> dict[str, Any]:
     return {"sort_keys": [key_out(k) for k in keys]} if wanted else {}
 
 
-def one_changes(store, filters: ListFilters, profile: str, home, limit: int, since: tuple[str, SessionChangeMark],
+def one_changes(store, filters: ListFilters, profile: str, home, limit: int, since: OneMark,
                 full: bool, keys: bool = False, totals: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The reply of ``/api/sessions/changes`` and its rows, still to be stamped."""
+    scope, mark, order = since
+    filters = replace(filters, order=order)
     query = filters.query(home)
-    scope, mark = since
     if scope != filters.changes_fingerprint(profile, query.include_subagents):
         return reset_body(), []
     changes = store.sessions.session_list_changes(query, mark, limit=limit, compact_rows=not full)

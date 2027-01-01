@@ -21,7 +21,7 @@ LISTING_MARKERS = frozenset({"_branched_from", "_delegate_from", "_reset_from", 
 def journal_listing_change(conn, session_id: str) -> None:
     """Bump the list revision and journal *session_id* under it, as the triggers do."""
     conn.execute("INSERT INTO state_meta(key, value) VALUES (?, 1) "
-                 "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1", (SESSIONS_LIST_REVISION_KEY,))
+                 "ON CONFLICT(key) DO UPDATE SET value = COALESCE(CAST(value AS INTEGER), 0) + 1", (SESSIONS_LIST_REVISION_KEY,))
     revision = conn.execute("SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = ?",
                             (SESSIONS_LIST_REVISION_KEY,)).fetchone()[0]
     conn.execute(f"INSERT OR REPLACE INTO {SESSION_CHANGE_JOURNAL}(revision, session_id) VALUES (?, ?)",

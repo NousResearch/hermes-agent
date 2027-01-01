@@ -148,7 +148,7 @@ def _hydrate(holder, scope: _Scope, keys: list[Key], compact: bool) -> list[tupl
 
 
 def list_page(holder, query: SessionQuery, limit: Optional[int], after: Optional[SessionListKey], count: bool,
-              compact: bool):
+              compact: bool, inclusive: bool = False):
     """``(rows, pins, has_more, total)``, rows and pins as ``(key, row)`` pairs."""
     holder.flush_for_read()
     scope = _scope(holder, query)
@@ -156,7 +156,7 @@ def list_page(holder, query: SessionQuery, limit: Optional[int], after: Optional
     if after is not None:
         if scope.include_pinned:
             where += " AND COALESCE(s.pinned, 0) = 0"
-        cut = "WHERE (k, st, id) < (?, ?, ?)"
+        cut = f"WHERE (k, st, id) {'<=' if inclusive else '<'} (?, ?, ?)"
         params += [after.recency, after.started_at, after.root_id]
     bound = -1 if limit is None else limit + 1
     in_pass = count and after is None

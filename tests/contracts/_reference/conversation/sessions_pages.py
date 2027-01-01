@@ -58,7 +58,7 @@ class SessionPagesMixin(SessionListingMixin):
                 tuple(key for key, _ in keyed))
 
     def list_sessions_page(self, query: SessionQuery, *, limit: Optional[int], after: Optional[SessionListKey] = None,
-                           count: bool = False, compact_rows: bool = False) -> SessionListPage:
+                           inclusive: bool = False, count: bool = False, compact_rows: bool = False) -> SessionListPage:
         check_paged_query(query)
         if limit is not None and limit < 1:
             raise ValueError(f"list_sessions_page needs limit >= 1, got {limit}")
@@ -68,7 +68,7 @@ class SessionPagesMixin(SessionListingMixin):
         rows, pins = self._page_rows(scope, table, query, superseded)
         keyed = self._keyed(scope, table, rows, query)
         if after is not None:
-            keyed = [(k, sid) for k, sid in keyed if k < after and not (query.include_pinned and rows[sid]["pinned"])]
+            keyed = [(k, sid) for k, sid in keyed if (k <= after if inclusive else k < after) and not (query.include_pinned and rows[sid]["pinned"])]
             pins = {}
         more = limit is not None and len(keyed) > limit
         keyed = keyed[:limit] if more else keyed

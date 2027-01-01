@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
 from fastapi import HTTPException
@@ -16,7 +16,7 @@ from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_sessions import _session_count
 from persistence.conversation.sessions import SessionChangeMark, SessionListKey, SessionQuery
 
-_DONE, _TOP, _SHARED = 0, 1, 2
+_TOP, _SHARED, _AT_SHARED = 1, 2, 3
 _SLICES = ("recents", "cron", "messaging")
 
 
@@ -32,10 +32,12 @@ class _Place:
     """Where one profile stands in a walk."""
 
     after: Optional[SessionListKey] = None
-    done: bool = False
+    done: bool = False  # no rows left as of this page
     total: Optional[int] = None
     #: Pins were never sent for this profile: its first read failed.
     fresh: bool = False
+    #: Resume at ``after`` itself: another profile's row with the same key ended the page.
+    tied: bool = False
 
 
 @dataclass
@@ -50,10 +52,14 @@ def _place_in(value: Any, shared: Optional[SessionListKey]) -> _Place:
     pos, total = as_list(value, 2)
     count = None if total is None else as_int(total)
     if isinstance(pos, list):
+        if len(pos) == 4 and as_int(pos[3]) == _AT_SHARED:
+            return _Place(codec.key_in(pos[:3]), False, count, tied=True)
         return _Place(codec.key_in(pos), False, count)
-    if type(pos) is not int or pos not in (_DONE, _TOP, _SHARED) or (pos == _SHARED and shared is None):
+    if type(pos) is not int or pos not in (_TOP, _SHARED, _AT_SHARED) or (
+            pos in (_SHARED, _AT_SHARED) and shared is None):
         raise BadToken
-    return _Place(shared if pos == _SHARED else None, pos == _DONE, count, pos == _TOP)
+    return _Place(shared if pos in (_SHARED, _AT_SHARED) else None, False, count, pos == _TOP,
+                  pos == _AT_SHARED)
 
 
 def _walk_in(payload: dict) -> _Walk:
@@ -64,11 +70,11 @@ def _walk_in(payload: dict) -> _Walk:
 
 def _walk_out(scope: str, shared: Optional[SessionListKey], places: dict[str, _Place], part: str = "") -> str:
     def pos(place: _Place):
-        if place.done:
-            return _DONE
         if place.after is None:
             return _TOP
-        return _SHARED if place.after == shared else codec.key_out(place.after)
+        if place.after == shared:
+            return _AT_SHARED if place.tied else _SHARED
+        return [*codec.key_out(place.after), *([_AT_SHARED] if place.tied else [])]
     body = {"f": scope, "g": None if shared is None else codec.key_out(shared),
             "p": {name: [pos(p), p.total] for name, p in places.items()}}
     return codec.encode("cn", {**body, "s": part} if part else body)
@@ -77,7 +83,7 @@ def _walk_out(scope: str, shared: Optional[SessionListKey], places: dict[str, _P
 def _read_walk(token: str, scope: str, narrow: bool = False) -> _Walk:
     walk = codec.decode("cn", token, _walk_in, "before_cursor")
     if narrow:
-        return _Walk(scope, walk.shared, {n: _Place(p.after, p.done) for n, p in walk.places.items()}, walk.part)
+        return _Walk(scope, walk.shared, {n: _Place(p.after, tied=p.tied) for n, p in walk.places.items()}, walk.part)
     if walk.scope != scope:
         raise codec.other_list()
     return walk
@@ -90,28 +96,31 @@ class _Seen:
     mark: Optional[SessionChangeMark]
     subagents: bool = False
     unread: bool = False  # the profile failed before any mark was taken
+    total: Optional[int] = None  # the sidebar's messaging count of this profile
 
 
 def _seen_out(seen: _Seen) -> Any:
     if seen.unread:
         return 1
-    return 0 if seen.mark is None else [*codec.mark_out(seen.mark), int(seen.subagents)]
+    if seen.mark is None:
+        return 0
+    return [*codec.mark_out(seen.mark), int(seen.subagents), *([] if seen.total is None else [seen.total])]
 
 
 def _seen_in(value: Any) -> _Seen:
     if type(value) is int and value in (0, 1):
         return _Seen(None, unread=value == 1)
-    *mark, subagents = as_list(value, 4)
-    return _Seen(codec.mark_in(mark), bool(as_int(subagents)))
+    cells = as_list(value, 5 if isinstance(value, list) and len(value) == 5 else 4)
+    return _Seen(codec.mark_in(cells[:3]), bool(as_int(cells[3])), total=as_int(cells[4]) if len(cells) == 5 else None)
 
 
-def _token_out(scope: str, seen: dict[str, _Seen]) -> str:
-    return codec.encode("tn", {"f": scope, "p": {n: _seen_out(s) for n, s in seen.items()}})
+def _token_out(scope: str, seen: dict[str, _Seen], order: str = "recent") -> str:
+    return codec.encode("tn", {"f": scope, "p": {n: _seen_out(s) for n, s in seen.items()}, **codec.order_out(order)})
 
 
-def _token_in(token: str) -> tuple[str, dict[str, _Seen]]:
+def _token_in(token: str) -> tuple[str, dict[str, _Seen], str]:
     return codec.decode("tn", token, lambda p: (
-        as_digest(p["f"]), {as_text(n): _seen_in(v) for n, v in as_dict(p["p"]).items()}), "since")
+        as_digest(p["f"]), {as_text(n): _seen_in(v) for n, v in as_dict(p["p"]).items()}, codec.order_in(p)), "since")
 
 
 def _mark(store, subagents: bool) -> Optional[_Seen]:
@@ -133,18 +142,19 @@ def _read(store, query: SessionQuery, limit: int, place: _Place, *, first: bool,
           keep: Optional[Callable[[dict], bool]] = None) -> _Read:
     pins_too = first or place.fresh
     if keep is None:
-        page = store.sessions.list_sessions_page(query, limit=limit, after=place.after, count=count,
-                                                 compact_rows=not full)
+        page = store.sessions.list_sessions_page(query, limit=limit, after=place.after, inclusive=place.tied,
+                                                 count=count, compact_rows=not full)
         rows = list(zip(page.keys, codec.rows_of(page.entries)))
         return _Read(rows, list(zip(page.pinned_keys, codec.rows_of(page.pinned))), page.has_more, page.total)
     # Row filters match in Python over the whole list, as the offset read does.
     whole = count or place.after is None
     page = store.sessions.list_sessions_page(query, limit=None, after=None if whole else place.after,
-                                             compact_rows=not full)
+                                             inclusive=place.tied and not whole, compact_rows=not full)
     rows = [r for r in zip(page.keys, codec.rows_of(page.entries)) if keep(r[1])]
     total = len(rows) if count else None
     if whole and place.after is not None:
-        rows = [r for r in rows if r[0] < place.after and not r[1].get("pinned")]
+        rows = [r for r in rows if (r[0] < place.after or (place.tied and r[0] == place.after))
+                and not r[1].get("pinned")]
     pins = []
     if pins_too:
         pins = [r for r in rows[limit:] if r[1].get("pinned")]
@@ -174,10 +184,17 @@ def _merge(reads: dict[str, _Read], places: dict[str, _Place], limit: int, keys:
         mine = taken.get(name, [])
         place = places[name]
         if shared is not None and (len(mine) < len(read.rows) or read.more):
-            # Every row above the shared key was served, so a profile that gave none resumes there too.
-            place.after = mine[-1] if mine else min(shared, place.after or shared)
+            # Every row above the shared key was served, so a profile that gave none resumes there too. Its own
+            # row at that very key (one import in two profiles) lost the tie on the profile name and is still due.
+            if mine:
+                place.after, place.tied = mine[-1], False
+            elif place.after is None or shared < place.after:
+                place.after, place.tied = shared, bool(read.rows) and read.rows[0][0] == shared
         else:
             place.done = True
+            # A cursor issued for the others still names this place: a chat restored here below it comes later.
+            if shared is not None and (place.after is None or shared <= place.after):
+                place.after, place.tied = shared, False
         place.fresh = False
         if read.total is not None:
             place.total = read.total
@@ -270,10 +287,6 @@ def _list_page(ask: _ListAsk, walk: Optional[_Walk], narrow: bool,
         if marks:
             seen[name] = (_mark(store, query.include_subagents) if carried is None
                           else _carried(carried.get(name), query.include_subagents))
-        if place.done:
-            if place.total is None:
-                place.total = _count(store, query, ask.keep(store))
-            return True
         got = _read(store, query, ask.limit, place, first=first, count=place.total is None, full=ask.full,
                     keep=ask.keep(store))
         r._tag_rows([row for _, row in (*got.rows, *got.pins)], name, now)
@@ -282,8 +295,6 @@ def _list_page(ask: _ListAsk, walk: Optional[_Walk], narrow: bool,
 
     for name, home in targets:
         places[name] = _start(walk, name, narrow)
-        if places[name].done and not marks:
-            continue
         if not r._read_profile_db(name, home, errors, lambda store, n=name, h=home: read(store, n, h)):
             seen.pop(name, None)
             reads.pop(name, None)
@@ -303,14 +314,15 @@ def _list_page(ask: _ListAsk, walk: Optional[_Walk], narrow: bool,
             "next_cursor": _next(ask.scope, shared or (walk.shared if walk else None), places, bool(rows), failed),
             **keys}
     if marks:
-        body["changes_token"] = _issued(ask.changes_scope, seen, targets, not ask.row_filter.exclude_pinned)
+        body["changes_token"] = _issued(ask.changes_scope, seen, targets, not ask.row_filter.exclude_pinned,
+                                        ask.filters.order)
     return body
 
 
-def _issued(scope: str, seen: dict, targets, allowed: bool = True) -> Optional[str]:
+def _issued(scope: str, seen: dict, targets, allowed: bool = True, order: str = "recent") -> Optional[str]:
     if not allowed or any(s is None for s in seen.values()):
         return None
-    return _token_out(scope, {name: seen.get(name, _Seen(None)) for name, _ in targets})
+    return _token_out(scope, {name: seen.get(name, _Seen(None)) for name, _ in targets}, order)
 
 
 @dataclass
@@ -319,12 +331,14 @@ class _Delta:
     pairs: list = field(default_factory=list)
 
     def add(self, name, changes, keep=None):
+        gone = [str(s) for s in changes.removed]
         for key, row in zip(changes.keys, codec.rows_of(changes.entries)):
             if keep is None or keep(row):
                 self.rows.append((key, name, row))
             else:
-                self.pairs.append((name, row["id"]))
-        self.pairs += [(name, s) for s in changes.removed]
+                # No row carries the lineage now, and the client may hold the chat under an earlier id.
+                gone += [row["id"], *(row.get("_lineage_ids") or ())]
+        self.pairs += [(name, s) for s in dict.fromkeys(gone)]
 
     def body(self, now: float, full: bool = False, keys: bool = False) -> dict[str, Any]:
         r = _routes()
@@ -347,9 +361,10 @@ class _Later:
     pass
 
 
-def _follow(targets, seen: dict[str, _Seen], limit: int, queries: Callable, take: Callable, full: bool = False):
+def _follow(targets, seen: dict[str, _Seen], limit: int, queries: Callable, take: Callable, full: bool = False,
+            later: Optional[Callable] = None):
     """Run ``take(name, store, [changes per query])`` per profile. Returns ``(next seen, has_more, errors)`` or
-    None for a reset. A failed profile keeps its mark."""
+    None for a reset. A failed profile keeps its mark. ``later(name, store, home)`` sees each profile put off."""
     r = _routes()
     if set(seen) != {name for name, _ in targets}:
         return None
@@ -363,7 +378,11 @@ def _follow(targets, seen: dict[str, _Seen], limit: int, queries: Callable, take
             if held.mark is None:
                 return _Reset
             if budget <= 0:
-                return [] if store.sessions.session_change_mark() == held.mark else _Later
+                if store.sessions.session_change_mark() != held.mark:
+                    if later is not None:
+                        later(name, store, home)
+                    return _Later
+                return []
             wanted, subagents = queries(home)
             if held.subagents != subagents:
                 return _Reset
@@ -385,7 +404,7 @@ def _follow(targets, seen: dict[str, _Seen], limit: int, queries: Callable, take
         if not found:
             continue
         stop = min((c.mark for c in found), key=lambda m: m.revision)
-        after[name] = _Seen(stop, held.subagents)
+        after[name] = replace(held, mark=stop)
         more = more or any(c.has_more for c in found)
         budget -= max(len(c.entries) + len(c.removed) for c in found)
     return after, more, errors
@@ -396,10 +415,12 @@ def _rebound(targets, seen: dict[str, _Seen], ask: _ListAsk) -> dict[str, _Seen]
 
 
 def _list_changes(ask: _ListAsk, since, narrow: bool = False, totals: bool = False) -> dict[str, Any]:
-    scope, seen = since
+    scope, seen, order = since
     reset = {**codec.reset_body(), "deleted": [], "errors": []}
     if (scope != ask.changes_scope and not narrow) or ask.row_filter.exclude_pinned:
         return reset
+    if not narrow:  # a narrowed list is another list and keeps the order it asks for
+        ask = replace(ask, filters=replace(ask.filters, order=order))
     targets = ask.targets()
     if narrow:
         scope, seen = ask.changes_scope, _rebound(targets, seen, ask)
@@ -416,11 +437,15 @@ def _list_changes(ask: _ListAsk, since, narrow: bool = False, totals: bool = Fal
         if totals and (narrow or found[0].entries or found[0].removed):
             counts[name] = _count(store, wanted[0], keep)
 
-    followed = _follow(targets, seen, ask.limit, queries, take, ask.full)
+    def later(name, store, home):  # the next token is this list's own and would not count a profile put off here
+        counts[name] = _count(store, ask.query(home), ask.keep(store))
+
+    followed = _follow(targets, seen, ask.limit, queries, take, ask.full, later if totals and narrow else None)
     if followed is None:
         return reset
     after, more, errors = followed
-    return {**delta.body(time.time(), ask.full, ask.keys), "next_token": _token_out(scope, after), "has_more": more,
+    return {**delta.body(time.time(), ask.full, ask.keys),
+            "next_token": _token_out(scope, after, ask.filters.order), "has_more": more,
             "reset": False, "errors": errors, **({"profile_totals": counts} if counts else {})}
 
 
@@ -581,6 +606,7 @@ def _sidebar_page(**kwargs) -> dict[str, Any]:
             body[part]["profiles_usage"] = {n: got["usage"] for n, got in found.items()}
     totals = {n: got["messaging_total"] for n, got in found.items()}
     body["messaging"].update(total=sum(totals.values()), profile_totals=totals)
+    seen.update({n: replace(held, total=totals[n]) for n in totals if (held := seen[n]) is not None})
     body.update(errors=errors, storage=storage, changes_token=_issued(ask.scope(), seen, targets))
     stamped = r._profiles_failed(retryable)
     if stamped:
@@ -608,8 +634,6 @@ def _sidebar_next(**kwargs) -> dict[str, Any]:
     reads: dict[str, _Read] = {}
     for name, home in targets:
         places[name] = _start(walk, name, False)
-        if places[name].done:
-            continue
         got = r._read_profile_db(name, home, errors, lambda store, n=name, h=home: _read(
             store, codec.listing_query(**ask.filters(h)[part]), cap, places[n], first=False, count=False, full=False))
         if got is not None:
@@ -642,7 +666,7 @@ def _fresh_totals(store, ask: _SidebarAsk, home) -> tuple[dict, int]:
 
 def _sidebar_changes(ask: _SidebarAsk, since, limit: int) -> dict[str, Any]:
     r = _routes()
-    scope, seen = since
+    scope, seen, _ = since
     targets = ask.targets()
     deltas = {k: _Delta() for k in _SLICES}
     usage: dict[str, dict] = {}
@@ -660,7 +684,8 @@ def _sidebar_changes(ask: _SidebarAsk, since, limit: int) -> dict[str, Any]:
         if any(c.entries or c.removed for c in found):
             usage[name], totals[name] = _fresh_totals(store, ask, homes[name])
 
-    followed = _follow(targets, seen, limit, queries, take) if scope == ask.scope() else None
+    counted = all(s.mark is None or s.total is not None for s in seen.values())
+    followed = _follow(targets, seen, limit, queries, take) if counted and scope == ask.scope() else None
     now = time.time()
     if followed is None:
         return {**{k: _Delta().body(now) for k in _SLICES}, "next_token": None, "has_more": False, "reset": True,
@@ -669,7 +694,10 @@ def _sidebar_changes(ask: _SidebarAsk, since, limit: int) -> dict[str, Any]:
     body: dict[str, Any] = {k: deltas[k].body(now, keys=ask.keys) for k in _SLICES}
     if usage:
         body["recents"]["profiles_usage"] = usage
-        body["messaging"].update(total=sum(totals.values()), profile_totals=totals)
+        after.update({n: replace(after[n], total=total) for n, total in totals.items()})
+        # A profile without a store has no count, here as on the first page.
+        whole = sum(s.total for s in after.values() if s.total is not None)
+        body["messaging"].update(total=whole, profile_totals=totals)
     return {**body, "next_token": _token_out(scope, after), "has_more": more, "reset": False, "errors": errors,
             "storage": r._corrupt_profile_stores(targets)}
 

@@ -961,14 +961,15 @@ class SQLiteSessionRepository:
 
     def list_sessions_page(
         self, query: SessionQuery, *, limit: Optional[int], after: Optional[SessionListKey] = None,
-        count: bool = False, compact_rows: bool = False,
+        inclusive: bool = False, count: bool = False, compact_rows: bool = False,
     ) -> SessionListPage:
         check_paged_query(query)
         if limit is not None and limit < 1:
             raise ValueError(f"list_sessions_page needs limit >= 1, got {limit}")
         holder = self._store.holder()
         with refusals(holder):
-            rows, pins, more, total = session_pages.list_page(holder, query, limit, after, count, compact_rows)
+            rows, pins, more, total = session_pages.list_page(
+                holder, query, limit, after, count, compact_rows, inclusive)
         entries, keys = _keyed(holder, rows, compact_rows)
         pinned, pinned_keys = _keyed(holder, pins, compact_rows)
         return SessionListPage(entries, keys, more, pinned, pinned_keys, total)

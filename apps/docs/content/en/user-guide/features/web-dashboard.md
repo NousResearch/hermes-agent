@@ -869,11 +869,11 @@ Returns the 20 most recent sessions with metadata (model, token counts, timestam
 
 ### GET /api/sessions/changes
 
-`since=<changes_token>` with the same filters as the list returns what changed in it: `sessions` (changed rows in the list's shape), `deleted_ids` (deleted, or no longer in the list), `next_token`, `has_more` and `reset`. `limit` (1 to 100, default 50) bounds one reply; with `has_more`, ask again with `next_token`.
+`since=<changes_token>` with the same filters as the list returns what changed in it: `sessions` (changed rows in the list's shape), `deleted_ids` (deleted, or no longer in the list), `next_token`, `has_more` and `reset`. `limit` (1 to 100, default 50) bounds one reply; with `has_more`, ask again with `next_token`. The token keeps the `order` the list was read in, so changed rows and their `sort_keys` use that order.
 
 Drop `deleted_ids` first, then insert or replace `sessions`. A chat continued under a new id replaces any row whose id is in its `_lineage_ids`. `reset: true` means the server cannot tell what changed (the token is too old, the store was replaced or restored, or the filters differ): read the list again. Tokens survive a restart. Activity heartbeats without a new message and token or cost counters alone are not reported.
 
-For the multi-profile lists, send `since` to `GET /api/profiles/sessions` or `GET /api/profiles/sessions/sidebar` (`changes_limit` there) instead. `with_totals=1` adds `total` to a reply with changes, and `sort_keys=1` adds each row's sort key beside `sessions` on any cursor page or changes reply.
+For the multi-profile lists, send `since` to `GET /api/profiles/sessions` or `GET /api/profiles/sessions/sidebar` (`changes_limit` there) instead. `with_totals=1` adds `total` to a reply with changes, and `sort_keys=1` adds each row's sort key beside `sessions` on any cursor page or changes reply. A sidebar changes reply gives `messaging.total` for all profiles and `profile_totals` for those that changed.
 
 ### GET /api/config
 

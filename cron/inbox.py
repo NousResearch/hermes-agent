@@ -76,7 +76,7 @@ def default_deliver(deliver: Optional[str]) -> Optional[str]:
 def _in_bot_chat() -> bool:
     """Whether the creating session is the profile's canonical Bot Chat (titled exactly ``Bot Chat``)."""
     from gateway.session_context import get_session_env
-    from tools.bot_mode_probe import BOT_CHAT_TITLE
+    from bots.roster_probe import BOT_CHAT_TITLE
     session_id = get_session_env("HERMES_SESSION_ID")
     if not session_id:
         return False

@@ -15,7 +15,7 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
-from tools.bot_desktop import runtime
+from bots.desktop import runtime
 
 DISK_CACHE_BYTES = 256 * 1024 * 1024
 

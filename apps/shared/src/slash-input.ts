@@ -13,8 +13,21 @@ export const CANONICAL_REASONING_EFFORTS = new Set([
   'high',
   'xhigh',
   'max',
-  'ultra'
+  'ultra',
+  'persistent'
 ])
+
+/** A typed `/model` argument as words. A phone or chat app turns a typed `--provider` into `—provider`:
+ *  read it back, like `hermes_cli.model_switch.parse_model_flags_detailed`. */
+export const typedModelWords = (arg: string) =>
+  arg
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(word => word.replace(/^[\u2012-\u2015](?=(?:provider|reasoning|global|session|refresh|once)$)/, '--'))
+
+/** Any typed word that starts with a dash of any kind is an option, never part of a model id. */
+export const isOptionWord = (word: string) => /^[-\u2010-\u2015\u2212]/.test(word)
 
 export const sessionScopedModelArg = (value: string) => {
   const parts = value.trim().split(/\s+/).filter(Boolean)

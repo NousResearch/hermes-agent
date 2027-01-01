@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Literal, Sequence
 
 from hermes_cli.gateway_multiplex_s6 import AUTOSTART_STATES as _AUTOSTART_STATES, fold_named_slot_intent
+from hermes_cli.service_manager import validate_profile_name
+from utils import atomic_json_write
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +83,17 @@ def _named_profile_dirs(hermes_home: Path) -> list[tuple[str, Path]]:
             log.warning("profiles/default/ exists — skipping to avoid colliding with the "
                         "reserved root-profile s6 slot")
             continue
+        # The name becomes the s6 service dir name (`gateway-<name>`), so a stray dir such as an
+        # archived copy (`profiles/amanda-scaffold-20261113T003640Z`) or a human-named one
+        # (`profiles/Ops Team`) cannot get a slot. Skipping it here (rather than letting
+        # `_register_service` raise) keeps one bad dir from aborting the boot pass for every
+        # profile sorted after it (#179696).
+        try:
+            validate_profile_name(entry.name)
+        except ValueError as exc:
+            log.warning("profiles/%s/ is not a usable profile name (%s) — skipping; every other "
+                        "profile still reconciles", entry.name, exc)
+            continue
         found.append((entry.name, entry))
     return found
 
@@ -138,6 +151,8 @@ def reconcile_profile_gateways(
         log.warning("%s", boot_notice(folded, foreground=not default_should_start))
     if not dry_run:
         _cleanup_stale_runtime_files(hermes_home)
+        if default_should_start:  # not when a foreground CMD gateway serves this slot's profiles
+            _persist_legacy_run_intent(hermes_home, "default")
         _register_service(scandir, "default", start=default_should_start)
     actions.append(_slot_action("default", hermes_home, default_prior_state, default_should_start,
                                 folded_into_root=bool(folded)))
@@ -148,6 +163,8 @@ def reconcile_profile_gateways(
         should_start = name in standalone and prior_state in _AUTOSTART_STATES and name != foreground
         if not dry_run:
             _cleanup_stale_runtime_files(entry)
+            if should_start:  # a multiplexed profile has no gateway of its own to overwrite its state
+                _persist_legacy_run_intent(entry, name)
             _register_service(scandir, name, start=should_start)
         actions.append(_slot_action(name, entry, prior_state, should_start,
                                     folded_into_root=name in folded))
@@ -309,10 +326,39 @@ def _read_desired_state(profile_dir: Path) -> str | None:
         log.warning("could not read %s; treating as no prior state", state_file)
         return None
     desired_state = data.get("desired_state")
-    if desired_state is not None:
-        return desired_state
-    gateway_state = data.get("gateway_state")
+    return desired_state if desired_state is not None else _legacy_run_state(data.get("gateway_state"))
+
+
+def _legacy_run_state(gateway_state: str | None) -> str | None:
     return "running" if gateway_state in _TRANSIENT_RUNNING_STATES else gateway_state
+
+
+_RUN_INTENT_NOT_RECORDED = ("could not record the run intent in %s (%s); a restart mid-boot may leave the gateway "
+                            "down. Fix the file's ownership or JSON, or run `hermes -p %s gateway start` to record it.")
+
+
+def _persist_legacy_run_intent(profile_dir: Path, profile: str) -> None:
+    """Record a run intent read from the legacy ``gateway_state`` as ``desired_state``.
+
+    The gateway overwrites ``gateway_state`` with ``starting`` as soon as it boots, so a machine
+    restart mid-boot otherwise leaves a file whose only intent reads as a failed boot, and the slot
+    stays down on later boots (#159527). A non-null ``desired_state`` already wins, and a later
+    operator stop rewrites it."""
+    state_file = profile_dir / "gateway_state.json"
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return
+    except (OSError, json.JSONDecodeError) as exc:
+        log.warning(_RUN_INTENT_NOT_RECORDED, state_file, exc, profile)
+        return
+    if (not isinstance(data, dict) or data.get("desired_state") is not None
+            or _legacy_run_state(data.get("gateway_state")) not in _AUTOSTART_STATES):
+        return
+    try:
+        atomic_json_write(state_file, {**data, "desired_state": "running"}, indent=None, separators=(",", ":"))
+    except OSError as exc:
+        log.warning(_RUN_INTENT_NOT_RECORDED, state_file, exc, profile)
 
 
 def _cleanup_stale_runtime_files(profile_dir: Path) -> None:
@@ -349,8 +395,7 @@ def _register_service(scandir: Path, profile: str, *, start: bool) -> None:
     """
     import shutil
 
-    from hermes_cli.service_manager import (
-        S6ServiceManager, _seed_supervise_skeleton, validate_profile_name)
+    from hermes_cli.service_manager import S6ServiceManager, _seed_supervise_skeleton
 
     validate_profile_name(profile)
     service_dir = scandir / f"gateway-{profile}"

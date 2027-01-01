@@ -7,7 +7,7 @@ re-read every profile's friendly names for an ordinary bare-peer send.
 import json
 
 from tests.tools.test_bot_mode_dm import _FakeAgent, _capture_spawn, _managed_home, _rename
-from tools import bot_mode_probe, bot_relay
+from bots import roster_probe as bot_mode_probe, relay as bot_relay
 from tools.message_agent_tool import message_agent_tool
 
 

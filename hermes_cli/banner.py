@@ -68,8 +68,7 @@ def _skin_color(key: str, fallback: str) -> str:
 
 # === ASCII Art & Branding ===
 
-from hermes_cli import __release_date__ as RELEASE_DATE
-from hermes_cli.version_info import get_version_info
+from hermes_cli.version_info import get_version_info, release_date_text
 
 HERMES_AGENT_LOGO = """[bold #FFD700]██╗  ██╗███████╗██████╗ ███╗   ███╗███████╗███████╗       █████╗  ██████╗ ███████╗███╗   ██╗████████╗[/]
 [bold #FFD700]██║  ██║██╔════╝██╔══██╗████╗ ████║██╔════╝██╔════╝      ██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝[/]
@@ -102,6 +101,8 @@ _available_skills_cache: Optional[tuple] = None
 _git_banner_state_cache: Optional[tuple] = None
 _latest_release_cache: Optional[tuple] = None
 
+_MEMO_LOCKS = {name: threading.Lock() for name in (
+    "_available_skills_cache", "_git_banner_state_cache", "_latest_release_cache")}
 _UNCACHED = object()  # compute() result that must not be memoized
 
 
@@ -113,20 +114,21 @@ def _memo(cache_name: str, compute):
     from hermes_constants import get_hermes_home_override
     if get_hermes_home_override() is not None:
         return compute()
-    cached = globals()[cache_name]
-    if cached is not None:
-        return cached[0]
-    value = compute()
-    if value is not _UNCACHED:
-        globals()[cache_name] = (value,)
-    return value
+    with _MEMO_LOCKS[cache_name]:  # a reader arriving while the prefetch computes waits for that answer
+        cached = globals()[cache_name]
+        if cached is not None:
+            return cached[0]
+        value = compute()
+        if value is not _UNCACHED:
+            globals()[cache_name] = (value,)
+        return value
 
 
 def get_available_skills() -> dict[str, list[str]]:
     """Return skills grouped by category, filtered by platform and disabled state.
 
-    Cached per-process (the skills-tree walk costs ~100ms and feeds only the startup banner);
-    ``prefetch_banner_data()`` pays it off-thread. A failed scan yields ``{}`` and is not cached.
+    Cached per-process (the skills-tree walk costs ~100ms). A chat's banner lists its gateway session's
+    skills, which the gateway computes here. A failed scan yields ``{}`` and is not cached.
     """
     def _scan():
         from tools.skills_tool import find_all_skills
@@ -224,11 +226,16 @@ def format_banner_version_label() -> str:
             return f"{label} · installer"
         return label
 
-    base = f"Hermes Agent v{get_version_info().derived_version} ({RELEASE_DATE})"
-    from hermes_cli.config import load_config
-    from hermes_cli.update_channel import resolve_update_channel
+    base = f"Hermes Agent v{get_version_info().derived_version} ({release_date_text()})"
+    from hermes_cli.config_backend import ConfigBackendUnavailable, user_config_ignored
+    from hermes_cli.update_channel import read_channel_config, resolve_update_channel
 
-    channel = resolve_update_channel(_quiet(load_config), get_project_root())
+    if user_config_ignored():
+        return base  # this run reads no config.yaml (and refuses `hermes update`): no track to name
+    try:
+        channel = resolve_update_channel(read_channel_config(), get_project_root())
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- display only: no label beats a false one (the outage is a SystemExit)
+        return base
     if channel != "main":
         head = source_check._git_stdout(["rev-parse", "HEAD"], cwd=get_project_root())
         return f"{base} · {channel}" + (f" · local {head[:12]}" if head else "")
@@ -292,11 +299,12 @@ _banner_data_prefetch_started = False
 
 
 def prefetch_banner_data():
-    """Warm the banner's subprocess/I/O-heavy inputs in a daemon thread.
+    """Warm the banner title's git inputs, each on its own daemon thread.
 
-    Git state (~130ms) and the skills index (~110ms) are cached per-process by their own modules,
-    so warming them while the main thread pays the CPU-bound imports overlaps GIL-releasing I/O
-    with import work. Idempotent; failures don't matter because the banner recomputes anything missing.
+    On a source checkout the version (~0.5s), the latest tag (~0.25s) and the git state (~0.1s) are all
+    git subprocesses: run side by side they overlap the main thread's imports, and a banner drawn first
+    waits for the one still running instead of repeating it. Skills are not warmed: a chat's banner lists
+    the gateway session's. Idempotent; failures don't matter because the banner recomputes anything missing.
     """
     global _banner_data_prefetch_started
     if _banner_data_prefetch_started:
@@ -309,8 +317,10 @@ def prefetch_banner_data():
         _banner_data_prefetch_started = True
         return
     _banner_data_prefetch_started = True
-    _daemon("banner-data-prefetch", lambda: [_quiet(warm) for warm in (
-        get_git_banner_state, get_latest_release_tag, get_available_skills)])
+    from hermes_cli.version_info import prefetch_version_info
+    prefetch_version_info()
+    _daemon("banner-git-state", get_git_banner_state)
+    _daemon("banner-latest-release", get_latest_release_tag)
 
 
 def get_update_result(timeout: float = 0.5) -> Optional[int]:
@@ -375,6 +385,8 @@ def _plural(n: int, word: str) -> str:
 
 def _format_context_length(tokens: int) -> str:
     """Format a token count for display (e.g. 128000 → '128K', 1048576 → '1M')."""
+    if 999_950 <= tokens < 1_000_000:  # "1000K" rounds into the next unit
+        tokens = 1_000_000
     for unit, div in (("M", 1_000_000), ("K", 1_000)):
         if tokens >= div:
             val = tokens / div
@@ -473,17 +485,12 @@ def compute_toolset_availability(enabled_toolsets: list[str] | None = None) -> d
 
     Split out so the result can be snapshotted and replayed without importing ``model_tools``.
     """
-    from model_tools import check_tool_availability, TOOLSET_REQUIREMENTS
-    enabled_toolsets = enabled_toolsets or []
-    _, unavailable_toolsets = check_tool_availability(quiet=True)
-    # The availability check walks the GLOBAL registry, so it includes toolsets outside this
-    # agent's platform set (e.g. `discord` on a CLI session) which must never surface in
-    # "Available Tools". Restrict to enabled toolsets; an enabled toolset with unmet deps
+    from tools.schemas import TOOLSET_REQUIREMENTS
+    from tools.toolset_availability import unavailable_toolsets as unavailable_among
+    # Only this agent's toolsets: one outside its platform set (e.g. `discord` on a CLI session) must never
+    # surface in "Available Tools", and its check can cost seconds. An enabled toolset with unmet deps
     # legitimately shows as disabled/lazy below.
-    _enabled_ts = {str(t) for t in enabled_toolsets}
-    if _enabled_ts:
-        unavailable_toolsets = [
-            item for item in unavailable_toolsets if str(item.get("id", item.get("name", ""))) in _enabled_ts]
+    unavailable_toolsets = unavailable_among({str(t) for t in enabled_toolsets or []})
     # Toolsets with a check_fn are lazy-initialized (e.g. honcho): unavailable at banner time
     # because the check hasn't run yet, but not misconfigured.
     lazy_tools, disabled_tools = set(), set()
@@ -581,7 +588,7 @@ def _mcp_configured() -> bool:
 
 
 def _probe_mcp_status() -> list:
-    from tools.mcp.discovery import get_mcp_status
+    from tools.mcp.manager import get_mcp_status
     return get_mcp_status()
 
 
@@ -601,7 +608,7 @@ def _banner_left_lines(model: str, cwd: str, session_id, context_length, provide
                        context_pinned: bool = False, context_marker: str = "") -> list:
     """Model / cwd / session lines under the hero art. ``context_pinned`` marks a
     ``model.context_length`` pin so the user can tell it apart from provider metadata (#66168);
-    ``context_marker`` (``"pinned"`` / ``"fallback"``, agent.context_pin) also marks a defaulted window."""
+    ``context_marker`` (``"pinned"`` / ``"fallback"``, agent.compaction.anchors) also marks a defaulted window."""
     def _dim_sep(label: str) -> str:
         return f" [dim {dim}]·[/] [dim {dim}]{label}[/]"
     lines = []
@@ -677,18 +684,19 @@ def build_welcome_banner(
     console: "Console", model: str, cwd: str, tools: list[dict] | None = None, enabled_toolsets: list[str] | None = None,
     session_id: str | None = None, get_toolset_for_tool=None, context_length: int | None = None, provider: str | None = None,
     availability: dict[str, Any] | None = None, skills_by_category: dict[str, list[str]] | None = None,
-    context_pinned: bool = False, context_marker: str = "",
+    context_pinned: bool = False, context_marker: str = "", mcp_status: list[dict] | None = None,
 ):
     """Build and print a welcome banner with caduceus on left and info on right.
 
     When ``provider == "moa"``, ``model`` is a MoA preset name and the aggregator is rendered.
     Passing a precomputed ``availability`` together with ``get_toolset_for_tool`` avoids any
-    ``model_tools`` import (banner snapshot replay).
+    ``model_tools`` import (banner snapshot replay). A precomputed ``mcp_status`` (a gateway
+    session's servers: the gateway connects them, this process never does) skips the local MCP probe.
     """
     from rich.panel import Panel
     from rich.table import Table
     if get_toolset_for_tool is None:
-        from model_tools import get_toolset_for_tool
+        from tools.schemas import get_toolset_for_tool
     tools = tools or []
     enabled_toolsets = enabled_toolsets or []
     if availability is None:
@@ -708,7 +716,8 @@ def build_welcome_banner(
         lazy_tools=set(availability.get("lazy_tools", [])), disabled_tools=set(availability.get("disabled_tools", [])),
         accent=accent, dim=dim, text=text)
     # MCP Servers section (only if configured) — see ``_mcp_configured`` for why the cheap probe.
-    mcp_status = _quiet(_probe_mcp_status, []) if _mcp_configured() else []
+    if mcp_status is None:
+        mcp_status = _quiet(_probe_mcp_status, []) if _mcp_configured() else []
     if mcp_status:
         right_lines += ["", f"[bold {accent}]MCP Servers[/]"]
         right_lines.extend(_mcp_server_line(srv, dim=dim, text=text) for srv in mcp_status)

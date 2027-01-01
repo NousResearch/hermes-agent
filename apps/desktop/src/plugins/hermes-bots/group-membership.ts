@@ -4,8 +4,9 @@
  * the roster UI both read.
  */
 
-import { $botMeta, botFriendlyNames, botHandle, botMetaKey, botRosterKey } from './data'
+import { $botMeta, $lastRoster, botFriendlyNames, botHandle, botMentionTag, botMetaKey, botRosterKey } from './data'
 import { $groupChats, groupChatRoomKey } from './group-chat'
+import { roomsNamed, sharedGroupName } from './group-chat-identity'
 import { botConnectionRoute, botRosterMeta, resolveBotConnectionRoute } from './routing'
 import type { BotMeta, GroupChat, GroupMember, GroupMessageAuthor, RosterRow } from './types'
 
@@ -178,15 +179,18 @@ interface GroupMembershipPatch {
   groups: string[]
 }
 
+/** `bot`: keeps the name on a bot that another room of the same name seats. */
 export function groupMembershipPatch(
   meta: BotMeta | null | undefined,
   group: string,
-  enabled: boolean
+  enabled: boolean,
+  bot?: RosterRow
 ): GroupMembershipPatch {
-  const name = String(group || '').trim()
+  const rooms = $groupChats.get()
+  const name = sharedGroupName(String(group || '').trim(), rooms[group])
   let groups = botGroups(meta)
 
-  if (enabled) {
+  if (enabled || (bot && seatedInNamesake(group, bot))) {
     if (name && !groups.includes(name)) {
       groups = [...groups, name]
     }
@@ -215,6 +219,7 @@ export function groupDisbandMetadataPlan(
 ) {
   const owners = new Map<string, RosterRow>()
   const patches = new Map<string, GroupMembershipPatch>()
+  const shared = sharedGroupName(group, room)
 
   const rememberOwner = (owner: RosterRow, required = false) => {
     if (!owner?.name) {
@@ -231,7 +236,7 @@ export function groupDisbandMetadataPlan(
 
     const meta = metaByName?.[key] || botRosterMeta(owner, metaByName) || {}
 
-    if (!required && !botGroups(meta).includes(group)) {
+    if (!required && !isSeatedByName(group, owner, meta)) {
       return
     }
 
@@ -239,7 +244,7 @@ export function groupDisbandMetadataPlan(
       owners.set(key, owner)
     }
 
-    patches.set(key, groupMembershipPatch(meta, group, false))
+    patches.set(key, groupMembershipPatch(meta, group, false, owner))
   }
 
   for (const owner of members || []) {
@@ -258,8 +263,9 @@ export function groupDisbandMetadataPlan(
   // Clear every record that names the room even when its exact server owner is
   // temporarily absent from the roster. Known owners still get a routed
   // profiles.configure write below; unknown scoped records remain local-only.
-  for (const [key, meta] of Object.entries(metaByName || {})) {
-    if (botGroups(meta).includes(group)) {
+  // With another room of this name such a record may be that room's.
+  for (const [key, meta] of Object.entries(namesakes(group).length ? {} : metaByName || {})) {
+    if (botGroups(meta).includes(shared)) {
       patches.set(key, groupMembershipPatch(meta, group, false))
     }
   }
@@ -274,7 +280,9 @@ export function groupDisbandMetadataPlan(
  *  (local members) plus every room record that still has stored members or
  *  log — cross-connection rooms whose members can't ride bot-meta. */
 export function groupChatNames(metaByName: Record<string, BotMeta>, rooms: Record<string, GroupChat>) {
-  const names = new Set(knownGroups(metaByName))
+  // A name that is only the real name of a room kept here under another one is that room.
+  const shared = new Set(Object.values(rooms || {}).map(room => room?.sharedName))
+  const names = new Set(knownGroups(metaByName).filter(name => rooms?.[name] || !shared.has(name)))
 
   for (const [name, room] of Object.entries(rooms || {})) {
     if (room?.tombstone) {
@@ -314,8 +322,10 @@ export function groupChatMemberBots(
   roster: RosterRow[],
   metaByName: Record<string, BotMeta>
 ): RosterRow[] {
-  const local = (roster || []).filter(bot => botGroups(botRosterMeta(bot, metaByName)).includes(group))
-  const stored = ($groupChats.get()[group] || {}).members || []
+  const room = $groupChats.get()[group]
+  const clash = namesakes(group).length > 0
+  const local = clash ? [] : (roster || []).filter(bot => botGroups(botRosterMeta(bot, metaByName)).includes(sharedGroupName(group, room)))
+  const stored = room?.members || []
   const seated = new Set(local.map(botRosterKey))
   const remote: RosterRow[] = []
 
@@ -329,7 +339,7 @@ export function groupChatMemberBots(
     // include the descriptor's name IS this member. The next persistence
     // pass (durableGroupChatMembers writes from the seated roster) rewrites
     // the stored descriptor to the slug, so the repair is self-healing.
-    const resolved = resolveLegacyMemberDescriptor(descriptor, roster)
+    const resolved = (clash && rowOfInstall(descriptor, roster)) || resolveLegacyMemberDescriptor(descriptor, roster)
     const key = botRosterKey(resolved)
 
     if (seated.has(key)) {
@@ -344,6 +354,25 @@ export function groupChatMemberBots(
   }
 
   return [...local, ...remote]
+}
+
+/** Other rooms here with the real name of this one. While there is one, only the stored member list seats a bot: `groups[]` holds a name. */
+const namesakes = (group: string) => roomsNamed(sharedGroupName(group, $groupChats.get()[group]), $groupChats.get(), group)
+
+const isInStoredList = (group: string, bot: RosterRow) => groupChatMemberBots(group, $lastRoster.get(), {}).some(seat => botRosterKey(seat) === botRosterKey(bot))
+
+export const seatedInNamesake = (group: string, bot: RosterRow) => namesakes(group).some(name => isInStoredList(name, bot))
+
+/** Whether the bot's `groups[]` seats it in this room. */
+export function isSeatedByName(group: string, bot: RosterRow, meta: BotMeta | null | undefined) {
+  return botGroups(meta).includes(sharedGroupName(group, $groupChats.get()[group])) && (!namesakes(group).length || isInStoredList(group, bot))
+}
+
+/** The one live row on the machine the seat names, whatever its connection is called here. */
+function rowOfInstall(member: GroupMember, roster: RosterRow[]) {
+  const rows = (roster || []).filter(bot => !bot.ghost && member.installId && bot.installId === member.installId && bot.name === member.name)
+
+  return rows.length === 1 ? rows[0] : null
 }
 
 /** Stored descriptor resolved against the live roster when its `name` is not a real slug (#92794). Exact matches pass through; unmatched keys re-try by friendly name, then previous profile names (#110200) — unresolvable ones return as-is, visible-but-degraded ghosts never used as a `profile:` target. */
@@ -421,9 +450,12 @@ export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
       botRosterMeta(bot, $botMeta.get())?.title || bot.ui_meta?.['hermes-bots']?.title || bot.title || ''
     ).trim()
 
+    const rawTag = botMentionTag(bot)
+    const boundedTag = rawTag && rawTag.length <= 128 ? rawTag : ''
+
     return {
       name: bot.name,
-      handle: botHandle(bot.name, bot) || bot.handle || bot.name,
+      handle: boundedTag || botHandle(bot.name, bot) || bot.handle || bot.name,
       // The stored handle alone cannot say why a default is not @hermes, and
       // botHandle re-derives 'hermes' for it: keep the claim, or a room whose
       // live row is gone tells two bots they are both @hermes. A live row
@@ -454,6 +486,20 @@ export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
       connectionId: bot.connectionId,
       connectionKind: bot.connectionKind,
       connectionLabel: bot.connectionLabel,
+      // The gateway's own identity: the one member token other Desktops can
+      // check, which keeps the mirror on the machines a member runs on.
+      ...(bot.installId
+        ? {
+            installId: bot.installId
+          }
+        : {}),
+      // A descriptor another Desktop mirrored in keeps saying so: its
+      // connection id is that Desktop's name, not one of ours.
+      ...((bot as GroupMember).mirrored
+        ? {
+            mirrored: true
+          }
+        : {}),
       ...(route
         ? {
             route,

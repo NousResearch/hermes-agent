@@ -38,6 +38,7 @@ def test_activate_rescans_through_state_endpoint_when_supervisor_is_none(
             return_value={"base_url": "http://127.0.0.1:18434/v1", "api_key": "k"},
         ),
         patch.object(lm.bootstrap, "refresh_local_runtime", fake_refresh),
+        patch.object(lm.binaries, "installed_engine", return_value=object()),
         patch.object(lm, "_router_request", fake_router_request),
         patch.object(lm, "_set_runtime_enabled", lambda v: {}),
         patch(

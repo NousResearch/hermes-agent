@@ -7,9 +7,9 @@ import json
 import pytest
 
 from tools import process_manage_tool
-import tools.process_registry as pr_module
+import terminal_backends.process_registry as pr_module
 from tests.waiting import wait_until
-from tools.process_registry import ProcessRegistry
+from terminal_backends.process_registry import ProcessRegistry
 
 
 @pytest.fixture()

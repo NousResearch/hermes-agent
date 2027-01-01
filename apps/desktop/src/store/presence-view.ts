@@ -15,19 +15,61 @@ import { registryBackendScopeKey } from '@hermes/shared'
 import { sessionRpcOwner } from '@/app/contrib/session-rpc-dispatcher'
 import { routeSessionId } from '@/app/routes'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $layoutTree, $paneVisible, isPaneVisible } from '@/components/pane-shell/tree/store'
+import {
+  $collapsedTreeSides,
+  $dismissedPanes,
+  $hiddenTreePanes,
+  $layoutTree,
+  $paneVisible,
+  isPaneVisible
+} from '@/components/pane-shell/tree/store'
 
 import { $gateway, gatewayRouteState } from './gateway'
 import { $primaryGatewayRoute } from './gateway-primary-route'
+import { gatewayState } from './gateway-registry-state'
 import { isPrimaryRider } from './gateway-shared-route'
-import type { PresenceChannel, PresenceView } from './presence'
+import type { PresenceChannel, PresenceChannelSessions, PresenceView } from './presence'
 import { $activeSessionId, $selectedStoredSessionId } from './session'
+import { TILE_PANE_PREFIX } from './session-focus'
 import { isSessionOwnerRoute, type SessionOwnerScope, sessionRpcNeedsProfileRoute } from './session-request-router'
-import { $sessionStates, knownOwnerForSession } from './session-states'
+import { $sessionStates, $sessionTiles, knownOwnerForSession } from './session-states'
+
+/** Maximum number of sessions reported per connection (`gateway/session_presence.py::MAX_SESSIONS`). */
+export const PRESENCE_MAX_SESSIONS = 16
+
+/** The window's real primary gateway (not `$gateway.get()`, which can be a foregrounded secondary).
+ *  Falls back to `$gateway.get()` only before a primary is registered and only when it is not a
+ *  registered secondary socket (single-socket tests and pre-registration boot). */
+export function primaryPresenceChannel(): PresenceChannel | null {
+  const { primaryGateway, secondaries } = gatewayState()
+
+  if (primaryGateway) {
+    return primaryGateway
+  }
+
+  const active = $gateway.get()
+
+  if (!active) {
+    return null
+  }
+
+  for (const entry of secondaries.values()) {
+    if (entry.gateway === active) {
+      return null
+    }
+  }
+
+  return active
+}
+
+interface BoundSession {
+  runtimeId: string
+  storedId: string
+}
 
 /** The runtime bound to the chat on this window's route, or null when a submit would have to resume
  *  or create one first (a draft, another page, a stale or cross-wired binding). */
-function boundRuntimeInView(): null | { runtimeId: string; storedId: string } {
+function boundRuntimeInView(): BoundSession | null {
   // Desktop mounts HashRouter: the route on screen is `location.hash`.
   const storedId = routeSessionId(window.location.hash.replace(/^#/, ''))
   const runtimeId = $activeSessionId.get()
@@ -61,6 +103,15 @@ function ownerChannel(owner: SessionOwnerScope): PresenceChannel | null | undefi
   return route.gateway
 }
 
+function channelForBoundSession(storedId: string, runtimeId: string): PresenceChannel | null | undefined {
+  // Captured with the stored id first, exactly as the composer captures its destination; only an
+  // exact route skips the dispatcher's own decision.
+  const captured = knownOwnerForSession(storedId)
+  const owner = isSessionOwnerRoute(captured) ? captured : sessionRpcOwner(storedId, runtimeId)
+
+  return ownerChannel(owner)
+}
+
 /** The pane that presents the chat on this window's route. */
 const MAIN_CHAT_PANE = 'workspace'
 
@@ -77,18 +128,147 @@ export function mainChatShowing(): boolean {
 /** The stores `mainChatShowing` reads, for a listener. */
 export const mainChatShowingStores = () => [$layoutTree, $paneVisible(MAIN_CHAT_PANE)] as const
 
-export function presenceView(): PresenceView {
-  const bound = boundRuntimeInView()
+/** Tree stores governing visibility of both `workspace` and `session-tile:*` panes. */
+export const visibleChatStores = () => [$layoutTree, $dismissedPanes, $hiddenTreePanes, $collapsedTreeSides] as const
 
-  if (!bound) {
-    return { channel: $gateway.get(), kind: 'none' }
+/** Cheap snapshot key of visible chat panes so drag-only layout updates do not trigger refreshes. */
+export function visibleChatSignature(): string {
+  const main = mainChatShowing() ? '1' : '0'
+  const tiles = $sessionTiles.get()
+
+  if (tiles.length === 0) {
+    return main
   }
 
-  // Captured with the stored id first, exactly as the composer captures its destination; only an
-  // exact route skips the dispatcher's own decision.
-  const captured = knownOwnerForSession(bound.storedId)
-  const owner = isSessionOwnerRoute(captured) ? captured : sessionRpcOwner(bound.storedId, bound.runtimeId)
-  const channel = ownerChannel(owner)
+  const parts = tiles.map(
+    tile => `${tile.storedSessionId}:${isPaneVisible(`${TILE_PANE_PREFIX}${tile.storedSessionId}`) ? '1' : '0'}`
+  )
 
-  return channel === undefined ? { kind: 'unroutable' } : { channel, kind: 'session', sessionId: bound.runtimeId }
+  return `${main}|${parts.join(',')}`
+}
+
+function visibleBoundSessions(bound: BoundSession | null): BoundSession[] {
+  const visible: BoundSession[] = []
+
+  if (bound && mainChatShowing()) {
+    visible.push(bound)
+  }
+
+  const states = $sessionStates.get()
+
+  for (const tile of $sessionTiles.get()) {
+    const { runtimeId, storedSessionId } = tile
+
+    if (
+      runtimeId &&
+      states[runtimeId]?.storedSessionId === storedSessionId &&
+      isPaneVisible(`${TILE_PANE_PREFIX}${storedSessionId}`)
+    ) {
+      visible.push({ runtimeId, storedId: storedSessionId })
+    }
+  }
+
+  return visible
+}
+
+function groupVisibleSessions(
+  visible: readonly BoundSession[],
+  primary: PresenceChannel | null,
+  trackedSessionIds: string[]
+): PresenceChannelSessions[] {
+  const grouped = new Map<PresenceChannel, string[]>()
+  const unroutableChannels = new Set<PresenceChannel>()
+
+  for (const { runtimeId, storedId } of visible) {
+    if (!trackedSessionIds.includes(runtimeId)) {
+      trackedSessionIds.push(runtimeId)
+    }
+
+    const channel = channelForBoundSession(storedId, runtimeId)
+
+    if (channel === undefined) {
+      if (primary) {
+        unroutableChannels.add(primary)
+      }
+
+      continue
+    }
+
+    if (!channel) {
+      continue
+    }
+
+    let list = grouped.get(channel)
+
+    if (!list) {
+      list = []
+      grouped.set(channel, list)
+    }
+
+    if (list.length < PRESENCE_MAX_SESSIONS && !list.includes(runtimeId)) {
+      list.push(runtimeId)
+    }
+  }
+
+  const entries: PresenceChannelSessions[] = []
+
+  for (const [channel, sessions] of grouped) {
+    entries.push({ channel, sessions })
+  }
+
+  for (const channel of unroutableChannels) {
+    if (!grouped.has(channel)) {
+      entries.push({ channel, sessions: [] })
+    }
+  }
+
+  return entries
+}
+
+export function presenceView(
+  focused = typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus()
+): PresenceView {
+  const bound = boundRuntimeInView()
+  const primary = primaryPresenceChannel()
+  const visible = visibleBoundSessions(bound)
+
+  if (visible.length === 0) {
+    if (!bound) {
+      return { channel: primary, kind: 'none' }
+    }
+
+    const boundChannel = channelForBoundSession(bound.storedId, bound.runtimeId)
+
+    if (boundChannel === undefined) {
+      return { channel: primary, kind: 'unroutable', sessionId: bound.runtimeId }
+    }
+
+    // Covered by a non-chat tab (Files/Preview/Terminal/Settings/Inbox) or an unbound tile while
+    // focused in Desktop: on a connection-level backend report `sessions: [], can_alert: true`
+    // instead of `sessions: [covered], can_alert: false`. On a session-only backend (or while
+    // unfocused), preserve the existing covered-session behavior.
+    if (focused && boundChannel?.clientActivityConnection === true) {
+      return {
+        channel: primary,
+        entries: [{ channel: boundChannel, sessions: [] }],
+        kind: 'sessions',
+        trackedSessionIds: [bound.runtimeId]
+      }
+    }
+
+    return { channel: boundChannel, covered: true, kind: 'session', sessionId: bound.runtimeId }
+  }
+
+  if (bound && visible.length === 1 && visible[0] === bound) {
+    const channel = channelForBoundSession(bound.storedId, bound.runtimeId)
+
+    return channel === undefined
+      ? { channel: primary, kind: 'unroutable', sessionId: bound.runtimeId }
+      : { channel, kind: 'session', sessionId: bound.runtimeId }
+  }
+
+  const trackedSessionIds = bound ? [bound.runtimeId] : []
+  const entries = groupVisibleSessions(visible, primary, trackedSessionIds)
+
+  return { channel: primary, entries, kind: 'sessions', trackedSessionIds }
 }

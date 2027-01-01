@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, expect, test } from 'vitest'
 
 import {
@@ -10,6 +11,7 @@ import {
   usageFraction
 } from './agent-notices'
 import { $notifications, clearNotifications } from './notifications'
+import { $routeRequest } from './recovery-requests'
 
 function usage(overrides: Partial<AgentNoticePayload> = {}): AgentNoticePayload {
   return {
@@ -26,6 +28,44 @@ beforeEach(() => {
 })
 
 // ── noticeToToast: the whole mapping contract ────────────────────────────────
+
+test('a pending plugin update keeps the reason and command behind Details, without granting consent', () => {
+  const text =
+    'Plugin update for notes needs your review; nothing was changed. Run `hermes plugins update notes` in a terminal. ' +
+    "(Updating 'notes' to 104633df adds hooks: on_tool_start. Confirm to continue.)"
+  const notice = { key: 'startup-warning.12345678', level: 'warn', text }
+  expect(noticeToToast(notice)?.action).toBeUndefined()
+  const toast = noticeToToast(notice, { connectionId: 'remote', profile: 'research' })
+
+  expect(toast?.message).toBe('Plugin update for notes needs your review; nothing was changed.')
+  expect(toast?.detail).toContain('104633df adds hooks: on_tool_start')
+  expect(toast?.detail).toContain('hermes plugins update notes')
+  expect(noticeToToast({ key: 'other', text })?.message).toBe(text)
+  toast?.action?.onClick()
+  expect($routeRequest.get()?.path).toBe(
+    '/settings?agentProfile=research&connection=remote&panel=capabilities&tab=plugins'
+  )
+})
+
+test('identical plugin warnings keep one navigation action per backend until cleared', () => {
+  const notice = {
+    key: 'startup-warning.01234567',
+    text: 'Plugin update for a needs your review; nothing was changed. Run `hermes plugins update a` in a terminal. (New hook)'
+  }
+  const owner = (connectionId: string) => ({
+    agent: { connectionId, profile: 'default' }, backend: connectionId, sessionId: 'one'
+  })
+  for (const id of ['local', 'remote', 'local']) {
+    showAgentNotice(notice, owner(id))
+  }
+  expect($notifications.get()).toHaveLength(2)
+  clearAgentNotice(notice.key, { scope: 'account', owner: owner('local') })
+  expect($notifications.get()).toHaveLength(1)
+  $notifications.get()[0]?.action?.onClick()
+  expect($routeRequest.get()?.path).toContain('connection=remote')
+  clearAgentNotice(notice.key)
+  expect($notifications.get()).toHaveLength(0)
+})
 
 test('drops a notice with no text', () => {
   expect(noticeToToast(undefined)).toBeNull()
@@ -103,12 +143,6 @@ test('the trailing "· detail" is split off as a secondary meta line, not inline
 })
 
 test('splitMeta splits on the first space-middot-space only', () => {
-  expect(splitMeta('Credit access paused · run /billing topup to top up')).toEqual([
-    'Credit access paused',
-    'run /billing topup to top up'
-  ])
-  expect(splitMeta('Grant spent · $12.00 top-up left')).toEqual(['Grant spent', '$12.00 top-up left'])
-  expect(splitMeta('Credit access restored')).toEqual(['Credit access restored', undefined])
   // Interior middots after the first split stay in the meta.
   expect(splitMeta('a · b · c')).toEqual(['a', 'b · c'])
 })

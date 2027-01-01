@@ -151,9 +151,9 @@ def a_status_source() -> dict:
     return {
         "gateway_running": True, "gateway_state": "running", "gateway_exit_reason": None,
         "gateway_platforms": {"telegram": {"state": "connected"}},
-        "nous_session_valid": "valid",
+        "nous_session_valid": "valid", "version": "9.9.9",
         "install_id": "install-0001", "profiles": ["default", "work"], "active_sessions": 3,
-        "version": "9.9.9", "hermes_home": "/srv/hermes",
+        "hermes_home": "/srv/hermes",
     }
 
 
@@ -172,9 +172,10 @@ async def settle(timeout: float = 10.0) -> None:
         assert not still_running, f"{len(still_running)} task(s) still running after {timeout}s: {still_running!r}"
 
 
-def assert_matches_contract(body: dict, kind: str) -> None:
+def assert_matches_contract(body: dict, kind: str, *, running: bool = True) -> None:
     """*body* has the shape of the v1 fixtures: ``beat-minimal.json`` names what is required,
-    ``beat.json`` / ``goodbye.json`` everything that is allowed."""
+    ``beat.json`` / ``goodbye.json`` everything that is allowed. *running* is False for the last
+    beat of a gateway that is stopping (``beat-stopping.json``)."""
     full, minimal = fixture("goodbye.json" if kind == "goodbye" else "beat.json"), fixture("beat-minimal.json")
     assert set(body) == set(full) == set(minimal)
     assert body["v"] == full["v"] == 1
@@ -184,7 +185,9 @@ def assert_matches_contract(body: dict, kind: str) -> None:
         assert re.fullmatch(r"[0-9a-f]{32}", boot_id)
     status, allowed = body["status"], fixture("beat.json")["status"]
     assert set(minimal["status"]) <= set(status) <= set(allowed)
-    assert status["gateway_running"] is True
+    assert status["gateway_running"] is running
+    if not running:
+        assert kind == "beat" and status["gateway_state"] == fixture("beat-stopping.json")["status"]["gateway_state"]
     for key in ("gateway_state", "gateway_exit_reason"):
         assert status[key] is None or isinstance(status[key], str)
     entry_keys = {key for entry in allowed["gateway_platforms"].values() for key in entry}
@@ -193,6 +196,11 @@ def assert_matches_contract(body: dict, kind: str) -> None:
         assert all(isinstance(value, str) for value in entry.values())
     if "nous_session_valid" in status:
         assert status["nous_session_valid"] in {"valid", "terminal", "unknown"}
+    assert isinstance(status.get("version", ""), str)
+    for key in ("memory", "disk"):
+        if key in status:
+            assert set(status[key]) == set(allowed[key])
+            assert status[key]["pressure"] in {"ok", "elevated", "critical", "unknown"}
 
 
 QUICK_RETRY_S = RESPONSES["quick_retry_s"]

@@ -198,7 +198,7 @@ class TestShutdownDeliversNoticeBeforeDisconnect:
         """The whole point is ordering: a notice sent after teardown is lost,
         which is the bug."""
         import cron.scheduler as sched
-        import tools.process_registry as _pr
+        import terminal_backends.process_registry as _pr
         import tools.terminal_tool as _tt
 
         runner, adapter = make_restart_runner()

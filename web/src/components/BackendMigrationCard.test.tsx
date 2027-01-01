@@ -25,6 +25,7 @@ import {
 } from "./BackendMigrationCard.engine.fixture";
 import {
   UNREACHABLE_AFTER_SECONDS,
+  accessAfterMove,
   applyOutcome,
   blockerAdvice,
   isFileNote,
@@ -32,6 +33,7 @@ import {
   readPoll,
   replacesConfigFile,
   rolledBackReason,
+  webappCommand,
   type BackendMigrationPlanResponse,
   type BackendMigrationStatus,
   type PollRef,
@@ -135,19 +137,19 @@ describe("BackendMigrationCard", () => {
     expect(moveButton()).toBeUndefined();
   });
 
-  it("says what was found in plain words and offers the move", async () => {
-    await render(planWith({}));
+  it("says what was found and keeps the existing sign-in method for OAuth users", async () => {
+    await render(planWith({ auth_before: { auth_required: true, providers: ["nous"] } }));
     expect(container.textContent).toContain(
       "An older Hermes server is running on port 9119. Phones and browsers that use it talk to a second copy of Hermes.",
     );
-    expect(container.textContent).toContain("The same username and password keep working.");
+    expect(container.textContent).toContain("Your current sign-in method keeps working.");
     expect(moveButton()?.disabled).toBe(false);
   });
 
   it("lets a running chat not hold Move: the confirmation says it is cut off, and the move is sent forced", async () => {
     const running = "1 turn(s) are running on the old backend. Wait for them to finish, or re-run with --force-interrupt (they are interrupted).";
     const cut = "Cuts off the 1 reply(ies) being written on the old backend.";
-    await render(planWith({ blockers: [running], forceable_blockers: [running], takes_over: [cut] }));
+    await render(planWith({ expect_token: "t-9119", blockers: [running], forceable_blockers: [running], takes_over: [cut] }));
     expect(moveButton()?.disabled).toBe(false);
     expect(container.querySelector('[data-slot="backend-migration-blocker"]')).toBeNull();
     expect(container.querySelector('[data-slot="backend-migration-takes-over"]')?.textContent).toBe(cut);
@@ -162,7 +164,7 @@ describe("BackendMigrationCard", () => {
     expect(document.body.textContent).toContain("Running chats are stopped, and messaging and the gateway are unavailable");
     expect(document.body.textContent).toContain(cut);
     await act(async () => button("Move now")!.click());
-    expect(bodies).toEqual([expect.objectContaining({ force_interrupt: true })]);
+    expect(bodies).toEqual([{ expect: "t-9119", force_interrupt: true }]);
   });
 
   it("lets a gateway running outside its service not hold Move (the engine's text, without forceable_blockers)", async () => {
@@ -824,7 +826,7 @@ describe("applyOutcome", () => {
 });
 
 describe("BackendMigrationCard review round", () => {
-  it("sends the confirmed backend with the apply and asks again when the server's plan changed", async () => {
+  it("sends only the confirmed plan token and asks again when the server's plan changed", async () => {
     const bodies: unknown[] = [];
     const fresh = { ...planWith({ old_address: "0.0.0.0:9200", new_address: "0.0.0.0:9200" }).plan, expect_token: "t-9200" };
     const srv = server((init) => {
@@ -834,7 +836,7 @@ describe("BackendMigrationCard review round", () => {
     await render(planWith({ expect_token: "t-9119" }));
 
     await confirmMove();
-    expect(bodies).toEqual([{ address: "0.0.0.0:9119", expect: "t-9119" }]);
+    expect(bodies).toEqual([{ expect: "t-9119" }]);
     expect(container.textContent).toContain("What this server would move changed");
     expect(container.textContent).toContain("running on port 9200");
     expect(moveButton()?.disabled).toBe(false); // a new confirmation is needed, and offered
@@ -842,7 +844,7 @@ describe("BackendMigrationCard review round", () => {
 
     // Confirming the new plan sends ITS token, not the old one.
     await confirmMove();
-    expect(bodies[1]).toEqual({ address: "0.0.0.0:9200", expect: "t-9200" });
+    expect(bodies[1]).toEqual({ expect: "t-9200" });
   });
 
   it("keeps an unconfirmed start unknown until a record says otherwise, never 'did not start'", async () => {
@@ -871,5 +873,109 @@ describe("BackendMigrationCard review round", () => {
     expect(manual).toContain("cp /b/config.yaml.bak /h/.hermes/config.yaml");
     expect(manual).toContain("hermes -p work gateway start");
     expect(manual).not.toMatch(/hermes gateway/);
+  });
+});
+
+describe("BackendMigrationCard says what the browser gets before the move is confirmed", () => {
+  const loopback = {
+    old_address: "127.0.0.1:9119", new_address: "127.0.0.1:9119", auth_before: { auth_required: false, providers: [] },
+  };
+  const restore = "To undo a finished move, run hermes -p work gateway migrate --backends --restore on this computer.";
+
+  it("names hermes webapp, the web app and the undo command for a loopback address with no sign-in", async () => {
+    server(() => json(200, { ok: true, confirmed: true, requested_at: 100, ...loopback }),
+      [{ ...none, state: "done", started_at: 100, new_address: "127.0.0.1:9119" }]);
+    await render(planWith(loopback));
+    expect(container.textContent).toContain(
+      "127.0.0.1:9119 then serves the Hermes web app (the browser version of Hermes Desktop), not this dashboard: "
+      + "this dashboard's pages (Sessions, Analytics, Logs, Cron, Skills, Plugins, MCP, Channels, Pairing, Config, Keys, "
+      + "System and its other pages) are not served there.",
+    );
+    expect(container.textContent).toContain("run hermes -p work webapp on this computer, which opens it through a one-use link.");
+    expect(container.textContent).not.toContain("signs in once more");
+
+    await act(async () => moveButton()!.click());
+    const dialog = document.body.textContent ?? "";
+    expect(dialog).toContain(
+      "Afterwards 127.0.0.1:9119 serves the Hermes web app instead of this dashboard, and this dashboard's pages are "
+      + "not part of it. No sign-in is set up on this loopback address: open the web app by running hermes -p work "
+      + "webapp on this computer.",
+    );
+    expect(dialog).toContain(restore);
+    expect(dialog).not.toContain("Sign in again at this same address");
+
+    await act(async () => button("Move now")!.click());
+    await wait(2000);
+    const done = container.querySelector('[data-slot="backend-migration-done"]')?.textContent ?? "";
+    expect(done).toContain("open the web app by running hermes -p work webapp on this computer.");
+    expect(done).not.toContain("Sign in again");
+  });
+
+  it("shows the server's own hermes webapp command whatever the restore command says", async () => {
+    const pinned = "HERMES_HOME=/srv/team hermes -p work";
+    const migrate = { status: `${pinned} gateway migrate --backends --status`, restore: `${pinned} gateway migrate --backends --restore` };
+    expect(webappCommand("work", { ...migrate, webapp: `${pinned} webapp` })).toBe(`${pinned} webapp`);
+    const powershell = "$env:HERMES_HOME = 'C:\\team'; hermes -p work webapp";
+    expect(webappCommand("work", { ...migrate, webapp: powershell })).toBe(powershell);
+    // No `webapp` key (an older server that was not restarted since the update): its root pin is kept.
+    expect(webappCommand("work", migrate)).toBe(`${pinned} webapp`);
+    expect(webappCommand("work", { ...migrate, webapp: "" })).toBe(`${pinned} webapp`);
+    expect(webappCommand("work", null)).toBe("hermes -p work webapp");
+    // A restore command spelled another way changes nothing.
+    const respelled = { ...migrate, restore: `${pinned} gateway migrate --restore --backends`, webapp: `${pinned} webapp` };
+    expect(webappCommand("work", respelled)).toBe(`${pinned} webapp`);
+
+    await render({ ...planWith(loopback), commands: respelled });
+    expect(container.textContent).toContain(`run ${pinned} webapp on this computer, which opens it through a one-use link.`);
+    await act(async () => moveButton()!.click());
+    expect(document.body.textContent).toContain(`open the web app by running ${pinned} webapp on this computer.`);
+  });
+
+  it("keeps the sign-in sentence, without hermes webapp, for an address that asks for sign-in", async () => {
+    await render(planWith({}));
+    expect(container.textContent).toContain("0.0.0.0:9119 then serves the Hermes web app");
+    expect(container.textContent).toContain(
+      "To keep this dashboard at this address, do not move it. After a finished move, "
+      + "hermes -p work gateway migrate --backends --restore on this computer puts it back.",
+    );
+    await act(async () => moveButton()!.click());
+    const dialog = document.body.textContent ?? "";
+    expect(dialog).toContain(
+      "Afterwards 0.0.0.0:9119 serves the Hermes web app instead of this dashboard, and this dashboard's pages are "
+      + "not part of it. Sign in again at this same address.",
+    );
+    expect(dialog).toContain(restore);
+    expect(dialog).not.toContain("webapp");
+  });
+
+  it.each([
+    ["loopback, old sign-in not required", loopback, "launch"],
+    ["loopback, old sign-in unknown", { ...loopback, auth_before: null }, "launch"],
+    ["loopback, old backend stopped", {
+      ...loopback, auth_before: null,
+      old_backend: { supervisor: "systemd", unit: "hermes-dashboard.service", scope: "user", pid: null, was_active: false },
+    }, "launch"],
+    ["legacy plan with a loopback address", { ...loopback, keep_webapp_address: true }, "launch"],
+    ["wildcard", {}, "signIn"],
+    ["one LAN address", { old_address: "192.168.7.20:9119", new_address: "192.168.7.20:9119" }, "signIn"],
+    ["copied public URL with a public host", { ...loopback, public_url: "https://public.example/" }, "signIn"],
+  ] as const)("decides the way in from the address the web app will serve: %s", async (_name, overrides, expected) => {
+    const { plan } = planWith(overrides as Partial<BackendMigrationPlanResponse["plan"]>);
+    expect(accessAfterMove(plan)).toBe(expected);
+    await render({ exit_code: 0, run: none, profile: "work", plan });
+    const text = container.textContent ?? "";
+    expect(text).toContain(expected === "launch" ? "one-use link" : "signs in once more");
+  });
+
+  it("never promises the undo command beside steps to follow by hand", async () => {
+    await render(planWith({
+      old_address: null, new_address: null, auth_before: null,
+      unsupported: [{ supervisor: "schtasks", unit: null, instructions: "Run the steps below.", steps: ["hermes -p work webapp --build-only"] }],
+    }));
+    expect(container.querySelectorAll("ol li code")).toHaveLength(1);
+    expect(container.textContent).toContain("To keep this dashboard at this address, do not carry out the move.");
+    expect(container.textContent).not.toContain("--restore");
+    expect(container.textContent).not.toContain("everything is put back");
+    expect(moveButton()!.disabled).toBe(true); // no confirmation and no "done" state for a by-hand plan
   });
 });

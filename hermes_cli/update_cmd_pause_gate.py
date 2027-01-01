@@ -62,6 +62,9 @@ def _settle_checkout_move(token: dict, baseline: dict, found: dict, root, step: 
     past a file it failed to write, and only now are the move's paths untouched by later steps
     (dependency syncs, stash restores). A step's own baseline is retired when the tree is whole."""
     now = _pause_record.tree_state(root)
+    if now is None:
+        _pause_record.write({**token, "resume_needed": True})
+        return
     moved = now["pre_sha"] != found["pre_sha"]
     torn = _pause_record.torn_by_move(root, found, now["dirty_at_pause"]) if moved else None
     if moved and torn is not None:  # unknown stays unjudged: the gate judges it at resume time

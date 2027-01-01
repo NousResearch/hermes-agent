@@ -170,6 +170,7 @@ function LanguageCommand({
 
           return (
             <CommandItem
+              checked={selected}
               className={cn(selected && 'font-medium')}
               disabled={disabled}
               key={option.id}

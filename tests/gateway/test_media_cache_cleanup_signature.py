@@ -8,9 +8,9 @@ import inspect
 
 def test_every_housekeeping_cache_cleanup_accepts_max_age_hours(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.environments.local import cleanup_terminal_temp_cache
-    from tools.bot_mode_dm import cleanup_bot_dm_cache
-    from tools.bot_relay import cleanup_bot_relay_artifacts
+    from terminal_backends.local import cleanup_terminal_temp_cache
+    from bots.dm_delivery import cleanup_bot_dm_cache
+    from bots.relay import cleanup_bot_relay_artifacts
     from tools.results import cleanup_spillover_cache
     from gateway.platforms.base import (
         cleanup_audio_cache, cleanup_document_cache, cleanup_image_cache,

@@ -137,8 +137,8 @@ def _binary_supports_http_cache(binary: str) -> bool:
 
 
 def _browser_env() -> dict:
-    from browser.session import build_browser_env
-    return build_browser_env()
+    from browser.process_env import browser_process_env
+    return browser_process_env()
 
 
 def _cdp_ready(url: str, timeout: float = 0.2) -> bool:
@@ -174,7 +174,7 @@ def _terminate(proc: subprocess.Popen, what: str = "lightpanda") -> None:
 
 def _safe_start_time(pid: int) -> Optional[int]:
     try:
-        from tools.process_registry import ProcessRegistry
+        from terminal_backends.process_registry import ProcessRegistry
         return ProcessRegistry._safe_host_start_time(pid)
     except Exception:
         return None
@@ -182,7 +182,7 @@ def _safe_start_time(pid: int) -> Optional[int]:
 
 def _tree_kill(pid: int, expected_start) -> None:
     """Tree-kill ``pid`` via ProcessRegistry, verifying its start time first."""
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
     ProcessRegistry._terminate_host_pid(pid, expected_start=expected_start)
 
 

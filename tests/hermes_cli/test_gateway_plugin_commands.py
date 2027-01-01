@@ -290,6 +290,32 @@ def test_a_hung_up_connection_rereads_the_sessions_skills(monkeypatch):
     assert _catalog_reads(conn) == 2
 
 
+def test_skills_changed_refreshes_the_attached_clis_skill_list(monkeypatch):
+    """The gateway's ``skills.changed`` reaches the CLI through its real connection pump and the next
+    completion reads the catalog again; without one the list is read once."""
+    from hermes_cli import gateway_plugin_commands
+    from hermes_cli.gateway_connection import GatewayConnection
+    from tests.hermes_cli.test_gateway_connection_reconnect import Gateway
+    from tests.waiting import wait_until
+    gateway = Gateway()
+    real = GatewayConnection(connect=gateway.dial)
+    real.start(5)
+    try:
+        catalog, reads = {"skills": {"/plain": {}}}, []
+        monkeypatch.setattr(real, "call_tagged", lambda method, **_: reads.append(method) or (dict(catalog), real.epoch))
+        c = _cli(monkeypatch, real)
+        assert set(gateway_plugin_commands.skills(c) or ()) == {"/plain"}
+        catalog["skills"] = {"/plain": {}, "/needs-app": {}}
+        assert set(gateway_plugin_commands.skills(c) or ()) == {"/plain"} and len(reads) == 1
+        assert real.loop is not None
+        real.loop.call_soon_threadsafe(gateway.lives[-1].events.put_nowait, {
+            "jsonrpc": "2.0", "method": "event", "params": {"type": "skills.changed", "payload": {}}})
+        wait_until(lambda: set(gateway_plugin_commands.skills(c) or ()) == {"/plain", "/needs-app"}, timeout=5)
+        assert len(reads) == 2
+    finally:
+        real.close()
+
+
 def test_a_hung_up_connection_rereads_the_plugin_toolsets(monkeypatch):
     """/tools validation: the old gateway life's plugin toolsets are not served after it hung up."""
     from hermes_cli import gateway_plugin_commands
@@ -304,15 +330,16 @@ def test_a_hung_up_connection_rereads_the_plugin_toolsets(monkeypatch):
 def test_a_gateway_session_keeps_a_plugin_toolset_to_its_default_platforms(monkeypatch):
     """A classic CLI on a gateway session resolves plugin toolsets from the gateway's ``plugins.list``,
     including the platforms one defaults on for: off for the CLI, on for its own platform."""
-    from hermes_cli import gateway_plugin_commands, tools_config
+    from hermes_cli import gateway_plugin_commands
+    from tools import toolsets
     conn = _Conn({}, reply={"toolsets": [{"key": "scoped-ts", "default_platforms": ["slack"]}, {"key": "any-ts"}]})
     c = _cli(monkeypatch, conn)
-    monkeypatch.setattr(tools_config, "_gateway_plugin_toolsets", lambda: gateway_plugin_commands.toolsets(c))
-    monkeypatch.setattr(tools_config, "_gateway_plugin_toolset_platforms",
+    monkeypatch.setattr(toolsets, "_gateway_plugin_toolsets", lambda: gateway_plugin_commands.toolsets(c))
+    monkeypatch.setattr(toolsets, "_gateway_plugin_toolset_platforms",
                         lambda: gateway_plugin_commands.toolset_default_platforms(c))
-    cli_enabled = tools_config._get_platform_tools({}, "cli")
+    cli_enabled = toolsets._get_platform_tools({}, "cli")
     assert "any-ts" in cli_enabled and "scoped-ts" not in cli_enabled
-    assert "scoped-ts" in tools_config._get_platform_tools({}, "slack")
+    assert "scoped-ts" in toolsets._get_platform_tools({}, "slack")
 
 
 def test_a_reply_that_is_no_plugin_run_is_reported(monkeypatch, capsys):

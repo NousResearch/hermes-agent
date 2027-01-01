@@ -53,8 +53,8 @@ class TestCleanupTaskResourcesHeadedSkip:
         from agent.chat_completion_helpers import cleanup_task_resources
         with (
             patch("browser.session_cloud.is_headed_mode", return_value=False),
-            patch("run_agent.cleanup_vm"),
-            patch("run_agent.cleanup_browser") as mock_cb,
+            patch("agent.chat_completion_helpers.cleanup_vm"),
+            patch("agent.chat_completion_helpers.cleanup_browser") as mock_cb,
             patch(
                 "agent.chat_completion_helpers.is_persistent_env",
                 return_value=False,
@@ -69,8 +69,8 @@ class TestCleanupTaskResourcesHeadedSkip:
         from agent.chat_completion_helpers import cleanup_task_resources
         with (
             patch("browser.session_cloud.is_headed_mode", return_value=True),
-            patch("run_agent.cleanup_vm"),
-            patch("run_agent.cleanup_browser") as mock_cb,
+            patch("agent.chat_completion_helpers.cleanup_vm"),
+            patch("agent.chat_completion_helpers.cleanup_browser") as mock_cb,
             patch(
                 "agent.chat_completion_helpers.is_persistent_env",
                 return_value=False,
@@ -85,8 +85,8 @@ class TestCleanupTaskResourcesHeadedSkip:
         from agent.chat_completion_helpers import cleanup_task_resources
         with (
             patch("browser.session_cloud.is_headed_mode", return_value=True),
-            patch("run_agent.cleanup_vm") as mock_vm,
-            patch("run_agent.cleanup_browser"),
+            patch("agent.chat_completion_helpers.cleanup_vm") as mock_vm,
+            patch("agent.chat_completion_helpers.cleanup_browser"),
             patch(
                 "agent.chat_completion_helpers.is_persistent_env",
                 return_value=False,
@@ -133,7 +133,7 @@ class TestHeadedLaunch:
         """browser.headed + bot_desktop.auto_start on a headless host: the first local launch brings the screen
         up and then uses the Bot Desktop profile (the dock Browser's cookie jar), not a throwaway one."""
         from browser import desktop_profile as bd_browser
-        from tools.bot_desktop import placement, runtime
+        from bots.desktop import placement, runtime
         screen = {}
         monkeypatch.setattr(bs_cloud, "is_headed_mode", lambda: True)
         monkeypatch.setattr(runtime, "tool_placement", lambda: placement.GATEWAY)

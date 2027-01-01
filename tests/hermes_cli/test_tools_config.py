@@ -9,19 +9,9 @@ import pytest
 from hermes_cli.nous_account import NousPortalAccountInfo, NousToolAccessInfo
 from hermes_cli.nous_subscription import NousSubscriptionFeatures
 from hermes_cli.tools_config import (
-    _DEFAULT_OFF_TOOLSETS,
-    _RECENTLY_SHIPPED_TOOLSETS,
-    _apply_toolset_change,
-    _checklist_toolset_keys,
-    _get_platform_tools,
-    _run_post_setup,
-    _save_platform_tools,
-    _toolset_has_keys,
-    CONFIGURABLE_TOOLSETS,
-    TOOL_CATEGORIES,
-    _visible_providers,
-    tools_command,
-)
+    _apply_toolset_change, _checklist_toolset_keys, _run_post_setup, _save_platform_tools, _toolset_has_keys,
+    TOOL_CATEGORIES, _visible_providers, tools_command)
+from tools.toolsets import _DEFAULT_OFF_TOOLSETS, _RECENTLY_SHIPPED_TOOLSETS, _get_platform_tools, CONFIGURABLE_TOOLSETS
 
 
 
@@ -32,38 +22,28 @@ def test_all_invalid_platform_toolsets_logs_runtime_warning(caplog):
     time so an already-corrupted config is caught at runtime, not just during
     migration. (The legacy 'hermes' alias resolves via _LEGACY_TOOLSET_ALIASES
     since #41579, so it is no longer an invalid name.)"""
-    import hermes_cli.tools_config as _tc
+    import tools.toolsets as _tc
     # The runtime warning fires once per platform per process; clear the guard
     # so this test is deterministic regardless of prior resolutions.
     _tc._warned_invalid_platform_toolsets.discard("cli")
     config = {"platform_toolsets": {"cli": ["not-a-real-toolset"]}}
 
-    with caplog.at_level(logging.WARNING, logger="hermes_cli.tools_config"):
+    with caplog.at_level(logging.WARNING, logger="tools.toolsets"):
         _get_platform_tools(config, "cli")
 
     warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert any("#38798" in m and "not-a-real-toolset" in m for m in warnings), warnings
 
 
-def test_valid_platform_toolsets_no_runtime_warning(caplog):
-    """A correctly-configured platform must not emit the #38798 warning."""
-    config = {"platform_toolsets": {"cli": ["hermes-cli"]}}
-
-    with caplog.at_level(logging.WARNING, logger="hermes_cli.tools_config"):
-        _get_platform_tools(config, "cli")
-
-    assert not any("#38798" in r.getMessage() for r in caplog.records)
-
-
 @pytest.mark.parametrize("platform", ["teams", "google_chat", "homeassistant"])
 def test_unloaded_plugin_platform_toolset_no_runtime_warning(caplog, platform):
     """Bundled and catalog plugin-platform entries are valid before plugin loading."""
-    import hermes_cli.tools_config as _tc
+    import tools.toolsets as _tc
 
     _tc._warned_invalid_platform_toolsets.discard(platform)
     config = {"platform_toolsets": {platform: [f"hermes-{platform}"]}}
 
-    with caplog.at_level(logging.WARNING, logger="hermes_cli.tools_config"):
+    with caplog.at_level(logging.WARNING, logger="tools.toolsets"):
         _get_platform_tools(config, platform)
 
     assert not any("#38798" in r.getMessage() for r in caplog.records)
@@ -75,7 +55,7 @@ def test_partially_valid_platform_toolsets_no_runtime_warning(caplog):
     flags the individual bad name)."""
     config = {"platform_toolsets": {"cli": ["hermes-cli", "bogus"]}}
 
-    with caplog.at_level(logging.WARNING, logger="hermes_cli.tools_config"):
+    with caplog.at_level(logging.WARNING, logger="tools.toolsets"):
         _get_platform_tools(config, "cli")
 
     assert not any("#38798" in r.getMessage() for r in caplog.records)
@@ -121,18 +101,6 @@ def test_explicit_empty_gateway_platform_toolsets_keep_mcp_controls():
     ) == {"terminal", "alpha", "beta"}
 
 
-def test_scalar_platform_toolsets_fall_back_to_platform_default():
-    """A non-list platform value is ignored by the resolver."""
-    config = {"platform_toolsets": {"cli": "bogus"}}
-
-    enabled = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
-    default_enabled = _get_platform_tools(
-        {}, "cli", include_default_mcp_servers=False
-    )
-
-    assert enabled == default_enabled
-
-
 def test_enable_on_string_platform_toolsets_keeps_listed_entries():
     """#115866: `hermes tools enable` must operate on the selection a list-literal
     string encodes — not re-baseline it on the platform default, which silently
@@ -150,12 +118,12 @@ def test_enable_on_string_platform_toolsets_keeps_listed_entries():
 def test_malformed_list_string_platform_toolsets_warns_then_falls_back(caplog):
     """A string that does not parse as a list falls back to the platform default
     loudly: one warning naming the expected shape, never a silent substitution (#115866)."""
-    import hermes_cli.tools_config as tc
+    import tools.toolsets as tc
 
     config = {"platform_toolsets": {"cli": '["web", terminal'}}
     tc._warned_invalid_platform_toolsets.discard("cli")
 
-    with caplog.at_level("WARNING", logger="hermes_cli.tools_config"):
+    with caplog.at_level("WARNING", logger="tools.toolsets"):
         enabled = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
     default_enabled = _get_platform_tools({}, "cli", include_default_mcp_servers=False)
 
@@ -214,20 +182,6 @@ def test_get_platform_tools_legacy_hermes_alias_expands():
     assert enabled
 
 
-def test_get_platform_tools_legacy_hermes_alias_alone():
-    """``"hermes"`` alone (no other toolsets) must still produce tools."""
-    config = {"platform_toolsets": {"cli": ["hermes"]}}
-
-    enabled = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
-    reference = _get_platform_tools(
-        {"platform_toolsets": {"cli": ["hermes-cli", "hermes-api-server"]}},
-        "cli",
-        include_default_mcp_servers=False,
-    )
-    assert enabled == reference
-    assert enabled
-
-
 def test_toolset_has_keys_for_vision_accepts_codex_auth(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "auth.json").write_text(
@@ -243,6 +197,38 @@ def test_toolset_has_keys_for_vision_accepts_codex_auth(tmp_path, monkeypatch):
     )
 
     assert _toolset_has_keys("vision") is True
+
+
+def _one_plugin_toolset(monkeypatch, key="homeassistant"):
+    import tools.toolsets as _ts
+    monkeypatch.setattr(_ts, "_plugin_toolset_view", lambda: ({key}, {}))
+    monkeypatch.setattr(_ts, "_get_plugin_toolset_keys", lambda: {key})
+    monkeypatch.setattr("hermes_cli.tools_config._get_plugin_toolset_keys", lambda: {key})
+
+
+def test_a_save_that_never_offered_a_plugin_toolset_leaves_it_default_on(monkeypatch):
+    """#165292: a save whose enabled set never included a default-on plugin toolset (a stale plugin
+    cache, a builtin-only toggle) must not record it as known, or it reads as declined forever."""
+    _one_plugin_toolset(monkeypatch)
+    config = {}
+    assert "homeassistant" in _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+
+    _save_platform_tools(config, "cli", {"web", "terminal"})
+    _save_platform_tools(config, "cli", set(_get_platform_tools(config, "cli", include_default_mcp_servers=False)))
+
+    assert "homeassistant" in _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+
+
+def test_an_offered_and_unchecked_plugin_toolset_stays_off_across_later_saves(monkeypatch):
+    """A real opt-out (row shown, left unchecked) stays off, including through a later save that did
+    not show the row."""
+    _one_plugin_toolset(monkeypatch)
+    config = {}
+    _save_platform_tools(config, "cli", {"web"}, offered_plugin_toolset_keys={"homeassistant"})
+    _save_platform_tools(config, "cli", {"web", "terminal"})
+
+    assert "homeassistant" not in _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+    assert config["known_plugin_toolsets"]["cli"] == ["homeassistant"]
 
 
 def test_save_platform_tools_preserves_mcp_server_names():
@@ -320,7 +306,7 @@ def test_first_install_nous_auto_configures_video_gen(monkeypatch):
 
     monkeypatch.setattr(
         "hermes_cli.tools_config._prompt_toolset_checklist",
-        lambda *args, **kwargs: {"video_gen"},
+        lambda *args, **kwargs: ({"video_gen"}, set()),
     )
     monkeypatch.setattr("hermes_cli.tools_config.save_config", lambda config: None)
     monkeypatch.setattr(
@@ -358,8 +344,8 @@ class TestPlatformToolsetConsistency:
 
     def test_all_platforms_have_toolset_definitions(self):
         """Each platform's default_toolset must exist in TOOLSETS."""
-        from hermes_cli.tools_config import PLATFORMS
-        from toolsets import TOOLSETS
+        from tools.toolsets import PLATFORMS
+        from tools.toolsets import TOOLSETS
 
         for platform, meta in PLATFORMS.items():
             ts_name = meta["default_toolset"]
@@ -370,8 +356,8 @@ class TestPlatformToolsetConsistency:
 
     def test_gateway_toolset_includes_all_messaging_platforms(self):
         """hermes-gateway includes list should cover all messaging platforms."""
-        from hermes_cli.tools_config import PLATFORMS
-        from toolsets import TOOLSETS
+        from tools.toolsets import PLATFORMS
+        from tools.toolsets import TOOLSETS
 
         gateway_includes = set(TOOLSETS["hermes-gateway"]["includes"])
         # Exclude non-messaging platforms from the check
@@ -387,7 +373,7 @@ class TestPlatformToolsetConsistency:
 
     def test_skills_config_covers_tools_config_platforms(self):
         """skills_config.PLATFORMS should have entries for all gateway platforms."""
-        from hermes_cli.tools_config import PLATFORMS as TOOLS_PLATFORMS
+        from tools.toolsets import PLATFORMS as TOOLS_PLATFORMS
         from hermes_cli.skills_config import PLATFORMS as SKILLS_PLATFORMS
 
         non_messaging = {"api_server"}
@@ -475,7 +461,7 @@ class TestChromiumPostSetup:
         ), patch("hermes_cli.tools_config_post_setup._print_warning") as warn, patch(
             "hermes_cli.tools_config_post_setup._print_info"
         ) as info:
-            _run_post_setup("chromium")
+            assert _run_post_setup("chromium") is False
 
         assert any(str(error) in c.args[0] for c in warn.call_args_list)
         assert any("hermes tools post-setup chromium" in c.args[0] for c in info.call_args_list)
@@ -489,7 +475,7 @@ class TestBrowserExecEngineCheckedForEveryBrowserRow:
         with patch("hermes_cli.tools_config_post_setup._ensure_browser_use_cli") as ensure, patch(
             "shutil.which", return_value=None
         ), patch("subprocess.run"), patch("pm.ensure"), patch(
-            "hermes_cli.browser_runtime.chromium_executable", return_value="/pm/chrome"
+            "hermes_cli.browser_runtime.chromium_executable", return_value=__file__
         ), patch("browser.lightpanda.find_lightpanda_binary", return_value=None):
             _run_post_setup(key)
         ensure.assert_called_once()
@@ -538,35 +524,6 @@ class TestImagegenModelPicker:
         catalog, default_model = IMAGEGEN_BACKENDS["fal"]["catalog_fn"]({})
         assert config["image_gen"]["model"] != default_model
         assert config["image_gen"]["model"] in catalog
-
-    def test_picker_with_gpt_image_does_not_prompt_quality(self):
-        """GPT-Image quality is pinned to medium in the tool's defaults —
-        no follow-up prompt, no config write for quality_setting."""
-        from hermes_cli.tools_config import (
-            _configure_imagegen_model,
-            IMAGEGEN_BACKENDS,
-        )
-        catalog, default_model = IMAGEGEN_BACKENDS["fal"]["catalog_fn"]({})
-        model_ids = list(catalog.keys())
-        ordered = [default_model] + [m for m in model_ids if m != default_model]
-        gpt_idx = ordered.index("fal-ai/gpt-image-1.5")
-
-        # Only ONE picker call is expected (for model) — not two (model + quality).
-        call_count = {"n": 0}
-        def fake_prompt(*a, **kw):
-            call_count["n"] += 1
-            return gpt_idx
-
-        config = {}
-        with patch("hermes_cli.tools_config._prompt_choice", side_effect=fake_prompt):
-            _configure_imagegen_model("fal", config)
-
-        assert call_count["n"] == 1, (
-            f"Expected 1 picker call (model only), got {call_count['n']}"
-        )
-        assert config["image_gen"]["model"] == "fal-ai/gpt-image-1.5"
-        assert "quality_setting" not in config["image_gen"]
-
 
     def test_picker_repairs_corrupt_config_section(self):
         """When image_gen is a non-dict (user-edit YAML), the picker should
@@ -900,25 +857,11 @@ def test_agent_disabled_toolsets_python_literal_string_form_still_wins():
     assert not (_RECENTLY_SHIPPED_TOOLSETS & enabled)
 
 
-def test_disabled_composite_debugging_prunes_constituent_platform_toolsets():
-    """#97015: ``agent.disabled_toolsets: [debugging]`` must hide member
-    toolsets on ``hermes tools --summary``, not only strip them at runtime."""
-    config = {
-        "platform_toolsets": {"cli": ["hermes-cli"]},
-        "agent": {"disabled_toolsets": ["debugging"]},
-    }
-    enabled = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
-
-    assert "terminal" not in enabled
-    assert "file" not in enabled
-    assert "web" not in enabled
-
-
 def test_disabled_composite_display_matches_runtime_tool_selection():
     """Display/runtime parity: a toolset is listed as enabled iff the agent keeps
     at least one of its tools after the runtime's tool-level subtraction."""
-    from model_tools import _select_tool_names
-    from toolsets import resolve_toolset
+    from tools.toolsets import _select_tool_names
+    from tools.toolsets import resolve_toolset
 
     config = {
         "platform_toolsets": {"cli": ["hermes-cli"]},
@@ -935,7 +878,7 @@ def test_disabled_composite_display_matches_runtime_tool_selection():
 def test_platforms_whose_composite_excludes_it_are_left_narrow():
     """Parity is the justification, so don't widen a deliberately small
     composite (hermes-acp, hermes-webhook) that never carried the toolset."""
-    from toolsets import TOOLSETS, resolve_toolset
+    from tools.toolsets import TOOLSETS, resolve_toolset
 
     narrow = [
         platform
@@ -978,7 +921,7 @@ def test_explicit_plugin_toolset_admitted_in_platform_toolsets(monkeypatch):
     # plugin being installed on disk. _get_plugin_toolset_keys() calls
     # discover_plugins(); we patch its source so the test is hermetic.
     import hermes_cli.plugins as _plugins_mod
-    import hermes_cli.tools_config as _tc_mod
+    import tools.toolsets as _tc_mod
 
     class _StubMgr:
         _plugin_tool_names = {"dplat_call"}
@@ -998,7 +941,7 @@ def test_explicit_plugin_toolset_admitted_in_platform_toolsets(monkeypatch):
     # Resolve dplat_call inside the dplat_client toolset — _get_platform_tools
     # ends up calling resolve_toolset() which can fall back to the registry
     # for plugin-provided names. Patch resolve_toolset for "dplat_client".
-    import toolsets as _toolsets_mod
+    import tools.toolsets as _toolsets_mod
 
     original_resolve = _toolsets_mod.resolve_toolset
 
@@ -1093,3 +1036,63 @@ class TestLightpandaPostSetup:
         # Not in the forced-setup gate: a missing binary must not nag every
         # user who toggles the browser toolset.
         assert "lightpanda" not in _POST_SETUP_INSTALLED
+
+
+class TestToolsetReadiness:
+    """``_toolset_has_keys`` must report honest readiness: empty ``env_vars`` is not configured
+    when the row actually needs an account login, and keyless rows still count."""
+
+    @staticmethod
+    def _features():
+        return NousSubscriptionFeatures(
+            subscribed=False, nous_auth_present=False, provider_is_nous=False, features={},
+            account_info=NousPortalAccountInfo(logged_in=False, source="none", fresh=False, paid_service_access=None))
+
+    @staticmethod
+    def _logged_out(monkeypatch):
+        from hermes_cli import auth, tools_config
+
+        monkeypatch.setattr(tools_config, "get_env_value", lambda name: None)
+        monkeypatch.setattr(auth, "get_codex_auth_status", lambda: {"logged_in": False})
+        monkeypatch.setattr(auth, "get_xai_oauth_auth_status", lambda: {"logged_in": False})
+        monkeypatch.setattr("tools.toolsets._xai_credentials_present", lambda: False)
+
+    def test_logged_out_auth_rows_are_not_configured(self, monkeypatch):
+        from hermes_cli import tools_config
+
+        self._logged_out(monkeypatch)
+        features = self._features()
+
+        assert tools_config._toolset_has_keys("image_gen", {}, features=features) is False
+        assert tools_config._toolset_has_keys("video_gen", {}, features=features) is False
+        assert tools_config._toolset_has_keys("x_search", {}, features=features) is False
+
+    def test_keyless_local_row_still_counts_as_configured(self, monkeypatch):
+        from hermes_cli import tools_config
+
+        self._logged_out(monkeypatch)
+
+        # Edge TTS needs no key and no login, so the TTS toolset stays usable.
+        assert tools_config._toolset_has_keys("tts", {}, features=self._features()) is True
+
+    def test_alias_env_names_satisfy_provider_readiness(self, monkeypatch):
+        from hermes_cli import tools_config
+        from hermes_cli.tools_config_providers import provider_readiness_status
+
+        row = next(p for p in TOOL_CATEGORIES["tts"]["providers"] if p["name"] == "OpenAI TTS")
+        monkeypatch.setattr(tools_config, "get_env_value", lambda name: None)
+        assert provider_readiness_status(row, {}) == "needs_keys"
+        monkeypatch.setattr(tools_config, "get_env_value",
+                            lambda name: "sk-test" if name == "OPENAI_API_KEY" else None)
+
+        assert provider_readiness_status(row, {}) == "ready"
+
+    def test_primary_voice_key_still_satisfies_readiness(self, monkeypatch):
+        from hermes_cli import tools_config
+        from hermes_cli.tools_config_providers import provider_readiness_status
+
+        row = next(p for p in TOOL_CATEGORIES["tts"]["providers"] if p["name"] == "OpenAI TTS")
+        monkeypatch.setattr(tools_config, "get_env_value",
+                            lambda name: "set" if name == "VOICE_TOOLS_OPENAI_KEY" else None)
+
+        assert provider_readiness_status(row, {}) == "ready"

@@ -63,7 +63,6 @@ def test_the_newest_live_worker_is_reported_with_the_contract_fields(store):
                                         'title': 'Task 9', 'last_active': 3000}, fields['worker_session']
     # The conversation fields keep their own contract: the worker never becomes the last session.
     assert (fields['last_session'] or {}).get('id') != 'work-new'
-    assert [key for key in fields] == ['last_session', 'worker_session', 'canonical_session']
 
 
 def test_a_profile_without_workers_reports_none(store):

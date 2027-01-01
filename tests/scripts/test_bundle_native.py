@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+import zipfile
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,7 +17,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from pm.artifact_mirror import resolve_artifacts
+from pm.uv_cache_archive import verify_archive
 from scripts.bundles import native
+from scripts.bundles.native_prepared import _check_links
+from tests.scripts.test_baked_bytecode import _make_payload, _staged_python
 
 
 def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_path, monkeypatch):
@@ -115,7 +120,7 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
         entry = canonical / package.store_entry(lock.version(name), target)
         (entry / "payload").write_text(name, encoding="utf-8")
         facts.record(name, lock.version(name), entry.name, package.env(entry, target), canonical,
-                     target=target, artifacts=[row["sha256"] for row in lock.artifacts(name, target)],
+                     target=target, artifacts=[row["sha256"] for row in resolve_artifacts(lock.artifacts(name, target), target)],
                      digest=tree_digest(entry))
     canonical_before = {name: tree_digest(canonical / facts.get(name)["entry"]) for name in selected}
     canonical_facts = (canonical / "facts.json").read_bytes()
@@ -127,7 +132,11 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
     subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "fixture"], cwd=repo, check=True, capture_output=True)
     monkeypatch.setattr("pm.paths.repo_root", lambda: repo)
     (repo / "untracked").write_text("must not ship", encoding="utf-8")
-    monkeypatch.setattr(native, "_bundle_package_names", lambda: ["chromium", "uv"])
+    def bundle_names(*, signed_manifest):
+        assert signed_manifest == output / "hermes-agent/pm/signed-artifacts.json" and signed_manifest.is_file()
+        return ["chromium", "uv"]
+
+    monkeypatch.setattr(native, "_bundle_package_names", bundle_names)
     monkeypatch.setattr(importlib.import_module("pm.install"), "_prepare_artifacts",
                         lambda *args, **kwargs: pytest.fail("prepared tools reached acquisition"))
     monkeypatch.setattr("pm.client.is_runtime", lambda: True)
@@ -274,7 +283,7 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
         assert facts.get(name)["entry"] == entry
         assert facts.get(name)["version"] == lock.version(name)
         assert facts.get(name)["target"] == target
-        assert facts.get(name)["artifacts"] == [row["sha256"] for row in lock.artifacts(name, target)]
+        assert facts.get(name)["artifacts"] == [row["sha256"] for row in resolve_artifacts(lock.artifacts(name, target), target)]
         assert (output / "tools" / entry / "payload").read_text(encoding="utf-8-sig") == name
         assert not (output / "tools" / f"cached-{name}").exists()
     assert not (output / "tools/orphaned-version").exists()
@@ -476,14 +485,79 @@ def test_staged_cache_skips_build_inputs_before_copying(tmp_path, monkeypatch, p
     assert all((cache / relative).read_bytes() == data for relative, data in {**waste, **kept}.items())
 
 
-def test_macos_bundles_leave_chromium_to_the_first_use_install():
-    """The browser tool installs PM's pinned Chromium on first use. Shipping it pushed the macOS update
-    ZIP past 1 GiB, which Squirrel.Mac before Electron 44.7 crashes on while downloading."""
-    mac = native._bundle_package_names("darwin-arm64")
-    assert "chromium" not in mac
-    assert {"python", "uv"} <= set(mac)
-    for target in ("win32-x64", "win32-arm64", "linux-x64"):
-        assert "chromium" in native._bundle_package_names(target)
+@pytest.mark.parametrize("target", ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"])
+def test_macos_and_linux_bundles_leave_chromium_to_the_first_use_install(target):
+    """macOS and Linux bundles leave Chromium to browser.launcher's first-use install into the writable store."""
+    bundled = native._bundle_package_names(target)
+    assert "chromium" not in bundled
+    assert {"python", "uv"} <= set(bundled)
+
+
+@pytest.mark.parametrize("target", ["win32-x64", "win32-arm64"])
+def test_windows_bundles_leave_chromium_out_only_when_its_signed_download_exists(target, tmp_path, monkeypatch):
+    """Smart App Control blocks PM's unsigned Chrome for Testing download, so a Windows bundle drops Chromium
+    only while PM would fetch the signed copy; otherwise the bundle's signing pass signs a bundled one."""
+    from pm import artifact_mirror
+    from pm.lock import Lockfile
+    from scripts.ci.sign_pm_inputs import signable_windows_pins
+
+    root = Path(__file__).resolve().parents[2]
+    [pin] = Lockfile(root / "pm/lock.json").artifacts("chromium", target)
+    manifest = tmp_path / "signed-artifacts.json"
+    monkeypatch.setattr(artifact_mirror, "SIGNED_ARTIFACTS_PATH", manifest)
+
+    manifest.write_text(json.dumps({"schema": 1, "win32": {"a" * 64: "b" * 64}}), encoding="utf-8")
+    bundled = native._bundle_package_names(target)
+    assert "chromium" in bundled
+    assert {"python", "uv"} <= set(bundled)
+
+    manifest.write_text(json.dumps({"schema": 1, "win32": {pin["sha256"]: "b" * 64}}), encoding="utf-8")
+    bundled = native._bundle_package_names(target)
+    assert "chromium" not in bundled
+    assert {"python", "uv"} <= set(bundled)
+    assert pin["sha256"] in {signed.sha256 for signed in signable_windows_pins(root)}
+
+
+@pytest.mark.parametrize("builder_mapped", [True, False])
+def test_windows_bundles_refuse_a_revision_that_maps_chromium_differently(builder_mapped, tmp_path, monkeypatch):
+    """The builder stages and records tools under its own mapping and the shipped PM reads them under the
+    revision's, so a --ref build across the two would ship a Chromium the app rejects or fetch an unsigned one."""
+    from pm import artifact_mirror
+    from pm.lock import Lockfile
+
+    target = "win32-x64"
+    lock = Lockfile(Path(__file__).resolve().parents[2] / "pm/lock.json")
+    [pin] = lock.artifacts("chromium", target)
+    engine = lock.artifacts("llamacpp-cpu", target)[0]
+    builder, shipped = tmp_path / "builder.json", tmp_path / "shipped.json"
+    monkeypatch.setattr(artifact_mirror, "SIGNED_ARTIFACTS_PATH", builder)
+
+    def write(path, *pins):
+        path.write_text(json.dumps({"schema": 1, "win32": {p["sha256"]: "b" * 64 for p in pins}}), encoding="utf-8")
+
+    write(builder, *([pin] if builder_mapped else []))
+    write(shipped, *([] if builder_mapped else [pin]))
+    with pytest.raises(ValueError, match="signed artifacts differ"):
+        native._bundle_package_names(target, signed_manifest=shipped)
+    assert "chromium" not in native._bundle_package_names("linux-x64", signed_manifest=shipped)
+
+    write(shipped, engine, *([pin] if builder_mapped else []))
+    bundled = native._bundle_package_names(target, signed_manifest=shipped)
+    assert ("chromium" in bundled) is not builder_mapped
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["win32-x64", "win32-arm64", "darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"],
+)
+def test_desktop_bundles_leave_llamacpp_engines_to_on_demand_install(target):
+    """Desktop bundles omit every optional llama.cpp engine so installers do not pack
+    unused GPU backends; Local Models installs the matching backend on demand."""
+    from hermes_cli.local_runtime.binaries import BACKEND_PACKAGES
+
+    bundled = set(native._bundle_package_names(target))
+    assert not (bundled & set(BACKEND_PACKAGES.values()))
+    assert {"python", "uv"} <= bundled
 
 
 @pytest.mark.platforms("posix")
@@ -549,17 +623,21 @@ def test_linked_payload_cache_seeds_an_offline_rebuild_without_the_payload(tmp_p
     assert uv, "native bundle test requires uv"
     dist = tmp_path / "dist"
     dist.mkdir()
-    wheel = _wheel(dist, "link_proof", extra={"link_proof/core.py": "VALUE = 'from the seeded cache'\n"})
-    index = dist / "simple" / "link-proof"
-    index.mkdir(parents=True)
-    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    (index / "index.html").write_text(f'<a href="../../{wheel.name}#sha256={digest}">{wheel.name}</a>',
-                                      encoding="utf-8")
+    for name, extra in (
+        ("link_proof", {"link_proof/core.py": "VALUE = 'from the seeded cache'\n"}),
+        ("slack_bolt", {"slack_bolt/core.py": "VALUE = 'packed'\n", "slack_bolt/py.typed": "marker"}),
+    ):
+        wheel = _wheel(dist, name, extra=extra)
+        index = dist / "simple" / name.replace("_", "-")
+        index.mkdir(parents=True)
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        (index / "index.html").write_text(f'<a href="../../{wheel.name}#sha256={digest}">{wheel.name}</a>',
+                                          encoding="utf-8")
     project = tmp_path / "project"
     project.mkdir()
     (project / "pyproject.toml").write_text(
         '[project]\nname="link-proof-app"\nversion="1.0"\nrequires-python=">=3.11"\n'
-        'dependencies=["link-proof==1.0"]\n[tool.uv]\npackage=false\n',
+        'dependencies=["link-proof==1.0", "slack-bolt==1.0"]\n[tool.uv]\npackage=false\n',
         encoding="utf-8",
     )
     cache = tmp_path / "build-cache"
@@ -579,15 +657,31 @@ def test_linked_payload_cache_seeds_an_offline_rebuild_without_the_payload(tmp_p
         server.server_close()
         thread.join(timeout=5)
 
-    payload = tmp_path / "payload"
-    shutil.copytree(project / ".venv", payload / "venv", symlinks=True)
+    payload = _make_payload(tmp_path / "payload")
+    python = _staged_python(payload)
     site = next((payload / "venv").glob("lib/python*/site-packages"))
-    native.stage_uv_cache(cache, payload / "uv-cache")
-    assert native.link_cache_to_venv(payload / "uv-cache", site) > 0
-    module = next((payload / "uv-cache" / "archive-v0").glob("*/link_proof/core.py"))
+    shutil.copytree(next((project / ".venv").glob("lib/python*/site-packages")), site, dirs_exist_ok=True)
+    shipped = payload / "uv-cache"
+    native.stage_uv_cache(cache, shipped)
+    native._seal_prepared_site(out=payload, site=site, payload_cache=shipped, python_bin=python, target="darwin-arm64")
+    assert not (site / "slack_bolt").exists()
+    assert not (site / "slack_bolt-1.0.dist-info").exists()
+    _check_links(shipped, payload)
+    cached = next((shipped / "archive-v0").glob("*/slack_bolt/core.py"))
+    assert cached.is_file() and not cached.is_symlink()
+    module = next((shipped / "archive-v0").glob("*/link_proof/core.py"))
     assert module.is_symlink() and module.resolve().is_relative_to(site.resolve())
 
-    (payload / "tools").mkdir()
+    subprocess.run([str(python), "-I", "-S", "-c", (
+        "import importlib.metadata, importlib.resources, site, sys\n"
+        "site.addsitedir(sys.argv[1])\n"
+        "import slack_bolt.core as sdk\n"
+        "assert sdk.__file__.endswith('slack_bolt.hpkg/slack_bolt/core.pyc')\n"
+        "assert sdk.VALUE == 'packed'\n"
+        "assert importlib.metadata.version('slack-bolt') == '1.0'\n"
+        "assert importlib.resources.files('slack_bolt').joinpath('py.typed').read_bytes() == b'marker'\n"
+    ), str(site)], check=True, timeout=30)
+
     monkeypatch.setattr(paths, "store_root", lambda: payload / "tools")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     machine = packages.uv_cache_dir()
@@ -602,10 +696,48 @@ def test_linked_payload_cache_seeds_an_offline_rebuild_without_the_payload(tmp_p
     )
     assert rebuilt.returncode == 0, rebuilt.stderr
     probe = subprocess.run(
-        [str(project / ".venv" / "bin" / "python"), "-I", "-c", "import link_proof.core as c; print(c.VALUE)"],
+        [str(project / ".venv" / "bin" / "python"), "-I", "-c",
+         "import link_proof.core as c, slack_bolt.core as sdk; print(c.VALUE, sdk.VALUE)"],
         cwd=tmp_path, capture_output=True, text=True, check=True, timeout=30,
     )
-    assert probe.stdout.strip() == "from the seeded cache"
+    assert probe.stdout.strip() == "from the seeded cache packed"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("target, reader", [
+    ("darwin-arm64", True), ("linux-x64", True), ("win32-arm64", True),
+    ("win32-arm64", False),  # a --ref build of a revision that cannot read borrowed files
+])
+def test_seal_limits_packing_to_audited_packages_for_the_target(tmp_path, target, reader):
+    from tests.pm._fixtures import _wheel
+
+    payload = _make_payload(tmp_path / "payload")
+    site = next((payload / "venv").glob("lib/python*/site-packages"))
+    for name in ("lark_oapi", "openpyxl", "botocore", "googleapiclient"):
+        with zipfile.ZipFile(_wheel(tmp_path, name)) as wheel:
+            for member in wheel.namelist():
+                wheel.extract(member, site)
+    with (site / "lark_oapi" / "__init__.py").open("a", encoding="utf-8") as module:
+        module.write("ONLY_IN_LARK = True\n")
+    if reader:
+        (payload / "hermes-agent" / "pm").mkdir(parents=True, exist_ok=True)
+        (payload / "hermes-agent" / "pm" / "uv_cache_archive.py").touch()
+    cached = payload / "uv-cache" / "archive-v0" / "lark" / "lark_oapi" / "__init__.py"
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(site / "lark_oapi" / "__init__.py", cached)
+    native._seal_prepared_site(out=payload, site=site, payload_cache=payload / "uv-cache",
+                               python_bin=_staged_python(payload), target=target)
+    assert (site / "lark_oapi.hpkg").exists() == target.startswith(("darwin-", "win32-"))
+    assert (site / "openpyxl.hpkg").exists() == target.startswith("darwin-")
+    assert (site / "botocore" / "__init__.py").is_file()
+    assert (site / "googleapiclient" / "__init__.py").is_file()
+    archive = payload / "uv-cache.hpkg"
+    assert archive.exists() == target.startswith("win32-") != (payload / "uv-cache").exists()
+    if archive.exists():  # packed after the site, so it can point into lark_oapi.hpkg
+        with zipfile.ZipFile(archive) as packed:
+            assert ("archive-v0/lark/lark_oapi/__init__.py" in packed.namelist()) is not reader
+            assert (".venv-files.json" in packed.namelist()) is reader
+        assert verify_archive(archive) > 0
 
 
 SELF_BUILD_BACKEND = '''import os, zipfile
@@ -1016,6 +1148,7 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
         f"{mingw}/share/doc/xz/COPYING",
         f"{mingw}/share/doc/xz/COPYING.GPLv2",
         "usr/share/vim/vim92/LICENSE",
+        f"{mingw}/lib/tcl8.6/license.terms",
         f"{mingw}/share/zoneinfo/UTC",
         # Non-license siblings of the trimmed trees bound the allowlist.
         "usr/share/perl5/core_perl/strict.pm",
@@ -1026,6 +1159,10 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
         "usr/share/vim/vim92/syntax/python.vim",
         f"{mingw}/share/doc/git-doc/git-commit.adoc",
         f"{mingw}/share/doc/git-doc/RelNotes/2.56.0.adoc",
+        f"{mingw}/lib/tcl8.6/init.tcl",
+        f"{mingw}/lib/tk8.6/tk.tcl",
+        f"{mingw}/share/git-gui/lib/about.tcl",
+        f"{mingw}/share/gitk/lib/msgs/de.msg",
     ]
     for rel in keep_files + drop_files:
         p = git_dir / rel
@@ -1081,3 +1218,165 @@ def test_trim_portable_git_leaves_a_symlinked_trim_root_and_its_target_alone(tmp
     assert native.trim_portable_git(git_dir) == 0
     assert (outside / "vim92" / "defaults.vim").is_file()
     assert (git_dir / "usr/share/vim").is_symlink()
+
+
+def test_pack_uv_cache_archive_aligns_buckets_on_64k_boundaries_for_msix_deltas(tmp_path):
+    """Each archive-v0/<bucket> and the non-archive tail start on a 64 KiB MSIX block boundary
+    with LFH-only padding so changing an early wheel never cascades block-hash changes across
+    unchanged subsequent buckets."""
+    import hashlib
+    import zipfile
+
+    block = 65_536
+
+    def _populate_cache(root: Path, bucket_a_payload: bytes, extra_early_bucket: bool = False) -> None:
+        if extra_early_bucket:
+            b0 = root / "archive-v0" / "0000early"
+            b0.mkdir(parents=True)
+            (b0 / "a.bin").write_bytes(b"E" * 50_000)
+            (b0 / "b.txt").write_text("early\n", encoding="utf-8")
+        ba = root / "archive-v0" / "bucket-a"
+        ba.mkdir(parents=True)
+        (ba / "mod.bin").write_bytes(bucket_a_payload)
+        (ba / "meta.txt").write_text("a\n", encoding="utf-8")
+        for idx in range(1, 6):
+            bk = root / "archive-v0" / f"bucket-{idx}"
+            bk.mkdir(parents=True)
+            # Distinct deterministic bytes spanning >1 MSIX 64 KiB block per bucket.
+            payload = bytes(((idx * 31 + i) & 0xFF) for i in range(90_000))
+            (bk / "wheel.bin").write_bytes(payload)
+            (bk / "RECORD").write_text(f"bucket-{idx}\n", encoding="utf-8")
+        tail = root / "wheels-v6" / "pypi" / "pkg"
+        tail.mkdir(parents=True)
+        (tail / "index.msgpack").write_bytes(b"T" * 1024)
+
+    def _block_hashes(archive: Path) -> set[str]:
+        raw = archive.read_bytes()
+        return {hashlib.sha256(raw[i:i + block]).hexdigest() for i in range(0, len(raw), block)}
+
+    src1 = tmp_path / "cache1"
+    src2 = tmp_path / "cache2"
+    _populate_cache(src1, b"A" * 70_000, extra_early_bucket=False)
+    _populate_cache(src2, b"A" * 70_017, extra_early_bucket=True)  # size shift + inserted early bucket
+
+    hpkg1 = tmp_path / "v1.hpkg"
+    hpkg2 = tmp_path / "v2.hpkg"
+    native.pack_uv_cache_archive(src1, hpkg1)
+    native.pack_uv_cache_archive(src2, hpkg2)
+
+    for hpkg in (hpkg1, hpkg2):
+        with zipfile.ZipFile(hpkg) as zf:
+            assert zf.testzip() is None
+            seen_sections: set[tuple[int, str]] = set()
+            for info in zf.infolist():
+                # Central Directory stays free of LFH-only alignment padding.
+                assert info.extra == b""
+                sec = (0, info.filename.split("/", 2)[1]) if info.filename.startswith("archive-v0/") else (1, "")
+                if sec not in seen_sections:
+                    seen_sections.add(sec)
+                    assert info.header_offset % block == 0, f"{info.filename} started at unaligned {info.header_offset}"
+
+    # Every unchanged bucket-1..5 must keep 100% of its 64 KiB block hashes across the update.
+    raw1, raw2 = hpkg1.read_bytes(), hpkg2.read_bytes()
+    h1 = _block_hashes(hpkg1)
+    with zipfile.ZipFile(hpkg2) as zf:
+        infos = zf.infolist()
+        for idx in range(1, 6):
+            prefix = f"archive-v0/bucket-{idx}/"
+            sec_infos = [i for i in infos if i.filename.startswith(prefix)]
+            start = sec_infos[0].header_offset
+            next_idx = infos.index(sec_infos[-1]) + 1
+            end = infos[next_idx].header_offset
+            assert start % block == 0 and end % block == 0
+            for off in range(start, end, block):
+                assert hashlib.sha256(raw2[off:off + block]).hexdigest() in h1
+    assert raw1 != raw2
+
+
+def _next_bucket_offset_after_sized_member(tmp_path: Path, monkeypatch, *, band: str, end_mod: int) -> int:
+    """Pack bucket a (1.bin of 10 bytes, then 2.bin) and bucket b; return b's first header offset.
+
+    2.bin is sized so bucket a ends *end_mod* bytes past a 64 KiB block before padding. ZIP64_LIMIT
+    shrinks to 200,000 bytes the way CPython's own ZIP64 tests shrink it: a ``past_limit`` 2.bin is
+    over it, a ``near_limit`` one is within the 5% below it, where zipfile writes a ZIP64 record too,
+    and a ``small`` one gets no record.
+    """
+    import zipfile
+
+    limit = 200_000
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", limit)
+    floor = {"past_limit": limit + 1, "near_limit": int(limit / 1.05) + 1, "small": 1_000}[band]
+    record = 0 if band == "small" else 20
+    # Unpadded, bucket a is two 30-byte headers, two 18-byte names, 1.bin, 2.bin's ZIP64 record and 2.bin.
+    fixed = 2 * 30 + 2 * len("archive-v0/a/1.bin") + 10 + record
+    size = floor + (end_mod - fixed - floor) % 65_536
+    assert (size * 1.05 > limit) == bool(record) and (band == "past_limit" or size <= limit)
+
+    cache = tmp_path / "cache"
+    (cache / "archive-v0" / "a").mkdir(parents=True)
+    (cache / "archive-v0" / "a" / "1.bin").write_bytes(b"x" * 10)
+    (cache / "archive-v0" / "a" / "2.bin").write_bytes(b"y" * size)
+    (cache / "archive-v0" / "b").mkdir()
+    (cache / "archive-v0" / "b" / "1.bin").write_bytes(b"z" * 10)
+    hpkg = tmp_path / "uv-cache.hpkg"
+    native.pack_uv_cache_archive(cache, hpkg)
+    with zipfile.ZipFile(hpkg) as zf:
+        assert zf.testzip() is None
+        assert zf.read("archive-v0/a/2.bin") == b"y" * size
+        return zf.getinfo("archive-v0/b/1.bin").header_offset
+
+
+@pytest.mark.parametrize("end_mod", [1_000, 25], ids=["record-uncounted", "pad-and-record-overflow-the-extra-field"])
+def test_pack_uv_cache_archive_counts_the_zip64_record_zipfile_adds_below_the_limit(tmp_path, monkeypatch, end_mod):
+    """Sized without that record, the padding left the next bucket 20 bytes off its block, or with
+    the record overflowed the header's 65,535-byte extra field and the pack failed."""
+    offset = _next_bucket_offset_after_sized_member(tmp_path, monkeypatch, band="near_limit", end_mod=end_mod)
+
+    assert offset % 65_536 == 0
+
+
+@pytest.mark.parametrize("band, end_mod", [
+    ("past_limit", 5),
+    ("past_limit", 65_534),
+    ("near_limit", 65_534),
+    ("small", 65_534),
+], ids=["zip64-remainder-past-its-room", "zip64-after-a-1-to-3-byte-remainder",
+        "near-limit-after-a-1-to-3-byte-remainder", "no-zip64-after-a-1-to-3-byte-remainder"])
+def test_pack_uv_cache_archive_splits_padding_the_last_header_cannot_hold(tmp_path, monkeypatch, band, end_mod):
+    """A ZIP64 header has 65,515 bytes of extra field left, and padding is 0 or 4+ bytes. A remainder
+    over 65,515 bytes, or of 1-3 bytes (taken as one more block), is split with the member before."""
+    offset = _next_bucket_offset_after_sized_member(tmp_path, monkeypatch, band=band, end_mod=end_mod)
+
+    assert offset % 65_536 == 0
+
+
+def test_staged_uv_cache_prune_drops_an_editable_bucket_only_its_pointer_names(tmp_path):
+    """The bundle stages the uv cache, then prunes it. An editable wheel without a PEP 660
+    ``__editable__*.pth`` is found only through its ``sdists-v*/editable`` pointer (on Windows an
+    ``archive-v0/<id>`` text file), so staging keeps the pointer for the prune to read."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "editable-app"\nversion = "0.1.0"\n'
+        '\n[[package]]\nname = "pkg"\nversion = "1.0"\n',
+        encoding="utf-8",
+    )
+    src = tmp_path / "src-cache"
+    editable = src / "archive-v0" / "EDITBUCKET123456"
+    (editable / "editable_app-0.1.0.dist-info").mkdir(parents=True)
+    (editable / "editable_app.pth").write_text("C:/runner/tmp/project\n", encoding="utf-8")
+    revision = src / "sdists-v10" / "editable" / "41249dcef36e59ed" / "rev1"
+    revision.mkdir(parents=True)
+    (revision.parent / "revision.rev").write_bytes(b"rev")
+    (revision / "editable_app-0.1.0-py3-none-any").write_text("archive-v0/EDITBUCKET123456", encoding="utf-8")
+    built = Path("sdists-v10", "pypi", "pkg", "1.0", "abc", "pkg-1.0.whl")
+    (src / built).parent.mkdir(parents=True)
+    (src / built).write_bytes(b"w")
+
+    shipped = tmp_path / "shipped-cache"
+    native.stage_uv_cache(src, shipped)
+    native.prune_uv_cache_to_lock(shipped, repo)
+
+    assert not (shipped / "archive-v0" / "EDITBUCKET123456").exists()
+    assert not (shipped / "sdists-v10" / "editable").exists()
+    assert (shipped / built).is_file()

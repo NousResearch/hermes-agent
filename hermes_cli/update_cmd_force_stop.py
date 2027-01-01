@@ -12,7 +12,7 @@ the path that carries the privilege (``sudo -n``) a system unit needs. A bare ga
 force contract (``pause-for-update {"force": true}``) when it answers it, else the planned-stop
 marker + SIGTERM. Either way the gateway enters ``stop()`` at once: running turns are interrupted,
 tool and background processes killed (``process_registry.kill_all``) and background delegations
-interrupted as resumable (``async_delegation.interrupt_all``). Gateways are stopped concurrently,
+interrupted as resumable (``agent.subagents.background.interrupt_all``). Gateways are stopped concurrently,
 each against its own deadline measured from its own stop request.
 
 A gateway that had to be killed never ran that ``kill_all``: its background processes live in
@@ -76,7 +76,7 @@ def _sweep_one(record: dict) -> tuple[bool, str | None]:
     it was ours and is gone; *leftover*: its scope that is still not stopped after SIGKILL.
     A PID whose start time does not match the recorded one was recycled and is never signalled."""
     from gateway.systemd_scope import _stop_systemd_unit
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
     pid, born = record.get("pid"), record.get("host_start_time")
     ours = isinstance(pid, int) and born is not None and ProcessRegistry._host_pid_is_ours(pid, born)
     if ours:

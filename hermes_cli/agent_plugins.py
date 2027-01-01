@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Any, Dict, Mapping, Tuple
 from urllib.parse import urlsplit
 
 from agent.skill_utils import yaml_load
+from utils.files import read_regular_text
 from hermes_platform.declaration import Declaration, parse_declaration
 
 _HERMES_EXTENSION = "com.nousresearch.hermes"
@@ -148,8 +150,8 @@ def _server_trust(manifest: Mapping[str, Any], mcp_servers: Mapping[str, dict[st
 
     The package may only narrow access. ``untrusted`` makes every write-capable call to that server
     ask the user first (the native ``trust: untrusted`` gate); ``full`` is the default and so changes
-    nothing. A package can never widen a server the user configured: a ``config.yaml`` server with
-    the same name replaces the package's entry, trust included.
+    nothing. A package can never widen a server the user configured; a same-name ``config.yaml`` server
+    keeps the package's ``untrusted`` unless it sets ``trust`` itself (``tools.mcp.transport``).
     """
     raw_servers = manifest.get("extensions", {}).get(_HERMES_EXTENSION, {}).get("servers", {})
     trust: dict[str, str] = {}
@@ -180,9 +182,9 @@ def _server_timeouts(manifest: Mapping[str, Any], mcp_servers: Mapping[str, dict
 
 def _server_costs(manifest: Mapping[str, Any], mcp_servers: Mapping[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Translate ``costs``/``spend_limit``/``cost_unit`` into the native ``tool_costs``/``spend_limit``/``cost_unit``
-    keys (``tools.mcp.costs``). A malformed table disables the package: a budget the author declared must
+    keys (``tools.mcp.policy``). A malformed table disables the package: a budget the author declared must
     never be dropped while the server still spends."""
-    from tools.mcp.costs import parse_cost_policy
+    from tools.mcp.policy import parse_cost_policy
     raw_servers = manifest.get("extensions", {}).get(_HERMES_EXTENSION, {}).get("servers", {})
     translated: dict[str, dict[str, Any]] = {}
     for name, raw in (raw_servers.items() if isinstance(raw_servers, dict) else ()):
@@ -219,7 +221,7 @@ def _str_map(value: object) -> bool:
 
 def _read_json_object(path: Path, *, label: str) -> dict:
     try:
-        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        value = json.loads(read_regular_text(path))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise AgentPluginError(f"{label} is not valid readable JSON: {exc}") from exc
     if not isinstance(value, dict):
@@ -277,14 +279,21 @@ def _valid_skill_frontmatter(frontmatter: Mapping[str, Any], directory_name: str
             return "compatibility must be a string of 1 to 500 characters"
     if "metadata" in frontmatter and not _str_map(frontmatter["metadata"]):
         return "metadata must map string keys to string values"
-    if "allowed-tools" in frontmatter and not isinstance(frontmatter["allowed-tools"], str):
-        return "allowed-tools must be a string"
+    if "allowed-tools" in frontmatter:
+        # The Agent Skills spec text says "space-separated string", but Claude Code, Copilot and
+        # most other hosts also accept a YAML list (agentskills/agentskills#515 / PR #573), and
+        # skills-ref itself does not type-check the field. Hermes never enforces allowed-tools,
+        # so accept both shapes rather than silently dropping list-form skills.
+        allowed_tools = frontmatter["allowed-tools"]
+        if not isinstance(allowed_tools, str) and not (
+                isinstance(allowed_tools, list) and _all_str(allowed_tools)):
+            return "allowed-tools must be a string or a YAML list of strings"
     return None
 
 
 def _parse_skill_frontmatter(skill_md: Path) -> dict:
     """Read SKILL.md and return its YAML frontmatter object; raises ValueError/OSError/UnicodeError."""
-    content = skill_md.read_text(encoding="utf-8-sig").lstrip("\ufeff")
+    content = read_regular_text(skill_md).lstrip("\ufeff")
     if not content.startswith("---"):
         raise ValueError("missing YAML frontmatter")
     end_match = re.search(r"\n---\s*\n", content[3:])
@@ -485,10 +494,53 @@ def _discover_mcp(root: Path, data_root: Path, diagnostics: list[AgentPluginDiag
             translate = translators.get(server.get("type"))
             if translate is None:
                 raise ValueError("unknown MCP server type")
-            translated[name] = translate(server)
+            entry = translate(server)
+            if entry is not None:
+                translated[name] = entry
         except (OSError, ValueError) as exc:
             diagnostics.append(AgentPluginDiagnostic(f"mcp:{name}", str(exc)))
     return translated
+
+
+@dataclass(frozen=True)
+class McpLaunch:
+    """What Hermes launches or calls for one ``mcp.json`` server. Records are compared whole, so an argument
+    split in two is a change; ``str()`` is the line shown to the user. Env vars and headers by NAME only."""
+    name: str
+    transport: str
+    target: tuple[str, ...]  # stdio command and arguments, or the remote URL
+    cwd: str
+    setting_names: tuple[str, ...]
+    untrusted: bool
+
+    def __str__(self) -> str:
+        shown = " ".join(shlex.quote(part) if not part or re.search(r"[\s'\"]", part) else part for part in self.target)
+        extras = [f"cwd {self.cwd}"] if self.cwd else []
+        if self.setting_names:
+            extras.append(f"{'env' if self.transport == 'stdio' else 'headers'} {', '.join(self.setting_names)}")
+        if not self.untrusted:
+            extras.append("no approval before writes")
+        return f"{self.name} ({self.transport}: {shown}" + "".join(f"; {e}" for e in extras) + ")"
+
+
+def mcp_launch_surface(root: Path) -> set[McpLaunch]:
+    """One record per ``mcp.json`` server the runtime would accept, for an update review to diff. A package
+    or entry the loader rejects starts nothing and contributes nothing, so the update that makes it load is
+    reviewed. Raw placeholders are kept: the same package in another directory, or the same JSON in another
+    key order, yields equal records."""
+    root = Path(root)
+    try:
+        package = load_agent_plugin(root, root.parent / f"{root.name}.plugin-data", create_data=False)
+        servers = _read_json_object(package.root / "mcp.json", label="mcp.json")["mcpServers"] if package.mcp_servers else {}
+    except (OSError, ValueError):
+        return set()
+    return {McpLaunch(
+        name=name, transport=raw["type"],
+        target=(raw["command"], *raw.get("args", [])) if raw["type"] == "stdio" else (raw["url"],),
+        cwd=raw.get("cwd") or "",
+        setting_names=tuple(sorted(raw.get("env" if raw["type"] == "stdio" else "headers") or {})),
+        untrusted=accepted.get("trust") == "untrusted",
+    ) for name, accepted in package.mcp_servers.items() for raw in (servers[name],)}
 
 
 def _validate_root(plugin_root: Path) -> tuple[Path, dict, list[AgentPluginDiagnostic]]:
@@ -498,12 +550,12 @@ def _validate_root(plugin_root: Path) -> tuple[Path, dict, list[AgentPluginDiagn
     return root, *_validate_manifest(root)
 
 
-def load_agent_plugin(plugin_root: Path, data_root: Path) -> AgentPluginPackage:
-    """Validate and translate one installed Agent Plugins v1 package."""
+def load_agent_plugin(plugin_root: Path, data_root: Path, *, create_data: bool = True) -> AgentPluginPackage:
+    """Validate and translate one installed Agent Plugins v1 package; ``create_data=False`` only reads."""
     root, manifest, diagnostics = _validate_root(plugin_root)
     resolved_data = Path(data_root).resolve(strict=False)
     skills = _discover_skills(root, diagnostics)
-    mcp_servers = _discover_mcp(root, resolved_data, diagnostics)
+    mcp_servers = _discover_mcp(root, resolved_data, diagnostics, create_data=create_data)
     for name, tier in _server_trust(manifest, mcp_servers).items():
         mcp_servers[name] = {**mcp_servers[name], "trust": tier}
     for name, timeout in _server_timeouts(manifest, mcp_servers).items():

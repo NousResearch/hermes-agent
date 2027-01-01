@@ -17,8 +17,8 @@ from gateway.session_authority import LiveSession, SessionAuthority
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.waiting import wait_until
-from tools import approval, clarify_gateway
-from tools.approval_gateway_wait import _ApprovalEntry
+from approval import gate as approval, clarify_gateway
+from approval.gateway_wait import _ApprovalEntry
 
 OPENED, SETTLED = "on_session_prompt", "on_session_prompt_settled"
 TOKEN = "ghp_" + "Z" * 36
@@ -256,7 +256,7 @@ def test_each_person_request_fires_with_the_frame_id_that_answers_it(plugin, met
     assert resolve({"jsonrpc": "2.0", "id": opened["prompt_id"], "result": result})
     worker.join(5)
     assert not worker.is_alive()
-    assert out["value"] == ({"answers": {"q0": "this"}, "outcome": "submitted"} if method == "clarify"
+    assert out["value"] == (({"answers": {"q0": "this"}, "outcome": "submitted"}, "answered") if method == "clarify"
                             else "typed-answer")
     [settled] = plugin.wait(SETTLED)
     assert settled == {"session_id": "s", "kind": method, "prompt_id": opened["prompt_id"],

@@ -12,7 +12,7 @@ from typing import Any
 from agent.runtime_scope import bind_state
 from tests.tools.test_sandbox_scope_conformance import A, B
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
-from tools.environments import sandbox_conformance as c
+from terminal_backends import conformance as c
 
 provider = _conformance_provider
 
@@ -54,7 +54,7 @@ def test_hosted_agents_sharing_a_task_id_keep_their_own_file_bookkeeping(provide
 
 
 def test_hosted_scope_is_offered_only_its_allowlist(provider):
-    from model_tools import get_tool_definitions
+    from tools.schemas import get_tool_definitions
     from tools.context import HOSTED_TOOL_ALLOWLIST
 
     local = {t["function"]["name"] for t in get_tool_definitions(quiet_mode=True)}  # fills the memo first
@@ -120,7 +120,7 @@ def test_session_close_does_not_touch_another_agents_kernel(provider):
     agent's sandbox-qualified owner and must not run teardown in the other agent's sandbox."""
     from tools.code_kernel_remote import (RemoteKernel, _REMOTE_KERNELS, _kernel_key,
                                           shutdown_remote_kernels_for_owner)
-    from tools.environments.sandbox_scope import ScopedEnvironment, sandbox_identity
+    from terminal_backends.hosted_scope import ScopedEnvironment, sandbox_identity
 
     reached = []
 
@@ -132,7 +132,7 @@ def test_session_close_does_not_touch_another_agents_kernel(provider):
     keys = []
     try:
         for scope in (A, B):
-            from tools.approval_context import reset_current_session_key, set_current_session_key
+            from approval.context import reset_current_session_key, set_current_session_key
             from tools.code_kernel import _resolve_owner
             token = set_current_session_key("shared-session")
             try:
@@ -157,7 +157,7 @@ def test_session_close_does_not_touch_another_agents_kernel(provider):
 
 def test_another_agents_eviction_still_stops_the_owning_kernels_service(provider):
     from tools.code_kernel_remote import RemoteKernel
-    from tools.environments.sandbox_scope import ScopedEnvironment
+    from terminal_backends.hosted_scope import ScopedEnvironment
 
     reached = []
 

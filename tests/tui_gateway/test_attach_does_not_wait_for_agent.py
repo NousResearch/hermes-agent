@@ -124,15 +124,23 @@ def test_detach_completes_while_agent_is_still_building(session):
     assert not record["agent_ready"].is_set()
 
 
-def test_sess_building_does_not_wait_but_sess_does(session, monkeypatch):
-    """The two resolvers differ in exactly one way: the wait."""
-    sid, _record = session
-    waited: list[str] = []
+def test_detach_drops_a_deleted_clip_chip_from_the_clip_queue(session):
+    """Deleting an audio/video chip drops that clip: it never rides the next turn."""
+    sid, record = session
+    record["attached_media"] = ["/a/clip.mp4", "/b/clip.mp4"]
 
-    monkeypatch.setattr(server, "_wait_agent", lambda s, rid: waited.append(rid) or None)
+    response = call("image.detach", {"session_id": sid, "path": "/a/clip.mp4"})
 
-    server._sess_building({"session_id": sid}, "rid-building")
-    assert waited == []
+    assert response["result"]["detached"] is True
+    assert record["attached_media"] == ["/b/clip.mp4"]
 
-    server._sess({"session_id": sid}, "rid-sess")
-    assert waited == ["rid-sess"]
+
+def test_detach_drops_one_copy_when_the_same_clip_is_attached_twice(session):
+    """Two chips for the same file: deleting one keeps the other's clip queued."""
+    sid, record = session
+    record["attached_media"] = ["/a/clip.mp4", "/a/clip.mp4"]
+
+    response = call("image.detach", {"session_id": sid, "path": "/a/clip.mp4"})
+
+    assert response["result"]["detached"] is True
+    assert record["attached_media"] == ["/a/clip.mp4"]

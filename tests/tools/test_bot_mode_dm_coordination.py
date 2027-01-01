@@ -1,13 +1,14 @@
 """``message_agent`` coordination: fan-out with one combined reply, notify-only, cancel, live
-teammate state, and the single reply path (tools/bot_mode_dm.py + tools/bot_mode_dm_coordination.py)."""
+teammate state, and the single reply path (bots/dm_delivery.py + bots/dm_coordination.py)."""
 
 import json
 import os
 import shlex
 import sys
+from types import SimpleNamespace
 
-from tools import bot_live_delivery as live
-from tools import bot_mode_dm, bot_mode_dm_coordination as coordination
+from bots import live_delivery as live
+from bots import dm_delivery as bot_mode_dm, dm_coordination as coordination
 from tools.message_agent_tool import message_agent_tool
 
 # _fresh_probe_cache is the autouse probe-cache reset; importing it applies it here too.
@@ -179,7 +180,7 @@ def test_one_targets_setup_failure_keeps_the_others_combined_reply(tmp_path, mon
 def test_a_peer_and_a_local_bot_sharing_a_name_are_two_recipients(tmp_path):
     from types import SimpleNamespace
 
-    from tools import bot_mode_probe as probe
+    from bots import roster_probe as probe
 
     home = _managed_home(tmp_path, teammates=("qa",), peers=("mini",))
     (home / "profiles" / "qa" / "profile.yaml").write_text("display_name: Mini\n", encoding="utf-8")
@@ -188,3 +189,16 @@ def test_a_peer_and_a_local_bot_sharing_a_name_are_two_recipients(tmp_path):
     # 'mini' goes to the peer (dispatch checks peers first); 'qa' is the local bot named Mini.
     assert coordination.split_targets("mini, qa", sender) == ["mini", "qa"]
     assert coordination.split_targets("qa, Mini, mini/default", sender) == ["qa", "Mini", "mini/default"]
+
+
+def test_a_large_fan_out_reply_stays_within_one_turns_tool_budget(tmp_path, monkeypatch):
+    from bots.dm_delivery import REPLY_COMPLETION_CHARS
+    from tools.results import DEFAULT_TURN_BUDGET_CHARS
+    sizes = []
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery",
+                        lambda *a, **kw: sizes.append(kw["completion_chars"]) or "{}")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    entry = {"command": "true", "label": "@x", "delivery_id": "d"}
+    for count in (1, 5):
+        coordination._start_combined([entry] * count, SimpleNamespace(task_id=None, agent=None))
+    assert sizes == [REPLY_COMPLETION_CHARS, DEFAULT_TURN_BUDGET_CHARS]

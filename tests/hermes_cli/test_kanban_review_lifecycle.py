@@ -31,6 +31,7 @@ import pytest
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_respawn_guard as guard
 from hermes_cli import kanban_ops
 
 
@@ -49,10 +50,12 @@ def kanban_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _pin_pr_state_open(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """These tests pin handoff/window semantics around a PR comment, not PR
     state: answer OPEN locally so no test shells out to ``gh``."""
-    kbd._respawn_guard_pr_state_cache.clear()
-    monkeypatch.setattr(kbd, "_lookup_pr_state", lambda owner, repo, number: "OPEN")
+    guard._respawn_guard_pr_state_cache.clear()
+    guard.end_respawn_guard_pr_lookup_pass()
+    monkeypatch.setattr(guard, "_lookup_pr_state", lambda *args, **kwargs: "OPEN")
     yield
-    kbd._respawn_guard_pr_state_cache.clear()
+    guard._respawn_guard_pr_state_cache.clear()
+    guard.end_respawn_guard_pr_lookup_pass()
 
 
 def _row(conn, tid):

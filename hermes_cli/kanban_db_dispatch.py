@@ -2166,6 +2166,40 @@ def _dispatch_once_locked(
     if not may_spawn:
         return result
 
+    # One PR-lookup budget for the whole pass: guarded cards do not consume
+    # spawn slots, so an unbounded GitHub probe would stall later cards.
+    from hermes_cli.kanban_db_respawn_guard import (
+        begin_respawn_guard_pr_lookup_pass,
+        end_respawn_guard_pr_lookup_pass,
+    )
+    begin_respawn_guard_pr_lookup_pass()
+    try:
+        return _dispatch_spawn_pass(
+            conn, result,
+            spawn_fn=spawn_fn, ttl_seconds=ttl_seconds, dry_run=dry_run,
+            failure_limit=failure_limit, board=board,
+            default_assignee=default_assignee,
+            max_in_progress_per_profile=max_in_progress_per_profile,
+            spawn_budget=spawn_budget,
+        )
+    finally:
+        end_respawn_guard_pr_lookup_pass()
+
+
+def _dispatch_spawn_pass(
+    conn: sqlite3.Connection,
+    result: DispatchResult,
+    *,
+    spawn_fn,
+    ttl_seconds: Optional[int],
+    dry_run: bool,
+    failure_limit: int,
+    board: Optional[str],
+    default_assignee: Optional[str],
+    max_in_progress_per_profile: Optional[int],
+    spawn_budget: Optional[int],
+) -> DispatchResult:
+    """Claim and spawn ready/review rows for one tick, under the pass PR-lookup budget."""
     ready_rows = _lane_rows(conn, "ready")
     # Review rows are enumerated up front so the budget split can see whether
     # review work exists at all.

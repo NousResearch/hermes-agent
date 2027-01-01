@@ -163,6 +163,10 @@ saved…") in the CLI, the TUI and the desktop app. The chat keeps it in mind fo
 run, but the stored session does not have it, so the exit summary prints no `--resume` command
 for that session: resuming would bring the conversation back without that reply.
 
+## Kanban respawn guard
+
+Kanban dispatch settings live under `kanban` in `config.yaml` and are listed in [All Settings](../reference/settings.md#kanban). The respawn guard's GitHub PR check is not one of those settings. Each lookup uses the assignee agent's own `GH_TOKEN` or `GH_CONFIG_DIR` from that agent's `.env`, caches the answer per profile for 60 seconds, and spends at most 5 seconds on lookups in one dispatch pass (and at most 5 seconds on any one lookup). An unknown PR state keeps the `active_pr` hold. See [Respawn guard](features/kanban.md#respawn-guard).
+
 ## Database Settings
 
 The `database:` section controls how Hermes opens its SQLite state database

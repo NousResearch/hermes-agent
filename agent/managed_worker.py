@@ -206,7 +206,7 @@ ACTIVITY_FRAME = {'type': 'activity'}
 # stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
                                    'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs',
-                                   'optional', 'file_diff', 'shell_masked'})
+                                   'optional', 'file_diff', 'shell_masked', 'title'})
 
 
 def activity_interval(wedge_timeout):
@@ -302,6 +302,10 @@ def _die_with_owner(delay=ORPHAN_GRACE_SECONDS, before=None):
 class WorkerControls:
     # Set when the owner reads ``shell_masked``: *command* is a shell command, and whether it is masked already.
     tags_shell = False
+    # Set when the owner reads ``reason`` on a settle frame.
+    tells_timeout = False
+    # Set when the owner reads ``title``. An owner still running the version before an update refuses the frame.
+    takes_title = False
 
     def __init__(self, channel, route, stream=None):
         self.channel, self.route = channel, route
@@ -403,14 +407,17 @@ class WorkerControls:
         prompt_id = data['request_id']
         from approval.schedule_card import is_optional_card
         frame = {k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS}
+        if not getattr(self, 'takes_title', False):
+            frame.pop('title', None)
         if getattr(self, 'tags_shell', False) and isinstance(data.get('command'), ShellCommand):
             # Neither the tag nor its ``source`` survives the frame, and every owner surface asks for ``force``.
             frame['command'] = redact_approval_display(data['command'], force=True)
             frame['shell_masked'] = True
         self.channel.send('approval', data={**frame, **({'optional': True} if is_optional_card(data) else {})})
 
-        def settled(_reason):
-            self.channel.send('prompt_settled', prompt_id=prompt_id)
+        def settled(reason):
+            timed_out = self.tells_timeout and reason == 'timeout'
+            self.channel.send('prompt_settled', prompt_id=prompt_id, **({'reason': reason} if timed_out else {}))
 
         # Register after sending, so even an immediate answer cannot withdraw a not-yet-sent card.
         if not observe_gateway_settle(self.route, prompt_id, settled):
@@ -476,10 +483,8 @@ def discover_profile_mcp(policy):
     """The owner's MCP registry never crosses into this fresh interpreter; connect the profile's
     configured servers here, filtered to the frozen toolset selection, before tool discovery snapshots
     agent.tools. Safe mode keeps its deliberate no-MCP policy (discover_mcp_tools returns [])."""
-    from tools.mcp.auth import suppress_interactive_oauth
-    from tools.mcp.manager import discover_mcp_tools
-    with suppress_interactive_oauth():
-        discover_mcp_tools(allowed_mcp_names=list(policy.toolsets))
+    from hermes_cli.mcp_startup import connect_for_one_turn_process
+    connect_for_one_turn_process(list(policy.toolsets), logger=logger)
 
 
 def retire_agent(agent):
@@ -589,6 +594,8 @@ def execute(frame, channel, controls_in=None):
         controls = WorkerControls(channel, frame['route'], controls_in)
     request = worker_request(frame)
     controls.tags_shell = request.get('approval_shell_v1') is True
+    controls.tells_timeout = request.get('settle_timeout_v1') is True
+    controls.takes_title = request.get('approval_title_v1') is True
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity

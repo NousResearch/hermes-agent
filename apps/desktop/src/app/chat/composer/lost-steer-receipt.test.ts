@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, expect, it, vi } from 'vitest'
 
 import { $queuedPromptsBySession } from '@/store/composer-queue'
 import { $connectionSockets } from '@/store/connection-sockets'
@@ -12,7 +12,12 @@ import * as receipts from './lost-steer-receipt'
 
 const { RECEIPT_RECHECK_WINDOW_MS, steerQueuedPromptReconciled } = receipts
 
+// Test files share one worker and its stores, and nanostores unmounts a store a second after its last listener
+// left. Held mounted, this one starts no such timers here and its own subscriptions stay out of the counts.
+afterAll($workingSessionIds.listen(() => undefined))
+
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.useRealTimers()
   $queuedPromptsBySession.set({})
   $sessions.set([])
@@ -68,17 +73,24 @@ function lostSteer() {
 
 const flush = () => (vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(0) : new Promise(resolve => setTimeout(resolve, 0)))
 
-/** Every listener and timer this module added is gone. nanostores unmounts a computed store's own
- *  subscriptions a second after its last listener leaves, so let that pass first. */
-async function expectReleased(before: number[]) {
+function useFakeClock() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.spyOn(globalThis, 'setTimeout')
+  vi.spyOn(globalThis, 'clearTimeout')
+}
+
+/** Every listener this module added is gone, and so is its timer. Only its own: the shared worker may hold others. */
+function expectReleased(before: number[]) {
+  expect(listenerCounts()).toEqual(before)
+
   if (vi.isFakeTimers()) {
-    await vi.advanceTimersByTimeAsync(2_000)
-    expect(vi.getTimerCount()).toBe(0)
-    expect(listenerCounts()).toEqual(before)
-  } else {
-    await vi.waitFor(() => expect(listenerCounts()).toEqual(before), { timeout: 3_000 })
+    const { calls, results } = vi.mocked(setTimeout).mock
+    const timers = results.filter((_, i) => calls[i][1] === RECEIPT_RECHECK_WINDOW_MS).map(({ value }) => value)
+    expect(timers).toHaveLength(1)
+    expect(clearTimeout).toHaveBeenCalledWith(timers[0])
   }
 }
+
 const sends = (request: ReturnType<typeof vi.fn>) => request.mock.calls.filter(([m]) => m === 'prompt.steer_queued').length
 
 it.each([
@@ -98,11 +110,11 @@ it.each([
   reads[1].resolve({ status: 'terminal', outcome: 'steered' })
   await expect(outcome).resolves.toBe('steered')
   expect(sends(request)).toBe(1)
-  await expectReleased(before)
+  expectReleased(before)
 })
 
 it('an open delivery with no further event ends unconfirmed after the wall-clock window and releases every listener', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  useFakeClock()
   working(true)
   const before = listenerCounts()
   const { reads, request, settled } = lostSteer()
@@ -114,22 +126,22 @@ it('an open delivery with no further event ends unconfirmed after the wall-clock
   await vi.advanceTimersByTimeAsync(1_000)
   expect(settled.value).toBe('unknown')
   expect(request).toHaveBeenCalledTimes(2)
-  await expectReleased(before)
+  expectReleased(before)
 })
 
 it('a receipt read that never answers is bounded by the same window', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  useFakeClock()
   const before = listenerCounts()
   const { reads, settled } = lostSteer()
   await vi.waitFor(() => expect(reads).toHaveLength(1))
 
   await vi.advanceTimersByTimeAsync(RECEIPT_RECHECK_WINDOW_MS)
   expect(settled.value).toBe('unknown')
-  await expectReleased(before)
+  expectReleased(before)
 })
 
 it('cancelling an open reconciliation ends it unconfirmed, reads no more, and releases listeners and timer', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  useFakeClock()
   working(true)
   const before = listenerCounts()
   const { outcome, reads, request } = lostSteer()
@@ -142,7 +154,7 @@ it('cancelling an open reconciliation ends it unconfirmed, reads no more, and re
   await flush()
 
   expect(request).toHaveBeenCalledTimes(2)
-  await expectReleased(before)
+  expectReleased(before)
 
   // A new Steer after a cancel is a fresh attempt, not a join on the cancelled one.
   void steerQueuedPromptReconciled('runtime-1', 'stored', admission, request as never)

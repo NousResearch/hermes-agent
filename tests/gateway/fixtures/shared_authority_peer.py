@@ -258,7 +258,8 @@ if __name__ == "__main__":
                       TELEGRAM_ALLOWED_USERS="fixture-user")
     Path(os.environ["HERMES_HOME"], "config.yaml").write_text(
         f"model:\n  default: local-wire-stub\n  provider: custom\n  base_url: {base_url}\n"
-        f"auxiliary:\n  title_generation:\n    enabled: false\nterminal:\n  cwd: {os.environ['HERMES_HOME']}\n"
+        # The peer's requests are counted: no title or background review may add one.
+        f"auxiliary:\n  title_generation:\n    enabled: false\n  background_review:\n    enabled: false\nterminal:\n  cwd: {os.environ['HERMES_HOME']}\n"
         # The durable-FIFO proof needs queue semantics; interrupt mode redirects the running turn.
         "display:\n  busy_input_mode: queue\n")
     status = 0

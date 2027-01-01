@@ -350,6 +350,9 @@ DISK_RESERVE_NAME = ".disk_reserve"
 # them from the default profile) so the two lists cannot drift apart.
 LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node", DISK_RESERVE_NAME})
 
+# Plugin files shared by every profile, at the Hermes root only (``plugin_sdk.shared_data``).
+SHARED_PLUGIN_DATA_DIR = "shared-plugin-data"
+
 # Where connector tool results save the files they return, under each profile's home.
 CONNECTOR_DOWNLOADS_SUBDIR = Path("downloads", "connectors")
 

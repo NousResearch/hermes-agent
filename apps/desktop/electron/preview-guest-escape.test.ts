@@ -290,6 +290,24 @@ describe('a guest and its window in fullscreen', () => {
     }
   })
 
+  it('does not end a second video for the one that Escape ended before', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+
+    try {
+      const { enterVideo, leaveVideo, win } = rig(true)
+
+      await enterVideo()
+      handBackScreen(win)
+      await leaveVideo()
+      await enterVideo()
+      vi.runAllTimers()
+
+      expect(win.isFullScreen()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not undo the user leaving fullscreen during a video', async () => {
     const { enterVideo, leaveVideo, win } = rig(true)
 

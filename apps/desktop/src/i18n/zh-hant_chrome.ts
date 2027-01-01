@@ -179,6 +179,11 @@ export const zhHantChrome = {
       lowDiskRepo: '儲存庫',
       lowDiskCreateAnyway: '仍然建立',
       lowDiskCreating: '正在建立…',
+      gitInitTitle: '要在此資料夾初始化 Git 嗎？',
+      gitInitBody:
+        '此資料夾還不是 Git 儲存庫。Hermes 可以在這裡初始化一個儲存庫並建立空的首次提交，以便建立工作樹。你的檔案保持原樣，不會被提交。新工作樹一開始是空的，不會包含此資料夾中現有的檔案。',
+      gitInitFolder: '資料夾',
+      gitInitConfirm: '初始化 Git',
       worktreeProjectLabel: '專案',
       worktreeProjectPlaceholder: '搜尋專案…',
       worktreeProjectNone: '沒有包含資料夾的專案',
@@ -308,6 +313,10 @@ export const zhHantChrome = {
       editModels: '編輯模型…',
       followDefault: '使用設定中的預設模型',
       refreshModels: '重新整理模型',
+      refreshModelsUpdated: '模型清單已更新。',
+      refreshModelsUnchanged: '模型清單沒有變更。',
+      refreshModelsFailed: '無法重新整理模型清單。',
+      refreshModelsUnreachable: (names: string) => `無法連線：${names}`,
       favorites: '我的最愛',
       addFavorite: '加入我的最愛',
       removeFavorite: '從我的最愛移除',
@@ -587,7 +596,12 @@ export const zhHantChrome = {
     terminalGatewayRemovedBody: '此終端機所在的閘道已被移除，無法重新開啟。請關閉此分頁。',
     terminalGatewayNoShellBody: '此閘道不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
     terminalGatewayTooOldBody: '此閘道上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
+    terminalGatewayUnsupportedSurfaceBody:
+      '那裡的 Hermes 以儀表板方式執行，沒有終端機。請在那台電腦上執行 `hermes gateway migrate --backends --apply`，然後開啟新的終端機。',
+    terminalGatewayNoTerminalBody:
+      '該位址沒有開啟終端機，也沒有說明原因：它可能不提供終端機，或那裡的 Hermes 版本太舊。請檢查位址並在那裡更新 Hermes。',
     terminalGatewayUnresolvedBody: 'Desktop 無法載入已儲存的閘道，此終端機暫時無法開啟。載入完成後會自動開啟。',
+    terminalPasteRefused: '瀏覽器封鎖了貼上。請按 Shift+Insert，或在瀏覽器設定中允許貼上後再試一次。',
     terminalDisconnectedBody: '終端機已中斷連線。按 Enter 啟動新的 shell；捲動記錄會保留。',
     terminalExitedBody: (code: null | number, signal: null | string) =>
       `Shell 已結束（${code ? `結束代碼 ${code}` : `訊號 ${signal}`}）。按 Enter 啟動新的 shell；捲動記錄會保留。`,
@@ -662,6 +676,8 @@ export const zhHantChrome = {
     },
     page: {
       copyPageUrl: '複製頁面 URL',
+      print: '列印為 PDF…',
+      saveAs: '另存頁面…',
       inspectElement: '檢查元素'
     }
   }

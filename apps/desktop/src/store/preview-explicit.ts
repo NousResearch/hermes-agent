@@ -8,12 +8,53 @@
  * Hover is not tracked here — the reader treats the pointer as a live look.
  */
 
+import { atom } from 'nanostores'
+
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $activeTreeGroup, $layoutTree, revealTreePane } from '@/components/pane-shell/tree/store'
-import { type RightRailTabId, selectRightRailTab } from '@/store/layout'
+import {
+  $activeTreeGroup,
+  $dismissedPanes,
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
+  revealTreePane,
+  setTreeSideCollapsed
+} from '@/components/pane-shell/tree/store'
+import { fileBrowserSide, type RightRailTabId, selectRightRailTab } from '@/store/layout'
+import { $portalShell } from '@/store/shell-variant'
 
 /** Pane id prefix for a preview tab. Must match `preview-tile.tsx`. */
 export const PREVIEW_TILE_PREFIX = 'preview-tile'
+
+export interface PreviewOpening {
+  browser: boolean
+  sourceGroupId?: string
+  tabId: string
+}
+
+/** Set just BEFORE an open the user or an agent asked for changes the tabs: the last moment the layout
+ *  can be seen as it was without the page (preview-put-away.ts). */
+export const $previewOpening = atom<null | PreviewOpening>(null)
+
+/** A delayed link follows the shell in use when it opens. Let the layout
+ *  remember its state before restoring the wide side panel or docking a tab. */
+export function preparePreviewOpen(tabId: string, browser: boolean, originGroupId?: string): string | undefined {
+  const sourceGroupId = $portalShell.get() ? undefined : originGroupId
+  $previewOpening.set({ browser, sourceGroupId, tabId })
+
+  if ($portalShell.get() && !$narrowViewport.get()) {
+    setTreeSideCollapsed(fileBrowserSide(), false)
+  }
+
+  return sourceGroupId
+}
+
+/** Hidden or dismissed: the rail must not front this tab by itself. */
+export function previewPaneAway(tabId: string): boolean {
+  const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
+
+  return $hiddenTreePanes.get().has(paneId) || $dismissedPanes.get().has(paneId)
+}
 
 type ExplicitOpen = {
   tabId: RightRailTabId

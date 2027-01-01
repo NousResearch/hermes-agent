@@ -22,6 +22,7 @@ class OAuthServerConfig:
     reject_refresh: bool = False
     refresh_failure: tuple[int, str | None] | None = None  # (status, Retry-After) while the token endpoint is down
     require_bearer: bool = False  # answer an unauthenticated GET of the resource path with 401
+    refuses_refresh_grant: bool = False  # not advertised, refused at registration, never issued
     device_pending_polls: int = 1
     device_final_error: str | None = None
     include_iss_in_redirect: bool = True
@@ -101,7 +102,7 @@ class RunningFakeOAuthServer:
                         "response_types_supported": ["code"],
                         "grant_types_supported": [
                             "authorization_code",
-                            "refresh_token",
+                            *([] if parent.config.refuses_refresh_grant else ["refresh_token"]),
                             "urn:ietf:params:oauth:grant-type:device_code",
                         ],
                         "code_challenge_methods_supported": ["S256"],
@@ -161,6 +162,9 @@ class RunningFakeOAuthServer:
                     if parent.config.dcr_status != 201:
                         self._send(parent.config.dcr_status, {"error": "registration_disabled"})
                         return
+                    if parent.config.refuses_refresh_grant and "refresh_token" in parsed.get("grant_types", []):
+                        self._send(400, {"error": "invalid_client_metadata"})
+                        return
                     self._send(201, {
                         "client_id": parent.config.client_id,
                         "client_name": parsed.get("client_name", "Hermes"),
@@ -191,7 +195,7 @@ class RunningFakeOAuthServer:
                             "access_token": parent.config.access_token,
                             "token_type": "Bearer",
                             "expires_in": parent.config.expires_in,
-                            "refresh_token": parent.config.refresh_token,
+                            **({} if parent.config.refuses_refresh_grant else {"refresh_token": parent.config.refresh_token}),
                         })
                         return
                     if grant == "refresh_token":
@@ -222,7 +226,7 @@ class RunningFakeOAuthServer:
                             "access_token": parent.config.access_token,
                             "token_type": "Bearer",
                             "expires_in": parent.config.expires_in,
-                            "refresh_token": parent.config.refresh_token,
+                            **({} if parent.config.refuses_refresh_grant else {"refresh_token": parent.config.refresh_token}),
                         })
                         return
                     self._send(400, {"error": "unsupported_grant_type"})

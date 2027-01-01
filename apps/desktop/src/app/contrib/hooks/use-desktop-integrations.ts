@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { commandFocusedPreview } from '@/app/chat/right-rail/preview-nav'
+import { runUserChord } from '@/app/chat/right-rail/preview-page-commands'
 import { mainChatOccupied, openSession, type OpenSessionWorkspaceScope, promoteSessionToMain } from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
@@ -599,6 +600,10 @@ export function useDesktopIntegrations({
   // before main walks the window's history for an otherwise unclaimed swipe.
   useEffect(() => {
     const unsubscribe = window.hermesDesktop?.onPreviewNav?.(command => {
+      if (command === 'hard-reload') {
+        return runUserChord('mod+shift+r') || commandFocusedPreview(command)
+      }
+
       if (commandFocusedTerminal(command)) {
         return true
       }

@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 class LocalSessionAdapter(BasePlatformAdapter):
     """Delivery stays in the canonical event stream; no second local transport."""
 
+    # ``send`` acknowledges without delivering: its result is no evidence that anyone saw a prompt
+    # (``session_pending_controls`` logs whether an attached app took it).
+    ACKS_WITHOUT_DELIVERY = True
+
     def __init__(self, authority):
         super().__init__(PlatformConfig(enabled=True), Platform.LOCAL)
         self.authority = authority
@@ -181,6 +185,18 @@ def authorize_local_source(runner, source):
 _PLATFORM_LABELS = {'api_server': 'api'}
 
 
+class OwnedElsewhereRefusal(AuthorityRefusal):
+    """A write on a session another surface owns. ``platform`` is the messaging app's bare token, so a
+    client can say it in its user's language; never the chat's name or id. None for a non-chat session."""
+
+    def __init__(self, source, shown):
+        from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
+        super().__init__('unsupported_command', field='session_source',
+                         detail=_nonlocal_owner_detail(source, shown))
+        platform = getattr(getattr(source, 'platform', None), 'value', None)
+        self.platform = None if platform in PLATFORMS_WITHOUT_MESSAGING_INGRESS else platform
+
+
 def _nonlocal_owner_detail(source, shown):
     """Where a refused write actually runs: a messaging chat, or a non-chat session."""
     from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
@@ -215,9 +231,7 @@ def refuse_unless_local_command(runner, source, *, command='', label=None):
         shown = command if command.split()[0].startswith('/') else f'/{command}'
     else:
         shown = 'This command'
-    raise AuthorityRefusal(
-        'unsupported_command', field='session_source',
-        detail=_nonlocal_owner_detail(source, shown))
+    raise OwnedElsewhereRefusal(source, shown)
 
 
 def _bypass_policy(params, *, private_secrets, client_local=False):
@@ -765,6 +779,11 @@ def local_session_info(authority, ref):
             notices.append(t('cli.startup.switching_to_fallback', reason=requested, provider='nous', model=GUEST_MODEL))
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
+    if live.local_pick is not None:  # messages wait for this model: the composer must not show the previous one
+        from hermes_cli.providers import LLAMACPP_PROVIDER_ID
+        picked = live.local_pick[0]
+        if picked['model'] != 'reset':
+            info.update(model=picked['model'], provider=LLAMACPP_PROVIDER_ID)
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
     # The owning profile's approvals.mode: a profile setting every chat of the profile shows, and the
     # field a re-publish carries when the mode changes (``session_approval_mode``).

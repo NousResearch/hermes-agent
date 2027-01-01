@@ -85,6 +85,28 @@ def refresh_platform_plugins() -> None:
         discover_plugins(force=manager._discovered and manager.tree_changed())
 
 
+def failed_platform_plugins() -> dict[str, dict[str, Any]]:
+    """Platform plugins the bound home loads whose code did not load, by the platform id the loader gives them:
+    ``{id: {"missing_module": package or "", "bundled": bool}}``. Nothing registers for them, so a channels page built
+    from the registry alone would drop the channel silently. The failure's own text stays in the gateway log: it is
+    the plugin's, and can hold a path or a credential."""
+    from hermes_cli.plugin_identity import keyed_identity, plugin_listed
+    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins
+    manager, enabled, disabled = get_plugin_manager(), _get_enabled_plugins(), _get_disabled_plugins()
+    plugins = dict(list(manager._plugins.items()))  # a reload in another thread may change it meanwhile
+    failed = {}
+    for key, plugin in plugins.items():
+        manifest = plugin.manifest
+        if not plugin.error or manifest.kind != "platform" or not isinstance(manifest.name, str):
+            continue
+        names, bundled = keyed_identity(key, manifest.name, plugins), manifest.source == "bundled"
+        if (bundled or plugin_listed(names, enabled)) and not plugin_listed(names, disabled):
+            failed[manager._platform_name_from_manifest(manifest).lower()] = {
+                "missing_module": plugin.missing_module, "bundled": bundled}
+    return failed
+
+
 def _mtime_ns(path: Path) -> Optional[int]:
     try:
         return path.stat().st_mtime_ns

@@ -7,6 +7,7 @@ import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
+import { FieldLabelProvider } from '@/components/ui/field-label'
 import {
   canAnimateSheet,
   type CloseIconElements,
@@ -19,8 +20,10 @@ import {
   startSheetExit,
   startSheetReveal
 } from '@/components/ui/sheet-motion'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { useOpenAfterAppQuestion } from '@/store/app-question'
 
 interface SheetOpenContextValue {
   open: boolean
@@ -48,7 +51,7 @@ function Sheet({
 }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen)
   const isControlled = openProp !== undefined
-  const open = isControlled ? openProp : uncontrolledOpen
+  const open = useOpenAfterAppQuestion(isControlled ? openProp : uncontrolledOpen)
 
   const handleOpenChange = React.useCallback(
     (next: boolean) => {
@@ -65,7 +68,9 @@ function Sheet({
 
   return (
     <SheetOpenContext.Provider value={openContext}>
-      <SheetPrimitive.Root data-slot="sheet" onOpenChange={handleOpenChange} open={open} {...props} />
+      <FieldLabelProvider value={undefined}>
+        <SheetPrimitive.Root data-slot="sheet" onOpenChange={handleOpenChange} open={open} {...props} />
+      </FieldLabelProvider>
     </SheetOpenContext.Provider>
   )
 }
@@ -461,7 +466,8 @@ function useSheetExitPayload<T extends object>(live: T | null): { payload: T | n
   return { payload: live ?? retained, release }
 }
 
-function SheetContent({ onExitComplete, side = 'right', ...props }: SheetContentProps) {
+function SheetContent({ onExitComplete, onInteractOutside, side = 'right', ...rest }: SheetContentProps) {
+  const props = { ...rest, onInteractOutside: keepOpenForToast(onInteractOutside) }
   const attrs = props as Record<string, unknown>
   const isSidebar = attrs['data-sidebar'] !== undefined || attrs['data-slot'] === 'sidebar'
 

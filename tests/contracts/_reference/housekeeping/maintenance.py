@@ -48,7 +48,7 @@ from session_rules.activity import session_is_active
 from session_rules.imports import IMPORT_MESSAGE_JSON_FIELDS, validate_import_payload
 from session_rules.session_ids import new_session_id
 
-from .._authority import authority_state
+from .._authority import authority_state, session_runtime
 from .._lease_fence import _lease_rows, lease_guarded
 from .._lineage_intent import continues_compression, direct_lineage_kind, pinned_tail
 from ..backend import InMemoryBackend, register_repository
@@ -623,6 +623,9 @@ class InMemoryMaintenance:
                     skipped.append(SessionId(session_id))
                     continue
                 self._insert_imported(staged.scope, item["session"], item["messages"], session_id, project_id=memberships[session_id])
+                if item["session"].get("source") == "oneshot":
+                    session_runtime(staged.authority, SessionId(session_id))["generation"] = sum(
+                        message.get("role") == "user" and not message.get("display_kind") for message in item["messages"])
                 if parent_id := str(item["session"].get("parent_session_id") or "").strip():
                     parent_updates.append((session_id, parent_id))
                 imported.append(SessionId(session_id))

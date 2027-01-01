@@ -27,6 +27,7 @@ import acp_adapter.modes
 import acp_adapter.permissions
 import acp_adapter.prompt_dispatch
 import acp_adapter.provenance
+import acp_adapter.provider_wait
 import acp_adapter.request_errors
 from acp_adapter.gateway_reply import GatewayReplyMixin, _text
 from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
@@ -169,6 +170,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         # Editor-held compression-tip id -> logical session id (see ``_resume``).
         self._aliases = {}
         self._form_elicitation = False
+        self._waits = acp_adapter.provider_wait.ProviderWaits(self)
         from hermes_cli.gateway_mutations import PreparedMutations
         # A changed server list on load/resume, and a fork (its child gets its own servers).
         self._mutations = PreparedMutations(dict.fromkeys(('editor_mcp', 'branch'), EDITOR_MCP_RPC_TIMEOUT))
@@ -193,12 +195,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         acp_adapter.request_errors.install_explained_errors(connection)
 
     def _observe_client_message(self, event):
-        """``initialize``'s raw capabilities (the SDK's typed model drops ``elicitation``)."""
+        """``initialize``'s raw capabilities (the SDK's typed model drops ``elicitation`` and ``session``)."""
         message = getattr(event, "message", None)
         if getattr(event, "direction", None) == "incoming" and isinstance(message, dict) \
                 and message.get("method") == "initialize":
             from acp_adapter.elicitation import client_supports_form_elicitation
             self._form_elicitation = client_supports_form_elicitation(message.get("params"))
+            self._waits.notices = acp_adapter.provider_wait.client_supports_notices(message.get("params"))
 
     async def initialize(self, **kwargs):
         from hermes_cli import __version__
@@ -714,6 +717,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 held.pop(session_id, None)
             self._aliases = {held: sid for held, sid in self._aliases.items() if sid != session_id}
             self._mutations.retire(session_id)
+            self._waits.end(session_id)
             try:
                 await (await self._client()).rpc("session.detach", session_id=session_id,
                                                   subscription_id=snapshot["subscription_id"])
@@ -1314,11 +1318,14 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             async with self._changed:
                 self._failure = exc
                 self._changed.notify_all()
+        finally:
+            self._waits.end()  # no event will end them any more
 
     async def _project(self, event):
         kind, payload = event.get("type"), event.get("payload", {})
         sid, editor_id = event["session_id"], self._editor_id(event["session_id"])
         aid = event.get("admission_id")
+        self._waits.observe(kind, sid, editor_id, payload)
         if kind in {"session.info", "session.updated", "session.usage", "session.tools_changed"}:
             await self._project_session_state(kind, sid, editor_id, payload, event)
             return

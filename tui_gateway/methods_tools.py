@@ -496,14 +496,12 @@ def _dispatch_quick(rid, params, session, name, arg):
     if qc.get("type") == "exec":
         if refused := _tools_mod("hermes_cli.profiles_run_elsewhere").run_elsewhere_refusal():
             return _err(rid, 4018, refused)  # the backend a plugin runs elsewhere starts this profile's commands
-        # Sanitized env: the TUI server process holds every API key in os.environ.
-        env = _tools_mod("terminal_backends.local").build_subprocess_env()
-        r = subprocess.run(qc.get("command", ""), shell=True, env=env, **_capture_run_kwargs(30))  # noqa: S604 -- quick_commands are user-authored shell snippets from config, never model input
-        output = _tools_mod("agent.redaction.cut").hidden_head(
-            _joined_output(r), 4000, _tools_mod("agent.redact").redact_sensitive_text)
-        if r.returncode != 0:
-            return _err(rid, 4018, output or f"quick command failed with exit code {r.returncode}")
-        return _exec_out(rid, output)
+        result = _tools_mod("hermes_cli.quick_command_runner").run_quick_command(
+            qc.get("command", ""), output_limit=4000)
+        error = _tools_mod("agent.i18n").t("cli.quick.timed_out") if result.timed_out else result.error
+        if error:
+            return _err(rid, 4018, error)
+        return _exec_out(rid, result.output)
     return _ok(rid, {"type": "alias", "target": qc.get("target", "")}) if qc.get("type") == "alias" else None
 
 

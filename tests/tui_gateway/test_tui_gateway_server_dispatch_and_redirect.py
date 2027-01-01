@@ -1182,26 +1182,20 @@ def test_snapshot_restore_is_blocked_from_tui_worker():
     )
 
 
-def test_command_dispatch_exec_nonzero_surfaces_error(monkeypatch):
-    monkeypatch.setattr(
-        server,
-        "_load_cfg",
-        lambda: {"quick_commands": {"boom": {"type": "exec", "command": "boom"}}},
-    )
-    monkeypatch.setattr(
-        server.subprocess,
-        "run",
-        lambda *args, **kwargs: types.SimpleNamespace(
-            returncode=1, stdout="", stderr="failed"
-        ),
-    )
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_command_dispatch_exec_caps_output_and_surfaces_errors(tmp_path, monkeypatch, exit_code):
+    script = tmp_path / "quick.py"
+    script.write_text(f"import sys; print('x' * 200000, file=sys.stderr); sys.exit({exit_code})", encoding="utf-8")
+    quick = {"type": "exec", "command": f'"{sys.executable}" "{script}"'}
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"quick_commands": {"probe": quick}})
 
-    resp = server.handle_request(
-        {"id": "1", "method": "command.dispatch", "params": {"name": "boom"}}
-    )
+    resp = server.handle_request({"id": "1", "method": "command.dispatch", "params": {"name": "probe"}})
 
-    assert "error" in resp
-    assert "failed" in resp["error"]["message"]
+    if exit_code:
+        assert resp["error"]["code"] == 4018
+        assert resp["error"]["message"] == "x" * 4000
+    else:
+        assert resp["result"] == {"type": "exec", "output": "x" * 4000}
 
 
 def test_input_detect_drop_path_with_spaces(tmp_path):

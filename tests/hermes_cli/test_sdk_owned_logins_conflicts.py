@@ -14,6 +14,7 @@ import providers
 from agent.credential_pool import load_pool
 from agent.runtime_scope import bind_state, scope_for_profile
 from hermes_cli.auth_constants import AUTH_LOCK_TIMEOUT_SECONDS
+from hermes_cli.plugin_sdk.owned_logins import ModelPackage
 from tests.hermes_cli import test_sdk_owned_logins as owned
 from tests.hermes_cli.test_sdk_owned_logins import _PACKAGE, Homes, _both_modes, _package, _refresh_plugins
 
@@ -114,6 +115,86 @@ def test_a_plugin_that_is_no_model_provider_does_not_block_a_folder_of_its_name(
     homes.add_package("model-providers/acme", _package("acme-plan"))
     (homes.add_package("acme", "def register(ctx): pass\n") / "plugin.yaml").write_text("name: acme\n")
     assert homes.call("logins") == []
+
+
+def _rival_loads_after_the_check(
+    homes: Homes, monkeypatch: pytest.MonkeyPatch, code: str, *, at: int = 2,
+) -> list[ModelPackage]:
+    """Load the package ``zzz`` right after the ownership check number *at*, by default the one of the next login call:
+    opening its handle is a check too. Returns the packages that were checked."""
+    check = ModelPackage._publishes
+    asked: list[ModelPackage] = []
+
+    def checked(package: ModelPackage, provider: str) -> bool:
+        allowed = check(package, provider)
+        asked.append(package)
+        if len(asked) == at:
+            homes.add_package("zzz", code)
+            _refresh_plugins(homes.root)
+            with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+                assert providers.publisher_folder(provider) == "zzz"
+        return allowed
+
+    monkeypatch.setattr(ModelPackage, "_publishes", checked)
+    return asked
+
+
+@_both_modes(("acme",))
+@pytest.mark.parametrize("call", ["logins", "add", "remove", "sign_out", "reinstate"])
+def test_a_package_that_loads_during_a_call_keeps_its_logins_to_itself(
+    homes: Homes, monkeypatch: pytest.MonkeyPatch, call: str,
+) -> None:
+    own = homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1"})
+    homes.save_row("acme-plan", id="rival", extra={"published_by": "zzz", "sub": "acct"},
+                   **{"last_status": "dead", "last_status_at": time.time()} if call == "reinstate" else {})
+    saved = {row["id"]: row for row in homes.rows(homes.root)}
+    asked = _rival_loads_after_the_check(homes, monkeypatch, _package("acme-plan"))
+    args, kwargs = {"logins": ((), {}), "add": (("at-2",), {"label": "b", "subject": "acct"}),
+                    "sign_out": (("rival", "no"), {})}.get(call, (("rival",), {}))
+    got = homes.call(call, *args, kwargs=kwargs)
+    assert len(asked) == 2
+    now = {row["id"]: row for row in homes.rows(homes.root)}
+    if call == "logins":
+        assert [row["id"] for row in got] == [own["id"]]
+    elif call == "add":
+        assert now.pop(got["id"])["published_by"] == "acme"
+    else:
+        assert got is False
+    assert now == saved
+    homes.refused("acme-plan")
+
+
+@pytest.mark.parametrize("homes", [("in_process", ("acme",), ())], indirect=True)
+@pytest.mark.parametrize("call", ["remove", "sign_out", "reinstate"])
+def test_a_call_under_way_when_another_package_loads_still_reaches_its_own_login(
+    homes: Homes, monkeypatch: pytest.MonkeyPatch, call: str,
+) -> None:
+    own = homes.call("add", "at-1", kwargs={"label": "a"})
+    if call == "reinstate":
+        homes.call("sign_out", own["id"], "paused")
+    _rival_loads_after_the_check(homes, monkeypatch, _package("acme-plan"))
+    assert homes.call(call, own["id"], *(["paused"] if call == "sign_out" else [])) is True
+    homes.refused("acme-plan")
+
+
+@pytest.mark.parametrize("homes", [("in_process", (), ())], indirect=True)
+@pytest.mark.parametrize(("auth_type", "login_id", "reference"), [
+    ("external_process", "old", "dir:/own"), ("external_process", "rival", None),
+    ("oauth_external", "old", None), ("oauth_external", "rival", None)])
+def test_a_cli_package_that_loads_during_a_call_exposes_no_reference_or_token(
+    homes: Homes, monkeypatch: pytest.MonkeyPatch, auth_type: str, login_id: str, reference: str | None,
+) -> None:
+    homes.add_package("acme", _package("acme-plan", auth_type))
+    own = {"access_token": "dir:/own", "base_url": "process://acme-plan"} if auth_type == "external_process" else {}
+    homes.save_row("acme-plan", extra={"published_by": "acme"}, **own)
+    homes.save_row("acme-plan", id="rival", access_token="dir:/rival", base_url="process://acme-plan",
+                   extra={"published_by": "zzz"})
+    asked = _rival_loads_after_the_check(homes, monkeypatch, _package("acme-plan", "external_process"), at=3)
+    assert [row["id"] for row in homes.call("logins")] == ["old"]
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        # Not through a handle: an OAuth package gets none that has this call.
+        assert asked[0].logins("acme-plan", "reference", {"login_id": login_id}) == reference
+    homes.refused("acme-plan")
 
 
 # A package with an OAuth and a CLI provider, whose refresh runs the handle calls that the login's label lists.

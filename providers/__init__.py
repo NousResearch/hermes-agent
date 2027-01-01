@@ -275,12 +275,17 @@ def _same_label_folder(package: Path) -> Path | None:
     return twin if (twin / "__init__.py").exists() else None
 
 
-def publisher_folder(name: str) -> str | None:
-    """The folder that identifies the package whose profile Hermes runs for *name* in the bound home.
+def package_folder(directory: Path, *, companion: bool) -> str:
+    """The name saved logins keep for the package in *directory*, a resolved path, so a linked folder counts by its
+    target: the folder, or ``<plugin>/<folder>`` for a *companion*, a package inside a plugin."""
+    return f"{directory.parent.name}/{directory.name}" if companion else directory.name
 
-    ``<plugin>/<folder>`` for a package inside a plugin, and the target's name for a linked folder. When several
-    packages publish *name*, it is the one that is live. Empty for a publisher without a plugin folder (a pip entry
-    point); None when nothing publishes *name*."""
+
+def publisher_folder(name: str) -> str | None:
+    """The ``package_folder`` of the package whose profile Hermes runs for *name* in the bound home.
+
+    When several packages publish *name*, it is the one that is live. Empty for a publisher without a plugin folder
+    (a pip entry point); None when nothing publishes *name*."""
     if not _discovered:
         _discover_providers()
     layer, _, key = _bound_home_layer()
@@ -289,8 +294,7 @@ def publisher_folder(name: str) -> str | None:
     canonical = layer.aliases.get(name) or _ALIASES.get(name, name)  # as ``get_provider_profile`` resolves it
     base = layer.owner.get(canonical, "")
     if (package := layer.packages.get(base)) is not None:
-        folder = package.resolve()
-        return folder.name if base == _user_module_name(package.name, key) else f"{folder.parent.name}/{folder.name}"
+        return package_folder(package.resolve(), companion=base != _user_module_name(package.name, key))
     if _SOURCES.get(canonical) == "bundled" and canonical not in layer.registry:
         return _BUNDLED_FOLDERS.get(canonical, "")
     return "" if canonical in layer.registry or canonical in _REGISTRY else None

@@ -67,7 +67,7 @@ class ModelPackage:
         from hermes_cli.auth import _PROVIDER_ALIASES, BUILTIN_PROVIDER_IDS
         from hermes_cli.auth_commands import _PROVIDER_ALIASES as _COMMAND_ALIASES
         from hermes_cli.auth_plugin_providers import _REGISTRY_PLUGIN_SKIP, registry_lookup
-        from providers import publisher_folder
+        from providers import package_folder
 
         # The pool folds case, and Hermes signs in to its own providers itself, whoever overrides their profile.
         reserved = BUILTIN_PROVIDER_IDS | _REGISTRY_PLUGIN_SKIP | _PROVIDER_ALIASES.keys() | _COMMAND_ALIASES.keys()
@@ -77,7 +77,8 @@ class ModelPackage:
             raise PermissionError(
                 f"This package did not publish a provider {provider!r} with logins of its own, or the name is also "
                 "used by another package, by Hermes or by an endpoint in config.yaml")
-        package = publisher_folder(provider) or ""  # this one: nobody else publishes the name
+        # Never by asking who publishes the name: another package may have loaded since the check above.
+        package = package_folder(self.directory, companion=bool(self.manifest.companion_of))
         row = registry_lookup(provider)
         auth_type = row.auth_type if row is not None else ""
         options = dict(arguments)

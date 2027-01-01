@@ -12,6 +12,7 @@ import os
 import threading
 import time
 from contextlib import suppress
+from copy import copy
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 
@@ -1064,6 +1065,23 @@ def _message_phase(item: Any) -> str | None:
     return phase.strip().lower() if isinstance(phase, str) else None
 
 
+def _copy_event_field(value: Any, key: str, field: Any) -> Any:
+    if isinstance(value, dict):
+        return {**value, key: field}
+    cloned = copy(value)
+    setattr(cloned, key, field)
+    return cloned
+
+
+def _part_with_terminal_annotations(part: Any, terminal: Any) -> Any:
+    if _event_field(part, "type") != "output_text" or _event_field(terminal, "type") != "output_text":
+        return part
+    if _event_field(part, "annotations") or _event_field(part, "text") != _event_field(terminal, "text"):
+        return part
+    annotations = _event_field(terminal, "annotations")
+    return _copy_event_field(part, "annotations", annotations) if isinstance(annotations, list) and annotations else part
+
+
 def _output_text_of(item: Any) -> str:
     """Concatenated ``output_text`` parts of a message item ("" if content is not a list)."""
     content_parts = _event_field(item, "content", [])
@@ -1304,6 +1322,8 @@ class _CodexResponseAssembler:
             # Some Responses-compatible servers put usage on the event itself, beside its ``response``.
             self.terminal_usage = first_counted_usage(_event_field(resp_obj, "usage"), _event_field(event, "usage"))
             self.terminal_response_id = _event_field(resp_obj, "id")
+            if event_type == "response.completed":
+                self._retain_terminal_annotations(_event_field(resp_obj, "output"))
             self.terminal_service_tier = _event_field(resp_obj, "service_tier")
             rstatus = _event_field(resp_obj, "status")
             if isinstance(rstatus, str):
@@ -1315,6 +1335,29 @@ class _CodexResponseAssembler:
         self.saw_response_completed = self.saw_response_completed or event_type == "response.completed"
         self.terminal_status = self.terminal_status or event_type.removeprefix("response.")
         return True
+
+    def _retain_terminal_annotations(self, terminal_output: Any) -> None:
+        # A completed snapshot can carry annotations omitted by item.done.
+        # Borrow only metadata from the same message, phase and exact text.
+        if not isinstance(terminal_output, list):
+            return
+        by_id = {
+            item_id: item for item in terminal_output
+            if _event_field(item, "type") == "message" and isinstance((item_id := _event_field(item, "id")), str)
+        }
+        for index, item in enumerate(self.output_items):
+            item_id = _event_field(item, "id")
+            if not isinstance(item_id, str) or not item_id or _event_field(item, "type") != "message" or item_id not in by_id:
+                continue
+            terminal_item = by_id[item_id]
+            if _message_phase(item) != _message_phase(terminal_item):
+                continue
+            parts, terminal_parts = _event_field(item, "content"), _event_field(terminal_item, "content")
+            if not (isinstance(parts, list) and isinstance(terminal_parts, list) and len(parts) == len(terminal_parts)):
+                continue
+            enriched = [_part_with_terminal_annotations(part, terminal) for part, terminal in zip(parts, terminal_parts)]
+            if any(part is not original for part, original in zip(enriched, parts)):
+                self.output_items[index] = _copy_event_field(item, "content", enriched)
 
     # Exact-type handlers first, then substring-matched ones in priority order. ``error`` frames
     # carry the provider's real failure reason; raise so the credential pool + classifier see the body.

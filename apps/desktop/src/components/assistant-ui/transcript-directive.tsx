@@ -14,6 +14,8 @@ import {
   type TranscriptParagraphSegment
 } from '@/lib/transcript-directives'
 
+import { isIncompleteBoardReference, parseBoardReference } from './board-transcript-fallback'
+
 /**
  * The transcript's directive slot. Given text, renders the plugin component
  * for every claimed `::name{...}` in it, in order — several, because models
@@ -138,19 +140,20 @@ export function useDirectiveClaimed(name: string | undefined): boolean {
   return name !== undefined && claimFor(contributions, name) !== undefined
 }
 
-/** A paragraph resolved against the registry: the prose to keep as prose, the
- *  claimed directives to render as cards, and the ones a plugin may still claim
- *  (`pending`), in the order they were written. */
+/** Prose, plugin cards, and fallback content in transcript order. */
 export type ResolvedParagraphSegment =
-  { kind: 'prose'; text: string } | { kind: 'directive'; source: string } | { kind: 'pending' }
+  | { kind: 'prose'; text: string }
+  | { kind: 'directive'; source: string }
+  | { kind: 'board-fallback'; id: string }
+  | { kind: 'pending' }
 
 /**
  * How a paragraph should render. Null means "as the plain `<p>` it always
  * was" — no directive in it, or none that anyone registered.
  *
  * A directive nobody claimed is folded back into the prose around it, which is
- * what keeps this from taking text away from the reader: the only thing that
- * can be lifted out of a sentence is markup a plugin is standing by to draw.
+ * what keeps this from taking text away from the reader. A standalone board
+ * reference is opaque transport data, so it has a text fallback after the scan.
  *
  * At startup the transcript paints before the installed plugins have loaded, so
  * until their first scan ends an unclaimed `::name{...}` is `pending`, not
@@ -161,10 +164,16 @@ export function useResolvedParagraph(text: string | null): ResolvedParagraphSegm
   const scanPending = useStore($diskPluginsScanPending)
 
   return useMemo(() => {
+    if (text !== null && !claimFor(contributions, 'blocks')) {
+      const board = parseBoardReference(text)
+      if (board) {
+        return scanPending ? [{ kind: 'pending' }] : [{ kind: 'board-fallback', id: board }]
+      }
+    }
     const segments = text === null ? null : segmentTranscriptDirectives(text)
 
     if (!segments) {
-      return null
+      return text !== null && isIncompleteBoardReference(text) ? [] : null
     }
 
     const out: ResolvedParagraphSegment[] = []
@@ -200,7 +209,7 @@ export function useResolvedParagraph(text: string | null): ResolvedParagraphSegm
     }
 
     if (!lifted) {
-      return null
+      return text !== null && isIncompleteBoardReference(text) ? [] : null
     }
 
     return out.filter(segment => segment.kind !== 'prose' || segment.text.trim() !== '')

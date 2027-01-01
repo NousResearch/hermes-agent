@@ -22,6 +22,38 @@ describe('web citation transport markers', () => {
     expect(preprocessMarkdown(input)).toBe('answer here and continues')
   })
 
+  it('keeps prose intact around mixed search, page, and news references', () => {
+    const cite = `${P.E200}citeturn8view0${P.E202}turn7search1${P.E202}turn9news2${P.E201}`
+    expect(preprocessMarkdown(`**Verified**${cite}, and [details](https://example.com).`)).toBe(
+      '**Verified**, and [details](https://example.com).'
+    )
+  })
+
+  it('does not expose the progressively streamed prefix of a reference', () => {
+    const cite = `${P.E200}citeturn8view0${P.E202}turn7search1${P.E201}`
+    for (let length = 1; length <= cite.length; length += 1) {
+      expect(preprocessMarkdown(`Statement.${cite.slice(0, length)}`)).toBe('Statement.')
+    }
+  })
+
+  it('drops framed and bare citations around a link without changing its destination', () => {
+    const cite = `${P.E200}cite${P.E202}turn1view0${P.E202}turn1view1${P.E202}turn2view0${P.E201}`
+    const link = '[source](https://example.org/citeturn1view2?q=citeturn1view3)'
+    expect(preprocessMarkdown(`- 示例。${cite}${link}citeturn1view4`)).toBe(`- 示例。${link}`)
+  })
+
+  it('cleans visible link labels but preserves relative destinations and reference definitions', () => {
+    const reference = '[src]: docs/(archive)/citeturn1view2'
+    expect(preprocessMarkdown(`[see citeturn1view0](docs/citeturn1view1) and [docs][src]\n\n${reference}`)).toBe(
+      `[see ](docs/citeturn1view1) and [docs][src]\n\n${reference}`
+    )
+  })
+
+  it('keeps bare and angle-bracketed URLs that contain citation-like text', () => {
+    const url = 'https://example.org/citeturn1view2?q=citeturn1view3'
+    expect(preprocessMarkdown(`See ${url} and <${url}> citeturn1view4.`)).toBe(`See <${url}> and <${url}> .`)
+  })
+
   it('strips a bare citeturn token the model emitted without delimiters', () => {
     expect(preprocessMarkdown('See citeturn3search7 for details.')).toBe('See  for details.')
     expect(preprocessMarkdown('A citeturn0search0.')).toBe('A .')

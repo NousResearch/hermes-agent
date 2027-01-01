@@ -85,12 +85,14 @@ const URL_TRAILING_PUNCTUATION = '.,;:!?'
 // owned spans at odd indices.
 const LINK_LABEL_BODY = String.raw`(?:[^[\]\\\n]|\\.|\[(?:[^[\]\\\n]|\\.)*\])*`
 const LINK_LABEL = String.raw`\[${LINK_LABEL_BODY}\]`
+const LINK_DESTINATION = String.raw`\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)`
+const LINK_DEFINITION = String.raw`^[ \t]{0,3}${LINK_LABEL}:[ \t]*\S*`
 
 const MARKDOWN_LINK_SPLIT_RE = new RegExp(
   `(${[
-    String.raw`!?${LINK_LABEL}\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)`,
+    String.raw`!?${LINK_LABEL}${LINK_DESTINATION}`,
     String.raw`${LINK_LABEL}\[(?:[^[\]\\\n]|\\.)*\]`,
-    String.raw`^[ \t]{0,3}${LINK_LABEL}:[ \t]*\S*`,
+    LINK_DEFINITION,
     String.raw`\[${LINK_LABEL_BODY}$`
   ].join('|')})`,
   'gm'
@@ -176,18 +178,21 @@ const SAFE_HTML_TAG_NAMES = new Set([
 
 const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
 
-// Web-citation transport markers (Gemini-style grounding): private-use
-// delimiters U+E200/U+E201 wrap a `citeturn<n>search<m>` id list, with U+E202
-// separating ids — `\uE200citeturn0search11\uE202turn2search0\uE201`, or the
-// single-id `\uE200citeturn0search0\uE201`. The delimiters paint as
-// replacement glyphs (the reported "triple bars") and the ids are protocol
-// noise a reader cannot follow to a source (#120587). Strip the whole marker;
-// a marker that cannot be resolved is dropped, never invented into a link.
-// The bare no-delimiter alternative only fires with the `cite` head, so plain
-// prose can't trip it. Scoped to this shape: stray private-use characters
-// (icon fonts, user content) are left alone.
-const CITATION_TRANSPORT_MARKER_RE =
-  /\uE200(?:cite)?(?:\uE202?turn\d+search\d+)+\uE201?|citeturn\d+search\d+(?:turn\d+search\d+)*/gu
+// Opaque web-tool references have no URL of their own. Remove only the
+// protocol framing/identifiers, not nearby prose or a guessed source link.
+const CITATION_REF = String.raw`turn\d+[a-z]{1,24}\d+`
+const CITATION_FRAMED = String.raw`\uE200(?:cite)?(?:\uE202?${CITATION_REF})+`
+const CITATION_BARE = String.raw`\bcite(?:${CITATION_REF})+\b`
+const CITATION_ID_PREFIX = String.raw`(?:t(?:u(?:r(?:n(?:\d+[a-z]{0,24}\d*)?)?)?)?)?`
+// Every accumulated streaming flush may end anywhere in the envelope.
+// Match unfinished grammar only at the end, not a free-form unclosed range.
+const CITATION_TAIL = String.raw`\uE200(?:c(?:i(?:t(?:e)?)?)?)?$|\uE200(?:cite)?(?:\uE202?${CITATION_REF})*\uE202?${CITATION_ID_PREFIX}$`
+const CITATION_TRANSPORT_MARKER_RE = new RegExp(`${CITATION_FRAMED}\\uE201|${CITATION_TAIL}|${CITATION_FRAMED}`, 'gu')
+// Match link targets before their contents, without shielding visible link labels.
+const BARE_CITATION_OR_LINK_TARGET_RE = new RegExp(
+  `(${CITATION_BARE})|\\]${LINK_DESTINATION}|${LINK_DEFINITION}|${URL_LIKE_SPLIT_RE.source}`,
+  'gmu'
+)
 
 // The `Sources` section header the bundled grounded-citations skill renders —
 // `## Sources` (ATX, 1-6 hashes) or plain `Sources:`, case-insensitive,
@@ -853,8 +858,11 @@ function rewriteProseSegment(segment: string, sourceListIds: Set<string>): strin
     out = out.replace(/`{3,}/g, '')
   }
 
-  if (out.includes('\uE200') || out.includes('citeturn')) {
+  if (out.includes('\uE200')) {
     out = out.replace(CITATION_TRANSPORT_MARKER_RE, '')
+  }
+  if (out.includes('citeturn')) {
+    out = out.replace(BARE_CITATION_OR_LINK_TARGET_RE, (match, citation) => (citation ? '' : match))
   }
 
   if (out.includes('[')) {

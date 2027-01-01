@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Ty
 
 from agent.message_sanitization import coerce_tool_name, matches_reasoning_echo_family
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
+from agent.responses_web_citations import collect_web_citations, project_web_citations
 from agent.stream_ending import REASONING_DEADLINE_EXCEEDED, StreamEndKind, responses_stream_ending
 from agent.turn_tool_validation import fallback_call_id
 from hermes_cli.route_identity import normalize_route_base_url
@@ -1603,16 +1604,22 @@ def _text_chunks(parts: Any, types: Optional[set] = None) -> list[str]:
     return [text for text in (getattr(part, "text", None) for part in selected) if _nonempty_str(text)]
 
 
-def _responses_message_parts(item: Any) -> list[dict[str, str]]:
+def _responses_message_parts(item: Any) -> list[dict[str, Any]]:
     """Assistant text from a Responses message output item. A ``refusal`` part carries the
     model's explanation in ``refusal`` instead of ``text``; it is message text too, otherwise a
     refusal-only turn reads as an empty response (sibling of chat_completions ``message.refusal``)."""
     parts = []
+    answer_phase = _lower_or_none(_field(item, "phase")) not in {"analysis", "commentary"}
     for part in _as_list(_field(item, "content")):
         ptype = _field(part, "type")
         text = _field(part, "refusal") if ptype == "refusal" else (_field(part, "text") if ptype in _OUTPUT_TEXT_TYPES else None)
         if isinstance(text, str):
-            parts.append({"type": "output_text", "text": strip_citation_markers(text)})
+            citations = collect_web_citations(_field(part, "annotations")) if answer_phase and ptype in _OUTPUT_TEXT_TYPES else []
+            if citations:
+                # Provider offsets refer to the untouched text. Wire replay still scrubs it.
+                parts.append({"type": "output_text", "text": text, "annotations": citations})
+            else:
+                parts.append({"type": "output_text", "text": strip_citation_markers(text)})
     return parts
 
 
@@ -1680,6 +1687,23 @@ def _capture_encrypted_item(
         texts = (getattr(part, "text", None) for part in summary)
         raw_item["summary"] = [{"type": "summary_text", "text": text} for text in texts if isinstance(text, str)]
     return raw_item
+
+
+def _answer_with_web_sources(text: str, items: list[dict[str, Any]]) -> str:
+    final_parts = [item["content"] for item in items if item.get("phase") not in {"analysis", "commentary"}]
+    if not any("annotations" in part for parts in final_parts for part in parts):
+        return text
+
+    projected, sources = [], {}
+    for parts in final_parts:
+        body, fallback = project_web_citations(parts, clean_text=strip_citation_markers)
+        if body := body.strip():
+            projected.append(body)
+        sources.update(fallback)
+    answer = "\n\n".join(projected) or text
+    if sources:
+        answer += "\n\n**Sources**\n\n" + "\n".join(f"- {link}" for link in sources.values())
+    return answer
 
 
 class _OutputScan:
@@ -1764,7 +1788,9 @@ class _OutputScan:
             return
         # commentary/analysis text is mid-turn narration, never the final answer: route it
         # to the reasoning channel; the exact item is still preserved for replay/cache.
-        if message_text := "".join(part["text"] for part in parts).strip():
+        if message_text := "".join(
+            strip_citation_markers(part["text"]) if "annotations" in part else part["text"] for part in parts
+        ).strip():
             (self.reasoning_parts if is_commentary_phase else self.content_parts).append(message_text)
         item_id = getattr(item, "id", None)
         raw = _message_item(
@@ -1884,4 +1910,8 @@ def _normalize_codex_response(
         finish_reason = "incomplete"
     else:
         finish_reason = "stop"
+    if finish_reason == "stop" and final_text:
+        # The sidecar preserves annotated offsets. Wire replay scrubs markers
+        # without sending the display projection or the annotation metadata.
+        assistant_message.content = _answer_with_web_sources(final_text, scan.message_items_raw)
     return assistant_message, finish_reason

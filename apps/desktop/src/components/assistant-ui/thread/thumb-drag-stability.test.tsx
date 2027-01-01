@@ -262,7 +262,7 @@ describe('scrollbar thumb drag stability', () => {
         hasGroups: true,
         hiddenCount: 0,
         nextBudget: (b, p) => Math.min(p, b + 50),
-        paneBudget: 100,
+        target: 100,
         renderBudget,
         scrollRef,
         setRenderBudget,
@@ -284,7 +284,7 @@ describe('scrollbar thumb drag stability', () => {
     })
     expect(setRenderBudget).toHaveBeenCalledTimes(1)
 
-    // Once backfill finishes (renderBudget === paneBudget), a later drag must not fire the old step.
+    // Once backfill finishes (renderBudget === target), a later drag must not fire the old step.
     rerender(<Harness renderBudget={100} />)
     act(() => {
       scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))

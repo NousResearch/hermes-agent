@@ -4,10 +4,12 @@ The controller is side-effect free: it tracks per-turn tool-call observations
 and returns decisions. Runtime code decides whether a decision becomes warning
 guidance, a synthetic tool result, or a controlled turn halt.
 
-A repeated IDENTICAL call never ends the turn on any surface: past the threshold the
-decision is a ``steer`` that tells the model, inside the tool result, how many times it
-made the call and that it must change approach or answer. The iteration budget is the
-backstop for a model that ignores it (#96247).
+A repeated IDENTICAL call never ends the turn on any surface by default: past the
+threshold the decision is a ``steer`` that tells the model, inside the tool result, how
+many times it made the call and that it must change approach or answer. The iteration
+budget is the backstop for a model that ignores it (#96247). Havos local patch:
+``identical_call_halt_after`` (config, 0 = off) escalates a streak or cycle reaching that
+count to a controlled turn halt on every surface.
 """
 
 from __future__ import annotations
@@ -86,6 +88,9 @@ _THRESHOLD_SOURCES: dict[str, tuple[str, str]] = {
     "exact_failure_block_after": ("hard_stop_after", "exact_failure"),
     "same_tool_failure_halt_after": ("hard_stop_after", "same_tool_failure"),
     "no_progress_block_after": ("hard_stop_after", "idempotent_no_progress"),
+    # Havos local patch: 0 disables (steer-only, upstream behaviour); any other value is the
+    # consecutive-identical count that escalates the streak/cycle steer to a turn halt.
+    "identical_call_halt_after": ("hard_stop_after", "identical_call"),
 }
 
 # Per-turn caps on runaway-prone tools (counters reset in reset_for_turn).
@@ -130,7 +135,9 @@ class ToolCallGuardrailConfig:
     """Thresholds for per-turn tool-call loop detection. Warnings never prevent execution; the
     identical-call steer (``*_block_after`` / ``no_progress_block_after``) fires on every platform;
     ``hard_stop_enabled`` governs only the ``same_tool_failure`` turn halt (opt-in on interactive
-    platforms, default on for unattended gateway/cron platforms)."""
+    platforms, default on for unattended gateway/cron platforms). Havos local patch:
+    ``identical_call_halt_after`` escalates an identical-call streak/cycle past that count to a
+    controlled turn halt on every platform (0 = off, the upstream default)."""
 
     warnings_enabled: bool = True
     hard_stop_enabled: bool = False
@@ -141,6 +148,9 @@ class ToolCallGuardrailConfig:
     same_tool_failure_halt_after: int = 8
     no_progress_warn_after: int = 2
     no_progress_block_after: int = 5
+    # Havos local patch: consecutive identical (tool, args, result) calls / cycle laps that
+    # escalate to a controlled turn halt. 0 (default) keeps the steer-only behaviour of #96247.
+    identical_call_halt_after: int = 0
     idempotent_tools: frozenset[str] = field(default_factory=lambda: IDEMPOTENT_TOOL_NAMES)
     loop_caps: LoopCapConfig = field(default_factory=LoopCapConfig)
 
@@ -159,7 +169,9 @@ class ToolCallGuardrailConfig:
         def threshold(name: str, section_name: str, key: str) -> int:
             section = data.get(section_name)
             nested = section.get(key, data.get(name)) if isinstance(section, Mapping) else data.get(name)
-            return _int_at_least(nested, getattr(d, name), 1)
+            # Havos local patch: identical_call_halt_after uses 0 = disabled, so its minimum is 0.
+            minimum = 0 if name == "identical_call_halt_after" else 1
+            return _int_at_least(nested, getattr(d, name), minimum)
 
         thresholds = {name: threshold(name, *src) for name, src in _THRESHOLD_SOURCES.items()}
         return cls(loop_caps=LoopCapConfig.from_mapping(data.get("loop_caps")), **flags, **thresholds)
@@ -299,6 +311,17 @@ _DECISION_MESSAGES: dict[str, str] = {
     "identical_cycle_steer": (
         "You have now repeated the same cycle of {period} tool calls (ending with {tool_name}) {count} "
         "times with identical arguments and identical results. " + _STEER_CHANGE_COURSE
+    ),
+    # Havos local patch: the streak/cycle escalated past identical_call_halt_after.
+    "identical_call_streak_halt": (
+        "Stopped {tool_name}: this is the {ordinal} consecutive identical call — you have made it "
+        "{count} times in a row with identical arguments and it returned the same result each time, "
+        "past the point where repeating it can make progress. " + _STEER_CHANGE_COURSE
+    ),
+    "identical_cycle_halt": (
+        "Stopped: you have now repeated the same cycle of {period} tool calls (ending with "
+        "{tool_name}) {count} times with identical arguments and identical results, past the point "
+        "where repeating it can make progress. " + _STEER_CHANGE_COURSE
     ),
     "loop_web_search_cap": (
         "Blocked web_search: this turn has already made {cap} web searches, the per-turn limit. "
@@ -568,7 +591,12 @@ class ToolCallGuardrailController:
             # tool-agnostic (a model replaying a successful `terminal` call), so it steers at the same
             # threshold. It stays observational (never refuses the call: an unchanged poll may be
             # legitimate waiting); every further repeat carries the steer with its rising count.
-            if count >= self.config.no_progress_block_after:
+            # Havos local patch: past identical_call_halt_after (0 = off) the ignored steer
+            # escalates to a controlled turn halt instead of riding the iteration budget.
+            halt_after = self.config.identical_call_halt_after
+            if halt_after and count >= halt_after:
+                steer = self._decide("halt", "identical_call_streak_halt", tool_name, count, signature, ordinal=_ordinal(count))
+            elif count >= self.config.no_progress_block_after:
                 steer = self._steer("identical_call_streak_steer", tool_name, count, signature, ordinal=_ordinal(count))
 
         # Batch-cycle detection (oh-my-pi#10521): a repeating multi-call cycle resets the
@@ -582,7 +610,11 @@ class ToolCallGuardrailController:
             if cycle is not None:
                 period, laps = cycle
                 notice, kind = _IDENTICAL_CYCLE_NOTICE.format(count=laps, period=period, tool_name=tool_name), "identical_cycle"
-                if laps >= self.config.no_progress_block_after:
+                # Havos local patch: same escalation as the consecutive streak.
+                cycle_halt_after = self.config.identical_call_halt_after
+                if cycle_halt_after and laps >= cycle_halt_after:
+                    steer = self._decide("halt", "identical_cycle_halt", tool_name, laps, signature, period=period)
+                elif laps >= self.config.no_progress_block_after:
                     steer = self._steer("identical_cycle_steer", tool_name, laps, signature, period=period)
 
         # Successful replay (streak kept by after_call, which runs first): the fresh result IS the

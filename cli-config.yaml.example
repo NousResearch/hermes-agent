@@ -685,6 +685,12 @@ tool_loop_guardrails:
     exact_failure: 5
     same_tool_failure: 8
     idempotent_no_progress: 5
+  # Opt-in escalation for identical-call loops (#96247): after this many
+  # identical (tool, args, result) calls in a row — or this many laps of a
+  # repeating multi-call cycle — stop steering and end the turn with a clear
+  # message instead of relying solely on the iteration budget. 0 (default)
+  # keeps the current steer-only behaviour. Poller/repeatable tools are exempt.
+  identical_call_halt_after: 0
 
 # =============================================================================
 # Context Compression (Auto-shrinks long conversations)

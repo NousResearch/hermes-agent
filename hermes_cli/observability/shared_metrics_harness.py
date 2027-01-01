@@ -317,7 +317,9 @@ _GUARD_DETECTORS = {
     **dict.fromkeys(("idempotent_no_progress_steer", "idempotent_no_progress_warning"), "idempotent_no_progress"),
     **dict.fromkeys(("same_tool_failure_halt", "same_tool_failure_warning"), "same_tool_failure"),
     "identical_call_streak_steer": "identical_call_streak", "identical_call_streak": "identical_call_streak",
+    "identical_call_streak_halt": "identical_call_streak",  # Havos local patch
     "identical_cycle_steer": "identical_cycle", "identical_cycle": "identical_cycle",
+    "identical_cycle_halt": "identical_cycle",  # Havos local patch
     "loop_web_search_cap": "web_search_cap", "loop_subagent_cap": "subagent_cap",
 }
 

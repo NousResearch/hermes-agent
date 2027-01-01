@@ -214,6 +214,85 @@ def test_identical_call_streak_steers_any_tool_without_halting():
     assert "5 times in a row" in observation.notice
 
 
+def test_identical_call_halt_disabled_by_default():
+    """Upstream behaviour (#96247): the streak steer never halts unless identical_call_halt_after
+    is configured (Havos local patch)."""
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(no_progress_block_after=2))
+    args = {"command": "date"}
+    for i in range(1, 11):
+        controller.after_call("terminal", args, "Mon", failed=False)
+        obs = controller.observe_call("terminal", args, "Mon", failed=False)
+        if i < 3:  # below the identical-call notice threshold
+            assert obs.steer is None
+        else:
+            assert obs.steer is not None and not obs.steer.should_halt
+    assert controller.halt_decision is None
+
+
+def test_identical_call_streak_halts_past_configured_threshold():
+    """Havos local patch: an ignored streak escalates to a controlled turn halt."""
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(no_progress_block_after=5, identical_call_halt_after=8)
+    )
+    args = {"command": "date"}
+    for i in range(1, 8):
+        controller.after_call("terminal", args, "Mon", failed=False)
+        obs = controller.observe_call("terminal", args, "Mon", failed=False)
+        assert (obs.steer is None) == (i < 5), f"unexpected steer state at {i}"
+        if obs.steer is not None:
+            assert not obs.steer.should_halt
+    assert controller.halt_decision is None
+    controller.after_call("terminal", args, "Mon", failed=False)
+    obs = controller.observe_call("terminal", args, "Mon", failed=False)
+    halt = obs.steer
+    assert halt is not None and halt.should_halt and halt.action == "halt"
+    assert halt.code == "identical_call_streak_halt" and halt.count == 8
+    assert "8 times in a row" in halt.message
+    assert controller.halt_decision is halt
+
+
+def test_identical_call_cycle_halts_past_configured_threshold():
+    """Havos local patch: a repeating multi-call cycle escalates the same way."""
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(no_progress_block_after=3, identical_call_halt_after=4)
+    )
+    seq = [("terminal", {"command": "a"}, "ra"), ("terminal", {"command": "b"}, "rb")]
+    last = None
+    for _ in range(4):  # 4 laps of a 2-call cycle
+        for tool_name, args, result in seq:
+            controller.after_call(tool_name, args, result, failed=False)
+            last = controller.observe_call(tool_name, args, result, failed=False)
+    assert last.steer is not None and last.steer.should_halt
+    assert last.steer.code == "identical_cycle_halt" and last.steer.count == 4
+    assert controller.halt_decision is last.steer
+
+
+def test_identical_call_halt_spares_pollers():
+    """Repeatable/poller tools stay exempt even with the halt threshold configured."""
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(no_progress_block_after=2, identical_call_halt_after=3)
+    )
+    for _ in range(6):
+        poll = controller.observe_call(
+            "process_manage", {"action": "poll", "session_id": "p1"}, "running", failed=False,
+        )
+        assert poll.steer is None and poll.notice is None
+    assert controller.halt_decision is None
+
+
+def test_identical_call_halt_after_config_parsing():
+    """Havos local patch config: flat key, nested hard_stop_after.identical_call, 0 = off."""
+    assert ToolCallGuardrailConfig.from_mapping(None).identical_call_halt_after == 0
+    assert ToolCallGuardrailConfig.from_mapping({"identical_call_halt_after": 8}).identical_call_halt_after == 8
+    assert ToolCallGuardrailConfig.from_mapping({"identical_call_halt_after": 0}).identical_call_halt_after == 0
+    nested = ToolCallGuardrailConfig.from_mapping({"hard_stop_after": {"identical_call": 6}})
+    assert nested.identical_call_halt_after == 6
+    both = ToolCallGuardrailConfig.from_mapping(
+        {"identical_call_halt_after": 9, "hard_stop_after": {"identical_call": 6}},
+    )
+    assert both.identical_call_halt_after == 6  # nested wins over flat
+
+
 def test_a_landed_edit_lets_a_read_refused_as_unchanged_run_again():
     """A read refused as unchanged must run again once a mutation lands: the edit may change
     exactly what it reads (search -> patch -> same search)."""

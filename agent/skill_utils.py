@@ -160,25 +160,27 @@ def may_declare_name(content: str, name: str) -> bool:
     return name in header or "\\" in header or "''" in header or not name or any(c.isspace() for c in name)
 
 
-# A top-level ``key: value`` line whose plain (unquoted, inline) value holds ": ",
-# e.g. ``description: Use when: ...``. Strict YAML rejects it; quoting it is the
-# reading the author meant. Values that open a quote/flow/block/anchor/tag or a
+# A top-level ``key: value`` line whose plain (unquoted, inline) value holds ": "
+# (``description: Use when: ...``) or starts with a character YAML never lets a plain value
+# start with (`` ` ``, ``@``, ``%``). Strict YAML rejects both; quoting is the only reading
+# the author can have meant. Values that open a quote/flow/block/anchor/tag or a
 # sequence/mapping entry, or carry a comment, are left alone so a genuinely broken
 # file stays broken.
-_COLON_SCALAR_RE = re.compile(
-    r"([A-Za-z_][\w-]*):[ \t]+((?![-?][ \t])[^'\"\[{|>&*!#\s][^\r\n]*?: [^\r\n]*?)[ \t]*(\r?)")
+_PLAIN_SCALAR_RE = re.compile(
+    r"([A-Za-z_][\w-]*):[ \t]+"
+    r"((?:[`@%]|(?![-?][ \t])[^'\"\[{|>&*!#\s][^\r\n]*?: )[^\r\n]*?)[ \t]*(\r?)")
 _COMMENT_RE = re.compile(r"[ \t]#")
-_MAX_COLON_REPAIRS = 8
+_MAX_SCALAR_REPAIRS = 8
 
 
 def _repair_error_line(yaml_content: str, error: Exception) -> Optional[str]:
-    """Quote the one line the YAML error points at when it is a colon-bearing plain
-    scalar; None when that line is anything else."""
+    """Quote the one line the YAML error points at when it is such a plain scalar;
+    None when that line is anything else."""
     mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
     lines = yaml_content.split("\n")
     if mark is None or not 0 <= mark.line < len(lines):
         return None
-    m = _COLON_SCALAR_RE.fullmatch(lines[mark.line])
+    m = _PLAIN_SCALAR_RE.fullmatch(lines[mark.line])
     if m is None or _COMMENT_RE.search(m.group(2)):
         return None
     escaped = m.group(2).replace("\\", "\\\\").replace('"', '\\"')
@@ -188,14 +190,14 @@ def _repair_error_line(yaml_content: str, error: Exception) -> Optional[str]:
 
 def load_frontmatter_yaml(yaml_content: str):
     """Strict YAML load of frontmatter text. When it fails on a top-level plain scalar
-    holding ": ", quote exactly that line and retry (a few times, one line each); any
+    that ``_PLAIN_SCALAR_RE`` names, quote exactly that line and retry (a few times, one line each); any
     other failure raises the original YAMLError."""
     from hermes_yaml import YAMLError
     try:
         return yaml_load(yaml_content)
     except YAMLError as strict_error:
         error: Exception = strict_error
-        for _ in range(_MAX_COLON_REPAIRS):
+        for _ in range(_MAX_SCALAR_REPAIRS):
             repaired = _repair_error_line(yaml_content, error)
             if repaired is None:
                 raise strict_error from None

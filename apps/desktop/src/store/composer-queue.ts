@@ -1070,14 +1070,9 @@ export const reconcileOwnerQueueHold = (
     }
 
     setParked(sid, true)
-
-    return
-  }
-
-  const wasHeld = ownerHeld.delete(sid)
-  const wasOwnerParked = ownerParks.delete(sid)
-
-  if (wasHeld && wasOwnerParked) {
+  } else if (ownerHeld.delete(sid) && ownerParks.delete(sid)) {
+    // A snapshot read before this queue's Stop never answered its hold: leave the park, and the
+    // record of who owns it, untouched.
     setParked(sid, false)
   }
 }

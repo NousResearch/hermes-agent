@@ -178,6 +178,20 @@ it('keeps a locally stopped queue that migrates onto an owner-held one', () => {
   expect(isQueueParked('owned-dst')).toBe(true)
 })
 
+it('keeps a server-only Stop through a release read before it', () => {
+  $queuedPromptsBySession.set({})
+  reconcilePendingSubmissions('stopping', moving, { epoch: 'e', sequence: 9 }, false)
+  expect(parkQueuedPrompts('stopping')).toBe(true)
+
+  // The `session.interrupt` is in flight: a `queue_held: false` snapshot read before it lands.
+  reconcilePendingSubmissions('stopping', moving, { epoch: 'e', sequence: 10 }, false)
+  expect(isQueueParked('stopping')).toBe(true)
+
+  reconcilePendingSubmissions('stopping', moving, { epoch: 'e', sequence: 11 }, true)
+  reconcilePendingSubmissions('stopping', moving, { epoch: 'e', sequence: 12 }, false)
+  expect(isQueueParked('stopping')).toBe(false)
+})
+
 it('warns only when the owner served the Stop but could not store its queue hold', () => {
   // `hold_stored: false`: the turn stopped and this owner holds the queue, but a restart would release it.
   expect(stopHoldNotStored({ execution_state: 'idle', hold_stored: false })).toBe(true)

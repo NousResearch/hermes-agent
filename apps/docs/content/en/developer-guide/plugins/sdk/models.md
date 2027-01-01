@@ -608,6 +608,10 @@ The pooled logins of a provider this package published, from `ModelServices.logi
 
 Every call answers for the profile being served and checks again that the package may use them.
 
+`refresh_credential` may read logins, but a call that changes one raises `RuntimeError` there: Hermes holds
+the login store until it has saved the refreshed login. Report a dead login by raising `AuthError` with
+`relogin_required=True`.
+
 `from hermes_sdk.models import OwnedLogins`
 
 ```python

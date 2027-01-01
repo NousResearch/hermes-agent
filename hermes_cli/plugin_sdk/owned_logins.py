@@ -61,8 +61,9 @@ class ModelPackage:
     def logins(self, provider: str, operation: str, arguments: Mapping[str, object]) -> object:
         """Run one operation of ``hermes_sdk.models.OwnedLogins`` on *provider*'s pool in the bound profile."""
         from agent.credential_pool.entries import CUSTOM_POOL_PREFIX
-        from agent.credential_pool.owned_logins import ExternalLoginPool, OwnedLoginPool
+        from agent.credential_pool.owned_logins import CHANGE_IN_REFRESH, READS, ExternalLoginPool, OwnedLoginPool
         from agent.credential_pool.providers import configured_custom_pool
+        from agent.credential_pool_plugin import in_refresh_hook
         from hermes_cli.auth import _PROVIDER_ALIASES, BUILTIN_PROVIDER_IDS
         from hermes_cli.auth_commands import _PROVIDER_ALIASES as _COMMAND_ALIASES
         from hermes_cli.auth_plugin_providers import _REGISTRY_PLUGIN_SKIP, registry_lookup
@@ -90,4 +91,6 @@ class ModelPackage:
         run = pool.operations().get(operation)
         if run is None:
             raise ValueError(f"{provider!r} is not an external-process provider")
+        if operation not in READS and in_refresh_hook():
+            raise RuntimeError(CHANGE_IN_REFRESH)
         return run(**options)

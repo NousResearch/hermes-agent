@@ -50,6 +50,7 @@ from agent.credential_pool_model_cooldowns import (
 from agent.credential_pool_refresh_failure import REFRESH_UNAVAILABLE_REASON, mark_refresh_failed
 from agent.credential_pool_plugin import (
     apply_plugin_refresh_result,
+    call_refresh_hook,
     plugin_row_is_expiring,
     recover_failed_plugin_refresh,
     stored_sign_out,
@@ -1183,7 +1184,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 entry = self._sync_entry_from_auth_store(entry)
                 updated = self._post_tokens_refresh(entry)
             elif (plugin_refresh := plugin_refresh_hook(self.provider)) is not None:
-                rotated = plugin_refresh(entry)
+                rotated = call_refresh_hook(plugin_refresh, entry)
                 if not rotated:
                     # ``None``/empty = the plugin could not rotate: bench like a failed refresh POST, never
                     # report the stale row as refreshed (the loop would replay the dead bearer).

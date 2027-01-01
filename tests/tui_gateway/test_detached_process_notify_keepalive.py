@@ -378,11 +378,17 @@ def test_post_turn_drain_releases_holds_when_routing_raises(server, registry, de
 
 def test_agent_rebuild_keeps_pre_compression_process_owners(server, registry, detached, monkeypatch):
     """A Bot Chat capability refresh replaces the agent; a process the old agent started under its pre-compression
-    id must still pin the session (and still be killed by the new agent's close)."""
+    id must still pin the session (and still be killed by the new agent's close). The replaced agent is
+    released, not closed: close()'s kill set matches the inherited ids and would take the process down."""
     sid, session, _ = detached
-    session["agent"] = SimpleNamespace(_process_owner_task_ids={"pre-compression-id", session["session_key"]},
-                                       _session_db=None, _owns_session_db=False)
-    _spawn(registry, "pre-compression-id", notify_on_complete=True)
+    released: list[str] = []
+    proc = _spawn(registry, "pre-compression-id", notify_on_complete=True)
+    session["agent"] = SimpleNamespace(
+        _process_owner_task_ids={"pre-compression-id", session["session_key"]}, _session_db=None, _owns_session_db=False,
+        release_clients=lambda: released.append("old"),
+        # The real close() kills every running process owned by _process_owner_task_ids (agent_close).
+        close=lambda: registry._running.pop(proc.id),
+    )
     assert not server._session_is_reapable(sid, session)
     monkeypatch.setattr(server, "_make_agent", lambda *a, **k: SimpleNamespace(
         _process_owner_task_ids={session["session_key"]}, _session_db=None))
@@ -392,3 +398,5 @@ def test_agent_rebuild_keeps_pre_compression_process_owners(server, registry, de
 
     assert "pre-compression-id" in session["agent"]._process_owner_task_ids
     assert not server._session_is_reapable(sid, session)
+    assert released == ["old"], "the replaced agent's providers are released"
+    assert registry._running.get(proc.id) is proc, "the inherited background process survives the rebuild"

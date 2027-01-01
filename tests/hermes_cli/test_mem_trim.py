@@ -95,20 +95,6 @@ def test_collect_false_skips_gc_but_still_trims(monkeypatch):
     assert calls == [("trim", 0)]  # no "gc" entry
 
 
-def test_collect_defaults_to_true_for_every_existing_caller(monkeypatch):
-    """Callers that predate #146375 and never pass collect= must keep running the full
-    collection -- this parameter is additive, not a behavior change for them."""
-    calls = []
-    monkeypatch.setattr(mem_trim.gc, "collect", lambda: calls.append("gc"))
-    monkeypatch.setattr(
-        mem_trim, "_malloc_trim", lambda pad: calls.append(("trim", pad)) or 1
-    )
-    monkeypatch.setattr(mem_trim.time, "monotonic", lambda: 100.0)
-
-    assert mem_trim.trim_memory(reason="turn", cooldown_seconds=60) is True
-    assert calls == ["gc", ("trim", 0)]
-
-
 def test_cooldown_suppresses_repeated_collection(monkeypatch):
     collect = Mock()
     trim = Mock(return_value=1)

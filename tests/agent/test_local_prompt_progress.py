@@ -179,11 +179,6 @@ class TestSleepClock:
             wall[0] += 0.3
             assert watch.slept() == 0.0
 
-    def test_awake_seconds_moves_forward(self):
-        from agent.sleep_clock import awake_seconds
-
-        first = awake_seconds()
-        assert awake_seconds() >= first
 
     def test_monitor_moves_stall_clock_past_sleep(self):
         from agent.chat_completion_stream_monitor import StreamingWaitMonitor

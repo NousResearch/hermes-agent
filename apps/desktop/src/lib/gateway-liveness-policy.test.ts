@@ -1,15 +1,7 @@
+import { decideLivenessForceClose, LIVENESS_PROBE_FAILURE_STREAK, probeGatewayLiveness } from '@hermes/shared'
 import { describe, expect, it } from 'vitest'
 
-import { decideLivenessForceClose, LIVENESS_PROBE_FAILURE_STREAK, probeGatewayLiveness } from './gateway-liveness-policy'
-
 describe('decideLivenessForceClose', () => {
-  it('keeps the socket on the first timeout while a turn is in flight (#95327)', () => {
-    const decision = decideLivenessForceClose({ workingSessionCount: 1, consecutiveFailures: 1 })
-
-    expect(decision.close).toBe(false)
-    expect(decision.reason).toBe('in-flight-work-deferred')
-  })
-
   it('defers for every busy session count, not just one', () => {
     for (const workingSessionCount of [1, 2, 7]) {
       const decision = decideLivenessForceClose({ workingSessionCount, consecutiveFailures: 1 })

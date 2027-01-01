@@ -35,24 +35,16 @@ interface BotRouteResolution {
  *  on `resolved | owner_removed | not_scoped` rather than catching whatever
  *  exception the strict wrapper below happens to throw. */
 export function resolveBotConnectionRoute(bot: Partial<RosterRow> | null | undefined): BotRouteResolution {
-  const connectionId = String(bot?.connectionId || '').trim()
-
-  const hasExplicitOwner = Boolean(
-    bot?.route || bot?.sourceScoped || bot?.remoteSource || bot?.connectionKind === 'remote'
-  )
-
-  const hasNonLocalConnection = Boolean(connectionId && connectionId !== 'local')
-
-  if (!hasExplicitOwner && !hasNonLocalConnection) {
+  // Older rows can lose their source flags. A captured ID still owns the row,
+  // including 'local' when the active gateway is remote.
+  if (!bot?.route && !bot?.sourceScoped && !bot?.remoteSource &&
+      bot?.connectionKind !== 'remote' && !bot?.connectionId?.trim()) {
     return {
       status: 'not_scoped',
       route: null
     }
   }
 
-  // A concrete non-local connection id is itself an owner descriptor. Older
-  // roster rows may lack the source flags, but must not fall back to whichever
-  // gateway happens to be active when two connections share a profile name.
   const candidate = bot?.route || {
     connectionId: bot?.connectionId,
     mode: bot?.connectionKind === 'local' ? 'local' : 'remote',
@@ -60,11 +52,11 @@ export function resolveBotConnectionRoute(bot: Partial<RosterRow> | null | undef
     targetProfile: bot?.targetProfile || bot?.name
   }
 
-  const routeConnectionId = String(candidate?.connectionId || '').trim()
+  const connectionId = String(candidate?.connectionId || '').trim()
   const profile = String(candidate?.profile || bot?.name || '').trim() || 'default'
   const targetProfile = String(candidate?.targetProfile || profile).trim() || profile
 
-  if (!routeConnectionId) {
+  if (!connectionId) {
     return {
       status: 'owner_removed',
       route: null,
@@ -75,8 +67,8 @@ export function resolveBotConnectionRoute(bot: Partial<RosterRow> | null | undef
   return {
     status: 'resolved',
     route: Object.freeze({
-      connectionId: routeConnectionId,
-      mode: candidate.mode === 'local' || routeConnectionId === 'local' ? 'local' : 'remote',
+      connectionId,
+      mode: candidate.mode === 'local' || connectionId === 'local' ? 'local' : 'remote',
       profile,
       targetProfile
     })
@@ -107,6 +99,35 @@ export function botWorkspaceOwnerKey(bot: RosterRow) {
   return `bot:${route ? botRouteKey(route) : String(bot?.name || 'default')}`
 }
 
+function botWorkspaceTarget(
+  bot: null | RosterRow,
+  blockedMessage: string
+): { kind: 'blocked'; message: string } | { kind: 'route'; route: ProfileRoute } {
+  const resolved = bot ? resolveBotConnectionRoute(bot) : null
+
+  if (resolved?.route) {
+    return { kind: 'route', route: resolved.route }
+  }
+
+  const connectionId = resolved?.status === 'not_scoped' ? String(host.state.connectionId?.get?.() || '').trim() : ''
+
+  if (!bot || !connectionId) {
+    return { kind: 'blocked', message: blockedMessage }
+  }
+
+  const name = String(bot.name || '').trim() || 'default'
+
+  return {
+    kind: 'route',
+    route: {
+      connectionId,
+      mode: connectionId === 'local' ? 'local' : 'remote',
+      profile: name,
+      targetProfile: String(bot.targetProfile || name).trim() || name
+    }
+  }
+}
+
 export function setBotsWorkspaceOwner(
   ownerKey: string,
   bot: null | RosterRow = null,
@@ -114,17 +135,15 @@ export function setBotsWorkspaceOwner(
 ) {
   // Render-reachable (sidebar listener fires on visibility flips). An
   // orphaned row degrades to the blocked target instead of throwing.
-  const route = bot ? resolveBotConnectionRoute(bot).route : null
-
-  const target: { kind: 'blocked'; message: string } | { kind: 'route'; route: ProfileRoute } = route
-    ? {
-        kind: 'route',
-        route
-      }
-    : {
-        kind: 'blocked',
-        message: blockedMessage
-      }
+  // A non-source-scoped bot (`not_scoped`) has no captured route, but it IS
+  // a profile on the window's ACTIVE source — the rich profiles.list rows come
+  // from that gateway. Publish that as a route so Bot Mode surfaces (sidebar
+  // fetch, "+" target) aim at the bot's own profile, where its Telegram
+  // threads live (#126732). The connection is the active source's, never a
+  // guessed `local`: on a remote window a `local` owner would start the "+"
+  // chat on this device. No known active source, or an owner_removed row,
+  // stays blocked.
+  const target = botWorkspaceTarget(bot, blockedMessage)
 
   host.setWorkspaceScope?.('bots', ownerKey, target)
 }
@@ -351,19 +370,30 @@ export function beginAliasRouteIndex(): number {
 /** Rebuild the alias index from the credential-free route inventory. Only
  *  genuine aliases (route.profile !== route.targetProfile) participate. A
  *  rebuild overtaken by a newer one drops its result. */
-export function indexAliasRoutes(routes: ProfileRoute[], epoch = beginAliasRouteIndex()) {
+export function indexAliasRoutes(routes: ProfileRoute[], epoch = beginAliasRouteIndex(), scopeConnectionId?: string) {
   if (epoch < aliasRouteEpoch) {
     return
   }
 
-  const next = new Map<string, AliasIdentity | null>()
+  const next = new Map<string, AliasIdentity | null>(
+    // Profile names exclude colons; connection IDs may contain the separator.
+    scopeConnectionId
+      ? [...aliasRouteIndex].filter(([key]) => key.slice(0, key.lastIndexOf('::')) !== scopeConnectionId)
+      : []
+  )
 
   for (const route of Array.isArray(routes) ? routes : []) {
     const connectionId = String(route?.connectionId || '').trim()
     const profile = String(route?.profile || '').trim()
     const target = String(route?.targetProfile || '').trim()
 
-    if (!connectionId || !profile || !target || profile === target) {
+    if (
+      !connectionId ||
+      (scopeConnectionId && connectionId !== scopeConnectionId) ||
+      !profile ||
+      !target ||
+      profile === target
+    ) {
       continue
     }
 
@@ -413,6 +443,16 @@ export function aliasIdentityFor(bot: Partial<RosterRow> | null | undefined): Al
   return entry && entry.name !== String(bot?.name || '').trim() ? entry : null
 }
 
+/** The metadata record of the configured alias claiming this row, if any. */
+export function aliasMetaFor<T extends BotMeta>(
+  bot: Partial<RosterRow> | null | undefined,
+  metaByName: Record<string, T>
+): T | undefined {
+  const key = aliasIdentityFor(bot)?.metaKeys.find(metaKey => metaByName?.[metaKey])
+
+  return key ? metaByName[key] : undefined
+}
+
 // Bot metadata is scoped to the active gateway until the server exposes a
 // union of rich profile rows. Never paint that metadata onto a thin row from
 // another source: two `default` agents must not borrow each other's title,
@@ -433,17 +473,7 @@ export function botRosterMeta(bot: RosterRow, metaByName: Record<string, BotMeta
       return direct
     }
 
-    const alias = aliasIdentityFor(bot)
-
-    if (alias) {
-      for (const key of alias.metaKeys) {
-        if (metaByName?.[key]) {
-          return metaByName[key]
-        }
-      }
-    }
-
-    return direct
+    return aliasMetaFor(bot, metaByName) || direct
   }
 
   const own = metaByName?.[bot?.name]
@@ -452,27 +482,25 @@ export function botRosterMeta(bot: RosterRow, metaByName: Record<string, BotMeta
     return own
   }
 
-  const alias = aliasIdentityFor(bot)
-
-  if (alias) {
-    for (const key of alias.metaKeys) {
-      if (metaByName?.[key]) {
-        return metaByName[key]
-      }
-    }
-  }
-
-  return own
+  return aliasMetaFor(bot, metaByName) || own
 }
 
 type TranscriptEntry = { from?: GroupMessageAuthor } | null | undefined
 
 function speaksAs(from: GroupMessageAuthor, bot: Partial<RosterRow>): boolean {
-  return (
-    bot.name === from.name &&
-    (from.source ? (bot.connectionLabel || bot.connectionId) === from.source : !bot.remoteSource)
-  )
+  if (bot.name !== from.name) {
+    return false
+  }
+
+  // install_id names the same gateway on every Desktop; `source` is only the
+  // writer's label for it. Decisive when both sides carry it.
+  if (from.gateway && bot.installId) {
+    return from.gateway === bot.installId
+  }
+
+  return from.source ? (bot.connectionLabel || bot.connectionId) === from.source : !bot.remoteSource
 }
+
 
 /** The row a transcript line's speaker is named from. Seated members first; a
  *  former member (or a seat whose source has not painted yet) resolves against
@@ -497,6 +525,30 @@ export function groupTranscriptSpeaker(
   }
 
   return from.source ? { connectionLabel: from.source, name: from.name, remoteSource: true } : { name: from.name }
+}
+
+/** The machine and profile of the agent that wrote a transcript line, or null unless it is certain: the
+ *  line carries its gateway's own id, and exactly one owner in the roster has that id and name. A
+ *  `source` label is only the writing Desktop's name for a connection, so it proves nothing here. */
+export function groupMessageOwner(
+  entry: TranscriptEntry,
+  members: RosterRow[],
+  roster: RosterRow[] = []
+): null | { connectionId: string; profile: string } {
+  const from = entry?.from
+
+  if (from?.kind !== 'member' || !from.gateway) {
+    return null
+  }
+
+  const routes = [...members, ...roster]
+    .filter(bot => bot.name === from.name && bot.installId === from.gateway)
+    .flatMap(bot => resolveBotConnectionRoute(bot).route ?? bot.route ?? [])
+
+  const owners = new Map(routes.map(route => [`${route.connectionId}::${route.targetProfile}`, route]))
+  const [route] = owners.values()
+
+  return owners.size === 1 ? { connectionId: route.connectionId, profile: route.targetProfile } : null
 }
 
 /** Group Chat transcript speaker meta (#96432). Owner-aware: a source-qualified

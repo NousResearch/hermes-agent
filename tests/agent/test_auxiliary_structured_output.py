@@ -139,3 +139,16 @@ def test_rejection_memo_is_per_model_and_ignores_schema_validation_errors():
     after = _build_call_kwargs("openai", "gpt-5-mini", messages,
                                extra_body={"response_format": dict(_JSON_SCHEMA)}, base_url="https://api.openai.com/v1")
     assert after["extra_body"]["response_format"] == _JSON_SCHEMA  # ... but never feeds the memo
+
+    # Anthropic names the refused schema by path; "is not supported" there is about that one schema.
+    anthropic_400 = _Rejects400("Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', 'message': "
+                                "\"output_config.format.schema: For 'integer' type, property 'minimum' is not supported\"}}")
+    structured_output.remember_structured_output_rejection(
+        "anthropic", "https://api.anthropic.com",
+        {"model": "claude-opus-5-5", "extra_body": {"response_format": dict(_JSON_SCHEMA)}}, anthropic_400)
+    assert _is_structured_output_rejection(_Rejects400(str(anthropic_400).replace(
+        "For 'integer' type, property 'minimum' is not supported",
+        "For 'object' type, 'additionalProperties' must be explicitly set to false")))
+    after = _build_call_kwargs("anthropic", "claude-opus-5-5", messages,
+                               extra_body={"response_format": dict(_JSON_SCHEMA)}, base_url="https://api.anthropic.com")
+    assert after["extra_body"]["response_format"] == _JSON_SCHEMA

@@ -12,7 +12,6 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-import socket
 import sqlite3
 import threading
 from types import SimpleNamespace
@@ -23,6 +22,7 @@ import pytest
 
 from tests.gateway.fixtures.local_recovery_probe import child_env, daemon
 from tests.waiting import wait_until
+from tests.loopback_ports import listen_port as _free_port
 
 KEY = 'lc23-peer-dm-overflow-key-0123456789'
 CAP = 30000  # request bytes the stub's "model" accepts
@@ -69,12 +69,6 @@ class WindowCappedModel(BaseHTTPRequestHandler):
             self.wfile.write(payload)
         except (BrokenPipeError, ConnectionResetError):
             pass
-
-
-def _free_port():
-    with closing(socket.socket()) as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
 
 
 def _get(port, path):

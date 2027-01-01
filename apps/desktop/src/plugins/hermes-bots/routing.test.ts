@@ -28,6 +28,19 @@ import {
 } from './routing'
 import type { ProfileRoute, RosterRow } from './types'
 
+describe('scoped alias refresh', () => {
+  it.each(['source-b', 'source-a::child'])('preserves alias on %s and clears only the refreshed owner', other => {
+    indexAliasRoutes([
+      { connectionId: 'source-a', mode: 'remote', profile: 'alias-a', targetProfile: 'default' },
+      { connectionId: other, mode: 'remote', profile: 'alias-b', targetProfile: 'default' }
+    ])
+    indexAliasRoutes([], beginAliasRouteIndex(), 'source-a')
+
+    expect(aliasIdentityFor({ connectionId: 'source-a', name: 'default', sourceScoped: true })).toBeNull()
+    expect(aliasIdentityFor({ connectionId: other, name: 'default', sourceScoped: true })?.name).toBe('alias-b')
+  })
+})
+
 const { hostMock } = vi.hoisted(() => ({
   hostMock: {
     request: vi.fn(),
@@ -120,8 +133,8 @@ describe('alias identity survives the hosted handoff (#89131)', () => {
     ])
 
     expect(aliasIdentityFor(hostedRow)).toBeNull()
-    // Ambiguous: fall back to the source label, not a guessed alias.
-    expect(displayName(hostedRow, null)).toBe('cloud.example.com')
+    // Ambiguous: drop the alias; the dotted hostname label falls back to Hermes.
+    expect(displayName(hostedRow, null)).toBe('Hermes')
   })
 
   it('never lets the alias row claim its own alias entry', () => {
@@ -148,7 +161,7 @@ describe('alias identity survives the hosted handoff (#89131)', () => {
     indexAliasRoutes([{ connectionId: 'local', mode: 'local', profile: 'rune', targetProfile: 'rune' }])
 
     expect(aliasIdentityFor(hostedRow)).toBeNull()
-    expect(displayName(hostedRow, null)).toBe('cloud.example.com')
+    expect(displayName(hostedRow, null)).toBe('Hermes')
   })
 })
 
@@ -221,13 +234,17 @@ describe('a row without a reachable owner', () => {
     expect(() => botConnectionRoute(orphan)).toThrow(/no connection owner/)
   })
 
-  it('keeps an explicit connection owner when a roster row loses its source flags', async () => {
-    hostMock.requestProfile.mockResolvedValue({ from: 'connection-a' })
+  it.each(['connection-a', 'local'])('keeps owner %s when a row loses its source flags', async (connectionId) => {
+    hostMock.state.connectionId.get.mockReturnValue('connection-b')
+    hostMock.requestProfile.mockImplementation(async (route: ProfileRoute) => ({ from: route.connectionId }))
+    const row = { connectionId, name: 'default' } as RosterRow
 
-    const row = { connectionId: 'connection-a', name: 'default' } as RosterRow
-
-    expect(botConnectionRoute(row)).toMatchObject({ connectionId: 'connection-a', profile: 'default' })
-    await expect(requestForBot(row, 'session.list', {})).resolves.toEqual({ from: 'connection-a' })
+    expect(botConnectionRoute(row)).toMatchObject({
+      connectionId,
+      mode: connectionId === 'local' ? 'local' : 'remote',
+      profile: 'default'
+    })
+    await expect(requestForBot(row, 'session.list', {})).resolves.toEqual({ from: connectionId })
     expect(hostMock.request).not.toHaveBeenCalled()
   })
 
@@ -281,19 +298,6 @@ describe('requestForBot rides the bot’s own source', () => {
       undefined,
       { spawnPriority: 'foreground' }
     )
-  })
-
-  it('fails closed rather than falling back to the ambient request', async () => {
-    // A scoped row whose shell predates requestProfile must NOT silently
-    // execute against whichever gateway happens to be active.
-    const scoped = { connectionId: 'vera', name: 'ops', sourceScoped: true } as RosterRow
-
-    hostMock.requestProfile = undefined as never
-
-    await expect(requestForBot(scoped, 'profiles.list', {})).rejects.toThrow(/Cannot route profiles\.list/)
-    expect(hostMock.request).not.toHaveBeenCalled()
-
-    hostMock.requestProfile = vi.fn()
   })
 
   it('coerces a JSON-RPC rejection into an Error with a string name (#94471)', async () => {

@@ -471,6 +471,42 @@ describe('failed-turn-aware ordinal space', () => {
     expect(optimistic.messages.map(m => m.id)).toEqual(['u0', 'a0', `user-${plan!.submissionId}`])
   })
 
+  it.each(['user', 'assistant'] as const)('replays the %s quote separately on retry', async author => {
+    const replyTo = {
+      author,
+      excerpt: 'Earlier message',
+      messageId: author === 'user' ? 'u0' : 'a0',
+      rowId: author === 'user' ? 11 : 12
+    }
+    const messages = [user('u0', 11), assistant('a0', 12), { ...user('u1', 13), replyTo }, assistant('a1', 14)]
+    const plan = planReload(messages, 'a1')!
+    const request = vi.fn().mockResolvedValue({ status: 'streaming' })
+    await runRewindSubmit(
+      request,
+      'session',
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
+      false,
+      undefined,
+      plan.truncateRowId,
+      undefined,
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs,
+      plan.replyTo
+    )
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request.mock.calls[0][1]).toMatchObject({
+      text: 'text u1',
+      reply_to: { author, excerpt: 'Earlier message', message_id: replyTo.messageId, row_id: replyTo.rowId }
+    })
+    expect(planReload(messages, 'a0')?.replyTo).toBeUndefined()
+    expect(
+      planReload(applyReloadOptimistic(createClientSessionState(null, messages), plan).messages, null)?.replyTo
+    ).toEqual(replyTo)
+  })
+
   it('planReload degrades a failed turn to a plain resubmit (#86623)', () => {
     const messages: ChatMessage[] = [user('u0', 11), assistant('a0', 12), user('u1', undefined), failedAssistant('a1')]
 

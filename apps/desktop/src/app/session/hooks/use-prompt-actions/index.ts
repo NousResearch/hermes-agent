@@ -1246,7 +1246,8 @@ export function usePromptActions({
       rebindRowIds?: readonly number[],
       confirmDeepTruncate?: boolean,
       submissionId?: string,
-      attachmentRefs?: readonly string[]
+      attachmentRefs?: readonly string[],
+      replyTo?: ChatMessage['replyTo']
     ) => {
       noteDesktopChatSession(sessionId)
 
@@ -1269,7 +1270,8 @@ export function usePromptActions({
         rebindRowIds,
         confirmDeepTruncate,
         submissionId,
-        attachmentRefs
+        attachmentRefs,
+        replyTo
       )
     },
     [activeSessionIdRef, requestGateway, selectedStoredSessionIdRef]
@@ -1334,7 +1336,8 @@ export function usePromptActions({
           durableRowIdsForRebind(messages),
           plan.confirmDeepTruncate,
           plan.submissionId,
-          plan.attachmentRefs
+          plan.attachmentRefs,
+          plan.replyTo
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)

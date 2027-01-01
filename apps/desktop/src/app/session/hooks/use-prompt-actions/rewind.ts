@@ -33,6 +33,7 @@ import { readDesktopFileDataUrl, readDesktopFileDataUrlLocalFirst } from '@/lib/
 import type { ComposerAttachment } from '@/store/composer'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import type { ConfirmRequest } from '@/store/confirm'
+import { replyToWire } from '@/store/reply-target'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import type { SessionMessage } from '@/types/hermes'
 
@@ -48,6 +49,7 @@ import {
   isSessionBusyError,
   readImageForRemoteAttach,
   submitWithAgentNoteFallback,
+  submitWithReplyToFallback,
   visibleUserIndexAtOrdinal,
   visibleUserMessageIndices,
   visibleUserOrdinal,
@@ -526,7 +528,8 @@ export async function runRewindSubmit(
   // confirmed deep regenerate pass true; tail regenerate passes false (#133716).
   confirmDeepTruncate?: boolean,
   submissionId?: string,
-  attachmentRefs?: readonly string[]
+  attachmentRefs?: readonly string[],
+  replyTo?: ChatMessage['replyTo']
 ): Promise<SurvivorUserRowIds | undefined> {
   // Recovery may rebind the live id mid-flight; interrupt/submit must both
   // follow it rather than pinning the dead one.
@@ -637,6 +640,7 @@ export async function runRewindSubmit(
         session_id: targetId,
         ...(submissionId && !submissionIdUnsupported ? { submission_id: submissionId } : {}),
         text: retryWireText(text, textRefs, hasImages),
+        ...(replyTo && { reply_to: replyToWire(replyTo) }),
         ...agentOnlyTextParam(retryWireText(text, textRefs, hasImages), { agentNote }),
         ...(imageAttachments.length && !legacyWire ? { attachments: imageAttachments } : {}),
         ...truncateSubmitParams(
@@ -659,7 +663,9 @@ export async function runRewindSubmit(
 
       try {
         return await submitWithAgentNoteFallback(params, sent =>
-          requestGateway<PromptSubmitResult>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+          submitWithReplyToFallback(sent, wire =>
+            requestGateway<PromptSubmitResult>('prompt.submit', wire, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+          )
         )
       } catch (error) {
         // Desktop and backend can update independently. A 4000 naming one of
@@ -861,6 +867,7 @@ export function sealAcceptedCorrection<State extends LiveStreamState>(
 // ---------------------------------------------------------------------------
 
 export interface ReloadPlan {
+  replyTo?: ChatMessage['replyTo']
   branchGroupId: string
   /** True only after the user confirmed a reload that archives later user turns. */
   confirmDeepTruncate: boolean
@@ -971,6 +978,7 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
     ...(submissionId ? { submissionId } : {}),
     text,
     ...(attachmentRefs.length ? { attachmentRefs } : {}),
+    ...(userMessage.replyTo && { replyTo: userMessage.replyTo }),
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, userIndex),
     truncateMessageId: isFailedTurn ? undefined : userMessage.id,
     truncateRowId: isFailedTurn ? undefined : userMessage.rowId,

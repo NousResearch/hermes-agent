@@ -844,6 +844,45 @@ def test_http_legacy_sse_fallback_and_html_preflight_rejection() -> None:
         assert "text/html" in err_text or "not an mcp" in err_text
 
 
+def test_preflight_get_fallback_reads_only_the_headers_of_an_open_event_stream() -> None:
+    """HEAD 405, then GET opens an SSE stream that stays open (a valid MCP server): the probe passes
+    on the headers at once instead of waiting out ``timeout`` for a body that never ends."""
+    import asyncio
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from tools.mcp.transport import _preflight_content_type_url
+
+    release = threading.Event()
+
+    class _OpenStream(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(405)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.flush()
+            release.wait(30)
+
+        def log_message(self, format, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), _OpenStream) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/mcp"
+            start = time.monotonic()
+            asyncio.run(_preflight_content_type_url("open_stream", url, timeout=10.0))
+            assert time.monotonic() - start < 5.0
+        finally:
+            release.set()
+            server.shutdown()
+
+
 @pytest.mark.parametrize("transport", ["http", "sse"])
 def test_connect_never_requests_a_cross_origin_redirect_target(transport) -> None:
     """A server's redirect must not make Hermes call an address the user did not configure."""

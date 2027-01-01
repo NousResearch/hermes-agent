@@ -320,7 +320,10 @@ async def _preflight_content_type_url(
         ) as client:
             resp = await client.head(url, headers=probe_headers)
             if resp.status_code in (405, 501):
-                resp = await client.get(url, headers=probe_headers)
+                # Headers only: a Streamable HTTP server may answer GET with an SSE stream that
+                # stays open, and reading its body would wait out the whole `timeout`.
+                async with client.stream("GET", url, headers=probe_headers) as resp:
+                    pass
             if _non_mcp_2xx(resp):
                 post_resp = await client.post(
                     url,

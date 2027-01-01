@@ -78,15 +78,17 @@ class _ArgumentScan:
         return text if wanted and text.strip() else None
 
 
-# One link up to the next space or the next link, quotes and brackets included: its query can hold those too.
-_SCHEME = r"[a-z][a-z0-9+.-]{0,15}://"
-_LINK_RE = re.compile(rf"{_SCHEME}(?:(?!{_SCHEME})\S)*", re.IGNORECASE)
+# One link up to the next space, quotes, brackets and further links included: its query can hold those too.
+_LINK_RE = re.compile(r"[a-z][a-z0-9+.-]{0,15}://\S*", re.IGNORECASE)
 
 
 def _host_and_path(link: str) -> str:
-    """What a finished row shows of a link. Its user name, password, query and fragment can each grant access."""
+    """What a finished row shows of a link. Its user name, password, query and fragment can each grant access,
+    and so can those of a link written inside it or right behind it: only the first one is named."""
+    first = re.split(r"[?#]", link, maxsplit=1)[0]
+    scheme, _, rest = first.partition("://")
     try:
-        url = urlsplit(link)
+        url = urlsplit(f"{scheme}://{_LINK_RE.split(rest, maxsplit=1)[0]}")
         return f"{url.hostname or ''}{url.path if url.path != '/' else ''}"
     except ValueError:
         return ""
@@ -95,10 +97,14 @@ def _host_and_path(link: str) -> str:
 def _detail(tool: str, argument: str, value: str) -> str:
     """The finished row's preview of this one argument, with links cut to host and path and secrets masked
     before the preview is shortened; a file is named by its last path part."""
-    if argument in ("url", "urls") and not re.match(r"https?://", value.strip(), re.IGNORECASE):
-        return ""  # the finished row names no target either
-    if tool != "terminal":  # its finished row shows the command as written
+    if argument in ("url", "urls"):  # the whole value is one link, spaces included
+        if not re.match(r"https?://", value.strip(), re.IGNORECASE):
+            return ""  # the finished row names no target either
+        value = _host_and_path(value.strip())
+    elif tool != "terminal":  # its finished row shows the command as written
         value = _LINK_RE.sub(lambda link: _host_and_path(link.group()), value)
+        if re.search(r"[?&][\w.~-]+=", value):
+            return ""  # the query of a link with a space in it, or of one without a scheme: no telling where it ends
     value = redact_sensitive_text(value, force=True, command=tool == "terminal", redact_url_credentials=True,
                                   keep_phone_numbers=True)
     if argument == "path":

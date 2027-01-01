@@ -963,15 +963,18 @@ class TurnController {
     patchTurnState({ streamSegments: this.segmentMessages })
   }
 
-  recordReasoningDelta(text: string, force = false) {
-    if (this.interrupted) {
-      return
+  /** Reasoning from the model itself: it moved on, so a call it was writing was dropped. A provider wait notice
+   * (`thinking.delta`) says no such thing and goes to `recordReasoningDelta`. */
+  recordModelReasoning(text: string, force: boolean) {
+    if (!this.interrupted) {
+      this.pruneTransient()
     }
 
-    // The model moved on: a call it was writing was dropped.
-    this.pruneTransient()
+    this.recordReasoningDelta(text, force)
+  }
 
-    if (!force && !getUiState().showReasoning) {
+  recordReasoningDelta(text: string, force = false) {
+    if (this.interrupted || (!force && !getUiState().showReasoning)) {
       return
     }
 

@@ -54,7 +54,19 @@ it('draws the call being written, with what it is about once that is known', () 
   onEvent({ payload: { detail: 'my_report.md', name: 'write_file' }, type: 'tool.generating' } as any)
   expect(screen()).toContain('Write File("my_report.md")')
 
-  // A call dropped while it was being written leaves no row behind.
+  // A quiet provider is still writing it.
+  onEvent({ payload: { text: 'Waiting for the provider…' }, type: 'thinking.delta' } as any)
+  expect(screen()).toContain('Write File("my_report.md")')
+
+  // A call dropped while it was being written leaves no row behind, nor does a written one that asks first.
   onEvent({ payload: { text: 'On second thought' }, type: 'reasoning.delta' } as any)
+  expect(getTurnState().turnTrail).toEqual([])
+
+  onEvent({ payload: { name: 'write_file' }, type: 'tool.generating' } as any)
+  onEvent({
+    payload: { command: 'write', execution_generation: 1, prompt_id: 'p1' },
+    session_id: 's1',
+    type: 'approval.request'
+  } as any)
   expect(getTurnState().turnTrail).toEqual([])
 })

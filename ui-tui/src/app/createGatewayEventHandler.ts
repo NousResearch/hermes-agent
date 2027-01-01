@@ -1590,7 +1590,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
       case 'reasoning.delta':
         if (ev.payload?.text) {
-          turnController.recordReasoningDelta(ev.payload.text, Boolean(ev.payload.verbose))
+          turnController.recordModelReasoning(ev.payload.text, Boolean(ev.payload.verbose))
         }
 
         return

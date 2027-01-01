@@ -10,7 +10,9 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
+import { $followGatewayOrder, sharesSidebarOrder } from '@/store/gateway-sidebar-order'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store/tips'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
@@ -49,6 +51,8 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
   const chatTextScale = useStore($chatTextScale)
   const composerAutopredict = useStore($composerAutopredict)
   const edgeHoverReveal = useStore($edgeHoverReveal)
+  const followGatewayOrder = useStore($followGatewayOrder)
+  const hasRemoteMachine = useStore($connectionsRegistry)?.connections.some(sharesSidebarOrder)
   const tipsEnabled = useStore($tipsEnabled)
   const toursEnabled = useStore($toursEnabled)
   const spentTips = useStore($spentTipCount)
@@ -109,6 +113,14 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
               label={t.settings.appearance.edgeHoverRevealTitle}
               onChange={setEdgeHoverReveal}
             />
+            {hasRemoteMachine && (
+              <ToggleRow
+                checked={followGatewayOrder}
+                description={copy.followGatewayOrderDescription}
+                label={copy.followGatewayOrder}
+                onChange={enabled => $followGatewayOrder.set(enabled)}
+              />
+            )}
             <ToggleRow
               checked={composerAutopredict}
               description={t.settings.appearance.composerAutopredictDesc}

@@ -5,7 +5,7 @@
  * section returns its bots to Unassigned rather than losing them.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { saveBotMeta, storage } = vi.hoisted(() => ({
   saveBotMeta: vi.fn<(bot: { name: string }, patch: Record<string, unknown>) => Promise<unknown>>(),
@@ -38,6 +38,8 @@ vi.mock('./shared', () => ({
   })
 }))
 
+import { $portalSectionOrder } from '@hermes/plugin-sdk'
+
 import { $botMeta } from './data'
 import type { RosterRow } from './types'
 import {
@@ -48,6 +50,7 @@ import {
   deleteBotSection,
   groupRowsBySection,
   loadBotSections,
+  moveBotSection,
   moveBotsToSection,
   renameBotSection,
   resetBotSectionDeletes,
@@ -272,5 +275,73 @@ describe('user sections', () => {
     await vi.waitFor(() => expect(saveBotMeta).toHaveBeenCalledTimes(1))
     expect(saveBotMeta).toHaveBeenCalledWith(bot('nanox'), { sectionId: section.id, sectionName: 'Customers' })
     expect($botSections.get()).toEqual([{ id: section.id, name: 'Customers' }])
+  })
+
+  describe('order', () => {
+    const ids = () => $botSections.get().map(section => section.id)
+    const stored = () => (storage.get('bot-sections-v1') as { id: string }[]).map(section => section.id)
+
+    let stop = () => {}
+
+    afterEach(() => {
+      stop()
+      $portalSectionOrder.set([])
+    })
+
+    beforeEach(() => {
+      storage.set('bot-sections-v1', [
+        { id: 'a', name: 'A' },
+        { id: 'b', name: 'B' },
+        { id: 'c', name: 'C' }
+      ])
+      stop = loadBotSections()
+    })
+
+    it('a move is shared, and keeps the slots of sections only another client knows', () => {
+      moveBotSection('c', -1)
+      expect(ids()).toEqual(['a', 'c', 'b'])
+      expect($portalSectionOrder.get()).toEqual(['a', 'c', 'b'])
+
+      $portalSectionOrder.set(['a', 'elsewhere', 'c', 'b'])
+      moveBotSection('b', -1)
+      expect($portalSectionOrder.get()).toEqual(['a', 'elsewhere', 'b', 'c'])
+      expect(stored()).toEqual(['a', 'b', 'c'])
+    })
+
+    it('follows a move made in another client, at once and after a reload', () => {
+      $portalSectionOrder.set(['c', 'a', 'b'])
+      expect(ids()).toEqual(['c', 'a', 'b'])
+
+      storage.set('bot-sections-v1', [
+        { id: 'a', name: 'A' },
+        { id: 'c', name: 'C' }
+      ])
+      stop()
+      stop = loadBotSections()
+      expect(ids()).toEqual(['c', 'a'])
+    })
+
+    it('a section rebuilt from its members takes its shared place; a new one goes last', () => {
+      $portalSectionOrder.set(['d', 'a', 'b', 'c'])
+      $botMeta.set({ nanox: { sectionId: 'd', sectionName: 'D' }, scout: { sectionId: 'e', sectionName: 'E' } })
+      adoptBotSectionsFromMeta([bot('scout'), bot('nanox')], $botMeta.get())
+      expect(ids()).toEqual(['d', 'a', 'b', 'c', 'e'])
+    })
+
+    it('a shared order does not bring a deleted section back, and undo returns it to its place', () => {
+      $portalSectionOrder.set(['c', 'b', 'a'])
+      const { undo } = deleteBotSection('b')
+      $portalSectionOrder.set(['a', 'b', 'c'])
+      expect(ids()).toEqual(['a', 'c'])
+      undo()
+      expect(ids()).toEqual(['a', 'b', 'c'])
+    })
+
+    it('creating or rebuilding sections shares no order: only a move does', () => {
+      createBotSection('D')
+      adoptBotSectionsFromMeta([bot('nanox')], { nanox: { sectionId: 'e', sectionName: 'E' } })
+      expect($portalSectionOrder.get()).toEqual([])
+      expect(ids().slice(0, 3)).toEqual(['a', 'b', 'c'])
+    })
   })
 })

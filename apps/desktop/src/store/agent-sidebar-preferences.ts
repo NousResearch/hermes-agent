@@ -95,7 +95,7 @@ export interface AgentChatOrder {
   ids: string[]
 }
 
-const isAgentChatOrder = (value: unknown): value is AgentChatOrder =>
+export const isAgentChatOrder = (value: unknown): value is AgentChatOrder =>
   Boolean(value) &&
   typeof value === 'object' &&
   typeof (value as AgentChatOrder).at === 'number' &&

@@ -9,6 +9,8 @@ import { parseUiPreferencesWrite, readUiPreferences, writeUiPreferences } from '
 
 const dirs: string[] = []
 const HIDDEN = 'hermes.desktop.hiddenSidebarAgents.v1'
+const MACHINES = 'hermes.desktop.portalSidebar.machineOrder.v1'
+const AGENTS = 'hermes.desktop.portalSidebar.agentOrderByMachine.v1'
 const SHOW_IGNORED = 'hermes.desktop.files.showIgnored'
 const tick = (ms = 400) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -35,6 +37,7 @@ async function load(
   sync.captureOwnPreferences()
   sync.hydrateFromSnapshot(late ? null : readUiPreferences(file))
   const prefs = await import('@/store/agent-sidebar-preferences')
+  const order = await import('@/store/portal-agent-order')
 
   const stop = sync.startUiPreferencesSync({
     read: async () => readUiPreferences(file),
@@ -47,7 +50,7 @@ async function load(
     }
   })
 
-  return { prefs, stop }
+  return { order, prefs, stop }
 }
 
 it('an agent hidden from the chat list in one browser stays hidden in another', async () => {
@@ -174,4 +177,58 @@ it('a store with no room for the list does not cost this browser its hidden agen
 
   expect(here.prefs.$hiddenSidebarAgents.get()).toHaveLength(1)
   expect(window.localStorage.getItem(HIDDEN)).toBe(list)
+})
+
+it('the order of machines, agents, chats, projects and sections made in one browser shows in another', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ui-agents-'))
+  dirs.push(dir)
+  const file = path.join(dir, 'ui-preferences.json')
+
+  const first = await load(file)
+  await tick()
+  first.order.persistMachineOrder(['local', 'studio'], ['studio', 'local'])
+  first.order.persistAgentOrder('local', ['ada', 'bo'], ['bo', 'ada'])
+  first.order.persistProjectOrder('ada', ['p1', 'p2'], ['p2', 'p1'])
+  first.order.persistSectionOrder(['home', 'work'], ['work', 'home'])
+  first.prefs.setAgentChatOrder({ connectionId: null, profile: 'ada' }, { at: 1, ids: ['c2', 'c1'] })
+  await tick()
+  first.stop()
+
+  const second = await load(file)
+  await tick()
+  second.stop()
+
+  expect(second.order.$portalMachineOrder.get()).toEqual(['studio', 'local'])
+  expect(second.order.$portalAgentOrderByMachine.get()).toEqual({ local: ['bo', 'ada'] })
+  expect(second.order.$portalProjectOrderByAgent.get()).toEqual({ ada: ['p2', 'p1'] })
+  expect(second.order.$portalSectionOrder.get()).toEqual(['work', 'home'])
+  expect(second.prefs.$portalAgentChatOrder.get()).toEqual({ '[null,"ada"]': { at: 1, ids: ['c2', 'c1'] } })
+})
+
+it('an order made before it was shared is kept and reaches the browsers that had none', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ui-agents-'))
+  dirs.push(dir)
+  const file = path.join(dir, 'ui-preferences.json')
+  const agents = JSON.stringify({ local: ['bo', 'ada'] })
+  const machines = JSON.stringify(['studio', 'local'])
+  const laptop = await joinedBeforeSharing(file, { [AGENTS]: agents, [MACHINES]: machines })
+  const phone = await joinedBeforeSharing(file, {})
+
+  // The browser without an order of its own updates first.
+  const first = await load(file, phone)
+  await tick()
+  first.stop()
+  const phoneAfter = storedHere()
+
+  const second = await load(file, laptop)
+  await tick()
+  second.stop()
+  expect(second.order.$portalAgentOrderByMachine.get()).toEqual({ local: ['bo', 'ada'] })
+  expect(readUiPreferences(file).values).toMatchObject({ [AGENTS]: agents, [MACHINES]: machines })
+
+  const third = await load(file, phoneAfter)
+  await tick()
+  third.stop()
+  expect(third.order.$portalMachineOrder.get()).toEqual(['studio', 'local'])
+  expect(third.order.$portalAgentOrderByMachine.get()).toEqual({ local: ['bo', 'ada'] })
 })

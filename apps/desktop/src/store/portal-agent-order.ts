@@ -21,8 +21,13 @@ export function machineOrderKey(connectionId: null | string | undefined): string
 const MACHINE_ORDER_STORAGE_KEY = 'hermes.desktop.portalSidebar.machineOrder.v1'
 const AGENT_ORDER_STORAGE_KEY = 'hermes.desktop.portalSidebar.agentOrderByMachine.v1'
 const PROJECT_ORDER_STORAGE_KEY = 'hermes.desktop.portalSidebar.projectOrderByAgent.v1'
+const SECTION_ORDER_STORAGE_KEY = 'hermes.desktop.portalSidebar.sectionOrder.v1'
 
-export const $portalMachineOrder = persistentAtom<string[]>(MACHINE_ORDER_STORAGE_KEY, [], Codecs.stringArray)
+// Every order here is shared by the windows and browsers of this machine, so an
+// empty list is stored, not removed (see LATE_SHARED_KEYS).
+const sharedOrderCodec = { decode: Codecs.stringArray.decode, encode: (value: string[]) => JSON.stringify(value) }
+
+export const $portalMachineOrder = persistentAtom<string[]>(MACHINE_ORDER_STORAGE_KEY, [], sharedOrderCodec)
 
 const orderByKeyCodec = Codecs.json<Record<string, string[]>>(value => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -52,6 +57,11 @@ export const $portalProjectOrderByAgent = persistentAtom<Record<string, string[]
   {},
   orderByKeyCodec
 )
+
+/** Ids of the user's sections in the order they were arranged. Only the order: the sections
+ *  themselves stay with the Bots plugin, which rebuilds them from their members. Empty until
+ *  a section is moved. */
+export const $portalSectionOrder = persistentAtom<string[]>(SECTION_ORDER_STORAGE_KEY, [], sharedOrderCodec)
 
 type Direction = -1 | 1
 
@@ -232,6 +242,17 @@ function mergeVisibleOrder(
  *  of machines a search has filtered out. */
 export function persistMachineOrder(visibleKeys: readonly string[], nextVisibleKeys: readonly string[]): void {
   $portalMachineOrder.set(mergeVisibleOrder($portalMachineOrder.get(), visibleKeys, nextVisibleKeys))
+}
+
+/** Persist a reorder of the sections known here, keeping the slots of those only
+ *  another client knows. */
+export function persistSectionOrder(knownIds: readonly string[], nextKnownIds: readonly string[]): void {
+  $portalSectionOrder.set(mergeVisibleOrder($portalSectionOrder.get(), knownIds, nextKnownIds))
+}
+
+/** Sections in the stored order; one without a slot keeps its place after them. */
+export function sortSections<T extends { id: string }>(sections: readonly T[]): T[] {
+  return sortPortalProjects(sections, $portalSectionOrder.get())
 }
 
 /** Persist a reorder of one machine's visible agents, keeping filtered-out

@@ -21,6 +21,7 @@
  * Pure model + session atoms. No JSX — the pane composes it.
  */
 
+import { $portalSectionOrder, persistSectionOrder, sortSections } from '@hermes/plugin-sdk'
 import { atom } from 'nanostores'
 
 import { $botMeta, saveBotMeta } from './data'
@@ -89,7 +90,9 @@ export function normalizeBotSections(value: unknown): BotSection[] {
   return out
 }
 
-function persistBotSections(next: BotSection[]): void {
+function persistBotSections(list: BotSection[]): void {
+  const next = sortSections(list)
+
   $botSections.set(next)
 
   try {
@@ -100,13 +103,22 @@ function persistBotSections(next: BotSection[]): void {
   }
 }
 
-/** Read the persisted list back at plugin start. */
-export function loadBotSections(): void {
+/** Read the persisted list back at plugin start, then follow moves made in this
+ *  machine's other clients, which share the order. Returns the stop function. */
+export function loadBotSections(): () => void {
   try {
-    $botSections.set(normalizeBotSections(getPluginCtx()?.storage?.get?.(BOT_SECTIONS_KEY, [])))
+    $botSections.set(sortSections(normalizeBotSections(getPluginCtx()?.storage?.get?.(BOT_SECTIONS_KEY, []))))
   } catch {
     $botSections.set([])
   }
+
+  return $portalSectionOrder.listen(() => {
+    const list = $botSections.get()
+
+    if (sortSections(list).some((section, index) => section.id !== list[index]?.id)) {
+      persistBotSections(list)
+    }
+  })
 }
 
 function newSectionId(): string {
@@ -153,8 +165,9 @@ export function renameBotSection(id: string, name: string, roster: RosterRow[] =
  * roster draws the same folders here. A known section takes the members' name
  * only when every member agrees on it (a rename elsewhere, fully stamped);
  * while members disagree — a re-stamp still in flight — the local name stays.
- * Order and empty sections remain this desktop's own. The roster pane calls
- * this on every roster/meta change.
+ * Empty sections remain this desktop's own; the order is shared by the clients
+ * of one machine ($portalSectionOrder). The roster pane calls this on every
+ * roster/meta change.
  */
 export function adoptBotSectionsFromMeta(roster: RosterRow[], metaByName: Record<string, BotMeta>): void {
   const names = new Map<string, Set<string>>()
@@ -272,6 +285,10 @@ export function moveBotSection(id: string, delta: number): void {
   const [moved] = next.splice(from, 1)
 
   next.splice(to, 0, moved!)
+  persistSectionOrder(
+    list.map(s => s.id),
+    next.map(s => s.id)
+  )
   persistBotSections(next)
 }
 

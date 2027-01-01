@@ -17,7 +17,7 @@ const { saveBotMeta, storage } = vi.hoisted(() => ({
 vi.mock('@hermes/plugin-sdk', async () => {
   const { atom } = await import('nanostores')
 
-  return { atom, host: {} }
+  return { $portalSectionOrder: atom<string[]>([]), atom, host: {}, sortSections: (sections: unknown[]) => sections }
 })
 
 vi.mock('./data', async () => {

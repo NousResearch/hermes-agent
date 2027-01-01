@@ -357,10 +357,10 @@ def resolve_startup_model_route(
     ``current_provider`` is a routing aggregator and the raw string is an aggregator-native slug
     (``anthropic/claude-opus-4.6`` on OpenRouter) the input stays on the aggregator — a
     ``providers:`` block for the same vendor must not steal the route. ``alias_config`` is a
-    caller's config snapshot to read aliases, and bare ``custom``'s ``model.base_url``, from instead of the
-    process-global cache. ``pinned_provider``
+    caller's config snapshot to read aliases from instead of the process-global cache. ``pinned_provider``
     is a config-sourced model's provider: a prefix naming another provider (not ``custom:``/``moa:``) stays
-    in the model id, as ``hf:`` must on some endpoints, and the runtime refuses an unknown pin (#125578)."""
+    in the model id, as ``hf:`` must on some endpoints, and the runtime refuses an unknown pin (#125578).
+    The pin's own name as prefix is removed, and the model stays on the pin."""
     raw = _clean(raw_model)
     if not raw:
         return None
@@ -386,7 +386,7 @@ def resolve_startup_model_route(
     # configured ids come from the caller's config, the same source the ``/`` branch below uses.
     from hermes_cli.models import parse_model_input
     from hermes_cli.providers import custom_provider_slug
-    from hermes_cli.runtime_provider_custom import startup_pin_entry, startup_pin_holds
+    from hermes_cli.runtime_provider_custom import startup_pin_holds, startup_pin_path
     custom_ids = {custom_provider_slug(str(entry.get("name") or key), str(key))
                   for key, entry in (user_providers or {}).items() if isinstance(entry, dict)}
     custom_ids.update(custom_provider_slug(str(entry.get("name") or ""))
@@ -395,10 +395,10 @@ def resolve_startup_model_route(
     pin, prefix = _clean(pinned_provider).lower(), raw.split(":", 1)[0].strip().lower()
     if qualified_provider and pin and prefix not in ("custom", "moa"):
         config = {"providers": user_providers or {}, "custom_providers": custom_providers or []}
-        if prefix == pin and startup_pin_entry(pin, config):
+        if prefix == pin and startup_pin_path(pin, config):
             # ``glm:`` under ``providers.glm`` names that entry, not the built-in the alias decodes to.
             return StartupModelRoute(model=qualified_model, provider=pin)
-        if startup_pin_holds(pin, qualified_provider, config, endpoint_config=alias_config):
+        if startup_pin_holds(pin, qualified_provider, config):
             return StartupModelRoute(model=raw)
     if qualified_provider:
         return StartupModelRoute(model=qualified_model, provider=qualified_provider)

@@ -330,18 +330,16 @@ _HF_SPLIT = ("zai-org/GLM-5.3-Flash", "huggingface")
     ("glm", "zai:glm-4.5", {"glm": _U}, [], ("zai:glm-4.5", "")),
     ("glm", "zai:glm-4.5", {"glm": {"api": "  ", **_U}}, [], ("zai:glm-4.5", "")),
     (" GLM ", "glm:glm-4.5", {"glm": _U}, [], ("glm-4.5", "glm")),
+    ("hf", _HF, {"hf": _U}, [], ("zai-org/GLM-5.3-Flash", "hf")),
     ("ollama", "ollama:qwen3:8b", {}, [{"name": "ollama", **_U}], ("qwen3:8b", "ollama")),
     # ...unless it has no endpoint of its own.
     ("glm", "zai:glm-4.5", {"glm": {"extra_body": {"x": 1}}}, [], ("glm-4.5", "zai")),
     ("glm", "zai:glm-4.5", {"glm": {"base_url": "   "}}, [], ("glm-4.5", "zai")),
     # A pin by alias still reaches the relay configured under the canonical name.
     ("glm", "zai:glm-4.5", {"zai": _U}, [], ("glm-4.5", "zai")),
-    ("zai", "zai:glm-4.5", {"zai": _U}, [], ("glm-4.5", "zai")),
+    ("zai", "glm:glm-4.5", {"zai": _U}, [], ("glm-4.5", "zai")),
     # The identity a model switch saves for an entry keeps the whole id.
     ("custom:huggingface", _HF, {"huggingface": _U}, [], (_HF, "")),
-    # The runtime refuses a disabled pin, so neither prefix may route around it.
-    ("glm", "zai:glm-4.5", {"glm": {**_U, "enabled": False}}, [], ("zai:glm-4.5", "")),
-    ("glm", "glm:glm-4.5", {"glm": {**_U, "enabled": False}}, [], ("glm:glm-4.5", "")),
     # The runtime never reads a ``providers:`` block for these names.
     ("google-vertex", "vertex:gemini-2.5-pro", {"google-vertex": _U}, [], ("gemini-2.5-pro", "vertex")),
 ])

@@ -11,7 +11,6 @@ import logging
 import os
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
-from hermes_cli.config_providers import provider_block_disabled
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider, provider_identity
 from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
                                      entry_declares_credential, entry_scoped_pool)
@@ -186,9 +185,7 @@ def _warn_model_key_withheld(model_cfg: dict[str, Any], base_url: str, api_key: 
 
 
 def _entry_url(entry: dict[str, Any]) -> str:
-    """The entry's endpoint: its first URL field that is a non-blank string."""
-    urls = (_clean(entry.get(key)) for key in ("api", "url", "base_url") if isinstance(entry.get(key), str))
-    return next(filter(None, urls), "")
+    return entry.get("api") or entry.get("url") or entry.get("base_url") or ""
 
 
 # ── field lifting shared by ``providers:`` and legacy ``custom_providers:`` entries ────────
@@ -298,14 +295,14 @@ def _match_new_style_provider(
             continue
         if requested_norm not in custom_provider_aliases(str(entry.get("name", "") or ep_name), str(ep_name)):
             continue
-        base_url = _entry_url(entry)
+        base_url = _clean(_entry_url(entry))
         if not base_url:
             continue
         # Resolve credentials only after identity and endpoint validation. Merely scanning an
         # unrelated entry must not read its profile-scoped secret.
         key_env = _clean(entry.get("key_env") or entry.get("api_key_env"))
         api_key = get_secret_str(key_env, "").strip() if key_env and resolve_credentials else ""
-        result: dict[str, Any] = {"name": entry.get("name", ep_name), "base_url": base_url.strip(),
+        result: dict[str, Any] = {"name": entry.get("name", ep_name), "base_url": base_url,
                                   "api_key": api_key or _clean(entry.get("api_key", "")), "model": entry.get("default_model", "")}
         # Command that PRINTS a short-lived credential; wrapped in a per-request token provider.
         key_cmd = _clean(entry.get("key_cmd", ""))
@@ -396,27 +393,23 @@ def named_custom_provider_config_path(requested_provider: str, config: dict[str,
     return found[1] if found else None
 
 
-def startup_pin_entry(pin: str, config: dict[str, Any]) -> Optional[tuple]:
+def startup_pin_path(pin: str, config: dict[str, Any]) -> Optional[tuple]:
     """The config path of the user's own entry a pinned ``model.provider`` runs on, else None."""
     return None if pin in _rp()._ENTRY_BYPASSING_NAMES else named_custom_provider_config_path(pin, config)
 
 
-def startup_pin_holds(pin: str, prefixed: str, config: dict[str, Any], *,
-                      endpoint_config: Optional[dict[str, Any]] = None) -> bool:
+def startup_pin_holds(pin: str, prefixed: str, config: dict[str, Any]) -> bool:
     """Whether config's ``model.provider`` (*pin*) keeps the model id whole when its prefix names *prefixed*:
     they are different providers, or *pin* is the user's own entry and *prefixed* is not that entry (#125578,
-    #179812). *endpoint_config* is the snapshot bare ``custom`` reads ``model.base_url`` from (None: the active
-    profile's config). Reads no entry credential."""
-    if provider_block_disabled(pin, config.get("providers")):
-        return True  # the runtime refuses this pin by name; following the prefix would slip past the refusal
+    #179812). ``auto``, and bare ``custom`` with no endpoint, pin nothing. Reads no entry credential."""
     identity = provider_identity(pin)
     if identity == "auto":
         return False
-    entry = startup_pin_entry(pin, config)
-    if pin == "custom" and not (entry or custom_endpoint_source(endpoint_config)):
-        return False  # bare custom without an endpoint is the OpenRouter rung, not a pinned endpoint
+    path = startup_pin_path(pin, config)
+    if pin == "custom" and not (path or custom_endpoint_source()):
+        return False  # the OpenRouter rung, not a pinned endpoint
     return identity != provider_identity(prefixed) or (
-        entry is not None and entry != named_custom_provider_config_path(prefixed, config))
+        path is not None and path != named_custom_provider_config_path(prefixed, config))
 
 
 def custom_provider_config_path_for_url(base_url: Any, config: dict[str, Any]) -> Optional[tuple]:
@@ -791,20 +784,18 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
     return identity or custom_provider_slug(candidate_norm)
 
 
-def custom_endpoint_source(config: Optional[dict[str, Any]] = None) -> str:
+def custom_endpoint_source() -> str:
     """The endpoint the credential ladder prefers over its OpenRouter rung for bare ``custom``:
     ``CUSTOM_BASE_URL``, else the config's ``model.base_url`` when that config backs bare custom.
     Non-empty means a resolved URL matching the mirror came from a configured custom endpoint (two
-    env vars pointed at one proxy), so the mirror guard must not call it a fallback. *config* is a
-    caller's snapshot to read ``model`` from instead of the active profile's config."""
+    env vars pointed at one proxy), so the mirror guard must not call it a fallback."""
     try:
         env_url = (get_secret_str("CUSTOM_BASE_URL", "") or "").strip()
         if env_url:
             return env_url
         from hermes_cli.runtime_provider import (
             _config_base_url_trustworthy_for_bare_custom, _get_model_config)
-        raw_model = config.get("model") if isinstance(config, dict) else _get_model_config()
-        model_cfg = raw_model if isinstance(raw_model, dict) else {}
+        model_cfg = _get_model_config() or {}
         base = model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
         provider = model_cfg.get("provider") if isinstance(model_cfg.get("provider"), str) else ""
         base = (base or "").strip()

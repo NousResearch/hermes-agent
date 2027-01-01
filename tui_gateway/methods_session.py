@@ -1843,7 +1843,7 @@ def _try_get_session(db, key: str) -> dict:
 
 @_session_method("session.status")
 def _(rid, params: dict, session: dict) -> dict:
-    from hermes_cli.status_report import build_status_fields, status_lines, status_sections
+    from hermes_cli.status_report import TUI_STATUS_KEYS, build_status_fields, status_lines, status_sections
     key = session.get("session_key") or params.get("session_id") or ""
     mirror = _metadata_mirror(session)
     # A compute host owns the live route (its mirror outranks a stale in-process agent; same order as _session_info).
@@ -1859,11 +1859,11 @@ def _(rid, params: dict, session: dict) -> dict:
     project = _project_info_for_cwd(_display_session_cwd(session))
     with _session_profile_runtime_scope(session):  # /status's egress section reads the session's own profile
         sections = status_sections(fields["provider"])
-    lines = [
+        fields.update(_status_effort(session, fields["model"], fields["provider"]))  # ty: ignore[unresolved-reference]  # bound by server.py
+    return _ok(rid, {"output": "\n".join([  # ty: ignore[unresolved-reference]  # bound by server.py
         "Hermes TUI Status", "", *status_lines(fields, "session_id", "path"),
         *([f"Project: {project['name']}"] if project else []),
-        *status_lines(fields, "title", "model", "created", "last_activity", "tokens", "agent_running"), *sections]
-    return _ok(rid, {"output": "\n".join(lines)})
+        *status_lines(fields, *TUI_STATUS_KEYS), *sections])})
 
 
 @_session_method("session.history")

@@ -25,6 +25,9 @@ def test_session_status_path_uses_owning_profile_home(monkeypatch, tmp_path):
     profile_home = tmp_path / "profiles" / "ember"
     launch_home.mkdir(parents=True)
     profile_home.mkdir(parents=True)
+    # Before its agent exists, the session's reasoning and /fast lines come from the owning profile's config.
+    (launch_home / "config.yaml").write_text("agent: {reasoning_effort: low}\n")
+    (profile_home / "config.yaml").write_text("agent: {reasoning_effort: high, service_tier: fast}\n")
     monkeypatch.setenv("HERMES_HOME", str(launch_home))
 
     class LaunchDB:
@@ -50,6 +53,8 @@ def test_session_status_path_uses_owning_profile_home(monkeypatch, tmp_path):
         output = resp["result"]["output"]
         assert f"Path: {profile_home}" in output
         assert f"Path: {launch_home}" not in output
+        # No model is known yet, so the profile's fast tier has no route that carries it.
+        assert "Reasoning: high\nFast mode: fast (not available on this route)" in output
     finally:
         server._sessions.pop("status-profile-home", None)
 

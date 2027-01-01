@@ -734,6 +734,39 @@ async def test_status_names_a_secondary_profiles_own_custom_entry(tmp_path, monk
 
 
 @pytest.mark.asyncio
+async def test_status_reads_reasoning_and_fast_mode_from_the_source_profile(tmp_path, monkeypatch):
+    """Regression for #179885: a secondary profile's own ``agent.reasoning_effort`` and
+    ``agent.service_tier`` decide its /status lines, and a profile-wide fast tier that its custom relay
+    never receives reads as unavailable, not as Fast being on."""
+    from gateway import run
+    home = tmp_path / ".hermes"
+    secondary = home / "profiles" / "secondary"
+    secondary.mkdir(parents=True)
+    (home / "config.yaml").write_text(json.dumps({"agent": {"reasoning_effort": "low"}}))
+    (secondary / "config.yaml").write_text(json.dumps({
+        "model": {"default": "wolverine-30b", "provider": "custom", "base_url": _CUSTOM_RELAY},
+        "agent": {"reasoning_effort": "high", "service_tier": "fast"},
+        **_CUSTOM_CONFIG,
+    }))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(run, "_hermes_home", home)
+    runner = _make_runner(_custom_session_entry())
+    runner.config.multiplex_profiles = True
+    runner._resolve_route_context = AsyncMock(return_value=None)
+    runner._session_model_override = MagicMock(return_value=None)
+    runner._profile_scope_for_source = lambda _source: run._profile_runtime_scope(secondary)
+    runner._status_session_db_facts = AsyncMock(return_value=(None, {}, 0, {}))
+    runtime = {"provider": "custom", "requested_provider": "custom:wolverine", "base_url": _CUSTOM_RELAY}
+    event = _make_event("/status")
+    event.source.profile = "secondary"
+    with patch("gateway.run._resolve_runtime_agent_kwargs", return_value=runtime):
+        lines = (await runner._handle_status_command(event)).splitlines()
+    model_at = lines.index("**Model:** `wolverine-30b` (custom:wolverine)")
+    assert lines[model_at + 1:model_at + 3] == [
+        "**Reasoning:** high", "**Fast mode:** fast (not available on this route)"]
+
+
+@pytest.mark.asyncio
 async def test_status_route_lookup_uses_the_source_profiles_custom_entries(tmp_path, monkeypatch):
     """``_status_model_route_scoped`` names the entry from the SOURCE profile's config, while the
     route it returns keeps the raw ``custom`` the context-window lookup compares against config."""

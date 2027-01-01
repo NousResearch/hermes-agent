@@ -412,3 +412,13 @@ def test_a_staged_delete_of_look_alikes_removes_only_the_reviewed_ones(store, tm
     (tmp_path / "MEMORY.md").write_text("\n§\n".join([*later, *entries]), encoding="utf-8")
     assert apply_memory_pending(staged[0], store)["success"]
     assert store._entries_for("memory") == later
+
+
+def test_pattern_cannot_select_or_overwrite_a_hidden_credential(store):
+    entry = f"Staging DB_PASSWORD={SECRET}, port 5432"
+    assert store.add("memory", entry)["success"]
+    for pattern, reason in [(SECRET[:6], "No match"), ("^Staging.*$", "masked credentials")]:
+        result = store.apply_batch("memory", [{"action": "patch", "pattern": pattern, "content": "new"}])
+        assert not result["success"] and reason in result["error"]
+    store.load_from_disk()
+    assert store._entries_for("memory") == [entry]

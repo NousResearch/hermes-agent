@@ -176,7 +176,7 @@ def test_previous_content_cannot_come_from_uncommitted_arguments():
     assert provider.calls[0]['metadata'] == {'old_text': 'partial'}
 
 
-@pytest.mark.parametrize('batch', [False, True])
+@pytest.mark.parametrize('batch', [False, True, 'pattern'])
 def test_patch_mirrors_as_a_replace_of_the_whole_entry(tmp_path, monkeypatch, batch):
     from tools.memory_tool import MemoryStore, memory_tool
 
@@ -187,6 +187,8 @@ def test_patch_mirrors_as_a_replace_of_the_whole_entry(tmp_path, monkeypatch, ba
     manager, provider = _manager_with_provider()
     ops = [{'action': 'patch', 'old_text': 'port 8080', 'content': 'port 9090'},
            {'action': 'patch', 'old_text': 'nginx', 'content': 'caddy'}]
+    if batch == 'pattern':
+        ops[0] = {'action': 'patch', 'pattern': r'PORT\s+8080', 'content': 'port 9090'}
     for args in ([{'target': 'memory', 'operations': ops}] if batch else [{'target': 'memory', **op} for op in ops]):
         result = memory_tool(store=store, **args)
         assert json.loads(result)['success'] is True

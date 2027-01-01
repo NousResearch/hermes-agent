@@ -72,7 +72,7 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
         result = store.resolve_batch_entries(target, payload["operations"])
         if result.get("success"):
             payload["operations"] = [op if entry is None else {**op, "matched_entry": entry}
-                                     for op, entry in zip(payload["operations"], result["matched_entries"])]
+                                     for op, entry in zip(result["operations"], result["matched_entries"])]
     elif payload.get("action") in (*_BG_DELETE_ACTIONS, "add"):
         result = store.resolve_entry(target, payload.get("old_text") or "", payload["action"],
                                      content=payload.get("content"))
@@ -129,6 +129,8 @@ def _batch_op_line(op: dict[str, Any]) -> str:
     act, content, old = op.get("action", "?"), op.get("content") or op.get("new_text") or "", op.get("old_text", "")
     if act == "remove":
         return f"- remove: {old}"
+    if act == "patch" and op.get("pattern"):
+        return f"- patch pattern '{op['pattern']}' -> '{content}' (rest of the entry is kept)"
     if act == "patch":
         return f"- patch span '{old}' -> '{content}' (rest of the entry is kept)"
     return f"- {act}: {content}"
@@ -281,7 +283,7 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store,
         return "rejected", json.dumps(target_error)
     if operations:
         if not isinstance(operations, list):
-            return _invalid("operations must be a list of {action, content?, old_text?} objects.")
+            return _invalid("operations must be a list of {action, content?, old_text?, pattern?} objects.")
         if any(isinstance(op, dict) and op.get("action") == "replace" for op in operations):
             return _invalid(_REPLACE_REMOVED)
         denied = (_changed_since_seen(store, {"action": "batch", "target": target, "operations": operations}, seen)
@@ -300,7 +302,7 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store,
     if not action and not operations:
         return _invalid(
             "Missing required parameter: 'operations', a list of {action: add/patch/remove, "
-            "content?, old_text?} changes; a single change is a one-item list."
+            "content?, old_text?, pattern?} changes; a single change is a one-item list."
         )
     if action == "replace":
         return _invalid(_REPLACE_REMOVED)
@@ -406,7 +408,7 @@ MEMORY_SCHEMA: dict[str, Any] = {
         "Save durable facts to persistent memory that survive across sessions. Memory is "
         "injected into every future turn, so keep entries compact and high-signal.\n\n"
         "HOW: make ALL your changes to one target in ONE call via an 'operations' array (each "
-        "item: {action, content?, old_text?}). The batch applies atomically and the char limit is "
+        "item: {action, content?, old_text?, pattern?}). The batch applies atomically and the char limit is "
         "checked only on the FINAL result — so a single call can remove/patch stale entries "
         "to free room AND add new ones, even when an add alone would overflow. The response "
         "reports current/limit chars and confirms completion; one batch call finishes the "
@@ -449,13 +451,18 @@ MEMORY_SCHEMA: dict[str, Any] = {
                         "content": {
                             "type": "string",
                             "description": ("Required for 'add' and 'patch'. For 'add', the new entry. For 'patch', "
-                                            "the text that replaces old_text; the rest of the entry is kept."),
+                                            "literal text replacing the matched span; the rest of the entry is kept."),
                         },
                         "old_text": {
                             "type": "string",
-                            "description": ("REQUIRED for 'patch' and 'remove': text from one entry. 'patch' replaces "
+                            "description": ("Required for 'remove' and for 'patch' without pattern. 'patch' replaces "
                                             "exactly this span (it must occur once in the entry); 'remove' deletes the "
                                             "whole entry. Omit for 'add'."),
+                        },
+                        "pattern": {
+                            "type": "string",
+                            "description": ("For 'patch' only, instead of old_text: a case-insensitive Python regex "
+                                            "(. includes newlines) matching one nonempty span in one entry."),
                         },
                     },
                     "required": ["action"],

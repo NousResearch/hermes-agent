@@ -70,7 +70,7 @@ import {
 } from '@/store/gateway'
 import { shownSocketState } from '@/store/gateway-dial-failures'
 import { liveSecondaryConnectionIds, liveSecondaryGatewayScopes } from '@/store/gateway-live-secondaries'
-import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $primaryGatewayGeneration, $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   type GatewayReconnectOptions,
   reconnectGateway,
@@ -190,6 +190,16 @@ export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'c
   }
 
   return connection.mode === 'local' ? 'local' : null
+}
+
+/** The route a reconnect dial serves: the socket applyActive() put in front. A
+ *  primary socket object outlives a Settings → Gateway switch (softSwitch reuses
+ *  the client), so its generation — not its identity — fences that swap; every
+ *  other socket is its own identity, and a generation never equals one. */
+function servingGatewayRoute(primary: HermesGateway | null): unknown {
+  const serving = $gateway.get()
+
+  return serving === primary ? $primaryGatewayGeneration.get() : serving
 }
 
 // A freshly spawned backend can block its event loop for 15-30s while it
@@ -1454,9 +1464,9 @@ export function useGatewayBoot({
         'manual'
       )
     }
-    // The serving socket, not the epoch: a switch bumps the epoch before the
-    // socket moves, and a re-selection bumps it without moving the socket.
-    const offGatewayReconnect = registerGatewayReconnect(reconnectActive, () => $gateway.get())
+    // The serving socket, not the epoch: the epoch moves before the socket does,
+    // and a re-selection moves it without moving the socket.
+    const offGatewayReconnect = registerGatewayReconnect(reconnectActive, () => servingGatewayRoute(gateway))
 
     const primaryEdit = createPrimaryEditRedial({
       canRedial: () => bootCompleted && isActivePrimary() && !$gatewaySwitching.get(),

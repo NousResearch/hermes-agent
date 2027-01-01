@@ -807,6 +807,57 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(FakeWebSocket.instances.at(-1)).toBe(switchedSocket)
   })
 
+  it('drops a queued forced retry for the outgoing primary once a switch applies', async () => {
+    const switchedConn = { ...secondaryConn, profile: 'default' }
+    let switched = false
+    const desktop = fakeDesktop()
+    desktop.getConnection.mockImplementation(async () => (switched ? switchedConn : primaryConn))
+    desktop.getGatewayWsUrl.mockImplementation(async () => (switched ? switchedConn.wsUrl : primaryConn.wsUrl))
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+
+    // The outgoing primary's reconnect is stuck on its connection lookup.
+    const lookup = deferred<Record<string, unknown>>()
+    desktop.getConnection.mockReturnValueOnce(lookup.promise)
+
+    let interrupted!: Promise<void>
+    act(() => {
+      interrupted = reconnectGateway()
+    })
+    await flushAsync()
+
+    let queued!: Promise<void>
+    act(() => {
+      queued = reconnectGateway({ forceRevalidate: true })
+    })
+    await flushAsync()
+
+    // Settings → Gateway commits a new primary machine. The client object is
+    // reused across that switch, so only the primary generation separates them.
+    switched = true
+    act(() => connectionApplied?.())
+    await flushAsync()
+    await flushAsync()
+
+    const switchedSocket = FakeWebSocket.instances.at(-1)!
+    expect(switchedSocket.url).toBe(switchedConn.wsUrl)
+    expect(switchedSocket.readyState).toBe(FakeWebSocket.OPEN)
+    const forcedRevalidations = desktop.revalidateConnection.mock.calls.filter(([options]) => options?.force).length
+
+    await act(async () => {
+      lookup.resolve(primaryConn)
+      await vi.advanceTimersByTimeAsync(0)
+      await interrupted
+      await queued
+    })
+
+    expect(desktop.revalidateConnection.mock.calls.filter(([options]) => options?.force).length).toBe(forcedRevalidations)
+    expect(switchedSocket.readyState).toBe(FakeWebSocket.OPEN)
+  })
+
   it('runs at most one prompt retry for multiple wake events during reconnecting and falls back to backoff', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(1)
 

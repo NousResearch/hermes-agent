@@ -1,0 +1,29 @@
+name: placecall
+title: PlaceCall
+repo: https://github.com/voygr-tech/placecall
+sha: fe06b1c1a6596fd779599d834dc444de60580142
+subdir: hermes
+version: "1.0.0"
+description: |
+  Phone calls to businesses through PlaceCall, a paid hosted service, in the US, UK, Canada, Australia and 31 more countries. Give Hermes a number and a task. An AI voice agent makes the call, gets through the phone menu or the hold, and Hermes reports what the business said: a booking, a change, a cancellation, a price or an answer. If the business asks something only you know, Hermes asks you during the call.
+
+  Agent Plugins v1 package (plugin.json, mcp.json and one skill), configuration only. The skill is used only when you name PlaceCall or have already chosen it. Browser sign-in (OAuth), no key to paste.
+
+  Disclosure:
+  - No local code. Every tool call goes to api.voygr.tech: the number, the brief, the names and callback number you put in, and your answers during a call.
+  - Calls reach real people and are billed to your PlaceCall account: 10 credits when a call gets an answer, a refusal or a booking, otherwise nothing. Place suggestions cost 5 credits. New accounts start with free calls. After that, 1,000 credits cost $10.
+  - Calls are transcribed, and recorded where the country allows it. Recordings and transcripts are kept for up to 90 days, and for 7 days when the call is to Canada.
+  - Hermes does not ask again before a call. When you ask for a call with PlaceCall, it goes out, also in a scheduled job.
+  - The tools are served by our server and can change without an update of this package. They are not covered by the pinned commit. No telemetry.
+maintainer: voygr-tech
+tier: community
+category: voice
+docs_url: https://github.com/voygr-tech/placecall/tree/fe06b1c1a6596fd779599d834dc444de60580142/hermes
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

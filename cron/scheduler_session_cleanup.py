@@ -33,15 +33,19 @@ def _end_suppressed_cron_session(db, job: dict, job_id: str, job_name: str, cron
 
 
 def finish_cron_run(job, job_name, session_id, owner_execution, scope, session_db,
-                    agent, worker_future, defer_agent_teardown):
-    """One cleanup decision: a live worker owns teardown, otherwise finalize this fire now."""
+                    agent, worker_future, defer_agent_teardown, execution_id=None):
+    """One cleanup decision: a live worker owns teardown, otherwise finalize this fire now.
+
+    ``execution_id``: the attempt whose drain record (#125513) the teardown owner writes.
+    """
     from cron.scheduler import _finalize_cron_session, _teardown_cron_agent
     from cron.scheduler_detached_worker import defer_teardown_to_running_worker
 
     job_id = job["id"]
     workdir = scope.workdir if scope is not None else None
     deferred = defer_teardown_to_running_worker(
-        worker_future, session_db, agent, job_id, job_name, session_id, workdir=workdir)
+        worker_future, session_db, agent, job_id, job_name, session_id, workdir=workdir,
+        execution_id=execution_id)
     try:
         if scope is not None:
             scope.exit()
@@ -53,6 +57,11 @@ def finish_cron_run(job, job_name, session_id, owner_execution, scope, session_d
                 _end_suppressed_cron_session(owner_execution[0].persistence, job, job_id, job_name, session_id)
             if scope is not None:
                 if defer_agent_teardown is None:
-                    _teardown_cron_agent(agent, job_id)
+                    # This process owns the teardown: record the attempt's drain only when
+                    # the cleanup confirmed. A holder list hands the live agent back and the
+                    # caller's own site records; an abandoned cleanup stays unknown (#125513).
+                    import cron.worker_drain as _worker_drain
+                    _worker_drain.record_drain_after_teardown(
+                        execution_id, job_id, bool(_teardown_cron_agent(agent, job_id)))
                 elif agent is not None:
                     defer_agent_teardown.append(agent)

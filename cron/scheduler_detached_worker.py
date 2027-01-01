@@ -31,13 +31,23 @@ def _close_late_session_db_result(future: concurrent.futures.Future) -> None:
 
 def defer_teardown_to_running_worker(
     future: Optional[concurrent.futures.Future], session_db, agent, job_id: str, job_name: str,
-    cron_session_id: str, workdir: Optional[str] = None,
+    cron_session_id: str, workdir: Optional[str] = None, execution_id: Optional[str] = None,
 ) -> bool:
     """Return True when the worker is still running and its Future will finalize the session
-    and tear the agent down on completion; False when the caller must do it now."""
+    and tear the agent down on completion; False when the caller must do it now.
+
+    ``execution_id``: the attempt's durable execution id, used as the drain
+    record's identity when provided (#125513); falls back to the per-attempt
+    ``cron_session_id``.
+    """
     if future is None or future.done():
         return False
-    from cron.scheduler import _finalize_cron_session, _teardown_cron_agent
+    from cron.scheduler import _finalize_cron_session, _teardown_cron_agent, _get_hermes_home
+
+    # The Future callback does not inherit this context: capture the owning profile
+    # home NOW (registration time, scheduler thread) so the drain record lands in
+    # the owner's log even when the callback runs elsewhere (#125513).
+    drain_home = _get_hermes_home()
 
     def _finish(_future) -> None:
         try:
@@ -45,7 +55,16 @@ def defer_teardown_to_running_worker(
                 _finalize_cron_session(session_db, agent, job_id, job_name, cron_session_id,
                                        workdir=workdir)
         finally:
-            _teardown_cron_agent(agent, job_id)
+            # Deferred teardown just completed for the attempt that owned this
+            # Future — including the timeout/interruption case where run_job
+            # already terminalized the ledger row while run_conversation was
+            # still live. Record AFTER teardown, and only when the teardown
+            # confirmed: an abandoned cleanup leaves completion unproven, so the
+            # attempt must keep reading "unknown" (#125513).
+            import cron.worker_drain as _worker_drain
+            _worker_drain.record_drain_after_teardown(
+                execution_id or cron_session_id, job_id, _teardown_cron_agent(agent, job_id),
+                home=drain_home)
 
     # Runs inline if the worker finished between done() and here — still exactly once.
     future.add_done_callback(_finish)

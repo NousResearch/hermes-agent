@@ -624,6 +624,19 @@ frequent job cannot push out a weekly one. Deleted and one-time jobs get no extr
 share. Active attempts are never pruned. The
 ledger is included in quick backups.
 
+A terminal ledger row is not proof that the attempt's worker has finished: a
+timed-out run hands session finalization and agent teardown to the still-live
+worker. For a deploy gate, `hermes cron drain <execution-id|job-id>` (`--json`,
+exit `0` = drained, `1` = unproven) reports whether the attempt's teardown
+completed — recorded only by the site that actually performed the teardown, and
+only when that cleanup finished within its bound. A missing record reads as
+`unknown`, never as drained. For a **job id** the gate is whole-job: `drained`
+requires a teardown record for every outstanding (claimed/running) attempt, and
+the output carries `outstanding_attempts` / `checked_attempts` /
+`drained_attempts` so "newest attempt drained" is distinguishable from "job
+quiescent" (an older timed-out worker may still be live). The bounded tail keeps
+the newest 200 records; records are not part of backups.
+
 Scheduled attempts also record their exact scheduled instant, separately from
 the time they were claimed. If an old `jobs.json` snapshot re-arms an occurrence
 that the retained ledger records as completed, Hermes skips that replay and

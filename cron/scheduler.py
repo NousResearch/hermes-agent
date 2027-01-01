@@ -2519,18 +2519,22 @@ def run_job(
     finally:
         from cron.scheduler_session_cleanup import finish_cron_run
         finish_cron_run(job, job_name, _cron_session_id, owner_execution, scope, _session_db,
-                        agent, _worker_state.get("future"), defer_agent_teardown)
+                        agent, _worker_state.get("future"), defer_agent_teardown,
+                        execution_id=execution_id)
 
 
 def _teardown_cron_agent(
     agent, job_id: str, *, timeout_seconds: Optional[float] = None
-) -> None:
+) -> bool:
     """Release an ephemeral cron agent's async resources within a hard bound (this runs outside the
     inactivity watchdog). Shared by ``run_job``'s finally and deferred post-delivery teardown.
 
     Split out of ``run_job``'s ``finally`` so a caller that defers teardown (to deliver first — #58720) can
     invoke the identical cleanup AFTER delivery. The timeout matters because this executes after
     ``run_conversation`` has returned, outside the agent inactivity watchdog.
+
+    Returns True only when the cleanup completed within the bound; False when it
+    timed out or raised — callers gate the drain signal (#125513) on that bool.
     """
     def _cleanup_agent() -> None:
         try:
@@ -2545,7 +2549,7 @@ def _teardown_cron_agent(
         except Exception as e:
             logger.debug("Job '%s': failed to reap stale auxiliary clients: %s", job_id, e)
 
-    _run_cron_cleanup_with_timeout(
+    return _run_cron_cleanup_with_timeout(
         _cleanup_agent, job_id=job_id, label="agent resource teardown",
         timeout_seconds=timeout_seconds)
 
@@ -3174,8 +3178,11 @@ def _run_one_job_body(
             # propagating.
             # Tear down the deferred agent(s) now that save + delivery have run (or raised). Must happen on
             # every path so cron agents never leak their subprocesses/clients (#10200).
-            for _deferred_agent in _deferred_agents:
-                _teardown_cron_agent(_deferred_agent, job["id"])
+            # Record only when this site owned teardown AND every cleanup confirmed; an
+            # empty holder means a deferred owner emits from its own site (#125513).
+            import cron.worker_drain as _worker_drain
+            _worker_drain.record_drain_if_confirmed(execution_id, job["id"], [
+                _teardown_cron_agent(_deferred_agent, job["id"]) for _deferred_agent in _deferred_agents])
 
         _run_kwargs = {
             "defer_agent_teardown": _deferred_agents,

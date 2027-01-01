@@ -877,7 +877,7 @@ interface DiskPlugin {
   pending?: symbol
   /** The plugins folder this one is in. */
   root: DiskRoot
-  /** A saved choice is what keeps it off, rather than the default. */
+  /** Its switch was turned off here since it was last read. */
   switchedOff?: boolean
   /** The marker its loaded copy came with: a new copy has another one. */
   marker?: null | string
@@ -1000,6 +1000,15 @@ const lastId = (entry: DiskPlugin): string | undefined => {
   return known && (entry.declaredId || known)
 }
 
+/** Whether a saved "off" keeps the folder's plugin off, under any id it may have. Asked anew each time: another
+ *  window may have turned it on since. */
+function chosenOff(entry: DiskPlugin): boolean {
+  const known = diskPluginFolders()[entry.file]?.id
+  const ids = known ? [known, lastId(entry)] : [entry.origin, entry.packageName, entry.declaredId]
+
+  return ids.some(id => id && savedPluginChoice(id) === false)
+}
+
 /** Whether a disk plugin is off, decided without importing it; null when it is to be loaded.
  *  A package's half loads only for a saved "on" that is its own. A standalone plugin loads unless a saved
  *  "off" is its own: only its module knows whether it ships off by default. The id read from the text can
@@ -1009,21 +1018,17 @@ async function offReason(entry: DiskPlugin): Promise<'choice' | 'default' | 'uns
   const known = diskPluginFolders()[entry.file]?.id
   const half = entry.defaultEnabled === false
 
+  if (chosenOff(entry)) {
+    return 'choice'
+  }
+
   if (known) {
     const own = lastId(entry) ?? known
-
-    if ([known, own].some(id => savedPluginChoice(id) === false)) {
-      return 'choice'
-    }
 
     return half && (own !== known || savedPluginChoice(known) !== true || isBundled(known)) ? 'default' : null
   }
 
   const names = [entry.origin, entry.packageName].filter((name): name is string => Boolean(name))
-
-  if ([...names, entry.declaredId].some(id => id && savedPluginChoice(id) === false)) {
-    return 'choice'
-  }
 
   if (!half) {
     return null
@@ -1105,7 +1110,7 @@ function diskHandle(entry: DiskPlugin): PluginHandle {
     choose,
     deactivate: () => void choose(false),
     grantId: () => grantId(entry),
-    switchedOff: () => Boolean(entry.off && entry.switchedOff)
+    switchedOff: () => Boolean(entry.off && (entry.switchedOff || chosenOff(entry)))
   }
 }
 
@@ -1303,7 +1308,7 @@ async function loadDiskPlugin(entry: DiskPlugin, unasked = false): Promise<boole
 
   if (off) {
     entry.unsettled = 0
-    entry.switchedOff = off === 'choice'
+    entry.switchedOff = false
     publishOffDiskPlugin(entry)
 
     return true
@@ -1660,7 +1665,7 @@ function grantId(record: DiskPlugin): null | string {
     return record.id
   }
 
-  const named = record.off && record.switchedOff && savedPluginChoice(origin) === false ? origin : null
+  const named = record.off && savedPluginChoice(origin) === false ? origin : null
   const id = declaredId ?? diskPluginFolders()[file]?.id ?? named
 
   return id && !mayBeOthers(id, file) ? id : null

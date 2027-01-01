@@ -145,8 +145,10 @@ def _candidate_gateway_homes() -> list[Path]:
     return homes
 
 
-def _raw_active_work_units(homes: list[Path], root_home: Path, timeout: float = 1.5) -> list[dict[str, Any]]:
-    """Query live gateways over the control socket, falling back to verified live ``gateway_state.json``."""
+def _raw_active_work_units(homes: list[Path], root_home: Path, timeout: float = 1.5, *,
+                           skip_gateway: Callable[[int], bool] = lambda _pid: False) -> list[dict[str, Any]]:
+    """Query live gateways over the control socket, falling back to verified live ``gateway_state.json``.
+    *skip_gateway*: gateway PIDs whose work is left out."""
     from gateway.control_socket import query_gateway_control
     from gateway.status import (
         read_runtime_status,
@@ -163,7 +165,7 @@ def _raw_active_work_units(homes: list[Path], root_home: Path, timeout: float = 
             answer = query_gateway_control(home, "active-work", timeout=timeout)
         if isinstance(answer, dict) and isinstance(answer.get("active_work"), list):
             pid = answer.get("pid")
-            if isinstance(pid, int) and pid in seen_pids:
+            if isinstance(pid, int) and (pid in seen_pids or skip_gateway(pid)):
                 continue
             if isinstance(pid, int):
                 seen_pids.add(pid)
@@ -180,7 +182,7 @@ def _raw_active_work_units(homes: list[Path], root_home: Path, timeout: float = 
             if not runtime_status_pid_is_live(record) or runtime_status_is_stale(record):
                 continue
             pid = record.get("pid")
-            if isinstance(pid, int) and pid in seen_pids:
+            if isinstance(pid, int) and (pid in seen_pids or skip_gateway(pid)):
                 continue
             work = record.get("active_work")
             if isinstance(work, list):
@@ -317,11 +319,13 @@ def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
     }
 
 
-def collect_update_active_work() -> list[dict[str, Any]]:
+def collect_update_active_work(
+    *, only_homes: Optional[set[Path]] = None, skip_gateway: Callable[[int], bool] = lambda _pid: False,
+) -> list[dict[str, Any]]:
     """Enriched active work units across the served gateway(s) for pre-flight and drain views."""
-    homes = _candidate_gateway_homes()
+    homes = [home for home in _candidate_gateway_homes() if only_homes is None or home in only_homes]
     root_home = homes[0] if homes else get_default_hermes_root(home=get_hermes_home())
-    return _enriched_units(_raw_active_work_units(homes, root_home), root_home)
+    return _enriched_units(_raw_active_work_units(homes, root_home, skip_gateway=skip_gateway), root_home)
 
 
 def collect_gateway_active_work(homes: list[Path], *, timeout: float) -> list[dict[str, Any]]:

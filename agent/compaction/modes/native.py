@@ -23,9 +23,12 @@ import json
 import logging
 import sys
 import threading
-from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Literal, Optional, Protocol, runtime_checkable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Optional, Protocol, runtime_checkable
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from agent.transports.codex_app_server_session import TurnResult
 
 logger = logging.getLogger(__name__)
 # Codex app-server compaction logs under the facade's logger name so log consumers keep one source.
@@ -52,6 +55,7 @@ LOCAL_TRIGGER_SAFETY_MARGIN = 8_192
 # Fallback when automatic mode has no local trigger to follow.
 DEFAULT_COMPACT_THRESHOLD = 200_000
 NativeCompactionMode = bool | Literal["auto"]
+_Rows = list[dict[str, Any]]  # chat rows, or the Responses items they become
 
 
 def native_compaction_settings(cfg: dict[str, Any]) -> tuple[NativeCompactionMode, Optional[int]]:
@@ -181,35 +185,23 @@ def _positive_int(value: Any, *, reject: tuple = (bool,)) -> Optional[int]:
 
 
 def resolve_compact_threshold(configured_threshold: Any, local_trigger_tokens: Any = None) -> int:
-    """Resolve automatic mode or clamp an explicit native threshold.
-
-    Omitted/invalid follows the local compressor trigger minus the safety margin. An
-    explicit positive integer is absolute unless it must be clamped so native compaction
-    fires first. Booleans are never thresholds.
-    """
-    local = _positive_int(local_trigger_tokens)
-    upper = None if local is None else max(
-        1_024, local - LOCAL_TRIGGER_SAFETY_MARGIN if local > LOCAL_TRIGGER_SAFETY_MARGIN else int(local * 0.8))
+    """The explicit native threshold, clamped so native compaction fires before the local trigger; without a valid
+    one, the local trigger minus the safety margin. Booleans are never thresholds."""
     configured = _positive_int(configured_threshold, reject=(bool, float))
-    if configured is None:
-        return upper if upper is not None else DEFAULT_COMPACT_THRESHOLD
-    if upper is None:
-        return configured
-    return max(1_024, min(configured, upper))
+    local = _positive_int(local_trigger_tokens)
+    if local is None:
+        return configured or DEFAULT_COMPACT_THRESHOLD
+    margin = LOCAL_TRIGGER_SAFETY_MARGIN
+    upper = max(1_024, local - margin if local > margin else int(local * 0.8))
+    return upper if configured is None else max(1_024, min(configured, upper))
 
 
 def _prior_owned(name: str, kind: type) -> Any:
-    """``name`` from the first pre-update copy of this module that really owns it, else None.
-
-    A process that loaded an older path before ``hermes update`` keeps that module object; a shim that
-    is still executing is in ``sys.modules`` too but owns nothing yet, so it is skipped.
-    """
-    for old in ("agent.compaction.native_compaction", "agent.native_compaction"):
-        prior = sys.modules.get(old)
-        value = prior.__dict__.get(name) if prior is not None else None
-        if isinstance(value, kind):
-            return value
-    return None
+    """``name`` from the first pre-update copy of this module that really owns it, else None (a shim that is still
+    executing is in ``sys.modules`` too but owns nothing yet, so it is skipped)."""
+    copies = map(sys.modules.get, ("agent.compaction.native_compaction", "agent.native_compaction"))
+    owned = (vars(prior).get(name) for prior in copies if prior is not None)
+    return next((value for value in owned if isinstance(value, kind)), None)
 
 
 # Once per process, across an in-place update too.
@@ -228,14 +220,20 @@ def _warn_native_compaction_suppressed_by_checkpoint_gate() -> None:
         )
 
 
+def _destination_takes_native(agent: Any, *, is_codex_backend: bool, is_xai_responses: bool, endpoint: Any) -> bool:
+    """The model and endpoint of this request accept ``context_management``."""
+    if is_xai_responses or (endpoint is not None and not endpoint.native_compaction):
+        return False
+    return is_native_compaction_model(agent.model, provider=agent.provider, base_url=agent.base_url) and bool(
+        agent.capabilities.get("openai_native_compaction", False)  # a trusted proxy
+        or is_direct_openai_route(agent.base_url, is_codex_backend=is_codex_backend))
+
+
 def native_compaction_context_management(agent: Any, *, is_codex_backend: bool, is_xai_responses: bool = False,
-                                         endpoint: Any = None) -> Optional[list[dict[str, Any]]]:
-    """Return the ``context_management`` payload for this request, or None ("do not send").
-
-    ``endpoint`` is the route's ``ResponsesEndpointQuirks``; ``native_compaction=False`` never sends.
-
-    Re-check each request so a route switch or provider rejection takes effect next call.
-    """
+                                         endpoint: Any = None) -> Optional[_Rows]:
+    """The ``context_management`` payload for this request, or None ("do not send"). Checked per request, so a
+    route switch or provider rejection takes effect next call. ``endpoint`` is the route's
+    ``ResponsesEndpointQuirks``."""
     from agent.compaction.route_plan import route_plan_for_agent
 
     capabilities = agent.runtime_capabilities
@@ -249,23 +247,16 @@ def native_compaction_context_management(agent: Any, *, is_codex_backend: bool, 
         if plan.native_requested and plan.strategy == "local":
             _warn_native_compaction_suppressed_by_checkpoint_gate()
         return None
-    if is_xai_responses or (endpoint is not None and not endpoint.native_compaction) or not is_native_compaction_model(
-        agent.model, provider=agent.provider, base_url=agent.base_url,
-    ):
+    if not _destination_takes_native(
+            agent, is_codex_backend=is_codex_backend, is_xai_responses=is_xai_responses, endpoint=endpoint):
         return None
-    trusted_proxy = bool(agent.capabilities.get("openai_native_compaction", False))
-    if not trusted_proxy and not is_direct_openai_route(agent.base_url, is_codex_backend=is_codex_backend):
-        return None
-
-    configured = agent.codex_responses_compact_threshold
-    if is_codex_backend and _explicit_threshold(agent) is None and (
-            0 < plan.threshold_tokens < plan.context_window):
+    if is_codex_backend and _explicit_threshold(agent) is None and 0 < plan.threshold_tokens < plan.context_window:
         # Hermes asks for the checkpoint itself at its own trigger (``try_native_manual_compaction``). The server's own
         # trigger stays above it as a net: a checkpoint it writes unasked holds every user message word for word,
         # and the replay adds them again, so each one is larger than the last until every reply compacts.
         threshold = (plan.threshold_tokens + plan.context_window) // 2
     else:
-        threshold = resolve_compact_threshold(configured, plan.threshold_tokens)
+        threshold = resolve_compact_threshold(agent.codex_responses_compact_threshold, plan.threshold_tokens)
     return [{"type": "compaction", "compact_threshold": threshold}]
 
 
@@ -273,6 +264,7 @@ def native_compaction_context_management(agent: Any, *, is_codex_backend: bool, 
 # compaction boundary.
 RETAINED_USER_MESSAGE_TOKEN_BUDGET = 64_000
 RETAINED_SUMMARY_TOKEN_BUDGET = 32_000
+_Span = tuple[int, int, int]  # one injection in a text: start, stop, length of the recall block it ends with
 
 
 def _approx_tokens(text: str) -> int:
@@ -300,40 +292,40 @@ def _text_within_budget(text: str, budget: int, *, tail: bool) -> str:
     return take(lo)
 
 
+def _part_texts(part: Any) -> tuple[Any, ...]:
+    if not isinstance(part, dict):
+        return (part,)
+    meta = part.get("metadata")
+    return (part.get("text") or part.get("input_text") or part.get("output_text"),
+            meta.get("text") if isinstance(meta, dict) else None)
+
+
 def _extract_item_text(item: Any) -> Optional[str]:
     """Measurable text from a Responses item (string/multipart/metadata), or None."""
     if not isinstance(item, dict):
         return None
     content = item.get("content")
-    if content is None and "output_text" in item:
+    if content is None:
         content = item.get("output_text")
+    if isinstance(content, list):
+        texts = (text for part in content for text in _part_texts(part) if isinstance(text, str))
+        content = " ".join(filter(None, map(str.strip, texts)))
+    return content if isinstance(content, str) and content.strip() else None
+
+
+def _plain_text_parts(content: Any) -> Optional[_Rows]:
+    """*content* as parts that can be cut: a string, or the adapter-owned text-only ``input_text`` shape."""
     if isinstance(content, str):
-        return content if content.strip() else None
-    if not isinstance(content, list):
-        return None
-    parts = []
-    for part in content:
-        candidates: tuple = (part,)  # non-str, non-dict parts filter out below
-        if isinstance(part, dict):
-            part_meta = part.get("metadata")
-            candidates = (part.get("text") or part.get("input_text") or part.get("output_text"),
-                          part_meta.get("text") if isinstance(part_meta, dict) else None)
-        parts.extend(c.strip() for c in candidates if isinstance(c, str) and c.strip())
-    text = " ".join(parts)
-    return text if text.strip() else None
-
-
-def _input_text_parts_cost(content: Any) -> Optional[int]:
-    """Measure only the adapter-owned text-only shape, including whitespace and empty parts."""
-    if not isinstance(content, list) or not content or not all(
-        isinstance(part, dict) and part.get("type") == "input_text"
-        and isinstance(part.get("text"), str) for part in content
+        return [{"text": content}]
+    if isinstance(content, list) and content and all(
+        isinstance(part, dict) and part.get("type") == "input_text" and isinstance(part.get("text"), str)
+        for part in content
     ):
-        return None
-    return sum(_approx_tokens(part["text"]) for part in content)
+        return content
+    return None
 
 
-def _truncate_input_text_parts(content: list[dict[str, Any]], budget: int, *, tail: bool) -> list[dict[str, Any]]:
+def _truncate_input_text_parts(content: _Rows, budget: int, *, tail: bool) -> _Rows:
     """Keep part order and metadata even when allocating the budget from the end."""
     head = []
     for part in reversed(content) if tail else content:
@@ -349,7 +341,7 @@ def _truncate_input_text_parts(content: list[dict[str, Any]], budget: int, *, ta
     return head[::-1] if tail else head
 
 
-def _as_control(text: str, spans: list[tuple[int, int, int]]) -> str:
+def _as_control(text: str, spans: list[_Span]) -> str:
     """``text`` with each injection ``[plugin + "\\n\\n"][block]`` written as full injection writes it: ``[block]["\\n\\n" + plugin]``."""
     out, pos = [], 0
     for start, stop, owned in spans:
@@ -359,58 +351,44 @@ def _as_control(text: str, spans: list[tuple[int, int, int]]) -> str:
     return "".join(out) + text[pos:]
 
 
-def _restore_order(control: str, kept: str, spans: list[tuple[int, int, int]]) -> Optional[str]:
+def _restore_order(control: str, kept: str, spans: list[_Span]) -> Optional[str]:
     """The head ``kept`` of ``control`` emitted in the request's order: the same characters, so the same cost.
 
-    An injection kept whole goes back to ``[plugin + "\\n\\n"][block]``. One the cut reaches after its whole block, with ``k``
-    characters of ``"\\n\\n" + plugin``, becomes ``[plugin[:k - 2] + "\\n\\n"][block]`` (``k < 2``: the ``k`` separator characters
-    before the block): the control's plugin prefix, recall last. One cut inside its block keeps the control's own head
-    (the pre-existing outcome). ``None`` when ``kept`` is not a head of ``control``."""
+    An injection kept whole goes back to ``[plugin + "\\n\\n"][block]``. One the cut reaches after its whole block, with
+    ``k`` characters of ``"\\n\\n" + plugin``, becomes ``[plugin[:k - 2] + "\\n\\n"][block]`` (``k < 2``: the ``k``
+    separator characters before the block). One cut inside its block keeps the control's own head. ``None`` when
+    ``kept`` is not a head of ``control``."""
     if not control.startswith(kept):
         return None
-    cut, out, pos = len(kept), [], 0
+    out, pos = [], 0
     for start, stop, owned in spans:
-        if cut <= start:
+        after_block = start + owned
+        if len(kept) < after_block:
             break
-        block = control[start:start + owned]
-        sep, plugin = control[start + owned:start + owned + 2], control[start + owned + 2:stop]
-        out.append(kept[pos:start])
-        if cut >= stop:
-            out.append(plugin + sep + block)
-            pos = stop
-            continue
-        if cut >= start + owned:
-            k = cut - start - owned
-            out.append((plugin[:k - 2] + sep if k >= 2 else sep[:k]) + block)
-        else:
-            out.append(kept[start:cut])
-        pos = cut
-        break
-    return "".join(out) + kept[pos:cut]
+        tail = kept[after_block:stop]  # as much of ``"\\n\\n" + plugin`` as was kept
+        out += [kept[pos:start], tail[2:], tail[:2], control[start:after_block]]
+        pos = min(stop, len(kept))
+    return "".join(out) + kept[pos:]
 
 
-def _cut_keeping_recall(content: Any, budget: int, spans: Optional[list[list[tuple[int, int, int]]]]) -> Any:
-    """``content`` (a string, or text-only ``input_text`` parts) cut to ``budget`` like the full-injection control, emitted in
-    the request's order.
+def _cut_keeping_recall(
+    parts: _Rows, budget: int, spans: Optional[list[list[_Span]]],
+) -> Optional[_Rows]:
+    """``parts`` cut to ``budget`` like the full-injection control, emitted in the request's order.
 
     The request writes each user row ``[lead][plugin + "\\n\\n"][block]`` (recall last: the newest fence it carries); full
     injection writes ``[lead][block]["\\n\\n" + plugin]``. The item's genuine injections (``spans``, from
-    ``memory_context.resolve_recall_spans``) are rewritten as the control (``_as_control``), the control is cut with the
-    existing budget functions and its head is emitted back in the request's order (``_restore_order``). ``None`` without spans (the caller
-    cuts as before)."""
-    texts = [content] if isinstance(content, str) else [part["text"] for part in content]
-    if not spans or len(spans) != len(texts) or not any(spans):
+    ``memory_context.resolve_recall_spans``) are rewritten as the control, which is cut and its head emitted back in
+    the request's order. ``None`` without spans (the caller cuts as before)."""
+    if not spans or len(spans) != len(parts) or not any(spans):
         return None
-    controls = [_as_control(text, found) for text, found in zip(texts, spans)]
-    if isinstance(content, str):
-        return _restore_order(controls[0], _text_within_budget(controls[0], budget, tail=False), spans[0])
-    parts = _truncate_input_text_parts([{**part, "text": text} for part, text in zip(content, controls)], budget, tail=False)
+    controls = [{**part, "text": _as_control(part["text"], found)} for part, found in zip(parts, spans)]
     out = []
-    for at, part in enumerate(parts):
-        text = _restore_order(controls[at], part["text"], spans[at])
+    for control, kept, found in zip(controls, _truncate_input_text_parts(controls, budget, tail=False), spans):
+        text = _restore_order(control["text"], kept["text"], found)
         if text is None:
             return None
-        out.append({**part, "text": text})
+        out.append({**kept, "text": text})
     return out
 
 
@@ -432,7 +410,7 @@ def _is_summary_item(message: Any) -> bool:
     return is_compaction_summary_message(message)
 
 
-def _delegated_brief(rows: list[dict[str, Any]], sources: list[Any]) -> Optional[dict[str, Any]]:
+def _delegated_brief(rows: _Rows, sources: list[Any]) -> Optional[dict[str, Any]]:
     """The contract and goal end the brief. Prefill examples can precede it."""
     from agent.delegation_context import is_delegated_child_context
 
@@ -449,141 +427,130 @@ def _delegated_brief(rows: list[dict[str, Any]], sources: list[Any]) -> Optional
     return first  # Unprefilled history starts with the brief.
 
 
+@dataclass(slots=True)
+class _Retention:
+    """What is carried across the checkpoint, offered newest first within the two budgets."""
+
+    users_left: int
+    summaries_left: int
+    is_summary: Callable[[Any], bool]
+    kept: _Rows = field(default_factory=list)
+    summary_texts: set[str] = field(default_factory=set)
+
+    def offer(self, item: dict[str, Any], source: Any, *, is_brief: bool) -> None:
+        if isinstance(source, dict) and self.is_summary(source):
+            self.offer_summary(*_source_summary(source))
+        elif item.get("type", "message") != "message":
+            return  # typed non-message items never carry role=user or a summary flag
+        elif self.is_summary(item):
+            self.offer_summary(_extract_item_text(item), item)
+        elif item.get("role") == "user" and self.users_left > 0:
+            self.offer_user(item, source, is_brief=is_brief)
+
+    def offer_summary(self, text: Optional[str], item: dict[str, Any]) -> None:
+        """Retain a summary whole when it fits and is not a duplicate (never sliced)."""
+        if not text or not text.strip() or self.summaries_left <= 0 or text in self.summary_texts:
+            return
+        cost = _approx_tokens(text)
+        if cost <= self.summaries_left:
+            self.summary_texts.add(text)
+            self.kept.append(item)
+            self.summaries_left -= cost
+
+    def offer_user(self, item: dict[str, Any], source: Any, *, is_brief: bool) -> None:
+        text = _extract_item_text(item)
+        if text is None and not _has_retainable_image_content(item):
+            return
+        parts = _plain_text_parts(item.get("content"))
+        cost = _approx_tokens(text or "") if parts is None else sum(_approx_tokens(part["text"]) for part in parts)
+        if cost <= self.users_left:
+            self.kept.append(item)
+            self.users_left -= cost
+            return
+        if parts is not None:
+            head = _cut_user_parts(item["content"], parts, self.users_left, source, is_brief=is_brief)
+            if any(part["text"].strip() for part in head):
+                self.kept.append({**item, "content": head[0]["text"] if isinstance(item["content"], str) else head})
+        # A non-truncatable boundary (e.g. text + image) must not let
+        # an older completed ask replace the newer oversized ask.
+        self.users_left = 0
+
+
+def _cut_user_parts(
+    content: Any, parts: _Rows, budget: int, source: Any, *, is_brief: bool,
+) -> _Rows:
+    """The head (delegated brief: tail) of an oversized user row, the recall it genuinely injected kept last."""
+    if isinstance(source, dict) and not is_brief:
+        from agent.memory_context import owned_recall_spans, resolve_recall_spans
+
+        reserved = _cut_keeping_recall(parts, budget, resolve_recall_spans(content, owned_recall_spans(source)))
+        if reserved is not None:
+            return reserved
+    return _truncate_input_text_parts(parts, budget, tail=is_brief)
+
+
+def _newest_checkpoint_run(items: _Rows) -> Optional[tuple[int, int]]:
+    """``[first, end)`` of the newest contiguous run of usable checkpoints, or None."""
+    from session_rules.checkpoints import is_usable_checkpoint
+
+    end = next((i for i in range(len(items), 0, -1) if is_usable_checkpoint(items[i - 1])), None)
+    if end is None:
+        return None
+    first = end - 1
+    while first > 0 and is_usable_checkpoint(items[first - 1]):
+        first -= 1
+    return first, end
+
+
+def _source_summary(source: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The text of a canonical summary carrier and the message it is retained as."""
+    from session_rules.turns import flatten_message_text
+
+    text, role = flatten_message_text(source.get("content")), source.get("role")
+    return text, {"type": "message", "role": role if role in ("user", "assistant") else "assistant", "content": text}
+
+
 def prune_pre_checkpoint_items(
-    items: list[dict[str, Any]],
+    items: _Rows,
     retained_user_token_budget: int = RETAINED_USER_MESSAGE_TOKEN_BUDGET,
     retained_summary_token_budget: int = RETAINED_SUMMARY_TOKEN_BUDGET,
     enable_summary_retention: bool = True, item_sources: Optional[list[Any]] = None,
-) -> list[dict[str, Any]]:
+) -> _Rows:
     """Restructure Responses input around the newest compaction checkpoint.
 
-    The server drops every input item preceding a replayed ``compaction`` item, erasing the
-    user's plaintext asks and any local-compression summary. Rebuild as::
+    The server drops every input item preceding a replayed ``compaction`` item (live-verified Aug 2026), erasing the
+    user's plaintext asks and any local-compression summary (#90975). Rebuild as::
 
         [checkpoint run] + [retained user & summary messages (newest-first budget)] + [post]
 
     - The NEWEST contiguous run of checkpoints wins; relative order is preserved.
-    - User messages are kept verbatim within ``retained_user_token_budget``; the boundary
-      message keeps its head (delegated brief: tail) when it only partially fits (strings or text-only typed
-      ``input_text`` parts, preserving part metadata). An oversized unsupported/mixed-content
-      boundary stops older user retention rather than substituting an older ask. A recognized
-      image-only user message is retained whole at one-token cost.
-    - Summaries are retained whole within ``retained_summary_token_budget``, never sliced
-      (framing would corrupt) and never duplicated.
-    - ``item_sources`` (parallel to ``items``) is the raw chat message each item came from.
-      Conversion can be lossy for summaries (merge-into-tail carrier → typed
-      ``function_call_output``; assistant carrier shadowed by a stale replay), so a source
-      that is itself a canonical summary carrier is read from the SOURCE and retained as a
-      synthesized ``role="assistant"`` message.
+    - User messages are kept verbatim within ``retained_user_token_budget``; the boundary message keeps its head
+      (delegated brief: tail) when it only partially fits (strings or text-only typed ``input_text`` parts, preserving
+      part metadata). An oversized unsupported/mixed-content boundary stops older user retention rather than
+      substituting an older ask. A recognized image-only user message is retained whole at one-token cost.
+    - Summaries are retained whole within ``retained_summary_token_budget``, never sliced (it would corrupt their
+      framing) and never duplicated, so repeated checkpoints stay idempotent.
+    - ``item_sources`` (parallel to ``items``) is the raw chat message each item came from. Conversion can be lossy
+      for summaries (merge-into-tail carrier → typed ``function_call_output``; assistant carrier shadowed by a stale
+      replay), so a source that is itself a canonical summary carrier is retained from the SOURCE (#90976). A user
+      item's source may also carry request-local recall ownership (``memory_context.recall_spans``).
     - ``enable_summary_retention`` is a test override, not a config surface.
-    - A user item's source row may carry request-local recall ownership (``memory_context.recall_spans``): when that
-      item is the cut one, its genuine injections are cut like the full-injection control, recall last.
-
-    The server drops every input item that precedes a replayed ``compaction`` item (live-verified Aug 2026),
-    so sending pre-checkpoint history is dead weight AND silently erases the user's plaintext asks —
-    including any local-compression summary the agent already produced, which previously vanished here
-    because it carries ``role="assistant"``, not ``"user"`` (#90975).
-    A summary is never byte/character-sliced: Hermes summaries carry structural framing (handoff prefix, end
-    marker, merge-into-tail delimiters) that a blind slice can corrupt, so one that doesn't fit whole is
-    dropped instead. A summary already retained once (identical text) is never duplicated, so repeated
-    checkpoints stay idempotent. - ``enable_summary_retention`` is a function-level override (used by tests
-    and callers that need the pre-#90975 behavior back); it is not wired to a user-facing config surface.
-    Without ``item_sources`` (default), retention only sees what survived conversion, matching pre-#90976
-    behavior (#90976).
     """
-    if not isinstance(items, list) or not items:
+    run = _newest_checkpoint_run(items) if isinstance(items, list) else None
+    if run is None:
         return items
-    from session_rules.checkpoints import is_usable_checkpoint
-    from session_rules.turns import flatten_message_text
-
-    last_cp = max((i for i, item in enumerate(items) if is_usable_checkpoint(item)), default=None)
-    if last_cp is None:
-        return items
-    first_cp = last_cp
-    while first_cp > 0 and is_usable_checkpoint(items[first_cp - 1]):
-        first_cp -= 1
-
-    pre = items[:first_cp]
+    first, end = run
     has_sources = isinstance(item_sources, list) and len(item_sources) == len(items)
-    pre_sources: list[Any] = item_sources[:first_cp] if has_sources else [None] * len(pre)
-    brief = _delegated_brief(pre, pre_sources)
-
-    retained_reversed: list[dict[str, Any]] = []
-    user_remaining = max(0, int(retained_user_token_budget))
-    summary_remaining = max(0, int(retained_summary_token_budget))
-    seen_summary_texts: set = set()
-
-    def _retain_summary(text: Optional[str], retained_item: dict[str, Any]) -> None:
-        """Retain a summary whole when it fits the budget and is not a duplicate (never sliced)."""
-        nonlocal summary_remaining
-        if not text or summary_remaining <= 0 or text in seen_summary_texts:
-            return
-        cost = _approx_tokens(text)
-        if cost <= summary_remaining:
-            seen_summary_texts.add(text)
-            retained_reversed.append(retained_item)
-            summary_remaining -= cost
-
-    from agent.memory_context import owned_recall_spans, resolve_recall_spans
-
-    for item, source in zip(reversed(pre), reversed(pre_sources)):
-        if not isinstance(item, dict):
-            continue
-        # Source-based detection sees past a lossy conversion; it only fires
-        # when the source itself is a provenance-tagged summary carrier.
-        # Canonical source-based summary detection: reads the ORIGINAL chat message's own content, so it
-        # sees past a lossy conversion (a typed `function_call_output` wrapper, or a stale exact-replay
-        # message) that erased the summary from `item` itself (#90976).
-        if enable_summary_retention and isinstance(source, dict) and _is_summary_item(source):
-            text = flatten_message_text(source.get("content"))
-            _src_role = source.get("role")
-            _retain_summary(text if text.strip() else None,
-                            {"type": "message", "role": _src_role if _src_role in ("user", "assistant") else "assistant",
-                             "content": text})
-            continue
-        # Typed non-message items never carry role=user or a summary flag.
-        if "type" in item and item.get("type") != "message":
-            continue
-        is_summary = enable_summary_retention and _is_summary_item(item)
-        is_user = item.get("role") == "user"
-        if not is_user and not is_summary:
-            continue
-        text = _extract_item_text(item)
-        if text is None:
-            if not (is_user and _has_retainable_image_content(item)):
-                continue
-            text = ""
-        if is_summary:
-            _retain_summary(text, item)
-        elif user_remaining > 0:
-            content = item.get("content")
-            parts_cost = _input_text_parts_cost(content)
-            cost = parts_cost if parts_cost is not None else _approx_tokens(text)
-            if cost <= user_remaining:
-                retained_reversed.append(item)
-                user_remaining -= cost
-            else:
-                # The recall this row genuinely injected is cut like the full-injection control, kept last.
-                spans = resolve_recall_spans(content, owned_recall_spans(source)) if isinstance(source, dict) and \
-                    item is not brief and (isinstance(content, str) or parts_cost is not None) else None
-                reserved = _cut_keeping_recall(content, user_remaining, spans) if spans else None
-                if isinstance(content, str):
-                    head = reserved if reserved is not None else _text_within_budget(content, user_remaining, tail=item is brief)
-                    keep = bool(head.strip())
-                elif parts_cost is not None:
-                    head = reserved if reserved is not None else _truncate_input_text_parts(content, user_remaining, tail=item is brief)
-                    keep = any(part["text"].strip() for part in head)
-                else:
-                    keep = False
-                if keep:
-                    retained_reversed.append({**item, "content": head})
-                # A non-truncatable boundary (e.g. text + image) must not let
-                # an older completed ask replace the newer oversized ask.
-                user_remaining = 0
-
-    result = items[first_cp : last_cp + 1] + list(reversed(retained_reversed)) + items[last_cp + 1 :]
+    pre, sources = items[:first], item_sources[:first] if has_sources else [None] * first
+    brief = _delegated_brief(pre, sources)
+    kept = _Retention(max(0, int(retained_user_token_budget)), max(0, int(retained_summary_token_budget)),
+                      is_summary=_is_summary_item if enable_summary_retention else lambda _row: False)
+    for item, source in zip(reversed(pre), reversed(sources)):
+        if isinstance(item, dict):
+            kept.offer(item, source, is_brief=item is brief)
+    result = items[first:end] + kept.kept[::-1] + items[end:]
     logger.debug("Pruned pre-checkpoint items: %d input -> %d retained (user_rem=%d, summary_rem=%d)",
-                 len(items), len(result), user_remaining, summary_remaining)
+                 len(items), len(result), kept.users_left, kept.summaries_left)
     return result
 
 
@@ -600,16 +567,9 @@ _REJECTION_MARKERS = (
 def is_native_compaction_rejection(error: Any, status_code: Any = None) -> bool:
     """True when a provider error is a STRUCTURED rejection of ``context_management``.
 
-    Drives one-shot recovery (strip, disable for the route, retry), so matching is narrow:
-    a transient 5xx that merely ECHOES the request must not downgrade native compaction.
-    Requires ``status_code`` 400 (or unknown) AND the field name with rejection language.
-
-    See #82777.
-    * ``status_code`` is 400 (or unknown/None — some transports surface only a message string; field-name
-    matching alone is then the best available signal, preserving pre-#82777 behavior for them), and * the
-    error text names ``context_management`` / ``compact_threshold`` alongside rejection language ("unknown",
-    "unsupported", "invalid", "unexpected", "not permitted"...). A bare field-name echo without rejection
-    language does not match.
+    Drives one-shot recovery (strip, disable for the route, retry), so matching is narrow (#82777): a transient 5xx
+    that merely ECHOES the request, or a field name without rejection language, must not downgrade native compaction.
+    An unknown status passes, since some transports surface only a message string.
     """
     text = str(error or "").lower()
     if "context_management" not in text and "compact_threshold" not in text:
@@ -622,29 +582,31 @@ def is_native_compaction_rejection(error: Any, status_code: Any = None) -> bool:
     return any(marker in text for marker in _REJECTION_MARKERS)
 
 
-def merge_interim_reasoning_items(prior_items: Any, new_items: Any) -> list[dict[str, Any]]:
+def merge_interim_reasoning_items(prior_items: Any, new_items: Any) -> _Rows:
     """Merge ``codex_reasoning_items`` across Codex incomplete-continuation dedup.
 
-    A checkpoint on the EARLIER response is not re-emitted by the continuation, so a blind
-    overwrite drops the only copy: newer items win, prior checkpoints are prepended unless
-    the newer payload has its own.
-    Persistent timing items (``reasoning_deadline`` …) of the earlier response are kept too, ids intact:
-    the continuation does not re-emit them, and without them replay loses the turn's absolute deadline.
+    The continuation re-emits neither the EARLIER response's checkpoint nor its Persistent timing items
+    (``reasoning_deadline`` …), so a blind overwrite drops the only copy: newer items win, prior checkpoints are
+    prepended unless the newer payload has its own, and timing items are kept with their ids.
     """
     from agent import codex_responses_adapter
-    from session_rules.checkpoints import has_compaction_checkpoint, is_compaction_item as _is_compaction_item
+    from session_rules.checkpoints import has_compaction_checkpoint, is_compaction_item
 
     # A process from before v1.0.6 holds an adapter without the timing types; the shim still routes its
     # turn_truncation here, so fall back to the same set instead of raising ImportError mid-turn.
     timing_types = vars(codex_responses_adapter).get("_TIMING_ITEM_TYPES", _TIMING_ITEM_TYPES)
-    prior = prior_items if isinstance(prior_items, list) else []
-    new_list = list(new_items) if isinstance(new_items, list) else []
-    keep_checkpoints = not has_compaction_checkpoint(new_list)
-    new_ids = {item.get("id") for item in new_list if isinstance(item, dict) and item.get("id")}
-    kept = [item for item in prior if (keep_checkpoints and _is_compaction_item(item)) or (
-        isinstance(item, dict) and item.get("type") in timing_types
-        and not (item.get("id") in new_ids or item in new_list))]
-    return kept + new_list
+    new = list(new_items) if isinstance(new_items, list) else []
+    keep_checkpoints = not has_compaction_checkpoint(new)
+    new_ids = {item["id"] for item in new if isinstance(item, dict) and item.get("id")}
+
+    def carried(item: Any) -> bool:
+        if keep_checkpoints and is_compaction_item(item):
+            return True
+        return isinstance(item, dict) and item.get("type") in timing_types and (
+            item.get("id") not in new_ids and item not in new)
+
+    return [item for item in (prior_items if isinstance(prior_items, list) else []) if carried(item)] + new
+
 
 # --- Compaction on request via Responses ``compaction_trigger`` ------------------------------------------
 # ``/compress`` and automatic compaction on official Codex OAuth both keep the full plaintext transcript locally
@@ -659,51 +621,41 @@ NATIVE_COMPACTION_CHECKPOINT_NOTICE = (
 )
 
 
-def _checkpoint_payloads(messages: list[dict[str, Any]]) -> set[str]:
+def _checkpoint_payloads(messages: _Rows) -> set[str]:
     from session_rules.checkpoints import is_usable_checkpoint
 
-    payloads: set[str] = set()
-    for msg in messages:
-        if not isinstance(msg, dict):
-            continue
-        items = msg.get("codex_reasoning_items")
-        if not isinstance(items, list):
-            continue
-        for item in items:
-            if is_usable_checkpoint(item):
-                payloads.add(item["encrypted_content"])
-    return payloads
+    rows = (msg.get("codex_reasoning_items") for msg in messages if isinstance(msg, dict))
+    return {item["encrypted_content"] for items in rows if isinstance(items, list)
+            for item in items if is_usable_checkpoint(item)}
 
 
 def has_new_native_compaction_checkpoint(
-    original_messages: list[dict[str, Any]], compressed: list[dict[str, Any]],
+    original_messages: _Rows, compressed: _Rows,
 ) -> bool:
-    """True when ``compressed`` carries a newly attached ``compaction`` checkpoint not already in
-    ``original_messages``. Stateless so no side-channel flag on the compressor can leak across
-    cancelled, superseded, or store-less attempts."""
-    new_payloads = _checkpoint_payloads(compressed)
-    return bool(new_payloads) and bool(new_payloads - _checkpoint_payloads(original_messages))
+    """True when ``compressed`` carries a ``compaction`` checkpoint not already in ``original_messages``.
+    Stateless, so no flag on the compressor can leak across cancelled, superseded, or store-less attempts."""
+    return not _checkpoint_payloads(compressed) <= _checkpoint_payloads(original_messages)
 
 
-def _resolve_native_manual_route(
-    agent: Any, *, force: bool, focus_topic: Optional[str],
-) -> Optional[tuple[bool, bool, Any, list]]:
-    """Return ``(is_codex_backend, is_xai_responses, endpoint, context_management)`` when this compaction
-    should try native ``compaction_trigger``, else ``None``. Automatic ones do so on the Codex subscription;
-    elsewhere only ``/compress`` does and the server compacts by its own threshold."""
-    if (focus_topic or "").strip():
-        return None
-    if agent.api_mode != "codex_responses":
-        return None
-    if not bool(agent._codex_reasoning_replay_enabled):
+@dataclass(frozen=True, slots=True)
+class _NativeRoute:
+    """The Responses destination a ``compaction_trigger`` request goes to."""
+
+    is_codex_backend: bool
+    is_xai_responses: bool
+    endpoint: Any
+    context_management: _Rows
+
+
+def _resolve_native_manual_route(agent: Any, *, force: bool, focus_topic: Optional[str]) -> Optional[_NativeRoute]:
+    """The route when this compaction should try native ``compaction_trigger``, else ``None``. Automatic ones do so
+    on the Codex subscription; elsewhere only ``/compress`` does and the server compacts by its own threshold."""
+    if (focus_topic or "").strip() or agent.api_mode != "codex_responses" or not agent._codex_reasoning_replay_enabled:
         return None
     from agent.compaction.context_compressor import ContextCompressor
 
-    if not isinstance(agent.context_compressor, ContextCompressor):
-        return None
-    client = agent.client
-    responses_api = getattr(client, "responses", None)
-    if not callable(getattr(responses_api, "create", None)):
+    if not isinstance(agent.context_compressor, ContextCompressor) or not callable(
+            getattr(getattr(agent.client, "responses", None), "create", None)):
         return None
     from agent.codex_responses_adapter import classify_responses_route
 
@@ -715,18 +667,16 @@ def _resolve_native_manual_route(
     )
     if not context_management:
         return None
-    return is_codex_backend, is_xai_responses, endpoint, context_management
+    return _NativeRoute(is_codex_backend, is_xai_responses, endpoint, context_management)
 
 
 def _extract_compaction_items(
     final_response: Any, *, issuer_kind: str, issuer_model: Optional[str],
-) -> list[dict[str, Any]]:
+) -> _Rows:
     """Extract and provenance-stamp ``type == "compaction"`` items from a completed Responses object."""
-    status = str(getattr(final_response, "status", "") or "").strip().lower()
-    if status != "completed":
-        return []
     output = getattr(final_response, "output", None)
-    if not isinstance(output, list) or not output:
+    if str(getattr(final_response, "status", "") or "").strip().lower() != "completed" or not (
+            isinstance(output, list) and output):
         return []
     from agent.codex_responses_adapter import _normalize_codex_response
     from session_rules.checkpoints import is_usable_checkpoint
@@ -734,15 +684,13 @@ def _extract_compaction_items(
     normalized_msg, _ = _normalize_codex_response(
         final_response, issuer_kind=issuer_kind, issuer_model=issuer_model, recover_leaked_tool_call=False,
     )
-    raw_items = normalized_msg.codex_reasoning_items
-    if not isinstance(raw_items, list):
-        return []
-    return [item for item in raw_items if is_usable_checkpoint(item)]
+    items = normalized_msg.codex_reasoning_items
+    return [item for item in items if is_usable_checkpoint(item)] if isinstance(items, list) else []
 
 
 def _build_compacted_messages(
-    messages: list[dict[str, Any]], compaction_items: list[dict[str, Any]], carrier: Optional[int] = None,
-) -> list[dict[str, Any]]:
+    messages: _Rows, compaction_items: _Rows, carrier: Optional[int] = None,
+) -> _Rows:
     """Preserve plaintext history and attach the new checkpoint to the newest assistant row, or to the one at
     index *carrier* when the checkpoint covers the rows before it."""
     from agent.compaction.context_compressor import (
@@ -750,45 +698,61 @@ def _build_compacted_messages(
         _last_assistant_index,
         drop_shadowed_checkpoints,
     )
-    from session_rules.checkpoints import is_compaction_item as _is_compaction_item
+    from session_rules.checkpoints import is_compaction_item
 
     compacted = [_fresh_compaction_message_copy(m) if isinstance(m, dict) else m for m in messages]
-    carrier_idx = _last_assistant_index(compacted) if carrier is None else carrier
-    if carrier_idx >= 0:
-        existing = compacted[carrier_idx].get("codex_reasoning_items")
-        kept_non_cp = [
-            item for item in (existing if isinstance(existing, list) else [])
-            if not _is_compaction_item(item)
-        ]
-        compacted[carrier_idx]["codex_reasoning_items"] = list(compaction_items) + kept_non_cp
-    else:
-        compacted.append({
-            "role": "assistant",
-            "content": NATIVE_COMPACTION_CHECKPOINT_NOTICE,
-            "codex_reasoning_items": list(compaction_items),
-        })
+    at = _last_assistant_index(compacted) if carrier is None else carrier
+    if at < 0:
+        compacted.append({"role": "assistant", "content": NATIVE_COMPACTION_CHECKPOINT_NOTICE})
+    row = compacted[at]
+    existing = row.get("codex_reasoning_items")
+    row["codex_reasoning_items"] = list(compaction_items) + [
+        item for item in (existing if isinstance(existing, list) else []) if not is_compaction_item(item)]
     drop_shadowed_checkpoints(compacted)
     return compacted
 
 
+def _trigger_request(
+    agent: Any, route: _NativeRoute, messages: _Rows, system_message: Optional[str],
+) -> dict[str, Any]:
+    """A normal turn's request over *messages*, asking for a checkpoint instead of a reply."""
+    from agent.memory_context import mark_stored_recall_spans
+    from agent.turn_context import effective_system_prompt
+    from agent.turn_surface_tools import request_tools
+
+    # The instructions of a normal turn: they key the prompt cache.
+    sys_prompt = effective_system_prompt(agent, agent._cached_system_prompt or system_message)
+    # Stored rows handed in: the recall each owns is derived from its own provenance, never read off the row.
+    api_messages = ([{"role": "system", "content": sys_prompt}] if sys_prompt else []) + \
+        mark_stored_recall_spans(list(messages), fresh=True)
+    kwargs = agent._get_transport().build_kwargs(
+        model=agent.model,
+        messages=agent._prepare_messages_for_non_vision_model(api_messages),
+        tools=request_tools(agent, agent.tools),
+        reasoning_config={"enabled": True, "effort": "low"},
+        session_id=agent.session_id,
+        cache_scope_id=agent._prompt_cache_scope or agent.session_id,
+        base_url=agent.base_url,
+        timeout=agent._resolved_api_call_timeout(),
+        provider=agent.provider,
+        is_codex_backend=route.is_codex_backend,
+        is_xai_responses=route.is_xai_responses,
+        replay_encrypted_reasoning=True,
+        context_management=route.context_management,
+    )
+    kwargs.pop("context_management", None)
+    kwargs["input"] = [*(kwargs.get("input") or []), {"type": "compaction_trigger"}]
+    return kwargs
+
+
 def try_native_manual_compaction(
-    agent: Any,
-    messages: list[dict[str, Any]],
-    *,
-    system_message: Optional[str],
-    force: bool,
-    focus_topic: Optional[str],
-    check_stale: Optional[Callable[[Any], None]] = None,
-) -> Optional[list[dict[str, Any]]]:
+    agent: Any, messages: _Rows, *, system_message: Optional[str], force: bool,
+    focus_topic: Optional[str], check_stale: Optional[Callable[[Any], None]] = None,
+) -> Optional[_Rows]:
     """Attempt compaction via Responses ``compaction_trigger``; returns checkpointed
-    messages or ``None`` to fall back to the local summarizer."""
+    messages or ``None`` to fall back to the local summarizer. A cancellation (a ``BaseException``) propagates."""
     if not messages:
         return None
-
-    # Keep heavy runtime imports lazy so importing conversation_compression never pulls
-    # Codex/memory/transport modules into minimal bootstrap/updater environments.
-    from agent.auxiliary_client import AuxiliaryExplicitCancellation
-
     try:
         route = _resolve_native_manual_route(agent, force=force, focus_topic=focus_topic)
         if route is None:
@@ -796,49 +760,12 @@ def try_native_manual_compaction(
         ready = _attach_ready_checkpoint(agent, messages)
         if ready is not None:
             return _native_success(agent, ready, "prepared ahead", check_stale)
-
-        is_codex_backend, is_xai_responses, _endpoint, context_management = route
-        from agent.memory_context import mark_stored_recall_spans
-        from agent.turn_context import effective_system_prompt
-        from agent.turn_surface_tools import request_tools
-
-        # The instructions of a normal turn: they key the prompt cache.
-        sys_prompt = effective_system_prompt(agent, agent._cached_system_prompt or system_message)
-        # Stored rows handed in: the recall each owns is derived from its own provenance, never read off the row.
-        api_messages = ([{"role": "system", "content": sys_prompt}] if sys_prompt else []) + \
-            mark_stored_recall_spans(list(messages), fresh=True)
-        api_messages = agent._prepare_messages_for_non_vision_model(api_messages)
-        transport = agent._get_transport()
-        timeout = agent._resolved_api_call_timeout()
-        cache_scope_id = agent._prompt_cache_scope or agent.session_id
-
-        resp_kwargs = transport.build_kwargs(
-            model=agent.model,
-            messages=api_messages,
-            tools=request_tools(agent, agent.tools),
-            reasoning_config={"enabled": True, "effort": "low"},
-            session_id=agent.session_id,
-            cache_scope_id=cache_scope_id,
-            base_url=agent.base_url,
-            timeout=timeout,
-            provider=agent.provider,
-            is_codex_backend=is_codex_backend,
-            is_xai_responses=is_xai_responses,
-            replay_encrypted_reasoning=True,
-            context_management=context_management,
-        )
-        resp_kwargs.pop("context_management", None)
-        input_items = list(resp_kwargs.get("input") or [])
-        input_items.append({"type": "compaction_trigger"})
-        resp_kwargs["input"] = input_items
-
-        compaction_items = _checkpoint_request(agent, route, resp_kwargs, len(messages)).send()
-        if not compaction_items:
+        request = _trigger_request(agent, route, messages, system_message)
+        items = _checkpoint_request(agent, route, request, len(messages)).send()
+        if not items:
             return None
         return _native_success(
-            agent, _build_compacted_messages(messages, compaction_items), "via compaction_trigger", check_stale)
-    except AuxiliaryExplicitCancellation:
-        raise
+            agent, _build_compacted_messages(messages, items), "via compaction_trigger", check_stale)
     except Exception as exc:
         logger.warning(
             "Native compaction via compaction_trigger failed (%s: %s); falling back to local summarizer",
@@ -848,8 +775,8 @@ def try_native_manual_compaction(
 
 
 def _native_success(
-    agent: Any, compacted: list[dict[str, Any]], how: str, check_stale: Optional[Callable[[Any], None]],
-) -> list[dict[str, Any]]:
+    agent: Any, compacted: _Rows, how: str, check_stale: Optional[Callable[[Any], None]],
+) -> _Rows:
     """Leave the compressor as a successful compaction does, waiting for the next real token count."""
     compressor = agent.context_compressor
     if callable(check_stale):
@@ -865,7 +792,30 @@ def _native_success(
     return compacted
 
 
-@dataclass(frozen=True)
+@contextlib.contextmanager
+def _closed_on_cancel(guard: Any) -> Iterator[None]:
+    """Close *guard*'s stream from a watcher thread as soon as the host cancels."""
+    from agent.memory_provider import spawn_context_thread
+
+    done = threading.Event()
+
+    def watch() -> None:
+        while not done.wait(0.05):
+            if guard.cancel_requested():
+                guard.close_attempt_stream("cancelled native compaction stream close failed")
+                return
+
+    watcher = spawn_context_thread(watch, name="native-manual-compaction-cancel", daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        done.set()
+        guard.finish()
+        watcher.join(timeout=0.5)
+
+
+@dataclass(frozen=True, slots=True)
 class CheckpointRequest:
     """One ``compaction_trigger`` request, self-contained: a background pass holds no agent."""
 
@@ -876,89 +826,79 @@ class CheckpointRequest:
     timeout: Optional[float]
     covered: int  # how many of the chat's rows, from the first, the request carries
 
-    def send(self) -> Optional[list[dict[str, Any]]]:
+    def send(self) -> Optional[_Rows]:
         """The stamped checkpoint items, or None when the server returned none. Honours this thread's auxiliary
         cancel source and progress hook; raises ``AuxiliaryExplicitCancellation`` once cancelled."""
-        from agent.auxiliary_client import AuxiliaryExplicitCancellation, _close_quietly, _CodexStreamGuard
-        from agent.codex_runtime import _consume_codex_event_stream
-        from agent.memory_provider import spawn_context_thread
-        from agent.sdk_transform_bypass import bypass_sdk_request_transform
+        from agent.auxiliary_client import AuxiliaryExplicitCancellation, _CodexStreamGuard
+        from agent.usage_pricing import normalize_usage
 
         # Pass client=None so a timeout closes only this attempt's stream, never the chat's client.
         guard = _CodexStreamGuard(None, self.timeout)
         if guard.cancel_requested():
             raise AuxiliaryExplicitCancellation()
-        done = threading.Event()
-
-        def _watch_cancel() -> None:
-            while not done.wait(0.05):
-                if guard.cancel_requested():
-                    guard.close_attempt_stream("cancelled native compaction stream close failed")
-                    return
-
-        watcher = spawn_context_thread(_watch_cancel, name="native-manual-compaction-cancel", daemon=True)
-        watcher.start()
-        saw_completed = False
-
-        def _on_event(ev: Any) -> None:
-            nonlocal saw_completed
-            ev_type = getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else None)
-            saw_completed = saw_completed or ev_type == "response.completed"
-            guard.on_event(ev)
-
-        try:
-            guard.start()
-            event_stream = self.client.responses.create(**bypass_sdk_request_transform({**self.kwargs, "stream": True}))
-            guard.adopt_stream(event_stream)
-            if guard.cancel_requested():
-                guard.close_attempt_stream("late cancelled native compaction stream close failed")
-                raise AuxiliaryExplicitCancellation()
+        with _closed_on_cancel(guard):
             try:
-                if hasattr(event_stream, "output"):
-                    final_response, usage, saw_completed = event_stream, None, True
-                else:
-                    final_response = _consume_codex_event_stream(
-                        event_stream, model=str(self.issuer_model or self.kwargs.get("model") or ""), on_event=_on_event,
-                    )
-                    usage = final_response.usage
-            finally:
-                guard.release_stream(event_stream)
-                _close_quietly(event_stream, "native compaction stream close failed")
-            if guard.cancel_requested():
-                raise AuxiliaryExplicitCancellation()
-        except Exception as exc:
-            if guard.cancel_requested():
-                raise AuxiliaryExplicitCancellation() from exc
-            raise
-        finally:
-            done.set()
-            guard.finish()
-            watcher.join(timeout=0.5)
-        if not saw_completed:
+                completed, response, usage = self._receive(guard)
+            except Exception as exc:
+                if guard.cancel_requested():
+                    raise AuxiliaryExplicitCancellation() from exc
+                raise
+        if not completed:
             logger.warning("Native compaction stream ended before response.completed")
             return None
-        items = _extract_compaction_items(final_response, issuer_kind=self.issuer_kind, issuer_model=self.issuer_model)
+        items = _extract_compaction_items(response, issuer_kind=self.issuer_kind, issuer_model=self.issuer_model)
         if not items:
             logger.warning("Native compaction via compaction_trigger returned no checkpoint item")
             return None
-        from agent.usage_pricing import normalize_usage
-
         tokens = normalize_usage(usage, api_mode="codex_responses")
         logger.info("Native compaction checkpoint: in=%d cached=%d out=%d", tokens.prompt_tokens,
                     tokens.cache_read_tokens, tokens.output_tokens)
         return items
 
+    def _receive(self, guard: Any) -> tuple[bool, Any, Any]:
+        """``(completed, response, usage)`` of the request, streamed under *guard*."""
+        from agent.auxiliary_client import AuxiliaryExplicitCancellation, _close_quietly
+        from agent.codex_runtime import _consume_codex_event_stream
+        from agent.sdk_transform_bypass import bypass_sdk_request_transform
 
-def _checkpoint_request(agent: Any, route: tuple[bool, bool, Any, list], kwargs: dict[str, Any], covered: int) -> CheckpointRequest:
+        completed = False
+
+        def on_event(ev: Any) -> None:
+            nonlocal completed
+            ev_type = getattr(ev, "type", None) or (ev.get("type") if isinstance(ev, dict) else None)
+            completed = completed or ev_type == "response.completed"
+            guard.on_event(ev)
+
+        guard.start()
+        stream = self.client.responses.create(**bypass_sdk_request_transform({**self.kwargs, "stream": True}))
+        guard.adopt_stream(stream)
+        if guard.cancel_requested():
+            guard.close_attempt_stream("late cancelled native compaction stream close failed")
+            raise AuxiliaryExplicitCancellation()
+        try:
+            if hasattr(stream, "output"):  # the whole response instead of a stream
+                completed, response, usage = True, stream, None
+            else:
+                model = str(self.issuer_model or self.kwargs.get("model") or "")
+                response = _consume_codex_event_stream(stream, model=model, on_event=on_event)
+                usage = response.usage
+        finally:
+            guard.release_stream(stream)
+            _close_quietly(stream, "native compaction stream close failed")
+        if guard.cancel_requested():
+            raise AuxiliaryExplicitCancellation()
+        return completed, response, usage
+
+
+def _checkpoint_request(agent: Any, route: _NativeRoute, kwargs: dict[str, Any], covered: int) -> CheckpointRequest:
     from agent.codex_responses_adapter import _classify_responses_issuer, _wire_model_identity
 
-    is_codex_backend, is_xai_responses, endpoint, _ = route
     timeout = agent._resolved_api_call_timeout()
     return CheckpointRequest(
         client=agent.client, kwargs=kwargs, covered=covered,
         issuer_kind=_classify_responses_issuer(
-            is_xai_responses=is_xai_responses, is_codex_backend=is_codex_backend, base_url=agent.base_url,
-            endpoint=endpoint,
+            is_xai_responses=route.is_xai_responses, is_codex_backend=route.is_codex_backend, base_url=agent.base_url,
+            endpoint=route.endpoint,
         ),
         issuer_model=_wire_model_identity(kwargs.get("model") or agent.model),
         timeout=float(timeout) if isinstance(timeout, (int, float)) and timeout > 0 else None,
@@ -975,7 +915,7 @@ def checkpoint_route(agent: Any) -> str:
     return hashlib.blake2b(json.dumps(facts, default=str).encode(), digest_size=16).hexdigest()
 
 
-def _open_tool_call(messages: list[dict[str, Any]]) -> bool:
+def _open_tool_call(messages: _Rows) -> bool:
     """The last assistant row that calls tools still waits for one of its results."""
     answered: set[Any] = set()
     for msg in reversed(messages):
@@ -987,7 +927,7 @@ def _open_tool_call(messages: list[dict[str, Any]]) -> bool:
 
 
 def checkpoint_ahead(
-    agent: Any, messages: list[dict[str, Any]], sent: Optional[tuple[dict[str, Any], int]],
+    agent: Any, messages: _Rows, sent: Optional[tuple[dict[str, Any], int]],
 ) -> Optional[CheckpointRequest]:
     """The chat's last request, as sent, asking for a checkpoint instead of a reply; None when *sent* is not the
     request the newest assistant row answered or this route takes none. That row and its open tool calls stay
@@ -1010,7 +950,7 @@ def checkpoint_ahead(
     return _checkpoint_request(agent, route, request, covered)
 
 
-def _attach_ready_checkpoint(agent: Any, messages: list[dict[str, Any]]) -> Optional[list[dict[str, Any]]]:
+def _attach_ready_checkpoint(agent: Any, messages: _Rows) -> Optional[_Rows]:
     """*messages* with the checkpoint prepared ahead (or the one still being written, once it lands) on the row
     it was asked for, or None: nothing fits, the server compacted later rows meanwhile, or the rows since it
     would by themselves fill the prompt to the trigger again."""
@@ -1040,26 +980,18 @@ def _attach_ready_checkpoint(agent: Any, messages: list[dict[str, Any]]) -> Opti
 
 
 def wrap_compress_with_native_manual(
-    agent: Any,
-    compress_fn: Callable[..., Any],
-    *,
-    system_message: Optional[str],
-    force: bool,
-    focus_topic: Optional[str],
-    check_stale: Optional[Callable[[Any], None]] = None,
+    agent: Any, compress_fn: Callable[..., Any], *, system_message: Optional[str], force: bool,
+    focus_topic: Optional[str], check_stale: Optional[Callable[[Any], None]] = None,
 ) -> Callable[..., Any]:
     """Wrap ``compress_fn`` so native ``compaction_trigger`` runs first inside ``_run_summary_dispatch``."""
     if (focus_topic or "").strip():
         return compress_fn
 
-    def _dispatch(msgs: list[dict[str, Any]], **kw: Any) -> Any:
+    def _dispatch(msgs: _Rows, **kw: Any) -> Any:
         compacted = try_native_manual_compaction(
-            agent, msgs, system_message=system_message, force=force, focus_topic=focus_topic,
-            check_stale=check_stale,
+            agent, msgs, system_message=system_message, force=force, focus_topic=focus_topic, check_stale=check_stale,
         )
-        if compacted is not None:
-            return compacted
-        return compress_fn(msgs, **kw)
+        return compacted if compacted is not None else compress_fn(msgs, **kw)
 
     return _dispatch
 
@@ -1089,9 +1021,8 @@ def _codex_compaction_cooldown_remaining(agent: Any) -> float:
 
 
 def _record_codex_compaction_failure(agent: Any, error: str) -> None:
-    """Arm the shared compression-failure cooldown after a failed codex compaction.
-    The codex path returns the transcript unchanged, so without a cooldown the still-over-threshold session
-    would retry every turn."""
+    """Arm the shared compression-failure cooldown after a failed codex compaction: the transcript is returned
+    unchanged, so without it the still-over-threshold session would retry every turn."""
     from agent.compaction.context_compressor import _SUMMARY_FAILURE_COOLDOWN_SECONDS
     from agent.compaction.conversation_compression import _swallow
     from agent.compaction.protocols import CooldownEngine
@@ -1102,6 +1033,68 @@ def _record_codex_compaction_failure(agent: Any, error: str) -> None:
         compressor._record_compression_failure_cooldown(_SUMMARY_FAILURE_COOLDOWN_SECONDS, error)
 
 
+@dataclass(frozen=True, slots=True)
+class _CodexSkip:
+    """Why Codex is not asked to compact, and how the attempt is recorded."""
+
+    reason: str
+    status: str
+    failure_class: str
+
+
+def _codex_compaction_skip(agent: Any, session: Any, *, force: bool) -> Optional[_CodexSkip]:
+    from agent.compaction.route_plan import codex_app_server_mode
+
+    if not force:
+        mode = codex_app_server_mode(agent.codex_app_server_auto_compaction)
+        if mode != "hermes":
+            return _CodexSkip(f"mode={mode} force=false", "skipped", f"codex_auto_{mode}")
+        # Automatic entrypoints honor the compressor-owned cooldown: a recent compaction
+        # failed, and retrying every turn is what thrashes.
+        remaining = _codex_compaction_cooldown_remaining(agent)
+        if remaining > 0:
+            return _CodexSkip(f"failure cooldown active for {remaining:.0f}s", "blocked", "blocked:cooldown")
+    if session is None:
+        return _CodexSkip("no active codex thread", "skipped", "codex_no_thread")
+    return None
+
+
+def _book_codex_compaction(agent: Any, result: Any, messages: list, approx_tokens: Optional[int]) -> None:
+    from agent.codex_runtime import _record_codex_app_server_compaction, _record_codex_app_server_usage
+    from agent.context_engine import ContextEngine  # the pre-package flat module defines it too
+
+    _record_codex_app_server_compaction(agent, result, approx_tokens=approx_tokens, force=True)
+    # A compact-only turn sampled no request on the compacted thread: its reading is the old history's
+    # price or codex's post-install estimate (inputTokens=0). Account it, but leave the verdict to the
+    # next real turn; only a ContextEngine declares update_from_response.
+    if isinstance(agent.context_compressor, ContextEngine):
+        _record_codex_app_server_usage(agent, result, messages=messages, adjudicate=False)
+
+
+def _codex_compaction_failed(result: TurnResult) -> bool:
+    return bool(result.interrupted or result.error)
+
+
+def _compact_owned_codex_thread(agent: Any, session: Any, heartbeat: Any) -> Optional[TurnResult]:
+    """Compact *session* while still owned by *agent*, or return None on detach/swap."""
+    from agent.codex_runtime import _close_codex_session
+    try:
+        result = session.compact_thread() if agent._codex_session is session else None
+    except BaseException:
+        heartbeat.stop("context compression failed")
+        raise
+    if result is None or agent._codex_session is not session:
+        heartbeat.stop("context compression cancelled")
+        return None
+    heartbeat.stop("context compression failed" if _codex_compaction_failed(result) else "context compression completed")
+    # stop() joins the heartbeat and persists activity; teardown can replace the session during either.
+    if agent._codex_session is not session:
+        return None
+    if result.should_retire:
+        _close_codex_session(agent)
+    return result
+
+
 def _compress_context_via_codex_app_server(
     agent: Any, messages: list, system_message: Optional[str], *, approx_tokens: Optional[int] = None,
     task_id: str = "default", force: bool = False, started_at: float, attempt_seed: dict[str, Any],
@@ -1110,7 +1103,6 @@ def _compress_context_via_codex_app_server(
     Rewriting the local transcript would not shrink the Codex thread, so Codex compacts its own thread and
     Hermes' transcript is left unchanged. Every exit, raising ones included, logs one attempt record."""
     from agent.compaction.ui.telemetry import _emit_bypassed_attempt_telemetry
-    from agent.context_engine import ContextEngine  # the pre-package flat module defines it too
     from agent.compaction.conversation_compression import (
         COMPACTION_STATUS, _emit_compaction_done, _existing_system_prompt, _swallow,
     )
@@ -1124,75 +1116,47 @@ def _compress_context_via_codex_app_server(
             route="codex_app_server", method=method, attempt_seed=attempt_seed,
         )
 
-    _sid = agent.session_id or "none"
-    _tokens = f"{approx_tokens:,}" if approx_tokens else "unknown"
-    from agent.compaction.route_plan import codex_app_server_mode
-
-    auto_mode = codex_app_server_mode(agent.codex_app_server_auto_compaction)
-    skip_reason: Optional[str] = None
-    skip_status, skip_class = "", None
-    if not force and auto_mode != "hermes":
-        skip_reason, skip_status, skip_class = f"mode={auto_mode} force=false", "skipped", f"codex_auto_{auto_mode}"
-    elif not force:
-        # Automatic entrypoints honor the compressor-owned cooldown: a recent compaction
-        # failed, and retrying every turn is what thrashes.
-        _cooldown_remaining = _codex_compaction_cooldown_remaining(agent)
-        if _cooldown_remaining > 0:
-            skip_reason = f"failure cooldown active for {_cooldown_remaining:.0f}s"
-            skip_status, skip_class = "blocked", "blocked:cooldown"
-    codex_session = agent._codex_session
-    if skip_reason is None and codex_session is None:
-        skip_reason, skip_status, skip_class = "no active codex thread", "skipped", "codex_no_thread"
-    if skip_reason is not None or codex_session is None:
-        _codex_logger.info(
-            "codex app-server compaction skipped: %s (session=%s messages=%d tokens=~%s)", skip_reason, _sid,
-            len(messages), _tokens,
-        )
-        _record(skip_status, skip_class)
+    sid, tokens = agent.session_id or "none", f"{approx_tokens:,}" if approx_tokens else "unknown"
+    session = agent._codex_session  # read once: only this session may take the request or own its result
+    skip = _codex_compaction_skip(agent, session, force=force)
+    if skip is not None:
+        _codex_logger.info("codex app-server compaction skipped: %s (session=%s messages=%d tokens=~%s)", skip.reason,
+                           sid, len(messages), tokens)
+        _record(skip.status, skip.failure_class)
         return messages, _existing_system_prompt(agent, system_message)
-    _codex_logger.info("codex app-server compaction started: session=%s messages=%d tokens=~%s", _sid, len(messages), _tokens)
+    _codex_logger.info("codex app-server compaction started: session=%s messages=%d tokens=~%s", sid, len(messages),
+                       tokens)
     with contextlib.suppress(Exception):
         agent._emit_status(COMPACTION_STATUS)
-    _activity_heartbeat = _CompressionActivityHeartbeat(
+    heartbeat = _CompressionActivityHeartbeat(
         agent, emit_client_status=True,
         persist_activity=compaction_persists_session_activity(agent, attempt_seed.get("trigger_source")),
     ).start()
     try:
-        result = codex_session.compact_thread()
+        result = _compact_owned_codex_thread(agent, session, heartbeat)
     except BaseException as exc:
-        _activity_heartbeat.stop("context compression failed")
         # Same class shape as the Hermes route's raising exits; the caller still gets the original error.
         _record("aborted", f"exception:{type(exc).__name__}")
         raise
-    failed = bool(result.interrupted or result.error)
-    _activity_heartbeat.stop("context compression failed" if failed else "context compression completed")
-    if result.should_retire:
-        from agent.codex_runtime import _close_codex_session
-        _close_codex_session(agent)
+    if result is None:
+        _codex_logger.info("codex app-server compaction dropped: the codex session was closed or replaced (session=%s)",
+                           sid)
+        _record("aborted", "codex_session_changed")
+        return messages, _existing_system_prompt(agent, system_message)
+    failed = _codex_compaction_failed(result)
     if failed:
         with contextlib.suppress(Exception):
             agent._emit_warning(f"⚠ Codex app-server compaction failed: {result.error}")
-        # The transcript is returned unchanged, so the session is still over
-        # threshold. Without a brake the next turn retries immediately.
         _record_codex_compaction_failure(agent, str(result.error or "compaction interrupted"))
         _record("failed", "codex_compaction_failed")
         return messages, _existing_system_prompt(agent, system_message)
     with _swallow('codex compaction bookkeeping failed', exc_info=True):
-        from agent.codex_runtime import _record_codex_app_server_compaction, _record_codex_app_server_usage
-        _record_codex_app_server_compaction(agent, result, approx_tokens=approx_tokens, force=True)
-        # A compact-only turn sampled no request on the compacted thread: its reading is the old history's
-        # price or codex's post-install estimate (inputTokens=0). Account it, but leave the verdict to the
-        # next real turn; only a ContextEngine declares update_from_response.
-        if isinstance(agent.context_compressor, ContextEngine):
-            _record_codex_app_server_usage(agent, result, messages=messages, adjudicate=False)
+        _book_codex_compaction(agent, result, messages, approx_tokens)
     _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent)
-    _codex_logger.info(
-        "codex app-server compaction done: session=%s thread=%s turn=%s", _sid,
-        result.thread_id or "", result.turn_id or "",
-    )
+    _codex_logger.info("codex app-server compaction done: session=%s thread=%s turn=%s", sid, result.thread_id or "",
+                       result.turn_id or "")
     existing_prompt = _existing_system_prompt(agent, system_message)
     _record("committed", None, method="provider")
-    # Terminal edge only on success — failure/interrupt paths above return
-    # without it, matching the main compress_context() gating.
+    # Terminal edge only on success, matching the main compress_context() gating.
     _emit_compaction_done(agent)
     return messages, existing_prompt

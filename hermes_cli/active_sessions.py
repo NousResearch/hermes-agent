@@ -187,6 +187,10 @@ def lease_holder_facts(entry: dict[str, Any]) -> dict[str, Any]:
     return facts
 
 
+# Chats this process shows although another terminal holds them: the user chose that at ``hermes -c``.
+shared_session_ids: set[str] = set()
+
+
 def session_already_owned_message(session_id: str, entry: dict[str, Any]) -> str:
     """Refusal text for a session another live process holds.
 

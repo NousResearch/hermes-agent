@@ -13,6 +13,7 @@ import { $sessions } from '@/store/session'
 import { makeSessionInfo } from '@/test/session-info'
 
 import type { PortalSidebar } from './portal/portal-sidebar'
+import * as botChatRow from './simplified-bot-chat-row'
 import { useAgentSidebar } from './use-agent-sidebar'
 
 afterEach(() => {
@@ -62,4 +63,42 @@ it.each([
 
   expect(result.current.rows.map(row => [row.connection_id, row.id])).toEqual([['local', 'moved']])
   expect([...result.current.shared.ambiguousIds]).toEqual([])
+})
+
+it('opens the Bot Chat of the agent whose text a search found, not as an ordinary chat (#175123)', async () => {
+  $connectionsRegistry.set(null)
+  $fleetRoster.set(null)
+  $sessions.set([])
+  $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+  $profiles.set([
+    { name: 'default', is_default: true },
+    { name: 'research', is_default: false }
+  ] as typeof $profiles.value)
+  vi.spyOn(apiClient, 'hermesApi').mockImplementation(async request => ({
+    results: String(request.path).includes('profile=research')
+      ? [{ profile: 'research', session_id: 'research-bot', snippet: 'quokka', title: 'Bot Chat' }]
+      : []
+  }) as never)
+  const open = vi.spyOn(botChatRow, 'openAgentBotChat').mockReturnValueOnce(true).mockReturnValueOnce(false)
+  const onResumeSession = vi.fn()
+
+  const { result } = renderHook(
+    () =>
+      useAgentSidebar({ onLoadMoreSessions: () => {}, onResumeSession } as unknown as ComponentProps<
+        typeof PortalSidebar
+      >),
+    { wrapper: ({ children }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider> }
+  )
+  expect(result.current.rows).toEqual([])
+  act(() => result.current.setQuery('quokka'))
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['research-bot']))
+
+  const [row] = result.current.rows
+  act(() => result.current.shared.onResumeSession(row.id, row))
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ profile: 'research' }))
+  expect(onResumeSession).not.toHaveBeenCalled()
+
+  // Bot Mode is off: the chat itself still opens.
+  act(() => result.current.shared.onResumeSession(row.id, row))
+  expect(onResumeSession).toHaveBeenCalledWith('research-bot', row)
 })

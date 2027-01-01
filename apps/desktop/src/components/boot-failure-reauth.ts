@@ -101,6 +101,7 @@ function isGatewaySocketFailure(raw: string): boolean {
 interface SshFailureCopy {
   sshErrAuth?: string
   sshErrHostKey?: string
+  sshErrInteractiveAuth?: string
   sshErrNotInstalled?: string
   sshErrPlatform?: string
   sshErrTimeout?: string
@@ -112,6 +113,7 @@ interface SshFailureCopy {
 // First match wins: the more specific SSH causes come before the generic timeout/update/reach shapes.
 const SSH_FAILURE_COPY: readonly [readonly string[], keyof SshFailureCopy][] = [
   [['host key'], 'sshErrHostKey'],
+  [['tailscale ssh requires an interactive browser check'], 'sshErrInteractiveAuth'],
   [['auth'], 'sshErrAuth'],
   [['not installed', 'not found'], 'sshErrNotInstalled'],
   [['unsupported'], 'sshErrPlatform'],

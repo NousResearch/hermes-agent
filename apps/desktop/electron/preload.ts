@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 
 import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
 
+import type { AppQuestionEvent } from './app-question'
 import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
 import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
@@ -137,6 +138,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getProfileRoutes: (profiles, connectionId) =>
     ipcRenderer.invoke('hermes:plugin-profile-routes', profiles, connectionId),
   relayOwnerId: () => ipcRenderer.invoke('hermes:relay-owner-id'),
+  startSshGateway: (connectionId: string) => ipcRenderer.invoke('hermes:ssh-gateway:start', connectionId),
   revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
     ipcRenderer.invoke('hermes:connection:revalidate', opts),
   getGatewayWsUrl: (profile, options) =>
@@ -477,7 +479,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // would otherwise log with a stack), each its own variant, never by shape.
   api: request => ipcRenderer.invoke('hermes:api', request).then(unwrapCloudSignInIpc),
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
+  notifySeen: sessionId => ipcRenderer.invoke('hermes:notify:seen', sessionId),
   notifySupported: () => ipcRenderer.invoke('hermes:notify:supported'),
+  doNotDisturb: process.platform === 'linux' ? () => ipcRenderer.invoke('hermes:do-not-disturb') : undefined,
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
   gatewayConnected: () => ipcRenderer.send('hermes:gateway:connected'),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),
@@ -513,6 +517,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   capturePreview: payload => ipcRenderer.invoke('hermes:capturePreview', payload),
   savePastedText: text => ipcRenderer.invoke('hermes:savePastedText', { text }),
   saveClipboardImage: () => ipcRenderer.invoke('hermes:saveClipboardImage'),
+  clipboardHoldsPathlessFile: () => ipcRenderer.invoke('hermes:clipboardHoldsPathlessFile'),
   getPathForFile: file => {
     try {
       return webUtils.getPathForFile(file) || ''
@@ -526,6 +531,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   watchDirectory: dir => ipcRenderer.invoke('hermes:watchDirectory', dir),
   stopPreviewFileWatch: id => ipcRenderer.invoke('hermes:stopPreviewFileWatch', id),
   setActiveWork: payload => ipcRenderer.send('hermes:active-work', payload),
+  onAppQuestion: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, question: AppQuestionEvent) => callback(question)
+    ipcRenderer.on('hermes:app-question', listener)
+
+    return () => ipcRenderer.removeListener('hermes:app-question', listener)
+  },
+  replyToAppQuestion: (id, reply) => ipcRenderer.send('hermes:app-question:reply', id, reply),
   scheduleStreamWorkWake: (token, delayMs) => ipcRenderer.send('hermes:stream-work-wake', { token, delayMs }),
   onStreamWorkWake: callback => {
     const listener = (_event, token) => callback(token)

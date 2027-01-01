@@ -135,13 +135,13 @@ class StatusOutputMixin:
     def _emit_startup_warning(self, message: str) -> None:
         """A warning raised during ``__init__`` that the user must see (e.g. a memory provider that
         could not be recovered). The CLI prints it; a CLI session the gateway hosts (``hermes chat``) has
-        no viewer sink until its first turn wires one, so the line waits for that turn. Other drivers get
+        no viewer sink outside a turn, so a line raised then waits for the next one. Other drivers get
         a sticky warn ``AgentNotice``: Desktop renders notices but no warn-kind ``status.update``, and the
         messaging gateway wires its callbacks per turn, after init, so a notice raised before then waits
         for :meth:`_replay_startup_warnings` on the first turn."""
         message = message.strip()
         if (getattr(self, "platform", None) or "cli") == "cli":
-            if getattr(self, "_gateway_session_key", None):
+            if getattr(self, "_gateway_session_key", None) and getattr(self, "_print_fn", None) is None:
                 self._pending_startup_prints = [*getattr(self, "_pending_startup_prints", ()), message]
                 return
             self._emit_warning(message)

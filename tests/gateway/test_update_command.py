@@ -62,35 +62,92 @@ class TestHandleUpdateCommand:
         assert "Not a git repository" in result
 
 
-    @pytest.mark.asyncio
-    async def test_resolve_hermes_bin_module_argv(self):
-        """_resolve_hermes_bin uses the running interpreter's module argv when hermes_cli is
-        importable, even when PATH also offers a ``hermes`` binary (#111569: a PATH-first
-        lookup would re-exec an attacker-planted executable on /update and /restart)."""
+    def test_resolve_hermes_bin_module_argv(self):
+        """The running module wins over a PATH shadow, and remains usable by restart planning."""
         import sys
+
+        import gateway.run as gateway_run
+        from gateway.restart_launch import windows_restart_plan
         from gateway.run import _resolve_hermes_bin
+        from gateway.slash_commands import _resolve_update_command, _windows_update_argv
+        from hermes_cli._launchers import runtime_command
 
-        fake_spec = MagicMock()
-        with patch("shutil.which", return_value="/tmp/attacker/hermes"), \
-             patch("importlib.util.find_spec", return_value=fake_spec):
+        root = Path(gateway_run.__file__).resolve().parents[1]
+        with patch("shutil.which", return_value="/tmp/attacker/hermes"):
             result = _resolve_hermes_bin()
+            update = _resolve_update_command()
 
+        assert update == runtime_command(root)
+        assert _windows_update_argv(update, "out", "exit")[5:] == [*update, "update", "--gateway"]
         assert result == [sys.executable, "-m", "hermes_cli.main"]
+        plan = windows_restart_plan(result, project_root=str(root))
+        assert plan is not None
+        assert list(plan.command) == runtime_command(Path(plan.project_root), python=plan.watcher_python)
+
+    def test_update_starts_hermes_from_foreign_cwd(self, tmp_path):
+        """The /update argv must carry the checkout onto ``sys.path`` itself.
+        Under the store runtime ``hermes_cli`` is importable in the gateway only through the
+        launcher's path entry, and a bare ``-m hermes_cli.main`` child died with
+        ``No module named 'hermes_cli'``. Run it from a foreign cwd with no PYTHONPATH."""
+        import subprocess
+
+        from gateway.slash_commands import _resolve_update_command
+
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        proc = subprocess.run(
+            [*_resolve_update_command(), "--version"],
+            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "No module named" not in proc.stderr
 
     @pytest.mark.asyncio
     async def test_resolve_hermes_bin_falls_back_to_path_then_none(self):
         """Without an importable hermes_cli the argv degrades to PATH, then to None — never a
         bare ``hermes`` string that a hostile PATH entry could shadow."""
+        import sys
         from gateway.run import _resolve_hermes_bin
+        from gateway.slash_commands import _resolve_update_command, _windows_update_argv
 
         with patch("shutil.which", return_value="/usr/local/bin/hermes"), \
              patch("importlib.util.find_spec", return_value=None):
             assert _resolve_hermes_bin() == ["/usr/local/bin/hermes"]
+            update = _resolve_update_command()
+            assert update == ["/usr/local/bin/hermes"]
+            assert _windows_update_argv(update, "out", "exit")[5:] == [
+                sys.executable, "-m", "hermes_cli.main", "update", "--gateway",
+            ]
 
         with patch("shutil.which", return_value=None), \
              patch("importlib.util.find_spec", side_effect=ImportError):
             assert _resolve_hermes_bin() is None
+            assert _resolve_update_command() is None
 
+
+    @pytest.mark.asyncio
+    @pytest.mark.platforms("windows")
+    async def test_windows_update_dispatch_uses_resolved_bootstrap(self, tmp_path):
+        import sys
+        from gateway.slash_commands import _resolve_update_command, _WINDOWS_UPDATE_HELPER
+
+        fake_root = tmp_path / "project"
+        (fake_root / ".git").mkdir(parents=True)
+        home = tmp_path / "home"
+        home.mkdir()
+        runner = _make_runner()
+        with patch("gateway.run._hermes_home", home), \
+             patch("gateway.slash_commands.project_root_str", return_value=str(fake_root)), \
+             patch("hermes_cli.config.detect_install_method", return_value="git"), \
+             patch("hermes_cli._subprocess_compat.popen_detached") as spawn, \
+             patch("hermes_cli._subprocess_compat.reap_in_background"), \
+             patch.object(runner, "_schedule_update_notification_watch"):
+            expected = _resolve_update_command()
+            await runner._handle_update_command(_make_event())
+        spawn.assert_called_once()
+        argv = spawn.call_args.args[0]
+        assert argv[:3] == [sys.executable, "-c", _WINDOWS_UPDATE_HELPER]
+        assert argv[5:] == [*expected, "update", "--gateway"]
+        assert expected[1:3] == ["-I", "-c"]
 
     @pytest.mark.asyncio
     async def test_writes_pending_marker(self, tmp_path):

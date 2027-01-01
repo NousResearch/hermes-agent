@@ -78,18 +78,6 @@ def _load_disk_catalog(cache_key: str) -> tuple[dict[str, dict[str, Any]], float
     return catalog, float(expires_at)
 
 
-def _disk_cache_keys() -> list[str]:
-    """Every key persisted in the disk cache, in insertion order. The in-memory
-    dict is empty after a restart, so a cold process must learn which keys the
-    previous process wrote from the file itself (#131240)."""
-    try:
-        with _disk_cache_path().open(encoding="utf-8") as handle:
-            payload = json.load(handle)
-    except (OSError, ValueError, TypeError):
-        return []
-    return list(payload) if isinstance(payload, dict) else []
-
-
 def _save_disk_catalog(
     cache_key: str,
     result: dict[str, dict[str, Any]],
@@ -797,28 +785,32 @@ def pricing_cache_scope(
     return ""
 
 
-def _cached_only_nous_pricing() -> dict[str, dict[str, str]]:
-    """The persisted Nous catalog for this profile's endpoint, without any I/O.
+def _active_nous_pricing_cache_key() -> str:
+    """The key the fetch writes for this profile's ACTIVE Nous credential, or ``""``.
 
-    The nous cache key is dynamic (base + credential fingerprint), and the map that
-    remembers it is process-local — after a backend restart a normal picker open
-    (``cached_only``) could not name the entry the previous process persisted (#131240).
-    Resolve the endpoint through ``pricing_cache_scope`` (config/persisted auth only,
-    never a fetch) and serve what the disk holds for that base — authenticated entries
-    newest-first, exactly ``peek_cached_pricing`` semantics — with the TTL enforced by
-    ``_cached_catalog`` so an expired org-policy allowlist never answers. The fetcher
-    may have keyed with the ``/v1`` suffix its caller passed, so both spellings match.
-    """
-    scope = pricing_cache_scope("nous")
-    if not scope:
-        return {}
-    roots = {scope.rstrip("/"), _strip_v1(scope.rstrip("/"))}
-    for key in reversed(_disk_cache_keys()):
-        if any(key == root or key.startswith(root + _PRICING_AUTH_KEY_PREFIX) for root in roots):
-            cached = _cached_catalog(key)
-            if cached:
-                return cached
-    return {}
+    Local state only (the auth store), never a token refresh: the cache-only path must not
+    start I/O. After a backend restart the process-local key map is cold, so this is how a
+    cold picker names the entry the previous process persisted under the same credential
+    (#131240). An exact match — a rotated-away credential's entry is never read, it stays
+    for the prewarm to replace under the new key."""
+    state: dict[str, Any] = {}
+    expires_at: float | None = None
+    try:
+        from hermes_cli.auth import _load_auth_store, _load_provider_state, _parse_iso_timestamp
+
+        state = _load_provider_state(_load_auth_store(), "nous") or {}
+        expires_at = _parse_iso_timestamp(state.get("agent_key_expires_at"))
+    except Exception:
+        state = {}
+        expires_at = None
+    api_key = state.get("agent_key")
+    api_key = api_key if isinstance(api_key, str) else ""
+    if api_key and expires_at is not None and expires_at <= time.time():
+        return ""  # the runtime key is about to rotate; the next fetch lands under the new one
+    base_url = pricing_cache_scope("nous")
+    if not base_url:
+        return ""
+    return _strip_v1(base_url.rstrip("/")) + _pricing_auth_fingerprint(api_key)
 
 
 def _cached_only_pricing(normalized: str) -> dict[str, dict[str, str]]:
@@ -838,12 +830,11 @@ def _cached_only_pricing(normalized: str) -> dict[str, dict[str, str]]:
     cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), normalized))
     if cache_key is None and normalized in ("ai-gateway", "novita", "fireworks"):
         cache_key = _STATIC_PRICING_SCOPES[normalized]()
-    cached = (_cached_catalog(cache_key) or {}) if cache_key else {}
-    if cached or normalized != "nous":
-        return cached
-    # The key map is process-local and cold after a restart; the disk cache still
-    # names the entry the previous process wrote for this profile's endpoint.
-    return _cached_only_nous_pricing()
+    if normalized == "nous" and cache_key is None:
+        # The key map is process-local and cold after a restart; name the entry the previous
+        # process persisted for this profile's ACTIVE Nous credential (local auth state only).
+        cache_key = _active_nous_pricing_cache_key()
+    return (_cached_catalog(cache_key) or {}) if cache_key else {}
 
 
 def get_pricing_for_provider(

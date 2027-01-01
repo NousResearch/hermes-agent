@@ -147,6 +147,7 @@ def _fire_post_api_request_hook(
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook as _invoke_hook
         if has_hook("post_api_request"):
+            write_tier = sent_write_tier(agent)
             _invoke_hook(
                 "post_api_request",
                 task_id=effective_task_id,
@@ -169,9 +170,9 @@ def _fire_post_api_request_hook(
                 message_count=len(api_messages),
                 response_model=getattr(response, "model", None),
                 response=agent._api_response_payload_for_hook(
-                    response, assistant_message, finish_reason=finish_reason
+                    response, assistant_message, finish_reason=finish_reason, write_tier=write_tier
                 ),
-                usage=agent._usage_summary_for_api_request_hook(response, write_tier=sent_write_tier(agent)),
+                usage=agent._usage_summary_for_api_request_hook(response, write_tier=write_tier),
                 context_length=getattr(getattr(agent, "context_compressor", None), "context_length", None),
                 assistant_message=assistant_message,
                 assistant_content_chars=len(assistant_message.content or ""),

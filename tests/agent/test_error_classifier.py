@@ -1164,11 +1164,9 @@ class TestAdversarialEdgeCases:
         assert result.reason == FailoverReason.rate_limit
 
     def test_400_subscription_sharing_usage_limit_is_rate_limit(self):
-        """A relay forwards ChatGPT's subscription quota wall verbatim as HTTP 400 (#181661).
-
-        The body names a usage limit and a reset hint ("try again after their usage limit
-        resets"), the same shape 402/429 already split into rate_limit; it must back off and
-        retry (rotating the credential) instead of aborting as a malformed request."""
+        """A relay forwards ChatGPT's subscription quota wall verbatim as HTTP 400 (#181661). The
+        body names a usage limit and a reset hint ("try again after their usage limit resets"), the
+        shape 402/429 already split into rate_limit: back off and retry, do not abort."""
         message = (
             "chatgpt/gpt-5: model — streaming upstream error: invalid_request_error: The ChatGPT "
             "user has reached their Subscription Sharing usage limit. Ask the user to try again "
@@ -1196,18 +1194,22 @@ class TestAdversarialEdgeCases:
         assert result.retryable is False
 
     def test_400_usage_limit_phrase_does_not_sweep_request_validation(self):
-        """Negative control: a genuine request-validation 400 (rejected field value) keeps its
-        format_error verdict even alongside usage-limit wording in the same body."""
+        """Negative control: a recognized request-validation 400 (``unknown_parameter``) keeps its format_error
+        abort even when the body also carries usage-limit wording and a Retry-After header: the request shape is
+        decided before the quota split, so no transient signal makes a malformed field name retryable (#181661)."""
         body = {"error": {
-            "message": "Invalid value for 'temperature': usage limit fields must not be sent.",
-            "type": "invalid_request_error", "param": "temperature",
+            "message": "unknown_parameter: 'usage_limit_window' is not a field; the account has "
+                       "reached its usage limit.",
+            "type": "invalid_request_error", "param": "usage_limit_window", "code": "unknown_parameter",
         }}
         result = classify_api_error(
-            MockAPIError(f"Error code: 400 - {body}", status_code=400, body=body),
+            MockAPIError(f"Error code: 400 - {body}", status_code=400, body=body,
+                         headers={"Retry-After": "30"}),
             provider="custom", model="balanced",
         )
         assert result.reason == FailoverReason.format_error
         assert result.retryable is False
+        assert result.should_rotate_credential is False
 
 
     def test_400_anthropic_extra_usage_exhausted(self):

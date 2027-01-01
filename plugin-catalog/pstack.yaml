@@ -1,11 +1,11 @@
 name: pstack
 repo: https://github.com/Cloeille/pstack
-sha: d9454cc1ecba5f28b136deacdfe2df959cf7cdec
-description: "Engineering rigor stack: poteto-mode orchestrator with 17 playbooks, plus how, architect, interrogate, swarm, unslop, and 46 other skills and principles. Disclosure — skills only, no tools or network calls of their own; when the user asks, the setup-pstack skill changes Hermes `delegation` model/provider/reasoning settings via `hermes config set`, the autopilot, shipping and babysit playbooks push and force-push the agent's own branches, squash-merge pull requests and arm hourly Hermes cron jobs to watch them, and the reflect skill files backlog issues in your team's tracker without asking per item."
+sha: c574516c869445bcb727cc9a73d9dcb2252927b2
+description: "Engineering rigor stack: poteto-mode orchestrator with 22 playbooks, plus how, architect, interrogate, swarm, unslop, and 54 other skills and principles. Disclosure — registers skills only, no tools, hooks or network calls of its own. When the user asks: setup-pstack reads config.yaml and the cached model lists, changes Hermes `delegation` settings via `hermes config set`, and can install or enable the advanced-delegation plugin; several skills read the current profile's session history; the autopilot, shipping and babysit playbooks push branches (autopilot also force-pushes the agent's own), squash-merge pull requests and arm Hermes cron jobs to watch them; the worktree-cleanup playbook removes only the clean git worktrees the user picks by exact path, without force; the bundled watch-pr and statechart TypeScript helpers run `bun install --frozen-lockfile` and fetch TLA+ tools and, if missing, the Lean v4.34.1 toolchain via mise (pinned by checksum) on first use; statechart needs Java 11+ already installed, and its Lean runs execute the target package's code, only with `--trusted`, and write a `.lake/` folder there."
 maintainer: Cloeille
 tier: community
 category: tools
-version: "0.3.1"
+version: "0.8.0"
 docs_url: https://github.com/Cloeille/pstack
 platforms: []
 capabilities:

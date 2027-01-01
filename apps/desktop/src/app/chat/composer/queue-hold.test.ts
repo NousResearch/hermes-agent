@@ -134,6 +134,50 @@ it('keeps a local Stop at the destination through the owner’s own hold and rel
   expect(isQueueParked('local-dst')).toBe(true)
 })
 
+it('lets the owner’s release lift a Stop over nothing but its own rows', () => {
+  $queuedPromptsBySession.set({})
+  reconcilePendingSubmissions('server-stop', moving, { epoch: 'e', sequence: 10 }, true)
+  expect(isQueueParked('server-stop')).toBe(true)
+
+  // Halted again in this window while the queue is nothing but the owner's own rows: only the owner
+  // can run those, so its release still lifts the pause.
+  expect(parkQueuedPrompts('server-stop')).toBe(true)
+
+  reconcilePendingSubmissions('server-stop', moving, { epoch: 'e', sequence: 11 }, false)
+  expect(isQueueParked('server-stop')).toBe(false)
+})
+
+it('keeps the later hold fence when a migration meets an older one', () => {
+  $queuedPromptsBySession.set({})
+  reconcilePendingSubmissions('fence-dst', moving, { epoch: 'e', sequence: 5 }, false)
+  reconcilePendingSubmissions('fence-src', moving, { epoch: 'e', sequence: 10 }, true)
+
+  migrateQueuedPrompts('fence-src', 'fence-dst')
+
+  // A release read at 7 is older than the migrated Stop at 10.
+  reconcilePendingSubmissions('fence-dst', moving, { epoch: 'e', sequence: 7 }, false)
+  expect(isQueueParked('fence-dst')).toBe(true)
+
+  reconcilePendingSubmissions('fence-dst', moving, { epoch: 'e', sequence: 11 }, false)
+  expect(isQueueParked('fence-dst')).toBe(false)
+})
+
+it('keeps a locally stopped queue that migrates onto an owner-held one', () => {
+  $queuedPromptsBySession.set({})
+  reconcilePendingSubmissions('owned-dst', moving, { epoch: 'e', sequence: 10 }, true)
+  expect(isQueueParked('owned-dst')).toBe(true)
+
+  enqueueQueuedPrompt('mine-src', { attachments: [], text: 'one of mine' })
+  expect(parkQueuedPrompts('mine-src')).toBe(true)
+
+  migrateQueuedPrompts('mine-src', 'owned-dst')
+  expect(isQueueParked('owned-dst')).toBe(true)
+
+  // The owner lets go: the user's own Stop still holds the queue.
+  reconcilePendingSubmissions('owned-dst', moving, { epoch: 'e', sequence: 11 }, false)
+  expect(isQueueParked('owned-dst')).toBe(true)
+})
+
 it('warns only when the owner served the Stop but could not store its queue hold', () => {
   // `hold_stored: false`: the turn stopped and this owner holds the queue, but a restart would release it.
   expect(stopHoldNotStored({ execution_state: 'idle', hold_stored: false })).toBe(true)

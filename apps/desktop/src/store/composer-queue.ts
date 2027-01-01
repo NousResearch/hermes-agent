@@ -956,23 +956,25 @@ export const migrateQueuedPrompts = (fromKey: string | null | undefined, toKey: 
   // The park is a property of the entries the user halted — it re-homes with
   // them. Without this, a backend bounce right after Stop would shed the park
   // and auto-send the exact prompts the user just held back.
+  const fromWasParked = Boolean($parkedQueueSessions.get()[from])
   const targetWasParked = Boolean($parkedQueueSessions.get()[to])
 
-  if ($parkedQueueSessions.get()[from]) {
+  if (fromWasParked) {
     setParked(from, false)
     setParked(to, true)
   }
 
   // The bookkeeping that lets the owner lift that park re-homes too. Left under the dead key, the
   // owner's release finds nothing of its own to lift and the queue stays paused for good (#181251).
-  rekeyOwnerHold(from, to, targetWasParked)
+  rekeyOwnerHold(from, to, fromWasParked, targetWasParked)
 
   return true
 }
 
-/** Re-key a migrated queue's owner hold, and with it the pause the owner may lift later. A `to` that
- *  was already parked carries a Stop of its own, so the arriving hold is not what releases it. */
-function rekeyOwnerHold(from: string, to: string, targetWasParked: boolean): void {
+/** Re-key a migrated queue's owner hold, and with it the pause the owner may lift later. A park the
+ *  entries brought with them is the owner's to lift only if the owner made it; a Stop the user took,
+ *  on the migrated rows or on the ones already at `to`, is not. */
+function rekeyOwnerHold(from: string, to: string, fromWasParked: boolean, targetWasParked: boolean): void {
   if (ownerHoldsQueue.delete(from)) {
     ownerHoldsQueue.add(to)
   }
@@ -981,16 +983,21 @@ function rekeyOwnerHold(from: string, to: string, targetWasParked: boolean): voi
     ownerHeld.add(to)
   }
 
-  if (ownerParks.delete(from) && !targetWasParked) {
+  const fromWasOwnerParked = ownerParks.delete(from)
+
+  if (fromWasParked && !fromWasOwnerParked) {
+    ownerParks.delete(to)
+  } else if (fromWasOwnerParked && !targetWasParked) {
     ownerParks.add(to)
   }
 
   const fence = holdFences.get(from)
+  const targetFence = holdFences.get(to)
 
   holdFences.delete(from)
 
-  // A fence the new key already observed is the newer word there: keep it.
-  if (fence && !holdFences.has(to)) {
+  // Only a later sequence of the same numbering replaces the one the target already saw.
+  if (fence && (!targetFence || (fence.epoch === targetFence.epoch && fence.sequence > targetFence.sequence))) {
     holdFences.set(to, fence)
   }
 }
@@ -1019,8 +1026,14 @@ export const parkQueuedPrompts = (key: string | null | undefined): boolean => {
   }
 
   setParked(sid, true)
-  // The user halted this queue themselves: the owner's later release is not what lifts it.
-  ownerParks.delete(sid)
+
+  // A pause over this window's own entries is the user's to lift. A pause over nothing but the
+  // owner's rows is not: only the owner can run those, so its release still lifts this Stop.
+  if (queue.every(entry => entry.serverStatus)) {
+    ownerParks.add(sid)
+  } else {
+    ownerParks.delete(sid)
+  }
 
   return true
 }

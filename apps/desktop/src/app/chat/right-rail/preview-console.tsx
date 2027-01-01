@@ -1,15 +1,73 @@
 import { useStore } from '@nanostores/react'
 import type { CSSProperties, MutableRefObject, PointerEvent as ReactPointerEvent, RefObject } from 'react'
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { requestComposerInsert } from '@/app/chat/composer/focus'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Tip } from '@/components/ui/tooltip'
+import { useI18n } from '@/i18n'
 import { PanelBottom, Send, Trash2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { notify } from '@/store/notifications'
 
 import type { ConsoleEntry, PreviewConsoleState } from './preview-console-state'
+
+/**
+ * Subscribe the console panel to at most one value per animation frame.
+ *
+ * A chatty preview page emits `console-message` events in bursts (an animation
+ * loop can produce hundreds per second, each one its own task). `useStore`
+ * re-rendered the whole log panel and re-armed its scroll effect per message.
+ * The panel only needs the latest log list per paint; intermediate lists are
+ * never visible. Store writes themselves are cheap and stay untouched.
+ */
+export function useFrameStore<T>(
+  store: { get: () => T; listen: (listener: () => void) => () => void },
+  publishImmediately?: (value: T) => boolean
+): T {
+  const [value, setValue] = useState<T>(() => store.get())
+  const frame = useRef<number | null>(null)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- a frame id, not an atom mirror
+  useEffect(() => {
+    const schedule = () => {
+      const next = store.get()
+
+      if (publishImmediately?.(next)) {
+        setValue(next)
+
+        return
+      }
+
+      // A frame is already pending and will read the latest store value when it
+      // runs; writing state now would render once per console message again.
+      if (frame.current !== null) {
+        return
+      }
+
+      frame.current = window.requestAnimationFrame(() => {
+        frame.current = null
+        setValue(store.get())
+      })
+    }
+
+    const stop = store.listen(schedule)
+    setValue(store.get())
+
+    return () => {
+      stop()
+
+      if (frame.current !== null) {
+        window.cancelAnimationFrame(frame.current)
+        frame.current = null
+      }
+    }
+  }, [publishImmediately, store])
+
+  return value
+}
+
+const isEmptyLogList = (logs: ConsoleEntry[]) => logs.length === 0
 
 const consoleLevelLabel: Record<number, string> = {
   0: 'log',
@@ -21,7 +79,7 @@ const consoleLevelLabel: Record<number, string> = {
 const consoleLevelClass: Record<number, string> = {
   0: 'text-foreground',
   1: 'text-sky-700 dark:text-sky-300',
-  2: 'text-amber-700 dark:text-amber-300',
+  2: 'text-ds-warning',
   3: 'text-destructive'
 }
 
@@ -74,6 +132,9 @@ interface ConsoleRowProps {
 }
 
 function ConsoleRow({ copyText, log, onSend, onToggleSelect, selected }: ConsoleRowProps) {
+  const { t } = useI18n()
+  const copy = t.preview.console
+
   return (
     <div
       className={cn(
@@ -81,7 +142,7 @@ function ConsoleRow({ copyText, log, onSend, onToggleSelect, selected }: Console
         selected && 'border-border/60 bg-accent/40'
       )}
     >
-      <Tip label={selected ? 'Deselect entry' : 'Select entry'}>
+      <Tip label={selected ? copy.deselect : copy.select}>
         <button
           className={cn(
             'mt-0.5 text-left uppercase opacity-70 transition-colors hover:opacity-100',
@@ -104,17 +165,17 @@ function ConsoleRow({ copyText, log, onSend, onToggleSelect, selected }: Console
           </span>
         )}
       </div>
-      <span className="opacity-0 transition-opacity group-hover/row:opacity-100">
+      <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover/row:opacity-100">
         <CopyButton
           appearance="inline"
           className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          errorMessage="Could not copy console output"
+          errorMessage={copy.copyFailed}
           iconClassName="size-3"
-          label="Copy this entry"
+          label={copy.copyEntry}
           showLabel={false}
           text={copyText}
         />
-        <Tip label="Send this entry to chat">
+        <Tip label={copy.sendEntry}>
           <button
             className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             onClick={onSend}
@@ -125,17 +186,6 @@ function ConsoleRow({ copyText, log, onSend, onToggleSelect, selected }: Console
         </Tip>
       </span>
     </div>
-  )
-}
-
-export function PreviewConsoleTitlebarIcon({ consoleState }: { consoleState: PreviewConsoleState }) {
-  const logCount = useStore(consoleState.$logCount)
-
-  return (
-    <>
-      <PanelBottom />
-      {logCount > 0 && <span className="sr-only">{logCount} console messages</span>}
-    </>
   )
 }
 
@@ -152,35 +202,22 @@ export function PreviewConsolePanel({
   consoleState,
   startConsoleResize
 }: PreviewConsolePanelProps) {
+  const { t } = useI18n()
+  const copy = t.preview.console
   const consoleHeight = useStore(consoleState.$height)
-  const logs = useStore(consoleState.$logs)
+  const logs = useFrameStore(consoleState.$logs, isEmptyLogList)
   const selectedLogIds = useStore(consoleState.$selectedLogIds)
   const visibleSelection = useMemo(() => logs.filter(log => selectedLogIds.has(log.id)), [logs, selectedLogIds])
   const sendableLogs = visibleSelection.length > 0 ? visibleSelection : logs
-  const stickScrollRafRef = useRef<number | null>(null)
 
-  useEffect(() => {
+  // Follow in the batched commit, before another append checks the bottom gap.
+  useLayoutEffect(() => {
     if (!consoleShouldStickRef.current) {
       return
     }
 
-    if (stickScrollRafRef.current !== null) {
-      window.cancelAnimationFrame(stickScrollRafRef.current)
-      stickScrollRafRef.current = null
-    }
-
-    stickScrollRafRef.current = window.requestAnimationFrame(() => {
-      stickScrollRafRef.current = null
-      const consoleBody = consoleBodyRef.current
-      consoleBody?.scrollTo({ top: consoleBody.scrollHeight })
-    })
-
-    return () => {
-      if (stickScrollRafRef.current !== null) {
-        window.cancelAnimationFrame(stickScrollRafRef.current)
-        stickScrollRafRef.current = null
-      }
-    }
+    const consoleBody = consoleBodyRef.current
+    consoleBody?.scrollTo({ top: consoleBody.scrollHeight })
   }, [consoleBodyRef, consoleHeight, consoleShouldStickRef, logs])
 
   function sendLogsToComposer(entries: ConsoleEntry[]) {
@@ -188,14 +225,14 @@ export function PreviewConsolePanel({
       return
     }
 
-    const block = ['Preview console:', '```', ...entries.map(formatLogLine), '```'].join('\n')
+    const block = [copy.promptHeader, '```', ...entries.map(formatLogLine), '```'].join('\n')
 
     requestComposerInsert(block, { mode: 'block', target: 'main' })
     consoleState.clearSelection()
     notify({
       kind: 'success',
-      title: 'Sent to chat',
-      message: `${entries.length} log entr${entries.length === 1 ? 'y' : 'ies'} added to composer`
+      title: copy.sentTitle,
+      message: copy.sentMessage(entries.length)
     })
   }
 
@@ -205,7 +242,7 @@ export function PreviewConsolePanel({
       style={{ '--preview-console-height': `${consoleHeight}px` } as CSSProperties}
     >
       <div
-        aria-label="Resize preview console"
+        aria-label={copy.resize}
         className="group absolute inset-x-0 -top-1 z-1 h-2 cursor-row-resize"
         onDoubleClick={() => consoleState.setHeight(CONSOLE_HEADER_HEIGHT)}
         onPointerDown={startConsoleResize}
@@ -216,10 +253,10 @@ export function PreviewConsolePanel({
       <div className="flex h-8 shrink-0 items-center justify-between border-b border-border/50 px-2">
         <div className="flex items-center gap-2 text-[0.6875rem] font-medium text-muted-foreground">
           <PanelBottom className="size-3.5" />
-          Preview Console
+          {copy.title}
           {selectedLogIds.size > 0 && (
             <span className="rounded-full bg-muted px-1.5 py-px text-[0.5625rem] text-muted-foreground">
-              {selectedLogIds.size} selected
+              {copy.selected(selectedLogIds.size)}
             </span>
           )}
         </div>
@@ -231,18 +268,18 @@ export function PreviewConsolePanel({
             type="button"
           >
             <Send className="size-3" />
-            Send to chat
+            {copy.sendToChat}
           </button>
           <CopyButton
             appearance="inline"
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
             disabled={sendableLogs.length === 0}
-            errorMessage="Could not copy console output"
+            errorMessage={copy.copyFailed}
             iconClassName="size-3"
-            label={visibleSelection.length > 0 ? 'Copy selected to clipboard' : 'Copy all to clipboard'}
+            label={visibleSelection.length > 0 ? copy.copySelected : copy.copyAll}
             text={() => formatConsoleEntries(sendableLogs)}
           >
-            Copy
+            {copy.copy}
           </CopyButton>
           <button
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.625rem] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
@@ -251,7 +288,7 @@ export function PreviewConsolePanel({
             type="button"
           >
             <Trash2 className="size-3" />
-            Clear
+            {copy.clear}
           </button>
         </div>
       </div>
@@ -275,7 +312,7 @@ export function PreviewConsolePanel({
             )
           })
         ) : (
-          <div className="py-2 text-muted-foreground/70">No console messages yet.</div>
+          <div className="py-2 text-muted-foreground/70">{copy.empty}</div>
         )}
       </div>
     </div>

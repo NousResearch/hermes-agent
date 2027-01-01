@@ -1,74 +1,80 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type * as React from 'react'
+import { type RefObject, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
+import { useDiscardQuestion } from '@/components/chat/discard-changes'
+import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 import { PageLoader } from '@/components/page-loader'
-import { ActionStatus } from '@/components/ui/action-status'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
-import { Textarea } from '@/components/ui/textarea'
-import { Tip } from '@/components/ui/tooltip'
-import { createProfile, getProfiles, getProfileSoul, type ProfileInfo, updateProfileSoul } from '@/hermes'
-import { AlertTriangle, Save, Users } from '@/lib/icons'
-import { profileColor } from '@/lib/profile-color'
-import { cn } from '@/lib/utils'
-import { $activeProfile, switchProfile } from '@/store/profile'
+import { ProfileGlyph } from '@/components/ui/profile-glyph'
+import { getProfileSoul, type ProfileInfo, updateProfileSoul } from '@/hermes'
+import { useI18n } from '@/i18n'
+import { displayPath } from '@/lib/display-path'
+import { AlertTriangle, Save } from '@/lib/icons'
+import { lazyView } from '@/lib/lazy-view'
+import { resolveProfileColor } from '@/lib/profile-color'
+import { saveProfileSoul } from '@/lib/save-profile-soul'
+import { normalize } from '@/lib/text'
+import { notify, notifyError, readableError } from '@/store/notifications'
+import { $profileColors, profileLabel, refreshProfiles } from '@/store/profile'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
-import { OverlayMain, OverlaySidebar, OverlaySplitLayout } from '../overlays/overlay-split-layout'
-import { OverlayView } from '../overlays/overlay-view'
+import { AgentsFrameFallback } from '../overlays/page-frame-fallback'
+import {
+  Panel,
+  PanelAddButton,
+  PanelBody,
+  PanelDetail,
+  PanelEmpty,
+  PanelHeader,
+  PanelList,
+  PanelListRow,
+  type PanelMenuItem,
+  PanelMeta,
+  PanelPill,
+  PanelSectionLabel
+} from '../overlays/panel'
 
 import { CreateProfileDialog } from './create-profile-dialog'
 import { DeleteProfileDialog } from './delete-profile-dialog'
 import { RenameProfileDialog } from './rename-profile-dialog'
+import { UnfinishedDeletesNotice } from './unfinished-deletes'
 
-// Pick a free "<source>-copy" name for a duplicated profile, appending a numeric
-// suffix when the base is taken. Source is truncated to leave room for the
-// suffix and to stay within the 64-char profile-name limit.
-function uniqueCloneName(source: string, existing: Set<string>): string {
-  const base = `${source}-copy`.slice(0, 58)
-
-  if (!existing.has(base)) {
-    return base
-  }
-
-  for (let i = 2; i < 1000; i++) {
-    const candidate = `${base}-${i}`
-
-    if (!existing.has(candidate)) {
-      return candidate
-    }
-  }
-
-  return `${base}-${Date.now()}`
-}
-
-// Three-state affordance shared by every save/create/rename/delete button:
-// spinner while pending, a check on success, then back to the idle icon+label.
 interface ProfilesViewProps {
   onClose: () => void
 }
 
+const AgentDirectory = lazyView(async () => (await import('../agent-settings/directory')).AgentDirectory)
+
+/** The rail warms this chunk too, so Agents paints without a second Suspense wait. */
+export const preloadAgentDirectory = AgentDirectory.preload
+
 export function ProfilesView({ onClose }: ProfilesViewProps) {
+  return usePortalShell() ? (
+    <Suspense fallback={<AgentsFrameFallback onClose={onClose} />}>
+      <AgentDirectory onClose={onClose} />
+    </Suspense>
+  ) : (
+    <ProfileManager onClose={onClose} />
+  )
+}
+
+function ProfileManager({ onClose }: ProfilesViewProps) {
+  const { t } = useI18n()
+  const p = t.profiles
   const [profiles, setProfiles] = useState<null | ProfileInfo[]>(null)
   const [selectedName, setSelectedName] = useState<null | string>(null)
+  const [query, setQuery] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
   const [pendingRename, setPendingRename] = useState<null | ProfileInfo>(null)
   const [pendingDelete, setPendingDelete] = useState<null | ProfileInfo>(null)
-  const [loadError, setLoadError] = useState<null | string>(null)
 
   const refresh = useCallback(async () => {
     try {
-      const { profiles: list } = await getProfiles()
+      const list = await refreshProfiles()
       setProfiles(list)
-      setLoadError(null)
       setSelectedName(current => {
         if (current && list.some(p => p.name === current)) {
           return current
@@ -77,10 +83,9 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
         return list.find(p => p.is_default)?.name ?? list[0]?.name ?? null
       })
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Failed to load profiles')
-      setProfiles(prev => prev ?? [])
+      notifyError(err, p.failedLoad)
     }
-  }, [])
+  }, [p])
 
   useRefreshHotkey(refresh)
 
@@ -96,367 +101,314 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
     return profiles.find(p => p.name === selectedName) ?? profiles[0] ?? null
   }, [profiles, selectedName])
 
-  const handleClone = useCallback(
-    async (source: ProfileInfo) => {
-      const existing = new Set((profiles ?? []).map(p => p.name))
-      const target = uniqueCloneName(source.name, existing)
+  const visibleProfiles = useMemo(() => {
+    const q = normalize(query)
 
-      try {
-        await createProfile({ name: target, clone_from: source.name })
-        setSelectedName(target)
-        await refresh()
-      } catch (err) {
-        setLoadError(err instanceof Error ? err.message : `Failed to duplicate ${source.name}`)
-      }
-    },
-    [profiles, refresh]
-  )
-
-  const handleMakeDefault = useCallback(async (profile: ProfileInfo) => {
-    try {
-      // Relaunches the backend under this profile's HERMES_HOME and reloads the
-      // window, so control normally doesn't return here.
-      await switchProfile(profile.name)
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : `Failed to switch to ${profile.name}`)
+    if (!profiles || !q) {
+      return profiles ?? []
     }
-  }, [])
+
+    return profiles.filter(
+      profile => profile.name.toLowerCase().includes(q) || (profile.model ?? '').toLowerCase().includes(q)
+    )
+  }, [profiles, query])
+
+  const editorApi = useRef<CodeEditorApi | null>(null)
+  const soulDirty = useRef(false)
+  const [discards, setDiscards] = useState(0)
+
+  const { askFirst, question, requestClose } = useDiscardQuestion({
+    active: selected !== null,
+    editorApi,
+    isDirty: () => soulDirty.current,
+    label: 'SOUL.md',
+    onDiscard: onClose
+  })
+
+  // A rename gives the open profile a new name, and with it a new editor.
+  const startRename = (profile: ProfileInfo) => {
+    if (profile.is_default || profile.name !== selected?.name) {
+      setPendingRename(profile)
+    } else {
+      askFirst(() => {
+        setDiscards(count => count + 1)
+        setPendingRename(profile)
+      })
+    }
+  }
+
+  // The shared Create/Rename dialogs own the createProfile / renameProfile /
+  // updateProfileSoul calls; the panel just selects the resulting profile and
+  // re-pulls the list.
+  const selectAndRefresh = async (name: string) => {
+    askFirst(() => setSelectedName(name))
+    await refresh()
+  }
 
   return (
-    <OverlayView closeLabel="Close profiles" onClose={onClose}>
+    <Panel closeLabel={p.close} hideClose onClose={requestClose}>
       {!profiles ? (
-        <PageLoader label="Loading profiles..." />
-      ) : (
-        <OverlaySplitLayout>
-          <OverlaySidebar>
-            <div className="mb-1 flex items-center justify-between gap-2 pl-1.5 pr-0.5">
-              <span className="text-[0.7rem] font-semibold uppercase tracking-wider text-(--ui-text-tertiary)">
-                Profiles
-              </span>
-              <Button
-                aria-label="New profile"
-                className="text-(--ui-text-tertiary) hover:bg-(--ui-control-hover-background) hover:text-foreground"
-                onClick={() => setCreateOpen(true)}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <Codicon name="add" size="0.875rem" />
+        <PageLoader label={p.loading} />
+      ) : profiles.length === 0 ? (
+        <PanelEmpty
+          action={
+            // An isolated backend can list no profiles yet still hold an unfinished delete.
+            <div className="grid justify-items-center gap-3">
+              <UnfinishedDeletesNotice className="max-w-sm text-left" />
+              <Button onClick={() => setCreateOpen(true)} size="sm">
+                {p.newProfile}
               </Button>
             </div>
-            {loadError && (
-              <div className="mb-1 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-[0.66rem] text-destructive">
-                <AlertTriangle className="mt-0.5 size-3 shrink-0" />
-                <span>{loadError}</span>
-              </div>
-            )}
-            {profiles.map(profile => (
-              <ProfileRow
-                active={selected?.name === profile.name}
-                key={profile.name}
-                onClone={() => void handleClone(profile)}
-                onDelete={() => setPendingDelete(profile)}
-                onMakeDefault={() => void handleMakeDefault(profile)}
-                onRename={() => setPendingRename(profile)}
-                onSelect={() => setSelectedName(profile.name)}
-                profile={profile}
-              />
-            ))}
-            {profiles.length === 0 && <p className="px-1.5 py-3 text-xs text-muted-foreground">No profiles yet.</p>}
-          </OverlaySidebar>
+          }
+          description={p.createDesc}
+          icon="organization"
+          title={p.noProfiles}
+        />
+      ) : (
+        <>
+          <PanelHeader subtitle={p.count(profiles.length)} title={p.title} />
+          <PanelBody>
+            <PanelList
+              onSearchChange={setQuery}
+              searchLabel={p.search}
+              searchPlaceholder={p.search}
+              searchValue={query}
+            >
+              {visibleProfiles.map(profile => (
+                <ProfileRow
+                  active={selected?.name === profile.name}
+                  key={profile.name}
+                  menuItems={
+                    profile.is_default
+                      ? // Renaming the default profile sets a presentation-only
+                        // display name (the canonical id stays "default").
+                        [{ icon: 'edit', label: p.renameMenu, onSelect: () => startRename(profile) }]
+                      : [
+                          { icon: 'edit', label: p.renameMenu, onSelect: () => startRename(profile) },
+                          {
+                            icon: 'trash',
+                            label: t.common.delete,
+                            onSelect: () => setPendingDelete(profile),
+                            tone: 'danger'
+                          }
+                        ]
+                  }
+                  onSelect={() => {
+                    if (profile.name !== selected?.name) {
+                      askFirst(() => setSelectedName(profile.name))
+                    }
+                  }}
+                  profile={profile}
+                />
+              ))}
+              <UnfinishedDeletesNotice className="my-1" />
+              <PanelAddButton label={p.newProfile} onClick={() => setCreateOpen(true)} />
+            </PanelList>
 
-          <OverlayMain className="px-0">
             {selected ? (
-              <ProfileDetail key={selected.name} profile={selected} />
+              <ProfileDetail
+                dirtyRef={soulDirty}
+                editorApi={editorApi}
+                key={`${selected.name}:${discards}`}
+                profile={selected}
+              />
             ) : (
-              <div className="grid h-full place-items-center px-6 py-12 text-center text-sm text-muted-foreground">
-                <div>
-                  <Users className="mx-auto size-6 text-muted-foreground/60" />
-                  <p className="mt-3">Select a profile to view its details.</p>
-                </div>
-              </div>
+              <PanelEmpty description={p.selectPrompt} icon="account" />
             )}
-          </OverlayMain>
-        </OverlaySplitLayout>
+          </PanelBody>
+        </>
       )}
-
-      <CreateProfileDialog
-        onClose={() => setCreateOpen(false)}
-        onCreated={async name => {
-          setSelectedName(name)
-          await refresh()
-        }}
-        open={createOpen}
-      />
 
       <RenameProfileDialog
         currentName={pendingRename?.name ?? ''}
+        isDefault={pendingRename?.is_default ?? false}
         onClose={() => setPendingRename(null)}
-        onRenamed={async name => {
-          setSelectedName(name)
-          await refresh()
-        }}
+        // The default agent only gets a display name: the open editor stays as it is.
+        onRenamed={name => (pendingRename?.is_default ? refresh() : selectAndRefresh(name))}
         open={pendingRename !== null}
+      />
+
+      <CreateProfileDialog
+        onClose={() => setCreateOpen(false)}
+        onCreated={selectAndRefresh}
+        open={createOpen}
+        profiles={profiles ?? []}
       />
 
       <DeleteProfileDialog
         onClose={() => setPendingDelete(null)}
         onDeleted={async () => {
-          setSelectedName(null)
+          // Deleting another agent leaves the open one, and its unsaved text, alone.
+          setSelectedName(current => (current === pendingDelete?.name ? null : current))
           await refresh()
         }}
         open={pendingDelete !== null}
         profile={pendingDelete}
       />
-    </OverlayView>
+      {question}
+    </Panel>
   )
 }
 
 function ProfileRow({
   active,
-  onClone,
-  onDelete,
-  onMakeDefault,
-  onRename,
+  menuItems,
   onSelect,
   profile
 }: {
   active: boolean
-  onClone: () => void
-  onDelete: () => void
-  onMakeDefault: () => void
-  onRename: () => void
+  menuItems: PanelMenuItem[]
   onSelect: () => void
   profile: ProfileInfo
 }) {
-  const running = useStore($activeProfile)
-  const isRunning = profile.name === running
+  const colors = useStore($profileColors)
 
   return (
-    <div
-      className={cn(
-        'group relative flex items-center rounded-md border transition-colors',
-        active
-          ? 'border-(--ui-stroke-tertiary) bg-(--ui-bg-tertiary)'
-          : 'border-transparent hover:bg-(--chrome-action-hover)'
-      )}
-    >
-      <button
-        className={cn(
-          'flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-left text-[length:var(--conversation-text-font-size)] transition-colors',
-          active ? 'text-foreground' : 'text-(--ui-text-secondary) group-hover:text-foreground'
-        )}
-        onClick={onSelect}
-        type="button"
-      >
-        <span className="flex w-full items-center gap-1.5 pr-6">
-          {profile.is_default ? null : (
-            <span
-              aria-hidden="true"
-              className="size-2 shrink-0 rounded-full"
-              style={{ backgroundColor: profileColor(profile.name) ?? 'var(--ui-text-quaternary)' }}
-            />
-          )}
-          <span className="truncate text-sm font-medium">{profile.name}</span>
-          {isRunning && (
-            <Tip label="Current default profile">
-              <Codicon className="shrink-0 text-(--ui-accent)" name="pass-filled" size="0.75rem" />
-            </Tip>
-          )}
-        </span>
-        <span className="text-[0.66rem] text-muted-foreground">
-          {isRunning ? 'default · ' : ''}
-          {profile.skill_count} {profile.skill_count === 1 ? 'skill' : 'skills'}
-        </span>
-      </button>
-
-      <ProfileActionsMenu
-        isRunning={isRunning}
-        onClone={onClone}
-        onDelete={onDelete}
-        onMakeDefault={onMakeDefault}
-        onRename={onRename}
-        profile={profile}
-      >
-        <Button
-          aria-label={`Actions for ${profile.name}`}
-          className="absolute right-1 top-1 size-6 bg-transparent text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--ui-control-active-background) hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground data-[state=open]:opacity-100"
-          size="icon-xs"
-          title="Profile actions"
-          variant="ghost"
-        >
-          <Codicon name="ellipsis" size="0.875rem" />
-        </Button>
-      </ProfileActionsMenu>
-    </div>
+    <PanelListRow
+      active={active}
+      lead={
+        <ProfileGlyph
+          aria-hidden="true"
+          color={resolveProfileColor(profile.name, colors)}
+          isDefault={profile.is_default}
+          name={profile.name}
+        />
+      }
+      menuItems={menuItems}
+      menuLabel={profileLabel(profile)}
+      onSelect={onSelect}
+      rowKey={profile.name}
+      title={profileLabel(profile)}
+    />
   )
 }
 
-function ProfileActionsMenu({
-  children,
-  isRunning,
-  onClone,
-  onDelete,
-  onMakeDefault,
-  onRename,
-  profile
-}: {
-  children: React.ReactNode
-  isRunning: boolean
-  onClone: () => void
-  onDelete: () => void
-  onMakeDefault: () => void
-  onRename: () => void
-  profile: ProfileInfo
-}) {
+interface SoulEditorRefs {
+  /** Whether SOUL.md holds unsaved text, for the page around it to ask before leaving. */
+  dirtyRef: RefObject<boolean>
+  editorApi: RefObject<CodeEditorApi | null>
+}
+
+function ProfileDetail({ profile, ...refs }: SoulEditorRefs & { profile: ProfileInfo }) {
+  const { t } = useI18n()
+  const p = t.profiles
+
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
-      <DropdownMenuContent align="end" aria-label={`Actions for ${profile.name}`} className="w-44" sideOffset={6}>
-        <DropdownMenuItem disabled={isRunning} onSelect={onMakeDefault}>
-          <Codicon name="pass" size="0.875rem" />
-          <span>{isRunning ? 'Current default' : 'Make default'}</span>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        {!profile.is_default && (
-          <DropdownMenuItem onSelect={onRename}>
-            <Codicon name="edit" size="0.875rem" />
-            <span>Rename</span>
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuItem onSelect={onClone}>
-          <Codicon name="copy" size="0.875rem" />
-          <span>Duplicate</span>
-        </DropdownMenuItem>
-        {!profile.is_default && (
-          <DropdownMenuItem
-            className="text-destructive focus:text-destructive"
-            onSelect={onDelete}
-            variant="destructive"
+    <PanelDetail>
+      <header className="space-y-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[0.95rem] font-semibold tracking-tight text-foreground">{profileLabel(profile)}</h3>
+            {profile.is_default && <PanelPill tone="good">{p.defaultBadge}</PanelPill>}
+            {profile.has_env && <PanelPill tone="muted">.env</PanelPill>}
+          </div>
+          <p
+            className="mt-1 truncate font-mono text-[0.66rem] text-muted-foreground/55"
+            title={displayPath(profile.path)}
           >
-            <Codicon name="trash" size="0.875rem" />
-            <span>Delete</span>
-          </DropdownMenuItem>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
-function ProfileDetail({ profile }: { profile: ProfileInfo }) {
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-2xl space-y-6 px-6 py-6">
-          <header className="space-y-3">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-xl font-semibold tracking-tight">{profile.name}</h3>
-                {profile.is_default && <Badge>Default</Badge>}
-              </div>
-              <Tip label={profile.path}>
-                <p className="mt-1 font-mono text-[0.7rem] text-muted-foreground">{profile.path}</p>
-              </Tip>
-            </div>
-
-            <dl className="grid gap-2 text-xs sm:grid-cols-2">
-              <DetailRow label="Model">
-                {profile.model ? (
-                  <>
-                    <span className="font-mono">{profile.model}</span>
-                    {profile.provider && <span className="text-muted-foreground"> · {profile.provider}</span>}
-                  </>
-                ) : (
-                  <span className="text-muted-foreground">Not set</span>
-                )}
-              </DetailRow>
-              <DetailRow label="Skills">{profile.skill_count}</DetailRow>
-            </dl>
-          </header>
-
-          <SoulEditor profileName={profile.name} />
+            {displayPath(profile.path)}
+          </p>
         </div>
-      </div>
-    </div>
+
+        <PanelMeta
+          rows={[
+            {
+              label: p.modelLabel,
+              value: profile.model ? (
+                <span className="font-mono">
+                  {profile.model}
+                  {profile.provider ? <span className="text-muted-foreground/55"> · {profile.provider}</span> : null}
+                </span>
+              ) : (
+                <span className="text-muted-foreground/55">{p.notSet}</span>
+              )
+            },
+            { label: p.skillsLabel, value: profile.skill_count }
+          ]}
+        />
+      </header>
+
+      <SoulEditor profileName={profile.name} {...refs} />
+    </PanelDetail>
   )
 }
 
-function DetailRow({ children, label }: { children: React.ReactNode; label: string }) {
-  return (
-    <div className="flex flex-wrap items-baseline gap-2">
-      <dt className="text-[0.65rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{label}</dt>
-      <dd className="text-xs text-foreground">{children}</dd>
-    </div>
-  )
-}
-
-function SoulEditor({ profileName }: { profileName: string }) {
+function SoulEditor({ dirtyRef, editorApi, profileName }: SoulEditorRefs & { profileName: string }) {
+  const { t } = useI18n()
+  const p = t.profiles
   const [content, setContent] = useState('')
   const [original, setOriginal] = useState('')
+  const [missing, setMissing] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [status, setStatus] = useState<'idle' | 'saved' | 'saving'>('idle')
+  const [saving, setSaving] = useState(false)
   const [error, setError] = useState<null | string>(null)
-  const requestRef = useRef<string>(profileName)
-  const savedTimerRef = useRef<null | number>(null)
+  const [conflict, setConflict] = useState(false)
+  const [reload, setReload] = useState(0)
+  // A failed read leaves no editor: an empty one could be saved over the
+  // SOUL.md we could not read. Retry re-runs the read.
+  const [loadFailed, setLoadFailed] = useState(false)
 
   useEffect(() => {
-    requestRef.current = profileName
+    // Set when a newer read starts: a late answer must not replace what is on screen.
+    let cancelled = false
     setLoading(true)
     setError(null)
-    setStatus('idle')
+    setLoadFailed(false)
     setContent('')
     setOriginal('')
+    setMissing(false)
+    setConflict(false)
 
     void (async () => {
       try {
         const soul = await getProfileSoul(profileName)
 
-        if (requestRef.current === profileName) {
+        if (!cancelled) {
           setContent(soul.content)
           setOriginal(soul.content)
+          setMissing(soul.exists === false)
         }
       } catch (err) {
-        if (requestRef.current === profileName) {
-          setError(err instanceof Error ? err.message : 'Failed to load SOUL.md')
+        if (!cancelled) {
+          setLoadFailed(true)
+          setError(readableError(err, p.failedLoadSoul).message)
         }
       } finally {
-        if (requestRef.current === profileName) {
+        if (!cancelled) {
           setLoading(false)
         }
       }
     })()
-  }, [profileName])
 
-  useEffect(
-    () => () => {
-      if (savedTimerRef.current !== null) {
-        window.clearTimeout(savedTimerRef.current)
-      }
-    },
-    []
-  )
+    return () => {
+      cancelled = true
+    }
+  }, [p, profileName, reload])
 
   const dirty = content !== original
-  const isEmpty = !content.trim()
-  const saving = status === 'saving'
+  dirtyRef.current = dirty
 
-  async function handleSave() {
-    setStatus('saving')
+  async function handleSave(overwrite = false) {
+    setSaving(true)
     setError(null)
-
-    if (savedTimerRef.current !== null) {
-      window.clearTimeout(savedTimerRef.current)
-    }
+    setConflict(false)
 
     try {
-      await updateProfileSoul(profileName, content)
+      if (overwrite) {
+        await updateProfileSoul(profileName, content)
+      } else if ((await saveProfileSoul(profileName, content, original)) === 'conflict') {
+        setConflict(true)
+
+        return
+      }
+
       setOriginal(content)
-      setStatus('saved')
-      savedTimerRef.current = window.setTimeout(() => {
-        setStatus(current => (current === 'saved' ? 'idle' : current))
-      }, 2200)
+      setMissing(false)
+      notify({ kind: 'success', title: p.soulSaved, message: profileName })
     } catch (err) {
-      setStatus('idle')
-      setError(err instanceof Error ? err.message : 'Failed to save SOUL.md')
+      setError(err instanceof Error ? err.message : p.failedSaveSoul)
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -464,44 +416,54 @@ function SoulEditor({ profileName }: { profileName: string }) {
     <section className="space-y-2">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h4 className="text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground">SOUL.md</h4>
-          <p className="text-xs text-muted-foreground">
-            The system prompt and persona instructions baked into this profile.
-          </p>
+          <PanelSectionLabel className="text-[0.7rem] tracking-[0.14em]">SOUL.md</PanelSectionLabel>
+          <p className="text-xs text-muted-foreground">{missing ? p.soulMissing : p.soulDesc}</p>
         </div>
-        {dirty && <span className="text-[0.65rem] text-muted-foreground">Unsaved changes</span>}
+        {dirty && <span className="text-[0.65rem] text-muted-foreground">{p.unsavedChanges}</span>}
       </div>
 
-      {loading ? (
-        <PageLoader className="min-h-44" label="Loading SOUL.md" />
-      ) : (
-        <Textarea
-          className="min-h-72 font-mono text-xs leading-5"
-          onChange={event => setContent(event.target.value)}
-          placeholder={isEmpty ? 'Empty SOUL.md — start writing the persona...' : undefined}
-          value={content}
+      {conflict && (
+        <DiskChangedNotice
+          className="rounded"
+          onDiscard={() => setReload(value => value + 1)}
+          onOverwrite={() => void handleSave(true)}
         />
       )}
 
+      {loading ? (
+        <PageLoader className="min-h-44" label={p.loadingSoul} />
+      ) : loadFailed ? null : (
+        <div className="min-h-48">
+          <CodeEditor
+            apiRef={editorApi}
+            filePath="SOUL.md"
+            framed
+            initialValue={content}
+            key={profileName}
+            onChange={setContent}
+            onSave={() => void handleSave()}
+          />
+        </div>
+      )}
+
       {error && (
-        <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <div className="flex items-start gap-2 rounded bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span>{error}</span>
+          <span className="flex-1">{error}</span>
+          {loadFailed && (
+            <Button onClick={() => setReload(value => value + 1)} size="xs" variant="ghost">
+              {t.common.retry}
+            </Button>
+          )}
         </div>
       )}
 
       <div className="flex justify-end">
-        <Button disabled={loading || saving || !dirty} onClick={() => void handleSave()} size="sm">
-          <ActionStatus
-            busy="Saving…"
-            done="Saved"
-            idle="Save SOUL.md"
-            idleIcon={<Save />}
-            state={saving ? 'saving' : status === 'saved' && !dirty ? 'done' : 'idle'}
-          />
+        <Button disabled={!dirty || saving || loading || loadFailed} onClick={() => void handleSave()} size="sm">
+          <Save />
+          {saving ? p.saving : p.saveSoul}
         </Button>
       </div>
     </section>
   )
 }
-

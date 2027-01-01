@@ -1,507 +1,1001 @@
-import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-ui/core'
-import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react'
+import { ComposerPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import {
   type ClipboardEvent,
+  type CompositionEvent,
   type FormEvent,
   type KeyboardEvent,
-  type DragEvent as ReactDragEvent,
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
-  useRef,
-  useState
+  useRef
 } from 'react'
 
-import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
-import { Button } from '@/components/ui/button'
-import { useMediaQuery } from '@/hooks/use-media-query'
-import { useResizeObserver } from '@/hooks/use-resize-observer'
+import { useTourMarker } from '@/app/chat/tour-marker'
+import { useHudComposerDrag } from '@/app/hud/composer-drag'
+import { ComposerSurfaceBacking } from '@/app/redesign/composer-surface-backing'
+import { composerFloatingStrip, composerSurfaceRing } from '@/components/chat/composer-dock'
+import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
+import { OnboardingSkip } from '@/components/onboarding/skip-setup'
+import { Slot as ContribSlot } from '@/contrib/react/slot'
+import { useI18n } from '@/i18n'
 import { chatMessageText } from '@/lib/chat-messages'
-import { SLASH_COMMAND_RE } from '@/lib/chat-runtime'
+import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
+import { $touchPointer } from '@/lib/touch-interaction'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $composerAttachments, clearComposerAttachments, type ComposerAttachment } from '@/store/composer'
+import { sessionCompacting } from '@/store/compaction'
+import { newSessionDraftAnnouncedFor } from '@/store/composer'
+import { $composerAutopredict } from '@/store/composer-autopredict'
+import { draftRetry } from '@/store/composer-draft-retry'
 import {
-  $queuedPromptsBySession,
-  enqueueQueuedPrompt,
-  type QueuedPromptEntry,
-  removeQueuedPrompt,
-  shouldAutoDrainOnSettle,
-  updateQueuedPrompt
-} from '@/store/composer-queue'
-import { $gatewayState, $messages } from '@/store/session'
-import { $threadScrolledUp } from '@/store/thread-scroll'
+  browseBackward,
+  browseForward,
+  deriveUserHistory,
+  isBrowsingHistory,
+  resetBrowseState
+} from '@/store/composer-input-history'
+import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
+import { parkQueuedPrompts } from '@/store/composer-queue'
+import { $hudMode } from '@/store/hud'
+import { $chatOnboardingSolo } from '@/store/onboarding-intro'
+import { useReplyPaused } from '@/store/paused-replies'
+import { sessionBlockingPrompt } from '@/store/prompts'
+import { $replyTargets, clearReplyTarget } from '@/store/reply-target'
+import { $setupGuideOnboarding } from '@/store/shell-policy'
+import { usePortalShell } from '@/store/shell-variant'
+import { useEditorTextDirection } from '@/store/text-direction'
+import { $threadScrolledUpBySession } from '@/store/thread-scroll'
+import { $autoSpeakReplies } from '@/store/voice-prefs'
+import { useTheme } from '@/themes'
 
-import { extractDroppedFiles, HERMES_PATHS_MIME } from '../hooks/use-composer-actions'
+import { type ChatConnectionStatus, composerConnectionUnusable } from '../connection-status'
 
-import { AttachmentList } from './attachments'
+import { deriveBusySubmitState } from './busy-submit-state'
+import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
+import { ComposerCodingStatus } from './coding-status'
+import { useCompactControlsSheet } from './compact-controls-sheet'
+import { ComposerTopSlot } from './composer-top-slot'
+import {
+  acceptsTriggerCompletion,
+  composerInputWidthClass,
+  composerSurfaceMode,
+  implicitSlashAcceptIndex,
+  liveComposerDraft,
+  type QueueEditState,
+  slashArgStage
+} from './composer-utils'
+import { ComposerConnectionNotice, ComposerStartingNotice } from './connection-notice'
 import { ContextMenu } from './context-menu'
+import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
+import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
-import {
-  type ComposerInsertMode,
-  focusComposerInput,
-  markActiveComposer,
-  onComposerFocusRequest,
-  onComposerInsertRefsRequest,
-  onComposerInsertRequest
-} from './focus'
+import { escapeHaltsTurn } from './escape-halts-turn'
+import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
+import { HistoryGhost, useHistorySuggestion } from './history-ghost'
 import { useAtCompletions } from './hooks/use-at-completions'
+import { useCardWaitingSubmit } from './hooks/use-card-waiting-submit'
+import { useComposerBusyInput } from './hooks/use-composer-busy-input'
+import { useComposerComposing } from './hooks/use-composer-composing'
+import { composerEnterGuard, controlsDisabled, useComposerConnection } from './hooks/use-composer-connection'
+import { useComposerDraft } from './hooks/use-composer-draft'
+import { useComposerDrop } from './hooks/use-composer-drop'
+import { useComposerEditorFlush } from './hooks/use-composer-editor-flush'
+import { useComposerEscCancel } from './hooks/use-composer-esc-cancel'
+import { useComposerImageRequests } from './hooks/use-composer-image-requests'
+import { useComposerMetrics } from './hooks/use-composer-metrics'
+import { useComposerPlaceholder } from './hooks/use-composer-placeholder'
+import { useComposerPopout } from './hooks/use-composer-popout'
+import { useComposerQueue } from './hooks/use-composer-queue'
+import { useComposerScreenshot } from './hooks/use-composer-screenshot'
+import { useComposerSubmit } from './hooks/use-composer-submit'
+import { useComposerSurfaceFocus } from './hooks/use-composer-surface-focus'
+import { useComposerTextRequests } from './hooks/use-composer-text-requests'
+import { triggerKeyUpHandler, triggerMouseUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
+import { useComposerUndo } from './hooks/use-composer-undo'
+import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
+import { useComposerVoice } from './hooks/use-composer-voice'
+import { useEmojiCompletions } from './hooks/use-emoji-completions'
+import { useIdleCaret } from './hooks/use-idle-caret'
+import { useComposerMicroActions } from './hooks/use-micro-actions'
+import { useMiddlewareSubmit } from './hooks/use-middleware-submit'
+import { usePromptSuggestion } from './hooks/use-prompt-suggestion'
 import { useSlashCompletions } from './hooks/use-slash-completions'
-import { useVoiceConversation } from './hooks/use-voice-conversation'
-import { useVoiceRecorder } from './hooks/use-voice-recorder'
+import { useStatusDrawer } from './hooks/use-status-drawer'
+import { useSessionStatusPresence } from './hooks/use-status-presence'
+import { shouldConvertPasteToAttachment } from './large-paste'
+import { ActionBadges } from './micro-actions'
+import { chipPastedRefs, chipTypedPathOnSpace } from './path-refs'
+import { pausedReplyControls, queueableReplyPause } from './paused-reply'
+import { ClassicComposerBody } from './portal/classic-composer-body'
+import { usePortalAnnouncer } from './portal/portal-announcer'
+import { PortalComposerBelowCard, portalShellClass } from './portal/portal-composer-below-card'
+import { PortalComposerHost } from './portal/portal-composer-host'
+import { PortalProjectTab } from './portal/portal-project-tab'
+import { PreparedImageRecovery } from './prepared-image-recovery'
+import { PromptSuggestionHint } from './prompt-suggestion-hint'
+import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
+import { ComposerReplyBar } from './reply-bar'
+import { RestoredDraftNotice } from './restored-draft-notice'
 import {
-  dragHasAttachments,
-  droppedFileInlineRef,
-  type InlineRefInput,
-  insertInlineRefsIntoEditor
-} from './inline-refs'
-import { QueuePanel } from './queue-panel'
-import {
-  composerPlainText,
-  placeCaretEnd,
-  refChipElement,
-  renderComposerContents,
+  beginComposerComposition,
+  deleteChipBeforeCaret,
+  deleteSelectionInEditor,
+  insertComposerContentsAtCaret,
   RICH_INPUT_SLOT
 } from './rich-editor'
-import { SkinSlashPopover } from './skin-slash-popover'
-import { detectTrigger, extractClipboardImageBlobs, textBeforeCaret, type TriggerState } from './text-utils'
+import { useComposerScope, useComposerSurfaceId } from './scope'
+import { SendTargetHint } from './send-target-hint'
+import { ComposerStatusStack } from './status-stack'
+import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
+import { useStatusBinding } from './status-stack/durable-status'
+import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
+import { composerTextEntryProps, touchTapFocusHandlers } from './touch-text-entry'
 import { ComposerTriggerPopover } from './trigger-popover'
 import type { ChatBarProps } from './types'
+import { isRedoShortcut, isUndoShortcut } from './undo-history'
 import { UrlDialog } from './url-dialog'
+import {
+  chipTypedUrlOnSpace,
+  markdownLinkFor,
+  resolveExactLinkPaste,
+  selectionLinkLabel
+} from './url-refs'
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
-const COMPOSER_STACK_BREAKPOINT_PX = 320
 
-// A single editor line is ~28px (--composer-input-min-height 1.625rem + 0.5rem
-// vertical padding). Anything taller means the text wrapped to a second line,
-// which is when the composer should expand to the stacked layout.
-const COMPOSER_SINGLE_LINE_MAX_PX = 36
 
-const COMPOSER_FADE_BACKGROUND =
-  'linear-gradient(to bottom, transparent, color-mix(in srgb, var(--dt-background) 10%, transparent))'
-
-// Resting composer placeholders. New sessions get open-ended starters; an
-// existing chat gets phrasings that read as a continuation of the thread.
-// One is picked at random per session (stable until the session changes).
-const NEW_SESSION_PLACEHOLDERS = [
-  'What are we building?',
-  'Give Hermes a task',
-  "What's on your mind?",
-  'Describe what you need',
-  'What should we tackle?',
-  'Ask anything',
-  'Start with a goal'
-]
-
-const FOLLOW_UP_PLACEHOLDERS = [
-  'Send a follow-up',
-  'Add more context',
-  'Refine the request',
-  "What's next?",
-  'Keep it going',
-  'Push it further',
-  'Adjust or continue'
-]
-
-const pickPlaceholder = (pool: readonly string[]) => pool[Math.floor(Math.random() * pool.length)]
-
-interface QueueEditState {
-  attachments: ComposerAttachment[]
-  draft: string
-  entryId: string
-  sessionKey: string
+/** The composer's layout branch, kept out of ChatBar's own branch count. */
+function composerInputWidthClassFor(redesigned: boolean, stacked: boolean) {
+  return composerInputWidthClass(redesigned || stacked)
 }
 
-const cloneAttachments = (attachments: ComposerAttachment[]) => attachments.map(a => ({ ...a }))
+/** The shared scope key the two composer bodies use; one branch, outside ChatBar. */
+function portalScopeKey(activeQueueSessionKey: string | null | undefined, freshDraftKey: string | undefined) {
+  return activeQueueSessionKey ?? freshDraftKey ?? 'new'
+}
 
-export function ChatBar({
+/** The history ghost is off with the input, or when the user turns composer autopredict off. */
+function historyGhostDisabled(inputDisabled: boolean, autopredict: boolean): boolean {
+  return inputDisabled || !autopredict
+}
+
+/** Grid areas for the menu / input / controls row: one row when roomy, input
+ *  above menu + controls when stacked, and one area per row once two touch-size
+ *  controls no longer fit side by side. */
+function controlRowGridClass(singleColumn: boolean, stacked: boolean): string {
+  if (singleColumn) {
+    return 'grid-cols-[minmax(0,1fr)] gap-(--composer-row-gap) [grid-template-areas:"input"_"menu"_"controls"]'
+  }
+
+  return stacked
+    ? 'grid-cols-[auto_1fr] gap-(--composer-row-gap) [grid-template-areas:"input_input"_"menu_controls"]'
+    : 'grid-cols-[auto_1fr_auto] items-center gap-(--composer-control-gap) [grid-template-areas:"menu_input_controls"]'
+}
+
+/** The "+" group. The redesign centres its children like the trailing group's,
+ *  so "+" stays on the mic/Send axis even beside a taller contributed action;
+ *  classic stays top-aligned with its optical nudge. */
+/**
+ * assistant-ui requires an Input for its composer-state binding (text, IME,
+ * paste and form submit), while the visible editor is contentEditable.
+ *
+ * `asChild` avoids TextareaAutosize's synchronous scrollHeight measurement on
+ * every value change: profiling 400-char typing found >900ms spent measuring
+ * an invisible input. Keep the plain textarea hidden and out of tab order.
+ */
+function ComposerStateInput() {
+  return (
+    <ComposerPrimitive.Input asChild submitMode="ctrlEnter" tabIndex={-1} unstable_focusOnScrollToBottom={false}>
+      <textarea
+        aria-hidden
+        autoCapitalize="off"
+        autoComplete="off"
+        autoCorrect="off"
+        className="sr-only"
+        spellCheck={false}
+        tabIndex={-1}
+      />
+    </ComposerPrimitive.Input>
+  )
+}
+
+/** Notice strip above the composer surface: send target, action badges, image recovery, onboarding skip. */
+function ComposerAboveStrip({
+  activeQueueSessionKey,
   busy,
-  cwd,
+  connection,
   disabled,
+  hasComposerPayload,
+  hasDraftText,
+  onRestoreImage,
+  requestBusyConfig,
+  setupGuide,
+  statusSessionId
+}: {
+  activeQueueSessionKey: string | null
+  busy: boolean
+  connection: ChatConnectionStatus | undefined
+  disabled: boolean
+  hasComposerPayload: boolean
+  hasDraftText: boolean
+  onRestoreImage: Parameters<typeof PreparedImageRecovery>[0]['onRestore']
+  requestBusyConfig: Parameters<typeof PreparedImageRecovery>[0]['request']
+  setupGuide: boolean
+  statusSessionId: string | null
+}) {
+  return (
+    <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
+      {connection?.banner && (
+        <ComposerConnectionNotice
+          historySignIn={connection.historySignIn}
+          machine={connection.connectionName}
+          message={connection.banner}
+          onRetry={connection.startGateway ?? (connection.gatewaySilent ? undefined : connection.retry)}
+          reconnecting={connection.reconnecting}
+          startsGateway={Boolean(connection.startGateway)}
+        />
+      )}
+      <ComposerStartingNotice visible={!connection?.banner && hasDraftText && disabled} />
+      <SendTargetHint />
+      <ActionBadges sessionId={statusSessionId} />
+      <PreparedImageRecovery
+        occupied={hasComposerPayload || busy || disabled}
+        onRestore={onRestoreImage}
+        request={requestBusyConfig}
+        sessionKey={activeQueueSessionKey}
+      />
+      {!setupGuide && <OnboardingSkip sessionId={statusSessionId} />}
+    </div>
+  )
+}
+
+function ComposerSurfaceBanners({
+  activeQueueSessionKey,
+  clearDraft,
+  editingQueuedPrompt,
+  exitQueuedEdit,
+  queueEdit,
+  sessionId,
+  showVoiceActivity,
+  syncDraftFromEditor,
+  voiceActivityState
+}: {
+  activeQueueSessionKey: string | null
+  clearDraft: () => void
+  editingQueuedPrompt: boolean
+  exitQueuedEdit: Parameters<typeof QueuedEditBanner>[0]['onExit']
+  queueEdit: unknown
+  sessionId: string | null | undefined
+  showVoiceActivity: boolean
+  syncDraftFromEditor: () => string
+  voiceActivityState: Parameters<typeof VoiceActivity>[0]['state']
+}) {
+  return (
+    <>
+      <ComposerTopSlot sessionId={sessionId} />
+      <RestoredDraftNotice
+        freshDraft={activeQueueSessionKey === null}
+        onUndone={clearDraft}
+        readLiveText={syncDraftFromEditor}
+      />
+      {/* Portal draws dictation inside its own strip; read-aloud never has one, so its
+          playback bar stays here for BOTH bodies (HADESK-378 #16). */}
+      {showVoiceActivity && <VoiceActivity state={voiceActivityState} />}
+      <VoicePlaybackActivity />
+      {Boolean(queueEdit && editingQueuedPrompt) && <QueuedEditBanner onExit={exitQueuedEdit} />}
+    </>
+  )
+}
+
+function composerDockStyle(
+  poppedOut: boolean,
+  popoutPosition: { bottom: number; right: number }
+): Record<string, string> | undefined {
+  if (!poppedOut) {
+    return undefined
+  }
+
+  return {
+    bottom: `${popoutPosition.bottom}px`,
+    right: `${popoutPosition.right}px`,
+    // A compact one-sentence width when floating.
+    '--composer-popout-width': `${POPOUT_WIDTH_REM}rem`
+  }
+}
+
+/** Coordinates IME composition state and deferred trigger-list dismissal on blur. */
+function useEditorBlurComposition({
+  activeQueueSessionKey,
+  clearComposing,
+  closeTrigger,
+  editorRevisionRef,
+  endComposition,
+  flushCompositionToDraft,
+  inputDisabled,
+  setComposing,
+  voiceConversationActive
+}: {
+  activeQueueSessionKey: string | null
+  clearComposing: () => void
+  closeTrigger: () => void
+  editorRevisionRef: { current: number }
+  endComposition: (editor: HTMLElement) => void
+  flushCompositionToDraft: (target: HTMLDivElement) => void
+  inputDisabled: boolean
+  setComposing: (next: boolean) => void
+  voiceConversationActive: boolean
+}) {
+  // The blur-close timer must not outlive the composer: an unmounted editor's
+  // deferred closeTrigger() would setState after teardown (vitest reported it as
+  // an unhandled "window is not defined" from paste-url-is-text.test.tsx).
+  const blurCloseTimer = useRef<number | null>(null)
+
+  useEffect(
+    () => () => {
+      if (blurCloseTimer.current !== null) {
+        window.clearTimeout(blurCloseTimer.current)
+      }
+    },
+    []
+  )
+
+  // A session switch swaps the draft under the editor; any preedit from the old
+  // session is gone, so a flag left true would hide the Portal headline forever.
+  useEffect(() => {
+    clearComposing()
+  }, [activeQueueSessionKey, clearComposing])
+
+  // The editor is replaced for a voice conversation and cannot own a
+  // composition while disabled; either way any live preedit is gone.
+  useEffect(() => {
+    if (inputDisabled || voiceConversationActive) {
+      clearComposing()
+    }
+  }, [clearComposing, inputDisabled, voiceConversationActive])
+
+  return {
+    onBlur: () => {
+      // A composition never survives focus loss (Chromium commits the
+      // preedit and fires compositionend on blur) — but if that event is
+      // missed, the wedged flag would block the Send button's form-submit
+      // guard forever (#44135). Clear unconditionally: by the time blur
+      // runs there is nothing left composing in this editor.
+      clearComposing()
+
+      if (blurCloseTimer.current !== null) {
+        window.clearTimeout(blurCloseTimer.current)
+      }
+
+      blurCloseTimer.current = window.setTimeout(() => {
+        blurCloseTimer.current = null
+        closeTrigger()
+      }, 80)
+    },
+    onCompositionEnd: (event: CompositionEvent<HTMLDivElement>) => {
+      endComposition(event.currentTarget)
+      if (event.data) {
+        editorRevisionRef.current += 1
+      }
+
+      // The input events fired *during* composition were skipped (they
+      // carried uncommitted preedit text), and Chromium does NOT reliably
+      // emit a trailing input event after compositionend on Windows IMEs.
+      // Without flushing here, committed multi-character IME input (e.g.
+      // Chinese "你好", Japanese, Korean) never reaches composer state, so
+      // `hasComposerPayload` stays false and the send button stays hidden
+      // until an unrelated edit forces a sync (#39614).
+      flushCompositionToDraft(event.currentTarget)
+    },
+    onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
+      setComposing(true)
+
+      // Input events are skipped for the rest of the composition, so
+      // nothing else would clear the empty marker until it ends — and the
+      // hint would sit behind the preedit text the whole time (#75960).
+      beginComposerComposition(event.currentTarget)
+    }
+  }
+}
+
+function canDrainQueuedShortcut(busy: boolean, sessionLoading: boolean): boolean {
+  return !busy && !sessionLoading
+}
+
+function canBrowseSentHistory(
+  sessionLoading: boolean,
+  currentDraft: string,
+  sessionId: null | string | undefined
+): boolean {
+  return !sessionLoading && (!currentDraft.trim() || isBrowsingHistory(sessionId))
+}
+
+function canBrowseForwardHistory(sessionLoading: boolean, sessionId: null | string | undefined): boolean {
+  return !sessionLoading && isBrowsingHistory(sessionId)
+}
+
+function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
+  awaitingInput: boolean
+  busy: boolean
+  exitQueuedEdit: (action: 'cancel' | 'save') => boolean
+  haltRun: () => unknown
+  pendingReply: boolean
+  queueEdit: boolean
+  replySessionKey: null | string | undefined
+  sessionLoading: boolean
+  takeBackSend: () => boolean
+}): void {
+  // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
+  if (state.queueEdit) {
+    event.preventDefault()
+    state.exitQueuedEdit('cancel')
+
+    return
+  }
+
+  // A pending quote is the nearest thing Escape can cancel: drop it instead of stopping the
+  // running turn it was about to quote. The global chat handler covers focus outside the editor.
+  if (state.pendingReply) {
+    event.preventDefault()
+    clearReplyTarget(state.replySessionKey)
+
+    return
+  }
+
+  // Otherwise Esc interrupts the running turn (Stop-button parity) — unless the turn is parked
+  // waiting on the user, where Esc must not discard the pending prompt. An explicit halt parks
+  // the queue too.
+  if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy)) {
+    event.preventDefault()
+    triggerHaptic('cancel')
+    void Promise.resolve(state.haltRun())
+  } else if (state.takeBackSend()) {
+    event.preventDefault()
+    triggerHaptic('cancel')
+  }
+}
+
+function activeSwitchBusy(busy: boolean, sessionLoading: boolean): boolean {
+  return busy && !sessionLoading
+}
+
+function activePausedReply(replyPaused: boolean, sessionLoading: boolean): boolean {
+  return replyPaused && !sessionLoading
+}
+
+// health: allow CC -- HADESK-378: the classic and portal composer bodies are extracted into own modules; the remaining count is the one redesign switch
+// health: allow FUNC_LINES -- HADESK-378: bodies extracted; what stays is the shared state engine plus the two-body branch
+export const ChatBar = memo(function ChatBar({
+  busy,
+  connection,
+  cwd,
+  disabled: gatewayDisabled,
   focusKey,
+  freshDraftKey,
   gateway,
-  maxRecordingSeconds = 120,
+  landing,
+  profile,
   queueSessionKey,
   sessionId,
+  sessionLoading = false,
   state,
   onCancel,
+  onChangeCwd,
   onAddUrl,
   onAttachDroppedItems,
   onAttachImageBlob,
+  onAttachPastedText,
   onPasteClipboardImage,
   onPickFiles,
+  onPickFilesOrPhotos,
   onPickFolders,
   onPickImages,
   onRemoveAttachment,
-  onSubmit,
+  onSteer,
+  onSteerHidden,
+  onStartVoiceChat,
+  onSubmit: onSubmitProp,
   onTranscribeAudio
 }: ChatBarProps) {
-  const aui = useAui()
-  const draft = useAuiState(s => s.composer.text)
-  const attachments = useStore($composerAttachments)
-  const queuedPromptsBySession = useStore($queuedPromptsBySession)
-  const scrolledUp = useStore($threadScrolledUp)
-  const activeQueueSessionKey = queueSessionKey || sessionId || null
+  const hudMode = useStore($hudMode)
+  const redesigned = usePortalShell()
+  const compactSheet = useCompactControlsSheet(redesigned, hudMode)
+  // Behaviour, not looks: the classic first run's composer rules follow the window-independent
+  // preference, so a HUD (classic look) never runs them while the redesign is preferred.
+  const setupGuide = useStore($setupGuideOnboarding)
+  const touchPointer = useStore($touchPointer)
+  const tapFocus = useMemo(() => (touchPointer ? touchTapFocusHandlers() : undefined), [touchPointer])
+  const hudWindowing = window.hermesDesktop?.hud?.windowing
+  const hudNativeDrag = hudMode && hudWindowing?.nativeDrag === true
 
-  const queuedPrompts = useMemo(
-    () => (activeQueueSessionKey ? (queuedPromptsBySession[activeQueueSessionKey] ?? []) : []),
-    [activeQueueSessionKey, queuedPromptsBySession]
+  const { grabbing: hudGrabbing, onPointerDown: onHudDragPointerDown } = useHudComposerDrag(hudMode && !hudNativeDrag, {
+    controlDrag: hudWindowing?.controlDrag === true,
+    workspaceTransfer: hudWindowing?.workspaceTransfer === true
+  })
+
+  // Voice-stop interception + contributed middleware wrap every send.
+  const { onSubmit, voiceStopRef } = useMiddlewareSubmit(onSubmitProp)
+
+  // Which live composer this instance IS (main | tile) — its attachment set,
+  // focus-bus key, and awaiting-input edge. Main scope = the legacy globals.
+  const scope = useComposerScope()
+  const attachments = useStore(scope.attachments.$attachments)
+  const compacting = useStore(useMemo(() => sessionCompacting(sessionId ?? null), [sessionId]))
+  const surfaceId = useComposerSurfaceId()
+  const scrollSessionId = sessionId ?? surfaceId
+
+  const autoSpeak = useStore($autoSpeakReplies)
+  const textDirection = useEditorTextDirection()
+  // The turn is parked on the user (clarify / approval / sudo / secret). Esc must
+  // not interrupt it — there's nothing actively running to stop, and stopping
+  // would discard a question the user may want to come back to. The blocking
+  // prompt owns its own dismissal (Skip, Reject, dialog close).
+  const awaitingInput = useStore(scope.$awaitingInput)
+  const blockingPrompt = useStore(useMemo(() => sessionBlockingPrompt(sessionId ?? null), [sessionId]))
+  const activeQueueSessionKey = useComposerQueueScopeKey(queueSessionKey, sessionId, freshDraftKey)
+  // Same durable key the transcript's message actions file a pending reply under.
+  const replySessionKey = scope.sessionKey
+  const pendingReply = useStoreSelector($replyTargets, targets =>
+    Boolean(replySessionKey && targets[replySessionKey])
   )
+  const guidedChat = useSetupChatView()
+  const statusDrawer = useStatusDrawer(activeQueueSessionKey, { compact: compactSheet.enabled, setupChat: guidedChat })
+  const { codingDrawerId, collapsed: statusDrawerCollapsed, statusDrawerId, toggle: toggleStatusDrawer } = statusDrawer
+
+  const { busyInputMode, requestBusyConfig } = useComposerBusyInput({ gateway, queueSessionKey, sessionId })
+
+  // Status items (subagents, background processes) are keyed by the RUNTIME
+  // session id — gateway events and process.list both speak that id. Only the
+  // queue uses the stored-session fallback key (prompts can queue pre-resume).
+  const statusSessionId = sessionId ?? null
+
+  const onboardingSolo = useStore($chatOnboardingSolo)
+  const chatOnboardingSolo = !setupGuide && onboardingSolo
+
+  const composerTourMarker = useTourMarker('composer')
+
+  // Coarse edge: re-renders ChatBar only when the stack shows/hides, NOT on
+  // every per-item status mutation or other sessions' churn (see the hook).
+  const statusBinding = useStatusBinding(statusSessionId)
+  const statusPresent = useSessionStatusPresence(statusBinding.displaySessionId, busy, queueSessionKey)
+
+  // Publishes contributed micro actions for this session; the status stack
+  // renders them as the pill strip at the top of the overlay lane.
+  useComposerMicroActions(statusSessionId, busy)
 
   const composerRef = useRef<HTMLFormElement | null>(null)
+  // The dock wraps the strips + status stack + composer; the thread's bottom
+  // clearance measures this, while the pop-out drag still tracks the composer.
+  const composerDockRef = useRef<HTMLDivElement | null>(null)
   const composerSurfaceRef = useRef<HTMLDivElement | null>(null)
-  const editorRef = useRef<HTMLDivElement | null>(null)
-  const draftRef = useRef(draft)
-  const previousBusyRef = useRef(busy)
-  const drainingQueueRef = useRef(false)
-  // Set when the user explicitly interrupts the running turn via the Stop
-  // button (busy + empty composer). It suppresses the next busy→false
-  // auto-drain so an explicit Stop actually halts instead of immediately
-  // firing the head of the queue. The queue is preserved; the user resumes
-  // it deliberately via Cmd/Ctrl+K, Enter, or the per-row "send now" arrow.
-  const userInterruptedRef = useRef(false)
-  const urlInputRef = useRef<HTMLInputElement | null>(null)
 
-  const [urlOpen, setUrlOpen] = useState(false)
-  const [urlValue, setUrlValue] = useState('')
-  const [expanded, setExpanded] = useState(false)
-  const [voiceConversationActive, setVoiceConversationActive] = useState(false)
-  const [tight, setTight] = useState(false)
-  const [dragActive, setDragActive] = useState(false)
-  const [queueEdit, setQueueEdit] = useState<QueueEditState | null>(null)
-  const [focusRequestId, setFocusRequestId] = useState(0)
-  const dragDepthRef = useRef(0)
-  const composingRef = useRef(false) // true during IME composition (CJK input)
-  const lastSpokenIdRef = useRef<string | null>(null)
+  // The thread's "scrolled up" flag ghosts the composer chrome. It arrives as an
+  // attribute, not a render: a scroll frame must not re-render the 160+ fibers
+  // below this bar, and CSS (styles.css) owns the fade for the composer content
+  // and the status stack. The overlay layer already observes the dock attribute.
+  useLayoutEffect(() => {
+    const sync = (map: Record<string, boolean>) => {
+      const up = Boolean(scrollSessionId && map[scrollSessionId])
 
-  const narrow = useMediaQuery('(max-width: 30rem)')
+      // Sync on mount and on a session switch too: the next renderer may already
+      // be parked above the bottom. CSS (styles.css) owns the fade itself.
+      for (const element of [composerDockRef.current, composerRef.current]) {
+        element?.toggleAttribute('data-thread-scrolled-up', up)
+      }
+    }
 
+    return $threadScrolledUpBySession.subscribe(sync)
+  }, [scrollSessionId])
+
+  // Pop-out engine: docked↔floating state, dock/float/toggle, drag gestures, and
+  // the on-screen re-clamp. Secondary windows can't pop out.
+  const {
+    dockProximity,
+    dragging,
+    handleComposerToggle,
+    onComposerGesturePointerDown,
+    popoutAllowed,
+    popoutPosition,
+    poppedOut
+  } = useComposerPopout({ composerRef })
+
+  // Coordinator-owned: the draft engine reads the live queue-edit snapshot off
+  // this ref (to suppress its stash while editing a queued prompt) and the queue
+  // engine writes it — an explicit shared handle, not a back-reference.
+  const queueEditRef = useRef<QueueEditState | null>(null)
+  const editorRevisionRef = useRef(0)
+  // IME composition (CJK input): a ref for the sync guards, a reactive flag for the Portal hint.
+  const { clearComposing, composing, composingRef, endComposition, setComposing } = useComposerComposing()
+
+  const { availableThemes, themeName } = useTheme()
   const at = useAtCompletions({ gateway: gateway ?? null, sessionId: sessionId ?? null, cwd: cwd ?? null })
-  const slash = useSlashCompletions({ gateway: gateway ?? null })
 
-  const stacked = expanded || narrow || tight
-  const hasComposerPayload = draft.trim().length > 0 || attachments.length > 0
-  const canSubmit = busy || hasComposerPayload
-  const editingQueuedPrompt = queueEdit ? (queuedPrompts.find(entry => entry.id === queueEdit.entryId) ?? null) : null
-  const busyAction = busy && hasComposerPayload ? 'queue' : 'stop'
-  const showHelpHint = draft === '?'
+  const slash = useSlashCompletions({
+    activeSkin: themeName,
+    gateway: gateway ?? null,
+    profile: profile ?? null,
+    sessionId: sessionId ?? null,
+    skinThemes: availableThemes
+  })
 
-  const gatewayState = useStore($gatewayState)
+  const emoji = useEmojiCompletions()
+  const composerAutopredict = useStore($composerAutopredict)
+  const historySuggest = useHistorySuggestion({ enabled: composerAutopredict, gateway, profile, sessionId })
 
-  // Resting placeholder: a starter for brand-new sessions, a continuation for
-  // existing ones. Picked once and only re-rolled when we genuinely move to a
-  // *different* conversation. Critically, the first id assignment of a freshly
-  // started session (null → id, on the first send) is treated as the same
-  // conversation so the placeholder doesn't visibly flip mid-stream.
-  const [restingPlaceholder, setRestingPlaceholder] = useState(() =>
-    pickPlaceholder(sessionId ? FOLLOW_UP_PLACEHOLDERS : NEW_SESSION_PLACEHOLDERS)
+  const { t } = useI18n()
+  const connectionUnusable = composerConnectionUnusable(connection)
+  const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(
+    gatewayDisabled, profile, connectionUnusable
+  )
+  // Runtime-bound controls (send, model/effort switch, queue actions) stay off
+  // while the next chat's runtime is still coming up: the props beside them are
+  // still the previous chat's. The input itself stays editable.
+  const composerControlsDisabled = controlsDisabled(disabled, backendTransition, sessionLoading)
+
+  // The draft engine — detached source of truth (DOM + draftRef + edge
+  // selectors); typing never re-renders the chrome. ChatBar owns `queueEditRef`
+  // and threads it in so the draft↔queue coupling is an explicit dep, not a tangle.
+  const draft = useComposerDraft({ activeQueueSessionKey, focusKey, inputDisabled, queueEditRef, sessionId })
+
+  const {
+    activeQueueSessionKeyRef,
+    attachEditor,
+    clearDraft,
+    draftScopeRef,
+    draftRef,
+    editorRef,
+    focusInput,
+    hasText,
+    insertInlineRefs,
+    insertText,
+    isHelpHint,
+    isSteerableText,
+    landLate,
+    loadIntoComposer,
+    rememberDraftRetry,
+    requestMainFocus,
+    sessionIdRef,
+    setComposerText,
+    stashAt,
+    syncDraftFromEditor,
+    takeDraftRetry
+  } = draft
+
+  useIdleCaret(editorRef)
+  useComposerScreenshot({ sessionKey: activeQueueSessionKey, focusKey, onAttachImageBlob })
+
+  // Undo/redo. The rich editor bypasses Chromium's editing pipeline for speed,
+  // which also bypasses its undo stack — so we own the stack and every edit
+  // path below banks its pre-edit state through `recordUndoPoint`.
+  const { recordUndoPoint, redo, resetUndoHistory, undo, withUndoPoint } = useComposerUndo({
+    editorRef,
+    syncDraftFromEditor
+  })
+
+  useComposerImageRequests(scope.target, onAttachImageBlob, activeQueueSessionKey)
+  useComposerTextRequests(scope.target, onAttachPastedText, activeQueueSessionKey)
+
+  // Prior history belongs to the draft that just left — undoing into another
+  // conversation's text is worse than having none.
+  useEffect(() => {
+    resetUndoHistory()
+  }, [activeQueueSessionKey, resetUndoHistory])
+
+  // "Add URL" dialog — open/value state, autofocus, and submit (host onAddUrl or
+  // an @url: directive into the draft).
+  const { openUrlDialog, setUrlOpen, setUrlValue, submitUrl, urlInputRef, urlOpen, urlValue } = useComposerUrlDialog({
+    insertText,
+    onAddUrl
+  })
+
+  // The queue engine — queued turns, in-place editing, the shared drain lock,
+  // and bounded auto-drain. Consumes the draft API and writes `queueEditRef`.
+  const {
+    beginQueuedEdit,
+    deliverQueuedNow,
+    drainNextQueued,
+    editingQueuedPrompt,
+    exitQueuedEdit: exitEdit,
+    queueCurrentDraft,
+    queueEdit,
+    queueParked,
+    queuedPrompts,
+    sendQueuedNow,
+    steerQueuedNow,
+    stepQueuedEdit
+  } = useComposerQueue({
+    ...draft,
+    activeQueueSessionKey,
+    attachments,
+    backendSwitching: backendTransition !== null,
+    busy,
+    busyInputMode,
+    composingRef,
+    editorRevisionRef,
+    onCancel,
+    onSteer,
+    onSubmit,
+    queueEditRef,
+    queueSessionKey,
+    sessionId,
+    sessionLoading
+  })
+
+  const statusStackVisible = queuedPrompts.length > 0 || statusPresent
+
+  // One polite live region for BOTH bodies, owned here so the Stop button and every Escape path
+  // (editor handler + global chat handler) land on the same "Stopped" announcement.
+  const { announce: announceComposer, region: composerLiveRegion } = usePortalAnnouncer()
+
+  // Halt vs. reach-the-queue: every interrupt lands on onCancel, but only the
+  // gestures that MEAN "stop working" (Stop button, Esc) go through this
+  // wrapper, which parks the queue first — an explicit halt must not roll
+  // straight into the next queued prompt (that read as Stop not working; the
+  // queued text also seemed to vanish, since the collapsed panel row was its
+  // only trace). Interrupts that exist to advance the queue (send-now-while-
+  // busy) call the raw onCancel and keep draining on settle. Parked entries
+  // stay in the panel until resumed, sent, edited, or deleted.
+  // A live voice call's in-flight requests (set once the voice engine below is mounted).
+  const cancelVoicePendingRef = useRef<(() => void) | undefined>(undefined)
+  // Likewise an Enter still waiting for the busy policy (use-composer-submit).
+  const dropHeldEnterRef = useRef<(() => void) | undefined>(undefined)
+
+  const haltRun = useCallback(() => {
+    if (sessionLoading) { return }
+
+    // Every explicit halt says so once, whether it came from the Stop button or an Escape.
+    announceComposer(t.composer.stopAnnouncement)
+    parkQueuedPrompts(activeQueueSessionKeyRef.current)
+    dropHeldEnterRef.current?.()
+    // A steer or note the voice still has in flight is cancelled with the run (its refusal never
+    // resubmits it), and its waiting requests are retired.
+    cancelVoicePendingRef.current?.()
+
+    return onCancel()
+  }, [activeQueueSessionKeyRef, announceComposer, onCancel, sessionLoading, t.composer.stopAnnouncement])
+
+  const { compactPill, foldVoice, minimal, stacked, singleColumn } = useComposerMetrics({
+    composerDockRef,
+    composerRef,
+    composerSurfaceRef,
+    editorRef,
+    poppedOut,
+    sessionKey: activeQueueSessionKey
+  })
+
+  const hasComposerPayload = hasText || attachments.length > 0
+  const { cardWaiting } = useCardWaitingSubmit(sessionId ?? null, busy, hasComposerPayload)
+  const replyPaused = queueableReplyPause(useReplyPaused(activeQueueSessionKey, sessionId), connectionUnusable, backendTransition)
+
+  const { busyAction, canSteer, canSubmit } = deriveBusySubmitState({
+    attachmentCount: attachments.length,
+    blockingPrompt,
+    busy,
+    busyInputMode,
+    compacting,
+    hasComposerPayload,
+    hasReplyTarget: pendingReply,
+    hasSteerHandler: !!onSteer,
+    isSteerableText
+  })
+
+  // Resting / reconnecting / starting placeholder text, re-rolled only on a real
+  // conversation change.
+  const { placeholder, sessionCreated } = useComposerPlaceholder({
+    disabled,
+    profile,
+    reconnecting,
+    scope: activeQueueSessionKey,
+    sessionId
+  })
+
+  const drop = useComposerDrop({
+    fileGeneration: draft.fileGeneration,
+    cwd, inputDisabled, insertInlineRefs, onAttachDroppedItems, recordUndoPoint, requestMainFocus, sessionId,
+    queueEntryId: queueEdit?.entryId,
+    sessionKey: activeQueueSessionKey
+  })
+  const { dragActive, handleDragEnter, handleDragLeave, handleDragOver, handleDrop } = drop
+  const { blockPendingPaste, handleFilePaste, handleInputDragOver, handleInputDrop } = drop
+  const exitQueuedEdit = (action: 'cancel' | 'save') => (action === 'cancel' || !blockPendingPaste()) && exitEdit(action)
+
+  const blockEnter = composerEnterGuard({
+    blockPendingPaste, disabled, replyPaused, sessionLoading, placeholder,
+    notice: connection?.notice, loading: t.assistant.thread.loadingSession, title: t.settings.quickEntry.sendFailed
+  })
+
+  const { dropHeldEnter, queueDraft, steerDraft, submitDraft } = useComposerSubmit({
+    busyInputMode,
+    compacting,
+    activeQueueSessionKey,
+    activeQueueSessionKeyRef,
+    attachments,
+    backendTransition,
+    blockPendingPaste,
+    connectionUnusable,
+    hasPendingFiles: draft.hasPendingFiles,
+    busy,
+    clearDraft,
+    disabled,
+    draftScopeRef,
+    draftRef,
+    drainNextQueued,
+    editorRef,
+    exitQueuedEdit,
+    focusInput,
+    inputDisabled,
+    loadIntoComposer,
+    // The submit engine's only cancel call is the Stop-button branch (busy +
+    // empty composer) — an explicit halt, so it parks the queue.
+    onCancel: haltRun,
+    onSteer,
+    onSteerHidden,
+    onSessionCreated: sessionCreated,
+    onPromptSent: historySuggest.remember,
+    onSubmit,
+    queueCurrentDraft,
+    queueEdit,
+    queuedPrompts,
+    sessionId,
+    sessionLoading,
+    setComposerText,
+    stashAt,
+    rememberDraftRetry,
+    takeDraftRetry
+  })
+
+  dropHeldEnterRef.current = dropHeldEnter
+
+  // Trigger / completion engine: @// detection, the adapter-driven item list,
+  // popover selection, and chip insertion. The keydown nav block below consumes
+  // this API; keyup uses triggerKeyConsumedRef to skip its refresh.
+  const {
+    argStageEmpty,
+    ascendTriggerPath,
+    closeTrigger,
+    commitTypedSlashDirective,
+    hoverTriggerActive,
+    moveTriggerActive,
+    refreshTrigger,
+    replaceTriggerWithChip,
+    slashFreeTextArgStage,
+    completionList,
+    trigger,
+    triggerActive,
+    triggerActiveExplicit,
+    triggerItems,
+    triggerKeyConsumedRef,
+    triggerLoading
+  } = useComposerTrigger({ at, draftRef, editorRef, emoji, recordUndoPoint, requestMainFocus, setComposerText, slash })
+
+  // A completion popover or the "Add URL" dialog belongs to the session it was
+  // opened on. ChatBar survives a chat switch (HADESK-620), so close them when
+  // the composer's scope moves to another session.
+  const closeTriggerRef = useRef(closeTrigger)
+  closeTriggerRef.current = closeTrigger
+  const browseSessionIdRef = useRef(sessionId)
+  browseSessionIdRef.current = sessionId
+  const closeCompactSheetRef = useRef(compactSheet.setOpen)
+  closeCompactSheetRef.current = compactSheet.setOpen
+
+  useEffect(() => {
+    closeTriggerRef.current()
+    closeCompactSheetRef.current(false)
+    setUrlOpen(false)
+    setUrlValue('')
+    resetBrowseState(browseSessionIdRef.current)
+  }, [activeQueueSessionKey, setUrlOpen, setUrlValue])
+
+  const { flushCompositionToDraft, flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerEditorFlush(
+    syncDraftFromEditor,
+    refreshTrigger,
+    editorRevisionRef
   )
 
-  const prevSessionIdRef = useRef(sessionId)
-
-  useEffect(() => {
-    const prev = prevSessionIdRef.current
-    prevSessionIdRef.current = sessionId
-
-    if (prev === sessionId) {
+  const handleEditorInput = (event: FormEvent<HTMLDivElement>) => {
+    // During IME composition the DOM contains uncommitted preedit text
+    // mixed with real content.  Skip state writes — compositionend flushes
+    // the finalized text (see onCompositionEnd).
+    if (composingRef.current) {
       return
     }
 
-    // null → id: the new session we're already in just got persisted. Keep the
-    // starter we showed instead of swapping to a follow-up under the user.
-    if (prev == null && sessionId) {
-      return
-    }
-
-    setRestingPlaceholder(pickPlaceholder(sessionId ? FOLLOW_UP_PLACEHOLDERS : NEW_SESSION_PLACEHOLDERS))
-  }, [sessionId])
-
-  // When the bar is disabled it's because the gateway isn't open. Distinguish a
-  // cold start ("Starting Hermes...") from a dropped connection we're trying to
-  // restore (e.g. after the Mac slept) so the stuck state reads as recoverable.
-  const placeholder = disabled
-    ? gatewayState === 'closed' || gatewayState === 'error'
-      ? 'Reconnecting to Hermes…'
-      : 'Starting Hermes...'
-    : restingPlaceholder
-
-  const focusInput = useCallback(() => {
-    focusComposerInput(editorRef.current)
-    markActiveComposer('main')
-  }, [])
-
-  const requestMainFocus = useCallback(() => {
-    setFocusRequestId(id => id + 1)
-  }, [])
-
-  const appendExternalText = useCallback(
-    (text: string, mode: ComposerInsertMode) => {
-      const value = text.trim()
-
-      if (!value) {
-        return
-      }
-
-      const base = mode === 'inline' ? draftRef.current.trimEnd() : draftRef.current
-      const sep = mode === 'inline' ? (base ? ' ' : '') : base && !base.endsWith('\n') ? '\n\n' : ''
-      const next = `${base}${sep}${value}`
-
-      draftRef.current = next
-      aui.composer().setText(next)
-
-      const editor = editorRef.current
-
-      if (editor) {
-        renderComposerContents(editor, next)
-        placeCaretEnd(editor)
-      }
-
-      setFocusRequestId(id => id + 1)
-    },
-    [aui]
-  )
-
-  useEffect(() => {
-    if (!disabled) {
-      focusInput()
-    }
-  }, [disabled, focusInput, focusKey, focusRequestId])
-
-  useEffect(() => {
-    if (disabled) {
-      return undefined
-    }
-
-    const offFocus = onComposerFocusRequest(target => {
-      if (target === 'main') {
-        setFocusRequestId(id => id + 1)
-      }
-    })
-
-    const offInsert = onComposerInsertRequest(({ mode, target, text }) => {
-      if (target === 'main') {
-        appendExternalText(text, mode)
-      }
-    })
-
-    return () => {
-      offFocus()
-      offInsert()
-    }
-  }, [appendExternalText, disabled])
-
-  // Keep draftRef in sync with the assistant-ui composer state for callers
-  // that read the latest text outside the React render cycle. We don't push
-  // to `$composerDraft` per keystroke any more — nobody outside the composer
-  // subscribes to it (verified by grep), and the round-trip
-  // `setText` ⇄ `subscribe` ⇄ `setText` was adding two useEffects to the per-
-  // keystroke critical path. `reconcileComposerTerminalSelections` only
-  // matters when the draft is submitted; we now call it from the submit
-  // path instead.
-  useEffect(() => {
-    draftRef.current = draft
-
-    const editor = editorRef.current
-
-    if (editor && document.activeElement !== editor && composerPlainText(editor) !== draft) {
-      renderComposerContents(editor, draft)
-    }
-  }, [draft])
-
-  useEffect(() => {
-    if (urlOpen) {
-      window.requestAnimationFrame(() => urlInputRef.current?.focus({ preventScroll: true }))
-    }
-  }, [urlOpen])
-
-  // Expansion (input on its own full-width row, controls below) is driven by
-  // the editor's *actual* rendered height via the ResizeObserver in
-  // syncComposerMetrics — it only fires when the text genuinely wraps to a
-  // second line, so the layout flips exactly at the wrap point rather than at
-  // a guessed character count. We only handle the two cases the observer
-  // can't: an explicit newline (expand before layout settles) and an emptied
-  // draft (collapse back). We never read scrollHeight per keystroke.
-  useEffect(() => {
-    if (!draft) {
-      setExpanded(false)
-
-      return
-    }
-
-    if (expanded) {
-      return
-    }
-
-    if (draft.includes('\n')) {
-      setExpanded(true)
-    }
-  }, [draft, expanded])
-
-  // Bucket measured heights so we only invalidate the global CSS var when
-  // the size crosses a meaningful threshold. Without bucketing, the editor
-  // grows ~1px per character → setProperty fires every keystroke → entire
-  // tree's computed style is invalidated → next paint forces a full
-  // recalculate-style pass. With an 8px bucket, the invalidation rate drops
-  // ~8× and small char-by-char typing produces no style invalidation at all
-  // until a wrap or row change actually happens.
-  const lastBucketedHeightRef = useRef(0)
-  const lastBucketedSurfaceHeightRef = useRef(0)
-  const lastTightRef = useRef<boolean | null>(null)
-
-  const syncComposerMetrics = useCallback(() => {
-    const composer = composerRef.current
-
-    if (!composer) {
-      return
-    }
-
-    const { height, width } = composer.getBoundingClientRect()
-    const surfaceHeight = composerSurfaceRef.current?.getBoundingClientRect().height
-    const root = document.documentElement
-
-    if (width > 0) {
-      const nextTight = width < COMPOSER_STACK_BREAKPOINT_PX
-
-      if (nextTight !== lastTightRef.current) {
-        lastTightRef.current = nextTight
-        setTight(nextTight)
-      }
-    }
-
-    // Expand once the input has actually wrapped past a single line. The
-    // observer only fires on real size changes, so this reads scrollHeight at
-    // most once per wrap (not per keystroke). One line ≈ 28px (1.625rem
-    // min-height + padding); a second line clears ~36px. We only ever expand
-    // here — collapse is handled by the emptied-draft effect to avoid
-    // oscillating across the wrap boundary as the input switches widths.
-    const editor = editorRef.current
-
-    if (editor && editor.scrollHeight > COMPOSER_SINGLE_LINE_MAX_PX) {
-      setExpanded(true)
-    }
-
-    if (height > 0) {
-      const bucket = Math.round(height / 8) * 8
-
-      if (bucket !== lastBucketedHeightRef.current) {
-        lastBucketedHeightRef.current = bucket
-        root.style.setProperty('--composer-measured-height', `${bucket}px`)
-      }
-    }
-
-    if (surfaceHeight && surfaceHeight > 0) {
-      const bucket = Math.round(surfaceHeight / 8) * 8
-
-      if (bucket !== lastBucketedSurfaceHeightRef.current) {
-        lastBucketedSurfaceHeightRef.current = bucket
-        root.style.setProperty('--composer-surface-measured-height', `${bucket}px`)
-      }
-    }
-  }, [])
-
-  useResizeObserver(syncComposerMetrics, composerRef, composerSurfaceRef, editorRef)
-
-  useEffect(() => {
-    return () => {
-      const root = document.documentElement
-      root.style.removeProperty('--composer-measured-height')
-      root.style.removeProperty('--composer-surface-measured-height')
-    }
-  }, [])
-
-  const insertText = (text: string) => {
-    const currentDraft = draftRef.current
-    const sep = currentDraft && !currentDraft.endsWith('\n') ? '\n' : ''
-    const nextDraft = `${currentDraft}${sep}${text}`
-
-    draftRef.current = nextDraft
-    aui.composer().setText(nextDraft)
-
-    // Push the new text into the contentEditable editor directly. Setting the
-    // assistant-ui composer state alone is not enough: the draft→editor sync
-    // effect only re-renders the editor when it is NOT focused
-    // (document.activeElement !== editor), and the dictation/insert paths
-    // typically run while the editor has (or immediately regains) focus — so
-    // the store would hold the text but the visible editor would stay empty
-    // and there'd be nothing to send. Mirror appendExternalText here.
-    const editor = editorRef.current
-
-    if (editor) {
-      renderComposerContents(editor, nextDraft)
-      placeCaretEnd(editor)
-    }
-
-    requestMainFocus()
+    scheduleFlushEditorToDraft(event.currentTarget)
   }
 
-  const insertInlineRefs = (refs: InlineRefInput[]) => {
-    const editor = editorRef.current
+  // Native typing/deleting mutates the DOM through Chromium's editing pipeline,
+  // whose undo stack we've taken over — so bank the pre-edit state here, before
+  // the change lands. `beforeinput` is the only hook that still sees the old
+  // text. Consecutive keystrokes coalesce into one entry, so ⌘Z steps back by a
+  // burst rather than a character.
+  const handleEditorBeforeInput = (event: FormEvent<HTMLDivElement>) => {
+    const inputType = (event.nativeEvent as InputEvent).inputType
 
-    if (!editor) {
-      return false
+    // Undo/redo are ours (handled in useComposerUndo + keydown), and IME preedit
+    // is not a committed edit — compositionend is where that text becomes real.
+    if (inputType === 'historyUndo' || inputType === 'historyRedo' || composingRef.current) {
+      return
     }
 
-    const nextDraft = insertInlineRefsIntoEditor(editor, refs)
-
-    if (nextDraft === null) {
-      return false
-    }
-
-    draftRef.current = nextDraft
-    aui.composer().setText(nextDraft)
-    requestMainFocus()
-
-    return true
+    recordUndoPoint({ coalesce: inputType === 'insertText' || inputType === 'deleteContentBackward' })
   }
 
-  // Latest-closure ref so the (once-only) subscription always calls the current
-  // insertInlineRefs without re-subscribing every render.
-  const insertInlineRefsRef = useRef(insertInlineRefs)
-  insertInlineRefsRef.current = insertInlineRefs
-
-  useEffect(() => {
-    return onComposerInsertRefsRequest(({ refs, target }) => {
-      if (target === 'main') {
-        insertInlineRefsRef.current(refs)
-      }
-    })
-  }, [])
-
-  const selectSkinSlashCommand = (command: string) => {
-    draftRef.current = command
-    aui.composer().setText(command)
-    requestMainFocus()
+  // Cut never reaches the handler above: React's onBeforeInput is a
+  // keypress/textInput polyfill and does not observe the native
+  // `beforeinput` event, so Chromium's deleteByCut input type is invisible to
+  // it. The native `cut` clipboard event still fires before the DOM mutation,
+  // which is where the pre-edit snapshot has to be banked or ⌘Z skips the cut.
+  const handleCut = () => {
+    recordUndoPoint()
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    const imageBlobs = extractClipboardImageBlobs(event.clipboardData)
-
-    if (imageBlobs.length > 0) {
+    if (handleFilePaste(event.clipboardData)) {
       event.preventDefault()
 
-      if (onAttachImageBlob) {
-        triggerHaptic('selection')
-
-        for (const blob of imageBlobs) {
-          void onAttachImageBlob(blob)
-        }
-      }
-
       return
+    }
+
+    const clipboardText = event.clipboardData.getData('text').trim()
+    const imageBlobs = extractClipboardImageBlobs(event.clipboardData, clipboardText)
+
+    if (imageBlobs.length > 0 && onAttachImageBlob) {
+      triggerHaptic('selection')
+
+      // Capture the surface and session this paste was aimed at. A paste can
+      // yield the editor before its images finish saving; the remaining blobs
+      // must not land in the composer of another session (or a dead editor).
+      const editor = event.currentTarget
+      const pastedSessionKey = activeQueueSessionKeyRef.current
+      const isCurrent = () => editor.isConnected && activeQueueSessionKeyRef.current === pastedSessionKey
+
+      // Serialize a multi-image paste so chips keep clipboard order: attach
+      // writes the chip only after its bytes are saved, so firing the saves in
+      // parallel lets whichever IPC settles first jump ahead. One refused
+      // image must not drop the rest.
+      void (async () => {
+        for (const blob of imageBlobs) {
+          if (!isCurrent()) {
+            return
+          }
+
+          try {
+            await onAttachImageBlob(blob, isCurrent)
+          } catch {
+            // The attach path reports its own failure; keep ingesting the batch.
+          }
+        }
+      })()
     }
 
     // Trim surrounding whitespace so a copy that dragged along leading/trailing
     // blank lines (common when selecting from terminals, code blocks, web pages)
     // doesn't dump multiline padding into the composer. Internal newlines are
     // preserved — only the edges are cleaned up.
-    const pastedText = event.clipboardData.getData('text').trim()
+    const pastedText = sanitizeComposerInput(clipboardText)
 
     if (!pastedText) {
       event.preventDefault()
+
+      if (imageBlobs.length > 0) {
+        return
+      }
+
+      // Under WSL2/WSLg the Windows host clipboard doesn't bridge *images* to
+      // the Linux clipboard the DOM paste event reads, so a host screenshot
+      // arrives as an empty paste (no blobs, no text). Fall back to the main
+      // process, which pulls the image straight off the Windows clipboard.
+      // Silent so a genuinely-empty paste doesn't pop a "no image" warning.
+      if (onPasteClipboardImage) {
+        triggerHaptic('selection')
+        void onPasteClipboardImage({ silent: true })
+      }
 
       return
     }
@@ -513,168 +1007,81 @@ export function ChatBar({
     }
 
     event.preventDefault()
-    document.execCommand('insertText', false, pastedText)
-    const nextDraft = composerPlainText(event.currentTarget)
-    draftRef.current = nextDraft
-    aui.composer().setText(nextDraft)
-  }
 
-  const [trigger, setTrigger] = useState<TriggerState | null>(null)
-  const [triggerActive, setTriggerActive] = useState(0)
-  const [triggerItems, setTriggerItems] = useState<readonly Unstable_TriggerItem[]>([])
-  // Set synchronously in keydown when the open trigger popover consumes a
-  // navigation/control key (Arrow/Enter/Tab/Escape). The subsequent keyup must
-  // NOT run refreshTrigger for that keypress: it never edits text, and for
-  // Escape the keydown has already set trigger=null, so a keyup refresh would
-  // re-detect the still-present `/` and instantly reopen the menu. A ref is
-  // used instead of reading `trigger` in keyup because by keyup time React has
-  // re-rendered and the handler closure sees the post-keydown state.
-  const triggerKeyConsumedRef = useRef(false)
+    // Pasting exactly one link while composer text is selected turns that text
+    // into a markdown link instead of replacing it — the behavior every rich
+    // editor ships (ported from block/buzz#6684). Selections that span chips
+    // or lines fall through to the normal replace-with-chip path.
+    const exactLink = resolveExactLinkPaste(pastedText)
 
-  const refreshTrigger = useCallback(() => {
-    const editor = editorRef.current
+    if (exactLink) {
+      const label = selectionLinkLabel(event.currentTarget)
 
-    if (!editor) {
-      return
-    }
+      if (label) {
+        recordUndoPoint()
+        insertComposerContentsAtCaret(event.currentTarget, markdownLinkFor(label, exactLink))
+        scheduleFlushEditorToDraft(event.currentTarget)
 
-    // Fast-bail: if neither `@` nor `/` appears in the current draft, there's
-    // nothing for `detectTrigger` to match. Use `textContent` (cheap browser-
-    // native walk) for the precondition check rather than `composerPlainText`
-    // (recursive child walk with chip-aware logic). Only when a trigger char
-    // is present do we pay the cost of the full walk + DOM range work.
-    const rawText = editor.textContent ?? ''
-
-    if (!rawText.includes('@') && !rawText.includes('/')) {
-      if (trigger) {
-        setTrigger(null)
-        setTriggerActive(0)
+        return
       }
+    }
+
+    // A paste past the large-paste threshold becomes a `.txt` attachment chip
+    // instead of flooding the composer.
+    // The instruction the user types stays in the input; the pasted source
+    // material rides along as a file. Falls back to inline insertion if the
+    // attachment can't be created (missing bridge, write failure) so the
+    // paste is never lost; a paste rejected as too large is dropped after the
+    // error toast rather than flooding the editor.
+    if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
+      const editor = event.currentTarget
+      const pastedSessionKey = activeQueueSessionKeyRef.current
+
+      void Promise.resolve(onAttachPastedText(pastedText)).then(attached => {
+        if (attached) {
+          triggerHaptic('selection')
+
+          return
+        }
+
+        if (!editor.isConnected || activeQueueSessionKeyRef.current !== pastedSessionKey) {
+          return
+        }
+
+        recordUndoPoint()
+        insertComposerContentsAtCaret(editor, chipPastedRefs(pastedText, editor), openDirectiveScope(editor))
+        scheduleFlushEditorToDraft(editor)
+      })
 
       return
     }
 
-    const before = textBeforeCaret(editor)
-    const detected = detectTrigger(before ?? composerPlainText(editor))
+    // Links in the paste land as `@url:` chips rather than a wall of URL text —
+    // the same reference the "Add URL" dialog inserts, parsed in place so a link
+    // mid-sentence keeps its position. Bare `@path` tokens promote the same way.
+    // A paste into an open `@url:`/`@file:` scope CONSUMES that scope instead of
+    // stacking on it — the scope is the browse mode the user is pasting into,
+    // not text they typed and want to keep (`@url:@url:\`https://…\``).
+    const scope = openDirectiveScope(event.currentTarget)
 
-    setTrigger(detected)
-
-    // Only reset the highlight when the trigger actually changed (opened, or
-    // the query/kind differs). Re-detecting the *same* trigger — e.g. on a
-    // caret move (mouseup) or a stray refresh — must preserve the user's
-    // current selection instead of snapping back to the first item.
-    if (detected?.kind !== trigger?.kind || detected?.query !== trigger?.query) {
-      setTriggerActive(0)
-    }
-  }, [trigger])
-
-  const handleEditorInput = (event: FormEvent<HTMLDivElement>) => {
-    // During IME composition the DOM contains uncommitted preedit text
-    // mixed with real content.  Skip state writes — compositionend will
-    // deliver the finalized text via a clean input event.
-    if (composingRef.current) {
-      return
-    }
-
-    const editor = event.currentTarget
-
-    if (editor.childNodes.length === 1 && editor.firstChild?.nodeName === 'BR') {
-      editor.replaceChildren()
-    }
-
-    const nextDraft = composerPlainText(editor)
-
-    if (nextDraft !== draftRef.current) {
-      draftRef.current = nextDraft
-      aui.composer().setText(nextDraft)
-    }
-
-    window.setTimeout(refreshTrigger, 0)
-  }
-
-  const triggerAdapter: Unstable_TriggerAdapter | null =
-    trigger?.kind === '@' ? at.adapter : trigger?.kind === '/' ? slash.adapter : null
-
-  useEffect(() => {
-    if (!trigger || !triggerAdapter?.search) {
-      setTriggerItems([])
-
-      return
-    }
-
-    setTriggerItems(triggerAdapter.search(trigger.query))
-  }, [trigger, triggerAdapter])
-
-  const triggerLoading = trigger?.kind === '@' ? at.loading : trigger?.kind === '/' ? slash.loading : false
-
-  const closeTrigger = () => {
-    setTrigger(null)
-    setTriggerItems([])
-    setTriggerActive(0)
-  }
-
-  useEffect(() => {
-    setTriggerActive(idx => Math.min(idx, Math.max(0, triggerItems.length - 1)))
-  }, [triggerItems.length])
-
-  const replaceTriggerWithChip = (item: Unstable_TriggerItem) => {
-    const editor = editorRef.current
-
-    if (!editor || !trigger) {
-      return
-    }
-
-    const serialized = hermesDirectiveFormatter.serialize(item)
-    const starter = serialized.endsWith(':')
-    const text = starter || serialized.endsWith(' ') ? serialized : `${serialized} `
-    const directive = !starter && serialized.match(/^@([^:]+):(.+)$/)
-
-    const finish = () => {
-      draftRef.current = composerPlainText(editor)
-      aui.composer().setText(draftRef.current)
-      requestMainFocus()
-      starter ? window.setTimeout(refreshTrigger, 0) : closeTrigger()
-    }
-
-    const sel = window.getSelection()
-    const range = sel?.rangeCount ? sel.getRangeAt(0) : null
-    const node = range?.startContainer
-    const offset = range?.startOffset ?? 0
-
-    if (!sel || !range || node?.nodeType !== Node.TEXT_NODE || offset < trigger.tokenLength) {
-      const current = composerPlainText(editor)
-      renderComposerContents(editor, `${current.slice(0, Math.max(0, current.length - trigger.tokenLength))}${text}`)
-      placeCaretEnd(editor)
-
-      return finish()
-    }
-
-    const replaceRange = document.createRange()
-    replaceRange.setStart(node, offset - trigger.tokenLength)
-    replaceRange.setEnd(node, offset)
-    replaceRange.deleteContents()
-
-    if (directive) {
-      const chip = refChipElement(directive[1], directive[2])
-      const space = document.createTextNode(' ')
-      const fragment = document.createDocumentFragment()
-      fragment.append(chip, space)
-      replaceRange.insertNode(fragment)
-
-      const caret = document.createRange()
-      caret.setStart(space, 1)
-      caret.collapse(true)
-      sel.removeAllRanges()
-      sel.addRange(caret)
-
-      return finish()
-    }
-
-    document.execCommand('insertText', false, text)
-    finish()
+    recordUndoPoint()
+    insertComposerContentsAtCaret(event.currentTarget, chipPastedRefs(pastedText, event.currentTarget), scope)
+    scheduleFlushEditorToDraft(event.currentTarget)
   }
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Self-heal a stale composition flag before the guard below reads it.
+    // compositionend can be missed (focus jumps, input-source switches, or a
+    // programmatic DOM swap mid-preedit abort the composition without the
+    // event reaching us), and a wedged composingRef silently swallows every
+    // Enter — and, via the form onSubmit guard, the Send button — until the
+    // component remounts (#44135). Chromium stamps isComposing on every
+    // keydown of a genuine composition, so when the native flag says we're
+    // not composing, trust it and recover.
+    if (composingRef.current && !event.nativeEvent.isComposing) {
+      clearComposing()
+    }
+
     // IME composition: Enter confirms composed text, not a message submission.
     // We check both composingRef (set by compositionstart/compositionend, robust
     // across browsers) and nativeEvent.isComposing (Chromium fallback).  Without
@@ -684,14 +1091,110 @@ export function ChatBar({
       return
     }
 
+    // PageUp/PageDown: the composer is a single-line contentEditable — these
+    // keys have no text-editing purpose, and letting their default bubble to
+    // the browser's scroll-the-nearest-scrollable-ancestor behavior breaks the
+    // chat layout in the desktop pane tree (large blank area, sidebar pushed
+    // off-screen — #49978). Swallow the default here; the global
+    // conversation.scrollPageUp/Down keybind turns the intent into an
+    // explicit, focused-transcript page instead.
+    if (event.key === 'PageUp' || event.key === 'PageDown') {
+      event.preventDefault()
+
+      return
+    }
+
+    // macOS Chinese IME (and some 3rd-party IMEs on Windows) emit Enter with
+    // keyCode 229 (legacy VK_PROCESSKEY) while isComposing is already false.
+    // The compositionend has fired but the keydown still carries 229, signalling
+    // "this Enter is an IME commit, not a user send".  If we let it through,
+    // the message fires before the committed text is fully in the DOM.
+    if (event.key === 'Enter' && event.keyCode === 229) {
+      return
+    }
+
+    // Undo/redo before anything else — we own the stack (see useComposerUndo),
+    // so these never reach Chromium's native history, which has no record of
+    // the Range-based edits the rich editor makes.
+    if (isUndoShortcut(event.nativeEvent)) {
+      event.preventDefault()
+      undo()
+
+      return
+    }
+
+    if (isRedoShortcut(event.nativeEvent)) {
+      event.preventDefault()
+      redo()
+
+      return
+    }
+
+    // Plain Backspace right after a directive chip: remove the chip + its
+    // auto-inserted trailing space as one unit, so deleting a directive never
+    // leaves an orphaned space. (Modified backspaces stay native.)
+    if (
+      event.key === 'Backspace' &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      withUndoPoint(beforeEdit => deleteChipBeforeCaret(event.currentTarget, beforeEdit))
+    ) {
+      event.preventDefault()
+      flushEditorToDraft(event.currentTarget)
+
+      return
+    }
+
+    // Non-collapsed Backspace/Delete: native selection-delete is ~O(n²) on large
+    // drafts (Ctrl+A → Delete froze ~1.3s). Collapsed carets fall through.
+    if (
+      (event.key === 'Backspace' || event.key === 'Delete') &&
+      withUndoPoint(beforeEdit => deleteSelectionInEditor(event.currentTarget, beforeEdit))
+    ) {
+      event.preventDefault()
+      flushEditorToDraft(event.currentTarget)
+
+      return
+    }
+
+    // A typed link finished with a space chips like a pasted one — the space
+    // itself rides along inside the insert. Same for a bare `@path` — a
+    // hand-typed or Tab-descended path chips into the `@file:`/`@folder:` ref it
+    // means, instead of submitting as plain text the backend never resolves.
+    //
+    // Both conversions only ever run on Space, and both bail before mutating
+    // otherwise. One undo point covers the pair: the URL attempt does not mutate
+    // on its false path, so the pre-edit state holds when the path attempt runs.
+    if (
+      event.key === ' ' &&
+      withUndoPoint(beforeEdit => chipTypedUrlOnSpace(event, beforeEdit) || chipTypedPathOnSpace(event, beforeEdit))
+    ) {
+      event.preventDefault()
+      flushEditorToDraft(event.currentTarget)
+
+      return
+    }
+
     // Cmd/Ctrl+Shift+K drains the next queued message. Plain Cmd/Ctrl+K is
     // reserved for the global command palette.
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'k') {
       event.preventDefault()
 
-      if (!busy) {
+      if (canDrainQueuedShortcut(busy, composerControlsDisabled)) {
         void drainNextQueued()
       }
+
+      return
+    }
+
+    // The popover is open but its items are still in flight (debounce + RPC).
+    // Tab must not fall through to the browser — it would move focus out of
+    // the composer mid-completion, which reads as the popover "eating" the
+    // keypress. Swallow it; the refresh lands with the items.
+    if (trigger && triggerLoading && triggerItems.length === 0 && event.key === 'Tab') {
+      event.preventDefault()
+      triggerKeyConsumedRef.current = true
 
       return
     }
@@ -700,7 +1203,7 @@ export function ChatBar({
       if (event.key === 'ArrowDown') {
         event.preventDefault()
         triggerKeyConsumedRef.current = true
-        setTriggerActive(idx => (idx + 1) % triggerItems.length)
+        moveTriggerActive(1)
 
         return
       }
@@ -708,19 +1211,61 @@ export function ChatBar({
       if (event.key === 'ArrowUp') {
         event.preventDefault()
         triggerKeyConsumedRef.current = true
-        setTriggerActive(idx => (idx - 1 + triggerItems.length) % triggerItems.length)
+        moveTriggerActive(-1)
 
         return
       }
 
-      if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault()
-        triggerKeyConsumedRef.current = true
-        const item = triggerItems[triggerActive]
+      // Accepting a completion: a no-arg command commits its directive chip,
+      // an arg-taking command expands to its options step, and an arg option
+      // commits the full `/cmd arg` chip. Space/Enter resolve the pick so a
+      // leftover highlight does not replace a typed command; Tab still takes
+      // the highlight.
+      const accept = acceptsTriggerCompletion({
+        activeExplicit: triggerActiveExplicit,
+        freeTextArgStage: slashFreeTextArgStage,
+        key: event.key,
+        kind: trigger.kind,
+        query: trigger.query
+      })
+
+      if (accept) {
+        const itemTexts = triggerItems.map(item => {
+          const meta = item.metadata as { command?: string; rawText?: string } | undefined
+
+          return meta?.command || meta?.rawText || item.label
+        })
+
+        const item =
+          trigger.kind === '/' && event.key !== 'Tab'
+            ? triggerItems[
+                implicitSlashAcceptIndex(trigger.query, itemTexts, triggerActive, triggerActiveExplicit) ?? -1
+              ]
+            : triggerItems[triggerActive]
 
         if (item) {
-          replaceTriggerWithChip(item)
+          event.preventDefault()
+          triggerKeyConsumedRef.current = true
+          // Tab means "go deeper" on a folder; Enter means "I want this one".
+          replaceTriggerWithChip(item, { descend: event.key === 'Tab' })
+
+          return
         }
+
+        if (event.key === 'Tab') {
+          event.preventDefault()
+          triggerKeyConsumedRef.current = true
+
+          return
+        }
+      }
+
+      // Backspace climbs out of an `@` path one segment at a time, mirroring
+      // Tab's one-key descent. Only when the caret sits at the end of the
+      // token — mid-token editing keeps normal character deletion.
+      if (event.key === 'Backspace' && !event.metaKey && !event.altKey && ascendTriggerPath()) {
+        event.preventDefault()
+        triggerKeyConsumedRef.current = true
 
         return
       }
@@ -734,671 +1279,705 @@ export function ChatBar({
       }
     }
 
+    // Arg stage with nothing left to suggest — a fully-typed arg the backend
+    // completer no longer echoes (it drops the exact match), e.g.
+    // `/personality creative`. Space/Tab still commit what's typed as a single
+    // directive chip; Enter falls through to submit (send it as-is).
+    if (
+      trigger?.kind === '/' &&
+      !triggerItems.length &&
+      (event.key === ' ' || event.key === 'Tab') &&
+      slashArgStage(trigger.query) &&
+      trigger.query.trim()
+    ) {
+      if (commitTypedSlashDirective()) {
+        event.preventDefault()
+        triggerKeyConsumedRef.current = true
+
+        return
+      }
+    }
+
+    // ArrowUp/ArrowDown navigate, in priority order: the queue (edit entries in
+    // place) then sent-message history. The history ring is derived from live
+    // session messages each press — single source of truth, no mirror.
+    if (event.key === 'ArrowUp') {
+      // Decide from the live editor: the mirror is a frame behind typing or a
+      // paste, and this branch can replace what the user just wrote.
+      const currentDraft = liveComposerDraft(editorRef.current, draftRef.current)
+
+      // Editing a queued turn → walk to the older entry.
+      if (queueEdit && stepQueuedEdit(-1)) {
+        event.preventDefault()
+        triggerKeyConsumedRef.current = true
+
+        return
+      }
+
+      // Empty composer + a queued turn → open the newest queued entry for edit
+      // (the row's pencil), not a text recall. Enter saves it back to the queue.
+      if (!currentDraft.trim() && !queueEdit && queuedPrompts.length > 0) {
+        event.preventDefault()
+        triggerKeyConsumedRef.current = true
+        beginQueuedEdit(queuedPrompts[queuedPrompts.length - 1]!)
+
+        return
+      }
+
+      if (!canBrowseSentHistory(sessionLoading, currentDraft, sessionId)) {
+        return
+      }
+
+      event.preventDefault()
+      triggerKeyConsumedRef.current = true
+
+      // $messages is read imperatively (not subscribed) so the composer
+      // doesn't re-render on every streaming delta flush.
+      const history = deriveUserHistory(scope.$messages.get(), chatMessageText)
+      const entry = browseBackward(sessionId, currentDraft, history)
+
+      if (entry !== null) {
+        loadIntoComposer(entry, scope.attachments.$attachments.get())
+      }
+
+      return
+    }
+
+    if (event.key === 'ArrowDown') {
+      // Editing a queued turn → walk to the newer entry (past the newest exits).
+      if (queueEdit) {
+        event.preventDefault()
+        triggerKeyConsumedRef.current = true
+        stepQueuedEdit(1)
+
+        return
+      }
+
+      // Browsing sent history → step toward the present, restoring the draft.
+      if (canBrowseForwardHistory(sessionLoading, sessionId)) {
+        event.preventDefault()
+        triggerKeyConsumedRef.current = true
+
+        const history = deriveUserHistory(scope.$messages.get(), chatMessageText)
+        const result = browseForward(sessionId, liveComposerDraft(editorRef.current, draftRef.current), history)
+
+        if (result !== null) {
+          loadIntoComposer(result.text, scope.attachments.$attachments.get())
+        }
+      }
+
+      return
+    }
+
+    // Cmd/Ctrl+Enter queues a follow-up while a turn runs. Plain Enter steers
+    // a text-only draft, so both live-turn actions stay reachable by keyboard.
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
+      event.preventDefault()
+
+      if (busy && !composerControlsDisabled) {
+        // As with plain Enter, source the just-typed content from the DOM so a
+        // fast keypress cannot queue a stale draft.
+        const editorText = liveComposerDraft(editorRef.current, draftRef.current)
+
+        if (editorText !== draftRef.current) {
+          draftRef.current = editorText
+          setComposerText(editorText)
+        }
+
+        queueDraft()
+      }
+
+      return
+    }
+
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
 
-      if (!busy && !hasComposerPayload && queuedPrompts.length > 0) {
+      // Decide from the DOM, not React state. `hasComposerPayload` is derived
+      // from the AUI composer state, which lags the latest keystroke by a
+      // render, so on fast typing / IME the just-typed text isn't in state yet.
+      // Without the live read, a real message typed while prompts are queued
+      // would drain the queue instead of sending. submitDraft() re-syncs and
+      // sends the live editor text.
+      const editorText = liveComposerDraft(editorRef.current, draftRef.current)
+      const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
+
+      if (blockEnter(hasLivePayload)) {
+        return
+      }
+
+      if (!busy && !hasLivePayload && queuedPrompts.length > 0) {
         void drainNextQueued()
 
         return
       }
 
-      submitDraft()
-    }
-  }
+      // Empty Enter while busy. With prompts queued this is the double-send:
+      // the first Enter put the words in the queue, a second delivers them
+      // now — steered into the live turn when a steer can carry them, else
+      // promote + interrupt + drain on settle — mirroring the idle empty-Enter
+      // drain above. With nothing queued it stays a no-op — interrupting is
+      // explicit (Stop/Esc), never a stray Enter after sending. Gate on the live
+      // DOM payload (not the render-lagged composer state) so a message typed
+      // fast / via IME while busy still reaches submitDraft() and gets queued
+      // instead of being mistaken for an empty Enter.
+      if (busy && !hasLivePayload) {
+        const head = queuedPrompts.find(entry => entry.id !== queueEdit?.entryId)
 
-  const handleEditorKeyUp = () => {
-    // If this keyup belongs to a key the open trigger popover already consumed
-    // in keydown (Arrow/Enter/Tab/Escape), skip the refresh. Those keys never
-    // edit text, and for Escape the keydown already closed the menu — a refresh
-    // here would re-detect the still-present `/` and instantly reopen it. We
-    // read a ref set during keydown rather than `trigger`, because by keyup
-    // time React has re-rendered and `trigger` may already be null.
-    if (triggerKeyConsumedRef.current) {
-      triggerKeyConsumedRef.current = false
-
-      return
-    }
-
-    window.setTimeout(refreshTrigger, 0)
-  }
-
-  const resetDragState = () => {
-    dragDepthRef.current = 0
-    setDragActive(false)
-  }
-
-  const handleDragEnter = (event: ReactDragEvent<HTMLFormElement>) => {
-    if (!onAttachDroppedItems || !dragHasAttachments(event.dataTransfer, HERMES_PATHS_MIME)) {
-      return
-    }
-
-    event.preventDefault()
-    dragDepthRef.current += 1
-
-    if (!dragActive) {
-      setDragActive(true)
-    }
-  }
-
-  const handleDragOver = (event: ReactDragEvent<HTMLFormElement>) => {
-    if (!onAttachDroppedItems || !dragHasAttachments(event.dataTransfer, HERMES_PATHS_MIME)) {
-      return
-    }
-
-    event.preventDefault()
-    event.dataTransfer.dropEffect = 'copy'
-  }
-
-  const handleDragLeave = (event: ReactDragEvent<HTMLFormElement>) => {
-    if (!onAttachDroppedItems) {
-      return
-    }
-
-    event.preventDefault()
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
-
-    if (dragDepthRef.current === 0) {
-      setDragActive(false)
-    }
-  }
-
-  const handleDrop = (event: ReactDragEvent<HTMLFormElement>) => {
-    if (!onAttachDroppedItems) {
-      return
-    }
-
-    event.preventDefault()
-    resetDragState()
-
-    const candidates = extractDroppedFiles(event.dataTransfer)
-
-    if (candidates.length === 0) {
-      return
-    }
-
-    if (Array.from(event.dataTransfer.types || []).includes(HERMES_PATHS_MIME)) {
-      const refs = candidates
-        .map(candidate => droppedFileInlineRef(candidate, cwd))
-        .filter((ref): ref is string => Boolean(ref))
-
-      if (insertInlineRefs(refs)) {
-        triggerHaptic('selection')
-      }
-
-      return
-    }
-
-    void Promise.resolve(onAttachDroppedItems(candidates)).then(attached => {
-      if (attached) {
-        triggerHaptic('selection')
-        requestMainFocus()
-      }
-    })
-  }
-
-  const handleInputDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!dragHasAttachments(event.dataTransfer, HERMES_PATHS_MIME)) {
-      return
-    }
-
-    event.preventDefault()
-    event.stopPropagation()
-    event.dataTransfer.dropEffect = 'copy'
-  }
-
-  const handleInputDrop = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!dragHasAttachments(event.dataTransfer, HERMES_PATHS_MIME)) {
-      return
-    }
-
-    const candidates = extractDroppedFiles(event.dataTransfer)
-
-    const refs = candidates
-      .map(candidate => droppedFileInlineRef(candidate, cwd))
-      .filter((ref): ref is string => Boolean(ref))
-
-    if (!refs.length) {
-      return
-    }
-
-    event.preventDefault()
-    event.stopPropagation()
-    resetDragState()
-
-    if (insertInlineRefs(refs)) {
-      triggerHaptic('selection')
-    }
-  }
-
-  const clearDraft = useCallback(() => {
-    aui.composer().setText('')
-    draftRef.current = ''
-
-    if (editorRef.current) {
-      editorRef.current.replaceChildren()
-    }
-  }, [aui])
-
-  const loadIntoComposer = (text: string, attachments: ComposerAttachment[]) => {
-    draftRef.current = text
-    aui.composer().setText(text)
-    $composerAttachments.set(cloneAttachments(attachments))
-
-    const editor = editorRef.current
-
-    if (editor) {
-      renderComposerContents(editor, text)
-      placeCaretEnd(editor)
-    }
-  }
-
-  const beginQueuedEdit = (entry: QueuedPromptEntry) => {
-    if (!activeQueueSessionKey || queueEdit) {
-      return
-    }
-
-    setQueueEdit({
-      attachments: cloneAttachments($composerAttachments.get()),
-      draft: draftRef.current,
-      entryId: entry.id,
-      sessionKey: activeQueueSessionKey
-    })
-    loadIntoComposer(entry.text, entry.attachments)
-    triggerHaptic('selection')
-    focusInput()
-  }
-
-  const exitQueuedEdit = (action: 'cancel' | 'save'): boolean => {
-    if (!queueEdit) {
-      return false
-    }
-
-    if (action === 'save') {
-      const text = draftRef.current
-      const next = cloneAttachments($composerAttachments.get())
-
-      if (!text.trim() && next.length === 0) {
-        return false
-      }
-
-      const saved = updateQueuedPrompt(queueEdit.sessionKey, queueEdit.entryId, { attachments: next, text })
-      triggerHaptic(saved ? 'success' : 'selection')
-    } else {
-      triggerHaptic('cancel')
-    }
-
-    loadIntoComposer(queueEdit.draft, queueEdit.attachments)
-    setQueueEdit(null)
-    focusInput()
-
-    return true
-  }
-
-  const queueCurrentDraft = useCallback(() => {
-    if (!activeQueueSessionKey || (!draft.trim() && attachments.length === 0)) {
-      return false
-    }
-
-    if (!enqueueQueuedPrompt(activeQueueSessionKey, { text: draft, attachments })) {
-      return false
-    }
-
-    clearDraft()
-    clearComposerAttachments()
-    triggerHaptic('selection')
-
-    return true
-  }, [activeQueueSessionKey, attachments, clearDraft, draft])
-
-  // All queue drain paths share one lock + send-then-remove sequence.
-  // `pickEntry` lets each caller choose head, by-id, or skip-edited.
-  const runDrain = useCallback(
-    async (pickEntry: (entries: QueuedPromptEntry[]) => QueuedPromptEntry | undefined): Promise<boolean> => {
-      if (drainingQueueRef.current || !activeQueueSessionKey) {
-        return false
-      }
-
-      const entry = pickEntry(queuedPrompts)
-
-      if (!entry) {
-        return false
-      }
-
-      drainingQueueRef.current = true
-
-      try {
-        const accepted = await Promise.resolve(
-          onSubmit(entry.text, { attachments: entry.attachments, fromQueue: true })
-        )
-
-        if (accepted === false) {
-          return false
+        if (head) {
+          void deliverQueuedNow(head.id)
         }
 
-        removeQueuedPrompt(activeQueueSessionKey, entry.id)
-
-        return true
-      } finally {
-        drainingQueueRef.current = false
+        return
       }
-    },
-    [activeQueueSessionKey, onSubmit, queuedPrompts]
-  )
 
-  const drainNextQueued = useCallback(
-    () =>
-      runDrain(entries => {
-        const skip = queueEdit?.entryId
-
-        return skip ? entries.find(e => e.id !== skip) : entries[0]
-      }),
-    [queueEdit, runDrain]
-  )
-
-  const sendQueuedNow = useCallback(
-    (id: string) => runDrain(entries => entries.find(e => e.id === id && id !== queueEdit?.entryId)),
-    [queueEdit, runDrain]
-  )
-
-  // Auto-drain on busy → false (turn settled). An explicit user interrupt
-  // (Stop button) sets userInterruptedRef so we skip exactly one auto-drain:
-  // the user asked to halt, so we must not immediately re-send the queue.
-  // The queued turns stay intact and the user resumes them on demand.
-  useEffect(() => {
-    const wasBusy = previousBusyRef.current
-    previousBusyRef.current = busy
-
-    // Clear the interrupt latch when a new turn starts (false → true). This
-    // guards the sub-frame race where a Stop click lands after busy already
-    // flipped false (button not yet unmounted): the stale latch can no longer
-    // survive into the next turn and wrongly suppress its natural auto-drain.
-    if (busy && !wasBusy) {
-      userInterruptedRef.current = false
+      submitDraft()
 
       return
     }
 
-    const interrupted = userInterruptedRef.current
-
-    // Consume the interrupt latch on any settle so a later natural completion
-    // is not wrongly suppressed.
-    if (!busy && wasBusy && interrupted) {
-      userInterruptedRef.current = false
-    }
-
-    if (
-      shouldAutoDrainOnSettle({
-        isBusy: busy,
-        queueLength: queuedPrompts.length,
-        userInterrupted: interrupted,
-        wasBusy
+    if (event.key === 'Escape') {
+      handleComposerEscape(event, {
+        awaitingInput,
+        busy,
+        exitQueuedEdit,
+        haltRun,
+        pendingReply,
+        queueEdit: Boolean(queueEdit),
+        replySessionKey,
+        sessionLoading,
+        takeBackSend
       })
-    ) {
-      void drainNextQueued()
-    }
-  }, [busy, drainNextQueued, queuedPrompts.length])
-
-  // Clean up queue edit when its target disappears (session swap or external delete).
-  useEffect(() => {
-    if (!queueEdit) {
-      return
-    }
-
-    if (queueEdit.sessionKey === activeQueueSessionKey && editingQueuedPrompt) {
-      return
-    }
-
-    loadIntoComposer(queueEdit.draft, queueEdit.attachments)
-    setQueueEdit(null)
-  }, [activeQueueSessionKey, editingQueuedPrompt, queueEdit]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const submitDraft = () => {
-    if (queueEdit) {
-      exitQueuedEdit('save')
-    } else if (busy) {
-      // Slash commands should execute immediately even while the agent is
-      // busy — they're client-side operations (/yolo, /skin, /new, /help,
-      // etc.) or self-contained gateway RPCs (/status, /compress).  onSubmit
-      // routes them to executeSlashCommand, which has its own per-command
-      // busy guard for commands that genuinely need an idle session (skill
-      // /send directives).  Queuing them would make every slash command wait
-      // for the current turn to finish, which is how the TUI never behaves.
-      if (!attachments.length && SLASH_COMMAND_RE.test(draft.trim())) {
-        const submitted = draft
-        triggerHaptic('submit')
-        clearDraft()
-        void onSubmit(submitted)
-      } else if (hasComposerPayload) {
-        queueCurrentDraft()
-      } else {
-        // Stop button: an explicit interrupt must actually halt the running
-        // turn. Mark the interrupt so the busy→false auto-drain effect skips
-        // re-sending the queue — otherwise a queued follow-up would fire the
-        // instant we cancel and Stop would appear to "never work". Queued
-        // turns are preserved; the user sends them on demand.
-        userInterruptedRef.current = true
-        triggerHaptic('cancel')
-        void Promise.resolve(onCancel())
-      }
-    } else if (!hasComposerPayload && queuedPrompts.length > 0) {
-      void drainNextQueued()
-    } else if (draft.trim() || attachments.length > 0) {
-      const submitted = draft
-      triggerHaptic('submit')
-      clearDraft()
-      clearComposerAttachments()
-      void onSubmit(submitted, { attachments })
-    }
-
-    focusInput()
-  }
-
-  const submitUrl = () => {
-    const url = urlValue.trim()
-
-    if (!url) {
-      return
-    }
-
-    if (onAddUrl) {
-      onAddUrl(url)
-    } else {
-      insertText(`@url:${url}`)
-    }
-
-    triggerHaptic('success')
-    setUrlValue('')
-    setUrlOpen(false)
-  }
-
-  const { dictate, voiceActivityState, voiceStatus } = useVoiceRecorder({
-    focusInput,
-    maxRecordingSeconds,
-    onTranscript: insertText,
-    onTranscribeAudio
-  })
-
-  const pendingResponse = () => {
-    const messages = $messages.get()
-    const last = messages.findLast(m => m.role === 'assistant' && !m.hidden)
-
-    if (!last || last.id === lastSpokenIdRef.current) {
-      return null
-    }
-
-    const text = chatMessageText(last).trim()
-
-    if (!text) {
-      return null
-    }
-
-    return {
-      id: last.id,
-      pending: Boolean(last.pending),
-      text
     }
   }
 
-  const consumePendingResponse = () => {
-    const messages = $messages.get()
-    const last = messages.findLast(m => m.role === 'assistant' && !m.hidden)
+  const handleEditorKeyUp = triggerKeyUpHandler(triggerKeyConsumedRef, refreshTrigger)
 
-    if (last) {
-      lastSpokenIdRef.current = last.id
-    }
-  }
-
-  const submitVoiceTurn = async (text: string) => {
-    if (busy) {
-      return
-    }
-
-    triggerHaptic('submit')
-    clearDraft()
-    await onSubmit(text)
-  }
-
-  const conversation = useVoiceConversation({
+  const {
+    cancelDictation,
+    cancelVoicePending,
+    conversation,
+    dictate,
+    endConversation,
+    handleToggleAutoSpeak,
+    startConversation,
+    stopAndSend,
+    takeBackSend,
+    voiceActivityState,
+    voiceConversationActive,
+    voiceStatus
+  } = useComposerVoice({
     busy,
-    consumePendingResponse,
-    enabled: voiceConversationActive,
-    onFatalError: () => setVoiceConversationActive(false),
-    onSubmit: submitVoiceTurn,
+    busyInputMode,
+    requestGateway: requestBusyConfig,
+    clearDraft,
+    disabled: composerControlsDisabled,
+    focusInput: () => landLate(focusInput),
+    insertText: text => landLate(() => insertText(text)),
+    // Voice barge-in mid-generation halts the run like the Stop button.
+    onInterrupt: haltRun,
+    onSteer,
+    onSteerHidden,
+    onStartVoiceChat,
+    onSubmit,
     onTranscribeAudio,
-    pendingResponse
+    // The dictation strip's ↑: the transcript lands in the draft and goes out as this turn. A
+    // silent take sends only what the person already typed — never `submitDraft()` on an empty
+    // draft, which mid-run cancels the turn and idle drains the queue.
+    onTranscriptAndSend: text =>
+      landLate(() => {
+        const spoken = text.trim()
+
+        if (spoken) {
+          insertText(spoken)
+        }
+
+        if (spoken || hasComposerPayload) {
+          submitDraft()
+        }
+      }),
+    queueEditRef,
+    sessionId,
+    sessionKey: activeQueueSessionKey,
+    // Snapshot during render: the draft engine's layout effect consumes the
+    // announcement before the voice engine's effect runs, and only that
+    // handoff (not a real chat switch) may keep voice running (HADESK-620).
+    sessionHandoff: newSessionDraftAnnouncedFor(activeQueueSessionKey),
+    target: scope.target
   })
+  cancelVoicePendingRef.current = cancelVoicePending
+
+  // Global Esc-to-cancel when the chat (not the composer input) has focus: the
+  // Stop-button halt (parks the queue, ends a dictation).
+  useComposerEscCancel({
+    awaitingInput,
+    busy: activeSwitchBusy(busy, sessionLoading),
+    onCancel: haltRun,
+    onCancelReply: () => clearReplyTarget(replySessionKey),
+    pendingReply,
+    target: scope.target,
+    takeBackSend
+  })
+
+  // The newest finished turn's next-prompt guess, painted as the empty editor's placeholder.
+  const promptSuggestion = usePromptSuggestion({
+    attachmentCount: attachments.length,
+    blocked: [
+      awaitingInput,
+      blockingPrompt,
+      compacting,
+      voiceStatus !== 'idle',
+      inputDisabled,
+      Boolean(queueEdit),
+      sessionLoading,
+      voiceConversationActive,
+      !composerAutopredict
+    ].some(Boolean),
+    busy,
+    draftRef,
+    editorRef,
+    insertText,
+    menuOpen: Boolean(trigger),
+    recordUndoPoint,
+    sessionId
+  })
+
+  // Keep the typed-stop interceptor (see onSubmit above) in sync with the
+  // live conversation state. Render-time ref assignment, same pattern as
+  // dispatchSubmitRef — no effect needed for a plain mirror.
+  voiceStopRef.current = { active: voiceConversationActive, end: endConversation }
 
   const contextMenu = (
     <ContextMenu
       onInsertText={insertText}
-      onOpenUrlDialog={() => {
-        triggerHaptic('open')
-        setUrlOpen(true)
-      }}
+      onOpenUrlDialog={openUrlDialog}
       onPasteClipboardImage={onPasteClipboardImage}
       onPickFiles={onPickFiles}
       onPickFolders={onPickFolders}
       onPickImages={onPickImages}
+      sessionKey={activeQueueSessionKey}
       state={state}
     />
   )
 
   const controls = (
     <ComposerControls
+      autoSpeak={autoSpeak}
       busy={busy}
-      busyAction={busyAction}
+      {...pausedReplyControls(activePausedReply(replyPaused, sessionLoading), busyAction, canSteer ? () => steerDraft('steer') : undefined)}
       canSubmit={canSubmit}
+      cardWaiting={cardWaiting}
+      compactModelPill={poppedOut || compactPill}
       conversation={{
         active: voiceConversationActive,
-        level: conversation.level,
+        levelStore: conversation.levelStore,
         muted: conversation.muted,
-        onEnd: () => {
-          setVoiceConversationActive(false)
-          void conversation.end()
-        },
-        onStart: () => setVoiceConversationActive(true),
+        onEnd: endConversation,
+        onStart: startConversation,
         onStopTurn: conversation.stopTurn,
         onToggleMute: conversation.toggleMute,
         status: conversation.status
       }}
-      disabled={disabled}
+      disabled={composerControlsDisabled}
+      foldVoice={foldVoice}
       hasComposerPayload={hasComposerPayload}
+      hideModelPill={guidedChat}
+      minimal={minimal || chatOnboardingSolo}
       onDictate={dictate}
+      onQueue={() => {
+        // Queueing clears the draft too, so the list over it closes with it.
+        closeTrigger()
+        queueDraft()
+      }}
+      onToggleAutoSpeak={handleToggleAutoSpeak}
+      redesigned={redesigned}
       state={state}
       voiceStatus={voiceStatus}
     />
   )
 
+  const surfaceMode = composerSurfaceMode(redesigned, hudMode, {
+    classic: t.composer.message,
+    hermes: t.composer.messageHermes
+  })
+  const surfaceFocusHandlers = useComposerSurfaceFocus({
+    dockRef: composerDockRef,
+    portal: surfaceMode.portal,
+    surfaceRef: composerSurfaceRef
+  })
+  const inputWidthClass = composerInputWidthClassFor(redesigned, stacked)
+  const blurCompositionHandlers = useEditorBlurComposition({
+    activeQueueSessionKey,
+    clearComposing,
+    closeTrigger,
+    editorRevisionRef,
+    endComposition,
+    flushCompositionToDraft,
+    inputDisabled,
+    setComposing,
+    voiceConversationActive
+  })
+
   const input = (
-    <div className={cn('relative', stacked ? 'w-full' : 'min-w-(--composer-input-inline-min-width) flex-1')}>
+    <div className={cn('relative', inputWidthClass)}>
       <div
-        aria-label="Message"
-        autoCapitalize="off"
-        autoCorrect="off"
+        {...completionList.fieldProps}
+        aria-disabled={inputDisabled ? true : undefined}
+        aria-label={surfaceMode.label}
+        aria-multiline
+        aria-placeholder={surfaceMode.label}
+        {...composerTextEntryProps(touchPointer)}
+        {...tapFocus}
         className={cn(
-          'min-h-(--composer-input-min-height) max-h-(--composer-input-max-height) overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] bg-transparent pb-1 pr-1 pt-1 leading-normal text-foreground outline-none disabled:cursor-not-allowed',
-          'empty:before:content-[attr(data-placeholder)] empty:before:text-muted-foreground/60',
+          'min-h-[1.625rem] min-h-(--composer-input-min-height) max-h-(--composer-input-max-height) cursor-text overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] bg-transparent pb-1 pr-1 pt-1 leading-normal text-foreground outline-none disabled:cursor-not-allowed',
           '**:data-ref-text:cursor-default',
-          stacked && 'pl-3',
-          stacked ? 'w-full' : 'min-w-(--composer-input-inline-min-width) flex-1'
+          stacked && !redesigned && 'pl-3',
+          inputWidthClass,
+          // Inside the native Wayland HUD drag region: a drag region swallows
+          // the page's mouse input whole, so the input must opt back out (the
+          // styles.css carve-out covers the bar's other controls).
+          hudNativeDrag && '[-webkit-app-region:no-drag]'
         )}
-        contentEditable={!disabled}
+        contentEditable={!inputDisabled}
         data-placeholder={placeholder}
+        {...promptSuggestion.editorProps}
         data-slot={RICH_INPUT_SLOT}
-        onBlur={() => window.setTimeout(closeTrigger, 80)}
-        onCompositionEnd={() => {
-          composingRef.current = false
-        }}
-        onCompositionStart={() => {
-          composingRef.current = true
-        }}
+        dir={textDirection}
+        onBeforeInput={handleEditorBeforeInput}
+        {...blurCompositionHandlers}
+        onCut={handleCut}
         onDragOver={handleInputDragOver}
         onDrop={handleInputDrop}
-        onFocus={() => markActiveComposer('main')}
+        onFocus={() => markActiveComposer(scope.target)}
         onInput={handleEditorInput}
-        onKeyDown={handleEditorKeyDown}
+        onKeyDown={promptSuggestion.withKeys(handleEditorKeyDown)}
         onKeyUp={handleEditorKeyUp}
-        onMouseUp={refreshTrigger}
+        onMouseUp={triggerMouseUpHandler(refreshTrigger)}
         onPaste={handlePaste}
-        ref={editorRef}
+        ref={attachEditor}
         role="textbox"
-        spellCheck="true"
         suppressContentEditableWarning
       />
-      {/* assistant-ui requires ComposerPrimitive.Input somewhere in the tree
-        so the composer-state binding (text + IME + paste + form-submit hookup)
-        wires up. We render the real input UI ourselves above via the
-        contentEditable, so the primitive is invisible (sr-only).
-
-        IMPORTANT: don't let it render its default <TextareaAutosize>. That
-        component runs `useLayoutEffect(resizeTextarea)` on every value change
-        and reads `node.scrollHeight` against a hidden measurement textarea,
-        forcing two synchronous layouts per keystroke for an element the
-        user can't see. Profiling 400-char synthetic typing showed >900ms
-        cumulative cost in getHeight2/calculateNodeHeight alone (~2.3ms/key)
-        on top of the per-keystroke React commit.
-
-        `asChild` swaps TextareaAutosize for a Radix Slot wrapping our
-        plain <textarea>, which carries the binding but skips autosize. */}
-      <ComposerPrimitive.Input asChild submitMode="ctrlEnter" tabIndex={-1} unstable_focusOnScrollToBottom={false}>
-        <textarea aria-hidden className="sr-only" tabIndex={-1} />
-      </ComposerPrimitive.Input>
+      <HistoryGhost
+        candidates={historySuggest.candidates}
+        disabled={historyGhostDisabled(inputDisabled, composerAutopredict)}
+        editorRef={editorRef}
+        onBeforeAccept={recordUndoPoint}
+        trigger={trigger}
+      />
+      <PromptSuggestionHint editorRef={editorRef} suggestion={promptSuggestion} />
+      <ComposerDirectiveActions editorRef={editorRef} />
+      <ComposerStateInput />
     </div>
   )
 
   return (
     <>
+      <ComposerDockGlow dockProximity={dockProximity} dragging={dragging} poppedOut={poppedOut} />
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
-        <ComposerPrimitive.Root
-          className="group/composer absolute bottom-0 left-1/2 z-30 w-[min(var(--composer-width),calc(100%-2rem))] max-w-full -translate-x-1/2 rounded-2xl pt-2 pb-[var(--composer-shell-pad-block-end)]"
-          data-drag-active={dragActive ? '' : undefined}
-          data-slot="composer-root"
-          data-thread-scrolled-up={scrolledUp ? '' : undefined}
-          onDragEnter={handleDragEnter}
-          onDragLeave={handleDragLeave}
-          onDragOver={handleDragOver}
-          onDrop={handleDrop}
-          onSubmit={e => {
-            e.preventDefault()
+        {/* Dock column: owns the composer's POSITION and stacks, bottom-up,
+            [micro actions] · [status stack] · [composer] · [underside].
+            Anchored at the bottom, so in-flow children grow upward and still
+            overlay the thread — no absolute lane needed.
 
-            if (composingRef.current) {
-              return
-            }
-
-            submitDraft()
-          }}
-          ref={composerRef}
+            The strips are siblings of the composer, not children: the pop-out
+            drag region is `absolute inset-0` INSIDE the composer, so anything
+            rendered in there is inside the grab area by construction. Keeping
+            them out here is what makes that impossible rather than excluded. */}
+        <div
+          className={cn(
+            'group/composer-dock z-30 flex flex-col',
+            poppedOut ? 'fixed max-w-[calc(100vw-1.5rem)]' : 'absolute bottom-0 left-1/2 max-w-full -translate-x-1/2'
+          )}
+          data-compact-composer={compactSheet.enabled && !surfaceMode.portal ? '' : undefined}
+          data-popped-out={poppedOut ? '' : undefined}
+          data-redesigned-composer={redesigned ? '' : undefined}
+          data-slot="composer-dock"
+          // Measured for the thread's bottom clearance: the dock is the box
+          // that contains the strips, the status stack, AND the composer, so
+          // one measurement covers everything the thread must clear.
+          ref={composerDockRef}
+          style={composerDockStyle(poppedOut, popoutPosition)}
         >
-          {showHelpHint && <HelpHint />}
-          {trigger && (
-            <ComposerTriggerPopover
-              activeIndex={triggerActive}
-              items={triggerItems}
-              kind={trigger.kind}
-              loading={triggerLoading}
-              onHover={setTriggerActive}
-              onPick={replaceTriggerWithChip}
-            />
-          )}
-          <SkinSlashPopover draft={draft} onSelect={selectSkinSlashCommand} />
-          {activeQueueSessionKey && queuedPrompts.length > 0 && (
-            <div className="relative z-6 mb-1 px-0.5">
-              <QueuePanel
-                busy={busy}
-                editingId={queueEdit?.entryId ?? null}
-                entries={queuedPrompts}
-                onDelete={id => {
-                  if (removeQueuedPrompt(activeQueueSessionKey, id) && queueEdit?.entryId === id) {
-                    exitQueuedEdit('cancel')
-                  }
-                }}
-                onEdit={beginQueuedEdit}
-                onSendNow={id => void sendQueuedNow(id)}
-              />
-            </div>
-          )}
-          <div
-            className="pointer-events-none absolute inset-0 rounded-[inherit]"
-            style={{ background: COMPOSER_FADE_BACKGROUND }}
+          {landing?.above}
+          {/* Aligned to the composer SURFACE inside its 5px grab margin so both strips share one left edge. */}
+          <ComposerAboveStrip
+            activeQueueSessionKey={activeQueueSessionKey}
+            busy={busy}
+            connection={connection}
+            disabled={disabled}
+            hasComposerPayload={hasComposerPayload}
+            hasDraftText={hasText}
+            onRestoreImage={(text, restored, id) => {
+              loadIntoComposer(text, restored)
+              rememberDraftRetry(activeQueueSessionKey, draftRetry(id, text, restored))
+            }}
+            requestBusyConfig={requestBusyConfig}
+            setupGuide={setupGuide}
+            statusSessionId={statusSessionId}
           />
-          <div className="relative w-full rounded-[inherit]">
-            <div
-              className={cn(
-                'relative z-4 isolate rounded-[inherit] border border-[color-mix(in_srgb,var(--dt-composer-ring)_calc(18%*var(--composer-ring-strength)),var(--dt-input))] shadow-composer transition-[border-color,box-shadow] duration-200 ease-out',
-                COMPOSER_DROP_FADE_CLASS,
-                'group-focus-within/composer:border-[color-mix(in_srgb,var(--dt-composer-ring)_calc(45%*var(--composer-ring-strength)),transparent)] group-focus-within/composer:shadow-composer-focus',
-                'group-has-data-[state=open]/composer:border-t-transparent',
-                'group-has-data-[state=open]/composer:shadow-[0_0.0625rem_0_0.0625rem_color-mix(in_srgb,var(--dt-composer-ring)_calc(35%*var(--composer-ring-strength)),transparent),0_0.5rem_1.5rem_color-mix(in_srgb,var(--shadow-ink)_6%,transparent)]',
-                dragActive && COMPOSER_DROP_ACTIVE_CLASS
-              )}
-              data-slot="composer-surface"
-              ref={composerSurfaceRef}
-            >
-              <div
-                aria-hidden
-                className={cn(
-                  'pointer-events-none absolute inset-0 -z-10 rounded-[inherit]',
-                  'bg-[color-mix(in_srgb,var(--dt-card)_72%,transparent)]',
-                  'backdrop-blur-[0.75rem] backdrop-saturate-[1.12]',
-                  '[-webkit-backdrop-filter:blur(0.75rem)_saturate(1.12)]',
-                  'transition-[background-color] duration-150 ease-out',
-                  'group-data-[thread-scrolled-up]/composer:bg-[color-mix(in_srgb,var(--dt-card)_48%,transparent)]',
-                  'group-focus-within/composer:bg-[color-mix(in_srgb,var(--dt-card)_85%,transparent)]'
-                )}
+          {/* Session-scoped status stack (todos, subagents, background tasks,
+              queue). An in-flow dock child: the dock is bottom-anchored, so it
+              grows upward over the thread and the dock's own measurement covers
+              it. Collapses to nothing when every status is empty. */}
+          <SessionStatusDrawer collapsed={statusDrawerCollapsed} id={statusDrawerId} sessionId={statusSessionId}>
+            <ComposerStatusStack
+              onSubmit={onSubmit}
+              queue={renderComposerQueueSlot({
+                activeQueueSessionKey,
+                beginQueuedEdit,
+                busy,
+                drainNextQueued,
+                exitQueuedEdit,
+                gateway,
+                queueEdit,
+                queueParked,
+                queuedPrompts,
+                sendQueuedNow,
+                sessionId,
+                sessionLoading,
+                steerQueuedNow,
+                t
+              })}
+              sessionId={statusSessionId}
+            />
+          </SessionStatusDrawer>
+          <ComposerReplyBar sessionKey={replySessionKey} />
+          <PortalProjectTab
+            busy={busy}
+            disabled={composerControlsDisabled}
+            guidedChat={guidedChat}
+            loading={sessionLoading}
+            portal={surfaceMode.portal}
+          />
+          <ComposerPrimitive.Root
+            className={cn(
+              'group/composer relative w-full overflow-visible rounded-2xl',
+              poppedOut && 'bg-transparent',
+              dragging && 'cursor-grabbing select-none touch-none',
+              // Native Wayland HUD: setBounds cannot position a top-level
+              // surface, so the bar must ask the compositor to move it. X11
+              // stays out of app-region mode so the renderer receives its
+              // Ctrl+primary-button drag. pt-4 is the carved-out grab band.
+              hudNativeDrag && 'hud-native-drag pt-4 [-webkit-app-region:drag]'
+            )}
+            data-drag-active={dragActive ? '' : undefined}
+            data-hud-grabbing={hudGrabbing ? '' : undefined}
+            data-popped-out={poppedOut ? '' : undefined}
+            data-portal-composer={surfaceMode.portal ? '' : undefined}
+            data-slot="composer-root"
+            data-status-stack={statusStackVisible && !statusDrawerCollapsed ? '' : undefined}
+            data-tip-region=""
+            data-tour={composerTourMarker}
+            onDragEnter={handleDragEnter}
+            onDragLeave={handleDragLeave}
+            onDragOver={handleDragOver}
+            onDrop={handleDrop}
+            onPointerDown={!hudMode && popoutAllowed ? onComposerGesturePointerDown : undefined}
+            onPointerDownCapture={event => {
+              if (hudMode) {
+                onHudDragPointerDown(event)
+              }
+
+              // The Send button's `disabled` gate derives from AUI composer
+              // state (`hasComposerPayload` → `canSubmit`), which lags the
+              // contentEditable by the coalesced per-frame flush — the same
+              // seam Enter guards against by reading the live DOM (#39630).
+              // Chromium resolves a click's target from the press's
+              // hit-test, and a disabled button (pointer-events-none) drops
+              // the whole press: no mousedown, no click, no form submit, no
+              // feedback. The button reads dead while Enter still sends, for
+              // exactly as long as the flush is stalled — a frame on a fast
+              // machine, seconds under main-thread pressure (#52950). Sync
+              // the live editor into composer state at the top of the press
+              // (React flushes discrete-event updates before the browser
+              // dispatches mousedown), so the gate is open when the click
+              // hit-tests. Mid-IME-composition the DOM holds uncommitted
+              // preedit — compositionend owns that flush, so skip.
+              if (composingRef.current) {
+                return
+              }
+
+              syncDraftFromEditor()
+            }}
+            onSubmit={e => {
+              e.preventDefault()
+
+              if (composingRef.current) {
+                return
+              }
+
+              // The send clears the text an open completion list was built
+              // from; a list left open would take the next Enter or Tab.
+              closeTrigger()
+              submitDraft()
+            }}
+            ref={composerRef}
+          >
+            {isHelpHint && <HelpHint />}
+            {trigger && !argStageEmpty && (
+              <ComposerTriggerPopover
+                activeIndex={triggerActive}
+                items={triggerItems}
+                kind={trigger.kind}
+                listId={completionList.listId}
+                loading={triggerLoading}
+                onHover={hoverTriggerActive}
+                onPick={replaceTriggerWithChip}
+                scope={trigger.scope}
               />
+            )}
+            <ComposerPopoutChrome
+              dragging={dragging}
+              onToggle={handleComposerToggle}
+              popoutAllowed={popoutAllowed}
+              poppedOut={poppedOut}
+            />
+            <div className={cn('relative w-full rounded-[inherit]', portalShellClass(surfaceMode.portal))}>
+              {!hudMode && !guidedChat && (
+                <StatusDrawerToggle
+                  collapsed={statusDrawerCollapsed}
+                  controls={`${statusDrawerId} ${codingDrawerId}`}
+                  onToggle={toggleStatusDrawer}
+                />
+              )}
+              {hudMode && busy && <span aria-hidden className="arc-border arc-composer" />}
               <div
                 className={cn(
-                  'relative z-1 flex min-h-0 w-full flex-col gap-(--composer-row-gap) overflow-hidden rounded-[inherit] px-(--composer-surface-pad-x) py-(--composer-surface-pad-y) transition-opacity duration-200 ease-out',
-                  scrolledUp
-                    ? 'opacity-30 group-hover/composer:opacity-100 group-focus-within/composer:opacity-100'
-                    : 'opacity-100'
+                  // grid-cols-[minmax(0,1fr)]: the implicit `auto` column sized
+                  // itself to its items' min-content, so a status row whose
+                  // content out-measured a narrow pane silently widened the
+                  // track past the surface — and every `w-full` child (the fade,
+                  // the input/controls row) laid out against that phantom width
+                  // and got clipped by overflow-hidden, send button first.
+                  'group/composer-surface relative z-4 isolate grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr] overflow-hidden rounded-[inherit]',
+                  composerSurfaceRing,
+                  COMPOSER_DROP_FADE_CLASS,
+                  dragActive && COMPOSER_DROP_ACTIVE_CLASS
                 )}
-                data-slot="composer-fade"
+                data-slot="composer-surface"
+                {...surfaceFocusHandlers}
+                ref={composerSurfaceRef}
               >
-                <VoiceActivity state={voiceActivityState} />
-                <VoicePlaybackActivity />
-                {queueEdit && editingQueuedPrompt && (
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[color-mix(in_srgb,var(--dt-composer-ring)_32%,transparent)] bg-accent/18 px-2 py-1">
-                    <div className="min-w-0 text-[0.7rem] text-muted-foreground/88">
-                      Editing queued turn in composer
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        className="h-6 rounded-md px-2 text-[0.68rem]"
-                        onClick={() => exitQueuedEdit('cancel')}
-                        type="button"
-                        variant="ghost"
-                      >
-                        Cancel
-                      </Button>
-                      <Button
-                        className="h-6 rounded-md px-2 text-[0.68rem]"
-                        onClick={() => exitQueuedEdit('save')}
-                        type="button"
-                      >
-                        Save
-                      </Button>
-                    </div>
-                  </div>
-                )}
-                {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
+                <ComposerSurfaceBacking guidedChat={guidedChat} />
+                <ComposerCodingStatus
+                  clearDraft={clearDraft}
+                  collapsed={statusDrawerCollapsed}
+                  cwd={cwd}
+                  draftRef={draftRef}
+                  guidedChat={guidedChat}
+                  id={codingDrawerId}
+                  sessionId={sessionId}
+                />
                 <div
-                  className={cn(
-                    'grid w-full',
-                    stacked
-                      ? 'grid-cols-[auto_1fr] gap-(--composer-row-gap) [grid-template-areas:"input_input"_"menu_controls"]'
-                      : 'grid-cols-[auto_1fr_auto] items-center gap-(--composer-control-gap) [grid-template-areas:"menu_input_controls"]'
-                  )}
+                  className="relative z-1 flex min-h-0 w-full flex-col gap-(--composer-row-gap) overflow-hidden rounded-[inherit] px-(--composer-surface-pad-x) py-(--composer-surface-pad-y) transition-opacity duration-200 ease-out"
+                  data-slot="composer-fade"
                 >
-                  <div className="flex items-center [grid-area:menu]">{contextMenu}</div>
-                  <div className="min-w-0 [grid-area:input]">{input}</div>
-                  <div className="flex items-center justify-end [grid-area:controls]">{controls}</div>
+                  {/* Contribution seams: banners above, a row below, inline
+                    additions beside the "+" menu and before the controls.
+                    All four render nothing until something contributes. */}
+                  <ComposerSurfaceBanners
+                    activeQueueSessionKey={activeQueueSessionKey}
+                    clearDraft={clearDraft}
+                    editingQueuedPrompt={Boolean(editingQueuedPrompt)}
+                    exitQueuedEdit={exitQueuedEdit}
+                    queueEdit={queueEdit}
+                    sessionId={sessionId}
+                    showVoiceActivity={surfaceMode.showClassicVoiceActivity}
+                    syncDraftFromEditor={syncDraftFromEditor}
+                    voiceActivityState={voiceActivityState}
+                  />
+                  {surfaceMode.portal ? (
+                    <PortalComposerHost
+                      announce={announceComposer}
+                      attachments={attachments}
+                      autoSpeak={autoSpeak}
+                      busy={busy}
+                      cancelDictation={cancelDictation}
+                      canSteer={canSteer}
+                      canSubmit={canSubmit}
+                      cardWaiting={cardWaiting}
+                      composing={composing}
+                      conversation={conversation}
+                      conversationActive={voiceConversationActive}
+                      dictate={dictate}
+                      disabled={composerControlsDisabled}
+                      editorRef={editorRef}
+                      guidedChat={guidedChat}
+                      hasComposerPayload={hasComposerPayload}
+                      input={input}
+                      model={state.model}
+                      onEndConversation={endConversation}
+                      onInsertText={insertText}
+                      onOpenUrlDialog={openUrlDialog}
+                      onPickFiles={onPickFiles}
+                      onPickFilesOrPhotos={onPickFilesOrPhotos}
+                      onPickFolders={onPickFolders}
+                      onPickImages={onPickImages}
+                      onQueue={() => {
+                        closeTrigger()
+                        queueDraft()
+                      }}
+                      onRemoveAttachment={onRemoveAttachment}
+                      onStartConversation={startConversation}
+                      onSteer={() => steerDraft('steer')}
+                      onStop={haltRun}
+                      onToggleAutoSpeak={handleToggleAutoSpeak}
+                      profile={profile}
+                      queuedOverlapsDrawer={!statusDrawerCollapsed}
+                      queuedPrompts={queuedPrompts}
+                      region={composerLiveRegion}
+                      scopeKey={portalScopeKey(activeQueueSessionKey, freshDraftKey)}
+                      stopAndSend={stopAndSend}
+                      voiceActivityState={voiceActivityState}
+                      voiceStatus={voiceStatus}
+                    />
+                  ) : (
+                    <ClassicComposerBody
+                      attachments={attachments}
+                      busy={busy}
+                      clearDraft={clearDraft}
+                      compactDisabled={composerControlsDisabled}
+                      compactSheet={compactSheet}
+                      contextMenu={contextMenu}
+                      controls={controls}
+                      cwd={cwd}
+                      disabled={composerControlsDisabled}
+                      draftRef={draftRef}
+                      guidedChat={guidedChat}
+                      input={input}
+                      inputRowClass={cn('composer-input-row grid w-full', controlRowGridClass(singleColumn, redesigned || stacked))}
+                      model={state.model}
+                      onChangeCwd={onChangeCwd}
+                      onRemoveAttachment={onRemoveAttachment}
+                      profile={profile}
+                      redesigned={surfaceMode.portal}
+                      sessionId={sessionId}
+                    />
+                  )}
                 </div>
               </div>
+              {/* The card is done: the voice glow is its SIBLING, so it is never clipped
+                  by the card's overflow and the card itself stays a single 52–54px bar.
+                  It is decided in the portal body, keeping this component's branch count flat. */}
+              <PortalComposerBelowCard
+                conversation={conversation}
+                conversationActive={voiceConversationActive}
+                disabled={controlsDisabled(disabled, backendTransition)}
+                guidedChat={guidedChat}
+                portal={surfaceMode.portal}
+                profile={profile}
+              />
             </div>
+          </ComposerPrimitive.Root>
+          {/* Underside: chrome-free strip BELOW the composer. Outside the root
+              for the same reason as the micro actions — it must not fall inside
+              the pop-out drag region. Same px as the strip above, so the two
+              bracket the composer on one vertical line. */}
+          <div className={cn(composerFloatingStrip, 'px-[5px] pt-1.5 empty:hidden')}>
+            <ContribSlot area={COMPOSER_AREAS.underside} />
           </div>
-        </ComposerPrimitive.Root>
+        </div>
       </ComposerPrimitive.Unstable_TriggerPopoverRoot>
 
       <UrlDialog
@@ -1411,31 +1990,6 @@ export function ChatBar({
       />
     </>
   )
-}
+})
 
-export function ChatBarFallback() {
-  return (
-    <div
-      className={cn(
-        'group/composer absolute bottom-0 left-1/2 z-30 w-[min(var(--composer-width),calc(100%-2rem))] max-w-full -translate-x-1/2 rounded-2xl pt-2 pb-[var(--composer-shell-pad-block-end)]',
-        'bg-linear-to-b from-transparent to-background/55'
-      )}
-      data-slot="composer-root"
-    >
-      <div className="composer-fallback-surface relative isolate h-(--composer-fallback-height) w-full rounded-[inherit] border border-[color-mix(in_srgb,var(--dt-composer-ring)_calc(18%*var(--composer-ring-strength)),var(--dt-input))] shadow-composer">
-        <div
-          aria-hidden
-          className={cn(
-            'pointer-events-none absolute inset-0 -z-10 rounded-[inherit]',
-            'bg-[color-mix(in_srgb,var(--dt-card)_72%,transparent)]',
-            'backdrop-blur-[0.75rem] backdrop-saturate-[1.12]',
-            '[-webkit-backdrop-filter:blur(0.75rem)_saturate(1.12)]',
-            'transition-[background-color] duration-150 ease-out',
-            'group-data-[thread-scrolled-up]/composer:bg-[color-mix(in_srgb,var(--dt-card)_48%,transparent)]',
-            'group-focus-within/composer:bg-[color-mix(in_srgb,var(--dt-card)_85%,transparent)]'
-          )}
-        />
-      </div>
-    </div>
-  )
-}
+export { ChatBarFallback } from './chat-bar-fallback'

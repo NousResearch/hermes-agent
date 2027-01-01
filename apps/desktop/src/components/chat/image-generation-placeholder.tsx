@@ -1,6 +1,8 @@
 import { type FC, useCallback, useEffect, useRef } from 'react'
 
 import { useResizeObserver } from '@/hooks/use-resize-observer'
+import { onThemeRepaint } from '@/hooks/use-theme-epoch'
+import { createBudgetedLoop } from '@/lib/budgeted-loop'
 
 type Rgb = { r: number; g: number; b: number }
 
@@ -23,19 +25,30 @@ const smoothstep = (edge0: number, edge1: number, value: number) => {
 }
 
 const parseColor = (value: string, fallback: Rgb): Rgb => {
-  const hex = value.trim().match(/^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i)
+  const v = value.trim()
+
+  const hex = v.match(/^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i)
 
   if (hex) {
-    return {
-      r: Number.parseInt(hex[1], 16),
-      g: Number.parseInt(hex[2], 16),
-      b: Number.parseInt(hex[3], 16)
-    }
+    return { r: Number.parseInt(hex[1], 16), g: Number.parseInt(hex[2], 16), b: Number.parseInt(hex[3], 16) }
   }
 
-  const rgb = value.trim().match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i)
+  const rgb = v.match(/rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i)
 
-  return rgb ? { r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]) } : fallback
+  if (rgb) {
+    return { r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]) }
+  }
+
+  // Chromium serialises `color-mix(in srgb, …)` as `color(srgb r g b / a)` with 0–1 floats.
+  const srgb = v.match(/color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i)
+
+  return srgb
+    ? {
+        r: Math.round(Number(srgb[1]) * 255),
+        g: Math.round(Number(srgb[2]) * 255),
+        b: Math.round(Number(srgb[3]) * 255)
+      }
+    : fallback
 }
 
 const mix = (a: Rgb, b: Rgb, amount: number): Rgb => ({
@@ -81,17 +94,22 @@ const fbm = (x: number, y: number) => {
   return value
 }
 
-const readTheme = () => {
-  const styles = getComputedStyle(document.documentElement)
+type Theme = Record<keyof typeof FALLBACKS, Rgb>
 
-  return {
-    card: parseColor(styles.getPropertyValue('--dt-card'), FALLBACKS.card),
-    muted: parseColor(styles.getPropertyValue('--dt-muted'), FALLBACKS.muted),
-    foreground: parseColor(styles.getPropertyValue('--dt-foreground'), FALLBACKS.foreground),
-    primary: parseColor(styles.getPropertyValue('--dt-primary'), FALLBACKS.primary),
-    ring: parseColor(styles.getPropertyValue('--dt-ring'), FALLBACKS.ring)
-  }
-}
+const TOKENS = Object.keys(FALLBACKS) as (keyof typeof FALLBACKS)[]
+
+// `--dt-*` resolve through `var()` chains into `color-mix()`, which
+// getPropertyValue hands back verbatim — unreadable. Bouncing each token through
+// a probe's `color` lets the browser compute it to a concrete color we can
+// parse, so the canvas tracks the live theme instead of a hardcoded fallback.
+const readTheme = (probe: HTMLElement): Theme =>
+  Object.fromEntries(
+    TOKENS.map(key => {
+      probe.style.color = `var(--dt-${key})`
+
+      return [key, parseColor(getComputedStyle(probe).color, FALLBACKS[key])]
+    })
+  ) as Theme
 
 const fitCanvas = (canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D) => {
   const rect = canvas.getBoundingClientRect()
@@ -106,8 +124,13 @@ const fitCanvas = (canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D) => 
   return { width, height }
 }
 
-const drawAsciiDiffusion = (ctx: CanvasRenderingContext2D, width: number, height: number, time: number) => {
-  const theme = readTheme()
+const drawAsciiDiffusion = (
+  ctx: CanvasRenderingContext2D,
+  theme: Theme,
+  width: number,
+  height: number,
+  time: number
+) => {
   const bg = ctx.createLinearGradient(0, 0, width, height)
   bg.addColorStop(0, rgba(mix(theme.card, theme.primary, 0.08), 1))
   bg.addColorStop(0.54, rgba(mix(theme.card, theme.muted, 0.68), 1))
@@ -124,6 +147,9 @@ const drawAsciiDiffusion = (ctx: CanvasRenderingContext2D, width: number, height
   const cellHeight = fontSize * 1.28
   const cols = Math.ceil(width / cellWidth)
   const rows = Math.ceil(height / cellHeight)
+  // Normalise both axes by the shorter side so the radial bloom stays a circle
+  // (not a squished ellipse) when the frame isn't landscape.
+  const short = Math.min(width, height)
   const centerX = 0.53 + Math.sin(time * 0.055) * 0.02
   const centerY = 0.5 + Math.cos(time * 0.048) * 0.02
   const timestep = Math.floor(time * 1.15)
@@ -137,10 +163,10 @@ const drawAsciiDiffusion = (ctx: CanvasRenderingContext2D, width: number, height
     for (let col = -1; col <= cols + 1; col += 1) {
       const x = col * cellWidth + cellWidth * 0.5
       const y = row * cellHeight + cellHeight * 0.5
-      const nx = x / width
-      const ny = y / height
-      const dx = (nx - centerX) * 1.2
-      const dy = (ny - centerY) * 0.95
+      const sx = (x - centerX * width) / short
+      const sy = (y - centerY * height) / short
+      const dx = sx * 1.2
+      const dy = sy * 0.95
       const radius = Math.hypot(dx, dy)
       const angle = Math.atan2(dy, dx)
 
@@ -151,7 +177,7 @@ const drawAsciiDiffusion = (ctx: CanvasRenderingContext2D, width: number, height
       const contour =
         Math.exp(-((Math.sin(angle * 3 + radius * 17 - time * 0.17) * 0.5 + 0.5 - radius) ** 2) / 0.016) * 0.38
 
-      const stem = Math.exp(-((nx - centerX + 0.05) ** 2 / 0.004 + (ny - centerY - 0.25) ** 2 / 0.08)) * 0.46
+      const stem = Math.exp(-((sx + 0.05) ** 2 / 0.004 + (sy - 0.25) ** 2 / 0.08)) * 0.46
 
       const latent = clamp(bloom + contour + stem, 0, 1)
       const staticA = hash2(col + timestep * 19, row - timestep * 11)
@@ -223,23 +249,94 @@ const drawAsciiDiffusion = (ctx: CanvasRenderingContext2D, width: number, height
   ctx.fillRect(0, 0, width, height)
 }
 
-const DiffusionCanvas: FC = () => {
+// Cap concurrent animated instances — each rAF loop redraws the full canvas
+// every frame, so N instances multiply the CPU/GPU cost linearly (#79077).
+// Beyond the cap the canvas still mounts (so layout/layout is unchanged) but
+// the animation loop is skipped, giving a zero-cost static placeholder.
+const MAX_ANIMATED_INSTANCES = 2
+let activeAnimatedCount = 0
+
+/** Quiet time after the last size change before a placeholder is refitted. */
+const REFIT_SETTLE_MS = 100
+
+export const DiffusionCanvas: FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const sizeRef = useRef({ width: 0, height: 0 })
+  const themeRef = useRef<Theme>(FALLBACKS)
+  // Time of the frame on screen; stays 0 for a still placeholder.
+  const timeRef = useRef(0)
+
+  const repaint = useCallback(() => {
+    const ctx = canvasRef.current?.getContext('2d')
+    const { width, height } = sizeRef.current
+
+    if (ctx) {
+      drawAsciiDiffusion(ctx, themeRef.current, width, height, timeRef.current)
+    }
+  }, [])
+
+  // Sizing a canvas erases it, and a still placeholder (or a paused one) has no
+  // next frame to repaint it: it stayed an empty box of reserved height. So an
+  // unchanged size (the observer's first delivery) is left alone, and a real
+  // one is refitted and repainted once it settles; CSS stretches the drawn
+  // frame meanwhile, so a pane drag does not redraw every placeholder per step.
+  const refitTimerRef = useRef(0)
 
   const fitToContainer = useCallback(() => {
-    const canvas = canvasRef.current
-    const ctx = canvas?.getContext('2d')
+    window.clearTimeout(refitTimerRef.current)
+    const rect = canvasRef.current?.getBoundingClientRect()
 
-    if (!canvas || !ctx) {
+    if (!rect || (Math.max(1, rect.width) === sizeRef.current.width && Math.max(1, rect.height) === sizeRef.current.height)) {
       return
     }
 
-    sizeRef.current = fitCanvas(canvas, ctx)
-  }, [])
+    refitTimerRef.current = window.setTimeout(() => {
+      const canvas = canvasRef.current
+      const ctx = canvas?.getContext('2d')
+
+      if (canvas && ctx) {
+        sizeRef.current = fitCanvas(canvas, ctx)
+        repaint()
+      }
+    }, REFIT_SETTLE_MS)
+  }, [repaint])
+
+  useEffect(() => () => window.clearTimeout(refitTimerRef.current), [])
 
   useResizeObserver(fitToContainer, canvasRef)
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
+  useEffect(() => {
+    const probe = document.createElement('span')
+    probe.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;pointer-events:none'
+    document.documentElement.appendChild(probe)
+
+    const sync = () => {
+      themeRef.current = readTheme(probe)
+    }
+
+    sync()
+
+    // Re-resolve when the theme repaints (`applyTheme` toggles `.dark` and
+    // rewrites inline custom props on the root) instead of per animation frame.
+    // It also fires when a skin's layout variables move (a rail drag), so only
+    // a palette that really changed repaints.
+    const unsubscribe = onThemeRepaint(() => {
+      const previous = JSON.stringify(themeRef.current)
+      sync()
+
+      if (JSON.stringify(themeRef.current) !== previous) {
+        repaint()
+      }
+    })
+
+    return () => {
+      unsubscribe()
+      probe.remove()
+    }
+  }, [repaint])
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const canvas = canvasRef.current
     const ctx = canvas?.getContext('2d')
@@ -249,28 +346,35 @@ const DiffusionCanvas: FC = () => {
     }
 
     sizeRef.current = fitCanvas(canvas, ctx)
+    repaint()
 
-    let frame = requestAnimationFrame(function draw(now) {
-      const { width, height } = sizeRef.current
-      ctx.clearRect(0, 0, width, height)
-      drawAsciiDiffusion(ctx, width, height, now / 1000)
-      frame = requestAnimationFrame(draw)
-    })
+    // Over the concurrent cap — keep that one static frame, skip the loop so
+    // extra instances are zero-cost (#79077). Each animated instance redraws
+    // its full canvas per frame, so N instances multiply cost linearly.
+    if (activeAnimatedCount >= MAX_ANIMATED_INSTANCES) {
+      return
+    }
+
+    activeAnimatedCount++
+
+    // 15fps is visually equivalent for this placeholder shimmer and does 4x
+    // fewer full-canvas redraws than display cadence (#79077). The loop also
+    // pauses while the window is hidden/minimized/unfocused (#88396).
+    const loop = createBudgetedLoop(
+      now => {
+        const { width, height } = sizeRef.current
+        timeRef.current = now / 1000
+        ctx.clearRect(0, 0, width, height)
+        drawAsciiDiffusion(ctx, themeRef.current, width, height, timeRef.current)
+      },
+      { fps: 15 }
+    )
 
     return () => {
-      cancelAnimationFrame(frame)
+      loop.dispose()
+      activeAnimatedCount--
     }
-  }, [])
+  }, [repaint])
 
   return <canvas className="absolute inset-0 h-full w-full" ref={canvasRef} />
-}
-
-export const ImageGenerationPlaceholder: FC = () => {
-  return (
-    <div aria-label="Rendering image" aria-live="polite" className="w-full max-w-136 self-start" role="status">
-      <div className="relative h-(--image-preview-height) overflow-hidden rounded-4xl border border-border/55 shadow-[inset_0_0.0625rem_0_color-mix(in_srgb,white_45%,transparent),inset_0_0_0_0.0625rem_color-mix(in_srgb,var(--dt-border)_34%,transparent),inset_0_-0.75rem_1.75rem_color-mix(in_srgb,var(--dt-primary)_5%,transparent)]">
-        <DiffusionCanvas />
-      </div>
-    </div>
-  )
 }

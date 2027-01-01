@@ -512,16 +512,20 @@ export class LocalAgent {
       this.offer = null
       this.sourceLost = false
       this.host.forget()
-      await this.host.removed(record.fallback)
-      await this.clearStore()
+      try {
+        await this.host.removed(record.fallback)
+      } finally {
+        await this.clearStore()
+      }
     })
 
     if (!this.record) {
+      const { error, detail } = this.state
       await this.refresh()
 
-      // The removal worked; a failed lookup of what to offer next is not its error.
-      if (this.state.error && !this.job) {
-        this.publish(this.resting())
+      // A failed lookup of what to offer next is not the removal's error.
+      if (!this.job) {
+        this.publish(this.resting(error ? { error, detail: detail ?? '' } : undefined))
       }
     }
   }

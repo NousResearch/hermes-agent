@@ -525,4 +525,18 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect(new Set([usual, ...others]).size).toBe(5)
     expect(others.every(other => other.endsWith('/hermes/light-agent'))).toBe(true)
   })
+
+  test('a failure to move windows off a removed agent still deletes its files and is reported', async () => {
+    publish(OLD)
+    const run = launch(OLD, { removed: async () => Promise.reject(new Error('locked')) })
+    await run.install()
+    expect(await run.agent.act('remove')).toMatchObject({
+      status: 'available',
+      installedSize: 300_000,
+      error: 'failed',
+      detail: 'locked'
+    })
+    expect(buildKeys(root)).toHaveLength(0)
+    expect(run.host.unlinkCli).toHaveBeenCalled()
+  })
 })

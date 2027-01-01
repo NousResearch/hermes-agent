@@ -24,6 +24,7 @@ from gateway.session import SessionStore
 from gateway.session_authority import initialize_session_authority
 from gateway.session_controls import AuthorityConnection
 from hermes_cli import plugins
+from hermes_cli.main import _latest_session_id
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from hermes_sdk.services import SessionStoreError
 from hermes_sdk.testing import FakeServices
@@ -32,7 +33,8 @@ from persistence.core.errors import StoreUnavailable
 from persistence.housekeeping.maintenance import PruneCriteria
 from persistence.sqlite.conversation.messages import SQLiteMessageRepository
 from persistence.sqlite.conversation.sessions import SQLiteSessionRepository
-from persistence_assembly import open_persistence_reader
+from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tools.registry import registry
 
@@ -88,7 +90,7 @@ def load(
     managers = []
 
     def start(record: dict | None = None, extra: tuple[str, ...] = (), **others: str) -> Path:
-        sources = {"ferry": _source("ferry", *extra), **others}
+        sources = {"ferry": _source("ferry", *extra)} | others
         home = _home_with_plugins(tmp_path, monkeypatch, sources, isolation=request.param)
         for name in sources:
             (home / "plugins" / name / "plugin.yaml").write_text(yaml.safe_dump(
@@ -203,6 +205,61 @@ def test_another_plugins_or_a_builtin_platform_is_refused(load: Callable[..., Pa
         rows = _record(*({"text": "x", "platform": name} for name in names))
     assert rows == [["PermissionError", f"ferry did not register the platform {name!r}"] for name in names]
     assert _stored(home) == {}
+
+
+_OWN_SOURCES = ("cli", "tui", "gui", "desktop", "oneshot", "tool", "acp", "local", "cron", "kanban", "subagent")
+
+
+def _reserved(name: str) -> str:
+    return f"Hermes uses the name {name!r} for its own sessions, so no delivery can be saved for a platform called that"
+
+
+def test_a_platform_named_like_a_hermes_source_is_refused_over_the_socket(load: Callable[..., Path]) -> None:
+    names = _OWN_SOURCES
+    home = load(extra=names)
+    with _gateway(home):
+        rows = _record(*({"text": "x", "platform": name, "scheduled": flag} for name in names for flag in (False, True)))
+        assert rows == [["PermissionError", _reserved(name)] for name in names for _flag in (False, True)]
+        assert _stored(home) == {}
+        [plain, scheduled] = _record({"text": "x", "platform": "ferry"},
+                                     {"text": "x", "platform": "ferry", "scheduled": True})
+    assert (plain["source"], scheduled["source"]) == ("ferry", "cron")
+
+
+def test_the_gateway_ignores_case_in_a_reserved_name(tmp_path: Path) -> None:
+    for name in ("CLI", "Cron", "SubAgent"):
+        assert record_delivery(_runner(tmp_path), _params(tmp_path, platform=name)) == {
+            "error": _reserved(name), "outcome": "refused"}
+    assert _stored(tmp_path) == {}
+
+
+def test_a_platform_named_cli_is_refused_inside_the_gateway(
+    load: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = load(ferry=_source("cli"))
+    runner = _runner(home)
+    monkeypatch.setattr(gateway_run, "_gateway_runner_ref", lambda: runner)
+    assert _record({"text": "x"}, {"text": "x", "platform": "cli"}) == [["PermissionError", _reserved("cli")]] * 2
+    assert _stored(home) == {}
+
+
+@pytest.mark.parametrize("name", ["cli", "oneshot", "tui"])
+def test_continue_never_picks_a_delivery(load: Callable[..., Path], name: str) -> None:
+    """``hermes --continue`` keeps the user's own session, though the delivery is newer."""
+    home = load(ferry=_source(name))
+    with open_persistence(profile_scope(home=home)) as store:
+        seed_session(store, "mine", "tui" if name == "tui" else "cli")
+        seed_messages(store, "mine", {"role": "user", "content": "hi"})
+    with _gateway(home):
+        _record({"text": "x", "title": "Looks like a chat"})
+    assert _latest_session_id(use_tui=name == "tui") == "mine"
+
+
+def test_a_plugin_that_replaces_a_builtin_adapter_still_saves(load: Callable[..., Path]) -> None:
+    home = load(ferry=_source("telegram"))
+    with _gateway(home):
+        [row] = _record({"text": "x"})
+    assert isinstance(row, dict) and row["source"] == "telegram" and list(_stored(home)) == [row["session_id"]]
 
 
 def test_a_platform_another_plugin_took_over_is_refused(load: Callable[..., Path]) -> None:

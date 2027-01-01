@@ -75,6 +75,8 @@ def record(ctx: "PluginContext", home: Path, text: str, title: str | None, sched
         answer = _ask_gateway(home, params, data)
     session = answer.get("session")
     if not isinstance(session, dict):
+        if answer.get("outcome") == "refused":
+            raise PermissionError(str(answer.get("error")))
         outcome = _OUTCOMES.get(str(answer.get("outcome")), "The delivery was not saved")
         raise SessionStoreError(f"{outcome}: {answer.get('error') or 'unexpected gateway answer'}")
     return session

@@ -24,13 +24,15 @@ interface HostedArtifactViewerProps {
   muted?: boolean
 }
 
-/** Hand main the pass it signs the viewer's requests with. The page in the guest never holds it. */
+/** Hand main the pass of `owner`'s account: it signs that connection's viewers with it. The page in the
+ *  guest never holds it. */
 async function signViewer(owner: string, portalUrl: string): Promise<void> {
   const pass = await getHostedArtifactPass(owner)
 
   window.hermesDesktop?.signHostedArtifactViewer?.({
     apiOrigin: pass.api_origin,
     expiresAt: Date.now() + pass.expires_in * 1000,
+    owner,
     portalOrigin: new URL(portalUrl).origin,
     token: pass.token
   })
@@ -41,7 +43,16 @@ export function openArtifactInPortal(portalUrl: string, id: string): void {
   openExternalLink(artifactPortalUrl(portalUrl, id))
 }
 
-type Guest = HTMLElement & { setAudioMuted?: (muted: boolean) => void }
+type Guest = HTMLElement & { getWebContentsId?: () => number; setAudioMuted?: (muted: boolean) => void }
+
+/** The guest's id in main, once it is attached; Electron throws before that. */
+function guestIdOf(view: Guest | undefined): number | undefined {
+  try {
+    return view?.getWebContentsId?.()
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * A hosted artifact, drawn in the app: the Portal's own viewer in a guest view on a partition of its
@@ -59,6 +70,17 @@ export function HostedArtifactViewer({ id, muted = false, owner, portalUrl, titl
     let live = true
     let view: Guest | undefined
 
+    // Main signs a guest's requests only once this window has said which connection opened it.
+    const nameGuest = () => {
+      const guestId = guestIdOf(view)
+
+      if (guestId !== undefined) {
+        window.hermesDesktop?.bindHostedArtifactGuest?.(guestId, owner)
+      }
+
+      return guestId
+    }
+
     setState('opening')
     signViewer(owner, portalUrl).then(
       () => {
@@ -70,6 +92,7 @@ export function HostedArtifactViewer({ id, muted = false, owner, portalUrl, titl
         view.setAttribute('partition', PARTITION)
         view.setAttribute('src', `${portalUrl}/a/${id}?view=host`)
         view.className = 'hosted-artifact-guest'
+        view.addEventListener('did-attach', nameGuest)
         view.addEventListener('did-finish-load', () => live && setState('shown'))
         view.addEventListener('did-fail-load', event => {
           const { errorCode, isMainFrame } = event as Event & { errorCode?: number; isMainFrame?: boolean }
@@ -85,10 +108,13 @@ export function HostedArtifactViewer({ id, muted = false, owner, portalUrl, titl
       () => live && setState('failed')
     )
 
-    // A pass lasts five minutes: main asks for the next one when the viewer needs it.
-    const stop = window.hermesDesktop?.onHostedArtifactPassNeeded?.(
-      () => void signViewer(owner, portalUrl).catch(() => undefined)
-    )
+    // A pass lasts five minutes: main asks for the next one when a guest needs it, and only the viewer
+    // of that guest answers.
+    const stop = window.hermesDesktop?.onHostedArtifactPassNeeded?.(guestId => {
+      if (nameGuest() === guestId) {
+        void signViewer(owner, portalUrl).catch(() => undefined)
+      }
+    })
 
     return () => {
       live = false

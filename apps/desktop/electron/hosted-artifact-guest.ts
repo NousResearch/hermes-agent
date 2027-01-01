@@ -8,8 +8,12 @@
  * after a press of theirs. The viewer page holds no sign-in: this process adds the viewer's pass to the
  * requests the page's own top frame sends to the Artifacts service. The artifact itself runs one frame
  * down and is never given it.
+ *
+ * Each connection has its own account, so its own pass, Portal and service. A guest belongs to the
+ * connection that opened it: the window that shows it says which, once, and from then on the guest loads
+ * that Portal's viewer only and its requests carry that connection's pass and no other.
  */
-import type { Event, IpcMain, Session, WebContents, WebPreferences } from 'electron'
+import type { Event, IpcMain, IpcMainEvent, Session, WebContents, WebPreferences } from 'electron'
 
 import { GESTURE_LIFE_MS } from './preview-guest-gesture'
 import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
@@ -22,6 +26,8 @@ const PASS_WAIT_MS = 10_000
 const PASS_MARGIN_MS = 30_000
 
 export interface HostedArtifactPass {
+  /** The connection whose account the pass is for. */
+  owner: string
   token: string
   /** The Artifacts service the pass is for. */
   apiOrigin: string
@@ -58,21 +64,46 @@ interface AttachParams {
   src?: string
 }
 
+/** A guest on the partition, as this process knows it. */
+interface ShownGuest {
+  embedder: WebContents
+  /** The connection that opened it; null until the window that shows it has said. */
+  owner: null | string
+  /** Its requests that wait for a fresh pass. */
+  held: Set<() => void>
+}
+
 export interface HostedArtifactGuestDeps {
-  /** Ask the window that shows the guest for a fresh pass; it answers through `sign`. */
-  askForPass: (embedder: WebContents) => void
+  /** Ask the window that shows this guest for a fresh pass for it; it answers through `bind` and `sign`. */
+  askForPass: (embedder: WebContents, guestId: number) => void
   log: (line: string) => void
   openExternal: (url: string) => void
   session: () => Session
 }
 
 export function createHostedArtifactGuests(deps: HostedArtifactGuestDeps) {
-  let pass: HostedArtifactPass | null = null
+  const passes = new Map<string, HostedArtifactPass>()
+  const shown = new Map<number, ShownGuest>()
   let prepared = false
-  const embedders = new Map<number, WebContents>()
-  const waiting = new Set<() => void>()
 
-  const fresh = () => pass !== null && pass.expiresAt - Date.now() > PASS_MARGIN_MS
+  const passOf = (guest: ShownGuest | undefined) => (guest?.owner ? passes.get(guest.owner) : undefined)
+
+  const fresh = (pass: HostedArtifactPass | undefined) =>
+    pass !== undefined && pass.expiresAt - Date.now() > PASS_MARGIN_MS
+
+  /** The viewer of the guest's own Portal. A guest not yet named may load the viewer of any Portal the
+   *  app holds a pass for; nothing it asks is signed until it is named. */
+  const isViewerFor = (guest: ShownGuest | undefined, url: string) =>
+    guest?.owner
+      ? isViewerAddress(url, passes.get(guest.owner)?.portalOrigin)
+      : [...passes.values()].some(pass => isViewerAddress(url, pass.portalOrigin))
+
+  const release = (guest: ShownGuest) => {
+    for (const go of [...guest.held]) {
+      guest.held.delete(go)
+      go()
+    }
+  }
 
   function prepare(session: Session): void {
     if (prepared) {
@@ -93,55 +124,84 @@ export function createHostedArtifactGuests(deps: HostedArtifactGuestDeps) {
 
     session.webRequest.onBeforeSendHeaders((details, callback) => {
       const guest = details.webContents
-      const embedder = guest ? embedders.get(guest.id) : undefined
+      const known = guest ? shown.get(guest.id) : undefined
       const url = URL.parse(details.url)
 
       // Only the viewer page itself, asking the Artifacts service about artifacts: never the artifact's
       // own frame, and never another address.
       const ours =
-        guest && embedder && details.frame === guest.mainFrame && url?.pathname.startsWith('/v1/artifacts') === true
+        guest && known && details.frame === guest.mainFrame && url?.pathname.startsWith('/v1/artifacts') === true
 
       const send = () => {
         const headers = { ...details.requestHeaders }
+        const pass = passOf(known)
 
-        if (ours && pass && url.origin === pass.apiOrigin) {
+        // The pass of the guest's own connection, to that connection's service, from a page of its Portal.
+        if (
+          ours &&
+          pass &&
+          url.origin === pass.apiOrigin &&
+          URL.parse(details.frame?.url ?? '')?.origin === pass.portalOrigin
+        ) {
           headers.Authorization = `Bearer ${pass.token}`
         }
 
         callback({ requestHeaders: headers })
       }
 
-      if (!ours || fresh()) {
+      if (!ours || fresh(passOf(known))) {
         return send()
       }
 
-      const timer = setTimeout(() => waiting.delete(release) && send(), PASS_WAIT_MS)
+      const timer = setTimeout(() => known.held.delete(go) && send(), PASS_WAIT_MS)
 
-      const release = () => {
+      const go = () => {
         clearTimeout(timer)
         send()
       }
 
-      waiting.add(release)
-      deps.askForPass(embedder)
+      // One ask covers every request of this guest that waits.
+      if (known.held.size === 0) {
+        deps.askForPass(known.embedder, guest.id)
+      }
+
+      known.held.add(go)
     })
   }
 
   return {
-    /** The pass the viewer's requests are signed with, from the app's own window. */
+    /** A connection's pass, from the app's own window: it signs the requests of that connection's viewers. */
     sign(next: HostedArtifactPass): void {
       const apiOrigin = origin(next.apiOrigin)
       const portalOrigin = origin(next.portalOrigin)
+      const owner = typeof next.owner === 'string' ? next.owner : ''
 
-      if (!apiOrigin || !portalOrigin || typeof next.token !== 'string' || !next.token) {
+      if (!owner || !apiOrigin || !portalOrigin || typeof next.token !== 'string' || !next.token) {
         return
       }
 
-      pass = { apiOrigin, expiresAt: Number(next.expiresAt) || 0, portalOrigin, token: next.token }
+      passes.set(owner, { apiOrigin, expiresAt: Number(next.expiresAt) || 0, owner, portalOrigin, token: next.token })
 
-      for (const release of [...waiting]) {
-        waiting.delete(release)
-        release()
+      for (const guest of shown.values()) {
+        if (guest.owner === owner) {
+          release(guest)
+        }
+      }
+    },
+
+    /** The connection that opened a guest. Only the window that shows the guest names it, and once: a
+     *  guest never changes account. */
+    bind(guestId: number, owner: string, by: WebContents): void {
+      const guest = shown.get(guestId)
+
+      if (!guest || guest.embedder !== by || guest.owner !== null || typeof owner !== 'string' || !owner) {
+        return
+      }
+
+      guest.owner = owner
+
+      if (fresh(passOf(guest))) {
+        release(guest)
       }
     },
 
@@ -151,7 +211,7 @@ export function createHostedArtifactGuests(deps: HostedArtifactGuestDeps) {
         return false
       }
 
-      if (!isViewerAddress(params.src ?? '', pass?.portalOrigin)) {
+      if (!isViewerFor(undefined, params.src ?? '')) {
         deps.log('[hosted-artifact] refused a guest that is not the viewer')
         event.preventDefault()
 
@@ -183,8 +243,10 @@ export function createHostedArtifactGuests(deps: HostedArtifactGuestDeps) {
         return false
       }
 
-      embedders.set(guest.id, embedder)
-      guest.once('destroyed', () => embedders.delete(guest.id))
+      const known: ShownGuest = { embedder, held: new Set(), owner: null }
+
+      shown.set(guest.id, known)
+      guest.once('destroyed', () => shown.delete(guest.id))
 
       // One press of the person's admits one link into their own browser.
       let pressedAt = 0
@@ -219,7 +281,7 @@ export function createHostedArtifactGuests(deps: HostedArtifactGuestDeps) {
       })
 
       const stay = (event: Event, url: string) => {
-        if (!isViewerAddress(url, pass?.portalOrigin)) {
+        if (!isViewerFor(known, url)) {
           event.preventDefault()
           openAfterPress(url)
         }
@@ -234,7 +296,7 @@ export function createHostedArtifactGuests(deps: HostedArtifactGuestDeps) {
       // A first load and `loadURL` announce no `will-navigate`. Stopped on the next turn: stopping a load from
       // inside its own start notice takes the process down.
       guest.on('did-start-navigation', details => {
-        if (details.isMainFrame && !details.isSameDocument && !isViewerAddress(details.url, pass?.portalOrigin)) {
+        if (details.isMainFrame && !details.isSameDocument && !isViewerFor(known, details.url)) {
           setImmediate(() => !guest.isDestroyed() && guest.stop())
         }
       })
@@ -256,16 +318,24 @@ export type HostedArtifactGuests = ReturnType<typeof createHostedArtifactGuests>
 export function installHostedArtifactGuests(ipcMain: IpcMain, deps: Omit<HostedArtifactGuestDeps, 'askForPass'>) {
   const guests = createHostedArtifactGuests({
     ...deps,
-    askForPass: embedder => {
+    askForPass: (embedder, guestId) => {
       if (!embedder.isDestroyed()) {
-        embedder.send('hermes:hosted-artifact-pass-needed')
+        embedder.send('hermes:hosted-artifact-pass-needed', guestId)
       }
     }
   })
 
+  const fromAppWindow = (event: IpcMainEvent) =>
+    event.sender.getType() === 'window' && event.senderFrame === event.sender.mainFrame
+
   ipcMain.on('hermes:hosted-artifact-pass', (event, pass) => {
-    if (event.sender.getType() === 'window' && event.senderFrame === event.sender.mainFrame) {
+    if (fromAppWindow(event)) {
       guests.sign(pass)
+    }
+  })
+  ipcMain.on('hermes:hosted-artifact-guest', (event, guestId, owner) => {
+    if (fromAppWindow(event)) {
+      guests.bind(Number(guestId), owner, event.sender)
     }
   })
 

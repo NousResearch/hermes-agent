@@ -607,8 +607,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   setPreviewShortcutActive: active => ipcRenderer.send('hermes:previewShortcutActive', Boolean(active)),
   signHostedArtifactViewer: pass => ipcRenderer.send('hermes:hosted-artifact-pass', pass),
+  bindHostedArtifactGuest: (webContentsId, owner) =>
+    ipcRenderer.send('hermes:hosted-artifact-guest', webContentsId, owner),
   onHostedArtifactPassNeeded: callback => {
-    const listener = () => callback()
+    const listener = (_event: unknown, webContentsId: number) => callback(webContentsId)
     ipcRenderer.on('hermes:hosted-artifact-pass-needed', listener)
 
     return () => ipcRenderer.removeListener('hermes:hosted-artifact-pass-needed', listener)

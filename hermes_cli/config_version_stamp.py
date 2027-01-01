@@ -217,7 +217,8 @@ def settle_form_whisper(config: dict, sent: dict, raw: dict) -> None:
     """Apply the local model a settings form *sent* into *config*. An echoed default leaves the seed in
     place for the runtime fallback; an unstamped file drops it on this save anyway."""
     default = DEFAULT_CONFIG["stt"]["local"]["model"]
-    if _local_stt_model(sent.get("stt")) == default and "_config_version" in raw and holds_seeded_whisper(raw):
+    if (_local_stt_model(sent.get("stt")) == default and "_config_version" in raw and holds_seeded_whisper(raw)
+            and whisper_reset_pending(config)):  # a reset to defaults sends the current stamp
         config["stt"] = {**config["stt"], "local": {**config["stt"]["local"], "model": "base"}}
     else:
         record_whisper_choice(config, sent, raw)

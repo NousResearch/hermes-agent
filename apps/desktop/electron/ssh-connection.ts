@@ -680,10 +680,16 @@ function runSsh(args, { timeoutMs, spawnFn = spawn, command = 'ssh', stdin = 'ig
     }
 
     const useStdinPipe = stdinData != null || stdin !== 'ignore'
+    // Each real POSIX SSH invocation owns a fresh process group. A cancelled
+    // handshake can leave a ProxyCommand running if only ssh itself is killed.
+    const ownsGroup = process.platform !== 'win32' && spawnFn === spawn
     let child
 
     try {
-      child = spawnFn(command, args, { stdio: [useStdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
+      child = spawnFn(command, args, {
+        stdio: [useStdinPipe ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        ...(ownsGroup ? { detached: true } : {})
+      })
     } catch (error) {
       reject(error)
 
@@ -698,6 +704,22 @@ function runSsh(args, { timeoutMs, spawnFn = spawn, command = 'ssh', stdin = 'ig
     let stderr = ''
     let settled = false
 
+    const stop = () => {
+      try {
+        if (ownsGroup) {
+          // Never signal a group after its leader has exited: a successful
+          // ControlPersist master is intentional, and the PID can be reused.
+          if (child.pid && child.exitCode === null && child.signalCode === null) {
+            process.kill(-child.pid, 'SIGKILL')
+          }
+        } else {
+          child.kill('SIGKILL')
+        }
+      } catch {
+        // already gone
+      }
+    }
+
     const timer: any = setTimeout(() => {
       if (settled) {
         return
@@ -705,11 +727,7 @@ function runSsh(args, { timeoutMs, spawnFn = spawn, command = 'ssh', stdin = 'ig
 
       settled = true
 
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // already gone
-      }
+      stop()
 
       const err: any = new Error(`ssh timed out after ${timeoutMs}ms`)
       err.kind = SSH_ERROR.TIMEOUT
@@ -729,11 +747,7 @@ function runSsh(args, { timeoutMs, spawnFn = spawn, command = 'ssh', stdin = 'ig
       settled = true
       clearTimeout(timer)
 
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // already gone
-      }
+      stop()
 
       const error: any = new Error('SSH operation was cancelled.')
       error.kind = 'superseded'

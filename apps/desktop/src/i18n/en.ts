@@ -371,6 +371,7 @@ export const en: Translations = {
     send: 'Send',
     set: 'Set',
     skip: 'Skip',
+    suggestions: 'Suggestions',
     update: 'Update',
     tryHint: term => `Try “${term}”`,
     on: 'On',
@@ -407,6 +408,9 @@ export const en: Translations = {
 
   notifications: {
     region: 'Notifications',
+    providerAuth: {
+      signInExpired: provider => `${provider} sign-in expired. Sign in again.`
+    },
     hide: 'Hide',
     show: 'Show',
     more: count => `${count} more ${count === 1 ? 'notification' : 'notifications'}`,
@@ -1085,6 +1089,9 @@ export const en: Translations = {
       hideThreadTimelineDesc: 'Hide the navigation bars along the right edge of each conversation.',
       reasoningCollapsedTitle: 'Collapse thinking by default',
       reasoningCollapsedDesc: 'Keep streamed reasoning available without expanding it until you open it.',
+      turnWorkFoldTitle: 'Fold finished turns into one line',
+      turnWorkFoldDesc:
+        'When a turn finishes, collapse its tool rows and the notes between them into a single “Worked for” line. Turn off to keep the work log in the transcript.',
       uiScaleTitle: 'UI Scale',
       uiScaleDesc: (percent: number) =>
         `Scales text and controls across the whole app. Cmd/Ctrl with +, - and 0 also works. Current: ${percent}%.`,
@@ -1636,7 +1643,8 @@ export const en: Translations = {
       sshErrPlatform:
         'Unsupported remote platform. Hermes Desktop SSH mode supports Linux, macOS, and Windows remote hosts.',
       sshRetryPaused: (seconds: number) => `Retry paused for ${seconds} s.`,
-      sshErrTimeout: 'SSH connection timed out. The host may be unreachable or asleep.',
+      sshErrTimeout:
+        'SSH connection timed out. The host may be unreachable or asleep. If your SSH key requires approval, check for a pending request.',
       sshErrUpdateRequired: 'Update Hermes on the remote host before connecting with Desktop SSH.',
       sshErrInteractiveAuth:
         'Tailscale SSH requires an interactive browser check. In Terminal, run `ssh <host> true`, complete the check, then retry — Hermes runs SSH non-interactively.',
@@ -2032,6 +2040,9 @@ export const en: Translations = {
       disconnectInTerminal: 'Disconnect (runs the removal command in the terminal)',
       removeConfirm: provider => `Remove ${provider}?`,
       removeExternalGeneric: provider => `${provider} is managed by its own CLI — remove it there.`,
+      openDefaultProfile: 'Open the default profile’s accounts',
+      removeInherited: (provider, command) =>
+        `${provider} is signed in through the default profile; disconnect it there. \`${command}\` gives this profile a login of its own.`,
       removeKeyManaged: provider => `${provider} is configured from an API key. Remove it from API Keys.`,
       removeTerminalConfirm: (provider, command) =>
         `Disconnect ${provider}? This runs "${command}" in the terminal to clear the credential.`,
@@ -2451,7 +2462,13 @@ export const en: Translations = {
       findings: count => `${count} finding${count === 1 ? '' : 's'}`,
       noFindings: 'No security findings.',
       installStarted: name => `Installing ${name}...`,
-      uninstallStarted: name => `Uninstalling ${name}...`,
+      uninstallStarted: name => `Removing ${name}...`,
+      uninstallConfirmTitle: name => `Remove ${name}?`,
+      uninstallConfirmBody: name =>
+        `${name} will be removed from this agent. You can reinstall it from the skill hub later.`,
+      updateOneUnsupported:
+        'The Hermes this agent runs on is too old to update a single skill. Use “Update installed”, or update that Hermes.',
+      updateSkillStarted: name => `Updating ${name}...`,
       updateStarted: 'Updating installed skills...',
       actionFailed: 'Skill action failed',
       installBlockedTitle: name => `Couldn't install ${name}`,
@@ -2584,7 +2601,10 @@ export const en: Translations = {
       generatedTag: 'Generated',
       adoptFailed: 'Could not adopt that pet.',
       toggleFailed: enabled => `Could not turn the pet ${enabled ? 'on' : 'off'}.`,
-      noneAvailable: 'No pets available — pick one below to install.'
+      noneAvailable: 'No pets available — pick one below to install.',
+      otherConnection: machine => `This chat runs on ${machine}. Switch to ${machine} to change its pet.`,
+      unclearConnection: 'It is not clear where this chat runs. Open another chat to change the pet.',
+      madeElsewhere: machine => `This pet was made on ${machine}. Switch to ${machine} to finish it.`
     },
     generatePet: {
       title: 'Generate a pet',
@@ -2774,6 +2794,8 @@ export const en: Translations = {
       installedDetail: 'Enter its credentials to connect it.',
       installFailed: (name: string) => `Could not install ${name}`,
       lazyOff: 'Automatic plugin installs are off (security.allow_lazy_installs), so Hermes does not install it from here.',
+      pluginNeedsPackage: module => `This plugin needs the Python package ${module}, which is not installed. Update or reinstall the plugin, then restart the gateway.`,
+      pluginNotLoaded: 'This plugin could not be loaded. See the gateway log for the cause.',
       runCommand: 'Install it from a terminal:',
     },
     search: 'Search messaging...',
@@ -3713,6 +3735,8 @@ export const en: Translations = {
     voiceAccessNextNous: 'Next call: your Nous credits (billed per second)',
     voiceAccessNextNone: 'Next call: not available yet.',
     voiceAccessNextPinned: 'Next call: not available with this choice. Sign in, or pick another option above.',
+    voiceAccessVoiceChatGptOnly: 'This voice only works with a ChatGPT sign-in, so calls use the default voice.',
+    voiceAccessVoiceIgnored: "This voice is not available with your ChatGPT sign-in, so calls use ChatGPT's default voice.",
     voiceEngineChangeFailed: 'Could not change the voice chat engine',
     voiceEngineChainedShort: 'speech-to-text',
     voiceEngineLiveShort: 'GPT-Live',
@@ -3895,6 +3919,7 @@ export const en: Translations = {
     removeAttachment: label => `Remove ${label}`,
     dictating: 'Dictating',
     preparingAudio: 'Preparing audio',
+    tapToHearReply: 'Tap to hear the reply',
     speakingResponse: 'Speaking response',
     readingAloud: 'Reading aloud',
     themeSuggestions: 'Desktop theme suggestions',
@@ -4082,6 +4107,8 @@ export const en: Translations = {
       continuationQueued: 'Goal resumed — continuation queued until the current turn finishes',
       continuationBusy: 'Goal resumed — session busy, stop the current reply first (Stop button or Esc) to continue',
       controlUnavailable: msg => `Session controls unavailable: ${msg}`,
+      mustUsePlatform: platform => `This is a ${platform} chat. Do this in ${platform}.`,
+      cannotControl: "This chat can't be controlled from here.",
       dismissError: 'Dismiss error',
       add: 'Add'
     },
@@ -4115,6 +4142,11 @@ export const en: Translations = {
       noChanges: 'No changes',
       notRepo: 'Not a git repository',
       noDiff: 'No diff to show',
+      noDiffBecause: {
+        failed: 'The changes could not be loaded.',
+        outside: 'This file is outside the folder that may be shown here.',
+        refused: 'This file is protected and cannot be shown here.'
+      },
       scopeUncommitted: 'Uncommitted',
       scopeBranch: 'Branch',
       scopeLastTurn: 'Last turn',
@@ -4796,7 +4828,13 @@ export const en: Translations = {
     terminalGatewayRemovedBody: 'The gateway this terminal ran on was removed, so it can\'t reopen. Close this tab.',
     terminalGatewayNoShellBody: 'This gateway has no shell access, so this terminal can\'t reopen. Close this tab.',
     terminalGatewayTooOldBody: 'This gateway\'s Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes runs there as a dashboard without terminals. On that computer, run `hermes gateway migrate --backends --apply`, then open a new terminal.',
+    terminalGatewayNoTerminalBody:
+      "That address opened no terminal and didn't say why: it may not offer any, or its Hermes may be too old. Check the address and update Hermes there.",
     terminalGatewayUnresolvedBody: "Desktop couldn't load its saved gateways, so this terminal can't open yet. It opens once they load.",
+    terminalPasteRefused:
+      'Your browser blocked the paste. Press Shift+Insert, or allow pasting in the browser’s settings and try again.',
     terminalDisconnectedBody: 'Terminal disconnected. Press Enter to start a new shell; scrollback is preserved.',
     terminalExitedBody: (code, signal) =>
       `Shell ended (${code ? `exit code ${code}` : `signal ${signal}`}). Press Enter to start a new shell; scrollback is preserved.`,
@@ -5271,7 +5309,8 @@ export const en: Translations = {
         session_search: { done: 'Searched past chats', pending: 'Searching past chats' },
         skill_manage: { done: 'Updated a skill', pending: 'Updating a skill' },
         skill_view: { done: 'Loaded a skill', pending: 'Loading a skill' },
-        skills_list: { done: 'Checked skills', pending: 'Checking skills' }
+        skills_list: { done: 'Checked skills', pending: 'Checking skills' },
+        text_to_speech: { done: 'Generated speech', pending: 'Generating speech' }
       },
       actions: {
         read: 'Read',
@@ -5446,6 +5485,8 @@ export const en: Translations = {
     regenerateFailed: 'Regenerate failed',
     editFailed: 'Edit failed',
     editTurnUnavailable: 'This turn is no longer in server history (it may have been compressed away).',
+    rewindTargetUnknown:
+      "Hermes couldn't find this message in the saved chat, so nothing was changed. Try again in a moment.",
     resumeFailed: 'Resume failed',
     readOnlyTranscriptTitle: 'Opened read-only',
     readOnlyTranscriptBody:
@@ -5523,6 +5564,7 @@ export const en: Translations = {
       failed: error => `Handoff failed: ${error}`,
       timedOut:
         "Hermes couldn't reach your messaging connection. Start it from Settings → Messaging, then try the handoff again.",
+      waitingForLogin: platform => `Waiting for ${platform} to log in. The handoff starts right after.`,
       startMessaging: 'Start messaging'
     }
   },

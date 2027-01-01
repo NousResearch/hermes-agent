@@ -1,10 +1,10 @@
-"""Detect xAI models retired on May 15, 2026 and migrate config.yaml references."""
+"""Detect retired xAI models and migrate config.yaml references."""
 from __future__ import annotations
 
 import io
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 
 MIGRATION_GUIDE_URL = "https://docs.x.ai/developers/migration/may-15-retirement"
@@ -19,9 +19,18 @@ _RETIRED_MODELS: dict[str, dict[str, Optional[str]]] = {
     "grok-4-fast-non-reasoning":    {"replacement": "grok-4.3", "reasoning_effort": "none", "note": None},
     "grok-4-1-fast-reasoning":      {"replacement": "grok-4.3", "reasoning_effort": None,  "note": None},
     "grok-4-1-fast-non-reasoning":  {"replacement": "grok-4.3", "reasoning_effort": "none", "note": None},
+    # The guide names grok-build-0.1, which itself reached end of life on November 19, 2026.
     "grok-code-fast-1":             {"replacement": "grok-4.3", "reasoning_effort": None,  "note": None},
     "grok-3":                       {"replacement": "grok-4.3", "reasoning_effort": None,  "note": None},
     "grok-imagine-image-pro":       {"replacement": "grok-imagine-image-quality", "reasoning_effort": None, "note": None},
+}
+
+# The keys image generation reads (the legacy ``plugins.image_gen.xai.model`` is read by nothing). Quality
+# retired in turn, and xAI now serves both ids as 2.0.
+_IMAGE_GUIDE_URL = "https://docs.x.ai/developers/migration/imagine-image-quality-nov-2"
+_RETIRED_IMAGE_PICKS: dict[str, dict[str, Optional[str]]] = {
+    model: {"replacement": "grok-imagine-image-2.0", "retires_on": retires_on, "guide_url": _IMAGE_GUIDE_URL}
+    for model, retires_on in (("grok-imagine-image-pro", RETIREMENT_DATE), ("grok-imagine-image-quality", "November 2, 2026"))
 }
 
 
@@ -34,6 +43,8 @@ class RetirementIssue:
     replacement: str
     reasoning_effort: Optional[str] = None  # set for non-reasoning variant migration
     note: Optional[str] = None
+    retires_on: str = RETIREMENT_DATE
+    guide_url: str = MIGRATION_GUIDE_URL
 
 
 def _normalize(model_id: str) -> str:
@@ -55,21 +66,24 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
     Slots scanned: the main model (``model.default``, or its ``model.model`` alias when default is
     unset, or a bare root ``model: <id>`` string; runtime_provider._get_model_config's order),
     ``auxiliary.<any>.model`` (introspective, covers future aux slots), ``delegation.model``,
-    ``tts.xai.model``, ``plugins.image_gen.xai.model``.
+    ``tts.xai.model``, ``image_gen.model`` (when the provider is xAI; ``hermes tools`` writes it there),
+    ``image_gen.xai.model`` (the plugin's own key), legacy ``plugins.image_gen.xai.model``.
     """
     issues: list[RetirementIssue] = []
     if not isinstance(config, dict):
         return issues
 
-    def _check(path: str, model: Any) -> None:
-        entry = _RETIRED_MODELS.get(_normalize(model)) if _looks_like_xai(model) else None
+    def _check(path: str, model: Any, table: dict[str, dict[str, Optional[str]]] = _RETIRED_MODELS) -> None:
+        entry = table.get(_normalize(model)) if _looks_like_xai(model) else None
         if entry is not None:
             issues.append(RetirementIssue(
                 config_path=path,
                 current_model=model,
                 replacement=entry["replacement"],
                 reasoning_effort=entry.get("reasoning_effort"),
-                note=entry.get("note")))
+                note=entry.get("note"),
+                retires_on=entry.get("retires_on") or RETIREMENT_DATE,
+                guide_url=entry.get("guide_url") or MIGRATION_GUIDE_URL))
 
     def _section(*keys: str) -> Optional[dict[str, Any]]:
         node: Any = config
@@ -114,11 +128,20 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
         provider = main_model.get("provider") or config.get("provider")
         if _main_is_xai(main_model.get(key), provider):
             _check(f"model.{key}", main_model.get(key))
+    # Only the web search slot: other providers may still serve grok-build-0.1, and ``auxiliary`` can point at one.
+    search_model = (_section("web", "xai") or {}).get("model")
+    if isinstance(search_model, str) and _normalize(search_model) == "grok-build-0.1":
+        issues.append(RetirementIssue("web.xai.model", search_model, "grok-4.7", retires_on="November 19, 2026",
+                                      guide_url="https://docs.x.ai/developers/release-notes"))
     for slot_name, slot_cfg in (_section("auxiliary") or {}).items():
         if isinstance(slot_cfg, dict):
             _check(f"auxiliary.{slot_name}.model", slot_cfg.get("model"))
     for path in (("delegation",), ("tts", "xai"), ("plugins", "image_gen", "xai")):
         _check_section(*path)
+    image_gen = _section("image_gen") or {}
+    _check("image_gen.xai.model", (_section("image_gen", "xai") or {}).get("model"), _RETIRED_IMAGE_PICKS)
+    if str(image_gen.get("provider") or "").strip().lower() == "xai":
+        _check("image_gen.model", image_gen.get("model"), _RETIRED_IMAGE_PICKS)
     return issues
 
 
@@ -145,7 +168,13 @@ def format_issue(issue: RetirementIssue) -> str:
         parts.append(f'(set reasoning_effort: "{issue.reasoning_effort}")')
     if issue.note:
         parts.append(f"[note: {issue.note}]")
+    parts.append(f"[xAI retirement: {issue.retires_on}]")
     return " ".join(parts)
+
+
+def guide_urls(issues: Iterable[RetirementIssue]) -> list[str]:
+    """Distinct migration-guide URLs among ``issues``, sorted for stable output."""
+    return sorted({issue.guide_url for issue in issues if issue.guide_url})
 
 
 @dataclass(frozen=True)
@@ -240,8 +269,8 @@ def apply_migration(
             notes.append(f"{issue.config_path} reads {raw} (= {issue.current_model}): "
                          f"set {_env_var_name(raw)}={_written_model(issue)}")
             continue
-        if _is_main_slot(issue.config_path) and raw != issue.current_model:
-            continue  # the scanned main model is not this file's (a managed overlay supplies it)
+        if raw != issue.current_model:
+            continue  # the scanned model is not this file's (a managed overlay supplies it)
         parent[leaf] = _written_model(issue)
         if issue.reasoning_effort and not _is_main_slot(issue.config_path):
             parent["reasoning_effort"] = issue.reasoning_effort

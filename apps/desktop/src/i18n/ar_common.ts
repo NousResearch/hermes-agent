@@ -64,6 +64,7 @@ export const arCommon = {
     send: 'إرسال',
     set: 'ضبط',
     skip: 'تخطي',
+    suggestions: 'اقتراحات',
     update: 'تحديث',
     on: 'مفعل',
     off: 'معطل'

@@ -129,7 +129,7 @@ web:
   backend: firecrawl  # 此时使用 .env 中的 FIRECRAWL_API_KEY
 ```
 
-在 `hermes tools` 中选择非网关提供商时，选择键会被改写为该厂商名（旧的 `use_gateway` 键若存在会被一并移除），避免配置自相矛盾。
+在 `hermes tools` 中选择非网关提供商时，选择键会被改写为该厂商名（旧的 `use_gateway` 键若存在会被一并移除），避免配置自相矛盾。用 `hermes config set` 设置提供商键（如 `tts.provider`），或在 Desktop / 仪表盘中改选提供商并保存，同样会移除旧的 `use_gateway` 键。
 
 ## 查看状态
 

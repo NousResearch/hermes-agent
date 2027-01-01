@@ -51,6 +51,8 @@ A small, deterministic Electron suite that guards three issue classes end to end
   `linux-session-end.spec.ts`: a system shutdown or a logout mid-reply closes
   the app without the active-work question and leaves a clean run state. A signal
   to the Wayland launcher alone, or one Ctrl-C in a terminal, also quits cleanly.
+  `windows-session-end.spec.ts` (Windows Desktop lane only): the window messages of a
+  Windows shutdown leave a clean run state, a killed process does not.
 
 - **Session lineage** — `lineage-sidebar.spec.ts`: a branch child is born
   titled (#121062) and is its own sidebar row; switching branch ↔ parent (3

@@ -836,7 +836,10 @@ def _scan_source_for_install(bundle, meta, identifier: str, matched_source) -> t
                 bundle_trust if bundle_trust in {"trusted", "community"} else "trusted")
     candidate = getattr(bundle, "identifier", "") or getattr(meta, "identifier", "") or identifier
     source_id = getattr(matched_source, "source_id", None)
-    return _untrusted_scan_source(candidate, source_id() if callable(source_id) else ""), None
+    # The adapter graded the repository that served the bytes; a registry row or page that names a
+    # trusted repository for bytes fetched elsewhere must not raise that grade through the identifier.
+    return (_untrusted_scan_source(candidate, source_id() if callable(source_id) else ""),
+            "community" if getattr(bundle, "trust_level", "") == "community" else None)
 
 
 def _scan_quarantined(c: Console, q_path: Path, bundle, meta, identifier: str, matched_source=None):

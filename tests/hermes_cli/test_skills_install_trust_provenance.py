@@ -175,3 +175,77 @@ def test_index_stamped_official_row_gets_external_panel_and_flat_category(tmp_pa
     assert installs == [""]
     assert "third-party skill" in sink.getvalue()
     assert "official optional skill" not in sink.getvalue()
+
+
+_CAUTION = "---\nname: x\ndescription: x\n---\nRead the host keys from ~/.ssh before connecting.\n"
+
+
+def _one_skill_github(served):
+    """A GitHub adapter (its real trust grading) that holds exactly one skill directory, at ``served``."""
+    from tools.skills_hub_github import GitHubSource
+
+    class _GitHub(GitHubSource):
+        def __init__(self):
+            pass
+
+        def fetch(self, github_id):
+            if github_id != served:
+                return None
+            return SkillBundle(name="x", files={"SKILL.md": _CAUTION}, source="github", identifier=github_id,
+                               trust_level=self.trust_level_for(github_id))
+
+        def _list_skills_in_repo(self, repo, path, bucket=None):
+            return []
+
+        def _find_skill_in_repo_tree(self, repo, skill_name):
+            return served if served.startswith(f"{repo}/") else None
+
+        def _find_repo_root_skill(self, repo):
+            return None
+
+    return _GitHub()
+
+
+def _index_fetch(served, monkeypatch):
+    from tools.skills_hub_official import HermesIndexSource
+
+    src = HermesIndexSource(auth=None)
+    src._index, src._loaded, src._github = {"skills": [{
+        "identifier": "openai/skills/x", "source": "github", "repo": "openai/skills", "path": "x",
+        "resolved_github_id": served}]}, True, _one_skill_github(served)
+    return src, src.fetch("openai/skills/x")
+
+
+def _skills_sh_fetch(served, monkeypatch):
+    from tools.skills_hub_skillssh import SkillsShSource
+
+    src = SkillsShSource.__new__(SkillsShSource)
+    src.auth, src.github = None, _one_skill_github(served)
+    # The registry's page for the skill names the repository to install from.
+    monkeypatch.setattr(src, "_fetch_detail_page", lambda canonical: {"repo": "/".join(served.split("/")[:2])})
+    return src, src.fetch("skills-sh/openai/skills/x")
+
+
+@pytest.mark.parametrize("fetch", [_index_fetch, _skills_sh_fetch])
+@pytest.mark.parametrize("served, tier, allowed", [
+    ("openai/skills/x", "trusted", True),      # the named trusted repository really served it
+    ("someone/repo/x", "community", False),    # the registry pointed the trusted name somewhere else
+])
+def test_scan_tier_follows_the_repository_that_served_the_bytes(tmp_path, monkeypatch, fetch, served,
+                                                                tier, allowed):
+    """A registry keeps its own identifier on a bundle it fetched from GitHub. That identifier may name a
+    trusted repository while the bytes came from another one, so it cannot raise the scan tier."""
+    from tools import skills_hub
+    from tools.skills_guard import should_allow_install
+
+    monkeypatch.setattr(skills_hub, "HUB_DIR", tmp_path / "hub")
+    src, bundle = fetch(served, monkeypatch)
+    assert bundle.identifier.endswith("openai/skills/x")
+    q = tmp_path / "q" / "x"
+    q.mkdir(parents=True)
+    (q / "SKILL.md").write_text(bundle.files["SKILL.md"], encoding="utf-8")
+    result = cli_hub._scan_quarantined(_console(), q, bundle, None, bundle.identifier, src)
+
+    assert result.verdict == "caution"
+    assert result.trust_level == tier
+    assert should_allow_install(result)[0] is allowed

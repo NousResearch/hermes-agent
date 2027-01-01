@@ -8,7 +8,8 @@ import { createBrowserConnectionBridge } from '@/lib/browser-connection'
 import { createBrowserSavedConnections } from '@/lib/browser-saved-connections'
 import { browserApi } from '@/lib/browser-transport'
 
-import { $botMeta, mergeMultiSourceRoster } from './data'
+import { $botMeta, botFriendlyNames, mergeMultiSourceRoster } from './data'
+import { displayName, heldOrRowTitle } from './labels'
 import { mergeServerMeta } from './profile-ops'
 import { hydrateRemoteRoster, rosterWatermarks } from './remote-roster'
 import type { RosterRow } from './types'
@@ -47,6 +48,97 @@ afterEach(() => {
   $botSections.set([])
   rosterWatermarks.clear()
   vi.clearAllMocks()
+})
+
+describe('older metadata does not restore cleared Bot Mode state', () => {
+  const OLD = { pinned: true, sectionId: 'a', sectionName: 'Alpha', title: 'Old' }
+  const PHOTO = 'data:image/png;base64,local-photo'
+
+  const listProfiles = (profile: Record<string, unknown>) =>
+    vi.mocked(host.requestProfile).mockImplementation(async (_route, method) =>
+      method === 'profiles.list' ? ({ profiles: [{ name: 'ops', ...profile }] } as never) : ({ sessions: [] } as never)
+    )
+
+  it('drops the title, pin and section of a record its backend deleted, and keeps the local image', async () => {
+    // A deleted record leaves its revision behind and sends no `ui_meta` at all.
+    listProfiles({ display_name: 'Operator', ui_meta_revisions: { 'hermes-bots': 5 } })
+    $botMeta.set({ 'lab::ops': { ...OLD, image: PHOTO } })
+
+    const [hydrated] = await hydrateRemoteRoster([remoteRow({ title: 'Old', ui_meta: { 'hermes-bots': OLD } })], noop)
+
+    expect(hydrated?.ui_meta).toEqual({})
+    expect(hydrated?.title).toBe('')
+
+    mergeServerMeta([hydrated!], Date.now())
+
+    const record = $botMeta.get()['lab::ops']
+
+    expect(record).toEqual({ image: PHOTO })
+    expect(displayName(hydrated!, record)).toBe('Operator')
+  })
+
+  it('keeps what an older gateway cannot report: it sends neither `ui_meta` nor revisions', async () => {
+    listProfiles({})
+    $botMeta.set({ 'lab::ops': { ...OLD } })
+
+    const inventory = remoteRow({ title: 'Old', ui_meta: { 'hermes-bots': OLD } })
+    const [hydrated] = await hydrateRemoteRoster([inventory], noop)
+
+    expect(hydrated?.ui_meta).toEqual(inventory.ui_meta)
+
+    mergeServerMeta([hydrated!], Date.now())
+
+    expect($botMeta.get()['lab::ops']).toEqual(OLD)
+  })
+
+  // A sleeping or signed-out Cloud machine stays listed with the agents it last answered with.
+  const asleep = remoteRow({ sourceError: 'connect-on-demand', title: 'Old', ui_meta: { 'hermes-bots': OLD } })
+
+  it('does not let a sleeping machine’s last answer undo a newer unpin or rename', () => {
+    $botMeta.set({ 'lab::ops': { pinned: false, title: 'Renamed' } })
+
+    mergeServerMeta([asleep], Date.now() + 1000)
+
+    expect($botMeta.get()['lab::ops']).toEqual({ pinned: false, title: 'Renamed' })
+    expect(displayName(asleep, $botMeta.get()['lab::ops'])).toBe('Renamed')
+    expect(heldOrRowTitle(asleep, $botMeta.get()['lab::ops'])).toBe('Renamed')
+    expect(botFriendlyNames(asleep).filter(Boolean)).toEqual(['Renamed'])
+  })
+
+  it('keeps a title cleared here cleared while the machine sleeps', () => {
+    $botMeta.set({ 'lab::ops': { pinned: false } })
+
+    mergeServerMeta([asleep], Date.now() + 1000)
+
+    const record = $botMeta.get()['lab::ops']
+
+    expect(record).toEqual({ pinned: false })
+    expect(displayName(asleep, record)).toBe('Ops')
+    expect(heldOrRowTitle(asleep, record)).toBe('')
+    expect(botFriendlyNames(asleep).filter(Boolean)).toEqual([])
+  })
+
+  it('still shows a sleeping machine’s last known name when nothing newer is held here', () => {
+    expect(displayName(asleep, undefined)).toBe('Old')
+    expect(heldOrRowTitle(asleep, undefined)).toBe('Old')
+    expect(botFriendlyNames(asleep).filter(Boolean)).toEqual(['Old', 'Old'])
+  })
+
+  it('keeps a cached image when another machine’s inventory cannot say whether an avatar exists', () => {
+    // `/api/profiles` carries `ui_meta` but no `has_avatar`, so a thin row's silence is no answer.
+    $botMeta.set({ 'lab::ops': { image: PHOTO } })
+
+    mergeServerMeta([remoteRow({ ui_meta: { 'hermes-bots': { imageKind: 'shape', shape: 'orb:3' } } })], Date.now())
+
+    expect($botMeta.get()['lab::ops']?.image).toBe(PHOTO)
+
+    mergeServerMeta(
+      [remoteRow({ has_avatar: false, ui_meta: { 'hermes-bots': { imageKind: 'shape', shape: 'orb:4' } } })],
+      Date.now()
+    )
+
+    expect($botMeta.get()['lab::ops']?.image).toBeUndefined()
+  })
 })
 
 describe('hydrateRemoteRoster metadata sync', () => {

@@ -109,3 +109,35 @@ def test_fork_branches_before_the_prompt_and_keeps_the_parent(cli, owner):
     assert all(active == 1 for *_x, active in _active(owner, parent))
     assert len(_active(owner, parent)) == 6
     assert cli._prefill_input_buffer.call_args[0][0] == "BETA"
+
+
+def _skill_turn(instruction):
+    """The stored row of ``/demo <instruction>``: the skill's whole text around what was typed."""
+    return ('[IMPORTANT: The user has invoked the "demo" skill, indicating they want you to follow its instructions. '
+            "The full skill content is loaded below.]\n\n# Demo\nSKILL BODY\n\n"
+            f"The user has provided the following instruction alongside the skill invocation: {instruction}")
+
+
+def test_a_skill_turn_is_edited_as_the_command_that_sent_it(cli, owner):
+    sid = cli.session_id
+    seed_messages(owner.persistence, sid, {"role": "user", "content": _skill_turn("check foo\nthen bar")},
+                  {"role": "assistant", "content": "d1"})
+    cli.conversation_history = cli._session_db.get_messages_as_conversation(sid)
+
+    cli._handle_rewind_command("/rewind 4")
+    cli._prefill_input_buffer.assert_called_once_with("/demo check foo\nthen bar")
+    assert cli._backtrack_apply_resend(_submit(cli, "/demo check baz")) == "/demo check baz"  # replaces the turn
+    assert [m["content"] for m in cli.conversation_history][-2:] == ["GAMMA", "g1"]
+
+    # Another command typed over the edit is that command, not a replacement of the prompt.
+    cli._handle_rewind_command("/rewind 3")
+    assert _submit(cli, "/help") == "/help" and cli._backtrack_edit is None
+    assert len(cli.conversation_history) == 6
+
+
+def test_undo_hands_back_the_skill_command(cli, owner):
+    sid = cli.session_id
+    seed_messages(owner.persistence, sid, {"role": "user", "content": _skill_turn("check foo")})
+    cli.conversation_history = cli._session_db.get_messages_as_conversation(sid)
+    assert cli.undo_last() == 1
+    cli._prefill_input_buffer.assert_called_once_with("/demo check foo")

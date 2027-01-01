@@ -110,6 +110,20 @@ def test_undo_returns_prefill_with_target_text(server, session_with_history):
     assert all("_row_id" in message for message in s["history"])
 
 
+def test_undo_prefills_the_skill_command_not_the_skill_file(server, db, session_with_history):
+    from agent.skill_commands import _build_skill_message  # the real builder: its markers are the contract
+    sid, key, s, _agent = session_with_history
+    sent = _build_skill_message(
+        {"content": "# Demo\nSKILL BODY"}, None,
+        '[IMPORTANT: The user has invoked the "demo" skill, indicating they want you to follow its instructions. '
+        "The full skill content is loaded below.]", user_instruction="check foo\nthen bar")
+    assert "SKILL BODY" in sent
+    seed_messages(db, key, {"role": "user", "content": sent}, {"role": "assistant", "content": "done"})
+    s["history"] = conversation(db, key)
+    result = _call(server, "command.dispatch", session_id=sid, name="undo", arg="")["result"]
+    assert result["message"] == "/demo check foo\nthen bar"
+
+
 def test_undo_notifies_memory_providers_from_the_session_profile(server, session_with_history):
     # On a multiplexed process the memory manager refuses a hook whose caller names no profile, so a
     # launch-profile session's /undo must enter the session's profile scope before notifying it.

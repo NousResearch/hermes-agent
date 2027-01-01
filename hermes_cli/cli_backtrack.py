@@ -50,8 +50,8 @@ class CLIBacktrackMixin:
         """Editable text of every real user turn, oldest first (ordinal = index); the same
         predicate /undo counts turns with, so an ordinal here is the ordinal it rewinds. An image
         prompt gives what the user typed: the vision note or attach hint the model got is dropped,
-        and the image is not re-attached (an armed edit sends text only)."""
-        from session_rules.typed_ask import typed_ask_view
+        and the image is not re-attached (an armed edit sends text only). A ``/skill`` turn gives the command."""
+        from session_rules.typed_ask import typed_ask_view, typed_text
         from session_rules.turns import user_originated_turn_view, typed_prompt_content
         from agent.image_routing import split_image_notes
         from hermes_cli.cli_session_mixin import _user_turn_indices
@@ -62,7 +62,7 @@ class CLIBacktrackMixin:
             # An image turn's ask, without the recalled memory and notes its parts carry for the model.
             view = typed_ask_view({**history[index], "content": view.get("content")}) or view
             text = self._undo_content_to_text(typed_prompt_content(view.get("content"), history[index]))
-            prompts.append(split_image_notes(text)[0])
+            prompts.append(typed_text(split_image_notes(text)[0]))
         return prompts
 
     def _backtrack_blocked(self) -> bool:
@@ -287,8 +287,9 @@ class CLIBacktrackMixin:
         if not text and not self._attached_images:
             self._backtrack_cancel_edit()
             return None
-        if (self._agent_running or self._attached_images or _looks_like_slash_command(text)
-                or text.startswith("!")):
+        # The command that sent the picked prompt still replaces it; any other command is not an edit of it.
+        other_command = _looks_like_slash_command(text) and text.split()[0] != (str(edit["expected"]).split() or [""])[0]
+        if self._agent_running or self._attached_images or other_command or text.startswith("!"):
             self._backtrack_cancel_edit()
             return super()._tui_submit_buffer(event, buf)
         self._backtrack_edit = None

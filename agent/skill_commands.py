@@ -26,6 +26,7 @@ from session_rules.turns import (
     _SKILL_NAME_RE,
     _SUPPORTING_FILES_END,
 )
+from session_rules.prompt_commands import slugify_skill_name
 # Published here before the storage interface (#149567) moved it; the catalog's OpenViking and Honcho pins import it here.
 from session_rules.turns import extract_user_instruction_from_skill_message
 from tools.skill_revocation import REVOKED_SKILL_PREFIX, installed_notices
@@ -68,8 +69,6 @@ _publish_lock = threading.Lock()
 # ``\w`` keeps Unicode letters (CJK, Cyrillic) so a ``name: 小说拆条`` skill registers ``/小说拆条``
 # instead of slugging to "" and being dropped (#12351); Telegram's ``[a-z0-9_]`` menu limit is
 # applied by hermes_cli/commands_platforms.py, not here.
-_SKILL_INVALID_CHARS = re.compile(r"[^\w-]")
-_SKILL_MULTI_HYPHEN = re.compile(r"-{2,}")
 
 
 # SQL LIKE pattern for listing queries that recognize scaffolding before the row
@@ -83,13 +82,6 @@ AUTO_LOAD_SCAFFOLD_SQL_LIKE = _AUTO_LOAD_PREFIX + "%"
 # message; ``describe_skill_invocation`` cuts there rather than show the body.
 SKILL_EXCERPT_JOINT = "\x1e"
 
-
-
-def slugify_skill_name(name: str) -> str:
-    """Normalize a skill/bundle name to a ``/command`` slug (``Foo Bar`` -> ``foo-bar``);
-    strips chars (``+``, ``/``) that would make invalid Telegram command names."""
-    cmd = _SKILL_INVALID_CHARS.sub("", name.lower().replace(" ", "-").replace("_", "-"))
-    return _SKILL_MULTI_HYPHEN.sub("-", cmd).strip("-")
 
 
 def append_user_instruction(parts: list, instruction: str) -> str:

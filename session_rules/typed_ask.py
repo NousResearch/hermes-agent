@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from session_rules.turns import TYPED_ASK, _IMAGE_PART_TYPES, _display_metadata_str, flatten_message_text
+from session_rules.turns import (
+    TYPED_ASK, _AUTO_LOAD_HEADER_RE, _IMAGE_PART_TYPES, _display_metadata_str, describe_skill_invocation, flatten_message_text,
+)
 
 # The prompt a scheduled job was created with, kept inside ``display_metadata`` of its run's first row, whose
 # content wraps it in the scheduler's instructions, skills and script output.
@@ -34,6 +36,27 @@ def typed_ask_view(message: Any) -> dict[str, Any] | None:
     else:
         shown = None
     return {**message, "content": ask if shown is None else shown}
+
+
+# What a skill command sent, past its opening words: a prompt that only quotes those is the user's own text.
+_SENT_SKILL_RE = re.compile(
+    r'\[IMPORTANT: The user has invoked the "[^"]+" skill'
+    r"(?:, indicating they want you to follow its instructions\. The full skill content is loaded below\.\]"
+    r"(?=.*(?:\n\[Skill directory: |\nThe user has provided the following instruction alongside the skill invocation: ))"
+    r"| bundle, loading \d+ skills together\. [^\n]*\](?=.*\nSkills loaded: ))", re.DOTALL)
+# What can stand ahead of it: the description of an attached image, or a channel's auto-loaded skill.
+_AHEAD_OF_SKILL_RE = re.compile(r"\[The user (?:sent|attached) an image|" + _AUTO_LOAD_HEADER_RE.pattern)
+
+
+def typed_text(text: str) -> str:
+    """*text* of a sent turn as the user typed it, line breaks kept, for a composer to edit and send again:
+    ``/plan add a cache``, not the prompt (or the whole skill file) that command sent in its place."""
+    sent = _SENT_SKILL_RE.search(text) if text.startswith("[") else None
+    if sent and (sent.start() == 0 or _AHEAD_OF_SKILL_RE.match(text)):
+        text = text[sent.start():]
+    elif text.startswith("[IMPORTANT: ") and not _AUTO_LOAD_HEADER_RE.match(text):
+        return text
+    return describe_skill_invocation(text, separator=" ", one_line=False) or text
 
 
 def job_prompt_view(message: Any) -> dict[str, Any] | None:

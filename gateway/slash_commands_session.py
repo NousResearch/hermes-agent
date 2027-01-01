@@ -917,7 +917,8 @@ class GatewaySessionCommandsMixin:
             self._evict_cached_agent(self._session_key_for_source(source))
         except Exception as e:
             logger.debug("undo: cached-agent eviction skipped: %s", e)
-        target_text = result["target_text"]
+        from session_rules.typed_ask import typed_text
+        target_text = typed_text(result["target_text"])  # "/work fix it", not the skill's body
         preview = target_text[:200] + "..." if len(target_text) > 200 else target_text
         reply = t("gateway.undo.removed", turns=result["turns_undone"],
                   count=result["rewound_count"], preview=preview)

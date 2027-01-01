@@ -6,6 +6,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -100,6 +101,101 @@ def test_plan_checks_handles_dependents_deletions_and_package_owned_typecheck(tm
     assert "--base" in no_tmp_job.argv
     guards_job = next(j for j in py_jobs if j.label.startswith("fast guards"))
     assert "profile-archives" not in guards_job.label
+    assert guards_job.timeout > 900  # scripts/check allows 900s per external check
+
+
+@pytest.mark.platforms("any")
+def test_run_job_reports_success_failure_and_timeout_with_partial_output(tmp_path):
+    ok = pre_push.CheckJob(
+        "ok job",
+        (
+            sys.executable,
+            "-c",
+            "import sys; print('stdout line'); print('stderr line', file=sys.stderr)",
+        ),
+        tmp_path,
+    )
+    job, code, output, elapsed = pre_push._run_job(ok)
+    assert job == ok
+    assert code == 0
+    assert "stdout line" in output and "stderr line" in output
+    assert elapsed >= 0
+
+    failed = pre_push.CheckJob(
+        "failed job",
+        (sys.executable, "-c", "import sys; print('lint failed'); sys.exit(2)"),
+        tmp_path,
+    )
+    job, code, output, _ = pre_push._run_job(failed)
+    assert job == failed and code == 2 and "lint failed" in output
+
+    slow = pre_push.CheckJob(
+        "slow job",
+        (
+            sys.executable,
+            "-c",
+            "import sys, threading; print('partial out', flush=True); "
+            "print('partial err', file=sys.stderr, flush=True); threading.Event().wait(15)",
+        ),
+        tmp_path,
+        timeout=2.0,
+    )
+    job, code, output, _ = pre_push._run_job(slow)
+    assert job == slow and code == 124
+    assert "timed out" in output and "slow job" in output
+    assert "partial out" in output and "partial err" in output
+
+
+@pytest.mark.platforms("any")
+@pytest.mark.live_system_guard_bypass  # the owned child's launcher exits, reparenting it before cleanup
+@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("launcher_exits", [False, True])
+def test_timed_out_check_reaps_pipe_holding_descendant_and_keeps_sibling_results(
+    tmp_path, monkeypatch, capsys, snapshot, launcher_exits
+):
+    from hermes_cli._subprocess_compat import pid_exists_stdlib
+    from tests.waiting import kill_if_alive, wait_until
+
+    pid_file = tmp_path / "child.pid"
+    # The child inherits both output pipes and ignores a soft stop. It is bounded on regression too.
+    child = (
+        "import os, signal, threading; from pathlib import Path; "
+        "os.name == 'posix' and signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='ascii'); "
+        "print('child ready', flush=True); threading.Event().wait(15); print('natural exit')"
+    )
+    script = (
+        "import subprocess, sys, threading; "
+        f"subprocess.Popen([sys.executable, '-c', {child!r}]); "
+        "print('parent diagnostic', file=sys.stderr, flush=True); "
+        + ("pass" if launcher_exits else "threading.Event().wait(20)")
+    )
+    try:
+        if snapshot:
+            repo = _init_repo(tmp_path)
+            (repo / "scripts/check").write_text(script, encoding="utf-8")
+            _git(repo, "add", "scripts/check")
+            _git(repo, "commit", "-qm", "slow checker")
+            monkeypatch.setattr(pre_push, "_CHECK_TIMEOUT", 2.0)
+            assert pre_push._judge_commit_snapshot(repo, _git(repo, "rev-parse", "HEAD")) == 124
+        else:
+            slow = pre_push.CheckJob("slow", (sys.executable, "-c", script), tmp_path, timeout=2.0)
+            sibling = pre_push.CheckJob("sibling", (sys.executable, "-c", "print('sibling ok')"), tmp_path)
+            failed = pre_push.CheckJob(
+                "failed", (sys.executable, "-c", "import sys; print('lint error'); sys.exit(2)"), tmp_path
+            )
+            assert pre_push._execute_jobs([slow, sibling, failed]) == 1
+
+        output = capsys.readouterr().out
+        assert "timed out" in output and "child ready" in output and "parent diagnostic" in output
+        assert "natural exit" not in output
+        if not snapshot:
+            assert "sibling" in output and "lint error" in output and "FAILED: slow, failed" in output
+        pid = int(pid_file.read_text(encoding="ascii"))
+        wait_until(lambda: not pid_exists_stdlib(pid), timeout=5, what="timed-out check's child exited")
+    finally:
+        if pid_file.exists():
+            kill_if_alive(int(pid_file.read_text(encoding="ascii")))
 
 
 def test_pre_push_catches_planted_errors_and_respects_exemptions_and_ignored_archives(tmp_path, capsys):

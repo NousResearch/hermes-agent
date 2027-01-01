@@ -20,14 +20,16 @@ import argparse
 import ast
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
@@ -47,6 +49,11 @@ from scripts.code_health.scope import (
     select_fast_guards as _select_fast_guards,
 )
 
+# scripts/check and guard_runner allow 900s per external check; leave room for setup and reporting.
+_CHECK_TIMEOUT = 1200.0
+_TERM_GRACE_SECONDS = 0.5
+_DRAIN_TIMEOUT_SECONDS = 3.0
+_POLL_SECONDS = 0.2
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tgz")
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # Blocking checks in scripts/check that the fast pre-push path covers (scoped or trigger-gated).
@@ -145,6 +152,7 @@ class CheckJob:
     label: str
     argv: tuple[str, ...]
     cwd: Path
+    timeout: float = 300.0
 
 
 def _is_zero_sha(sha: str | None) -> bool:
@@ -427,6 +435,7 @@ def _plan_scoped_guard_jobs(
                     *py_files,
                 ),
                 repo,
+                timeout=_CHECK_TIMEOUT,
             )
         )
     return jobs
@@ -525,7 +534,7 @@ def plan_checks(
         guards_argv = [sys.executable, str(repo / "scripts/check"), "--only", ",".join(guards)]
         if base != _EMPTY_TREE:
             guards_argv.extend(["--base", base])
-        jobs.append(CheckJob(f"fast guards ({','.join(guards)})", tuple(guards_argv), repo))
+        jobs.append(CheckJob(f"fast guards ({','.join(guards)})", tuple(guards_argv), repo, timeout=_CHECK_TIMEOUT))
 
     js_jobs, notes = _plan_js_jobs(
         repo, changed, existing_set, base, has_js_tools=has_js_tools, oxlint_bin=oxlint_bin
@@ -534,22 +543,160 @@ def plan_checks(
     return jobs, notes
 
 
-def _run_job(job: CheckJob, env: dict[str, str] | None = None) -> tuple[CheckJob, int, str, float]:
+def _output_text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value
+
+
+def _timeout_result(job: CheckJob, stdout: str, stderr: str, t0: float) -> tuple[CheckJob, int, str, float]:
+    output = f"{job.label} timed out after {job.timeout:g}s\n{stdout}{stderr}".strip()
+    return job, 124, output, time.monotonic() - t0
+
+
+def _communicate(proc: subprocess.Popen, timeout: float, cancelled: Event | None) -> tuple[str, str]:
+    """Read output up to the job deadline; main-thread interrupts wake workers between polls."""
+    if cancelled is None:
+        return proc.communicate(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while not cancelled.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        try:
+            return proc.communicate(timeout=min(_POLL_SECONDS, remaining))
+        except subprocess.TimeoutExpired:
+            continue
+    raise CancelledError
+
+
+def _drain_after_stop(proc: subprocess.Popen) -> tuple[str, str]:
+    try:
+        stdout, stderr = proc.communicate(timeout=_DRAIN_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        return _output_text(exc.output), _output_text(exc.stderr)
+    return _output_text(stdout), _output_text(stderr)
+
+
+def _killpg(pgid: int, sig: int) -> None:
+    # POSIX-only; callers are the POSIX job helpers.
+    os.killpg(pgid, sig)  # windows-footgun: ok - POSIX-only caller  # ty: ignore[missing-attribute]
+
+
+def _posix_group_alive(pgid: int) -> bool:
+    try:
+        _killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _stop_posix_job(proc: subprocess.Popen) -> None:
+    # The runner created the session, so pgid == proc.pid. Keep that id: once the leader exits
+    # it is no longer discoverable by pid, but the group remains reserved while descendants live.
+    pgid = proc.pid
+    try:
+        _killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + _TERM_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        if proc.poll() is not None and not _posix_group_alive(pgid):
+            return
+        time.sleep(0.02)
+    try:
+        _killpg(pgid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    except ProcessLookupError:
+        pass
+
+
+def _run_job_posix(
+    job: CheckJob, env: dict[str, str] | None, cancelled: Event | None
+) -> tuple[CheckJob, int, str, float]:
     t0 = time.monotonic()
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         list(job.argv),
         cwd=job.cwd,
         env=env,
-        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        stdin=subprocess.DEVNULL,
-        timeout=300,
-        check=False,
+        start_new_session=True,
     )
-    elapsed = time.monotonic() - t0
-    return job, proc.returncode, (proc.stdout + proc.stderr).strip(), elapsed
+    try:
+        stdout, stderr = _communicate(proc, job.timeout, cancelled)
+    except BaseException as exc:
+        _stop_posix_job(proc)
+        stdout, stderr = _drain_after_stop(proc)
+        if isinstance(exc, subprocess.TimeoutExpired):
+            return _timeout_result(job, stdout, stderr, t0)
+        raise
+    try:
+        _killpg(proc.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    except ProcessLookupError:
+        pass
+    return job, proc.returncode, (stdout + stderr).strip(), time.monotonic() - t0
+
+
+def _run_job_windows(
+    job: CheckJob, env: dict[str, str] | None, cancelled: Event | None
+) -> tuple[CheckJob, int, str, float]:
+    import _winapi  # type: ignore[import-not-found]
+
+    from hermes_cli import update_lock
+
+    t0 = time.monotonic()
+    # Bind the suspended launcher before it runs, so nothing it starts can leave the job.
+    # Closing the handle kills the whole tree, including after an intermediate launcher exits.
+    job_handle = update_lock.new_kill_on_close_job(0)
+    proc: subprocess.Popen | None = None
+    try:
+        proc = subprocess.Popen(
+            list(job.argv),
+            cwd=job.cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=update_lock.CREATE_SUSPENDED,
+        )
+        update_lock.assign_to_job(job_handle, proc)
+        update_lock.resume_suspended_child(proc)
+        stdout, stderr = _communicate(proc, job.timeout, cancelled)
+        return job, proc.returncode, (stdout + stderr).strip(), time.monotonic() - t0
+    except BaseException as exc:
+        if proc is not None:
+            _winapi.CloseHandle(job_handle)  # ty: ignore[missing-attribute]
+            job_handle = 0
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            stdout, stderr = _drain_after_stop(proc)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                return _timeout_result(job, stdout, stderr, t0)
+        raise
+    finally:
+        if job_handle:
+            _winapi.CloseHandle(job_handle)  # ty: ignore[missing-attribute]
+
+
+def _run_job(
+    job: CheckJob, env: dict[str, str] | None = None, *, cancelled: Event | None = None
+) -> tuple[CheckJob, int, str, float]:
+    if sys.platform == "win32":
+        return _run_job_windows(job, env, cancelled)
+    return _run_job_posix(job, env, cancelled)
 
 
 def _execute_jobs(
@@ -565,8 +712,14 @@ def _execute_jobs(
             print(f"{job.label}: {' '.join(job.argv)}")
         return 0
     workers = min(len(jobs), max(os.cpu_count() or 1, 2))
+    cancelled = Event()
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(lambda j: _run_job(j, env=env), jobs))
+        try:
+            results = list(pool.map(lambda j: _run_job(j, env=env, cancelled=cancelled), jobs))
+        finally:
+            # Ctrl-C interrupts the main thread while it waits on the pool; tell workers to
+            # stop their checks now so executor shutdown does not wait out their full timeouts.
+            cancelled.set()
     failed = [r for r in results if r[1] != 0]
     for job, code, output, elapsed in results:
         tag = "FAIL" if code != 0 else "ok"
@@ -753,15 +906,10 @@ def _judge_commit_snapshot(
         else:
             run_env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_WORK_TREE")}
             run_env["GIT_DIR"] = git_dir
-            proc = subprocess.run(
-                check_argv,
-                cwd=tree_dir,
-                env=run_env,
-                stdin=subprocess.DEVNULL,
-                timeout=900,
-                check=False,
-            )
-            check_rc = proc.returncode
+            job = CheckJob("snapshot check", tuple(check_argv), tree_dir, timeout=_CHECK_TIMEOUT)
+            _, check_rc, output, _ = _run_job(job, env=run_env)
+            if output:
+                print(output)
         js_rc = _run_snapshot_js_lane(repo, tree_dir, git_dir, index_file, effective_base, changed, dry_run=dry_run)
         return check_rc if check_rc != 0 else js_rc
 

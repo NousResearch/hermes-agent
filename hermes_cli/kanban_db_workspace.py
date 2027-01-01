@@ -659,8 +659,8 @@ def _cleanup_worktree_workspace(
             return
         _kb._log.debug("Removed worktree workspace: %s", wp)
         branch = (branch_name or "").strip() or f"wt/{task_id}"
-        if branch.startswith("wt/") or (
-            checked_branch == branch and _is_owned_kanban_branch(repo_root, branch, task_id)
+        if checked_branch == branch and (
+            branch.startswith("wt/") or _is_owned_kanban_branch(repo_root, branch, task_id)
         ):
             _git(repo_root, "branch", "-D", branch, timeout=30)
     except Exception:
@@ -921,7 +921,11 @@ def _ensure_git_worktree(
     if branch_existed:
         args = ["worktree", "add", str(target), branch_name]
     else:
-        args = ["worktree", "add", "-b", branch_name, str(target), "HEAD"]
+        pushed = f"refs/remotes/origin/{branch_name}"
+        if _git(repo_root, "show-ref", "--verify", "--quiet", pushed, timeout=30).returncode == 0:
+            args = ["worktree", "add", "--no-track", "-b", branch_name, str(target), pushed]
+        else:
+            args = ["worktree", "add", "-b", branch_name, str(target), "HEAD"]
     result = _git(repo_root, *args, timeout=60)
     if result.returncode != 0:
         stderr = (result.stderr or result.stdout or "").strip()

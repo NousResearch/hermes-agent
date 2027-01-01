@@ -522,3 +522,64 @@ def test_switched_worktree_branch_preserves_unverified_project_branch(
 
     assert not wt.exists()
     assert _branch_exists(repo, branch)
+
+
+def test_reopened_project_task_resumes_from_pushed_remote_branch(
+    kanban_home: Path, repo: Path
+) -> None:
+    """Reopening a completed project card whose local branch was reaped must
+    recreate the worktree from refs/remotes/origin/<branch> so earlier pushed
+    commits are preserved and subsequent pushes stay fast-forward."""
+    proj = _make_project_for_repo(repo, name="Demo")
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="Reopen Me", assignee="worker", project_id=proj.slug)
+        task = kb.get_task(conn, tid)
+        assert task is not None
+
+        wt, branch = kbw._resolve_worktree_workspace(task)
+        (wt / "step1.txt").write_text("first commit\n", encoding="utf-8")
+        _git("-C", str(wt), "add", "step1.txt")
+        _git("-C", str(wt), "commit", "-m", "first commit")
+        _git("-C", str(wt), "push", "-u", "origin", branch)
+
+        assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.complete_task(conn, tid, summary="done")
+        assert not wt.exists()
+        assert not _branch_exists(repo, branch)
+
+        # Reopen the task and re-materialize its worktree.
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        reopened = kb.get_task(conn, tid)
+        assert reopened is not None
+        wt2, branch2 = kbw._resolve_worktree_workspace(reopened)
+        assert branch2 == branch
+        assert (wt2 / "step1.txt").read_text(encoding="utf-8") == "first commit\n"
+
+        # A follow-up commit must push fast-forward to the same remote branch.
+        (wt2 / "step2.txt").write_text("second commit\n", encoding="utf-8")
+        _git("-C", str(wt2), "add", "step2.txt")
+        _git("-C", str(wt2), "commit", "-m", "second commit")
+        _git("-C", str(wt2), "push", "origin", branch2)
+
+
+def test_switched_worktree_branch_preserves_unverified_wt_branch(
+    kanban_home: Path, repo: Path
+) -> None:
+    """If a worker commits on wt/<id> without pushing and detaches HEAD to a
+    pushed commit, completion must not delete the unverified wt/<id> branch."""
+    with kbc.connect_closing() as conn:
+        tid, wt = _worktree_task(conn, repo, title="detached wt")
+        branch = f"wt/{tid}"
+        (wt / "local.txt").write_text("unpushed commit\n", encoding="utf-8")
+        _git("-C", str(wt), "add", "local.txt")
+        _git("-C", str(wt), "commit", "-m", "unpushed on wt branch")
+        _git("-C", str(wt), "checkout", "--detach", "HEAD~1")
+
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.complete_task(conn, tid, summary="done")
+
+    assert not wt.exists()
+    assert _branch_exists(repo, branch)

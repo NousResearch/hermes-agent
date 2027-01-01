@@ -1,5 +1,8 @@
 """Recovery refuses corrupted metadata and never overwrites unrelated config."""
+import errno
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -79,3 +82,67 @@ def test_recovery_skips_rewriting_untouched_config_and_metadata(tmp_path, monkey
         recover_publication(repo)
     assert metadata.read_bytes() == old_meta
     assert not journal.exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root bypasses file modes")
+@pytest.mark.parametrize("why", ["read-only-directory", "read-only-file", "another-account", "mount-point"])
+def test_a_link_to_a_file_we_may_not_replace_becomes_the_homes_own_config(tmp_path, monkeypatch, why):
+    """Publication replaces such a link instead of writing through it (a Nix store, a container's bind mount).
+    Interrupted before that, recovery has nothing to undo: the link stays."""
+    from hermes_yaml import safe_load
+    from pm import paths, publication
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(paths, "repo_root", lambda: repo)
+    original = b"plugins:\n  enabled: [old]\nmodel: m\n"
+    linked = tmp_path / "outside" / "config.yaml"
+    linked.parent.mkdir()
+    linked.write_bytes(original)
+    replace = os.replace
+
+    def refuse_the_mount_point(source, target):
+        if Path(target) == linked:
+            raise OSError(errno.EBUSY, os.strerror(errno.EBUSY), str(target))
+        replace(source, target)
+
+    if why == "read-only-directory":
+        linked.parent.chmod(0o555)
+    elif why == "read-only-file":
+        linked.chmod(0o444)
+    elif why == "another-account":
+        monkeypatch.setattr(os, "geteuid", lambda: linked.stat().st_uid + 1)
+    else:
+        monkeypatch.setattr(os, "replace", refuse_the_mount_point)
+    config = home / "config.yaml"
+    config.symlink_to(linked)
+    journal = install_state_dir(repo) / "publication.json"
+    write = publication.durable_write_bytes
+
+    def stop_after_the_journal(path, data):
+        if path != journal:
+            raise KeyboardInterrupt
+        write(path, data)
+
+    def publish():
+        publication.PluginSelection({"home": str(home), "enabled": ["new"], "disabled": []}).publish(repo)
+
+    with runtime_lock(repo):
+        with monkeypatch.context() as interrupted, pytest.raises(KeyboardInterrupt):
+            interrupted.setattr(publication, "durable_write_bytes", stop_after_the_journal)
+            publish()
+        assert journal.exists()
+        recover_publication(repo)
+        assert config.is_symlink()
+        assert not journal.exists()
+
+        publish()
+        assert not config.is_symlink()
+        assert safe_load(config.read_bytes()) == {"plugins": {"enabled": ["new"], "disabled": []}, "model": "m"}
+        assert linked.read_bytes() == original
+        recover_publication(repo)
+    assert config.read_bytes() == linked.read_bytes() == original

@@ -7,13 +7,15 @@ from __future__ import annotations
 
 import base64
 import copy
+import errno
 import hashlib
 import io
 import json
 import os
+import stat
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from pm.environments import dependency_home_root, install_state_dir, runtime_facts_path
@@ -171,7 +173,7 @@ def _link_depth(edit: ConfigEdit) -> int:
 def _refresh_edits(previews: list[ConfigEdit], render: Callable[[Path, bytes | None], bytes]) -> list[ConfigEdit]:
     """Validate the actual render inputs under lock, not just the earlier all-home scan."""
     # A directory alias names the same entry. A config symlink is a distinct entry:
-    # publication replaces it with that home's own selection, not the target's.
+    # publication gives it that home's own selection, not the target's.
     edits: dict[Path, ConfigEdit] = {}
     for path, previous, proposed in previews:
         target = path.parent.resolve() / path.name
@@ -210,12 +212,38 @@ def publish_configs(project: Path, configs: dict[Path, bytes | None], previews: 
         edits = _refresh_edits(previews, render)
         # An unedited profile can change the shared environment while we wait.
         _check_selection(configs)
-        _write_configs(project, edits)
+        _write_configs(project, edits, {path: _write_target(path, configs) for path, _, _ in edits})
 
 
-def _write_configs(project: Path, edits: list[ConfigEdit]) -> None:
+def _write_target(config: Path, configs: Iterable[Path]) -> Path:
+    """The file to write for *config*: the one its symlink leads to, else *config* itself.
+
+    Writing *config* itself turns a symlink into the home's own file, which keeps homes that link one
+    config apart. Only the user's own file (a dotfiles checkout) is written through the link: outside
+    Hermes state, ours to replace, and led to by no other home of *configs* (every home's config).
+    """
+    from hermes_cli.runtime_state import linked_file
+
+    target = linked_file(config)
+    if target == config or target.is_relative_to(dependency_home_root().resolve()):
+        return config
+    # The rename puts a file of ours there: as root it would lock another account out of its own file,
+    # or replace /dev/null.
+    info = target.stat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != getattr(os, "geteuid", lambda: info.st_uid)()
+            or not os.access(target, os.W_OK) or not os.access(target.parent, os.W_OK)):
+        return config
+    shared = any(other.exists() and other.samefile(target) and not other.parent.samefile(config.parent)
+                 for other in configs)
+    return config if shared else target
+
+
+def _write_configs(project: Path, edits: list[ConfigEdit], targets: dict[Path, Path]) -> None:
+    from hermes_cli.runtime_state import linked_file, restore_configs_locked
+
     journal = install_state_dir(project) / "publication.json"
-    entries = [{"config": str(path),
+    # Recovery restores this target, never another file the config's symlink leads to by then.
+    entries = [{"config": str(path), "target": str(targets[path]),
                 "previous": base64.b64encode(previous).decode() if previous is not None else None,
                 "config_after": hashlib.sha256(proposed).hexdigest()}
                for path, previous, proposed in edits]
@@ -227,17 +255,24 @@ def _write_configs(project: Path, edits: list[ConfigEdit]) -> None:
         if previous is None:
             if _durable_create_bytes(path, proposed):
                 continue
-        elif read_bytes_or_none(path) == previous:
-            durable_write_bytes(path, proposed)
+        elif targets[path] in (path, linked_file(path)) and read_bytes_or_none(path) == previous:
+            try:
+                durable_write_bytes(targets[path], proposed)
+            except OSError as exc:
+                if exc.errno != errno.EBUSY or targets[path] == path:
+                    raise
+                # A mount point (a single-file bind mount) takes no rename, and only trying tells.
+                # Replace the link after all, once the journal says so.
+                targets[path], entries[index]["target"] = path, str(path)
+                durable_write_bytes(journal, json.dumps(row).encode())
+                durable_write_bytes(path, proposed)
             continue
         # Keep a recoverable journal if undo fails, but don't expose a partial eviction to
         # another writer between releasing the locks and the installer's recovery pass.
         if index:
-            from hermes_cli.runtime_state import restore_configs_locked
-
             partial = {"configs": entries[:index], "facts_before": row["facts_before"]}
             durable_write_bytes(journal, json.dumps(partial).encode())
-            restore_configs_locked([(p, before, hashlib.sha256(after).hexdigest())
+            restore_configs_locked([(p, targets[p], before, hashlib.sha256(after).hexdigest())
                                     for p, before, after in edits[:index]])
         journal.unlink(missing_ok=True)
         raise SelectionChanged("plugin configuration changed while publishing; retry")

@@ -741,7 +741,7 @@ def test_do_search_json_flag_emits_full_identifiers(capsys):
 # ---------------------------------------------------------------------------
 
 
-def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool):
+def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool, shipped=()):
     """Install a fake hub skill on disk, optionally edit it, and wire mocks.
 
     Returns (console_sink, installs_list).
@@ -771,6 +771,7 @@ def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool):
         "get_installed": lambda self, name: {
             "install_path": "category/hub-skill",
             "content_hash": recorded,
+            "files": ["SKILL.md", *shipped],
         }
     })())
 
@@ -796,6 +797,26 @@ def test_do_update_skips_locally_edited_skill(monkeypatch, tmp_path):
     out = sink.getvalue()
     assert "local edits" in out
     assert "--force" in out
+
+
+@pytest.mark.parametrize("written,updates", [
+    (("node_modules/left-pad/index.js", "package-lock.json", "scripts/__pycache__/helper.cpython-314.pyc",
+      ".venv/pyvenv.cfg", ".venv/bin/tool"), True),
+    (("scripts/venv/bootstrap.sh",), False),  # a folder the user named venv
+    (("my-notes.md",), False),
+    (("vendor/node_modules/shipped.js",), False),  # the skill shipped this one, so a change is the user's
+])
+def test_do_update_tells_what_running_the_skill_wrote_from_what_the_user_wrote(monkeypatch, tmp_path, written, updates):
+    console, _sink, installs = _update_env(monkeypatch, tmp_path, edit_after_install=False,
+                                           shipped=("vendor/node_modules/shipped.js",))
+    for rel in written:
+        path = tmp_path / "skills" / "category" / "hub-skill" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("written after the install\n")
+
+    do_update(console=console)
+
+    assert bool(installs) is updates
 
 
 def test_do_update_force_overwrites_local_edits(monkeypatch, tmp_path):

@@ -337,6 +337,37 @@ def bundle_content_hash(bundle: SkillBundle) -> str:
     return f"sha256:{h.hexdigest()[:16]}"
 
 
+# Written into a skill's folder by running it (`npm install`, a venv, Python importing a helper), never by the user.
+_VENV_DIRS = frozenset({".venv", "venv"})
+INSTALLED_DEPS_DIRS = _VENV_DIRS | {"node_modules"}
+_TOOL_WRITTEN_DIRS = INSTALLED_DEPS_DIRS | {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+_TOOL_WRITTEN_FILES = frozenset({"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock"})
+
+
+def has_local_edits(installed: dict) -> bool:
+    """True when the on-disk content no longer matches the install-time hash, leaving out what the skill's own
+    tools wrote there. A file the skill shipped always counts, whatever its name."""
+    from tools.skills_hub import SKILLS_DIR  # health: allow PLC0415 -- import cycle
+    recorded_hash = installed.get("content_hash", "")
+    skill_path = SKILLS_DIR / installed.get("install_path", "")
+    shipped = {str(rel).replace("\\", "/") for rel in installed.get("files") or ()}
+
+    def tool_written(rel: str) -> bool:
+        *dirs, name = rel.split("/")
+        if rel in shipped:
+            return False
+        # Anyone may name a folder "venv"; only a real one has pyvenv.cfg.
+        return name in _TOOL_WRITTEN_FILES or any(
+            d in _TOOL_WRITTEN_DIRS and (d not in _VENV_DIRS or (skill_path.joinpath(*dirs[:i + 1]) / "pyvenv.cfg").is_file())
+            for i, d in enumerate(dirs))
+
+    try:
+        return (bool(recorded_hash) and skill_path.is_dir()
+                and content_hash(skill_path, tool_written) != recorded_hash)
+    except OSError:
+        return False
+
+
 _SOURCE_ID_ALIASES = {"skills.sh": "skills-sh"}
 
 

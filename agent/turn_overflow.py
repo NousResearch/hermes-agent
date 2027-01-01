@@ -203,7 +203,7 @@ class _Recovery(OverflowVerdict):
         return self.done("break") if stopped is None else self.done("return", stopped)
 
     def restart(self, _retry: TurnRetryState) -> OverflowVerdict:
-        """Pause briefly and resend the shrunk request, unless a Stop lands in the pause."""
+        """Resend the shrunk request at once, unless a Stop is pending."""
         stopped = restart_after_compression(
             self.agent, _retry, messages=self.messages, conversation_history=self.conversation_history,
             api_call_count=self.api_call_count,

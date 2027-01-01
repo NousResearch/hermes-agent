@@ -48,6 +48,10 @@ function canEditSheetTools(
   return hostedConnected && agentControls && !hosted.rulesFailed && memberRevision(hosted.policy) !== undefined
 }
 
+/** A server that is off is set up, not connected. */
+const showsConnected = (hosted: boolean, local: ConnectorCardModel['ways']['local']) =>
+  hosted || (local !== null && local.serverEnabled !== false)
+
 export interface ConnectionSheetProps {
   agentControls: boolean
   card: ConnectorCardModel
@@ -285,7 +289,12 @@ export function ConnectionSheet({
         side="right"
       >
         <div aria-hidden={disconnectOpen || undefined} className="flex min-h-0 flex-1 flex-col" inert={disconnectOpen}>
-          <SheetHeader card={card} connected={connected} menu={menu} onClose={onClose} />
+          <SheetHeader
+            card={card}
+            connected={showsConnected(hostedConnected, local)}
+            menu={menu}
+            onClose={onClose}
+          />
 
           <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6" data-sheet-scroll="">
             {shownBanner ? <SheetBanner banner={shownBanner} busy={busy} onDismiss={() => setBanner(null)} /> : null}

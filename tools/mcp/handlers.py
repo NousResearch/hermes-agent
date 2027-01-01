@@ -45,8 +45,8 @@ from tools.mcp.lost_reply import LOST_REPLY_MSG, reply_lost
 from tools.mcp.missing_scope import APPROVAL_PENDING_MSG, missing_scope_message
 from tools.mcp.saved_tools import saved_tools_lock, settle_saved_tools, stand_ins, write_schema_cache
 from tools.mcp.unsent_calls import (
-    KNOWN_DOWN_WAIT_SEC, RESTART_WAIT_SEC, RPC_NOT_SENT, UNREACHABLE_MSG, is_parked, limit_call_connect, never_sent,
-    outage_wait_left, request_reconnect, wait_until_back, wake_while_refused)
+    RESTART_WAIT_SEC, RPC_NOT_SENT, UNREACHABLE_MSG, is_parked, limit_call_connect, never_sent, request_reconnect,
+    wait_until_back, wake_while_refused)
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -94,25 +94,25 @@ _SESSION_OUTCOME_UNCERTAIN_MSG = (
     "UNKNOWN — the operation may or may not have taken effect server-side. It was NOT automatically retried to "
     "avoid a duplicate side effect. The connection has {state}. Verify whether the operation took effect (e.g. "
     "with a read-only tool) before re-invoking it.")
+SESSION_REBUILD_WAIT_SEC = 5.0  # for a healthy server between two sessions, after a sign-in refresh for example
 
 
-def _session_back_shortly(server: "MCPServerTask", tool_timeout: float, read_only: bool) -> bool:
-    """Whether a server without a session gets one within moments. A read-only call to a remote server may wait for its
-    restart (see ``outage_wait_left``). Any other call waits for the one attempt that is running or that it starts: a
-    refreshed sign-in, an expired session, a local server's new process."""
+def _rebuild_wait(server: "MCPServerTask") -> float:
+    return RESTART_WAIT_SEC if getattr(server, "_down", False) or is_parked(server) else SESSION_REBUILD_WAIT_SEC
+
+
+def _session_back_shortly(server: "MCPServerTask", tool_timeout: float) -> bool:
+    """Whether a server without a session gets one within moments, by the attempt that is running or that this starts."""
     failures = _loop._failure_seq(server)
     if _loop._can_proactively_wake(server):
         _loop._wake_if_disconnected(server)
     elif server._in_connect_attempt is not True:
         return False  # nothing is bringing it back
-    parked = is_parked(server)
-    limit = float(tool_timeout or RESTART_WAIT_SEC)
-    if read_only and not parked and server._is_http() and (left := outage_wait_left(server)):
-        return wait_until_back(server, min(left, limit))
-    return wait_until_back(server, min(KNOWN_DOWN_WAIT_SEC if parked else RESTART_WAIT_SEC, limit), failures=failures)
+    limit = _rebuild_wait(server)
+    return wait_until_back(server, min(limit, float(tool_timeout or limit)), failures=failures)
 
 
-def _acquire_call_server(server_name: str, tool_timeout: float, *, read_only: bool = False):
+def _acquire_call_server(server_name: str, tool_timeout: float):
     """``(server, None)`` when a call may be dispatched, else ``(None, error)``. No session: ask
     the server task to rebuild it, and fail at once unless it is back within moments."""
     from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid handlers<->manager cycle
@@ -138,7 +138,7 @@ def _acquire_call_server(server_name: str, tool_timeout: float, *, read_only: bo
         _models._bump_server_error(server_name)
         return None, tool_error((server and _discovery._parked_tool_refusal(server_name, server))
                                 or UNREACHABLE_MSG.format(s=server_name))
-    if server and (server.session or _session_back_shortly(server, tool_timeout, read_only)):
+    if server and (server.session or _session_back_shortly(server, tool_timeout)):
         return server, None
     _models._bump_server_error(server_name)
     if server and (getattr(server, "_in_connect_attempt", False) is True or _loop._can_proactively_wake(server)):
@@ -331,8 +331,8 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     logger.info("MCP server '%s': %s failed with session-expired error (%s); signalling transport reconnect "
                 "and retrying once.", server_name, op_description, exc)
     if not _loop._signal_reconnect_and_wait(
-            server_name, srv, op_description=op_description, timeout=15):
-        logger.warning("MCP server '%s': reconnect failed or took over 15s after session-expired error; "
+            server_name, srv, op_description=op_description, timeout=15, stop_on_failure=True, survive_failures=1):
+        logger.warning("MCP server '%s': reconnect failed twice or took over 15s after session-expired error; "
                        "falling through to error response.", server_name)
         return None
     return _retry_once(server_name, retry_call, op_description, "session reconnect", tool_name=tool_name)
@@ -353,21 +353,21 @@ def _unsent_refusal(server_name: str, exc: Optional[BaseException] = None, *, st
         return None
     srv = _lookup_reconnectable_server(server_name)
     if srv is not None:
-        request_reconnect(srv, request["session"])
+        request_reconnect(srv, None if "" in statuses else request["session"])
     return _strike(server_name, message.format(s=server_name))
 
 
-def _back_for_unsent_call(server_name: str, request: dict, read_only: bool, tool_timeout: float) -> bool:
-    """Have the server reconnect and wait for it as long as an unsent call may: a local server's restart until its
-    first failed start, a remote server's only for read-only calls."""
+def _back_for_unsent_call(server_name: str, request: dict, read_only: bool, tool_timeout: float, no_session: bool) -> bool:
+    """Whether an unsent call has a session to go out on, or gets one within moments. A remote server that refused the
+    connection is not waited for: that is the answer, unless another call has reconnected already."""
     srv = _lookup_reconnectable_server(server_name, require_loop=True)
     if srv is None or is_parked(srv) or (srv._is_http() and not read_only):
         return False
-    remote, failures = srv._is_http(), _loop._failure_seq(srv)
+    failures, refused = _loop._failure_seq(srv), None if no_session else request["session"]
+    limit = _rebuild_wait(srv) if no_session else 0.0 if srv._is_http() else RESTART_WAIT_SEC
+    request_reconnect(srv, refused)
     # Half of the call's own time stays for the call: one cut off after it was sent is worse than one not sent.
-    seconds = min(outage_wait_left(srv) if remote else RESTART_WAIT_SEC, float(tool_timeout) / 2)
-    request_reconnect(srv, request["session"])
-    return wait_until_back(srv, seconds, failed_session=request["session"], failures=None if remote else failures)
+    return wait_until_back(srv, min(limit, float(tool_timeout) / 2), failed_session=refused, failures=failures)
 
 
 def _handle_unsent(server_name: str, exc: BaseException, retry_call, op_description: str, *, statuses: dict,
@@ -381,7 +381,7 @@ def _handle_unsent(server_name: str, exc: BaseException, retry_call, op_descript
     """
     if _unsent_message(exc, statuses) is None:
         return None
-    if not _back_for_unsent_call(server_name, request, read_only, tool_timeout):
+    if not _back_for_unsent_call(server_name, request, read_only, tool_timeout, "" in statuses):
         return _unsent_refusal(server_name, exc, statuses=statuses, request=request)
     logger.info("MCP server '%s' is back; sending %s, which had not been sent", server_name, op_description)
     try:
@@ -896,7 +896,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
         if error is None:
             try:
-                server, error = _acquire_call_server(server_name, tool_timeout, read_only=read_only)
+                server, error = _acquire_call_server(server_name, tool_timeout)
             except InterruptedError:
                 error = tool_error("MCP call interrupted: user sent a new message")
         elif (down := _lookup_reconnectable_server(server_name)) is not None:
@@ -1000,7 +1000,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
             if required and not args.get(required):
                 return tool_error(f"Missing required parameter '{required}'")
             try:
-                server, error = _acquire_call_server(server_name, tool_timeout, read_only=True)
+                server, error = _acquire_call_server(server_name, tool_timeout)
             except InterruptedError:
                 return tool_error("MCP call interrupted: user sent a new message")
             if server is None:

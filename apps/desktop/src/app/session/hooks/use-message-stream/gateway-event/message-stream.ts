@@ -1,5 +1,6 @@
 import { type BillingBlock, mergeUsage, registryBackendScopeKey } from '@hermes/shared'
 
+import { routeSessionId, routeSessionOwnerFromHash, sessionRoute } from '@/app/routes'
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import type { ClientSessionState } from '@/app/types'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
@@ -32,8 +33,11 @@ import { noteFreeTierTurnComplete } from '@/store/free-tier-sign-in'
 import { notify } from '@/store/notifications'
 import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
+import { freeAgentTab } from '@/store/preview-agent-tab'
 import { clearAllPrompts } from '@/store/prompts'
 import { providerWaitText, setSessionFinishing, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
+import { requestRoute } from '@/store/recovery-requests'
+import { takeSentSubmission } from '@/store/sent-submissions'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -45,6 +49,7 @@ import { clearActiveSessionTodos } from '@/store/todos'
 
 import { continueStoppedReply } from '../interrupted-reply'
 import { segmentStamp } from '../segment-identity'
+import { sendsWaitingBehind } from '../waiting-sends'
 
 import { oweTurnEndReport } from './turn-end-report'
 import type { GatewayEventContext } from './types'
@@ -171,6 +176,13 @@ function appendMoaReference(ctx: GatewayEventContext, sessionId: string): void {
   deps.flushQueuedDeltas(sessionId)
 }
 
+/** Keyed by session so only one window beeps when several are open. A turn that ended without a reply is quiet. */
+function playTurnSound({ payload }: GatewayEventContext, sessionId: string): void {
+  if (!payload?.silent) {
+    playCompletionSound(sessionId)
+  }
+}
+
 /** A turn that ended without a reply is stored hidden: the thought it streamed goes too, its tool rows stay. */
 function dropSilentThought({ deps, payload }: GatewayEventContext, sessionId: string): void {
   if (payload?.silent) {
@@ -205,6 +217,20 @@ function withoutStreamedThought(state: ClientSessionState): ClientSessionState {
 function lightOwnMessagingTurn(runtimeId: string, admissionId: string | undefined, profile?: string) {
   const storedId = $sessionStates.get()[runtimeId]?.storedSessionId ?? runtimeId
   lightDesktopMessagingCompletion(storedId, admissionId, storedId === $focusedStoredSessionId.get(), profile)
+}
+
+// Sessions whose running turn this window sent (its start named a submission `noteSentSubmission` took).
+const turnsSentHere = new Set<string>()
+
+/** A reply typed into a scheduled job's chat runs in a new one: the window that typed it follows it
+ *  there, once, and only while the job's chat is what it shows. Every other window showing the job
+ *  stays put with the pointer note. */
+function followContinuedChat(sessionId: string, continuedSessionId: string | null | undefined): void {
+  const sentHere = turnsSentHere.delete(sessionId)
+
+  if (sentHere && continuedSessionId && routeSessionId(window.location.hash.replace(/^#/, ''))) {
+    requestRoute(sessionRoute(continuedSessionId, routeSessionOwnerFromHash()))
+  }
 }
 
 /** The stored chat a runtime session shows (store/paused-replies.ts is keyed by it: a backend restart changes the
@@ -256,7 +282,13 @@ function matchesTailUserBubble(message: ChatMessage, submissionId: string, await
   const isProjection = message.id.startsWith('user-queued-') || message.id.startsWith('user-inflight-')
 
   if (awaitingLocalStart) {
-    if (submissionId && message.rowId === undefined && !isProjection && message.submissionId && message.submissionId !== submissionId) {
+    if (
+      submissionId &&
+      message.rowId === undefined &&
+      !isProjection &&
+      message.submissionId &&
+      message.submissionId !== submissionId
+    ) {
       return false
     }
 
@@ -389,6 +421,25 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     return true
   }
 
+  // Whether this window sent the turn (`followContinuedChat`).
+  const submissionId = typeof payload?.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
+
+  const sentHere = Boolean(submissionId) && takeSentSubmission(submissionId)
+
+  if (sentHere) {
+    turnsSentHere.add(sessionId)
+  } else {
+    turnsSentHere.delete(sessionId)
+  }
+
+  // Another client's turn that starts ahead of a message sent here is drawn above it.
+  const before = sessionStateByRuntimeIdRef.current.get(sessionId)
+  const waitingSendIds = sentHere ? [] : sendsWaitingBehind(before, submissionId)
+
+  if (waitingSendIds.length || before?.waitingSendIds?.length) {
+    updateSessionState(sessionId, state => ({ ...state, waitingSendIds }))
+  }
+
   // Turn-boundary orphan drop (#119543): when no turn is live, anything
   // still queued belongs to a turn that already ended (a delta reordered
   // behind its own complete or heartbeat). Flushing it would seed a bubble
@@ -402,6 +453,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
   }
 
   pruneFinishedSessionSubagents(sessionId)
+  freeAgentTab(sessionId)
   // The turn a pause was waiting for (or any other) has started: the reply goes on, and a send still
   // waits for this turn to end (store/paused-replies.ts).
   continueReplyPause(chatOf(ctx, sessionId))
@@ -444,7 +496,6 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     // keeps any preceding stopped mark intact.
     const admissionId = executionAdmission(ctx.event)
     const startedMessages = markQueuedPromptStarted(state.messages)
-    const submissionId = typeof payload?.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
     const alreadyHasPrompt =
       (state.adoptedRunningTurn && state.turnLive) ||
       hasExistingTurnPrompt(startedMessages, submissionId, state.awaitingResponse && !state.turnLive)
@@ -700,8 +751,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     flushQueuedDeltas(sessionId)
     dropSilentThought(ctx, sessionId)
 
-    // Keyed by session so only one window beeps when several are open.
-    playCompletionSound(sessionId)
+    playTurnSound(ctx, sessionId)
     lightOwnMessagingTurn(sessionId, event.admission_id, event.profile)
 
     const { footer, text: finalText } = splitRuntimeFooter(
@@ -758,7 +808,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
 
     // History-commit note (e.g. a mid-turn desync) the gateway chose to surface.
     if (typeof payload?.warning === 'string' && payload.warning.trim()) {
-      notify({ kind: 'warning', message: payload.warning })
+      notify({ kind: 'warning', durationMs: 0, message: payload.warning })
     }
 
     if (isActiveEvent) {
@@ -777,6 +827,8 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       if (typeof document !== 'undefined' && !document.hasFocus()) {
         markPetUnread()
       }
+
+      followContinuedChat(sessionId, payload?.continued_session_id)
     }
 
     if (payload?.usage) {

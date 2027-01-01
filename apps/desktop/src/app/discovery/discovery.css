@@ -1330,7 +1330,11 @@
   z-index: 1;
   inset: 0;
   overflow-y: auto;
-  padding-block: calc(var(--portal-stage-header-height) + 1.5rem) 14rem;
+  /* It runs to the stage's floor, under the whole docked composer: the end scrolls clear of a tall one,
+     and the fade behind it (chat/stage.css) starts at the dock's top. */
+  --dock-overlap: var(--composer-measured-height);
+  padding-block: calc(var(--portal-stage-header-height) + 1.5rem)
+    max(14rem, calc(var(--composer-measured-height) + 1.5rem));
 }
 
 :root[data-shell='portal'] .discovery-held-column {
@@ -1784,6 +1788,27 @@
 
 :root[data-shell='portal'] .discovery-tray-card-source {
   color: var(--portal-text-tertiary);
+}
+
+/* An error's summary is its own text, line breaks included. */
+:root[data-shell='portal'] .discovery-tray-card[data-category='error'] .discovery-tray-card-summary {
+  white-space: pre-line;
+}
+
+:root[data-shell='portal'] .discovery-tray-card-detail {
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+}
+
+:root[data-shell='portal'] .discovery-tray-card-detail > pre {
+  max-block-size: 12rem;
+  margin: 0.25rem 0 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  user-select: text;
+  white-space: pre-wrap;
 }
 
 :root[data-shell='portal'] .discovery-tray-card-foot {

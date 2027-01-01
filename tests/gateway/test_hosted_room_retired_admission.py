@@ -27,8 +27,8 @@ def _queued_member_turn(hosted_owner, monkeypatch, task_id, prompt):
     from tui_gateway.hosted_room_driver import HostedRoomBinding, _member_id
     authority, loop, _, _ = hosted_owner
     store = authority_persistence(authority)
-    service = getattr(authority, 'hosted_room_service', None)
-    if service is None:
+    service = authority.hosted_room_service
+    if not isinstance(service, CanonicalHostedRoomService):
         service = authority.hosted_room_service = CanonicalHostedRoomService(authority, loop)
         monkeypatch.setattr(service, 'profile_homes', lambda: {'default': Path(authority.profile_id)})
         service.insert_room(room_id='room', name='Room', owner='alice',

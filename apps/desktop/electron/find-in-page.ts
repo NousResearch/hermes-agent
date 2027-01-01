@@ -15,6 +15,8 @@
  * — see {@link installFoundInPageForwarder}.
  */
 
+import { isAskingIn } from './app-question'
+
 /** Match options accepted by the renderer's `findInPage` bridge call. */
 export interface FindInPageOptions {
   /** Step direction. Defaults to `true` (forward). */
@@ -218,7 +220,9 @@ export function installFindShortcut(window: Electron.BrowserWindow, isMac: () =>
       event.preventDefault()
     }
 
-    webContents.send('hermes:open-find-bar')
+    if (!isAskingIn(webContents)) {
+      webContents.send('hermes:open-find-bar')
+    }
   }
 
   webContents.on('before-input-event', handler)

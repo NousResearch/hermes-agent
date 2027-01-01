@@ -33,6 +33,7 @@ import { useTabKeyHints } from '../tab-key-hint-state'
 import { ZoneEditor } from '../zone-editor'
 
 import { TreeEditBar } from './edit-bar'
+import { useExpandedPane, WORK_AREA_ANCHOR } from './expanded-zone'
 import { FloatingPanes } from './floating-panes'
 import { KeepAlivePanes } from './keep-alive-panes'
 import { NarrowOverlays } from './narrow-overlays'
@@ -51,6 +52,7 @@ export function LayoutTreeRoot({ children, titlebar = false, view = $layoutTree 
 
   useLayoutEditHotkey(true)
   useTabKeyHints()
+  const workArea = useExpandedPane()
   // Track the interacted zone so ⌘W closes the right tab even when nothing is
   // DOM-focused.
   useEffect(trackActiveTreeGroup, [])
@@ -82,6 +84,7 @@ export function LayoutTreeRoot({ children, titlebar = false, view = $layoutTree 
           display: none;
         }
       `}</style>
+      <div aria-hidden className="pointer-events-none absolute inset-0" ref={workArea} style={WORK_AREA_ANCHOR} />
       <KeepAlivePanes>
         {tree && (
           <TreeNode

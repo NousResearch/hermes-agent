@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- #180500 follow-up: a fallback entry's client and destination must share one api_mode; a bare custom entry naming the configured Claude model at model.base_url otherwise built an OpenAI-wire client while its destination planned Anthropic cache_control sections (sent to /v1/chat/completions). The growth is only that mode resolution at the existing fallback chokepoint.
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
 Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
@@ -1442,15 +1443,18 @@ class _CodexCompletionsAdapter:
             # Reuse the Responses transport's single authoritative hash algorithm and session-scope
             # normalization so equivalent static prefixes route to the same cache bucket across modes,
             # without concentrating unrelated sessions into one shared bucket (see #78941).
-            from agent.transports.codex import _cache_scope_from_session_id, _content_cache_key
+            from agent.transports.codex import _cache_scope_from_session_id, _content_cache_key, codex_cache_headers
             from agent.transports.codex import _default_prompt_cache_retention_for_request
+            session_id = _runtime_main_value("session_id")
+            scope = _cache_scope_from_session_id(_runtime_main_value("cache_scope") or session_id)
             if not is_xai and route.endpoint.prompt_cache_key and "prompt_cache_key" not in resp_kwargs:
-                scope = _cache_scope_from_session_id(
-                    _runtime_main_value("cache_scope") or _runtime_main_value("session_id")
-                )
                 cache_key = _content_cache_key(resp_kwargs["instructions"], resp_kwargs.get("tools"), scope)
                 if cache_key:
                     resp_kwargs["prompt_cache_key"] = cache_key
+            if route.is_codex_backend and session_id:  # it serves no cached tokens without them (#148675)
+                resp_kwargs["extra_headers"] = merge_headers_ci(
+                    codex_cache_headers(session_id, scope, resp_kwargs.get("prompt_cache_key")),
+                    resp_kwargs.get("extra_headers"))  # the caller's own headers win
             if "prompt_cache_retention" not in resp_kwargs:
                 cache_retention = _default_prompt_cache_retention_for_request(model, host)
                 if cache_retention:
@@ -4128,20 +4132,41 @@ def _fallback_entry_api_key(entry: dict[str, Any]) -> Optional[str]:
     return resolve_entry_api_key(entry)
 
 
+def _fallback_entry_api_mode(
+    entry: dict[str, Any], provider: str, base_url: str, model: Optional[str]
+) -> Optional[str]:
+    """The one ``api_mode`` a fallback candidate's client AND its destination run on.
+
+    An entry's own ``api_mode`` (or legacy ``transport``) wins. A bare ``custom`` entry without one
+    names a model the runtime router resolves itself — e.g. the configured Claude model at
+    ``model.base_url`` on an Anthropic-Messages gateway. The destination already takes that verdict
+    from ``resolve_runtime_provider`` (``_complete_fallback_destination``), so the client must be
+    built for it too: an OpenAI-wire client with an ``anthropic_messages`` destination ships the
+    planned ``cache_control`` sections to ``/v1/chat/completions``, which the endpoint rejects.
+    """
+    api_mode = str(entry.get("api_mode") or entry.get("transport") or "").strip() or None
+    if api_mode or str(provider or "").strip().lower() != "custom":
+        return api_mode
+    return _complete_fallback_destination(provider, base_url, None, model).api_mode
+
+
 def _resolve_fallback_entry(entry: dict[str, Any]) -> tuple[Optional[Any], Optional[str]]:
     """Resolve one fallback entry through the central provider router."""
     provider = str(entry.get("provider") or "").strip()
     model = str(entry.get("model") or "").strip() or None
     if not provider or not model:
         return None, None
+    base_url = str(entry.get("base_url") or "").strip()
+    api_mode = _fallback_entry_api_mode(entry, provider, base_url, model)
     client, resolved_model = resolve_provider_client(
-        provider, model=model, explicit_base_url=str(entry.get("base_url") or "").strip() or None,
-        explicit_api_key=_fallback_entry_api_key(entry),
-        api_mode=str(entry.get("api_mode") or entry.get("transport") or "").strip() or None,
+        provider, model=model, explicit_base_url=base_url or None,
+        explicit_api_key=_fallback_entry_api_key(entry), api_mode=api_mode,
     )
     if client is not None:
         with contextlib.suppress(Exception):
-            client._hermes_fallback_destination = _fallback_destination_from_entry(entry, client, resolved_model)
+            destination = _fallback_destination_from_entry(entry, client, resolved_model)
+            # One mode for the wire and the cache/target planning (see _fallback_entry_api_mode).
+            client._hermes_fallback_destination = destination._replace(api_mode=api_mode) if api_mode else destination
             client._hermes_fallback_pins = entry_pins(entry)
     return client, resolved_model
 
@@ -6231,7 +6256,7 @@ def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effectiv
 
     No default cap elsewhere (omitted = provider default; avoids max_completion_tokens / ZAI-vision
     quirks). Forward only where mandatory or honored: Anthropic Messages wire (400 without it);
-    NVIDIA NIM (empty choices[] when omitted); MoA reference slots; Gemini native (fixed 65,535
+    NVIDIA NIM (empty choices[] when omitted); MoA reference and review questions; Gemini native (fixed 65,535
     ceiling otherwise); OpenRouter (budgets the FULL window when omitted → 402 on low credit);
     managed local llama-server (uncapped decode with no EOS burns the GPU to the context window);
     a provider profile opting in via ``forwards_max_tokens``.
@@ -6241,7 +6266,7 @@ def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effectiv
         or _nous_on_messages_wire(provider_norm, model)
         or provider_norm in _NVIDIA_PROVIDER_NAMES
         or base_url_host_matches(effective_base, "integrate.api.nvidia.com")
-        or str(task) == "moa_reference"
+        or str(task) in ("moa_reference", "background_review")
         or _is_gemini_native_route(provider_norm, effective_base)
         or provider_norm == "openrouter"
         or base_url_host_matches(effective_base, "openrouter.ai")
@@ -7617,7 +7642,7 @@ def _aux_recovery_ladder(
     async_mode: bool, base_info: str, resolved_provider: str, resolved_model: Optional[str],
     resolved_base_url: Optional[str], resolved_api_key: Optional[str],
     resolved_api_mode: Optional[str], final_model: Optional[str], max_tokens: Optional[int],
-    main_runtime: Optional[dict[str, Any]], route_info: Optional[dict[str, str]],
+    main_runtime: Optional[dict[str, Any]], route_info: Optional[dict[str, str]], fallback: bool = True,
 ):
     """Ordered recovery rungs after the primary request failed (generator): parameter
     strips → Nous heal/refresh → credential refresh/pool rotation → provider fallback.
@@ -7649,7 +7674,7 @@ def _aux_recovery_ladder(
         resp, first_err = yield from _ladder_credential_rungs(first_err, route, kwargs, client_is_nous, repairs)
         if first_err is None:
             return resp
-    resp = yield from _ladder_provider_fallback(first_err, route, rung_spent=bool(repairs))
+    resp = (yield from _ladder_provider_fallback(first_err, route, rung_spent=bool(repairs))) if fallback else None
     if resp is not None:
         return resp
     # Reached only when no fallback answered. Connection/timeout errors poison the cached client (closed
@@ -7719,10 +7744,11 @@ def call_llm(
     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
-    latency_info: Optional[dict[str, int]] = None, data_use: Iterable[str] = (),
+    latency_info: Optional[dict[str, int]] = None, data_use: Iterable[str] = (), fallback: bool = True,
 ) -> Any:
     """Run an auxiliary LLM request, applying the configured task limit.
-    ``data_use``: requirements of the conversation data the prompt was built from; joins the session floor."""
+    ``data_use``: requirements of the conversation data the prompt was built from; joins the session floor.
+    ``fallback=False``: the call fails rather than reach a provider other than the one asked for."""
     queue_started_at = time.monotonic()
     semaphore = _acquire_sync_aux_semaphore(task)
     if semaphore is not None:
@@ -7749,7 +7775,7 @@ def call_llm(
                 main_runtime=main_runtime, messages=messages, temperature=temperature,
                 max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
                 reasoning_config=reasoning_config, extra_headers=extra_headers, api_mode=api_mode,
-                stream=stream, stream_options=stream_options, route_info=route_info,
+                stream=stream, stream_options=stream_options, route_info=route_info, fallback=fallback,
             )
         if stream and semaphore is not None:
             stream_semaphore = semaphore
@@ -7843,7 +7869,7 @@ def _ladder_step_call(
 
 def _start_recovery_ladder(
     first_err: aux_errors.Failure, req: _PreparedAuxRequest, retry_kwargs: dict[str, Any], *,
-    task: Optional[str], async_mode: bool, route_info: Optional[dict[str, str]],
+    task: Optional[str], async_mode: bool, route_info: Optional[dict[str, str]], fallback: bool = True,
 ):
     """Build the recovery-ladder generator for a failed primary request."""
     return _aux_recovery_ladder(
@@ -7852,7 +7878,7 @@ def _start_recovery_ladder(
         resolved_model=req.resolved_model, resolved_base_url=req.resolved_base_url,
         resolved_api_key=req.resolved_api_key, resolved_api_mode=req.resolved_api_mode,
         final_model=req.final_model, max_tokens=retry_kwargs["max_tokens"],
-        main_runtime=retry_kwargs["main_runtime"], route_info=route_info)
+        main_runtime=retry_kwargs["main_runtime"], route_info=route_info, fallback=fallback)
 
 
 def _call_llm_impl(
@@ -7861,7 +7887,7 @@ def _call_llm_impl(
     temperature: Optional[float] = None, max_tokens: int | None = None, tools: list | None = None,
     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
-    stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
+    stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None, fallback: bool = True,
 ) -> Any:
     """Centralized synchronous LLM call: resolve provider/model, auth, kwargs, fallbacks.
     task: aux task whose provider:model comes from config (ignored if provider set); api_mode
@@ -7875,6 +7901,8 @@ def _call_llm_impl(
         extra_body=extra_body, reasoning_config=reasoning_config,
         extra_headers=extra_headers, api_mode=api_mode, route_info=route_info,
     )
+    if not fallback and _fallback_provider_from_label(req.resolved_provider) != req.resolved_provider:
+        raise AuxiliaryClientUnavailable(f"Auxiliary {task}: only {req.resolved_provider} is available")
     client, kwargs, request_provider = req.client, req.kwargs, req.request_provider
     # Streaming path (MoA aggregator): return the raw SDK stream, skipping validation and the fallback
     # chain (they assume a complete response); only a credential refusal before delivery is recovered.
@@ -7903,8 +7931,7 @@ def _call_llm_impl(
     if exc is None:
         return resp
     failure = _primary_failure(req, exc)
-    # Bounded same-provider retry (backoff, auxiliary.transient_retries) for transient blips before fallback:
-    # a dropped connection shouldn't abandon a healthy provider (matters for pinned MoA advisors).
+    # Bounded same-provider retry (backoff, auxiliary.transient_retries) for transient blips before fallback.
     if _should_retry_same_provider(task, failure, ""):
         _max_transient_retries = _transient_retry_count()
         for _attempt in range(1, _max_transient_retries + 1):
@@ -7930,7 +7957,7 @@ def _call_llm_impl(
             return _retry_same_provider_sync(**kw)
         return _call_fallback_candidate_sync(*args, **kw)
     return _drive_ladder(
-        _start_recovery_ladder(failure, req, retry_kwargs, task=task, async_mode=False, route_info=route_info),
+        _start_recovery_ladder(failure, req, retry_kwargs, task=task, async_mode=False, route_info=route_info, fallback=fallback),
         _perform)
 
 

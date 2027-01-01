@@ -31,6 +31,7 @@ import {
   ConnectionsView,
   CronView,
   InboxView,
+  MailView,
   MessagingView,
   ProfilesView,
   SettingsView
@@ -43,6 +44,7 @@ import {
   contributedRoutes,
   CRON_ROUTE,
   INBOX_ROUTE,
+  MAIL_ROUTE,
   MESSAGING_ROUTE,
   PROFILES_ROUTE,
   ROUTES_AREA,
@@ -76,6 +78,7 @@ const BUILTIN_PAGES: Record<string, BuiltinPage> = {
     label: () => 'Hermes Market'
   },
   [INBOX_ROUTE]: { render: () => <InboxView />, title: 'Inbox', label: t => t.sidebar.nav.inbox },
+  [MAIL_ROUTE]: { render: () => <MailView />, title: 'Hermes Mail', label: () => 'Mail' },
   [CRON_ROUTE]: {
     render: () => <CronView onClose={() => closeRouteTile(CRON_ROUTE)} />,
     title: 'Routines',

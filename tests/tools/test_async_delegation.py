@@ -1362,6 +1362,26 @@ def test_prune_never_evicts_live_records():
     assert "done-0" not in survivors and len(survivors - {"live-stalling", "live-finalizing", "live-running"}) == ad._MAX_RETAINED_COMPLETED
 
 
+def test_a_failed_durable_completion_keeps_its_id_published_forever(monkeypatch):
+    """A completion delivered in memory after its durable write failed leaves the row reading running.
+    Its id must stay excluded past the bounded published window, or the stale row would block the
+    parent's goal again once that window evicts it."""
+    evt = {"delegation_id": "deleg_unpersisted", "status": "completed"}
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(ad, "completion_event", lambda record, result, status: (evt, {}, False))
+    monkeypatch.setattr(ad, "_persist_completion", fail)
+
+    ad._push_completion_event({"delegation_id": "deleg_unpersisted"}, {}, "completed")
+
+    assert "deleg_unpersisted" in ad.published_delegation_ids()
+    with ad._records_lock:
+        ad._published_ids.clear()  # the bounded window evicted everything
+    assert "deleg_unpersisted" in ad.published_delegation_ids()  # a failed-write id never ages out
+
+
 def test_disk_full_dispatch_rolls_back_the_capacity_slot(monkeypatch):
     """A storage failure after the capacity insert (a full disk on the dispatch write) must drop
     the record: leaving it behind would pin a slot of ``max_concurrent_children`` for the life of

@@ -5,8 +5,8 @@
  *
  * A URL/HTML preview renders in a sandboxed <webview> owned by PreviewPane;
  * that pane registers a PAGE READER here (url + title + rendered text), keyed
- * by tab id. `readActivePreview` resolves the preview the user is looking at
- * (hovered zone, else focused zone, else the store) and owns the windowing:
+ * by tab id. `readActivePreview` resolves the preview the agent works in, else the one the
+ * user is looking at (hovered zone, else focused zone, else the store), and owns the windowing:
  * a registered reader answers with the live page's text;
  * a tab with no reader (a file peek, an artifact) still answers with its
  * identity and a note pointing the agent at the tool that reads that content
@@ -127,7 +127,7 @@ function withMultiNote(note: string | undefined, multi: boolean): string | undef
     return note
   }
 
-  const extra = 'Multiple preview tabs are open; this read used the hovered or focused preview (see tabs).'
+  const extra = 'Multiple preview tabs are open; this read used the one in active_tab_id (see tabs).'
 
   return note ? `${note} ${extra}` : extra
 }

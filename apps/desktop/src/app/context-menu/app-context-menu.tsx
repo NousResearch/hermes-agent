@@ -4,6 +4,7 @@ import { useEffect, useMemo } from 'react'
 
 import { COMPOSER_AREAS } from '@/app/chat/composer/contrib'
 import { requestComposerFocus } from '@/app/chat/composer/focus'
+import { searchAddress } from '@/app/chat/right-rail/preview-address'
 import { terminalMenuHandleFor } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openStarMapNodeMenuFor } from '@/app/starmap/context-menu-handle'
 import { DROPDOWN_KIT } from '@/components/ui/actions-menu'
@@ -510,14 +511,55 @@ function domSections(
   return sections
 }
 
-/** The guest (in-app browser) menu: link/image/selection/editable sections
- *  from the Chromium params, plus select all for the page, closed by
- *  Inspect element. The page-level verbs (copy URL, open externally,
- *  console) live on the browser bar, not here. */
+/** Back, Forward, Reload, Save and Print, for a click on the page itself. */
+function guestPageSections({ guest, params }: Extract<OpenContextMenu, { kind: 'guest' }>, t: Translations): ReactNode[][] {
+  const { page } = guest
+  const isOnSomething =
+    params.linkURL || params.srcURL || params.hasImageContents || params.isEditable || params.selectionText.trim()
+
+  if (!page || isOnSomething) {
+    return []
+  }
+
+  const web = t.preview.web
+  const copy = t.contextMenu.page
+
+  return [
+    [
+      <Item disabled={!page.back} icon="arrow-left" key="guest-back" label={web.goBack} onSelect={() => page.back?.()} />,
+      <Item
+        disabled={!page.forward}
+        icon="arrow-right"
+        key="guest-forward"
+        label={web.goForward}
+        onSelect={() => page.forward?.()}
+      />,
+      <Item icon="refresh" key="guest-reload" label={web.reload} onSelect={page.reload} />
+    ],
+    [
+      <Item disabled={!page.save} icon="save" key="guest-save" label={copy.saveAs} onSelect={() => page.save?.()} />,
+      <Item icon="file-pdf" key="guest-print" label={copy.print} onSelect={page.print} />
+    ]
+  ]
+}
+
+const SEARCH_LABEL_LENGTH = 24
+
+function clipLabel(text: string): string {
+  const letters = [...text.trim().replace(/\s+/g, ' ')]
+  const clipped = letters.slice(0, SEARCH_LABEL_LENGTH).join('')
+
+  return letters.length > SEARCH_LABEL_LENGTH ? `${clipped.trimEnd()}…` : clipped
+}
+
+/** The guest (in-app browser) menu: the page's own entries, or link/image/
+ *  selection/editable sections from the Chromium params, plus select all for
+ *  the page, closed by Inspect element. Copy URL, open externally and the
+ *  console live on the browser bar, not here. */
 function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Translations): ReactNode[][] {
   const copy = t.contextMenu
   const { guest, params } = open
-  const sections: ReactNode[][] = []
+  const sections = guestPageSections(open, t)
   const linkUrl = params.linkURL
   const imageUrl = params.srcURL
   const openInApp = !hudForcesNativeLinks()
@@ -649,7 +691,17 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
     ])
   } else if (params.selectionText.trim()) {
     sections.push([
-      <Item icon="copy" key="guest-selection-copy" label={t.common.copy} onSelect={() => guestEdit('copy')} />
+      <Item icon="copy" key="guest-selection-copy" label={t.common.copy} onSelect={() => guestEdit('copy')} />,
+      ...(openInApp
+        ? [
+            <Item
+              icon="search"
+              key="guest-selection-search"
+              label={t.preview.web.searchWeb(clipLabel(params.selectionText))}
+              onSelect={() => openInAppBrowser(searchAddress(params.selectionText))}
+            />
+          ]
+        : [])
     ])
   }
 
@@ -669,8 +721,7 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
   }
 
   // Inspect element closes every guest menu — the one page tool that earns
-  // its place on any click. The other page verbs (copy URL, open
-  // externally, console) live on the browser bar only.
+  // its place on any click.
   sections.push([
     <Item icon="inspect" key="guest-inspect" label={copy.page.inspectElement} onSelect={guest.inspectElement} />
   ])

@@ -17,15 +17,21 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInSubmit: 'Anmelden',
   siteSignInPopup: 'Die Anfrage kommt aus dem Fenster, das diese Seite geöffnet hat.',
   leaveTitle: 'Diese Seite verlassen?',
+  commentsAdded: (count, chat) =>
+    count === 1 ? `Kommentar zu „${chat}“ hinzugefügt` : `${count} Kommentare zu „${chat}“ hinzugefügt`,
   leaveAsk: {
     back: 'Wenn du zurückgehst, können deine Eingaben auf dieser Seite verloren gehen.',
+    chat: 'Wenn du diesen Chat löschst, wird seine Seite geschlossen. Dabei können deine Eingaben verloren gehen.',
     close: 'Wenn du diesen Tab schließt, können deine Eingaben auf dieser Seite verloren gehen.',
     forward: 'Wenn du vorwärts gehst, können deine Eingaben auf dieser Seite verloren gehen.',
+    move: 'Die Seite wird im anderen Fenster neu geladen. Dabei können deine Eingaben verloren gehen.',
     open: address => `Wenn du ${address} öffnest, können deine Eingaben auf dieser Seite verloren gehen.`,
     reload: 'Wenn du neu lädst, können deine Eingaben auf dieser Seite verloren gehen.'
   },
   leaveConfirm: 'Verlassen',
   leaveGone: 'Die Seite, zu der du wolltest, ist nicht mehr im Verlauf dieses Tabs. Du bist noch auf derselben Seite.',
+  printPart: 'Diese Seite druckt nur einen Teil von sich, das kann Hermes nicht. Öffne sie zum Drucken in deinem Browser.',
+  printFailed: 'Diese Seite konnte nicht gedruckt werden',
   leaveStay: 'Bleiben',
   permissionAsk: {
     camera: 'Diese Website möchte deine Kamera verwenden.',
@@ -77,6 +83,8 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   resetZoom: (percent: number) => `Zoom zurücksetzen (${percent} %)`,
   goBack: 'Zurück',
   goForward: 'Vor',
+  expand: 'Arbeitsbereich ausfüllen',
+  restoreSize: 'Größe wiederherstellen',
   reload: 'Seite neu laden',
   address: 'Adresse',
   addressPlaceholder: 'Suchen oder Adresse eingeben',

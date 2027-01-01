@@ -253,11 +253,16 @@ def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, An
         raise RoomMembershipPeerError("A Bot from another gateway cannot be removed from this room yet.")
     added = {key: member for key, member in proposed.items() if key not in retained}
     added_handles = {member["handle"].casefold(): member["member_id"] for member in added.values()}
+    newest: set[str] = set()
     for old in chain(previous, *former_rosters) if added else ():
         owner = added_handles.get(old["handle"].casefold())
         if owner is not None and owner != old["member_id"]:
             raise RoomMembershipIdentityError("A former member's handle cannot be reused for a different Bot.")
-        if (member := added.get(old["member_id"].casefold())) is not None and (
+        # Rosters come newest first: an older one may name the seat's profile from before its rename.
+        if (key := old["member_id"].casefold()) in newest:
+            continue
+        newest.add(key)
+        if (member := added.get(key)) is not None and (
                 old["member_id"] != member["member_id"] or old["profile"] != member["profile"]
                 or (old.get("target") and old["target"] != member.get("target")) or old["handle"] != member["handle"]):
             raise RoomMembershipIdentityError("A former member's identity cannot be reused for a different Bot.")

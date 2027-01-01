@@ -97,6 +97,17 @@ def test_driven_tab_whose_form_has_not_rendered_is_still_the_only_candidate(supe
     assert cdp.attached == ["T-own"]  # no fall-through to a same-origin tab whose form did render
 
 
+def test_inspecting_an_unrelated_page_keeps_the_exec_tab(supervisor):
+    """browser_cdp inspecting another tab records that page (``has_driven_page``) with ``by_exec=False``:
+    it must not become the tab every later fill focuses — browser_exec's tab still wins when it is on the
+    origin, and only a tab browser_exec actually drove displaces it."""
+    sup, cdp = supervisor
+    sup.set_driven_target("T-own")  # browser_exec COMPLETED on this tab
+    sup.set_driven_target("T-stale", by_exec=False)  # browser_cdp then inspected a different page
+    assert sup.focus_page(_ORIGIN, accept="!!document.querySelector('input[type=password]')")["ok"] is True
+    assert cdp.attached == ["T-own"]
+
+
 def test_driven_tab_elsewhere_falls_back_to_the_origin_walk(supervisor):
     sup, cdp = supervisor
     sup.set_driven_target("T-closed-or-on-another-site")
@@ -118,6 +129,270 @@ def test_the_driven_tab_wins_across_every_saved_origin_of_the_item(supervisor):
     sup.set_driven_target("T-own")
     meta = SimpleNamespace(id="h", kind="login", origin="https://first.example",
                            allowed_origins=("https://first.example", _ORIGIN))
+    with patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup):
+        page = browser_vault_tool._bound_page_origin("t", meta, "login")
+    assert (page.origin, page.session) == (_ORIGIN, "S-T-own")
+    assert cdp.attached == ["T-own"]
+
+
+def test_idle_time_starts_when_browser_exec_records_its_tab(monkeypatch):
+    """browser_exec attaches at launch, can run long, then records the tab it drove
+    (``set_driven_target``): the idle clock must restart at that record. The sweep 60 s later keeps the
+    tab; once the recorded moment itself is idle past the timeout, the supervisor is reaped."""
+    from browser import session as bs
+    from browser import session_lifecycle as lifecycle
+    from browser.supervisor import CDPSupervisor, SUPERVISOR_REGISTRY
+
+    class _Clock:
+        now = 0.0
+
+        def time(self) -> float:
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    # Isolate the process-global tracking the fake clock is relative to.
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    sup = CDPSupervisor(task_id="drive-task", cdp_url="http://127.0.0.1:1")
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"drive-task": sup})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+
+    lifecycle.update_session_activity("drive-task")  # t=0: browser_exec attaches (get_or_start)
+    clock.now = 90.0
+    sup.set_driven_target("T-own")  # browser_exec completes at t=90
+    assert bs._session_last_activity["drive-task"] == 90.0
+    bs._session_owner_homes.pop("drive-task", None)  # the sweep must not re-enter a profile scope
+
+    clock.now = 150.0  # 60 s after the record: still in use
+    lifecycle.cleanup_inactive_sessions()
+    assert SUPERVISOR_REGISTRY.get("drive-task") is sup
+    assert lifecycle._supervisor_driven_target("drive-task", {}) == "T-own"
+    assert bs._session_last_activity["drive-task"] == 90.0
+
+    clock.now = 300.0  # 210 s after the recorded tab: genuinely idle now
+    lifecycle.cleanup_inactive_sessions()
+    assert SUPERVISOR_REGISTRY.get("drive-task") is None
+    assert "drive-task" not in bs._session_last_activity
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_long_browser_exec_keeps_its_supervisor_until_the_tab_is_recorded(monkeypatch):
+    """A 150 s browser_exec call outlives the idle timeout: the pin around the command and the driven-tab
+    record keeps the supervisor out of the janitor, and idle expiry resumes from the release."""
+    from types import SimpleNamespace
+
+    import tools.browser_use_cli as bu_cli
+    from browser import session as bs
+    from browser import session_lifecycle as lifecycle
+    from browser import supervisor as browser_supervisor
+
+    class _Clock:
+        now = 1_000.0
+
+        def time(self) -> float:
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {"t": 1_000.0})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    recorded: list = []
+    stopped: list = []
+    during: dict[str, bool] = {}
+
+    class _Sup:
+        def set_driven_target(self, target_id):
+            recorded.append(target_id)
+
+    class _Registry:
+        def __init__(self):
+            self.sups = {"t": _Sup()}
+
+        def get_or_start(self, task_id, cdp_url, **kw):
+            return self.sups.setdefault(task_id, _Sup())
+
+        def get(self, task_id, **kw):
+            return self.sups.get(task_id)
+
+        def stop(self, task_id):
+            stopped.append(task_id)
+            self.sups.pop(task_id, None)
+
+    registry = _Registry()
+    monkeypatch.setattr(browser_supervisor, "SUPERVISOR_REGISTRY", registry)
+    monkeypatch.setattr(bs, "get_session_info",
+                        lambda key: {"cdp_url": "ws://127.0.0.1:47000/devtools/browser/x", "features": {"local": True}})
+    monkeypatch.setattr(bu_cli, "harness_current_target", lambda env: "T-own")
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: ["/bin/true"])
+
+    def run_cli(cmd, code, env, timeout):
+        clock.now += 150  # the browser-use call outlives the idle timeout
+        lifecycle.cleanup_inactive_sessions()
+        during["alive"] = "t" in registry.sups
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", run_cli)
+
+    result = json.loads(bu_cli.browser_exec("print(1)", task_id="t"))
+    assert result["success"] is True, result
+    assert during["alive"] is True and recorded == ["T-own"]
+    assert bs._session_last_activity["t"] == 1_150.0
+    bs._session_owner_homes.pop("t", None)  # the sweeps must not re-enter a profile scope
+    clock.now += 60
+    lifecycle.cleanup_inactive_sessions()
+    assert stopped == [] and "t" in registry.sups
+    clock.now += 61
+    lifecycle.cleanup_inactive_sessions()
+    assert stopped == ["t"]
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_named_session_call_pins_its_own_session_key(monkeypatch):
+    """A named session's record lives under ``bu-named-<name>``, which ``owner_task_id`` cannot map to the
+    task: the call pins that key too, so a 150 s sweep keeps it alive and its clock refreshes on exit."""
+    from types import SimpleNamespace
+
+    import tools.browser_use_cli as bu_cli
+    from browser import session as bs
+    from browser import session_lifecycle as lifecycle
+    from browser import supervisor as browser_supervisor
+
+    class _Clock:
+        now = 1_000.0
+
+        def time(self) -> float:
+            return self.now
+
+    named_key = bu_cli._backend_cache_key("t", "demo")
+    clock = _Clock()
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {named_key: 1_000.0, "t": 1_000.0})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    recorded: list = []
+    stopped: list = []
+    during: dict[str, bool] = {}
+
+    class _Sup:
+        def set_driven_target(self, target_id):
+            recorded.append(target_id)
+
+    class _Registry:
+        def __init__(self):
+            self.sups = {named_key: _Sup(), "t": _Sup()}
+
+        def get_or_start(self, task_id, cdp_url, **kw):
+            return self.sups.setdefault(task_id, _Sup())
+
+        def get(self, task_id, **kw):
+            return self.sups.get(task_id)
+
+        def stop(self, task_id):
+            stopped.append(task_id)
+            self.sups.pop(task_id, None)
+
+    registry = _Registry()
+    monkeypatch.setattr(browser_supervisor, "SUPERVISOR_REGISTRY", registry)
+    monkeypatch.setattr(bs, "get_session_info",
+                        lambda key: {"cdp_url": "ws://127.0.0.1:47000/devtools/browser/x", "features": {"local": True}})
+    monkeypatch.setattr(bu_cli, "harness_current_target", lambda env: "T-own")
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: ["/bin/true"])
+
+    def run_cli(cmd, code, env, timeout):
+        clock.now += 150  # the named-session call outlives the idle timeout
+        lifecycle.cleanup_inactive_sessions()
+        during["pinned"] = named_key in bs._pinned_activity_tasks
+        during["alive"] = named_key in registry.sups
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", run_cli)
+
+    result = json.loads(bu_cli.browser_exec("print(1)", session="demo", task_id="t"))
+    assert result["success"] is True, result
+    assert during == {"pinned": True, "alive": True}, during
+    assert recorded == ["T-own"]
+    assert bs._session_last_activity[named_key] == 1_150.0
+    assert bs._session_last_activity["t"] == 1_150.0
+    bs._session_owner_homes.clear()  # the sweeps must not re-enter a profile scope
+    clock.now += 60
+    lifecycle.cleanup_inactive_sessions()
+    assert stopped == [] and named_key in registry.sups
+    clock.now += 61  # 121 s after the release: genuinely idle
+    lifecycle.cleanup_inactive_sessions()
+    assert sorted(stopped) == sorted([named_key, "t"])
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_worker_target_keeps_the_page_browser_exec_recorded(supervisor, monkeypatch):
+    """Inspecting a worker target is not driving a tab: the page browser_exec recorded stays the driven
+    target, and a later vault fill still focuses it."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from browser import session_cdp
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    from tools import browser_cdp_tool, browser_vault_tool
+
+    sup, cdp = supervisor
+    cdp.tabs = [*cdp.tabs, {"targetId": "W-1", "type": "worker", "url": "https://acme.test/sw.js"}]
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"t": sup})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+    monkeypatch.setattr(session_cdp, "get_cdp_override", lambda: cdp.url)
+    monkeypatch.setattr(session_cdp, "ensure_cdp_supervisor", lambda task_id: None)
+    sup.set_driven_target("T-own")  # browser_exec recorded the login tab
+
+    out = json.loads(browser_cdp_tool.browser_cdp(method="Runtime.evaluate", params={"expression": "1"},
+                                                  target_id="W-1", task_id="t"))
+    assert out["success"] is True, out
+    assert sup._driven_target_id == "T-own"
+
+    cdp.attached.clear()
+    meta = SimpleNamespace(id="h", kind="login", origin=_ORIGIN, allowed_origins=(_ORIGIN,))
+    with patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup):
+        page = browser_vault_tool._bound_page_origin("t", meta, "login")
+    assert (page.origin, page.session) == (_ORIGIN, "S-T-own")
+    assert cdp.attached == ["T-own"]
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_targeted_browser_cdp_call_sets_the_tab_a_later_vault_fill_focuses(supervisor, monkeypatch):
+    """browser_cdp(target_id=...) drove that tab: it is recorded as the task's page, so a vault fill
+    focuses it instead of the first same-origin tab."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from browser import session_cdp
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    from tools import browser_cdp_tool, browser_vault_tool
+
+    sup, cdp = supervisor
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"t": sup})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+    monkeypatch.setattr(session_cdp, "get_cdp_override", lambda: cdp.url)
+    monkeypatch.setattr(session_cdp, "ensure_cdp_supervisor", lambda task_id: None)
+
+    out = json.loads(browser_cdp_tool.browser_cdp(method="Runtime.evaluate", params={"expression": "1"},
+                                                  target_id="T-own", task_id="t"))
+    assert out["success"] is True, out
+    assert sup._driven_target_id == "T-own" and sup.has_driven_page is True
+
+    cdp.attached.clear()
+    meta = SimpleNamespace(id="h", kind="login", origin=_ORIGIN, allowed_origins=(_ORIGIN,))
     with patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup):
         page = browser_vault_tool._bound_page_origin("t", meta, "login")
     assert (page.origin, page.session) == (_ORIGIN, "S-T-own")
@@ -250,3 +525,34 @@ def test_a_call_the_bot_desktop_fence_refuses_leaves_the_driven_tab_alone(tmp_pa
 
     assert json.loads(bu_cli.browser_exec("print(1)", task_id="t"))["code"] == "human_has_control"
     assert recorded == []  # the refused call never ran, so the supervisor keeps the tab it had
+
+
+def test_turn_cleanup_keeps_the_driven_override_tab_until_idle(monkeypatch):
+    """A standalone browser.cdp_url supervisor (no session record) holds the tab browser_exec drove, so
+    per-turn cleanup defers it to the idle reaper; an explicit cleanup_browser still stops it (#179925)."""
+    from types import SimpleNamespace
+
+    from agent import chat_completion_helpers as helpers
+    from browser import session as bs
+    from browser import session_lifecycle as lifecycle
+    from browser.supervisor import SUPERVISOR_REGISTRY
+
+    bs._active_sessions.pop("task-driven", None)
+    stopped, touched, started = [], [], []
+    sup = SimpleNamespace(_driven_target_id="T-own",
+                          snapshot=lambda: SimpleNamespace(pending_dialogs=()))
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "get", lambda task_id: sup)
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "stop", stopped.append)
+    monkeypatch.setattr(lifecycle, "update_session_activity", touched.append)
+    monkeypatch.setattr(lifecycle, "start_cleanup_thread", lambda: started.append(True))
+    monkeypatch.setattr(helpers, "cleanup_browser", lambda task_id: stopped.append(task_id))
+    monkeypatch.setattr(helpers, "is_persistent_env", lambda task_id: True)  # the VM half is not under test
+    monkeypatch.setattr("browser.session_cloud.is_headed_mode", lambda: False)
+
+    helpers.cleanup_task_resources(SimpleNamespace(verbose_logging=False), "task-driven")
+
+    assert stopped == []  # the driven tab survives the turn ...
+    assert touched == ["task-driven"] and started  # ... and the idle reaper now owns it
+
+    lifecycle.cleanup_browser("task-driven")  # an explicit teardown still stops it
+    assert stopped == ["task-driven"]

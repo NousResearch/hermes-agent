@@ -101,8 +101,8 @@ def saved_catalog_lists(provider: str, model: str, api_key: str, base_url: Optio
     entry = _m._load_provider_models_cache().get(provider)
     if not isinstance(entry, dict) or not _cache_entry_valid(entry, entry.get("fp") or ""):
         return False
-    if entry.get("fallback") or model not in entry["models"]:
-        return False
+    if entry.get("fallback") or model not in entry["models"] or model.lower() in (entry.get("manifest_only") or ()):
+        return False  # a row only the remote manifest supplied is an offer, not this account's listing
     if route := entry.get("route"):
         return route == _catalog_route(api_key, base_url or "")
     # These logins have a fingerprint of their own that a token refresh does not change.

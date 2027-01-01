@@ -2,6 +2,7 @@ import { atom, computed, type ReadableAtom, type WritableAtom } from 'nanostores
 
 import { togglePaneReveal } from '@/components/pane-shell'
 import { allPaneIds, type GroupNode } from '@/components/pane-shell/tree/model'
+import { sideStays } from '@/components/pane-shell/tree/own-column'
 import { showsInSheet } from '@/components/pane-shell/tree/shows-in-sheet'
 import {
   $collapsedTreeSides,
@@ -672,6 +673,13 @@ export function layoutHasLeftSide(): boolean {
   return leftSideGroup() !== null || layoutHasRootSide('left')
 }
 
+// Files' side opens and folds with it, unless the side stays for what else the chat shows there.
+function followFiles(open: boolean) {
+  if (open || !sideStays(fileBrowserSide())) {
+    setTreeSideCollapsed(fileBrowserSide(), !open)
+  }
+}
+
 export function toggleFileBrowserOpen() {
   if (revealNarrowPane(FILE_BROWSER_PANE_ID, 'toggle')) {
     return
@@ -679,13 +687,13 @@ export function toggleFileBrowserOpen() {
 
   const open = restoreMinimizedTreeSide(fileBrowserSide()) || !$fileBrowserOpen.get()
   $fileBrowserOpen.set(open)
-  setTreeSideCollapsed(fileBrowserSide(), !open)
+  followFiles(open)
   trackArea('file_pane', open)
 }
 
 export function setFileBrowserOpen(open: boolean) {
   $fileBrowserOpen.set(open)
-  setTreeSideCollapsed(fileBrowserSide(), !open)
+  followFiles(open)
 
   // The tree knows the pane as 'files'; FILE_BROWSER_PANE_ID keys its size.
   if (open && !showsInSheet('files')) {

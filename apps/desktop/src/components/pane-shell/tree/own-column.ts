@@ -9,6 +9,15 @@ export function provideSpotOwner(answer: (paneId: string) => SpotOwner): void {
   ownerOf = answer
 }
 
+let staysOpen = (_side: 'left' | 'right'): boolean => false
+
+/** Whether `side` stays open as Files closes, for what else the chat shows there. Not in classic: the side is Files' own. */
+export function provideSideStays(answer: (side: 'left' | 'right') => boolean): void {
+  staysOpen = answer
+}
+
+export const sideStays = (side: 'left' | 'right'): boolean => staysOpen(side)
+
 /** Which side of the main surfaces the column holding `paneId` stands on; null among them, for a pane in
  *  no column, and for a right-hand column of the user's own. */
 export function sideOfColumn(

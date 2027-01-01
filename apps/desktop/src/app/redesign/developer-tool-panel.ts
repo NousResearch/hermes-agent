@@ -45,21 +45,20 @@ import {
   revealTreePane,
   setTreePaneHidden,
   setTreeSideCollapsed,
-  type TreeSide,
   treeSideOfPane
 } from '@/components/pane-shell/tree/store'
-import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import { $routeCollapsedPanes, toggledSet } from '@/components/pane-shell/tree/store-route-collapse'
 import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 import { contributionById, registry } from '@/contrib/registry'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { asPanelRestore } from '@/store/desktop-metrics-areas'
 import { $interfaceMode, modeLayout } from '@/store/interface-mode'
-import { $rightRailActiveTabId } from '@/store/layout'
+import { $rightRailActiveTabId, fileBrowserSide } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $activeOverviewContribution } from '@/store/overview-contributions'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $paneStates, onPaneWidthReset, setPaneWidthOverride } from '@/store/panes'
-import { $previewTabs, $visiblePreviewTabs, browserTabFor } from '@/store/preview'
+import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $focusedStoredSessionId, $lastApprovalContentPane } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
@@ -84,11 +83,12 @@ export const DEVELOPER_TOOL_PANEL_WIDTH = `var(${WIDTH_PROPERTY}, var(--portal-t
 // Browser tabs and tool-panel plugin panes (such as Bot Screen, HADESK-194) join the same panel.
 const BUILT_IN_TOOLS = [OVERVIEW_PANE_ID, ...TOOLS]
 
+const isPage = (paneId: string) => paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`)
+const isPluginTab = (paneId: string) => !BUILT_IN_TOOLS.includes(paneId) && !isPage(paneId)
+
 // The chat's overview, items, browser tabs, and tool-panel plugin panes share one side panel.
 export const isTool = (paneId: string) =>
-  BUILT_IN_TOOLS.includes(paneId) ||
-  paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`) ||
-  isRegisteredToolPanelPane(paneId)
+  BUILT_IN_TOOLS.includes(paneId) || isPage(paneId) || isRegisteredToolPanelPane(paneId)
 
 /** True when a layout zone is the consolidated right-hand side panel (never workspace or sessions). */
 export const isSidePanelZone = (panes: readonly string[]) =>
@@ -560,7 +560,8 @@ export function hideDeveloperToolPanel(paneId: string): boolean {
     activateTreePane(panel.id, front)
   }
 
-  for (const id of panel.panes) {
+  // Files last: closing, it folds the side when none of the chat's other tabs is left there.
+  for (const id of [...panel.panes].sort((a, b) => Number(a === 'files') - Number(b === 'files'))) {
     hideTool(id)
   }
 
@@ -573,36 +574,12 @@ function hideTool(id: string): void {
   if (BUILT_IN_TOOLS.includes(id) && $panesWithCloser.get().has(id)) {
     closeTreePane(id)
   } else if (!$hiddenTreePanes.get().has(id)) {
-    if (!isTool(id)) {
+    if (isPluginTab(id)) {
       stowed.add(id)
     }
 
     setTreePaneHidden(id, true)
   }
-}
-
-/** The Browser page the user pinned beside every chat, when it is on screen in the sidebar: a tab of the panel
- *  (`inPanel`), or stacked above or below it. `side` is null where the column never folds, as between two
- *  main surfaces. */
-export function pinnedSidebarPage(): { inPanel: boolean; side: null | TreeSide } | null {
-  const tree = panelDocked() ? $layoutTree.get() : null
-  const side = treeSideOfPane(OVERVIEW_PANE_ID)
-
-  if (!tree || (side && $collapsedTreeSides.get().has(side))) {
-    return null
-  }
-
-  const panel = findGroupOfPane(tree, OVERVIEW_PANE_ID)
-
-  const pages = $previewTabs
-    .get()
-    .filter(tab => tab.pinned)
-    .map(tab => `${PREVIEW_TILE_PREFIX}:${tab.id}`)
-    .filter(id => !$hiddenTreePanes.get().has(id))
-
-  const inPanel = pages.some(id => panel?.panes.includes(id))
-
-  return inPanel || (side && pages.some(id => treeSideOfPane(id) === side)) ? { inPanel, side } : null
 }
 
 // On screen: visible, or the tab a zone paints in place of an active tab that can't show (hidden, as
@@ -628,25 +605,25 @@ function painted(id: string, displayed?: Map<GroupNode, string>): boolean {
   return front === id
 }
 
-// The side on screen: everything in the sidebar's column, built-in tools inside the chat row, and every
-// tab of the side panel. Dedicated bottom-band tools (Terminal deck, Quad), tools the user docked elsewhere and
+// The side: everything in the sidebar's column, built-in tools inside the chat row, and every tab of the
+// side panel. Dedicated bottom-band tools (Terminal deck, Quad), tools the user docked elsewhere and
 // user-tiled Browser zones own themselves.
-const shownTools = (): string[] => {
-  const tree = $layoutTree.get()
-
-  if (!tree) {
-    return []
-  }
-
+const sideTabs = (tree: LayoutNode): string[] => {
   const panel = toolPanel(tree)
-  const displayed = new Map<GroupNode, string>()
 
   return allPaneIds(tree).filter(id => {
     const owner = spotOwner(tree, id)
-    const inSide = owner === 'sidebar' || (!owner && (BUILT_IN_TOOLS.includes(id) || panel?.panes.includes(id)))
 
-    return inSide && painted(id, displayed)
+    return owner === 'sidebar' || (!owner && (BUILT_IN_TOOLS.includes(id) || panel?.panes.includes(id)))
   })
+}
+
+// What of it is on screen.
+const shownTools = (): string[] => {
+  const tree = $layoutTree.get()
+  const displayed = new Map<GroupNode, string>()
+
+  return tree ? sideTabs(tree).filter(id => painted(id, displayed)) : []
 }
 
 /** Whether a tool is on screen beside the chat: what the band's right sidebar button says and flips
@@ -721,6 +698,79 @@ export function hiddenByPanelToggle(paneId: string): boolean {
   const hidden = hiddenByToggle.get($focusedStoredSessionId.get())
 
   return $portalShell.get() && Boolean(hidden?.tools.includes(paneId))
+}
+
+// The tabs of the chat on screen: its open tools, which the caller names (their stores still say the last chat's while
+// the chat changes), and the pages it shows, its own and pinned ones.
+function tabsOfChat(tools: readonly string[]): string[] {
+  const pages = $visiblePreviewTabs.get().map(tab => `${PREVIEW_TILE_PREFIX}:${tab.id}`)
+
+  return [...tools, ...pages.filter(id => !hiddenByPanelToggle(id) && !$hiddenTreePanes.get().has(id))]
+}
+
+// A plugin's own column on the panel's side, on screen: folding the side would take it along.
+function ownColumnBeside(tree: LayoutNode): boolean {
+  const tabs = sideTabs(tree)
+
+  return allPaneIds(tree).some(
+    id => !tabs.includes(id) && treeSideOfPane(id) === fileBrowserSide() && isPaneVisible(id)
+  )
+}
+
+/** Whether the side stays open as Files closes, in a chat with these tools open: for its other tabs there, or a
+ *  plugin's own column. */
+export function sideOutlivesFiles(tools: readonly string[]): boolean {
+  const tree = $layoutTree.get()
+  const open = tabsOfChat(tools)
+
+  return Boolean(tree && (sideTabs(tree).some(id => id !== 'files' && open.includes(id)) || ownColumnBeside(tree)))
+}
+
+/** Call before Terminal closes for the chat coming on screen. Closing in front, Terminal opens Overview, and that chat
+ *  would get it; behind Overview it just closes. The same with a page in front: as it leaves with its chat, Terminal
+ *  comes forward. */
+export function frontOverviewForTerminal(): void {
+  const tree = $layoutTree.get()
+  const panel = tree && toolPanel(tree)
+  const front = panel?.active ?? ''
+
+  if ((front === 'terminal' || isPage(front)) && toolOpenState('terminal') && panel?.panes.includes('terminal')) {
+    activateTreePane(panel.id, OVERVIEW_PANE_ID)
+  }
+}
+
+/** Fold or unfold the side for the chat coming on screen, which has these tools open. The window has one fold and
+ *  every chat its own tabs, so the fold is as the last chat left it. A page of the new chat that is not in the tree
+ *  yet docks after this, and opens the side as it comes to the front. */
+export function showSideOfChat(tools: readonly string[]): void {
+  const tree = $layoutTree.get()
+  const panel = tree && toolPanel(tree)
+
+  if (!panel) {
+    return
+  }
+
+  const open = tabsOfChat(tools)
+  const tabs = sideTabs(tree)
+  const holds = tabs.some(id => open.includes(id))
+  const side = fileBrowserSide()
+
+  if (panelDocked()) {
+    // A plugin's tab alone keeps neither the side on screen, nor the panel above or below a pinned page.
+    const panelInUse = tools.length > 0 || panel.panes.some(id => open.includes(id))
+    const unused = holds ? (panelInUse ? [] : panel.panes) : tabs
+    unused.filter(isPluginTab).forEach(hideTool)
+  }
+
+  // Fold only a side the panel has to itself: no sessions, chat or plugin's own column there.
+  if (holds || (treeSideOfPane(OVERVIEW_PANE_ID) === side && !ownColumnBeside(tree))) {
+    const folded = toggledSet($collapsedTreeSides.get(), side, !holds)
+
+    // Not `setTreeSideCollapsed`: opening a side there also brings back every tab the user closed on it.
+    if (folded) {
+      $collapsedTreeSides.set(folded)
+    }
+  }
 }
 
 // Chats whose side panel had no tool on screen when a Browser page opened it: closing the page puts that
@@ -892,8 +942,10 @@ function hideSidePanel(shown: string[]): void {
 
   // Saved with the layout, so the side is still hidden after a restart. Files' closer folds it only from here.
   // Not while another column on that side is still on screen.
-  if (tree && !allPaneIds(tree).some(id => treeSideOfPane(id) === 'right' && isPaneVisible(id))) {
-    setTreeSideCollapsed('right', true)
+  const side = fileBrowserSide()
+
+  if (tree && !allPaneIds(tree).some(id => treeSideOfPane(id) === side && isPaneVisible(id))) {
+    setTreeSideCollapsed(side, true)
   }
 }
 

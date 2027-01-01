@@ -1,7 +1,12 @@
 import { computed } from 'nanostores'
 
 import { allPaneIds } from '@/components/pane-shell/tree/model'
-import { $layoutTree, bindTreeSideVisibility, mirrorLayoutTree } from '@/components/pane-shell/tree/store'
+import {
+  $collapsedTreeSides,
+  $layoutTree,
+  bindTreeSideVisibility,
+  mirrorLayoutTree
+} from '@/components/pane-shell/tree/store'
 import { watchStrandedStripTabs } from '@/components/pane-shell/tree/stranded-strip-tabs'
 import { modeLayout } from '@/store/interface-mode'
 import { $fileBrowserOpen, $panesFlipped, $sidebarOpen, setFileBrowserOpen, setSidebarOpen } from '@/store/layout'
@@ -37,6 +42,8 @@ export function bindLayoutSides() {
     // Restoration replaces the tree; a transient mismatch is not a flip gesture.
     if (!modeLayout.restoring && current !== null && current !== flipped) {
       mirrorLayoutTree()
+      // A folded column stays folded on its new side.
+      $collapsedTreeSides.set(new Set([...$collapsedTreeSides.get()].map(side => (side === 'left' ? 'right' : 'left'))))
     }
   })
 

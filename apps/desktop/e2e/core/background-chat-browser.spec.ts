@@ -180,6 +180,10 @@ test('a chat tab clicks through its own page, in front and after the user moves 
     await page.keyboard.type(' keyboard')
     await expect(draft).toContainText('still my keyboard')
     await expect(page.locator('[data-tree-tab^="preview"]').filter({ visible: true })).toHaveCount(0)
+
+    // Its own chat still shows it.
+    await tab(page, U(2)).click()
+    await expect(page.locator('webview').filter({ visible: true })).toHaveCount(1)
   })
 })
 

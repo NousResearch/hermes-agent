@@ -672,6 +672,32 @@ class TestIdleParkedGoalWake:
         assert _goal_state().status == "active"  # untouched until the turn settles
 
     @pytest.mark.asyncio
+    async def test_exhausted_wait_defers_notice_until_sender_is_allowed(self, wait_env, monkeypatch):
+        """The pause an exhausted wait owes is a message into the chat: a sender whose access went away
+        while the goal was parked must be told nothing, and the due wait stays for the tick that can."""
+        runner, adapter = _wait_runner()
+        self._park_exhausted(budget=2, used=2)
+        _admissions(monkeypatch)
+        allowed = runner._authorize_source_prepared
+
+        async def revoked(_source, _check=None):
+            return False
+
+        runner._authorize_source_prepared = revoked
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        state = _goal_state()
+        assert adapter.sent == []  # nothing reached a chat this sender may no longer write to
+        assert state.status == "active" and state.waiting_until  # the due wake is left to retry
+
+        runner._authorize_source_prepared = allowed
+        await GatewayRunner._parked_goal_wakeup(runner, None, set())
+
+        state = _goal_state()
+        assert state.status == "paused"
+        assert adapter.sent and "turns used" in adapter.sent[-1]
+
+    @pytest.mark.asyncio
     async def test_a_parked_goal_with_budget_left_still_wakes(self, wait_env, monkeypatch):
         runner, _adapter = _wait_runner()
         self._park_exhausted(budget=3, used=2)

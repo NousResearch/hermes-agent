@@ -145,8 +145,6 @@ class GoalWakeupCoordinator:
                 logger.debug("goal wakeup: no adapter for platform %r (session %s, profile %s)",
                              getattr(source.platform, "value", source.platform), sid, profile)
             return True
-        if self._wake_busy(session_key, adapter):
-            return True  # a turn is in flight: its own post-turn judgment picks the goal up
         from agent.estop import check_paused
 
         # The wake's turn bypasses the inbound estop gate; leaving the barrier set keeps it parked.
@@ -154,6 +152,8 @@ class GoalWakeupCoordinator:
             return True
         # A restarted gateway's egress routing is cold: warm it like every other revived wake.
         self._runner._prime_revived_route(adapter, source)
+        if not await self._goal_wake_eligible(source, adapter, session_key, sid):
+            return True  # a turn owns the boundary, or the sender lost access: nothing observable yet
         if state.max_turns > 0 and state.turns_used >= state.max_turns:
             # Past every gate the wake would have run under (adapter, idle, estop, route): the wait lifted
             # with every turn spent, so pause for the budget instead of queueing a continuation.
@@ -171,6 +171,18 @@ class GoalWakeupCoordinator:
         await self._runner._run_in_executor_with_context(
             self._settle_goal_wait, sid, waited)
         return False
+
+    async def _goal_wake_eligible(self, source, adapter, session_key: str | None, sid: str) -> bool:
+        """Whether this wake may be delivered at all: its revived sender is still admitted and no turn
+        holds the idle boundary. Checked BEFORE anything observable (the exhaustion notice included), so
+        neither a lost sender nor a running turn reads a message this gateway would not have run."""
+        # The revived sender is authorized before BOTH wake paths: an authority admission borrows the
+        # route's credentials, and the fallback builds a turn, so neither may run for someone who lost
+        # access while the wait was parked. A local route's own viewers are the authorized surface already.
+        if source.platform != Platform.LOCAL and not await self._runner._authorize_source_prepared(
+                source, lambda: self._runner._revived_sender_authorized(source, "goal", sid)):  # ty: ignore[missing-attribute]
+            return False
+        return not self._wake_busy(session_key, adapter)
 
     def _wake_busy(self, session_key: str | None, adapter) -> bool:
         """Whether a turn (queued or running) already owns this chat's idle boundary."""
@@ -216,17 +228,8 @@ class GoalWakeupCoordinator:
         Under a session authority it is admitted into that route's FIFO, exactly as a /loop tick or a
         heartbeat is: an idle scan runs outside any turn's admission, so the adapter's FIFO slot alone never
         wakes the chat. With no authority serving the route (or none that can borrow provenance) the adapter
-        starts the turn itself, after the revived sender's authorization is re-checked."""
+        starts the turn itself; both gates were cleared by the caller (``_goal_wake_eligible``)."""
         from gateway.session_automation import GOAL_WAKE, admit_route_wake, goal_wake_round
-
-        # The revived sender is authorized before BOTH paths: an authority admission borrows the route's
-        # credentials, and the fallback builds a turn, so neither may run for someone who lost access
-        # while the wait was parked. A local route's own viewers are the authorized surface already.
-        if source.platform != Platform.LOCAL and not await self._runner._authorize_source_prepared(
-                source, lambda: self._runner._revived_sender_authorized(source, "goal", sid)):  # ty: ignore[missing-attribute]
-            return False
-        if self._wake_busy(session_key, adapter):
-            return False  # a turn started meanwhile: its own post-turn judgment owns the boundary
 
         round_key = goal_round_key(state)
 

@@ -294,12 +294,31 @@ class CommandDispatchParams(Params):
     profile: str | None = None
 
 
+class ReplyStyle(WireEnum):
+    """How a run of a command's answer is set. ``link``: the text is an address of Hermes' own."""
+
+    strong = "strong"
+    em = "em"
+    code = "code"
+    link = "link"
+
+
+class ReplySegment(Result):
+    """One run of a command's answer without its Markdown marks; no ``style`` is plain text. Text a
+    person or a plugin wrote (a chat title, a personality name) arrives verbatim, whatever marks it holds."""
+
+    text: str
+    style: ReplyStyle | None = None
+
+
 class CommandDispatchResult(Result):
     """One structured directive: ``exec``/``plugin`` carry ``output``; ``alias`` a ``target``;
     ``send``/``prefill``/``skill`` a ``message`` (UIs render ``display``, never ``message``)."""
 
     type: DispatchType
     output: str | None = None
+    # ``output`` as styled runs, for the answers whose formatting a client draws.
+    segments: list[ReplySegment] | None = None
     target: str | None = None
     message: str | None = None
     notice: str | None = None
@@ -320,7 +339,7 @@ class SlashExecParams(Params):
     # Opaque viewer token echoed as ``owner`` on the clarify requests the command's ``ctx.ask_choice`` sends.
     ask_owner: str | None = None
     # Shared owner only (``slash-exec-attachments-v1``): image/audio/video uploads for a command whose
-    # agent runs inside slash.exec (``/review``), in ``prompt.submit``'s shape, captured immutably at
+    # agent runs inside slash.exec (``/review``) or that keeps them (``/loop``), in ``prompt.submit``'s shape, captured immutably at
     # admission. Any other command, or what prompt.submit would refuse, is ``invalid_params``; never
     # the staged queue. Non-media files ride ``command`` as ``@file:`` refs.
     attachments: list[SideAttachment] | None = None
@@ -331,6 +350,8 @@ class SlashExecResult(Result):
     ``command.dispatch`` — that method's directive fields with ``type`` set."""
 
     output: str | None = None
+    # ``output`` as styled runs, for the answers whose formatting a client draws.
+    segments: list[ReplySegment] | None = None
     warning: str | None = None
     type: DispatchType | None = None
     target: str | None = None

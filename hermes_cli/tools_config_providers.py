@@ -17,7 +17,8 @@ from hermes_cli.config import (
 from hermes_cli.nous_account import format_nous_portal_entitlement_message
 from hermes_cli.nous_subscription import MANAGED_FEATURE_COVERAGE_CATEGORY, NousSubscriptionFeatures
 from tools.image_generation_catalog import picker_model_id
-from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, fal_key_is_configured
+from tools.tool_backend_helpers import (
+    NOUS_MANAGED_PROVIDER, drop_overriding_gateway_flag, fal_key_is_configured)
 from speech.transcription.settings import STT_MODEL_CATALOG, STT_MODEL_CONFIG_KEY
 from utils import base_url_hostname, is_truthy_value
 
@@ -556,6 +557,9 @@ def _is_provider_active(provider: dict, config: dict, *, force_fresh: bool = Fal
 
     for marker, check in _ACTIVE_CHECKS:
         if _has_marker(provider, marker):
+            # Speech with a true legacy flag runs the managed row whatever engine tts.provider names.
+            if marker == "tts_provider" and is_truthy_value(cfg_get(config, "tts", "use_gateway")):
+                return False
             return check(provider, config)
     return False
 
@@ -716,7 +720,7 @@ def _select_into(config: dict, section: str, key: str, vendor, managed) -> dict:
 
     cfg = _cfg_section(config, section)
     cfg[key] = NOUS_MANAGED_PROVIDER if managed else vendor
-    cfg.pop("use_gateway", None)
+    drop_overriding_gateway_flag(cfg)
     return cfg
 
 
@@ -788,7 +792,7 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
         if bp or managed_feature:
             _select_into(config, "browser", "cloud_provider", bp, managed_feature)
         else:
-            config.setdefault("browser", {}).pop("use_gateway", None)
+            drop_overriding_gateway_flag(config.setdefault("browser", {}))
     # Local engine rows ("Local Browser" resets to auto, "Lightpanda" sets lightpanda).
     if provider.get("browser_engine"):
         config.setdefault("browser", {})["engine"] = provider["browser_engine"]
@@ -811,7 +815,7 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
         section = config.setdefault(managed_feature, {})
         if isinstance(section, dict):
             section["provider"] = NOUS_MANAGED_PROVIDER
-            section.pop("use_gateway", None)
+            drop_overriding_gateway_flag(section)
     elif not managed_feature:
         # Non-gateway pick — clear any stale legacy use_gateway key on the category. Resolve the category from
         # the row's own markers first (plugin-injected rows are NOT in TOOL_CATEGORIES' hardcoded lists), then
@@ -820,8 +824,7 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
         if not sections:
             sections = [cat_key for cat_key, cat in TOOL_CATEGORIES.items() if provider in cat.get("providers", [])][:1]
         for section_key in sections:
-            if isinstance(config.get(section_key), dict):
-                config[section_key].pop("use_gateway", None)
+            drop_overriding_gateway_flag(config.get(section_key))
 
 
 def apply_provider_selection(ts_key: str, provider_name: str, config: dict) -> dict:

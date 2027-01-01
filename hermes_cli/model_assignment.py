@@ -150,6 +150,8 @@ def validated_main_model_selection(
         trust_config=not (explicit_endpoint or saving_endpoint))
     if not result.success:
         raise ModelAssignmentRejected(result.error_message or "model switch rejected")
+    if is_bare_custom and result.target_provider == "custom:custom":
+        result = replace(result, target_provider="custom")  # a settings block keeps its address and key inline
     if is_bare_custom and base_url.strip():
         # The submitted endpoint IS the route this pick asked for; the credential step may have
         # re-resolved the bare target onto an env/config endpoint (CUSTOM_BASE_URL, a stale

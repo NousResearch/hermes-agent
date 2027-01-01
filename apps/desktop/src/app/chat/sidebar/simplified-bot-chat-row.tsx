@@ -196,7 +196,10 @@ export function SimplifiedBotChatRow({
             <AgentOrb className="portal-agent-avatar" connectionId={agent.connectionId} profile={agent.profile} />
           ))}
         <span className="portal-agent-text">
-          <OverflowTip label={appearance === 'hidden' ? undefined : agent.label}>
+          <OverflowTip
+            label={appearance === 'hidden' ? undefined : agent.label}
+            rowSelector="[data-slot='agent-heading']"
+          >
             <span className="portal-agent-name" id={nameId}>
               {agent.label}
             </span>

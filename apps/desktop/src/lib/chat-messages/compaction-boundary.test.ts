@@ -45,6 +45,25 @@ const olderPadding: SessionMessage[] = [
 ]
 
 describe('compaction_boundary hydration', () => {
+  it('retains hidden-summary grouping while rendering a standalone boundary without raw summary text', () => {
+    const messages = toChatMessages([
+      { role: 'user', id: 1, content: 'question' },
+      { role: 'assistant', id: 2, content: 'earlier answer' },
+      {
+        role: 'user',
+        id: 3,
+        display_kind: 'hidden',
+        display_metadata: { compaction_boundary: true },
+        content: '[CONTEXT COMPACTION — REFERENCE ONLY] hidden summary'
+      },
+      { role: 'assistant', id: 4, content: 'continued answer' }
+    ])
+
+    expect(messages.find(message => message.compactionBoundary)).toBeDefined()
+    expect(messages.at(-1)).toMatchObject({ afterHiddenPrompt: true, afterSummary: true })
+    expect(messages.map(chatMessageText).join(' ')).not.toContain('hidden summary')
+  })
+
   it('hydrates a hidden compaction boundary row from object or JSON-string metadata without raw handoff text', () => {
     for (const displayMetadata of [{ compaction_boundary: true }, JSON.stringify({ compaction_boundary: true })]) {
       const messages = toChatMessages([

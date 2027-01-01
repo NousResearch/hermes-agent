@@ -584,6 +584,7 @@ function systemRuntimeMessage(
         ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
         ...(message.processNotice ? { processNotice: true } : {}),
         ...(message.scheduledReport ? { scheduledReport: message.scheduledReport } : {}),
+        ...(message.slashSegments ? { slashSegments: message.slashSegments } : {}),
         ...pluginCardMeta(message),
         ...compactionBoundaryMeta(message),
         ...contentRefusedMeta(message),
@@ -608,6 +609,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   // established channel for per-message extras (attachmentRefs below).
   const reactionMeta = {
     ...(message.rowId !== undefined ? { rowId: message.rowId } : {}),
+    ...(message.reactionRowId !== undefined ? { reactionRowId: message.reactionRowId } : {}),
     ...(message.reactions?.length ? { reactions: message.reactions } : {})
   }
 

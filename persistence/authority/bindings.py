@@ -4,7 +4,7 @@ A local session's row, its gateway route and its frozen launch policy are reserv
 
 Owner-memory checks arrive as data, never as callables that touch the store: ``bind_api(gate=)`` is the admission gate (a decided ``GateRefusal``, ``None``, or a callable over owner memory answered right after the epoch check); ``authorize_history(native_transport=)`` is the native transport registry's answer; ``owner=`` is the :class:`persistence.authority.vocabulary.OwnerRule` stored owners and client labels are read by (``session_rules.legacy_local``: without one only an equal stamp or the subject's own login label is its owner, and no label is a client app's). Refusals are :class:`persistence.AuthorityRefusal` with a reason code (``stale_epoch`` as :class:`persistence.FenceStale`, ``permission_denied`` as :class:`persistence.ProofRejected`).
 
-The pure identity derivations the gateway, the backend's generation walks and its export share live here: :func:`local_session_id`, :func:`cron_request_id`, :func:`cron_run_from_request`, :func:`legacy_cron_run_job`, :func:`api_generation_id`, :func:`room_session_id`, :func:`generation_request_id`.
+The pure identity derivations the gateway, the backend's generation walks and its export share live here: :func:`local_session_id`, :func:`cron_request_id`, :func:`cron_run_from_request`, :func:`legacy_cron_run_job`, :func:`api_generation_id`, :func:`room_session_id`, :func:`hosted_creation_id`, :func:`hosted_owner_subject`, :func:`generation_request_id`.
 """
 
 from __future__ import annotations
@@ -35,6 +35,8 @@ __all__ = [
     "cron_request_id",
     "cron_run_from_request",
     "generation_request_id",
+    "hosted_creation_id",
+    "hosted_owner_subject",
     "legacy_cron_run_job",
     "local_session_id",
     "room_session_id",
@@ -86,6 +88,18 @@ def room_session_id(identity: tuple[str, str, str, str], generation: int = 0) ->
     """``room_<digest>`` of a hosted room member's identity (home install, room, member, target profile); a later generation folds its number into the digest."""
     seed = "\0".join(identity) + (f"\0{generation}" if generation else "")
     return SessionId("room_" + hashlib.sha256(seed.encode()).hexdigest()[:32])
+
+
+def hosted_creation_id(room_id: str, member_id: str, profile: str) -> str:
+    """The creation request id of a group member's local session: ``hosted:`` plus the sha256 hex of the compact JSON array ``[room_id, member_id, profile]``."""
+    binding = json.dumps([room_id, member_id, profile], separators=(",", ":"))
+    return "hosted:" + hashlib.sha256(binding.encode()).hexdigest()
+
+
+def hosted_owner_subject(source_home: str, owner: str) -> str:
+    """The principal a member under another profile runs a room's turns as: ``hosted-owner:`` plus the sha256 hex of ``[source_home, owner]``, so equal owner strings of two homes never alias."""
+    identity = json.dumps([source_home, owner], separators=(",", ":"))
+    return "hosted-owner:" + hashlib.sha256(identity.encode()).hexdigest()
 
 
 def generation_request_id(base_request_id: str, generation: int) -> str:
@@ -286,7 +300,7 @@ class SessionBindingRepository(Protocol):
         ...
 
     def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str, require_current_target: bool = False) -> int:
-        """Stamp ``ended_at`` and ``reason`` on the open ``target_id`` while ``session_id`` has no queued, started or unknown admission and neither id a live worker; a sweep that read ``target_id`` earlier passes ``require_current_target`` so a conversation a hand-off retired or moved meanwhile is not stamped; returns the rows stamped."""
+        """Stamp ``ended_at`` and ``reason`` on the open ``target_id`` while ``session_id`` has no queued, started or unknown admission and neither id a live worker; a sweep that read ``target_id`` earlier passes ``require_current_target`` so a conversation a hand-off retired or moved meanwhile is not stamped. An already-ended row a reaper stamped (``ws_orphan_reap``/``startup_orphan_reap``) takes an explicit close's *reason* instead — its ``ended_at`` kept, nothing bumped — and still returns 0, so that close's finalization does not repeat; returns the rows stamped."""
         ...
 
     def bind_api(self, *, epoch: int, binding: NewApiBinding, gate: AdmissionGate = None, walked_from: SessionId | None = None) -> None:

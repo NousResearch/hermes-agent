@@ -41,5 +41,7 @@ export const zhDesktopCommands = {
     '/import 在网关主机上安装配置文件，而网关主机不是这台电脑。请在该主机上运行 `hermes profile import <archive>`。',
   timestampsUsage: '用法：/timestamps [on|off|status]',
   timestampsOn: '时间戳：开（仅此窗口；在 config.yaml 中设置 display.timestamps 以保留）',
-  timestampsOff: '时间戳：关（仅此窗口；在 config.yaml 中设置 display.timestamps 以保留）'
+  timestampsOff: '时间戳：关（仅此窗口；在 config.yaml 中设置 display.timestamps 以保留）',
+  voiceChat: (button: string, shortcuts: string) =>
+    `要开始语音聊天，请点击空白消息框末端的“${button}”，或使用“设置 → ${shortcuts}”中的语音快捷键。`
 }

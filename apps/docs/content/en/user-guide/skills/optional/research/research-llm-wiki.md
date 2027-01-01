@@ -266,7 +266,7 @@ a `_meta/topic-map.md` that groups pages by theme for faster navigation.
 > Chronological record of all wiki actions. Append-only.
 > Format: `## [YYYY-MM-DD] action | subject`
 > Actions: ingest, update, query, lint, create, archive, delete
-> When this file exceeds 500 entries, rotate: rename to log-YYYY.md, start fresh.
+> When this file exceeds 500 entries, rotate: rename to the first unused log-YYYY-NNN.md (log-2026-001.md, log-2026-002.md, ...), start fresh.
 
 ## [YYYY-MM-DD] create | Wiki initialized
 - Domain: [domain]
@@ -460,7 +460,9 @@ servers that write to the wiki while Obsidian desktop reads it on another device
 npm install -g obsidian-headless
 
 # Login (requires Obsidian account with Sync subscription)
-ob login --email <email> --password '<password>'
+# Run this yourself in your own terminal: ob login prompts for email and password, and MFA if enabled.
+# The agent must never pass --password, which puts the password on the command line.
+ob login
 
 # Create a remote vault for the wiki
 ob sync-create-remote --name "LLM Wiki"
@@ -522,7 +524,8 @@ vault in Obsidian on your laptop/phone — changes appear within seconds.
   200 lines. Move detailed analysis to dedicated deep-dive pages.
 - **Ask before mass-updating** — if an ingest would touch 10+ existing pages, confirm
   the scope with the user first.
-- **Rotate the log** — when log.md exceeds 500 entries, rename it `log-YYYY.md` and start fresh.
+- **Rotate the log** — when log.md exceeds 500 entries, rename it to the first unused
+  `log-YYYY-NNN.md` (`log-2026-001.md`, `log-2026-002.md`, ...) and start fresh.
   The agent should check log size during lint.
 - **Handle contradictions explicitly** — don't silently overwrite. Note both claims with dates,
   mark in frontmatter, flag for user review.

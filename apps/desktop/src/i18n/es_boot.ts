@@ -37,9 +37,15 @@ export const esBoot = {
         'Seguimos intentando reconectar. Puedes seguir leyendo y escribiendo borradores. Si continúa, reconecta ahora o revisa los ajustes de conexión.',
       reconnectNow: 'Reconectar ahora',
       connectionSettings: 'Configuración de conexión',
+      machineUpdating: machine => `Hermes en ${machine} se está actualizando`,
+      machineUpdatingDetail: 'Sus chats volverán a abrirse cuando termine la actualización. Hermes se reconecta solo.',
+      gatewayStopped: machine => (machine ? `Hermes está detenido en ${machine}` : 'Hermes está detenido en ese equipo'),
+      gatewayStoppedDetail: 'Alguien lo detuvo allí, así que no vuelve a iniciarse solo. Inícialo cuando necesites sus chats.',
+      startStoppedGateway: 'Iniciar Hermes',
       gatewaySignInRequired: 'Tu Hermes remoto cerró tu sesión',
       gatewaySignInRequiredDetail: 'Vuelve a iniciar sesión para reconectar. Tus chats y ajustes están a salvo.',
       signInAgain: 'Volver a iniciar sesión',
+      machineSignedOut: machine => `Sesión cerrada en ${machine}`,
       ipcBridgeUnavailable: 'Hermes Desktop no pudo comunicarse con su propia capa en segundo plano. Reinicia la app.'
     },
     causes: {

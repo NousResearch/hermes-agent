@@ -7,7 +7,7 @@ from hypothesis import strategies as st
 
 from agent.compaction import CompactionPolicy, Trigger, compute_tail_budget, compute_threshold
 from agent.compaction.attempt import lean_tail_budget
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 @given(

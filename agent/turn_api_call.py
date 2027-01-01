@@ -18,8 +18,10 @@ from agent.error_classifier import FailoverReason
 from agent.interrupt_control import note_model_dispatch
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
+from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.stream_diag import bind_turn_trace
+from agent.stream_single_writer import carry_shown_text
 from agent.turn_failure_copy import site_copy, stamp_failure
 from agent.turn_usage import flush_pending_moa_usage, record_response_usage
 
@@ -212,6 +214,7 @@ def handle_api_interrupt(
     from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 
     thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
+    carry_shown_text(agent, restore=True)
     flush_pending_moa_usage(agent, interrupt=True)
     # redirect() cancelled only this request: keep the correction queued, clear the
     # cancellation bit, let the outer loop rebuild. Never materialize incomplete
@@ -241,6 +244,10 @@ def handle_api_interrupt(
             "display_metadata": {"interrupted": True},
         })
         final_response = _partial
+        # The endpoint answered and the transcript keeps the reply: the Codex Persistent updates it carried stay
+        # (a discarded reply, above or on a redirect, leaves them to be taken back on a refusal).
+        from agent.codex_persistent_turn import request_accepted
+        request_accepted(agent)
     else:
         final_response = f"{INTERRUPT_WAITING_FOR_MODEL_PREFIX}{api_elapsed:.1f}s elapsed)."
     agent._persist_session(messages, conversation_history)
@@ -253,24 +260,20 @@ class NousRateGuardVerdict:
     (fallback armed on ``_retry``) or ``"return"`` (``result``: no fallback available)."""
 
     action: str
-    active_system_prompt: Any
     retry_count: Any
     compression_attempts: Any
     result: Optional[dict[str, Any]] = None
 
 
 def nous_rate_limit_guard(
-    agent: Any, *, _retry: Any, api_messages: Any, messages: Any, conversation_history: Any,
-    active_system_prompt: Any, retry_count: Any, compression_attempts: Any, api_call_count: Any,
+    agent: Any, *, _retry: Any, messages: Any, conversation_history: Any,
+    retry_count: Any, compression_attempts: Any, api_call_count: Any,
 ) -> NousRateGuardVerdict:
     """Skip the call if another session recorded a Nous Portal rate limit: every attempt (incl.
     SDK retries) counts against RPH. Never lets the guard itself break the agent loop."""
-    from agent.conversation_loop import _arm_fallback_restart
-
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> NousRateGuardVerdict:
         return NousRateGuardVerdict(
-            action=action, active_system_prompt=active_system_prompt, retry_count=retry_count,
-            compression_attempts=compression_attempts, result=result,
+            action=action, retry_count=retry_count, compression_attempts=compression_attempts, result=result,
         )
 
     if agent.provider == "nous":
@@ -283,12 +286,12 @@ def nous_rate_limit_guard(
             pass
         try:
             from agent.nous_rate_guard import (
-                active_nous_cooldown, format_remaining as _fmt_nous_remaining
+                active_nous_cooldown, format_remaining as _fmt_nous_remaining, on_chatgpt_plan
             )
             from hermes_cli import anon_auth
             _anonymous = anon_auth.is_anonymous_agent(agent)
             cooldown = active_nous_cooldown(anonymous=_anonymous)
-            if cooldown is not None:
+            if cooldown is not None and not on_chatgpt_plan(agent.api_key, agent.model):
                 _nous_remaining = cooldown.reset_at - time.time()
                 reset = _fmt_nous_remaining(_nous_remaining)
                 if _anonymous and cooldown.trial_used:  # never refills: the sign-in card, no Retry
@@ -301,12 +304,10 @@ def nous_rate_limit_guard(
                     _nous_msg = f"Your Nous account has hit its rate limit; it resets in {reset}."
                 agent._buffer_vprint(f"⏳ {_nous_msg} Trying fallback...")
                 agent._buffer_diagnostic_status(f"⏳ {_nous_msg}")
-                if agent._try_activate_fallback():
+                if (_switched := activate_fallback_transition(
+                        agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
                     logger.warning("%sNous rate limit recorded (resets in %s) — switched to fallback", agent.log_prefix, reset)
-                    active_system_prompt = _arm_fallback_restart(
-                        agent, api_messages, active_system_prompt, _retry)
-                    retry_count = 0
-                    compression_attempts = 0
+                    retry_count, compression_attempts = _switched.restart_counters
                     return _verdict("break")
                 # No fallback — surface the buffered rate-limit context that led here.
                 from agent.interrupt_control import take_back_undispatched_steers

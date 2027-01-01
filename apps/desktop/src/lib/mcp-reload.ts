@@ -1,6 +1,7 @@
 import type { ReloadMcpResult } from '@hermes/shared'
 
 import { translateNow } from '@/i18n'
+import { refreshMcpHealth } from '@/store/mcp-health'
 import { notify } from '@/store/notifications'
 import { ambientRequestFor } from '@/store/session-gone-latch'
 import { requestForOwnedSession } from '@/store/session-states'
@@ -33,6 +34,7 @@ export async function reloadMcp(
 
   // Reconnected servers can register tools a package's renderer was waiting on.
   refreshToolMediaOwners()
+  refreshMcpHealth()
 
   return {
     deferred: result?.session === 'busy',

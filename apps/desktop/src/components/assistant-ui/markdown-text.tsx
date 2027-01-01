@@ -20,6 +20,7 @@ import {
 } from 'react'
 import { defaultRemarkPlugins, useIsCodeFenceIncomplete } from 'streamdown'
 
+import { useTranscriptOwner } from '@/app/chat/use-transcript-owner'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
   MediaPlaybackAttachment,
@@ -29,11 +30,14 @@ import {
 } from '@/components/chat/media-attachment'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlighter'
+import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
 import { detectArtifact } from '@/lib/artifact-detect'
+import { firstStrongDirection, markBidiIsolated } from '@/lib/bidi'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
 import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
@@ -45,14 +49,19 @@ import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
   isBlockedRemoteFileMediaPath,
   isFileMediaPath,
+  isLocalFilesystemImageTarget,
   isMarkdownDocumentPath,
+  isRelativeFileLinkTarget,
   mediaImagePathFromMarkdownHref,
   mediaKind,
+  mediaMarkdownHref,
   mediaName,
   mediaPathFromMarkdownHref,
   validImageDimensions
 } from '@/lib/media'
-import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { isWebKitEngine } from '@/lib/platform'
+import { previewMarkdownHref, previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { proseLanguage } from '@/lib/prose-language'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
@@ -70,6 +79,7 @@ import { LinearIssueLink } from './linear-issue-link'
 import { ResizableMarkdownTable, ResizableMarkdownTh } from './markdown-table'
 import { ToolMediaSlot } from './tool-media-slot'
 import { paragraphPlainText, TranscriptDirectiveLeaf, useResolvedParagraph } from './transcript-directive'
+import { type TranscriptOwner, TranscriptOwnerContext } from './transcript-owner-context'
 
 // Math rendering plugin (KaTeX). Configured once at module scope — the
 // plugin is stateless beyond its internal cache so re-creating per-render
@@ -90,12 +100,59 @@ const mathPlugin = createMemoizedMathPlugin({ singleDollarTextMath: true })
 // highlighter (shiki-highlighter.tsx) and a plugin would be dead weight.
 const PLUGINS = { math: mathPlugin }
 
+interface MarkdownNode {
+  children?: MarkdownNode[]
+  properties?: Record<string, unknown>
+  type: string
+  url?: string
+  value?: string
+}
+
+// File links whose text `preprocessMarkdown` cannot match whole: relative targets (`docs/guide.md`,
+// `main.py:42`), inline-code labels, titles, parentheses. Runs before the URL hardener, which refuses them.
+function remarkFileLinks() {
+  return function visit(node: MarkdownNode): void {
+    if (node.type === 'link' && node.url) {
+      const relative = isRelativeFileLinkTarget(node.url)
+
+      if (relative) {
+        // The preview resolves against the session's cwd; the inline player needs a rooted path. A section
+        // anchor or query (`guide.md#install`) is not part of the file name; a line reference is kept.
+        node.url = previewMarkdownHref(node.url.replace(/(?:\?|#(?!L\d+(?:-L?\d+)?$)).*$/i, ''))
+      } else if (isLocalFilesystemImageTarget(node.url)) {
+        node.url = mediaKind(node.url) === 'file' ? previewMarkdownHref(node.url) : mediaMarkdownHref(node.url)
+      }
+    }
+
+    node.children?.forEach(visit)
+  }
+}
+
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
+  remarkFileLinks,
   remarkTranscriptDirectives,
   remarkSoftBreaks,
   remarkWrittenListNumbers
 ]
+
+// Streamdown's URL hardener turns a refused link into inert text reading "label [blocked]". Most are
+// ordinary links the model wrote, so keep the inert text and drop the suffix (#166225).
+function rehypePlainRefusedLinks() {
+  return function visit(node: MarkdownNode): void {
+    if (
+      String(node.properties?.title ?? '').startsWith('Blocked URL:') &&
+      node.children?.at(-1)?.value === ' [blocked]'
+    ) {
+      node.children.pop()
+      delete node.properties?.title
+    }
+
+    node.children?.forEach(visit)
+  }
+}
+
+const REHYPE_PLUGINS = [rehypePlainRefusedLinks]
 
 // Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
 // flush) with a tail-bounded repair. Must stay module-scope so the prop
@@ -249,6 +306,10 @@ function trackedLinkPreview({ children, className, props, target, text }: Tracke
   return null
 }
 
+function TranscriptSessionRefLink({ value }: { value: string }) {
+  return <SessionRefLink source={useTranscriptOwner()} value={value} />
+}
+
 function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
   const mediaImagePath = mediaImagePathFromMarkdownHref(href)
 
@@ -289,7 +350,15 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
 
   const sessionRef = sessionRefFromMarkdownHref(href)
 
-  return sessionRef ? <SessionRefLink value={sessionRef} /> : null
+  return sessionRef ? <TranscriptSessionRefLink value={sessionRef} /> : null
+}
+
+/** Rooms and scheduled reports were not written in the viewing chat's working directory, so a relative
+ *  file link there could open another project's file. It stays plain text. */
+function RootedMarkdownLink(props: ComponentProps<'a'>) {
+  const target = previewTargetFromMarkdownHref(props.href)
+
+  return target && isRelativeFileLinkTarget(target) ? <span>{props.children}</span> : <MarkdownLink {...props} />
 }
 
 function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
@@ -450,7 +519,8 @@ function MarkdownImageContent({
         Couldn&apos;t load {name}.{' '}
         <button className="ref font-medium text-foreground" onClick={open} type="button">
           Open image
-        </button>
+        </button>{' '}
+        <ShowInFolder className="inline-grid align-middle" path={rawSrc} />
         {openFailed && <OpenMediaFailedNote name={name} />}
       </span>
     )
@@ -468,7 +538,14 @@ function MarkdownImageContent({
   const framed = Boolean(image.frameStyle)
 
   return (
-    <span className="relative my-2 block max-w-full" data-slot="aui_markdown-image" style={image.frameStyle}>
+    // A wide picture leaves the bottom of its frame empty. The frame takes no
+    // clicks, so that part opens nothing (#170030); the picture and the buttons
+    // on it take theirs back.
+    <span
+      className={cn('relative my-2 block max-w-full', framed && 'pointer-events-none')}
+      data-slot="aui_markdown-image"
+      style={image.frameStyle}
+    >
       {image.src ? (
         <ZoomableImage
           {...props}
@@ -476,7 +553,7 @@ function MarkdownImageContent({
           buttonClassName={framed ? 'flex h-full items-start' : undefined}
           className={cn(
             'm-0 block h-auto w-auto max-w-full rounded-lg object-scale-down shadow-[0_0.0625rem_0.125rem_color-mix(in_srgb,#000_4%,transparent),0_0.625rem_1.5rem_color-mix(in_srgb,#000_5%,transparent)]',
-            framed ? 'max-h-full' : 'max-h-(--image-preview-height)',
+            framed ? 'max-h-full pointer-events-auto' : 'max-h-(--image-preview-height)',
             className
           )}
           containerClassName={
@@ -484,6 +561,7 @@ function MarkdownImageContent({
               ? 'absolute left-0 top-0 block h-full w-fit'
               : 'block w-fit max-w-[min(100%,var(--image-preview-max-width))]'
           }
+          filePath={rawSrc}
           onError={event => {
             image.onError()
             onError?.(event)
@@ -518,14 +596,16 @@ interface MarkdownTextSurfaceProps {
   disableArtifacts?: boolean
   /** Foreign history must not load images or mount live transcript directives. */
   previewOnly?: boolean
+  /** The text was written in this session's working directory, so relative file links resolve there. */
+  relativeFileLinks?: boolean
   /** Re-render the direct text nodes of paragraph-level containers (p / li /
    *  td) — a transcript surface styles its own inline tokens (a Bot Mode room's
    *  routed @mentions) without owning the Markdown pipeline. Nested inline
    *  markup and code are left as rendered. */
   decorateText?: (children: ReactNode) => ReactNode
   /** The reader's explicit Text direction (Appearance). Stamped on the root
-   *  and on list/quote boxes in place of their `dir="auto"`, so every prose
-   *  block follows it; undefined is Auto and leaves the DOM attribute-free. */
+   *  and on every prose block, overriding the per-block first-strong direction
+   *  Auto computes; undefined is Auto and leaves the root attribute-free. */
   textDirection?: 'ltr' | 'rtl'
 }
 
@@ -569,7 +649,11 @@ function HugeTextFallback({ containerClassName, text }: { containerClassName?: s
       <ExpandableBlock className="p-2">
         {chunks.map((chunk, index) => (
           <div
-            className="whitespace-pre-wrap wrap-anywhere [content-visibility:auto]"
+            className={cn(
+              'whitespace-pre-wrap wrap-anywhere',
+              // Wrapped lines make the height estimate wrong; see TurnRow (thread/list.tsx) for WebKit.
+              !isWebKitEngine() && '[content-visibility:auto]'
+            )}
             key={index}
             style={{ containIntrinsicSize: `auto ${chunk.lines * 16}px` }}
           >
@@ -586,6 +670,45 @@ function HugeTextFallback({ containerClassName, text }: { containerClassName?: s
 // the stream ends fails every Block's memo, so the whole message re-parses
 // once and every code subtree remounts. Only the consumers below re-render.
 const MarkdownStreamingContext = createContext(false)
+
+const BLOCK_TAG_RE = /^(?:blockquote|h[1-6]|ol|p|pre|table|ul)$/
+
+/** A list item's own line in its language. The blocks nested in the item stay outside, so they
+ *  neither vote on it nor inherit it. */
+function itemProse(children: ReactNode): ReactNode {
+  const parts = Array.isArray(children) ? (children as ReactNode[]) : [children]
+
+  const nested = parts.findIndex(
+    part => isValidElement<{ node?: { tagName?: string } }>(part) && BLOCK_TAG_RE.test(part.props.node?.tagName ?? '')
+  )
+
+  const own = nested < 0 ? parts : parts.slice(0, nested)
+  const lang = proseLanguage(own)
+
+  return lang
+    ? [
+        <span key="own" lang={lang}>
+          {own}
+        </span>,
+        ...parts.slice(own.length)
+      ]
+    : children
+}
+
+// Text direction is resolved from each component's own subtree instead of
+// relying on the browser's `dir="auto"`. Auto voters (paragraphs, headings,
+// list/quote boxes, table cells) walk their children for the first strong
+// letter, so a Hebrew `ol` nested in an English `ul` — or a table holding the
+// only text inside a quote — still contributes its text to the outer box.
+// HTML's dir=auto algorithm would skip a descendant that already carries a
+// concrete `dir`; computing it here avoids that conflict entirely.
+//
+// Code and reference chips are isolated runs (see lib/bidi): they never vote,
+// and a block with no strong letter at all stays attribute-free so it inherits
+// its container (numeric table cells, a chip-only paragraph).
+function resolveAutoDir(boxDir: 'auto' | 'ltr' | 'rtl', children: ReactNode) {
+  return boxDir === 'auto' ? firstStrongDirection(children) : boxDir
+}
 
 const parseSettledMarkdownIntoBlocksCached = (markdown: string) => parseMarkdownIntoBlocksCached(markdown, false)
 
@@ -618,15 +741,21 @@ function MarkdownParagraph({
   if (resolved) {
     return (
       <>
-        {resolved.map((segment, index) =>
-          segment.kind === 'directive' ? (
-            <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
-          ) : (
-            <p className={paragraphClass} key={index} {...props}>
+        {resolved.map((segment, index) => {
+          if (segment.kind === 'directive') {
+            return <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
+          }
+
+          if (segment.kind === 'pending') {
+            return <Skeleton aria-hidden className="h-10 w-full max-w-sm" data-directive-pending="" key={index} />
+          }
+
+          return (
+            <p className={paragraphClass} key={index} lang={proseLanguage(segment.text)} {...props}>
               {segment.text.trim()}
             </p>
           )
-        )}
+        })}
       </>
     )
   }
@@ -640,7 +769,7 @@ function MarkdownParagraph({
   }
 
   return (
-    <p className={paragraphClass} {...props}>
+    <p className={paragraphClass} lang={proseLanguage(children)} {...props}>
       {children}
     </p>
   )
@@ -701,12 +830,22 @@ function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlo
   )
 }
 
+/** Inline code is always an isolated LTR run, both on the DOM and to
+ *  firstStrongDirection. */
+const InlineCode = ({ className, ...props }: ComponentProps<'code'>) => (
+  <code className={className} dir="ltr" {...props} />
+)
+
+markBidiIsolated(InlineCode)
+markBidiIsolated(MarkdownCodeBlock)
+
 function MarkdownTextSurface({
   containerClassName,
   containerProps,
   decorateText,
   disableArtifacts,
   previewOnly,
+  relativeFileLinks,
   scratchpad,
   textDirection
 }: MarkdownTextSurfaceProps) {
@@ -731,49 +870,120 @@ function MarkdownTextSurface({
   const components = useMemo(
     () =>
       ({
-        h1: ({ className, ...props }: ComponentProps<'h1'>) => (
-          <h1 className={cn('my-1 font-semibold', HEADING_SIZES.h1, className)} {...props} />
-        ),
-        h2: ({ className, ...props }: ComponentProps<'h2'>) => (
-          <h2 className={cn('my-1 font-semibold', HEADING_SIZES.h2, className)} {...props} />
-        ),
-        h3: ({ className, ...props }: ComponentProps<'h3'>) => (
-          <h3 className={cn('my-1 font-semibold', HEADING_SIZES.h3, className)} {...props} />
-        ),
-        h4: ({ className, ...props }: ComponentProps<'h4'>) => (
-          <h4 className={cn('my-1 font-semibold', HEADING_SIZES.h4, className)} {...props} />
-        ),
-        p: ({ children, ...props }: ComponentProps<'p'>) =>
-          previewOnly ? (
-            <p {...props}>{decorateText ? decorateText(children) : children}</p>
+        h1: function Heading1({ children, className, ...props }: ComponentProps<'h1'>) {
+          const dir = resolveAutoDir(boxDir, children)
+
+          return (
+            <h1
+              className={cn('my-1 font-semibold', HEADING_SIZES.h1, className)}
+              dir={dir}
+              lang={proseLanguage(children)}
+              {...props}
+            >
+              {children}
+            </h1>
+          )
+        },
+        h2: function Heading2({ children, className, ...props }: ComponentProps<'h2'>) {
+          const dir = resolveAutoDir(boxDir, children)
+
+          return (
+            <h2
+              className={cn('my-1 font-semibold', HEADING_SIZES.h2, className)}
+              dir={dir}
+              lang={proseLanguage(children)}
+              {...props}
+            >
+              {children}
+            </h2>
+          )
+        },
+        h3: function Heading3({ children, className, ...props }: ComponentProps<'h3'>) {
+          const dir = resolveAutoDir(boxDir, children)
+
+          return (
+            <h3
+              className={cn('my-1 font-semibold', HEADING_SIZES.h3, className)}
+              dir={dir}
+              lang={proseLanguage(children)}
+              {...props}
+            >
+              {children}
+            </h3>
+          )
+        },
+        h4: function Heading4({ children, className, ...props }: ComponentProps<'h4'>) {
+          const dir = resolveAutoDir(boxDir, children)
+
+          return (
+            <h4
+              className={cn('my-1 font-semibold', HEADING_SIZES.h4, className)}
+              dir={dir}
+              lang={proseLanguage(children)}
+              {...props}
+            >
+              {children}
+            </h4>
+          )
+        },
+        // h5/h6 are rare in transcripts; they keep their scale and only join
+        // the same per-block direction contract.
+        h5: function Heading5({ children, className, ...props }: ComponentProps<'h5'>) {
+          const dir = resolveAutoDir(boxDir, children)
+
+          return (
+            <h5 className={className} dir={dir} lang={proseLanguage(children)} {...props}>
+              {children}
+            </h5>
+          )
+        },
+        h6: function Heading6({ children, className, ...props }: ComponentProps<'h6'>) {
+          const dir = resolveAutoDir(boxDir, children)
+
+          return (
+            <h6 className={className} dir={dir} lang={proseLanguage(children)} {...props}>
+              {children}
+            </h6>
+          )
+        },
+        // Each prose block resolves its own box direction from its first strong
+        // character, so alignment and (for list/quote boxes below) markers and
+        // borders follow the text instead of the surface's LTR chrome. The
+        // concrete value is computed from the subtree, not delegated to
+        // `dir="auto"`, so blocks nested in a list/quote still vote on it.
+        p: function Paragraph({ children, ...props }: ComponentProps<'p'>) {
+          const dir = resolveAutoDir(boxDir, children)
+
+          return previewOnly ? (
+            <p dir={dir} lang={proseLanguage(children)} {...props}>
+              {decorateText ? decorateText(children) : children}
+            </p>
           ) : (
-            <MarkdownParagraph {...props} scratchpad={scratchpad}>
+            <MarkdownParagraph {...props} dir={dir} scratchpad={scratchpad}>
               {decorateText ? decorateText(children) : children}
             </MarkdownParagraph>
-          ),
-        a: previewOnly ? PreviewOnlyMarkdownLink : MarkdownLink,
-        // Inline code must not vote when an ancestor resolves `dir="auto"`
-        // (HTML's algorithm skips descendants that carry their own dir),
-        // mirroring the CSS isolate that already keeps it out of the
-        // plaintext scan. Fenced code never reaches this override; it goes
-        // through the code plugin's CodeCard path.
-        inlineCode: ({ className, ...props }: ComponentProps<'code'>) => (
-          <code className={className} dir="ltr" {...props} />
-        ),
+          )
+        },
+        a: previewOnly ? PreviewOnlyMarkdownLink : relativeFileLinks ? MarkdownLink : RootedMarkdownLink,
+        // Inline code is an isolated LTR run: it never votes on the block's
+        // direction and keeps its own order, matching the CSS isolate below.
+        // Fenced code never reaches this override; it goes through the code
+        // plugin's CodeCard path.
+        inlineCode: InlineCode,
         // `---` as quiet spacing, not a heavy full-width rule.
         hr: (_props: ComponentProps<'hr'>) => <div aria-hidden className="my-3" />,
         // Lists and blockquotes have chrome that sits *beside* the text
         // (markers, the quote border), and that side is driven by the CSS
         // `direction` of the box, which `unicode-bidi: plaintext` never
         // touches — an RTL list otherwise renders its numbers stranded at
-        // the far left. `dir="auto"` lets the browser resolve the box
-        // direction from content; the plaintext rules in styles.css keep
-        // owning per-line text direction. Inline code carries `dir="ltr"`
-        // (see the `code` override) so it doesn't vote here either, same
-        // contract as the CSS isolate.
+        // the far left. Their direction comes from their own first strong
+        // character (nested blocks included) — an English `ul` holding a
+        // Hebrew `ol` keeps the outer box LTR while the inner one resolves
+        // RTL, and a quote holding only an RTL table/list follows it. The
+        // plaintext rules in styles.css keep owning per-line text direction.
         // A `> [!NOTE]`/`[!WARNING]`/... blockquote renders as a GFM alert
         // callout; everything else stays a plain quote.
-        blockquote: ({ children, className, ...props }: ComponentProps<'blockquote'>) => {
+        blockquote: function BlockQuote({ children, className, ...props }: ComponentProps<'blockquote'>) {
           const alert = extractAlert(children)
 
           if (alert) {
@@ -783,24 +993,42 @@ function MarkdownTextSurface({
           return (
             <blockquote
               className={cn('border-s-2 border-(--ui-stroke-tertiary) ps-3 text-muted-foreground italic', className)}
-              dir={boxDir}
+              dir={resolveAutoDir(boxDir, children)}
               {...props}
             >
               {children}
             </blockquote>
           )
         },
-        ul: ({ className, ...props }: ComponentProps<'ul'>) => (
-          <ul className={cn('my-1 gap-0', className)} dir={boxDir} {...props} />
-        ),
-        ol: ({ className, ...props }: ComponentProps<'ol'>) => (
-          <ol className={cn('my-1 gap-0', className)} dir={boxDir} {...props} />
-        ),
-        li: ({ children, className, ...props }: ComponentProps<'li'>) => (
-          <li className={cn('leading-(--dt-line-height)', className)} {...props}>
-            {decorateText ? decorateText(children) : children}
-          </li>
-        ),
+        ul: function BulletList({ children, className, ...props }: ComponentProps<'ul'>) {
+          return (
+            <ul className={cn('my-1 gap-0', className)} dir={resolveAutoDir(boxDir, children)} {...props}>
+              {children}
+            </ul>
+          )
+        },
+        ol: function NumberedList({ children, className, ...props }: ComponentProps<'ol'>) {
+          return (
+            <ol className={cn('my-1 gap-0', className)} dir={resolveAutoDir(boxDir, children)} {...props}>
+              {children}
+            </ol>
+          )
+        },
+        // A list item inherits the direction its list box resolved: the marker
+        // belongs to the list's resolved side, so an item must not flip that
+        // chrome with a per-item vote. Mixed-language lines are handled by the
+        // plaintext rule in styles.css.
+        li: function ListItem({ children, className, ...props }: ComponentProps<'li'>) {
+          return (
+            <li
+              className={cn('leading-(--dt-line-height)', className)}
+              dir={boxDir === 'auto' ? undefined : boxDir}
+              {...props}
+            >
+              {itemProse(decorateText ? decorateText(children) : children)}
+            </li>
+          )
+        },
         // Columns are drag-resizable; the widths live outside the transcript
         // (see markdown-table-widths.ts) so a new turn or a session switch
         // doesn't undo a resize.
@@ -808,13 +1036,27 @@ function MarkdownTextSurface({
         thead: ({ className, ...props }: ComponentProps<'thead'>) => (
           <thead className={cn('m-0 bg-muted/35 text-muted-foreground', className)} {...props} />
         ),
-        th: ResizableMarkdownTh,
+        th: ({ children, className, ...props }: ComponentProps<'th'>) => (
+          <ResizableMarkdownTh
+            className={className}
+            dir={resolveAutoDir(boxDir, children)}
+            lang={proseLanguage(children)}
+            {...props}
+          >
+            {children}
+          </ResizableMarkdownTh>
+        ),
+        // A cell resolves its own text's direction; digits/punctuation-only
+        // cells (123, $42.00, —) stay attribute-free and inherit the table's
+        // direction, so a numeric column in an RTL table still aligns right.
         td: ({ children, className, ...props }: ComponentProps<'td'>) => (
           <td
             className={cn(
               'px-2.5 py-1.5 align-top text-[length:var(--conversation-text-font-size)] leading-snug',
               className
             )}
+            dir={resolveAutoDir(boxDir, children)}
+            lang={proseLanguage(children)}
             {...props}
           >
             {decorateText ? decorateText(children) : children}
@@ -829,7 +1071,7 @@ function MarkdownTextSurface({
           />
         )
       }) as StreamdownTextComponents,
-    [boxDir, decorateText, disableArtifacts, previewOnly, scratchpad]
+    [boxDir, decorateText, disableArtifacts, previewOnly, relativeFileLinks, scratchpad]
   )
 
   if (text.length > MAX_MARKDOWN_CHARS) {
@@ -878,6 +1120,7 @@ function MarkdownTextSurface({
             }
             plugins={PLUGINS}
             preprocess={preprocessWithTailRepair}
+            rehypePlugins={REHYPE_PLUGINS}
             remarkPlugins={REMARK_PLUGINS}
           />
         </TextMessagePartProvider>
@@ -903,21 +1146,30 @@ interface MarkdownTextContentProps extends MarkdownTextSurfaceProps {
  * history also passes `previewOnly`: Markdown images, file links, live
  * directive cards and rich fences (```svg, ```mermaid, ```listing, shown as
  * their source) stay inert, and only an explicit web link to a public host
- * opens, on a click. */
+ * opens, on a click.
+ * `owner` is the machine and profile of the agent that wrote the text, when that is certain: a
+ * `::setting` row acts on it. Without one the row is a link, never the main chat's setting. */
 export function MessageTextContent({
   decorateText,
   media = true,
+  owner = null,
   previewOnly = false,
   text
-}: Pick<MarkdownTextSurfaceProps, 'decorateText' | 'previewOnly'> & { media?: boolean; text: string }) {
+}: Pick<MarkdownTextSurfaceProps, 'decorateText' | 'previewOnly'> & {
+  media?: boolean
+  owner?: null | TranscriptOwner
+  text: string
+}) {
   return (
-    <MarkdownTextContent
-      decorateText={decorateText}
-      disableArtifacts
-      isRunning={false}
-      previewOnly={previewOnly}
-      text={media ? renderMediaTags(text) : text}
-    />
+    <TranscriptOwnerContext value={owner}>
+      <MarkdownTextContent
+        decorateText={decorateText}
+        disableArtifacts
+        isRunning={false}
+        previewOnly={previewOnly}
+        text={media ? renderMediaTags(text) : text}
+      />
+    </TranscriptOwnerContext>
   )
 }
 
@@ -940,7 +1192,7 @@ const MarkdownTextImpl = ({
 }: Partial<TextMessagePartProps> & Pick<MarkdownTextSurfaceProps, 'containerProps'> = {}) => {
   const textDirection = useForcedTextDirection()
 
-  return <MarkdownTextSurface containerProps={containerProps} textDirection={textDirection} />
+  return <MarkdownTextSurface containerProps={containerProps} relativeFileLinks textDirection={textDirection} />
 }
 
 export const MarkdownText = memo(MarkdownTextImpl)

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from agent.context_compressor import _summarize_tool_result
+from agent.compaction.context_compressor import _summarize_tool_result
 from agent.tool_guardrails import ToolCallGuardrailController, append_toolguard_guidance
 
 

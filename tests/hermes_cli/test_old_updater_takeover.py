@@ -10,6 +10,8 @@ import sys
 
 import pytest
 
+from hermes_cli import _update_takeover
+
 
 @pytest.mark.parametrize("desktop", [False, True])
 @pytest.mark.parametrize("resume", [None, {"resume_needed": True, "profiles": {"work": "old-pid"}}])
@@ -656,3 +658,141 @@ def test_a_historical_updater_arms_the_host_record_under_the_current_mutex(tmp_p
     assert write_host_obligation(expected_sha="a" * 40)
     assert read_host_obligation()["expected_sha"] == "a" * 40
     assert (tmp_path / "gateway-locks" / ".host-update-restart.mutex" / "record.lock").exists()
+
+
+# The takeover child writes result.json as it exits: a killed, crashed or interrupted run leaves it
+# truncated, empty, cut mid-character, or holding a non-object (issue #180175).
+CORRUPT_ACKNOWLEDGEMENTS = [
+    pytest.param(b"{bad", id="truncated"),
+    pytest.param(b"", id="empty"),
+    pytest.param(b"\xff\xfe", id="cut-mid-character"),
+    pytest.param(b"[]", id="not-an-object"),
+]
+
+
+def _write_acknowledgement(monkeypatch, ack: bytes | None) -> None:
+    """Make the takeover child hand back exactly *ack*; nothing is spawned or installed."""
+    from hermes_cli import _old_updater
+
+    def child(argv, _root, **_kwargs):
+        if ack is not None:
+            Path(argv[-1]).write_bytes(ack)
+        return 0
+
+    monkeypatch.setattr(_old_updater, "_run_in_custody", child)
+
+
+@pytest.mark.parametrize("ack", CORRUPT_ACKNOWLEDGEMENTS)
+def test_run_child_rejects_an_unreadable_acknowledgement(monkeypatch, ack):
+    from hermes_cli import _old_updater
+
+    _write_acknowledgement(monkeypatch, ack)
+
+    with pytest.raises(ValueError, match="invalid update takeover acknowledgement"):
+        _old_updater._run_child({})
+
+
+def test_run_child_reads_a_bom_acknowledgement_and_defaults_a_missing_one(monkeypatch):
+    from hermes_cli import _old_updater
+
+    _write_acknowledgement(monkeypatch, '{"resume_handled": true}'.encode("utf-8-sig"))
+    assert _old_updater._run_child({"gateway_mode": False}) == (0, {"resume_handled": True})
+
+    # No file at all is the old answer for a child that died before acknowledging.
+    _write_acknowledgement(monkeypatch, None)
+    assert _old_updater._run_child({"gateway_mode": False}) == (0, {})
+
+
+@pytest.mark.parametrize("ack", CORRUPT_ACKNOWLEDGEMENTS)
+def test_the_fresh_interpreter_hand_off_fails_a_run_it_cannot_read(monkeypatch, tmp_path, capsys, ack):
+    """A child that ran and left a torn acknowledgement has already finished its part of the update:
+    reporting it as 1 is not a start failure (None exits 0 for ``sys.exit``, and the caller would
+    reclaim the pre-swap receipt). The manual finish line still tells the user what ran."""
+    from hermes_cli import update_handoff
+
+    monkeypatch.setattr(update_handoff, "write_handoff", lambda payload: tmp_path / "post_swap.json")
+    _write_acknowledgement(monkeypatch, ack)
+
+    assert update_handoff.continue_update_in_fresh_interpreter({"receipt": {}}) == 1
+
+    out = capsys.readouterr().out
+    assert "invalid update takeover acknowledgement" in out
+    assert "The code update is applied. Finish it with:" in out
+    assert "hermes_cli.main update --post-swap" in out
+
+
+def test_the_fresh_interpreter_hand_off_still_hands_an_unstarted_child_to_the_caller(
+        monkeypatch, tmp_path, capsys):
+    """No child at all (a spawn/OSError) keeps the historical contract: None, caller settles it."""
+    from hermes_cli import _old_updater, update_handoff
+
+    monkeypatch.setattr(update_handoff, "write_handoff", lambda payload: tmp_path / "post_swap.json")
+
+    def refuse(*_args, **_kwargs):
+        raise OSError(12, "Cannot allocate memory")
+
+    monkeypatch.setattr(_old_updater, "_run_in_custody", refuse)
+
+    assert update_handoff.continue_update_in_fresh_interpreter({"receipt": {}}) is None
+
+    out = capsys.readouterr().out
+    assert "Cannot allocate memory" in out
+    assert "The code update is applied. Finish it with:" in out
+
+
+@pytest.mark.parametrize("ack", CORRUPT_ACKNOWLEDGEMENTS)
+def test_the_legacy_post_swap_reports_an_unreadable_acknowledgement(monkeypatch, tmp_path, capsys, ack):
+    from hermes_cli import update_handoff
+
+    handoff = tmp_path / "post_swap.json"
+    handoff.write_text(json.dumps({"gateway_mode": False}), encoding="utf-8")
+    _write_acknowledgement(monkeypatch, ack)
+
+    assert update_handoff._continue_legacy_post_swap(handoff, argv_tail=["update"]) == 1
+    assert "invalid update takeover acknowledgement" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("payload", [
+    pytest.param(b"{bad", id="truncated"),
+    pytest.param(b"", id="empty"),
+    pytest.param(b"\xff\xfe", id="cut-mid-character"),
+    pytest.param(b"[]", id="not-an-object"),
+    pytest.param(None, id="missing"),
+])
+def test_the_legacy_post_swap_reports_an_unreadable_handoff(tmp_path, capsys, payload):
+    """The replacement bootstrap exits with this return value: a payload it cannot read is a
+    controlled failure, not a traceback before the update ever continues."""
+    from hermes_cli import update_handoff
+
+    handoff = tmp_path / "post_swap.json"
+    if payload is not None:
+        handoff.write_bytes(payload)
+
+    assert update_handoff._continue_legacy_post_swap(handoff, argv_tail=["update"]) == 1
+    assert "is unreadable" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("payload", [
+    pytest.param(b"{bad", id="truncated"),
+    pytest.param(b"", id="empty"),
+    pytest.param(b"\xff\xfe", id="cut-mid-character"),
+    pytest.param(b"[]", id="not-an-object"),
+    pytest.param(b"null", id="null"),
+    pytest.param(b"{}", id="no-root"),
+    pytest.param(b'{"root": 7}', id="root-not-a-path"),
+    pytest.param(b'{"root": ""}', id="empty-root"),
+    pytest.param(None, id="missing"),
+])
+def test_the_takeover_reports_an_unreadable_context_without_an_acknowledgement(
+        tmp_path, monkeypatch, capsys, payload):
+    """The context is a file the shim wrote: a corrupt one must exit 1 with a message and
+    leave no result.json, so the retired updater records the failure itself instead of
+    reading an acknowledgement from a takeover that never prepared anything."""
+    context, result = tmp_path / "context.json", tmp_path / "result.json"
+    if payload is not None:
+        context.write_bytes(payload)
+    monkeypatch.setattr(sys, "argv", ["_update_takeover", str(context), str(result)])
+
+    assert _update_takeover.main() == 1
+    assert "unreadable takeover context" in capsys.readouterr().err
+    assert not result.exists()

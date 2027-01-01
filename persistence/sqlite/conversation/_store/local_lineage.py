@@ -2,10 +2,60 @@
 
 
 import json
+import re
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.canonical import canonical_json as _json
+from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+from persistence.sqlite.conversation._store.terminal import RESULT_PREFIX
 import itertools
+
+# The id an automatic reset gives the new session (``gateway/session_lifecycle.py::_new_session_id``). A reset the
+# user asked for (``reset_in_transaction``) mints a bare uuid.
+_AUTOMATIC_RESET_ID = re.compile(r'\d{8}_\d{6}_[0-9a-f]{8}')
+
+# Whether the newest settled turn of owner ``?`` that ran in session ``?`` ended with no room left to compress: the
+# one ending after which Hermes resets a chat by itself. A stored result keeps both fields for good.
+_RAN_OUT_OF_ROOM_SQL = (
+    f"SELECT {_sql_json_extract('saved.value', '$.result.compression_exhausted')} FROM session_admissions turn "
+    f"JOIN state_meta saved ON saved.key = '{RESULT_PREFIX}' || turn.admission_id "
+    "WHERE turn.target_session_id = ? AND turn.status = 'terminal' "
+    f"AND {_sql_json_extract('saved.value', '$.result.session_id')} = ? ORDER BY turn.seq DESC LIMIT 1")
+
+
+def is_overflow_reset(holder, child, parent):
+    """Whether Hermes itself moved a local chat from *parent* to the empty *child* because the chat no longer
+    fitted its model. Older versions did that to any Desktop, TUI or CLI chat, and a bot's DM still does it to a
+    Bot Chat: the user never cleared it, so display reads keep showing *parent* (#174173). Every other reset is a
+    boundary: the last turn in *parent* must have run out of room, and the id tells the move from a reset the user
+    asked for after such a turn."""
+    owner = child['chat_id']
+    if (parent['end_reason'] != 'session_reset' or not owner or parent['chat_id'] != owner
+            or not _AUTOMATIC_RESET_ID.fullmatch(child['id'])):
+        return False
+    try:
+        config = json.loads(child['model_config'] or '{}')
+    except ValueError:
+        return False
+    if not isinstance(config, dict) or config.get('_reset_from') != parent['id']:
+        return False
+    last = holder._read_one(_RAN_OUT_OF_ROOM_SQL, (owner, parent['id']))
+    return last is not None and bool(last[0])
+
+
+def earlier_chat_segments(conn, owner, tip):
+    """Every other id the local chat *owner* was stored under, oldest first, *tip* being its current one: the rows
+    an older version's compactions split off before the chat had a receipt, then the receipt's own segments."""
+    from persistence.sqlite.conversation._store.compression import _CHAIN_STEP_SQL
+    from persistence.sqlite.conversation._store.local import local_conversation_ids
+    segments = local_conversation_ids(conn, owner)
+    while True:
+        row = conn.execute('SELECT parent_session_id FROM sessions WHERE id=?', (segments[0],)).fetchone()
+        parent = row[0] if row else None
+        step = conn.execute(_CHAIN_STEP_SQL, (parent,)).fetchone() if parent and parent not in segments else None
+        if step is None or step['id'] != segments[0]:
+            return [sid for sid in segments if sid not in (owner, tip)]
+        segments.insert(0, parent)
 
 
 def validate_local_lineage(conn, receipt):
@@ -46,9 +96,10 @@ def _routed_entry(conn, route, tip):
 
 def _commit_local_target(conn, receipt, routed):
     """Store *receipt* and its route's entry *routed* and bump the logical revision, in one transaction."""
+    from persistence.sqlite.authority._runtime import _sqlite_payload_json
     conn.execute("UPDATE gateway_routing SET entry_json=? WHERE scope='' AND session_key=?",
                  (_json(routed), receipt['route']))
-    conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_json(receipt), POLICY_PREFIX + receipt['session_id']))
+    conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_sqlite_payload_json(receipt), POLICY_PREFIX + receipt['session_id']))
     conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (receipt['session_id'],))
 
 

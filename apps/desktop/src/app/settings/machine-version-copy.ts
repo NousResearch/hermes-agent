@@ -1,5 +1,6 @@
 import { type BundledLocale, type Locale, type Translations, useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
+import type { BlockedMachine, MachineVersion } from '@/store/machine-versions'
 
 /** Copy for each machine's Hermes version (Settings ▸ Machines rows, About & Updates, the updates
  *  window and Update all). Redesign-only: "machine" is the redesign's noun for a Hermes backend. */
@@ -12,6 +13,10 @@ export interface MachineVersionCopy {
   /** The badge when both ends are known: "Update available (v1.0.2 → v1.0.3)". */
   updateAvailableMove: (from: string, to: string) => string
   cloudManaged: string
+  /** The row's hint and its Update all line when Desktop will not update that machine itself. */
+  updateOnRemote: string
+  /** The Update all line of a machine that is updated by replacing its container. */
+  updateInContainer: string
   update: string
   updating: string
   confirmTitle: (machine: string) => string
@@ -24,6 +29,7 @@ export interface MachineVersionCopy {
   /** The rail's update row when updates wait on several machines. */
   machinesAvailable: (count: number) => string
   machinesTitle: string
+  machineUpdates: string
   /** The tag on the machine this window is on (the list never moves it). */
   thisWindow: string
   /** The list's one button that updates every machine that is out of date. */
@@ -45,6 +51,8 @@ const en: MachineVersionCopy = {
   updateAvailable: 'Update available',
   updateAvailableMove: (from, to) => `Update available (v${from} → v${to})`,
   cloudManaged: 'Updated by Hermes Cloud',
+  updateOnRemote: 'Run `hermes update` on that machine',
+  updateInContainer: 'Runs in a container, such as Docker: pull a newer image and recreate it',
   update: 'Update',
   updating: 'Updating…',
   confirmTitle: machine => `Update ${machine}?`,
@@ -55,6 +63,7 @@ const en: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Currently on v${from}. Updating installs v${to}.`,
   machinesAvailable: count => `Updates for ${count} machines`,
   machinesTitle: 'Machines',
+  machineUpdates: 'Machine updates',
   thisWindow: 'This window',
   updateAll: 'Update all',
   updateAllTitle: 'Update the machines that are out of date?',
@@ -73,6 +82,8 @@ const de: MachineVersionCopy = {
   updateAvailable: 'Update verfügbar',
   updateAvailableMove: (from, to) => `Update verfügbar (v${from} → v${to})`,
   cloudManaged: 'Wird von Hermes Cloud aktualisiert',
+  updateOnRemote: 'Auf diesem Rechner `hermes update` ausführen',
+  updateInContainer: 'Läuft in einem Container, etwa Docker: neueres Image laden und Container neu erstellen',
   update: 'Aktualisieren',
   updating: 'Wird aktualisiert…',
   confirmTitle: machine => `${machine} aktualisieren?`,
@@ -84,6 +95,7 @@ const de: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Läuft mit v${from}. Das Update installiert v${to}.`,
   machinesAvailable: count => `Updates für ${count} Rechner`,
   machinesTitle: 'Rechner',
+  machineUpdates: 'Rechner-Updates',
   thisWindow: 'Dieses Fenster',
   updateAll: 'Alle aktualisieren',
   updateAllTitle: 'Veraltete Rechner aktualisieren?',
@@ -102,6 +114,8 @@ const es: MachineVersionCopy = {
   updateAvailable: 'Actualización disponible',
   updateAvailableMove: (from, to) => `Actualización disponible (v${from} → v${to})`,
   cloudManaged: 'Lo actualiza Hermes Cloud',
+  updateOnRemote: 'Ejecuta `hermes update` en esa máquina',
+  updateInContainer: 'Se ejecuta en un contenedor, como Docker: descarga una imagen más reciente y vuelve a crearlo',
   update: 'Actualizar',
   updating: 'Actualizando…',
   confirmTitle: machine => `¿Actualizar ${machine}?`,
@@ -113,6 +127,7 @@ const es: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Ejecuta v${from}. Al actualizar se instala v${to}.`,
   machinesAvailable: count => `Actualizaciones para ${count} máquinas`,
   machinesTitle: 'Máquinas',
+  machineUpdates: 'Actualiz. máquinas',
   thisWindow: 'Esta ventana',
   updateAll: 'Actualizar todo',
   updateAllTitle: '¿Actualizar las máquinas desactualizadas?',
@@ -131,6 +146,8 @@ const fr: MachineVersionCopy = {
   updateAvailable: 'Mise à jour disponible',
   updateAvailableMove: (from, to) => `Mise à jour disponible (v${from} → v${to})`,
   cloudManaged: 'Mis à jour par Hermes Cloud',
+  updateOnRemote: 'Exécutez `hermes update` sur cette machine',
+  updateInContainer: 'Fonctionne dans un conteneur, par exemple Docker : téléchargez une image plus récente et recréez-le',
   update: 'Mettre à jour',
   updating: 'Mise à jour…',
   confirmTitle: machine => `Mettre à jour ${machine} ?`,
@@ -142,6 +159,7 @@ const fr: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Elle exécute v${from}. La mise à jour installe v${to}.`,
   machinesAvailable: count => `Mises à jour pour ${count} machines`,
   machinesTitle: 'Machines',
+  machineUpdates: 'Màj des machines',
   thisWindow: 'Cette fenêtre',
   updateAll: 'Tout mettre à jour',
   updateAllTitle: 'Mettre à jour les machines en retard ?',
@@ -160,6 +178,8 @@ const ja: MachineVersionCopy = {
   updateAvailable: 'アップデートあり',
   updateAvailableMove: (from, to) => `アップデートあり（v${from} → v${to}）`,
   cloudManaged: 'Hermes Cloud が更新します',
+  updateOnRemote: 'そのマシンで `hermes update` を実行',
+  updateInContainer: 'Docker などのコンテナで動作中です。新しいイメージを取得してコンテナを再作成してください',
   update: 'アップデート',
   updating: 'アップデート中…',
   confirmTitle: machine => `${machine} をアップデートしますか？`,
@@ -170,6 +190,7 @@ const ja: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `現在 v${from}。アップデートで v${to} をインストールします。`,
   machinesAvailable: count => `${count} 台のマシンにアップデートあり`,
   machinesTitle: 'マシン',
+  machineUpdates: 'マシンの更新',
   thisWindow: 'このウィンドウ',
   updateAll: 'すべてアップデート',
   updateAllTitle: '古いマシンをアップデートしますか？',
@@ -187,6 +208,8 @@ const zh: MachineVersionCopy = {
   updateAvailable: '有可用更新',
   updateAvailableMove: (from, to) => `有可用更新（v${from} → v${to}）`,
   cloudManaged: '由 Hermes Cloud 更新',
+  updateOnRemote: '在该机器上运行 `hermes update`',
+  updateInContainer: '在 Docker 等容器中运行：请拉取较新的镜像并重新创建容器',
   update: '更新',
   updating: '正在更新…',
   confirmTitle: machine => `更新 ${machine}？`,
@@ -197,6 +220,7 @@ const zh: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `当前运行 v${from}。更新将安装 v${to}。`,
   machinesAvailable: count => `${count} 台机器有可用更新`,
   machinesTitle: '机器',
+  machineUpdates: '机器更新',
   thisWindow: '此窗口',
   updateAll: '全部更新',
   updateAllTitle: '更新版本落后的机器？',
@@ -214,6 +238,8 @@ const zhHant: MachineVersionCopy = {
   updateAvailable: '有可用更新',
   updateAvailableMove: (from, to) => `有可用更新（v${from} → v${to}）`,
   cloudManaged: '由 Hermes Cloud 更新',
+  updateOnRemote: '在該機器上執行 `hermes update`',
+  updateInContainer: '在 Docker 等容器中執行：請拉取較新的映像並重新建立容器',
   update: '更新',
   updating: '正在更新…',
   confirmTitle: machine => `更新 ${machine}？`,
@@ -224,6 +250,7 @@ const zhHant: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `目前執行 v${from}。更新將安裝 v${to}。`,
   machinesAvailable: count => `${count} 台機器有可用更新`,
   machinesTitle: '機器',
+  machineUpdates: '機器更新',
   thisWindow: '此視窗',
   updateAll: '全部更新',
   updateAllTitle: '更新版本落後的機器？',
@@ -241,6 +268,8 @@ const ru: MachineVersionCopy = {
   updateAvailable: 'Доступно обновление',
   updateAvailableMove: (from, to) => `Доступно обновление (v${from} → v${to})`,
   cloudManaged: 'Обновляется Hermes Cloud',
+  updateOnRemote: 'Запустите `hermes update` на этой машине',
+  updateInContainer: 'Работает в контейнере, например Docker: загрузите более новый образ и пересоздайте контейнер',
   update: 'Обновить',
   updating: 'Обновление…',
   confirmTitle: machine => `Обновить ${machine}?`,
@@ -252,6 +281,7 @@ const ru: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `Сейчас v${from}. Обновление установит v${to}.`,
   machinesAvailable: count => `Обновления для машин: ${count}`,
   machinesTitle: 'Машины',
+  machineUpdates: 'Обновления машин',
   thisWindow: 'Это окно',
   updateAll: 'Обновить все',
   updateAllTitle: 'Обновить устаревшие машины?',
@@ -270,6 +300,8 @@ const ar: MachineVersionCopy = {
   updateAvailable: 'يتوفر تحديث',
   updateAvailableMove: (from, to) => `يتوفر تحديث (v${from} → v${to})`,
   cloudManaged: 'يحدّثه Hermes Cloud',
+  updateOnRemote: 'شغّل `hermes update` على ذلك الجهاز',
+  updateInContainer: 'يعمل في حاوية مثل Docker: اسحب صورة أحدث وأعد إنشاء الحاوية',
   update: 'تحديث',
   updating: 'جارٍ التحديث…',
   confirmTitle: machine => `تحديث ${machine}؟`,
@@ -280,6 +312,7 @@ const ar: MachineVersionCopy = {
   machineAvailableBody: (from, to) => `يعمل بالإصدار v${from}. يثبّت التحديث الإصدار v${to}.`,
   machinesAvailable: count => `تحديثات لـ ${count} أجهزة`,
   machinesTitle: 'الأجهزة',
+  machineUpdates: 'تحديثات الأجهزة',
   thisWindow: 'هذه النافذة',
   updateAll: 'تحديث الكل',
   updateAllTitle: 'تحديث الأجهزة المتأخرة؟',
@@ -301,7 +334,14 @@ export function useMachineVersionCopy(): MachineVersionCopy {
  *  shell keeps its own catalog's "instance" wording, so its Update all is just as informed. */
 export type MachinePlanCopy = Pick<
   MachineVersionCopy,
-  'cloudManaged' | 'updateAllNothing' | 'updateAllUnknown' | 'updateAvailable' | 'upToDate' | 'version'
+  | 'cloudManaged'
+  | 'updateAllNothing'
+  | 'updateAllUnknown'
+  | 'updateAvailable'
+  | 'updateInContainer'
+  | 'updateOnRemote'
+  | 'upToDate'
+  | 'version'
 >
 
 export function machinePlanCopy(
@@ -318,7 +358,23 @@ export function machinePlanCopy(
     updateAllNothing: s.updateAllNothing,
     updateAllUnknown: s.updateAllUnknown,
     updateAvailable: s.updateAvailableShort,
+    updateInContainer: machineVersionCopy(locale).updateInContainer,
+    updateOnRemote: machineVersionCopy(locale).updateOnRemote,
     upToDate: s.updateUpToDate,
     version: version => `v${version}`
+  }
+}
+
+/** The Update all line of a machine whose update check did not run. */
+export function uncheckedMachineLine(version: MachineVersion | undefined, copy: MachinePlanCopy): string {
+  return version?.state === 'known' && version.unchecked === 'container' ? copy.updateInContainer : copy.updateAllUnknown
+}
+
+/** A bulk update left this machine out although it is behind: say so, what to run there, and why. */
+export function blockedMachineNotice({ blocker, connection }: BlockedMachine, copy: MachinePlanCopy) {
+  return {
+    detail: blocker.message,
+    message: `${copy.updateAvailable} · ${copy.updateOnRemote}`,
+    title: connection.label
   }
 }

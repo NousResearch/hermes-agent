@@ -630,6 +630,45 @@ test('a win32 write gives the registry and token temp files the owner-only DACL'
   }
 })
 
+test('on win32 this process reads its own sign-in write back without a second icacls; another writer’s file gets one', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const tokens = path.join(root, GATEWAY_CONNECTION_TOKENS_FILE)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const aclTargets = () => aclExec.calls.filter(call => call.file === 'icacls').map(call => String(call.args[0]))
+
+  store.read()
+  aclExec.calls.length = 0
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+
+  try {
+    const io = store.nativeTokenIo()
+    io.writeStoreText(
+      JSON.stringify({ 'https://hand.example': { encoding: 'plain', value: JSON.stringify(tokenSet('win')) } })
+    )
+    assert.match(io.readStoreText(), /hand\.example/)
+    assert.equal(aclTargets().filter(target => target === tokens).length, 0)
+
+    fs.utimesSync(tokens, 1, 1) // another writer's replacement carries its own mtime
+    io.readStoreText()
+    assert.equal(aclTargets().filter(target => target === tokens).length, 1)
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
+test.skipIf(process.platform === 'win32')('a sign-in file loosened right after a save is private again once read', () => {
+  const { root, userData } = scratch()
+  const io = storeFor(root, userData).nativeTokenIo()
+  const tokens = path.join(root, GATEWAY_CONNECTION_TOKENS_FILE)
+  io.writeStoreText(
+    JSON.stringify({ 'https://hand.example': { encoding: 'plain', value: JSON.stringify(tokenSet('posix')) } })
+  )
+  fs.chmodSync(tokens, 0o644)
+  assert.match(io.readStoreText(), /hand\.example/)
+  assert.equal(fs.statSync(tokens).mode & 0o777, 0o600)
+})
+
 test('a lock reclaimed during the win32 ACL call keeps the newer save', () => {
   const { root, userData } = scratch()
   const store = storeFor(root, userData)

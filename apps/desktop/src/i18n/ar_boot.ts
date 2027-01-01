@@ -34,7 +34,13 @@ export const arBoot = {
       gatewayConnectionLost: 'انقطع الاتصال بالبوابة',
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `يجري تحديث Hermes على ${machine}`,
+      machineUpdatingDetail: 'ستفتح محادثاته من جديد عند انتهاء التحديث. يعيد Hermes الاتصال تلقائيًا.',
+      gatewayStopped: machine => (machine ? `Hermes متوقف على ${machine}` : 'Hermes متوقف على ذلك الجهاز'),
+      gatewayStoppedDetail: 'أوقفه أحدهم هناك، لذلك لن يعمل من جديد تلقائيًا. شغّله عندما تحتاج إلى محادثاته.',
+      startStoppedGateway: 'تشغيل Hermes',
       gatewaySignInRequired: 'تسجيل الدخول للبوابة مطلوب',
+      machineSignedOut: machine => `تم تسجيل خروجك من ${machine}`,
       ipcBridgeUnavailable: 'جسر IPC لسطح المكتب غير متاح.'
     },
     causes: {
@@ -82,6 +88,11 @@ export const arBoot = {
   },
   remoteDisplayBanner: {
     message: reason => `العرض البرمجي نشط — تم اكتشاف شاشة بعيدة (${reason}). تم تعطيل تسريع GPU لمنع الوميض.`
+  },
+  previewDraft: {
+    discardTitle: 'تجاهل التغييرات غير المحفوظة؟',
+    discardBody: label => `يحتوي ${label} على تعديلات لم تُحفظ. لا يمكن التراجع عن تجاهلها.`,
+    discardConfirm: 'تجاهل التغييرات'
   },
   butterbar: {
     goTo: (index, total) => `عرض الإشعار ${index} من ${total}`,
@@ -312,6 +323,11 @@ export const arBoot = {
     haveApiKey: 'لديك مفتاح API',
     chooseLater: 'سأختار مزوّدا لاحقا',
     recommended: 'موصى به',
+    otherProvider: {
+      title: provider => `لا يمكن استخدام ${provider} حالياً`,
+      message: other => `لا يزال ${other} متصلاً. اختر أحد نماذجه لمتابعة الدردشة.`,
+      chooseModel: 'اختيار نموذج'
+    },
     connected: 'متصل',
     featuredPitch: 'اشتراك واحد، أكثر من 300 نموذج متقدم — الطريقة الموصى بها لتشغيل Hermes',
     fireworksPitch: 'نماذج مفتوحة سريعة مع استضافة Fireworks.',
@@ -367,6 +383,7 @@ export const arBoot = {
     pasteAuthCode: 'ألصق رمز التفويض أو عنوان URL لإعادة التوجيه',
     reopenAuthPage: 'إعادة فتح صفحة التفويض',
     waitingAuthorize: 'بانتظار التفويض...',
+    runOnMachine: machine => `شغّله على ${machine}، وليس على هذا الكمبيوتر.`,
     externalPending: provider =>
       `${provider} يسجل الدخول عبر أداة سطر الأوامر الخاصة به. شغّل هذا الأمر في الطرفية، ثم عد واختر "سجلت الدخول":`,
     qwenOAuthDiscontinued:
@@ -417,6 +434,7 @@ export const arBoot = {
   TranslationOverrides,
   | 'boot'
   | 'remoteDisplayBanner'
+  | 'previewDraft'
   | 'butterbar'
   | 'promptNotices'
   | 'keepAwakeOffer'

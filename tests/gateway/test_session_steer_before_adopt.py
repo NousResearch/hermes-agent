@@ -1,5 +1,6 @@
 """A steer accepted while the claimed turn is still building its agent reaches that agent."""
 import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -116,6 +117,7 @@ async def test_steer_with_attachments_delivers_captured_media_and_leaves_staged_
     from persistence.core.errors import AuthorityRefusal
 
     db, authority = _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr('gateway.run._profile_runtime_scope', lambda _home: nullcontext())  # 'owned' names no home
     agent = Agent()
     authority.runner._cached_agent_for = {'route': agent}.get
     claimed, steered = asyncio.Event(), asyncio.Event()

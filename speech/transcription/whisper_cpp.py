@@ -38,6 +38,13 @@ def _file_signature(path: Path, digest: str) -> tuple | None:
     return (digest, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
+def supported() -> bool:
+    """Is this a machine whose Whisper is whisper.cpp (Windows ARM64)?"""
+    from pm.registry import get_package
+    from pm.store import current_target
+    return get_package("whispercpp-cpu").missing_reason(current_target()) is None
+
+
 def whisper_cpp_command() -> str | None:
     import pm
 
@@ -58,8 +65,8 @@ def whisper_cpp_command() -> str | None:
 
 def ensure_whisper_cpp_models(model_name: str) -> None:
     if model_name != "base":
-        raise ValueError("Windows ARM64 whisper.cpp currently supports stt.local.model: base; "
-                         f"requested {model_name!r}")
+        raise ValueError(f"Whisper {model_name!r} is not available on Windows ARM64, only 'base' is. Use the default "
+                         "local engine instead: `hermes config set stt.local.model tinyasr`")
     from pm.downloader import Download, Source
 
     destination = _model_dir()

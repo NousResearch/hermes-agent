@@ -11,7 +11,7 @@ import {
 } from './model'
 
 export interface AdoptPaneHint {
-  dock?: { pane: string; pos: DropPosition; before?: null | string }
+  dock?: { pane: string; pos: DropPosition; before?: null | string; enforce?: boolean }
   placement?: string
 }
 

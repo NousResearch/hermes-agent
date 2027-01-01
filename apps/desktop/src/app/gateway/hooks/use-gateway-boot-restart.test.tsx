@@ -3,8 +3,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $desktopBoot } from '@/store/boot'
 import { closeSecondaryGateways } from '@/store/gateway'
-import { $activeGatewayProfile, $profiles } from '@/store/profile'
-import { $awaitingResponse, $busy, $connection, $gatewayState } from '@/store/session'
+import { $activeGatewayProfile, $profiles, ensureGatewayAgent } from '@/store/profile'
+import {
+  $awaitingResponse,
+  $busy,
+  $connection,
+  $currentModel,
+  $gatewayState,
+  getComposerModelSelection,
+  getNewChatModelSelection,
+  getRememberedWorkspaceCwd,
+  markComposerSelectionManual,
+  setCurrentCwd,
+  setCurrentModel
+} from '@/store/session'
 import { clearAllSessionStates } from '@/store/session-states'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
@@ -240,5 +252,66 @@ describe('local canonical gateway restart reconnect (#162473)', () => {
     expect(FakeWebSocket.instances[1]!.url).toContain('127.0.0.1:42002')
     expect($gatewayState.get()).toBe('open')
     expect($connection.get()?.baseUrl).toBe('http://127.0.0.1:42002')
+  })
+
+  it.each(['default', 'work'])('a reconnect leaves the composer and project folder with "%s"', async agent => {
+    const host = {
+      authMode: 'native' as const,
+      baseUrl: 'http://127.0.0.1:42001',
+      connectionId: 'local',
+      mode: 'local' as const,
+      profile: 'default',
+      token: '',
+      wsUrl: 'ws://127.0.0.1:42001/api/ws?native_dial=dial-1&ticket=t1'
+    }
+
+    const getConnection = async (profile?: string) =>
+      profile === 'work' ? { ...host, profile, sharedPrimary: true } : host
+
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = {
+      getBootProgress: async () => $desktopBoot.get(),
+      getConnection,
+      getConnectionFor: async (route: { profile: string }) => ({
+        ...(await getConnection(route.profile)),
+        registryScoped: true
+      }),
+      getGatewayWsUrl: async () => ({ ok: true, wsUrl: host.wsUrl }),
+      onBackendExit: () => () => {},
+      onBootProgress: () => () => {},
+      onConnectionApplied: () => () => {}
+    }
+
+    const pick = (model: string) => {
+      setCurrentModel(model)
+      markComposerSelectionManual()
+    }
+
+    const other = agent === 'work' ? 'default' : 'work'
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+
+    for (const profile of [other, agent]) {
+      const activated = ensureGatewayAgent('local', profile)
+      await flushAsync()
+      await activated
+      pick(`${profile}-pick`)
+      setCurrentCwd(`/${profile}`)
+    }
+
+    // Another window saves a newer pick for this agent under the open draft.
+    const key = `hermes.desktop.composer.model${agent === 'work' ? '.registry.local.work' : ''}`
+    window.localStorage.setItem(key, 'newer')
+    act(() => FakeWebSocket.instances.at(-1)!.drop())
+    await advanceBackoff()
+
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    expect($currentModel.get()).toBe(`${agent}-pick`)
+    expect(getNewChatModelSelection().model).toBe(`${agent}-pick`)
+    expect(getRememberedWorkspaceCwd()).toBe(`/${agent}`)
+
+    pick('after')
+    expect(window.localStorage.getItem(key)).toBe('after')
+    expect(getComposerModelSelection(`.registry.local.${other}`).model).toBe(`${other}-pick`)
   })
 })

@@ -48,7 +48,7 @@ Public imports from `hermes_sdk` and its submodules.
 [`SessionService`](./services.md#session-service), [`SessionUsage`](./services.md#session-usage),
 [`SettingsService`](./services.md#settings-service), [`SetupContext`](./services.md#setup-context),
 [`SkillInfo`](./services.md#skill-info), [`StateService`](./services.md#state-service),
-[`ToolsService`](./services.md#tools-service),
+[`TaskChoice`](./services.md#task-choice), [`ToolsService`](./services.md#tools-service),
 [`CURATED_MEMORY_DELIMITER`](./services.md#curated-memory-delimiter),
 [`BlueprintSlot`](./services.md#blueprint-slot), [`ClientInfo`](./services.md#client-info),
 [`ClientPresence`](./services.md#client-presence),
@@ -268,7 +268,9 @@ Public imports from `hermes_sdk` and its submodules.
 [`ResumeTransport`](./platform.md#resume-transport), [`RouteHandler`](./platform.md#route-handler),
 [`RouteRequest`](./platform.md#route-request), [`RouteResponse`](./platform.md#route-response),
 [`SendPolicy`](./platform.md#send-policy), [`TypingTransport`](./platform.md#typing-transport),
-[`VoiceTransport`](./platform.md#voice-transport), [`button_data`](./platform.md#button_data),
+[`VoiceTransport`](./platform.md#voice-transport),
+[`WebhookRequest`](./platform.md#webhook-request), [`WebhookSpec`](./platform.md#webhook-spec),
+[`WebhookTransport`](./platform.md#webhook-transport), [`button_data`](./platform.md#button_data),
 [`is_silent`](./platform.md#is_silent), [`strip_silence_marker`](./platform.md#strip_silence_marker)
 
 ## [Provider interfaces](./providers.md)

@@ -6,8 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.conversation_compression import finalize_context_engine_compression_notification
-from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
+from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+from agent.compaction.modes.manual import compress_now, parse_compress_args
 from persistence import RowVisibility
 from persistence.conversation.messages import ConversationRequest, TranscriptRead, TranscriptView
 from tests.fixtures.storage_read import conversation
@@ -41,7 +41,7 @@ def test_repeated_whole_copies_are_one_result(tmp_path, monkeypatch, left_as, tu
     from run_agent import AIAgent
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     db = open_persistence(profile_scope(home=tmp_path))
     try:
         with patch("agent.process_bootstrap.OpenAI"):

@@ -164,8 +164,12 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._pending_calls: dict[int, asyncio.Future] = {}
         self._ws: Optional[ClientConnection] = None
         self._page_session_id: Optional[str] = None
-        # The page target the initial attach bound (the tab a ``frame_id`` call belongs to, when known).
-        self._page_target_id: Optional[str] = None
+        # Page session id → the page target it was attached on: an event names the session it came
+        # from, so a frame (and its children) is attributed to its own page, never to the initial tab.
+        self._page_sessions: dict[str, str] = {}
+        # Targets an owner probe is temporarily attached to: their attach/detach events must not
+        # rewrite the frames we already track (``attach_frame``'s nested-OOPIF walk).
+        self._probing_targets: set[str] = set()
         # Per page session: how many top-level documents it has committed (``Page.frameNavigated``).
         # ``evaluate_runtime`` reports the count its script was sent under; ``insert_text`` refuses
         # once it moved, so a keystroke checked on one document never lands in the next one.
@@ -464,7 +468,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                         continue
                 with self._state_lock:
                     self._page_session_id = sid
-                    self._page_target_id = target_id
+                    self._page_sessions[sid] = target_id
                 return {"ok": True, "url": url, "session_id": sid}
             return _fail(f"no open page on {', '.join(o for o in wanted if o) or 'any site'}" + (" with the expected form" if accept and candidates else ""))
 
@@ -478,7 +482,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         socket they were attached on is gone. Frame metadata (parent, origin, url, name) stays, so
         ``frame_tree.children`` survives the reconnect and routing re-attaches on demand."""
         self._page_session_id = None
-        self._page_target_id = None
+        self._page_sessions.clear()
+        self._probing_targets.clear()
         with self._state_lock:
             for fid, info in self._frames.items():
                 self._frames[fid] = replace(info, cdp_session_id=None)
@@ -510,9 +515,20 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 return str((tree.get("frame") or {}).get("parentId") or "") or None
 
             async def _parent_of_iframe(target_id: str) -> Optional[str]:
-                """Walk up through a nested OOPIF: attach it only to read its own parentId, then release."""
+                """Walk up through a nested OOPIF: reuse the session we already hold (or the parent we
+                already know); only an untracked one is attached to read its own parentId and released.
+                A probe's attach/detach events must never rewrite the frame we track (see
+                ``_probing_targets``)."""
+                with self._state_lock:
+                    tracked = self._frames.get(target_id)
+                if tracked is not None and tracked.cdp_session_id:
+                    if parent := await _parent_of(tracked.cdp_session_id):
+                        return parent
+                if tracked is not None and tracked.parent_frame_id:
+                    return tracked.parent_frame_id
                 probe = None
                 try:
+                    self._probing_targets.add(target_id)
                     attach = await self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True},
                                              timeout=timeout)
                     probe = attach["result"]["sessionId"]
@@ -525,6 +541,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                             await self._cdp("Target.detachFromTarget", {"sessionId": probe}, timeout=timeout)
                         except Exception:  # health: allow BLE001 -- releasing a probe is best effort
                             logger.debug("CDP supervisor %s: probe detach failed", self.task_id)
+                    self._probing_targets.discard(target_id)
 
             async def _probe_page_for(parent_frame_id: str) -> Optional[str]:
                 """The page target holding a non-OOPIF frame id (probe only: every attach is released)."""
@@ -574,8 +591,6 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 attach = await self._cdp("Target.attachToTarget", {"targetId": frame_id, "flatten": True},
                                          timeout=timeout)
                 sid = attach["result"]["sessionId"]
-                await self._enable_page_domains(sid, timeout=timeout)
-                await self._install_dialog_bridge(sid)
                 with self._state_lock:
                     fresh = self._frames.get(frame_id)  # the attach event's version, when it arrived
                 # The iframe may have navigated while detached: prefer the target's current URL.
@@ -594,6 +609,10 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     page_target_id=await _owner_of(sid) or getattr(old, "page_target_id", None),
                 )
                 self._set_frame(frame)
+                # Page domains enable nested auto-attach: a nested OOPIF attached on this session must
+                # inherit this frame's owner, so the frame is recorded before the attach is enabled.
+                await self._enable_page_domains(sid, timeout=timeout)
+                await self._install_dialog_bridge(sid)
                 return frame.to_dict()
             for target in page_targets:
                 probe = None
@@ -758,7 +777,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]
         attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
         self._page_session_id = sid = attach["result"]["sessionId"]
-        self._page_target_id = page_target["targetId"]
+        self._page_sessions[sid] = page_target["targetId"]
         await self._enable_page_domains(sid, timeout=10.0)
         await self._install_dialog_bridge(sid)
 

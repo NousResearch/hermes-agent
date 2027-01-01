@@ -178,3 +178,67 @@ def test_unknown_frame_reports_none(loop):
     supervisor = _supervisor(loop, [])
 
     assert supervisor.attach_frame("not-a-frame") is None
+
+
+def test_owner_walk_reuses_the_tracked_oopifs_live_session(loop):
+    """Walking a nested OOPIF up to its page re-uses the session the supervisor already holds for the
+    parent: a probe re-attach fires attached/detached and would blank the parent's origin."""
+    tabs = [{"targetId": "tab-1", "type": "page", "url": "https://first.test/"},
+            {"targetId": "tab-2", "type": "page", "url": "https://second.test/"},
+            {"targetId": "oopif-parent", "type": "iframe", "url": "https://frame.test/"},
+            {"targetId": "oopif-child", "type": "iframe", "url": "https://frame.test/nested"}]
+    trees = {
+        "S-tab-2": {"frame": {"id": "tab-2", "url": "https://second.test/"}},
+        "S-oopif-parent": {"frame": {"id": "oopif-parent", "parentId": "tab-2"}},
+        "S-oopif-child": {"frame": {"id": "oopif-child", "parentId": "oopif-parent"}},
+    }
+    calls: list = []
+    supervisor = _supervisor(loop, calls, trees=trees, tabs=tabs)
+    with supervisor._state_lock:  # the parent OOPIF is already routed on a live session
+        supervisor._frames["oopif-parent"] = FrameInfo("oopif-parent", "https://frame.test/", "https://frame.test",
+                                                       "tab-2", True, "S-oopif-parent", "op", "tab-2")
+
+    child = supervisor.attach_frame("oopif-child")
+
+    assert child is not None and child["page_target_id"] == "tab-2"
+    with supervisor._state_lock:
+        parent = supervisor._frames["oopif-parent"]
+    assert (parent.cdp_session_id, parent.origin, parent.page_target_id) == (
+        "S-oopif-parent", "https://frame.test", "tab-2")
+    # Only the OOPIF under discovery was attached; the parent's live session was read, not re-probed.
+    assert [c for c in calls if c[0] == "Target.attachToTarget"] == [("Target.attachToTarget", "")]
+
+
+def test_child_oopif_under_a_second_tab_oopif_inherits_that_page(loop):
+    """A nested OOPIF auto-attached under a second-tab OOPIF belongs to that tab: the frame holds its
+    page before the domains that enable nested auto-attach are enabled on its session."""
+    tabs = [{"targetId": "tab-1", "type": "page", "url": "https://first.test/"},
+            {"targetId": "tab-2", "type": "page", "url": "https://second.test/"},
+            {"targetId": "oopif-2", "type": "iframe", "url": "https://frame.test/"},
+            {"targetId": "nested-2", "type": "iframe", "url": "https://frame.test/nested"}]
+    trees = {
+        "S-tab-1": {"frame": {"id": "tab-1-top", "url": "https://first.test/"}},
+        "S-tab-2": {"frame": {"id": "tab-2-top", "url": "https://second.test/"}},
+        "S-oopif-2": {"frame": {"id": "oopif-2", "parentId": "tab-2"}},
+    }
+    supervisor = _supervisor(loop, [], trees=trees, tabs=tabs)
+    original = supervisor._cdp
+
+    async def cdp(method, params=None, *, session_id=None, timeout=None):
+        reply = await original(method, params, session_id=session_id, timeout=timeout)
+        if method == "Target.setAutoAttach" and session_id == "S-oopif-2":
+            # Chrome reports a nested OOPIF on the session it auto-attached under.
+            await supervisor._on_target_attached({"sessionId": "S-nested-2", "targetInfo": {
+                "targetId": "nested-2", "type": "iframe", "url": "https://frame.test/nested", "title": "Inner"}},
+                "S-oopif-2")
+        return reply
+
+    supervisor._cdp = cdp
+    asyncio.run_coroutine_threadsafe(supervisor._attach_initial_page(), loop).result(10)  # binds tab-1
+
+    frame = supervisor.attach_frame("oopif-2")
+
+    assert frame is not None and frame["page_target_id"] == "tab-2"
+    with supervisor._state_lock:
+        child = supervisor._frames["nested-2"]
+    assert child.page_target_id == "tab-2"  # the tab it was attached under, never the initial tab-1

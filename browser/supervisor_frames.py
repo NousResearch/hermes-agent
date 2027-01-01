@@ -49,6 +49,13 @@ class FrameInfo:
 class FrameTrackingMixin:
     """Frame-tree bookkeeping for ``CDPSupervisor`` (event handlers run on its loop)."""
 
+    # State ``CDPSupervisor.__init__`` owns; declared so the handlers type-check on their own.
+    _frames: dict[str, FrameInfo]
+    _documents: dict[str, int]
+    _page_sessions: dict[str, str]
+    _probing_targets: set[str]
+    _state_lock: Any
+
     async def _enable_page_domains(self, session_id: Optional[str], *, timeout: float) -> None:
         """Page.enable + Runtime.enable + nested auto-attach on one session."""
         await self._cdp("Page.enable", session_id=session_id, timeout=timeout)
@@ -57,14 +64,29 @@ class FrameTrackingMixin:
 
     def _on_frame_attached(self, params: dict[str, Any], session_id: Optional[str]) -> None:
         frame_id = params.get("frameId")
-        if frame_id:
-            self._set_frame(FrameInfo(frame_id=frame_id, url="", origin="", parent_frame_id=params.get("parentFrameId"),
-                                      is_oopif=False, cdp_session_id=session_id,
-                                      page_target_id=getattr(self, "_page_target_id", None)))
+        if not frame_id:
+            return
+        with self._state_lock:
+            old = self._frames.get(frame_id)
+        self._set_frame(FrameInfo(frame_id=frame_id, url="", origin="", parent_frame_id=params.get("parentFrameId"),
+                                  is_oopif=False, cdp_session_id=session_id,
+                                  page_target_id=self._page_for_session(session_id)
+                                  or (old.page_target_id if old else None)))
 
     def _set_frame(self, frame: FrameInfo) -> None:
         with self._state_lock:
             self._frames[frame.frame_id] = frame
+
+    def _page_for_session(self, session_id: Optional[str]) -> Optional[str]:
+        """The page target an event that names ``session_id`` belongs to: the tab that session was
+        attached on, else the page recorded for the OOPIF frame holding it (None: unknown)."""
+        if not session_id:
+            return None
+        if page := self._page_sessions.get(session_id):
+            return page
+        with self._state_lock:
+            return next((f.page_target_id for f in self._frames.values()
+                         if f.cdp_session_id == session_id and f.page_target_id), None)
 
     def _on_frame_navigated(self, params: dict[str, Any], session_id: Optional[str]) -> None:
         frame = params.get("frame") or {}
@@ -104,16 +126,21 @@ class FrameTrackingMixin:
         target_type = info.get("type")
         if not sid or target_type not in {"iframe", "worker"}:
             return
+        target_id = str(info.get("targetId") or "")
+        if not target_id or target_id in self._probing_targets:
+            # A probe attach (owner discovery walking nested OOPIFs) is not a real attachment:
+            # recording it would overwrite a tracked frame's live session and origin.
+            return
         if target_type == "iframe":
-            # Record the frame with its OOPIF session id for interaction routing;
+            # Record the frame with its OOPIF session id for attribution and interaction routing;
             # origin is filled by frameNavigated on the child session.
-            target_id = info.get("targetId")
+            page = self._page_for_session(session_id)
             with self._state_lock:
                 old = self._frames.get(target_id)
                 self._frames[target_id] = FrameInfo(
                     frame_id=target_id, url=str(info.get("url") or ""), origin="", is_oopif=True, cdp_session_id=sid,
                     parent_frame_id=old.parent_frame_id if old else None, name=str(info.get("title") or (old.name if old else "")),
-                    page_target_id=(old.page_target_id if old else None) or getattr(self, "_page_target_id", None),
+                    page_target_id=page or (old.page_target_id if old else None),
                 )
         # Enable child domains off-loop: awaiting the replies here would deadlock
         # because only the reader can resolve those Futures.
@@ -132,9 +159,10 @@ class FrameTrackingMixin:
         deliberately NOT dropped: Browserbase fires transient detaches during page transitions
         while the iframe is still visible; ``Page.frameDetached`` cleans up if it truly goes away."""
         sid = params.get("sessionId")
-        if not sid:
+        if not sid or params.get("targetId") in self._probing_targets:
             return
         with self._state_lock:
+            self._page_sessions.pop(sid, None)
             self._frames.update({fid: replace(f, cdp_session_id=None) for fid, f in self._frames.items()
                                  if f.cdp_session_id == sid})
 

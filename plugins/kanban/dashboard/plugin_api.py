@@ -399,17 +399,21 @@ def get_board(
         run_start_map = kanban_db.current_run_started_ats(conn, [t.id for t in tasks])
         for t in tasks:
             full = summary_map.get(t.id)
+            # Both card shapes carry the link graph: the desktop board groups
+            # tasks by lineage from ``links``, and it reads compact cards unless
+            # the user is searching.
+            links = links_by_task.get(t.id, {"parents": [], "children": []})
+            counts = link_counts.get(t.id, {"parents": 0, "children": 0})
             if compact:
                 columns[t.status if t.status in columns else "todo"].append(_compact_card(
-                    t, full, current_run_started_at=run_start_map.get(t.id), link_counts=link_counts.get(t.id),
-                    comment_count=comment_counts.get(t.id), progress=progress.get(t.id),
+                    t, full, current_run_started_at=run_start_map.get(t.id), link_counts=counts,
+                    links=links, comment_count=comment_counts.get(t.id), progress=progress.get(t.id),
                     warnings=_warnings_summary_from_diagnostics(diagnostics_per_task.get(t.id) or [])))
                 continue
             d = _task_dict(t, latest_summary=(full[:_CARD_SUMMARY_PREVIEW_CHARS] if full else None),
                            current_run_started_at=run_start_map.get(t.id))
-            d["link_counts"] = link_counts.get(t.id, {"parents": 0, "children": 0})
-            if t.id in links_by_task:
-                d["links"] = links_by_task[t.id]
+            d["link_counts"] = counts
+            d["links"] = links
             d["comment_count"] = comment_counts.get(t.id, 0)
             d["progress"] = progress.get(t.id)  # None when the task has no children
             _attach_diagnostics(d, diagnostics_per_task.get(t.id))

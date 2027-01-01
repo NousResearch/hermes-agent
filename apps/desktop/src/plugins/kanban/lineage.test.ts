@@ -78,4 +78,36 @@ describe('lineage grouping', () => {
     expect(groups[1].lineage).toBeNull()
     expect(groups[2].lineage?.key).toBe('b')
   })
+
+  it('groups compact board cards, which carry only the drawn fields plus links', () => {
+    // `GET /board?cards=compact` sends what a card draws (id/title/status/links),
+    // not the full task record; grouping must not depend on any other field.
+    const compact = (id: string, links: KanbanTask['links']): KanbanTask => ({
+      id,
+      links,
+      status: 'todo',
+      title: id
+    })
+    const cards = [
+      compact('root', { children: ['mid'], parents: [] }),
+      compact('solo', { children: [], parents: [] }),
+      compact('mid', { children: ['leaf'], parents: ['root'] }),
+      compact('leaf', { children: [], parents: ['mid'] })
+    ]
+
+    const map = buildLineageMap(cards)
+
+    expect(map?.get('root')).toMatchObject({ key: 'root', rootId: 'root', rootTitle: 'root', size: 3 })
+    expect(map?.get('leaf')).toEqual(map?.get('root'))
+    expect(map?.has('solo')).toBe(false)
+
+    const groups = groupColumnTasks(cards, map)
+
+    expect(groups.map(group => group.tasks.map(item => item.id))).toEqual([
+      ['root', 'mid', 'leaf'],
+      ['solo']
+    ])
+    expect(groups[0].lineage?.key).toBe('root')
+    expect(groups[1].lineage).toBeNull()
+  })
 })

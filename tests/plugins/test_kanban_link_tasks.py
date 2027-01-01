@@ -79,3 +79,16 @@ def test_link_tasks_empty_when_no_links(kanban_home, api):
     detail = api.get(f"/api/plugins/kanban/tasks/{task_id}").json()
     assert detail["links"] == {"parents": [], "children": []}
     assert detail["link_tasks"] == []
+
+
+def test_board_compact_cards_carry_links_added_through_the_api(kanban_home, api):
+    parent = api.post("/api/plugins/kanban/tasks", json={"title": "Parent"}).json()["task"]["id"]
+    child = api.post("/api/plugins/kanban/tasks", json={"title": "Child"}).json()["task"]["id"]
+    solo = api.post("/api/plugins/kanban/tasks", json={"title": "Solo"}).json()["task"]["id"]
+    assert api.post("/api/plugins/kanban/links", json={"parent_id": parent, "child_id": child}).status_code == 200
+
+    cards = {t["id"]: t for col in api.get("/api/plugins/kanban/board", params={"cards": "compact"}).json()["columns"]
+             for t in col["tasks"]}
+    assert cards[parent]["links"] == {"parents": [], "children": [child]}
+    assert cards[child]["links"] == {"parents": [parent], "children": []}
+    assert cards[solo]["links"] == {"parents": [], "children": []}

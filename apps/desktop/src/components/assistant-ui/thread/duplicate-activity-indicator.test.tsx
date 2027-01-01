@@ -335,6 +335,7 @@ describe('wait row under a running tool', () => {
 
   afterEach(() => {
     cleanup()
+    setSessionCompacting(sessionId, false)
     $busy.set(false)
     $currentModel.set('')
     vi.restoreAllMocks()
@@ -358,6 +359,21 @@ describe('wait row under a running tool', () => {
 
     await wait(60)
     expect(waits()).toEqual([SLOW])
+  })
+
+  it.each([
+    ['a review note', REVIEW],
+    ['a message sent mid-turn', userMessage('user-2', 'also check lint')]
+  ])('shows compaction over a running tool under %s, then clears without a duplicate', async (_, below) => {
+    render(chat(toolReply(), below))
+    await wait(1)
+    expect(waits()).toEqual([])
+
+    act(() => setSessionCompacting(sessionId, true))
+    expect(waits()).toEqual(['Summarizing thread'])
+
+    act(() => setSessionCompacting(sessionId, false))
+    expect(waits()).toEqual([])
   })
 
   it('times a steered turn from its last result, not from the start of the turn', async () => {

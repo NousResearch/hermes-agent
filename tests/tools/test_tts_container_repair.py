@@ -16,7 +16,7 @@ import struct
 import pytest
 
 from tools.tts_tool import OPUS_VOICE_PLATFORMS, _repair_ogg_container
-from speech.synthesis.delivery import _sniff_audio_container
+from speech.synthesis.delivery import _finalize_wav_output, _sniff_audio_container, _sniff_ogg_codec
 
 MP3_ID3 = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\x00" * 64
 MP3_FRAME = b"\xff\xfb\x90\x00" + b"\x00" * 64
@@ -75,6 +75,45 @@ class TestRepairOggContainer:
         result = _repair_ogg_container(str(p))
         assert result == str(p)
         assert _sniff_audio_container(str(p)) == "ogg"
+
+    def test_wav_native_engine_writes_opus_into_an_ogg_path(self, tmp_path):
+        """Piper/KittenTTS/NeuTTS produce a WAV; ffmpeg's own choice for ``.ogg`` is Vorbis or FLAC."""
+        import shutil
+        import subprocess
+
+        ffmpeg = shutil.which("ffmpeg")
+        wav, out = tmp_path / "sidecar.wav", tmp_path / "reply.ogg"
+        if not ffmpeg or subprocess.run(
+                [ffmpeg, "-f", "lavfi", "-i", "sine=frequency=440:duration=0.3", str(wav)],
+                capture_output=True, check=False).returncode != 0:
+            pytest.skip("no working ffmpeg on PATH")
+        if b"libopus" not in subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, check=False).stdout:
+            pytest.skip("ffmpeg without libopus")
+
+        assert _finalize_wav_output(str(wav), str(out)) == str(out)
+        assert _sniff_ogg_codec(str(out)) == "opus"
+
+    def test_wav_native_engine_keeps_the_audio_without_libopus(self, tmp_path, monkeypatch):
+        """An ffmpeg built without libopus fails the Opus encode; its own ``.ogg`` codec still plays."""
+        import subprocess
+
+        from speech.synthesis import delivery
+
+        def ffmpeg(_exe, args, *, check=False, **_kwargs):
+            failed = "libopus" in args
+            if failed and check:
+                raise subprocess.CalledProcessError(8, "ffmpeg")
+            if not failed:
+                (tmp_path / "reply.ogg").write_bytes(OGG)
+            return subprocess.CompletedProcess(args, 8 if failed else 0)
+
+        monkeypatch.setattr(delivery.shutil, "which", lambda _name: "ffmpeg")
+        monkeypatch.setattr(delivery, "_ffmpeg_run", ffmpeg)
+        wav, out = tmp_path / "reply.wav", tmp_path / "reply.ogg"
+        wav.write_bytes(b"RIFF")
+        assert _finalize_wav_output(str(wav), str(out)) == str(out)
+        assert out.read_bytes() == OGG and not wav.exists()
+
 
 class TestOpusPlatformSet:
     def test_opus_platforms_cover_voice_bubble_platforms(self):

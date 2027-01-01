@@ -5,7 +5,7 @@ one heading. A leftover ``## Active Task`` section is not disclaimed by SUMMARY_
 so grounding must replace it (and any duplicate task section) rather than prepend a second one.
 """
 
-from agent.context_compressor import ContextCompressor, HISTORICAL_TASK_HEADING
+from agent.compaction.context_compressor import ContextCompressor, HISTORICAL_TASK_HEADING
 
 _LEGACY_ACTIVE_TASK_HEADING = "## Active Task"
 

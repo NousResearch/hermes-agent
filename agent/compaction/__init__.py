@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from agent.compaction.cut_plan import (
-        CutWindow,
         align_boundary_backward,
         align_boundary_forward,
         find_last_assistant_idx,
@@ -40,6 +39,7 @@ if TYPE_CHECKING:
         compute_threshold,
         stated_window,
     )
+    from agent.compaction._cut_planner import CutPlanFact, plan_compaction_cut
     from agent.compaction.row_kinds import RowKind, classify_row, is_real_user_message, is_summary_carrier
     from agent.compaction.session import CompactionOutcome, CompactionReport, CompactionSession
 
@@ -48,7 +48,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "CompactionPolicy": ("agent.compaction.policy", "CompactionPolicy"),
     "CompactionReport": ("agent.compaction.session", "CompactionReport"),
     "CompactionSession": ("agent.compaction.session", "CompactionSession"),
-    "CutWindow": ("agent.compaction.cut_plan", "CutWindow"),
+    "CutPlanFact": ("agent.compaction._cut_planner", "CutPlanFact"),
     "DEFAULT_IMAGE_COST": ("agent.compaction.policy", "DEFAULT_IMAGE_COST"),
     "FALLBACK_CONTEXT_LENGTH": ("agent.compaction.policy", "FALLBACK_CONTEXT_LENGTH"),
     "GuardDecision": ("agent.compaction.guard", "GuardDecision"),
@@ -69,6 +69,7 @@ _LAZY: dict[str, tuple[str, str]] = {
     "is_real_user_turn": ("agent.compaction.cut_plan", "is_real_user_turn"),
     "is_summary_carrier": ("agent.compaction.row_kinds", "is_summary_carrier"),
     "is_tripped": ("agent.compaction.guard", "is_tripped"),
+    "plan_compaction_cut": ("agent.compaction._cut_planner", "plan_compaction_cut"),
     "real_user_indices_desc": ("agent.compaction.cut_plan", "real_user_indices_desc"),
     "sanitize_tool_pairs": ("agent.compaction.cut_plan", "sanitize_tool_pairs"),
     "stated_window": ("agent.compaction.policy", "stated_window"),
@@ -98,7 +99,29 @@ def _bind_held_orchestrator() -> None:
     globals()["conversation_compression"] = held
 
 
+def _bind_held_compressor() -> None:
+    """Answer ``agent.compaction.context_compressor`` with the engine a pre-update process holds.
+
+    A process started on a release before v1.1.2 holds its compressor as ``agent.context_compressor`` beside
+    that release's dependencies. Loading the moved file there fails before it could reuse anything: it imports
+    names those cached dependencies lack (v0.21.6's ``agent.image_eviction_policy`` has no
+    ``outbound_retired_image_ids``; v0.23.6's ``persistence.workers.vocabulary`` has no proactive-prune keys).
+    So the current name is bound to the held module, which keeps its ``ContextCompressor`` class and summary-route
+    pin. Only a fully initialized module that defines the class counts: a shim at the old path that is still
+    forwarding here owns nothing, and in a process started on this layout the two names are one module already.
+    """
+    held = sys.modules.get("agent.context_compressor")
+    if held is None or "agent.compaction.context_compressor" in sys.modules:
+        return
+    if getattr(getattr(held, "__spec__", None), "_initializing", False) or not isinstance(
+            held.__dict__.get("ContextCompressor"), type):
+        return
+    sys.modules["agent.compaction.context_compressor"] = held
+    globals()["context_compressor"] = held
+
+
 _bind_held_orchestrator()
+_bind_held_compressor()
 
 
 def __getattr__(name: str) -> object:

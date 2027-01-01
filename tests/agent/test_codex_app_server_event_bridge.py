@@ -390,15 +390,26 @@ class TestNativeCompactionStatus:
         agent.status_callback.assert_called_once_with("ready", "ready")
 
     def test_explicit_compaction_keeps_its_existing_status_owner(self):
-        from agent.codex_runtime import _explicit_codex_compaction
+        from agent.compaction.modes.native import _compact_owned_codex_thread
+        from agent.transports.codex_app_server_session import TurnResult
 
         agent, bridge = self._bridge()
         item = {"type": "contextCompaction", "id": "explicit"}
-        token = _explicit_codex_compaction.set(True)
-        try:
+        result = TurnResult(compacted=True)
+        heartbeat = MagicMock()
+
+        def compact():
             bridge(_item_started(item))
             bridge(_item_completed(item))
-        finally:
-            _explicit_codex_compaction.reset(token)
+            return result
+
+        agent._codex_session = session = SimpleNamespace(compact_thread=compact)
+        assert _compact_owned_codex_thread(agent, session, heartbeat) is result
+        heartbeat.stop.assert_called_once_with("context compression completed")
         agent._emit_status.assert_not_called()
         agent.status_callback.assert_not_called()
+
+        # The scoped guard cannot swallow the next independent native compaction.
+        bridge(_item_started(item))
+        bridge(_item_completed(item))
+        assert agent._emit_status.call_count == agent.status_callback.call_count == 1

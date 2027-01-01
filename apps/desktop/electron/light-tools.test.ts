@@ -206,6 +206,43 @@ it('drops the wrapping folder of the macOS archive so its app bundle is found', 
   expect(readFileSync(path.join(root, 'cua-driver-2.0.0', bundle), 'utf8')).toBe('signed')
 })
 
+it('stops counting on its packed Git once the user cancels unpacking it', async () => {
+  const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
+  const shipped = path.join(path.dirname(root), 'portable-git.sfx')
+  writeFileSync(shipped, packed)
+  const light = tools({ git: { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped } })
+  expect(light.packedGit()).toMatchObject({ gaveUp: false })
+
+  const unpacking = light.unpackBundled()
+  // It starts a microtask later; a cancel before that has nothing to stop.
+  await Promise.resolve()
+  expect((await light.act('cancel')).status).toBe('cancelled')
+  expect(await unpacking).toBe(false)
+  expect(light.packedGit()).toMatchObject({ gaveUp: true })
+
+  // The same when an agent joins a try the user started in Safety: cancelled, it is not started over.
+  const retry = light.act('install')
+  const joined = light.unpackBundled()
+  await light.act('cancel')
+  await retry
+  expect(await joined).toBe(false)
+  expect((await light.act('state')).status).toBe('cancelled')
+  expect(existsSync(path.join(root, 'git-2.0.0'))).toBe(false)
+
+  // Nor is Git the user removed counted on again, until something asks for it anew.
+  await light.act('install')
+  expect(light.packedGit()).toBeNull()
+  await light.act('remove')
+  expect(light.packedGit()).toMatchObject({ gaveUp: true })
+  expect(await light.unpackBundled()).toBe(true)
+
+  // The same when only the deleting failed: the folder was already moved out of use.
+  disk.stuck = dir => dir.endsWith('.removed') && existsSync(dir)
+  expect((await light.act('remove')).status).toBe('removeFailed')
+  expect(existsSync(root)).toBe(false)
+  expect(light.packedGit()).toMatchObject({ gaveUp: true })
+})
+
 it('unpacks the package this build carries when something needs it, without downloading', async () => {
   const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
   const shipped = path.join(path.dirname(root), 'portable-git.sfx')
@@ -213,8 +250,11 @@ it('unpacks the package this build carries when something needs it, without down
   const git = { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped }
   const light = tools({ 'cua-driver': driverPin, git })
   expect(await light.act('state')).toMatchObject({ megabytes: 30, status: 'missing', tools: ['cua-driver'] })
+  expect(light.packedGit()).toMatchObject({ gaveUp: false, shell: path.join(root, 'git-2.0.0', 'bin', 'bash.exe') })
 
   expect(await light.unpackBundled()).toBe(false)
+  // Damaged: it is no longer a shell this computer can be said to have.
+  expect(light.packedGit()).toMatchObject({ gaveUp: true })
   expect(await light.act('state')).toMatchObject({ installed: [], status: 'failed' })
 
   writeFileSync(shipped, packed)
@@ -229,6 +269,7 @@ it('unpacks the package this build carries when something needs it, without down
   expect(changed).toHaveBeenCalledOnce()
   expect(readFileSync(path.join(root, 'git-2.0.0', 'bin', 'bash.exe'), 'utf8')).toBe('bash')
   expect(await light.act('state')).toMatchObject({ installed: ['git'], status: 'missing', tools: ['cua-driver'] })
+  expect(light.packedGit()).toBeNull()
 
   // Commands need bash and plugins need git: losing either one brings both back.
   for (const program of [path.join('cmd', 'git.exe'), path.join('bin', 'bash.exe')]) {
@@ -273,6 +314,52 @@ it('cancels a download in flight without leaving files, and can try again', asyn
   request.mockResolvedValueOnce(new Response(driver))
   expect((await light.act('install')).status).toBe('installed')
   expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('announces its unpacked Git at once, and holds no agent for the download that follows', async () => {
+  const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
+  const shipped = path.join(path.dirname(root), 'portable-git.sfx')
+  writeFileSync(shipped, packed)
+  const git = { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped }
+  const light = tools({ git, 'cua-driver': driverPin })
+  const downloading = Promise.withResolvers<void>()
+  const response = Promise.withResolvers<Response>()
+  request.mockImplementationOnce(() => (downloading.resolve(), response.promise))
+
+  const retry = light.act('install')
+  const waiting = light.unpackBundled()
+  await downloading.promise
+  expect(changed).toHaveBeenCalledOnce()
+  expect(await waiting).toBe(true)
+  expect((await light.act('state')).status).toBe('installing')
+  // One that asks during the download has nothing to wait for either.
+  expect(await light.unpackBundled()).toBe(true)
+
+  response.resolve(new Response(driver))
+  expect((await retry).status).toBe('installed')
+})
+
+it('counts its Git as packed until it is announced, however slow the cleanup after it', async () => {
+  const packed = tar({ 'bin/bash.exe': 'bash', 'cmd/git.exe': 'git' })
+  const shipped = path.join(path.dirname(root), 'portable-git.sfx')
+  writeFileSync(shipped, packed)
+  const light = tools({ git: { ...pin(packed, 'https://example.test/git.tar.gz'), bundled: shipped } })
+  const cleaning = Promise.withResolvers<void>()
+  const cleaned = Promise.withResolvers<void>()
+  disk.hold = () => (existsSync(path.join(root, 'git-2.0.0')) ? (cleaning.resolve(), cleaned.promise) : undefined)
+
+  const unpacking = light.unpackBundled()
+  await cleaning.promise
+  // In place, but nobody was told: an agent granted now would find no shell.
+  expect(changed).not.toHaveBeenCalled()
+  expect(light.packedGit()).toMatchObject({ gaveUp: false, settling: true })
+  const waiting = light.unpackBundled()
+
+  cleaned.resolve()
+  expect(await unpacking).toBe(true)
+  expect(await waiting).toBe(true)
+  expect(changed).toHaveBeenCalledOnce()
+  expect(light.packedGit()).toBeNull()
 })
 
 it('offers another try only once the last one has cleaned up, so the click counts', async () => {

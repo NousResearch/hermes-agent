@@ -234,6 +234,19 @@ class TestLifecycle:
         # provider takes the bare slug, as openai-codex does.
         assert thread_start_params(provider="custom", requested_provider="openai", model="openai/gpt-5.4")["model"] == "gpt-5.4"
 
+    def test_named_provider_is_also_the_app_server_launch_provider(self):
+        """codex 0.166/0.167 reject turn/start when the thread's provider differs from the one the
+        app-server was launched with, so a named provider rides on the launch argv too; codex's own
+        provider launches without the override."""
+        launches: list = []
+
+        def factory(**kw):
+            launches.append(kw.get("extra_args"))
+            return FakeClient()
+        CodexAppServerSession(cwd="/tmp", client_factory=factory, model_provider="my-gateway").ensure_started()
+        CodexAppServerSession(cwd="/tmp", client_factory=factory).ensure_started()
+        assert launches == [["-c", 'model_provider="my-gateway"'], None]
+
     def test_stored_thread_is_resumed_and_an_unresumable_one_falls_back_to_a_fresh_start(self):
         """#100531: a stored id goes out as ``thread/resume`` (same params as thread/start, never a
         second ``thread/start``); when codex cannot hand it back the failure is typed and the NEXT
@@ -495,8 +508,8 @@ class TestRunTurn:
         """When codex stderr has content (non-OAuth), the tail gets attached
         to the user-facing error so config/provider problems are debuggable
         instead of just 'Internal error'. Credential-shaped values in stderr
-        are redacted via agent.redact(force=True); web-URL query params pass
-        through (see fix(redact): pass web URLs through unchanged)."""
+        are redacted via agent.redact(force=True), credential-named URL query
+        params included: nobody opens a URL from this error text."""
         client = FakeClient()
         client.set_stderr_tail([
             "ERROR: provider auth failed",
@@ -517,10 +530,40 @@ class TestRunTurn:
         assert "Internal error" in r.error
         # Stderr tail attached
         assert "provider auth failed" in r.error
+        assert "querysecret12345" not in r.error
         # Credential-shaped values still redacted (sk- prefix + Bearer header)
         assert "sk-live-deadbeefdeadbeef" not in r.error
         # Non-OAuth → should NOT retire (subprocess JSON-RPC is still healthy).
         assert r.should_retire is False
+
+    @pytest.mark.parametrize("stderr", [[], ["provider request failed"]], ids=["no-stderr", "stderr"])
+    @pytest.mark.parametrize("secret_text", [
+        "Authorization: Bearer {}", "url https://api.example.com/v1?api_key={}", "url https://user:{}@api.example.com/v1",
+    ], ids=["bearer", "query", "userinfo"])
+    @pytest.mark.parametrize("failure", ["turn/start", "thread/start", "turn/completed"])
+    def test_credentials_in_the_error_message_are_masked(self, failure, secret_text, stderr):
+        """The JSON-RPC message gets the same masking as the stderr tail, with or without one."""
+        from agent.transports.codex_app_server import CodexAppServerError
+
+        secret = "opaque7Kq2vXw9Tn8bLm3"
+        message = "upstream failed: " + secret_text.format(secret)
+        client = FakeClient()
+        client.set_stderr_tail([*stderr, *(secret_text.format(secret) for _ in stderr)])
+
+        def handler(method, params):
+            if method == failure:
+                raise CodexAppServerError(code=-32603, message=message)
+            return {"thread": {"id": "t"}, "activePermissionProfile": {"id": "x"}}
+
+        if failure != "turn/completed":
+            client._request_handler = handler
+        else:
+            client.queue_notification("turn/completed", threadId="t",
+                                      turn={"id": "tu1", "status": "failed", "error": {"message": message}})
+        r = make_session(client).run_turn("hi", turn_timeout=2.0)
+        assert "upstream failed" in r.error
+        assert ("codex stderr" in r.error) is bool(stderr)
+        assert secret not in r.error
 
     def test_turn_start_timeout_attaches_redacted_stderr_tail(self):
         """A non-OAuth TimeoutError on turn/start surfaces with codex stderr
@@ -1284,3 +1327,46 @@ def test_server_interrupted_turn_without_usage_is_reported_interrupted():
     r = make_session(client).run_turn("hi", turn_timeout=2.0)
     assert r.interrupted is True
     assert r.token_usage_last is None
+
+
+@pytest.mark.parametrize("exit_mode", ["interrupt", "subprocess_death"])
+def test_native_compaction_clears_on_actual_turn_exit(monkeypatch, exit_mode):
+    from agent.codex_runtime import _ensure_codex_session
+    from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
+
+    client = FakeClient()
+    monkeypatch.setattr(session_mod, "CodexAppServerSession",
+                        lambda **kw: CodexAppServerSession(**kw, client_factory=lambda **_: client))
+    events = []
+    agent = SimpleNamespace(_codex_session=None, session_cwd="/tmp", provider="openai-codex",
+                            model="gpt-5.4", status_callback=lambda k, t: events.append((k, t)))
+
+    def start(message):
+        events.append(("lifecycle", message))
+        if exit_mode == "interrupt":
+            agent._codex_session.request_interrupt()
+        else:
+            client.close()
+
+    agent._emit_status = start
+    _ensure_codex_session(agent)
+    item = {"id": "compaction", "type": "contextCompaction"}
+    client.queue_notification("item/started", threadId="t", turnId="tu1", item=item)
+    result = agent._codex_session.run_turn("work", turn_timeout=2)
+    assert result.interrupted if exit_mode == "interrupt" else result.should_retire
+    assert not result.compacted
+    assert events == [("lifecycle", COMPACTION_STATUS), ("ready", "ready")]
+
+    # Reuse the interrupted session; retire a dead one as the production runtime does.
+    if exit_mode == "subprocess_death":
+        from agent.codex_runtime import _close_codex_session
+        _close_codex_session(agent)
+        client = FakeClient()
+        _ensure_codex_session(agent)
+    agent._emit_status = lambda msg: events.append(("lifecycle", msg))
+    client.queue_notification("item/started", threadId="t", turnId="tu1", item=item)
+    client.queue_notification("item/completed", threadId="t", turnId="tu1", item=item)
+    client.queue_notification("turn/completed", threadId="t", turn={"id": "tu1", "status": "completed"})
+    result = agent._codex_session.run_turn("continue", turn_timeout=2)
+    assert not result.interrupted and result.error is None and result.compacted
+    assert events[2:] == [("lifecycle", COMPACTION_STATUS), ("compacted", COMPACTION_DONE_STATUS)]

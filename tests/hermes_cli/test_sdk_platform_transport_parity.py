@@ -603,6 +603,7 @@ def test_cron_does_not_queue_a_permanent_refusal_for_the_reconnect(ferry, monkey
     target: Any = SimpleNamespace(
         job={"id": "j1"}, platform=Platform("ferry"), platform_name="ferry", chat_id="c", thread_id=None,
         transport=None, pconfig=PlatformConfig(enabled=True), where="ferry:c", is_relay=False, notify_delivery=False,
+        run_session_id=None,
         force_document=False, live_error="Not connected", live_retryable=True, standalone_in_flight=False,
         mirror_this_target=False, mirror_text="", origin_user_id=None)
     errors: list[str] = []

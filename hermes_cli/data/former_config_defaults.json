@@ -98,6 +98,9 @@
    "base_url": "https://openrouter.ai/api/v1",
    "default": "anthropic/claude-opus-4.6",
    "provider": "auto"
+  },
+  {
+   "default": ""
   }
  ],
  "prompt_caching.cache_ttl": [

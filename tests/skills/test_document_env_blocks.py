@@ -124,3 +124,36 @@ def test_broken_published_env_is_replaced_and_removed(tmp_path, document, venv):
     fresh = os.readlink(cache / venv)
     assert fresh.startswith(f"{venv}.") and fresh != f"{venv}.BROKEN"
     assert sorted(p.name for p in cache.iterdir()) == sorted([venv, fresh])
+
+
+@pytest.mark.parametrize("document,venv", [block for block in BLOCKS if block[1] == "hermes-docs-venv"])
+def test_published_env_with_an_outdated_pypdf_is_rebuilt_once(tmp_path, document, venv):
+    # pypdf 6 still imports, so a check of the imports alone keeps a sandbox on it after the pin moves.
+    home, env = _sandbox(tmp_path)
+    cache, outdated = home / ".cache", f"{venv}.PYPDF6"
+    # An interpreter that evaluates each check against its own stub libraries; `pip install` sets pypdf's version.
+    template = tmp_path / "python-template"
+    _script(template, textwrap.dedent(f"""\
+        libs="${{0%/bin/python}}/libs"
+        if [ "$1 $2" = "-m pip" ]; then
+          mkdir -p "$libs"
+          for arg in "$@"; do case "$arg" in pypdf==*) echo "__version__ = '${{arg#pypdf==}}'" > "$libs/pypdf.py" ;; esac; done
+          for lib in docx openpyxl pptx reportlab pdfplumber pypdfium2; do : > "$libs/$lib.py"; done
+          exit
+        fi
+        PYTHONPATH="$libs" exec {shlex.quote(sys.executable)} "$@"
+        """))
+    _script(tmp_path / "stubs" / "python3", textwrap.dedent(f"""\
+        if [ "$1 $2" = "-m venv" ]; then mkdir -p "$3/bin" && cat {shlex.quote(str(template))} > "$3/bin/python" && chmod +x "$3/bin/python"; exit; fi
+        exec {shlex.quote(sys.executable)} "$@"
+        """))
+    _run(f'python3 -m venv .cache/{outdated} && .cache/{outdated}/bin/python -m pip install pypdf==6.21.4', env, home)
+    (cache / venv).symlink_to(outdated)
+
+    _run(_setup_block(document, venv), env, home)
+    fresh = os.readlink(cache / venv)
+    assert fresh != outdated
+    assert sorted(p.name for p in cache.iterdir()) == sorted([venv, fresh])
+
+    _run(_setup_block(document, venv), env, home)
+    assert os.readlink(cache / venv) == fresh  # the build it just installed passes its own check

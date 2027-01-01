@@ -8,16 +8,23 @@ PYTHONPATH hygiene, UTF-8 forcing, TZ) cannot drift between them.
 import logging
 import os
 import platform
+import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import Dict
 
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
+from agent.session_client_env import listed_tool_names, tool_env, toolchain_environ
 from agent.turn_lineage import mark_turn_child_env
+from hermes_cli.profile_env import is_global_env
+from pm.environments import site_import_paths, site_packages
 from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
 from terminal_backends.local_env_policy import (
     _bootstrap_token_env_now, _is_always_strip, _plugin_terminal_env_strip_folded)
+from terminal_backends.local import routed_terminal_base
+from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
 from tools.terminal_tool import tool_session_cwd
 
@@ -33,6 +40,20 @@ _IS_WINDOWS = platform.system() == "Windows"
 # HERMES_RPC_SOCKET / HERMES_RPC_DIR / TZ / HOME are injected after scrubbing.
 _SAFE_ENV_PREFIXES = ("PATH", "HOME", "USER", "LANG", "LC_", "TERM", "TMPDIR", "TMP", "TEMP", "SHELL",
                       "LOGNAME", "XDG_", "PYTHONPATH", "VIRTUAL_ENV", "CONDA")
+
+# The prefixes also admit an operator's own names (``USER_PASS``, ``HOME_DB_URL``), so a password suffix
+# or a database URL with a password in it still withholds one. A bare "PASS" substring would hit
+# COMPASS_DIR (session_rules.local_create); other URL schemes stay, a package index may need its login.
+# The password is the login's (clients accept a raw ``@`` in the user name and ``/?#`` or a space in the
+# password, so only a port or a list of hosts after the ``:`` rules one out) or a query field's (MySQL
+# numbers them for multi-factor logins: ``password1=``). SQL Server
+# puts ``;name=value`` settings right after the host, where an ``@`` belongs to a setting and not to a login.
+_DB_URL_PASSWORD_RE = re.compile(
+    r"[\s\"']*(?:(?:jdbc|r2dbcs?):(?:[\w-]+:)?)?"
+    r"(?:postgres(?:ql)?|postgis|cockroachdb|mysql2?|mariadb|mssql|(?P<settings>sqlserver)|oracle|clickhouse|mongodb|rediss?|amqps?)"
+    r"(?:[+:][\w.-]+)*://(?:(?(settings)(?![^:;/?#@\s]*(?::\d+)?;[\w\s]+=))"
+    r"[^:/?#\[\s]*:(?!\d+(?:,[^/?#@\s]*)?(?:[/?#]|['\"]?[;,]?\s))[^\r\n]+@"
+    r"|[^\r\n]*[?&;]\s*\w*(?:password|passwd|pwd)\d*\s*=[ \t]*[^&;\s])", re.IGNORECASE)
 
 # Non-secret runtime-location flags that repo-root modules a sandbox script
 # imports may read at import time. HERMES_DELEGATED_CHILD_CONTEXT must ride
@@ -56,13 +77,26 @@ _WINDOWS_ESSENTIAL_ENV_VARS = frozenset({
 })
 
 
+def _holds_password(name: str, value: str) -> bool:
+    return name.upper().endswith("_PASS") or _DB_URL_PASSWORD_RE.match(value) is not None
+
+
+def _client_toolchain() -> frozenset[str]:
+    """The names a local session's client opts in. Its built-in prefixes (``CONDA_``, ``NODE_``) also collect
+    an operator's own ``CONDA_PASS``; a password passes only under a name its config lists."""
+    listed = listed_tool_names()
+    return frozenset(name for name, value in tool_env().items() if name in listed or not _holds_password(name, value))
+
+
 def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain=frozenset()):
     """Produce the scrubbed child-process env for execute_code.
 
     Rules, in order: (1) passthrough vars (skill/config-declared) resolve
     through the active profile secret scope — an absent scoped value is
-    omitted; (2) secret-substring names and Tier-1 names (``_is_always_strip``) are blocked; (3) safe prefixes pass,
-    as do a local session's client ``toolchain`` names (NVM_DIR, GOPATH...);
+    omitted; (2) secret-substring, Tier-1 (``_is_always_strip``) and
+    plugin-secret names are blocked; (3) safe prefixes pass
+    unless the variable holds a password (``_holds_password``), as do a local
+    session's client ``toolchain`` names (``_client_toolchain``: NVM_DIR, GOPATH...);
     (4) operational HERMES_* pass by exact name; (5) on Windows the
     OS-essential allowlist passes by exact name.
     """
@@ -83,6 +117,8 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     # Secret-source bootstrap tokens by the name the bound profile's config gives them
     # (``VAULT_SESSION``): the frozen Tier-1 set knows only the default names.
     bootstrap = _bootstrap_token_env_now()
+    # A plugin's own secrets, whatever their names look like; passthrough still admits one, as in the terminal.
+    plugin_secrets = plugin_secret_env()
     # Non-secret HERMES_* vars no allowlist admits are dropped on purpose; a script importing a
     # repo module that reads one would see it silently unset — log the drop, point at the opt-in.
     _dropped_hermes = []
@@ -96,9 +132,9 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
             continue
         # Tier 1 too: names with no secret-looking part (OP_SESSION, OP_CONNECT_HOST) would
         # otherwise ride in as a local session's opted-in toolchain names.
-        if is_secret_env_name(k) or _is_always_strip(k) or k.upper() in bootstrap:
+        if is_secret_env_name(k) or _is_always_strip(k) or k.upper() in bootstrap or k.upper() in plugin_secrets:
             continue
-        if (any(k.startswith(p) for p in _SAFE_ENV_PREFIXES) or k in toolchain
+        if ((k.startswith(_SAFE_ENV_PREFIXES) and not _holds_password(k, v)) or k in toolchain
                 or k in _HERMES_CHILD_ALLOWED
                 or (is_windows and k.upper() in _WINDOWS_ESSENTIAL_ENV_VARS)):
             scrubbed[k] = v
@@ -132,14 +168,29 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     return delegated_child_subprocess_env(scrubbed)
 
 
+def _session_environ() -> dict[str, str]:
+    """What this turn's script, interpreter probe and interpreter choice start from: the terminal's own
+    base. The process environment is the LAUNCH profile's; for another served profile its ``.env``
+    values are dropped and, under multiplex, that profile's own take their place, or a name the scrub
+    admits by prefix (and ``CONDA_PREFIX``) would be the launch profile's. The script's and
+    the probe's scrub still filters every value. Process-wide names (``PATH``, ``PYTHONPATH``...) stay
+    the process's: the terminal completes a profile's partial ``PATH`` afterwards, a script does not,
+    and the launcher's ``PYTHONPATH`` carries the packages Hermes's own interpreter runs with."""
+    def process_wide(name: str) -> bool:
+        return is_global_env(name) and not name.startswith("TERMINAL_")  # those are the launch profile's settings
+
+    return toolchain_environ({name: os.environ[name] if process_wide(name) else value
+                              for name, value in routed_terminal_base().items()
+                              if name in os.environ or not process_wide(name)})
+
+
 def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
                      child_python: str) -> dict[str, str]:
     """Build the scrubbed child environment both execution paths share."""
     from hermes_constants import apply_scratch_tmp_env, apply_subprocess_home_env, get_hermes_home_override
-    from agent.session_client_env import tool_env, toolchain_environ
     # A local session's client toolchain replaces the daemon's PATH / venv, then the whole scrub (secret
     # names, delegated-child restrictions) runs over the merged environment.
-    child_env = _scrub_child_env(toolchain_environ(), toolchain=frozenset(tool_env()))
+    child_env = _scrub_child_env(_session_environ(), toolchain=_client_toolchain())
     if "PATH" in child_env:
         child_env["PATH"] = git_path_for_children(child_env["PATH"])
     # Its subprocesses are this turn's, like a terminal command's (agent.turn_lineage).
@@ -183,11 +234,15 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
         _strip_hermes_owned_pythonpath, _validated_runtime_venv, _same_path,
     )
     _runtime_path = None
+    _packed_sdks: list[str] = []
     if child_python == sys.executable:
+        # PYTHONPATH skips .pth files, where bundles list packed SDKs. Read them from the sites the
+        # launcher supplied: PM may have selected a newer one that this process hasn't adopted.
+        _packed_sdks = [path for entry in child_env.get("PYTHONPATH", "").split(os.pathsep)
+                        if entry and os.path.isfile(os.path.join(entry, "_hermes_hpkg.pth"))
+                        for path in site_import_paths(Path(entry)) if path.endswith(".hpkg")]
         runtime_venv = _validated_runtime_venv(child_env)
         if runtime_venv is not None:
-            from pathlib import Path
-            from pm.environments import site_packages
             candidate = site_packages(runtime_venv)
             # Restore only a dependency path the launcher actually supplied, not a newly
             # selected generation that this still-running interpreter has never loaded.
@@ -199,6 +254,7 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     _pp_parts = [tmpdir]
     if _runtime_path is not None:
         _pp_parts.append(_runtime_path)
+    _pp_parts.extend(_packed_sdks)
     if _uses_hermes_python_environment(child_python):
         from hermes_cli._startup_fast import project_root_str
         _pp_parts.append(project_root_str())
@@ -210,6 +266,16 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     if _existing_pp:
         _pp_parts.append(_existing_pp)
     child_env["PYTHONPATH"] = os.pathsep.join(_pp_parts)
+    # The kernel runs the same managed toolchain the terminal does, so a command it runs must
+    # resolve what the terminal resolves. The process PATH the scrub passed through lacks
+    # ``$HERMES_HOME/bin`` (the managed ``uv``: install.sh writes it there and nothing puts it on
+    # PATH) and ``~/.local/bin``, so on an install whose only uv is the managed one a kernel
+    # script's ``subprocess.run(["uv", ...])`` dies with FileNotFoundError. Appended, not
+    # prepended — the same completion the terminal subshell gets, so user entries keep
+    # precedence. POSIX-only by construction: the helper is a Windows no-op passthrough.
+    from terminal_backends.local import _append_missing_sane_path_entries  # health: allow PLC0415 -- the terminal stack is slow to import and only a spawn needs it
+
+    child_env["PATH"] = _append_missing_sane_path_entries(child_env.get("PATH", ""))
     return child_env
 
 
@@ -235,8 +301,7 @@ def _probe_python(python_path: str, code: str, *, text: bool = False):
     project interpreter runs its own startup code (``sitecustomize``, ``.pth`` files) here, before
     the scrubbed kernel does, so it gets the kernel's own scrubbed environment and reports the
     interpreter as the kernel will run it."""
-    from agent.session_client_env import tool_env, toolchain_environ  # health: allow PLC0415 -- agent.session_client_env imports this module at its top, as in _build_child_env
-    probe_env = _scrub_child_env(toolchain_environ(), toolchain=frozenset(tool_env()))
+    probe_env = _scrub_child_env(_session_environ(), toolchain=_client_toolchain())
     try:
         return subprocess.run(
             [python_path, "-c", code], timeout=5, capture_output=True, text=text,
@@ -288,8 +353,7 @@ def _resolve_child_python(mode: str, child_cwd: str = "") -> str:
     VIRTUAL_ENV/CONDA_PREFIX python if it exists and passes the 3.8+ probe, else ``sys.executable``."""
     if mode != "project":
         return sys.executable
-    from agent.session_client_env import toolchain_environ
-    environ = toolchain_environ()  # a local session's: its client's venv/conda, not the daemon's
+    environ = _session_environ()  # a local session's: its client's venv/conda, not the daemon's
     subdir, exe_names = ("Scripts", ("python.exe", "python3.exe")) if _IS_WINDOWS else ("bin", ("python", "python3"))
     for var in ("VIRTUAL_ENV", "CONDA_PREFIX"):
         root = environ.get(var, "").strip()

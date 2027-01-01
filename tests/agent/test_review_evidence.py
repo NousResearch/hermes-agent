@@ -24,6 +24,12 @@ def _call(tool, result='{"output": "ok", "exit_code": 0}', **args):
 WRITE = _call("write_file", '{"success": true}', path="updates/van.md", content="x")
 ARCHIVE = _call("patch", '{"success": true}', path="archive/van.md", old_string="a", new_string="b")
 RESOLVED = _call("write_file", '{"resolved_path": "/w/updates/van.md"}\nProject notes', path="updates/van.md", content="x")
+NOTES = _call("write_file", '{"resolved_path": "/w/notes.md"}', path="/w/notes.md", content="v")
+API = _call("write_file", path="/w/api/README.md", content="v")
+CD_API = _call("terminal", '{"exit_code": 0, "cwd": "/w/api"}', command="cd /w/api && echo x > README.md")
+CD_WEB = _call("terminal", '{"exit_code": 0, "cwd": "/w/web"}', command="cd /w/web && echo x > README.md")
+ENTER_API = _call("terminal", '{"exit_code": 0, "cwd": "/w/api"}', command="cd /w/api")
+SHELL_WRITE = _call("terminal", command="echo x > README.md")
 FAILED = _call("terminal", '{"output": "E21", "exit_code": 2}', command="push a")
 CODEX_WRITE = _call("apply_patch", "apply_patch status=completed, 1 change(s)", changes=[{"kind": "update", "path": "/w/notes.md"}])
 CODEX_FAILED_PATCH = _call("apply_patch", "apply_patch status=failed, 1 change(s)", changes=[{"kind": "update", "path": "/w/a.md"}])
@@ -44,11 +50,75 @@ CODEX_FAILED = _call("exec_command", '{"exit_code": 1, "output": "E21"}', comman
       _user(), *_call("patch", '{"resolved_path": "/w/web/README.md"}', path="README.md")], ()),
     ([_user(), *_call("terminal", command="echo x > README.md", workdir="/w/api"),
       _user(), *_call("exec_command", command="echo x > README.md", cwd="/w/web")], ()),
+    # Unknown directory. Match the whole relative path in either order.
+    ([_user(), *NOTES, _user(), *_call("terminal", command="sed -i s/v/y/ notes.md")], ("redo",)),
+    ([_user(), *_call("terminal", command="echo x > notes.md"), _user(), *NOTES], ("redo",)),
+    ([_user(), *API, _user(), *_call("terminal", command="echo x > web/README.md")], ()),
+    ([_user(), *_call("terminal", command="echo x > api/README.md"), _user(), *API], ("redo",)),
+    ([_user(), *_call("terminal", command="echo x > pi/README.md"), _user(), *API], ()),
+    ([_user(), *API, _user(), *_call("execute_code", code="open('api/README.md', 'w').write('y')")], ("redo",)),
+    ([_user(), *_call("execute_code", code="open('notes.md', 'w').write('x')"), _user(), *NOTES], ("redo",)),
+    ([_user(), *_call("apply_patch", changes=[{"path": "api/README.md"}]), _user(),
+      *_call("exec_command", command="echo y > README.md", cwd="/w/api")], ("redo",)),
+    ([_user(), *_call("patch", '{"resolved_path": "/w/notes.md"}', path="/w/link.md"),
+      _user(), *_call("terminal", command="echo y > link.md")], ("redo",)),
+    ([_user(), *_call("terminal", command="echo y > link.md"), _user(),
+      *_call("patch", '{"resolved_path": "/w/notes.md"}', path="/w/link.md")], ("redo",)),
+    ([_user(), *_call("patch", '{"resolved_path": "/w/notes.md"}', path="link.md"), _user(),
+      *_call("terminal", workdir="/w", command="echo y > link.md")], ("redo",)),
+    ([_user(), *_call("patch", '{"resolved_path": "/w/notes.md"}', path="link.md"), _user(),
+      *_call("patch", '{"resolved_path": "/other/notes.md"}', path="link.md")], ()),
+    ([_user(), *_call("patch", '{"resolved_path": "/w/notes.md"}', path="link.md"), _user(),
+      *_call("write_file", '{"resolved_path": "/other/link.md"}', path="other-link.md")], ()),
+    ([_user(), *_call("write_file", '{"resolved_path": "/w/link.md"}', path="/w/link.md"), _user(),
+      *_call("patch", '{"resolved_path": "/w/notes.md"}', path="/w/link.md")], ()),
+    ([_user(), *API, _user(), *_call("terminal", workdir="api", command="echo y > README.md")], ("redo",)),
+    ([_user(), *API, _user(), *_call("terminal", workdir="web", command="echo y > README.md")], ()),
+    ([_user(), *NOTES, _user(), *_call("terminal", workdir=".", command="echo y > notes.md")], ("redo",)),
+    ([_user(), *NOTES, _user(), *_call("terminal", workdir="/w", command="cd . && echo y > notes.md")], ("redo",)),
+    ([_user(), *NOTES, _user(), *_call("terminal", command="cd api && cd .. && echo y > notes.md")], ("redo",)),
+    ([_user(), *API, _user(), *_call("terminal", command="echo y > ~/api/README.md")], ("redo",)),
+    ([_user(), *_call("apply_patch", changes=[{"path": "~/api/README.md"}]), _user(),
+      *_call("terminal", command="echo y > ~/api/README.md")], ("redo",)),
+    ([_user(), *API, _user(), *_call("terminal", workdir="/w/web", command='echo y > "$PWD/README.md"')], ()),
+    ([_user(), *NOTES, _user(), *_call("terminal", workdir="/w", command='echo y > "$PWD/notes.md"')], ("redo",)),
+    # Only a change of directory appears in the terminal result. It describes where the command ended.
+    ([_user(), *CD_API, _user(), *API], ("redo",)),
+    ([_user(), *CD_API, _user(), *CD_WEB], ()),
+    ([_user(), *API, _user(), *_call("terminal", '{"cwd": "/w/web"}', command='cd "$dest" && echo x > README.md')], ()),
+    ([_user(), *CD_API, _user(), *_call("terminal", command="cd /w/api && echo y > README.md")], ("redo",)),
+    ([_user(), *API, _user(), *_call("terminal", '{"cwd": "/w/web"}', workdir="/w/api",
+                                    command="echo x > README.md && cd /w/web")], ("redo",)),
+    ([_user(), *API, _user(), *_call("terminal", '{"cwd": "/w/web"}', workdir="/w/api",
+                                    command="cd /w/web && echo x > README.md")], ()),
+    ([_user(), *API, _user(), *_call("terminal", command="echo x > README.md", workdir="/w/web")], ()),
+    ([_user(), *API, _user(), *_call("terminal", '{"cwd": "/w/api"}', command="echo y > README.md && cd api")], ()),
+    ([_user(), *_call("terminal", '{"cwd": "/w/api"}', command="echo y > README.md && cd api"), _user(), *API], ()),
+    ([_user(), *API, _user(), *_call("terminal", '{"cwd": "/w/api"}', command="echo y > api/README.md && cd api")], ("redo",)),
+    ([_user(), *API, _user(), *_call("terminal", '{"cwd": "/w/web"}', command="echo y > README.md && cd /w/web")], ("redo",)),
+    ([_user(), *API, _user(), *_call("terminal", command="cd api && echo x > README.md && cd ..")], ("redo",)),
+    ([_user(), *NOTES, _user(), *_call("terminal", '{"cwd": "/w/api"}', command="cd api && echo y > ../notes.md")], ("redo",)),
+    ([_user(), *NOTES, _user(), *_call("terminal", workdir="/w", command="(cd api && true) && echo y > notes.md")], ("redo",)),
+    ([_user(), *NOTES, _user(), *_call("terminal", workdir="/w", command="true || cd api; echo y > notes.md")], ("redo",)),
+    ([_user(), *NOTES, _user(), *_call("terminal", workdir="/w",
+                                    command="python3 - <<'PY'\nopen('notes.md', 'w').write('y')\nPY")], ("redo",)),
+    # An earlier cd persists, but a per-command workdir (including a cd inside it) does not.
+    ([_user(), *ENTER_API, *SHELL_WRITE, _user(), *_call("write_file", path="/w/web/README.md")], ()),
+    ([_user(), *ENTER_API, *_call("terminal", command="echo x > README.md", workdir="/w/web"),
+      _user(), *SHELL_WRITE], ()),
+    ([_user(), *ENTER_API, *_call("terminal", '{"cwd": "/w/web"}', command="cd /w/web", workdir="/w"),
+      *SHELL_WRITE, _user(), *API], ("redo",)),
+    ([_user(), *ENTER_API, *_call("execute_code", code="open('README.md','w').write('x')"),
+      _user(), *_call("write_file", path="/w/web/README.md")], ()),
+    # A matching file can be an input or belong to a separate command.
+    ([_user(), *NOTES, _user(), *_call("terminal", command="echo x > other.md && cat notes.md")], ()),
+    ([_user(), *NOTES, _user(), *_call("terminal", command="cat notes.md > other.md")], ()),
+    ([_user(), *NOTES, _user(), *_call("terminal", command="cat other.md > notes.md")], ("redo",)),
     ([_user(), *_call("execute_code", code="with open('api/Release Notes.md', 'w') as f: f.write(a)"), _user(),
       *_call("execute_code", code="with open('web/Release Notes.md', 'w') as f: f.write(b)")], ()),
     # JSON escapes the accented letters in the first call.
     ([_user(), *_call("write_file", path=r"C:\work\résumé.md"), _user(),
-      *_call("terminal", command="echo x > C:/work/résumé.md")], ("redo",)),
+      *_call("terminal", command="echo x > c:/work/résumé.md")], ("redo",)),
     ([_user(), *_call("terminal", command=r"echo x > C:\work\notes.md"), _user(),
       *_call("terminal", command=r"echo x > D:\work\notes.md")], ()),
     ([_user(), *_call("execute_code", code="open('out/oct.json','w').write(x)"), _user(),
@@ -111,6 +181,9 @@ def test_only_a_reply_without_a_sign_in_a_short_chat_asks_a_model_before_the_rev
     assert _need(10, redo) == _need(10, answered) == _need(10, filler + redo) == (True, False)
     assert _need(5, answered + recovered) == _need(1, redo + recovered) == (True, False)
     assert _need(1, answered) == (False, False)
+    # A shell edit can omit the working directory even when the file tool used an absolute path.
+    assert _need(2, [_user(), *NOTES, _user(), *_call("terminal", command="sed -i s/v/y/ notes.md")]) == (True, False)
+    assert _need(2, [_user(), *CD_API, _user(), *CD_WEB]) == (False, False)
     independent = [_user(), *WRITE, _user(), *ARCHIVE]
     assert _need(4, independent) == (False, False)
     assert _need(5, independent) == (True, True)

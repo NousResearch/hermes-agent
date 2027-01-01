@@ -49,6 +49,7 @@ _URL_BODY_RE = re.compile(_URL_BODY)
 # ``http://x)@host``: the rest of the authority (up to ``/ ? # \``) through its last ``@``.
 _USERINFO_TAIL_RE = re.compile(r"""[^\s'"`/?#\\]*@""")
 _LITERAL_HEAD_RE = re.compile(r"(?:https?:)?[/\\]+", re.IGNORECASE)
+_AUTHORITY_STOP_RE = re.compile(r"[/\\?#]")
 _NUMERIC_HOST_RE = re.compile(r"[0-9a-fx.]+")  # _url_hostname lowercases
 
 
@@ -155,6 +156,19 @@ def url_blocked(url: str) -> bool:
     return is_always_blocked_url(url) or not is_safe_url(url)
 
 
+def _has_control_char(value: str) -> bool:
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)
+
+
+def _scheme_relative_authority(literal: str) -> str:
+    return _AUTHORITY_STOP_RE.split(literal.lstrip("/\\"), maxsplit=1)[0]
+
+
+def _has_scheme_relative_host(literal: str) -> bool:
+    """True when a scheme-relative literal names a non-empty host in its authority."""
+    return bool(_scheme_relative_authority(literal).rpartition("@")[2])
+
+
 def url_literals(text: str, *, protocol_relative: bool = False) -> list[str]:
     """Every ``http(s)://`` literal in free text (a JS expression, an HTML snippet, a CDP param); with
     ``protocol_relative``, each scheme-relative ``//host/...`` literal too, kept scheme-less. A literal cut
@@ -162,20 +176,33 @@ def url_literals(text: str, *, protocol_relative: bool = False) -> list[str]:
     (``http://x)@host/`` -> ``http://host/``), next to the literal as cut."""
     if not isinstance(text, str):
         return []
+    pattern = _URL_OR_SCHEME_RELATIVE_RE if protocol_relative else _JS_URL_LITERAL_RE
     found = []
-    for m in (_URL_OR_SCHEME_RELATIVE_RE if protocol_relative else _JS_URL_LITERAL_RE).finditer(text):
-        found.append(m.group())
-        head_match = _LITERAL_HEAD_RE.match(m.group())
+    pos = 0
+    while m := pattern.search(text, pos):
+        lit = m.group()
+        pos = m.end()
+        head_match = _LITERAL_HEAD_RE.match(lit)
+        trimmed = lit.rstrip(".,;")
+        # JS comments and pragmas can look like scheme-relative literals without a host.
+        # Keep control-char inputs for the ambiguity floor, and advance only past the
+        # hostless authority so embedded URLs (//#sourceURL=http://...) are still scanned.
+        is_scheme_rel = protocol_relative and lit.startswith(("/", "\\"))
+        if not is_scheme_rel or _has_scheme_relative_host(trimmed) or _has_control_char(lit):
+            found.append(trimmed)
+        else:
+            head_len = head_match.end() if head_match is not None else 2
+            pos = m.start() + head_len + len(_scheme_relative_authority(lit))
         if head_match is None:
             continue
         head = head_match.group()
-        if any(c in "/?#\\" for c in m.group()[len(head):]):
+        if any(c in "/?#\\" for c in lit[len(head):]):
             continue  # the authority ended inside the literal: its host is fixed
         tail = _USERINFO_TAIL_RE.match(text, m.end())
         host = tail and _URL_BODY_RE.match(text, tail.end())
         if host:
-            found.append(head + host.group())
-    return [m.rstrip(".,;") for m in found]
+            found.append((head + host.group()).rstrip(".,;"))
+    return found
 
 
 def literal_targets_metadata(literal: str) -> bool:
@@ -184,6 +211,8 @@ def literal_targets_metadata(literal: str) -> bool:
     spellings included), never resolved, so a ``//TODO`` comment costs no DNS lookup."""
     if not literal.startswith(("/", "\\")):
         return is_always_blocked_url(literal)
+    if not _has_scheme_relative_host(literal) and not _has_control_char(literal):
+        return False
     url = "http://" + literal.lstrip("/\\").replace("\\", "/")
     try:
         if _authority_ambiguity(url, floor=True):  # a control character can move the host, as for http(s)

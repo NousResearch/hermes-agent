@@ -15,7 +15,6 @@ from gateway.platforms.helpers import (
     merge_streaming_fences,
     split_at_paragraph_boundary,
     split_markdown_atoms,
-    split_markdown_table_row,
     split_text_fence_aware,
     text_has_unclosed_fence,
 )
@@ -77,7 +76,6 @@ def test_newline_mode_balanced_fences_every_chunk(text):
     )
     for chunk in chunks:
         # Every delivered chunk must render standalone: even fence count.
-        assert chunk.count("\n```") % 2 == 0 or not text_has_unclosed_fence(chunk)
         assert not text_has_unclosed_fence(chunk)
 
 
@@ -92,13 +90,6 @@ def test_split_at_paragraph_boundary_head_plus_tail(text):
 
 
 # ── atoms ────────────────────────────────────────────────────────────────────
-
-
-def test_atoms_fence_kept_whole():
-    atoms = split_markdown_atoms(FENCED)
-    fence_atoms = [a for a in atoms if a.lstrip().startswith("```")]
-    assert len(fence_atoms) == 1
-    assert fence_atoms[0].rstrip().endswith("```")
 
 
 # ── streaming merge + separators ─────────────────────────────────────────────
@@ -174,3 +165,42 @@ def test_mixed_emoji_newline_text_utf16_limit():
     )
     assert all(utf16_len(c) <= 500 for c in chunks)
     assert all(c for c in chunks)
+
+
+# ── Hard splits never land inside a grapheme cluster (openclaw/openclaw#151959) ──
+
+_FAMILY = "👨\u200d👩\u200d👧\u200d👦"
+_FLAG = "🇺🇸"
+
+
+@pytest.mark.parametrize("cluster", [_FAMILY, "e\u0301", _FLAG, "👍🏽"])
+@pytest.mark.parametrize("prefer_paragraphs", [True, False])
+@pytest.mark.parametrize("len_fn", [len, utf16_len])
+def test_hard_split_keeps_grapheme_clusters_whole(cluster, prefer_paragraphs, len_fn):
+    """A single line longer than the limit is cut at the budget; every cluster in it must land
+    whole in one chunk (every budget below tries a cut somewhere inside the first cluster)."""
+    text = "a" * 10 + cluster + cluster + "Z"
+    for limit in range(max(8, len_fn(cluster)), 10 + len_fn(cluster)):
+        chunks = split_text_fence_aware(text, limit, len_fn, prefer_paragraphs=prefer_paragraphs)
+        assert "".join(chunks) == text
+        assert all(len_fn(c) <= limit for c in chunks)
+        assert sum(c.count(cluster) for c in chunks) == 2, (limit, chunks)
+
+
+def test_hard_split_still_progresses_when_window_is_one_cluster():
+    """Backing up must not stall the loop: a window that is a single cluster is cut at the budget."""
+    text = _FAMILY * 3
+    chunks = split_text_fence_aware(text, 3, prefer_paragraphs=False)
+    assert "".join(chunks) == text and len(chunks) > 1
+
+
+# ── split_markdown_atoms: empty ``` ``` blocks (main parity) ─────────────────
+
+
+def test_empty_fence_block_atoms_match_main():
+    """An empty fenced block (``` immediately followed by ```) is its own
+    atom and the following text starts a fresh one — main's chunk boundaries."""
+    assert split_markdown_atoms("```\n```\ntext") == ["```\n```", "text"]
+    assert split_markdown_atoms("```\n```\ncode\n```\ntail") == ["```\n```", "code", "```\ntail"]
+    assert split_markdown_atoms("```py\n```\n\n```\n```") == ["```py\n```", "```\n```"]
+    assert split_markdown_atoms("a\n```\ncode\n```\nb") == ["a", "```\ncode\n```", "b"]

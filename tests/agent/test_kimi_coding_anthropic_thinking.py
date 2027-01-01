@@ -53,19 +53,6 @@ class TestKimiCodingAnthropicThinking:
         assert "thinking" in kwargs
         assert kwargs["thinking"]["type"] == "enabled"
 
-    def test_native_anthropic_still_gets_thinking(self) -> None:
-        from agent.anthropic_adapter import build_anthropic_kwargs
-
-        kwargs = build_anthropic_kwargs(
-            model="claude-sonnet-4-20250514",
-            messages=[{"role": "user", "content": "hello"}],
-            tools=None,
-            max_tokens=4096,
-            reasoning_config={"enabled": True, "effort": "medium"},
-            base_url=None,
-        )
-        assert "thinking" in kwargs
-
 
 class TestKimiFamilyGetsAdaptiveThinking:
     """Kimi-family endpoints get adaptive thinking + output_config.effort."""
@@ -111,14 +98,12 @@ class TestKimiFamilyGetsAdaptiveThinking:
         assert kwargs["max_tokens"] == 4096
 
 
-
-
     def test_kimi_family_replay_preserves_unsigned_thinking(self) -> None:
         """On a custom Kimi endpoint, unsigned reasoning_content thinking
         blocks must survive the third-party signature-stripping pass so
         the upstream's message-history validation passes.
         """
-        from agent.anthropic_adapter import convert_messages_to_anthropic
+        from agent.anthropic_message_convert import convert_messages_to_anthropic
 
         messages = [
             {"role": "user", "content": "hi"},

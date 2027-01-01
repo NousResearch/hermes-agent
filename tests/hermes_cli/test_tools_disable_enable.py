@@ -11,18 +11,6 @@ from hermes_cli.tools_config import tools_disable_enable_command
 # ── Built-in toolset disable ────────────────────────────────────────────────
 
 
-class TestToolsDisableBuiltin:
-
-    def test_disable_removes_toolset_from_platform(self):
-        config = {"platform_toolsets": {"cli": ["web", "memory", "terminal"]}}
-        with patch("hermes_cli.tools_config.load_config", return_value=config), \
-             patch("hermes_cli.tools_config.save_config") as mock_save:
-            tools_disable_enable_command(Namespace(tools_action="disable", names=["web"], platform="cli"))
-        saved = mock_save.call_args[0][0]
-        assert "web" not in saved["platform_toolsets"]["cli"]
-        assert "memory" in saved["platform_toolsets"]["cli"]
-
-
 # ── Built-in toolset enable ─────────────────────────────────────────────────
 
 

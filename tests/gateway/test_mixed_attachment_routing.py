@@ -22,13 +22,11 @@ from types import SimpleNamespace
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
-from gateway.platforms.base import MessageEvent, MessageType, merge_pending_message_event
+from gateway.platforms.base import merge_pending_message_event
+from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import (
     GatewayRunner,
     _build_media_placeholder,
-    _event_media_is_audio,
-    _event_media_is_image,
-    _event_media_is_video,
 )
 from gateway.session import SessionSource
 
@@ -39,16 +37,6 @@ def _evt(media_urls, media_types, message_type):
         media_types=media_types,
         message_type=message_type,
     )
-
-
-# ─── per-attachment classification helpers ───────────────────────────────────
-
-
-def test_image_trusts_own_mime_over_photo_message_type():
-    evt = _evt(["/c/pic.png", "/c/brief.md"], ["image/png", "text/markdown"], MessageType.PHOTO)
-    assert _event_media_is_image(evt, 0) is True
-    # The document must NOT be promoted to an image by the PHOTO fallback.
-    assert _event_media_is_image(evt, 1) is False
 
 
 # ─── _build_media_placeholder ────────────────────────────────────────────────
@@ -69,9 +57,7 @@ async def test_mixed_document_event_preserves_audio_as_non_stt_file_path():
         platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="fake")}
     )
     runner.adapters = {}
-    runner._pending_native_image_paths_by_session = {}
     runner._session_model_overrides = {}
-    runner._session_reasoning_overrides = {}
     source = SessionSource(
         platform=Platform.TELEGRAM,
         chat_id="mixed-audio",

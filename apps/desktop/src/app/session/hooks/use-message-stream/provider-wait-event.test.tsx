@@ -1,16 +1,16 @@
+import type { GatewayEvent } from '@hermes/shared'
 import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $providerWaitSessions } from '@/store/provider-wait'
 import { clearAllSessionStates, dropSessionState } from '@/store/session-states'
-import type { RpcEvent } from '@/types/hermes'
 
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'
 
 const SID = 'session-1'
 let stream: MessageStreamHarness
 
-function emit(type: RpcEvent['type'], payload: RpcEvent['payload'] = {}) {
+function emit(type: GatewayEvent['type'], payload: GatewayEvent['payload'] = {}) {
   act(() => stream.handleEvent({ payload, session_id: SID, type }))
 }
 
@@ -45,6 +45,17 @@ describe('provider wait visibility', () => {
       expect($providerWaitSessions.get()).toEqual({})
     }
   )
+
+  it('ends a network wait when the network is back, before the model says anything', () => {
+    const line = "🌐 Waiting for network — can't reach localhost:11434. The turn continues by itself when it's back"
+    emit('status.update', { kind: 'lifecycle', text: line })
+    emit('thinking.delta', { text: line })
+    emit('status.update', { kind: 'process', text: 'a background command ended' })
+    expect($providerWaitSessions.get()).toEqual({ [SID]: line })
+
+    emit('status.update', { kind: 'lifecycle', text: '🌐 Network back after 9s — continuing.' })
+    expect($providerWaitSessions.get()).toEqual({})
+  })
 
   it('clears the wait when its runtime session is dropped', () => {
     emit('thinking.delta', { text: '⏳ waiting on local-model — 30s with no output yet' })

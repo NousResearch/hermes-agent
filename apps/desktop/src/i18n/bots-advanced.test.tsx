@@ -1,0 +1,105 @@
+import type * as HermesSdk from '@hermes/plugin-sdk'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { I18nProvider, useI18n } from '@/i18n'
+import type { I18nContextValue } from '@/i18n'
+import { registerPluginLocales } from '@/i18n/plugin-i18n'
+import { BOTS_LOCALES } from '@/plugins/hermes-bots/i18n'
+import { translateBotsIn } from '@/plugins/hermes-bots/i18n-test-helper'
+import { AdvancedProfileConfig, applyAdvancedConfig, emptyAdvancedState } from '@/plugins/hermes-bots/profile-config'
+
+const mocks = vi.hoisted(() => ({
+  request: vi.fn(async (method: string, _params?: Record<string, unknown>): Promise<unknown> => {
+    if (method === 'profiles.describe') {
+      return {
+        soul: 'My English persona',
+        model: { provider: 'my-provider', default: 'my-model' },
+        skills: [{ name: 'my-skill', enabled: true }],
+        toolsets: [{ name: 'my-tools', enabled: true }],
+        mcp_servers: [{ name: 'my-mcp', enabled: true }]
+      }
+    }
+
+    if (method === 'profiles.configure') {
+      return { applied: { skills: true } }
+    }
+
+    return {}
+  }),
+  notify: vi.fn()
+}))
+
+vi.mock('@hermes/plugin-sdk', async importOriginal => {
+  const sdk = await importOriginal<typeof HermesSdk>()
+
+  return {
+    ...sdk,
+    CapabilitiesView: undefined,
+    ConnectorsTab: undefined,
+    ToolsetConfigPanel: undefined,
+    host: { ...sdk.host, request: mocks.request, notify: mocks.notify }
+  }
+})
+let i18n: I18nContextValue
+let dispose: () => void
+
+function Controls() {
+  i18n = useI18n()
+
+  return null
+}
+
+function mount(children: React.ReactNode) {
+  dispose = registerPluginLocales('hermes-bots', BOTS_LOCALES)
+
+  return render(
+    <I18nProvider configClient={null} initialLocale="zh">
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <Controls />
+        {children}
+      </QueryClientProvider>
+    </I18nProvider>
+  )
+}
+
+const bot = { name: 'writer' }
+
+function Editor() {
+  const [state, setState] = useState(emptyAdvancedState)
+
+  return (
+    <>
+      <AdvancedProfileConfig bot={bot} setState={setState} state={state} />
+      <button onClick={() => void applyAdvancedConfig(bot, state)}>Persist fixture</button>
+    </>
+  )
+}
+
+afterEach(() => {
+  cleanup()
+  dispose()
+  vi.clearAllMocks()
+})
+it('localizes the advanced editor without translating capability IDs or user data', async () => {
+  mount(<Editor />)
+  const zh = translateBotsIn('zh')
+  expect(await screen.findByText(zh('editor.editSoul'))).toBeTruthy()
+  expect(screen.getByText(zh('editor.skillsEnabled', 1, 1))).toBeTruthy()
+  expect(await screen.findByText(i18n.t.settings.model.provider)).toBeTruthy()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'my-skill' }))
+  await act(() => i18n.setLocale('ja'))
+  const ja = translateBotsIn('ja')
+  expect(screen.getByText(ja('editor.skillsEnabled', 0, 1))).toBeTruthy()
+
+  for (const value of ['My English persona', 'my-provider', 'my-model']) {
+    expect(screen.getByDisplayValue(value)).toBeTruthy()
+  }
+
+  fireEvent.click(screen.getByRole('button', { name: 'Persist fixture' }))
+  await waitFor(() =>
+    expect(mocks.request).toHaveBeenCalledWith('profiles.configure', { name: 'writer', disabled_skills: ['my-skill'] })
+  )
+})

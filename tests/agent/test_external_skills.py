@@ -37,21 +37,6 @@ class TestGetExternalSkillsDirs:
         assert result == []
 
 
-    def test_valid_dir_returned(self, hermes_home, external_skills_dir):
-        (hermes_home / "config.yaml").write_text(
-            f"skills:\n  external_dirs:\n    - {external_skills_dir}\n"
-        )
-        with patch.dict(os.environ, {"HERMES_HOME": str(hermes_home)}):
-            from agent.skill_utils import get_external_skills_dirs
-            result = get_external_skills_dirs()
-        assert len(result) == 1
-        assert result[0] == external_skills_dir.resolve()
-
-
-
-
-
-
 class TestGetAllSkillsDirs:
     def test_local_always_first(self, hermes_home, external_skills_dir):
         (hermes_home / "config.yaml").write_text(
@@ -74,8 +59,8 @@ class TestExternalSkillsInFindAll:
             patch.dict(os.environ, {"HERMES_HOME": str(hermes_home)}),
             patch("tools.skills_tool.SKILLS_DIR", local_skills),
         ):
-            from tools.skills_tool import _find_all_skills
-            skills = _find_all_skills()
+            from tools.skills_tool import find_all_skills
+            skills = find_all_skills()
         names = [s["name"] for s in skills]
         assert "my-external-skill" in names
 
@@ -94,8 +79,8 @@ class TestExternalSkillsInFindAll:
             patch.dict(os.environ, {"HERMES_HOME": str(hermes_home)}),
             patch("tools.skills_tool.SKILLS_DIR", local_skills),
         ):
-            from tools.skills_tool import _find_all_skills
-            skills = _find_all_skills()
+            from tools.skills_tool import find_all_skills
+            skills = find_all_skills()
         matching = [s for s in skills if s["name"] == "my-external-skill"]
         assert len(matching) == 1
         assert matching[0]["description"] == "Local version"

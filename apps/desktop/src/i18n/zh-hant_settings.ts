@@ -1,3 +1,4 @@
+// health: allow FILE_LINES -- locale data: translated settings copy, one key per setting
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import type { TranslationOverrides } from './define-locale'

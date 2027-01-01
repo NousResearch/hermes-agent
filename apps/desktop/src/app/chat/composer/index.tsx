@@ -37,7 +37,6 @@ import {
   browseBackward,
   browseForward,
   deriveUserHistory,
-  isBrowsingHistory,
   resetBrowseState
 } from '@/store/composer-input-history'
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
@@ -64,6 +63,8 @@ import { useCompactControlsSheet } from './compact-controls-sheet'
 import { ComposerTopSlot } from './composer-top-slot'
 import {
   acceptsTriggerCompletion,
+  canBrowseForwardHistory,
+  canBrowseSentHistory,
   composerInputWidthClass,
   composerSurfaceMode,
   implicitSlashAcceptIndex,
@@ -78,7 +79,7 @@ import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
 import { canSteerLiveDraft, resolveComposerEnterKeyIntent } from './enter-key-mode'
-import { escapeHaltsTurn } from './escape-halts-turn'
+import { handleComposerEscape } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
 import { HistoryGhost, useHistorySuggestion } from './history-ghost'
@@ -409,59 +410,6 @@ function useEditorBlurComposition({
 
 function canDrainQueuedShortcut(busy: boolean, sessionLoading: boolean): boolean {
   return !busy && !sessionLoading
-}
-
-function canBrowseSentHistory(
-  sessionLoading: boolean,
-  currentDraft: string,
-  sessionId: null | string | undefined
-): boolean {
-  return !sessionLoading && (!currentDraft.trim() || isBrowsingHistory(sessionId))
-}
-
-function canBrowseForwardHistory(sessionLoading: boolean, sessionId: null | string | undefined): boolean {
-  return !sessionLoading && isBrowsingHistory(sessionId)
-}
-
-function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
-  awaitingInput: boolean
-  busy: boolean
-  exitQueuedEdit: (action: 'cancel' | 'save') => boolean
-  haltRun: () => unknown
-  pendingReply: boolean
-  queueEdit: boolean
-  replySessionKey: null | string | undefined
-  sessionLoading: boolean
-  takeBackSend: () => boolean
-}): void {
-  // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
-  if (state.queueEdit) {
-    event.preventDefault()
-    state.exitQueuedEdit('cancel')
-
-    return
-  }
-
-  // A pending quote is the nearest thing Escape can cancel: drop it instead of stopping the
-  // running turn it was about to quote. The global chat handler covers focus outside the editor.
-  if (state.pendingReply) {
-    event.preventDefault()
-    clearReplyTarget(state.replySessionKey)
-
-    return
-  }
-
-  // Otherwise Esc interrupts the running turn (Stop-button parity) — unless the turn is parked
-  // waiting on the user, where Esc must not discard the pending prompt. An explicit halt parks
-  // the queue too.
-  if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy)) {
-    event.preventDefault()
-    triggerHaptic('cancel')
-    void Promise.resolve(state.haltRun())
-  } else if (state.takeBackSend()) {
-    event.preventDefault()
-    triggerHaptic('cancel')
-  }
 }
 
 function activeSwitchBusy(busy: boolean, sessionLoading: boolean): boolean {

@@ -3,41 +3,15 @@
  * kept list shows first. The gateway asks the Artifacts service only on a cue from here: the Library
  * opens, the window comes back, Refresh, or this Hermes has just published. There is no timer.
  */
-import { atom } from 'nanostores'
-
 import { getHostedArtifacts, type HostedArtifact } from '@/api/hosted-artifacts'
 
 import { $accountFeatures } from './account-features'
 import { $activeConnectionId } from './connections'
+import { $hostedArtifacts, type HostedArtifacts, NO_HOSTED_ARTIFACTS } from './hosted-artifact-list'
 import { ownerKeyOf } from './library-items'
 import { onResetLibraryItems } from './library-items-reset'
 
 export const HOSTED_ARTIFACTS_FEATURE = 'hosted-artifacts'
-
-export interface HostedArtifacts {
-  items: HostedArtifact[]
-  portalUrl: string
-  viewOnly: boolean
-  /** The gateway has answered in this window. */
-  loaded: boolean
-  refreshing: boolean
-  /** The service could not be reached: what is listed is what was kept. */
-  offline: boolean
-  /** A newer list that adds artifacts, held back so nothing moves under the reader. */
-  waiting: null | { added: number; items: HostedArtifact[] }
-}
-
-export const NO_HOSTED_ARTIFACTS: HostedArtifacts = {
-  items: [],
-  loaded: false,
-  offline: false,
-  portalUrl: '',
-  refreshing: false,
-  viewOnly: true,
-  waiting: null
-}
-
-export const $hostedArtifacts = atom<Record<string, HostedArtifacts>>({})
 
 const activeOwner = () => ownerKeyOf($activeConnectionId.get())
 const held = (owner: string) => $hostedArtifacts.get()[owner] ?? NO_HOSTED_ARTIFACTS
@@ -58,16 +32,20 @@ function addedCount(shown: readonly HostedArtifact[], next: readonly HostedArtif
 const inFlight = new Map<string, Promise<void>>()
 
 /**
- * Read the gateway's list. `open`: the Library opened, so what is kept shows, then the service is asked
- * if a minute has passed. `back`: the window came back. `published`: this Hermes has just published.
+ * Read the gateway's list. `start`: the window has connected, so what is kept is read and the service
+ * is not asked. `open`: the Library opened, so what is kept shows, then the service is asked if a
+ * minute has passed. `back`: the window came back. `published`: this Hermes has just published.
  * `refresh`: the person asked. Only `open` and `refresh` move the list at once; the others hold
  * additions in `waiting`. An account without the feature asks nothing.
  */
 export function askHostedArtifacts(
-  cue: 'back' | 'open' | 'published' | 'refresh',
+  cue: 'back' | 'open' | 'published' | 'refresh' | 'start',
   owner = activeOwner()
 ): Promise<void> {
-  if (!entitled(owner) || (cue !== 'open' && cue !== 'refresh' && !held(owner).loaded)) {
+  const { loaded } = held(owner)
+
+  // `back` and `published` add to a list that is on hand; `start` only fetches one that is not.
+  if (!entitled(owner) || (cue === 'start' ? loaded : !loaded && cue !== 'open' && cue !== 'refresh')) {
     return Promise.resolve()
   }
 
@@ -79,10 +57,14 @@ export function askHostedArtifacts(
   }
 
   const read = async () => {
-    if (cue === 'open' && !held(owner).loaded) {
+    if (!loaded && cue !== 'refresh') {
       const kept = await getHostedArtifacts(owner, 'kept')
 
       set(owner, { items: kept.items, loaded: true, portalUrl: kept.portal_url, viewOnly: kept.view_only })
+    }
+
+    if (cue === 'start') {
+      return
     }
 
     set(owner, { refreshing: true })

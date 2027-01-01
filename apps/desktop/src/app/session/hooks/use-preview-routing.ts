@@ -38,7 +38,7 @@ function asRecord(payload: unknown): Record<string, unknown> {
   return payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
 }
 
-function sessionIsOnScreen(sessionId: string): boolean {
+export function sessionIsOnScreen(sessionId: string): boolean {
   return (
     sessionId === $focusedRuntimeId.get() ||
     sessionId === $activeSessionId.get() ||
@@ -49,7 +49,7 @@ function sessionIsOnScreen(sessionId: string): boolean {
 /** The stored id whose drawer an agent's preview event belongs to: the session
  *  that ran the tool, not whichever one holds focus (#73890). A runtime with no
  *  stored id yet is a fresh draft, whose tabs are ownerless until adopted. */
-function previewOwnerForEvent(sessionId: string | undefined): null | string {
+export function previewOwnerForEvent(sessionId: string | undefined): null | string {
   return sessionId ? storedSessionIdForRuntimeId(sessionId) : $focusedStoredSessionId.get()
 }
 

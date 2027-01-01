@@ -15,12 +15,11 @@ import { refreshAccountFeatures, useAccountFeature } from '@/store/account-featu
 import { $activeConnectionId } from '@/store/connections'
 import {
   $hostedArtifacts,
-  askHostedArtifacts,
-  HOSTED_ARTIFACTS_FEATURE,
+  artifactPortalUrl,
   type HostedArtifacts,
-  NO_HOSTED_ARTIFACTS,
-  showWaitingHostedArtifacts
-} from '@/store/hosted-artifacts'
+  NO_HOSTED_ARTIFACTS
+} from '@/store/hosted-artifact-list'
+import { askHostedArtifacts, HOSTED_ARTIFACTS_FEATURE, showWaitingHostedArtifacts } from '@/store/hosted-artifacts'
 import { ownerKeyOf } from '@/store/library-items'
 
 import {
@@ -75,9 +74,6 @@ export function useHostedArtifacts(): HostedArtifactsView {
     [enabled, list, owner]
   )
 }
-
-/** The artifact's address in the Portal, where it is shared and deleted. */
-export const artifactPortalUrl = (portalUrl: string, id: string) => `${portalUrl}/a/${id}?view=account`
 
 // ── Pictures ───────────────────────────────────────────────────────────────
 

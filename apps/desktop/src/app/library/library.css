@@ -256,29 +256,6 @@
   flex: 1;
 }
 
-.library-artifact-view {
-  position: relative;
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.library-artifact-host,
-.library-artifact-guest {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-}
-
-.library-artifact-wait {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: var(--portal-surface-stage);
-}
-
 /* ── Images and videos by day ── */
 
 .library-day {

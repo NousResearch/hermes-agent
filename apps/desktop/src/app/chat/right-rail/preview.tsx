@@ -5,6 +5,7 @@ import { $restartPreviewServer } from '@/app/contrib/panes'
 import { $previewReloadRequests, $previewTabs, adoptPersistedBrowserTab, previewTabInAnyProfile } from '@/store/preview'
 import { isBrowserWindow } from '@/store/windows'
 
+import { HostedArtifactTab } from './preview-hosted'
 import { PreviewPane } from './preview-pane'
 
 interface PreviewTilePaneProps {
@@ -49,6 +50,10 @@ export function PreviewTilePane({ onClose, tabId }: PreviewTilePaneProps) {
   // tick later).
   if (!target) {
     return null
+  }
+
+  if (tab && target.kind === 'hosted') {
+    return <HostedArtifactTab onClose={onClose} tab={tab} />
   }
 
   return (

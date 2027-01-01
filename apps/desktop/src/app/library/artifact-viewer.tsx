@@ -1,3 +1,5 @@
+import './artifact-viewer.css'
+
 import { useEffect, useRef, useState } from 'react'
 
 import { getHostedArtifactPass } from '@/api/hosted-artifacts'
@@ -5,9 +7,8 @@ import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Loader } from '@/components/ui/loader'
 import { openExternalLink } from '@/lib/external-link'
-import { hostHas } from '@/lib/host-capabilities'
+import { artifactPortalUrl } from '@/store/hosted-artifact-list'
 
-import { artifactPortalUrl } from './library-artifacts'
 import { useLibraryArtifactsCopy } from './library-artifacts-copy'
 
 /** Mirrors `HOSTED_ARTIFACT_PARTITION` in electron/hosted-artifact-guest.ts: the renderer cannot import from electron/. */
@@ -19,6 +20,8 @@ interface HostedArtifactViewerProps {
   /** The connection whose account opens it. */
   owner: string
   portalUrl: string
+  /** Silences the page while its tab is out of sight behind another chat. */
+  muted?: boolean
 }
 
 /** Hand main the pass it signs the viewer's requests with. The page in the guest never holds it. */
@@ -33,30 +36,28 @@ async function signViewer(owner: string, portalUrl: string): Promise<void> {
   })
 }
 
-/** Whether this host draws an artifact inside the app. A browser has no guest view: there an artifact
- *  opens in a tab of its own. */
-export const drawsArtifactsInline = () =>
-  hostHas('webviewPreview') && Boolean(window.hermesDesktop?.signHostedArtifactViewer)
-
 /** Open the artifact where this host cannot draw it: in the Portal, in the person's browser. */
 export function openArtifactInPortal(portalUrl: string, id: string): void {
   openExternalLink(artifactPortalUrl(portalUrl, id))
 }
+
+type Guest = HTMLElement & { setAudioMuted?: (muted: boolean) => void }
 
 /**
  * A hosted artifact, drawn in the app: the Portal's own viewer in a guest view on a partition of its
  * own (electron/hosted-artifact-guest.ts holds its rules). It is not a Browser page: it has no address
  * bar, and Hermes's page tools cannot read or drive it.
  */
-export function HostedArtifactViewer({ id, owner, portalUrl, title }: HostedArtifactViewerProps) {
+export function HostedArtifactViewer({ id, muted = false, owner, portalUrl, title }: HostedArtifactViewerProps) {
   const copy = useLibraryArtifactsCopy()
   const host = useRef<HTMLDivElement>(null)
+  const [guest, setGuest] = useState<Guest | null>(null)
   const [state, setState] = useState<'failed' | 'opening' | 'shown'>('opening')
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let live = true
-    let guest: HTMLElement | null = null
+    let view: Guest | undefined
 
     setState('opening')
     signViewer(owner, portalUrl).then(
@@ -65,12 +66,12 @@ export function HostedArtifactViewer({ id, owner, portalUrl, title }: HostedArti
           return
         }
 
-        guest = document.createElement('webview')
-        guest.setAttribute('partition', PARTITION)
-        guest.setAttribute('src', `${portalUrl}/a/${id}?view=host`)
-        guest.className = 'library-artifact-guest'
-        guest.addEventListener('did-finish-load', () => live && setState('shown'))
-        guest.addEventListener('did-fail-load', event => {
+        view = document.createElement('webview')
+        view.setAttribute('partition', PARTITION)
+        view.setAttribute('src', `${portalUrl}/a/${id}?view=host`)
+        view.className = 'hosted-artifact-guest'
+        view.addEventListener('did-finish-load', () => live && setState('shown'))
+        view.addEventListener('did-fail-load', event => {
           const { errorCode, isMainFrame } = event as Event & { errorCode?: number; isMainFrame?: boolean }
 
           // An aborted load (-3) leaves the page where it was.
@@ -78,7 +79,8 @@ export function HostedArtifactViewer({ id, owner, portalUrl, title }: HostedArti
             setState('failed')
           }
         })
-        host.current.append(guest)
+        host.current.append(view)
+        setGuest(view)
       },
       () => live && setState('failed')
     )
@@ -91,15 +93,23 @@ export function HostedArtifactViewer({ id, owner, portalUrl, title }: HostedArti
     return () => {
       live = false
       stop?.()
-      guest?.remove()
+      view?.remove()
+      setGuest(null)
     }
   }, [attempt, id, owner, portalUrl])
 
+  useEffect(() => {
+    // Electron allows it only once the page is there.
+    if (state === 'shown') {
+      guest?.setAudioMuted?.(muted)
+    }
+  }, [guest, muted, state])
+
   return (
-    <div className="library-artifact-view" data-state={state}>
-      <div className="library-artifact-host" hidden={state === 'failed'} ref={host} />
+    <div className="hosted-artifact-view" data-state={state}>
+      <div className="hosted-artifact-host" hidden={state === 'failed'} ref={host} />
       {state === 'opening' && (
-        <div aria-label={copy.opening(title)} className="library-artifact-wait" role="status">
+        <div aria-label={copy.opening(title)} className="hosted-artifact-wait" role="status">
           <Loader />
         </div>
       )}

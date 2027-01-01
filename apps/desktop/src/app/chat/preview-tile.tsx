@@ -44,12 +44,8 @@ import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { useStoreSelector } from '@/lib/use-session-slice'
-import {
-  $browserPageIcons,
-  $browserPages,
-  type BrowserPage,
-  forgetBrowserPage
-} from '@/store/browser-pages'
+import { $browserPageIcons, $browserPages, type BrowserPage, forgetBrowserPage } from '@/store/browser-pages'
+import { $hostedArtifacts, artifactPortalUrl, hostedArtifactAt } from '@/store/hosted-artifact-list'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
@@ -119,7 +115,26 @@ export function browserTabExternalUrl(tabId: string): null | string {
 }
 
 function browserTabMenuPrefix(tabId: string) {
-  if (targetFor(tabId)?.kind !== 'url') {
+  const target = targetFor(tabId)
+
+  if (target?.kind === 'hosted') {
+    // Sharing and deleting an artifact happen in the Portal.
+    return (kit: MenuKit) =>
+      renderActionItem(kit, {
+        icon: 'link-external',
+        key: 'open-external',
+        label: translateNow('preview.openInExternal'),
+        onSelect: () => {
+          const hosted = hostedArtifactAt(target.url)
+
+          if (hosted) {
+            openExternalLink(artifactPortalUrl(hosted.portalUrl, hosted.id))
+          }
+        }
+      })
+  }
+
+  if (target?.kind !== 'url') {
     return undefined
   }
 
@@ -193,6 +208,10 @@ function previewTitle(tabId: string): string {
     return target.label || 'Preview'
   }
 
+  if (target.kind === 'hosted') {
+    return hostedArtifactAt(target.url)?.title || target.label || 'Artifact'
+  }
+
   const value = target.label || target.path || target.source || target.url
   const tail = value.split(/[\\/]/).filter(Boolean).at(-1)
 
@@ -239,6 +258,13 @@ function BrowserTabLabel({ tabId }: { tabId: string }) {
   return browserTabLabel(target, pages[tabId])
 }
 
+/** A hosted artifact's tab takes the artifact's title once the list names it. */
+function HostedTabLabel({ tabId }: { tabId: string }) {
+  useStore($hostedArtifacts)
+
+  return previewTitle(tabId)
+}
+
 /** The tab's lead glyph — the same file/tool icon family the file tree and code
  *  fences resolve through, so a `.tsx` peek and its sidebar row agree. */
 function PreviewTabLead({ tabId }: { tabId: string }) {
@@ -249,7 +275,7 @@ function PreviewTabLead({ tabId }: { tabId: string }) {
     return null
   }
 
-  if (target.kind === 'artifact') {
+  if (target.kind === 'artifact' || target.kind === 'hosted') {
     return <ToolIcon className="opacity-70" name="sparkle" size="0.6875rem" />
   }
 
@@ -560,7 +586,7 @@ const HIDDEN_HELD_PREVIEW_LIMIT = 16
 function keepsLiveBody(tabId: string): boolean {
   const target = previewTabInAnyProfile(tabId)?.target
 
-  return target?.kind === 'url' || target?.previewKind === 'html'
+  return target?.kind === 'url' || target?.kind === 'hosted' || target?.previewKind === 'html'
 }
 
 /** A tab whose session left the screen keeps its live body when it is a page
@@ -619,7 +645,15 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   also: [$portalShell],
   title: previewTitle,
   tabLead: tabId => <PreviewTabLead tabId={tabId} />,
-  tabTitle: tabId => (targetFor(tabId)?.kind === 'url' ? <BrowserTabLabel tabId={tabId} /> : undefined),
+  tabTitle: tabId => {
+    const kind = targetFor(tabId)?.kind
+
+    return kind === 'url' ? (
+      <BrowserTabLabel tabId={tabId} />
+    ) : kind === 'hosted' ? (
+      <HostedTabLabel tabId={tabId} />
+    ) : undefined
+  },
   tabTitleText: tabId => {
     const target = targetFor(tabId)
 

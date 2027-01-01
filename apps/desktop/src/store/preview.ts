@@ -30,6 +30,7 @@ import { normalize } from '@/lib/text'
 
 import { $browserPages, addressToSave, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
+import { hostedArtifactTarget } from './hosted-artifact-list'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { agentPageOr, keepAgentTab, turnAgent } from './preview-agent-tab'
 import { adoptClosedPages, rememberClosedPages } from './preview-closed-page'
@@ -94,8 +95,10 @@ export interface PreviewTarget {
   dataUrl?: string
   /** `artifact` targets have nothing behind them on disk or on the network —
    * `url` is an id into the artifact registry, which owns the content. They
-   * are what lets the rail preview generated HTML the workspace never saw. */
-  kind: 'artifact' | 'file' | 'url'
+   * are what lets the rail preview generated HTML the workspace never saw.
+   * `hosted` targets are the account's hosted artifacts: `url` is the artifact's address in the
+   * Portal, drawn in a view of its own that no page tool reaches (store/hosted-artifacts.ts). */
+  kind: 'artifact' | 'file' | 'hosted' | 'url'
   label: string
   large?: boolean
   language?: string
@@ -1450,9 +1453,12 @@ function trackedPreviewTabMeta(
  *  the pinned ones), so one session's open never takes over another
  *  session's tab; a reused tab keeps its owner and pin. Opening for a session
  *  that is not focused does not touch the focused drawer's selection — the
- *  tab is fronted when that session's drawer shows. */
+ *  tab is fronted when that session's drawer shows.
+ *
+ *  An address of one of the account's hosted artifacts opens in its own view (`hosted`), whoever
+ *  asked: it is never a page of the Browser. */
 export function openPreview(
-  target: PreviewTarget,
+  asked: PreviewTarget,
   requestedOwner: null | string = $focusedStoredSessionId.get(),
   /** The runtime asking: an ownerless tab is handed to it once its stored id
    *  binds. An agent event passes its own session id; anything else is the
@@ -1467,6 +1473,7 @@ export function openPreview(
   /** Pin the tab, so a file of another chat shows in the one on screen. */
   pin = false
 ) {
+  const target = hostedArtifactTarget(asked) ?? asked
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
   const owner = currentSessionId(requestedOwner)

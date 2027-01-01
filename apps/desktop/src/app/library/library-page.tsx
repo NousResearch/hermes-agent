@@ -23,6 +23,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { normalize } from '@/lib/text'
 import { DAY, fmtDate, startOfLocalDay } from '@/lib/time'
+import { drawsArtifactsInline } from '@/store/hosted-artifact-list'
 import type { IndexedChat } from '@/store/library-items'
 import type { SavedSearch } from '@/store/library-keep'
 
@@ -32,7 +33,7 @@ import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
-import { drawsArtifactsInline, HostedArtifactViewer, openArtifactInPortal } from './artifact-viewer'
+import { HostedArtifactViewer, openArtifactInPortal } from './artifact-viewer'
 import { ItemSourceDialog } from './item-source-dialog'
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
 import {

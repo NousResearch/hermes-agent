@@ -35,7 +35,7 @@ import { noteAgentTouch } from '@/lib/preview-touch'
 import { isOffscreenRequest, previewAccess } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
-import { activePreviewTabFor } from './preview-active-tab'
+import { activePreviewTabFor, hostedArtifactInFront } from './preview-active-tab'
 import {
   clearCharsBack,
   clickAt,
@@ -122,8 +122,17 @@ const NOTHING_OPEN = 'No page is open in the in-app browser. Open one with deskt
 const IN_A_FRAME =
   'A page is open, but this chat is shown in the Webapp, where pages can be shown and not read or operated. Use your own browser tools, or ask the user to open this chat in the Hermes Desktop app.'
 
-const nothingToDrive = (owner: PreviewOwner | undefined): string =>
-  !hostHas('webviewPreview') && activePreviewTabFor(owner)?.target.kind === 'url' ? IN_A_FRAME : NOTHING_OPEN
+/** A hosted artifact is drawn in a view of its own, which no tool reaches (electron/hosted-artifact-guest.ts). */
+const HOSTED_ARTIFACT_IN_FRONT =
+  'The tab in front is a hosted artifact, shown to the user in a view of its own that page tools cannot read or operate. To work on a page, open one with desktop_preview (action=open).'
+
+const nothingToDrive = (owner: PreviewOwner | undefined): string => {
+  if (hostedArtifactInFront(owner)) {
+    return HOSTED_ARTIFACT_IN_FRONT
+  }
+
+  return !hostHas('webviewPreview') && activePreviewTabFor(owner)?.target.kind === 'url' ? IN_A_FRAME : NOTHING_OPEN
+}
 
 /** How long a page is given to say that it wants to stay. */
 const STAY_ANSWER_MS = 400

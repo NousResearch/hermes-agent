@@ -169,7 +169,9 @@ def test_history_groups_offline_shares_without_contacting_them(monkeypatch, tmp_
         assert any(p["isNoProject"] and missing in p["sessionIds"] for p in tree["projects"])
         discovered = _ok_rpc("projects.discover_repos")["repos"]
         assert [(r["root"], r["sessions"], r["last_active"]) for r in discovered] == [(root, 1, 1_600_000_000.0)]
-        alternate = root.upper().replace("\\", "/")
+        # Only the host and share are case-insensitive. WSL can store both
+        # work/repo and WORK/REPO on the same share.
+        alternate = "//WSL.LOCALHOST/FIXTURE/work/repo"
         recorded = _ok_rpc("projects.record_repos", {"repos": [{"root": alternate, "label": "Cached"}]})
         assert [(r["root"], r["sessions"]) for r in recorded["repos"]] == [(root, 1)]
         window = _ok_rpc("projects.tree", {"session_limit": 1})
@@ -177,6 +179,9 @@ def test_history_groups_offline_shares_without_contacting_them(monkeypatch, tmp_
         assert older["sessionIds"] == []
         assert older["sessionCount"] == 1
         assert older["lastActive"] == 1_600_000_000.0
+        distinct = root.upper()
+        recorded = _ok_rpc("projects.record_repos", {"repos": [{"root": distinct, "label": "Other"}]})
+        assert {r["root"]: r["sessions"] for r in recorded["repos"]} == {root: 1, distinct: 0}
     assert not probes
 
 

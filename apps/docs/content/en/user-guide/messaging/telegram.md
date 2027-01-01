@@ -1176,6 +1176,20 @@ platforms:
 To find a topic's `thread_id`, open the topic in Telegram Web or Desktop and look at the URL: `https://t.me/c/1234567890/5` — the last number (`5`) is the `thread_id`. The `chat_id` for supergroups is the group ID prefixed with `-100` (e.g., group `1234567890` becomes `-1001234567890`).
 :::
 
+### Auto-renamed group topics
+
+Group topics keep the name their members gave them. To rename each topic to its Hermes session title instead, turn on `group_topic_auto_rename`:
+
+```yaml
+gateway:
+  platforms:
+    telegram:
+      extra:
+        group_topic_auto_rename: true   # default: false
+```
+
+It applies to generated titles and to `/title`. The bot must be a group admin with the **Manage Topics** right. The General topic and topics declared in `extra.group_topics` keep their names, and `disable_topic_auto_rename: true` turns this off too.
+
 ## Recent Bot API Features
 
 - **Bot API 9.4 (Feb 2026):** Private Chat Topics — bots can create forum topics in 1-on-1 DM chats via `createForumTopic`. Hermes uses this for two distinct features: operator-curated [Private Chat Topics](#private-chat-topics-bot-api-94) (config-driven, fixed topic list) and user-driven [Multi-session DM mode](#multi-session-dm-mode-topic) (activated by `/topic`, unlimited user-created topics).

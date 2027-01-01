@@ -119,10 +119,11 @@ export function touchBranchSessionPreview(
   }
 }
 
-// Profile-qualified compression lineage, same key as mergeSessionPage (store/session.ts). The
+// Scope lineage and parent lookups to the connection and profile, as in mergeSessionPage. The
 // backend's `_lineage_root_id` follows compression edges only; /branch and /new children get
 // their own root, so rows sharing a key are one conversation, never a fork.
-const sessionKey = (session: SessionInfo, id: string): string => `${session.profile?.trim() || 'default'}::${id}`
+const sessionKey = (session: SessionInfo, id: string): string =>
+  JSON.stringify([session.connection_id?.trim() || 'local', session.profile?.trim() || 'default', id])
 
 const lineageKey = (session: SessionInfo): string => sessionKey(session, session._lineage_root_id?.trim() || session.id)
 

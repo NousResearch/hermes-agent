@@ -108,6 +108,33 @@ describe('flattenSessionsWithBranches', () => {
     ])
   })
 
+  it('leaves a branch at the top level when only another gateway lists its parent', () => {
+    const tip = session('tip', {
+      _lineage_ids: ['root', 'middle', 'tip'],
+      _lineage_root_id: 'root',
+      connection_id: 'gw-a'
+    })
+    const branch = fork('branch', 'middle', { connection_id: 'gw-b' })
+
+    expect(flattenSessionsWithBranches([tip, branch], { preserveOrder: true })).toEqual([
+      { session: tip },
+      { session: branch }
+    ])
+  })
+
+  it('keeps identical tips on different gateways and nests under the owning tip', () => {
+    const lineage = { _lineage_ids: ['root', 'middle', 'tip'], _lineage_root_id: 'root' }
+    const first = session('tip', { ...lineage, connection_id: 'gw-a' })
+    const second = session('tip', { ...lineage, connection_id: 'gw-b' })
+    const branch = fork('branch', 'middle', { connection_id: 'gw-b' })
+
+    expect(flattenSessionsWithBranches([first, second, branch], { preserveOrder: true })).toEqual([
+      { session: first },
+      { session: second },
+      { branchStem: '└─ ', session: branch }
+    ])
+  })
+
   it('keeps same-lineage ids from different profiles apart', () => {
     const work = session('tip', { _lineage_root_id: 'root', last_active: 20, profile: 'work' })
     const home = session('tip-home', { _lineage_root_id: 'root', last_active: 10, profile: 'home' })

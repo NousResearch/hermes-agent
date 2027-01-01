@@ -64,7 +64,7 @@ from agent.codex_responses_adapter import classify_responses_route, downgrade_pe
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
 from agent.turn_surface_tools import request_tools
 from agent.turn_tool_validation import fallback_call_id
-from browser.session_lifecycle import cleanup_browser
+from browser.session_lifecycle import cleanup_browser, defer_browser_cleanup
 from terminal_backends.lifecycle import cleanup_vm, is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 
@@ -2199,14 +2199,14 @@ def handle_max_iterations(
 def cleanup_task_resources(agent, task_id: str) -> None:
     """Per-turn VM + browser cleanup for a task. Skips ``cleanup_vm`` for persistent
     terminal envs (``_cleanup_inactive_envs`` reaps them after ``terminal.lifetime_seconds``)
-    and ``cleanup_browser`` in headed mode (the inactivity reaper handles idle sessions)."""
-    def _headed() -> bool:
+    and ``cleanup_browser`` when the browser must outlive the turn (the inactivity reaper reaps it)."""
+    def _defer_browser() -> bool:
         from browser.session_cloud import is_headed_mode
-        return is_headed_mode()
+        return defer_browser_cleanup(task_id, headed=is_headed_mode())
 
     for label, skip, skip_what, cleanup in (
         ("VM", is_persistent_env, "cleanup_vm for persistent env", lambda: cleanup_vm(task_id)),
-        ("browser", lambda _tid: _headed(), "cleanup_browser for headed session", lambda: cleanup_browser(task_id)),
+        ("browser", lambda _tid: _defer_browser(), "browser kept until idle", lambda: cleanup_browser(task_id)),
     ):
         try:
             if skip(task_id):

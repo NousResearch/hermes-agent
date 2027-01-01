@@ -54,7 +54,8 @@ interface AgentTitleInput {
 export function agentTitle(input: AgentTitleInput): string {
   const { browserHost, meta, profile, profiles, profilesConnectionId, registry, roster } = input
   const machine = input.connectionId ?? profilesConnectionId
-  const renamed = (meta?.[machine ? `${machine}::${profile}` : profile]?.title || '').trim()
+  const held = meta?.[machine ? `${machine}::${profile}` : profile]
+  const renamed = (held?.title || '').trim()
 
   if (renamed) {
     return renamed
@@ -80,7 +81,11 @@ export function agentTitle(input: AgentTitleInput): string {
   // A chat names the profile its machine runs, which the roster can list under another name.
   const row = rows.find(agent => agent.profile === profile) ?? rows.find(agent => agent.targetProfile === profile)
 
-  return rosterTitle(row) || defaultAgentDisplayName(profile, machineLabel)
+  // A record this window holds with no title is a cleared title: the roster's copy is read less
+  // often and must not bring the old one back, so only its display name still applies.
+  const listedName = held ? (row?.profileMetadata?.display_name || '').trim() : rosterTitle(row)
+
+  return listedName || defaultAgentDisplayName(profile, machineLabel)
 }
 
 /** An agent as "name (machine)", or its name alone on a machine with no real name. An untitled

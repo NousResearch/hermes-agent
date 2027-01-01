@@ -253,6 +253,27 @@ it('falls back to another machine’s display name, then the profile name', () =
   ])
 })
 
+it('does not bring back a title this window saw cleared from the roster’s older copy', () => {
+  $fleetRoster.set({
+    ...roster([{ connectionId: 'remote-1', label: 'Homelab' }]),
+    agents: [
+      {
+        connectionId: 'remote-1',
+        connectionKind: 'remote',
+        connectionLabel: 'Homelab',
+        profile: 'ops',
+        profileMetadata: { display_name: 'Ops Buddy', title: 'Night Shift' }
+      }
+    ]
+  } as unknown as NonNullable<typeof $fleetRoster.value>)
+  // Bot Mode's own read of that machine found no title any more; the fleet roster is read less often.
+  $botMeta.set({ 'remote-1::ops': { pinned: true } })
+
+  const { result } = renderHook(() => useSimplifiedAgents([]))
+
+  expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Ops Buddy')
+})
+
 it('shows a rename saved in this window before the profile list catches up', () => {
   $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
   // Edit Profile writes the local record first; the sidebar must not wait for

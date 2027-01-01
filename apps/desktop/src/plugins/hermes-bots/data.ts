@@ -12,7 +12,7 @@ import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
-import { defaultBotMachineName, displayName } from './labels'
+import { defaultBotMachineName, displayName, titleSource } from './labels'
 import { findQualifiedMentionBot, keepOwnMentionForms } from './mention-match'
 import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
 import { ROSTER_POLL_VISIBLE_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterRefetchInterval } from './roster-poll-config'
@@ -1525,8 +1525,7 @@ export function mentionNameForms(value: null | string | undefined): string[] {
  *  resolving after handoff. */
 export function botFriendlyNames(bot: Partial<RosterRow> | null | undefined): Array<null | string | undefined> {
   const metaByName: Record<string, BotMeta | undefined> | null = typeof $botMeta !== 'undefined' ? $botMeta.get() : null
-  const ownKey = bot ? botMetaKey(bot) : undefined
-  const localTitle = ownKey ? metaByName?.[ownKey]?.title : null
+  const local = bot ? metaByName?.[botMetaKey(bot) ?? ''] : null
   const alias = aliasIdentityFor(bot)
 
   const aliasTitle = alias
@@ -1539,7 +1538,9 @@ export function botFriendlyNames(bot: Partial<RosterRow> | null | undefined): Ar
 
   const explicitDisplayName = !(bot?.display_name_from_machine && bot?.remoteSource) ? bot?.display_name : null
 
-  return [bot?.ui_meta?.['hermes-bots']?.title, localTitle, aliasTitle, bot?.title, explicitDisplayName, machineName]
+  const own = titleSource(bot, local) // a sleeping machine's cached title never outranks the record held here
+
+  return [own?.ui_meta?.['hermes-bots']?.title, local?.title, aliasTitle, own?.title, explicitDisplayName, machineName]
 }
 
 /** The tag autocomplete inserts for a bot: the renamed (friendly) slug when

@@ -28,6 +28,7 @@ import {
   ROSTER_KEY,
   saveBotMeta
 } from './data'
+import { replaysCachedMetadata } from './labels'
 import { botUnreadConnection, botUnreadKey, botUnreadProfile, rosterWatermarks } from './remote-roster'
 import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './routing'
 import { getPluginCtx } from './shared'
@@ -278,29 +279,46 @@ interface ReconciledServerRow {
   server: BotMeta | null
 }
 
-/** Fold one roster row's server metadata over its local record; null when the
- *  row cannot correct anything (retained/fenced/absent). */
+/** Whether the row says its profile has no avatar. A thin row from another machine's inventory
+ *  carries no `has_avatar` at all, and that silence is not an answer. */
+function reportsNoAvatar(bot: RosterRow): boolean {
+  return bot.remoteSource && typeof bot.has_avatar !== 'boolean' ? false : !bot.has_avatar
+}
+
 function reconcileRowImage(
   merged: BotMeta & { chat?: unknown; pet?: unknown },
   mine: Partial<BotMeta>,
   server: BotMeta | null,
-  hasAvatar: boolean
+  noAvatar: boolean
 ): void {
-  if (server?.imageKind === 'shape' && !hasAvatar) {
+  if (server?.imageKind === 'shape' && noAvatar) {
     delete merged.image
   } else if (mine.image) {
     merged.image = mine.image
   }
 }
 
+/** A positive revision with no record left means the record was deleted on its backend: the
+ *  pin and section this window cached go with it. A local image is not part of that record. */
+function dropDeletedRecordState(merged: BotMeta, bot: RosterRow, server: BotMeta | null): void {
+  if (!server && Number(bot.ui_meta_revisions?.['hermes-bots']) > 0) {
+    delete merged.pinned
+    delete merged.sectionId
+    delete merged.sectionName
+  }
+}
+
+/** Fold one roster row's server metadata over its local record; null when the
+ *  row cannot correct anything (retained/fenced/absent). */
 function reconcileServerRow(
   bot: RosterRow,
   next: BotMetaSnapshot,
   fetchedAt: number
 ): null | ReconciledServerRow {
   // A row retained from an earlier paint (its source did not answer this
-  // fetch) is as old as that paint: it cannot correct anything.
-  if (bot.retained || bot.sourceReachable === false) {
+  // fetch) is as old as that paint: it cannot correct anything. Neither can a
+  // sleeping or signed-out machine's row, which repeats its last answer.
+  if (bot.retained || bot.sourceReachable === false || replaysCachedMetadata(bot)) {
     return null
   }
 
@@ -337,7 +355,8 @@ function reconcileServerRow(
     delete merged.title
   }
 
-  reconcileRowImage(merged, mine, server, Boolean(bot.has_avatar))
+  dropDeletedRecordState(merged, bot, server)
+  reconcileRowImage(merged, mine, server, reportsNoAvatar(bot))
   // Legacy canonical-chat pointers (meta.chat) are dead: identity is the
   // profile's "Bot Chat" registry row, resolved by name. Drop the key on sight
   // so old ui_meta can never look meaningful again.
@@ -374,7 +393,7 @@ function mirrorServerRowAppearance(bot: RosterRow, server: BotMeta, mine: Partia
     appearance.shape = server.shape
   }
 
-  if (server.imageKind === 'shape' && !bot.has_avatar) {
+  if (server.imageKind === 'shape' && reportsNoAvatar(bot)) {
     appearance.image = null
   } else {
     const preservedImage =

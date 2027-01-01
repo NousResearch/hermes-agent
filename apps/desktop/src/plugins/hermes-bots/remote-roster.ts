@@ -230,6 +230,13 @@ function remoteProfileMetadata(remote: RosterRow): Partial<RosterRow> {
     metadata.has_avatar = remote.has_avatar
   }
 
+  return { ...metadata, ...remotePluginMetadata(remote) }
+}
+
+/** The plugin records `profiles.list` carries for a row, and the Bot Mode title they imply. */
+function remotePluginMetadata(remote: RosterRow): Partial<RosterRow> {
+  const metadata: Partial<RosterRow> = {}
+
   const hasUiMeta = Boolean(remote.ui_meta && typeof remote.ui_meta === 'object' && !Array.isArray(remote.ui_meta))
   const hasUiMetaRevisions = Boolean(
     remote.ui_meta_revisions && typeof remote.ui_meta_revisions === 'object' && !Array.isArray(remote.ui_meta_revisions)
@@ -241,6 +248,12 @@ function remoteProfileMetadata(remote: RosterRow): Partial<RosterRow> {
 
   if (hasUiMetaRevisions) {
     metadata.ui_meta_revisions = remote.ui_meta_revisions
+
+    // Revisions with no `ui_meta` mean every record was deleted: an empty object replaces the
+    // copy the inventory read earlier. An older gateway sends neither and keeps that copy.
+    if (!hasUiMeta) {
+      metadata.ui_meta = {}
+    }
   }
 
   // Authoritative `profiles.list` carries Bot Mode's title inside ui_meta['hermes-bots'];

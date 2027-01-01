@@ -94,6 +94,17 @@ def test_unpriced_nous_row_reads_the_profiles_own_endpoint(catalog, monkeypatch)
     assert cr.tag_retiring_rows(row, ["a/leaving"], ["L"]) == ["L"]
 
 
+def test_a_row_without_pricing_still_carries_its_endpoints_days(catalog):
+    """A named custom endpoint has no pricing source: Desktop's button and menu read ``retiring`` all the same."""
+    models.probe_api_models("", "https://catalog.example/v1")
+    cr._days_by_endpoint.clear()  # the gateway restarted since
+    rows = [{"slug": "my-proxy", "models": ["a/leaving"], "api_url": "https://catalog.example/v1"},
+            {"slug": "other", "models": ["a/leaving"], "api_url": "https://other.example/v1"}]
+    inv._apply_pricing(rows, cached_only=True)
+    assert rows[0]["retiring"]["a/leaving"] == "2099-01-08"
+    assert "retiring" not in rows[1]
+
+
 def test_a_withdrawn_day_is_forgotten_on_disk_too(catalog):
     url = "https://openrouter.ai/api/v1/models"
     cr.note_catalog(url, _CATALOG["data"])

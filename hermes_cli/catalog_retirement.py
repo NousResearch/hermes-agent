@@ -105,18 +105,27 @@ def retirement_line(day: Any, lang: Optional[str] = None) -> str:
     return t("gateway.model.retired" if when < date.today() else "gateway.model.retires", lang=lang, date=shown)
 
 
+def row_retirement_days(row: dict, pricing: dict) -> dict[str, str]:
+    """A provider row's ``{model id: day}``: from *pricing*'s entries, else the last known days of the row's
+    endpoint (a named custom endpoint has no pricing source, and after a restart none is loaded yet).
+    Never fetches."""
+    if days := {mid: day for mid, entry in pricing.items() if (day := retirement_day(entry))}:
+        return days
+    from hermes_cli.auth import DEFAULT_NOUS_INFERENCE_URL
+    from hermes_cli.models_pricing import get_cached_nous_inference_base_url
+    from hermes_constants import OPENROUTER_BASE_URL
+    slug = str(row.get("slug") or "").lower()
+    base_url = row.get("api_url") or (OPENROUTER_BASE_URL if slug == "openrouter" else "")
+    if slug == "nous":
+        base_url = base_url or get_cached_nous_inference_base_url() or DEFAULT_NOUS_INFERENCE_URL
+    return dict(_known_days(base_url)) if base_url else {}
+
+
 def tag_retiring_rows(provider_row: Any, model_ids: list, labels: list) -> list:
-    """*labels* (one per id) with the retirement line appended to the rows that have a day. A row built
-    without pricing carries no ``retiring``: its provider's last known days answer instead."""
+    """*labels* (one per id) with the retirement line appended to the rows that have a day."""
     row = provider_row if isinstance(provider_row, dict) else {}
-    slug, days = str(row.get("slug") or "").lower(), row.get("retiring")
-    if not isinstance(days, dict):
-        from hermes_cli.auth import DEFAULT_NOUS_INFERENCE_URL
-        from hermes_cli.models_pricing import get_cached_nous_inference_base_url
-        from hermes_constants import OPENROUTER_BASE_URL
-        base_url = row.get("api_url") or (OPENROUTER_BASE_URL if slug == "openrouter" else "")
-        if slug == "nous":
-            base_url = base_url or get_cached_nous_inference_base_url() or DEFAULT_NOUS_INFERENCE_URL
-        days = _known_days(base_url) if base_url else {}
-    lines = [retirement_line(_day_for(days, mid, openrouter=slug == "openrouter")) for mid in model_ids]
+    openrouter, days = str(row.get("slug") or "").lower() == "openrouter", row.get("retiring")
+    if not isinstance(days, dict):  # built without pricing
+        days = row_retirement_days(row, {})
+    lines = [retirement_line(_day_for(days, mid, openrouter=openrouter)) for mid in model_ids]
     return [f"{label}  · {line}" if line else label for label, line in zip(labels, lines)]

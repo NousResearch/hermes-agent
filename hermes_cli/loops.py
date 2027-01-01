@@ -692,6 +692,44 @@ def clear_loop(session_id: str) -> None:
         save_loop(session_id, state)
 
 
+_ACTIVITY_PREFIX = "loop-activity:"
+
+
+def _activity_key(session_key: str) -> str:
+    return f"{_ACTIVITY_PREFIX}{session_key}"
+
+
+def note_human_activity(session_key: str, ts: Optional[float] = None) -> None:
+    """Record that a human just spoke in *session_key* — durably, in the session store's ``state_meta``.
+
+    The gateway keeps the same stamp in memory (the fast path); this row is the fallback read after a
+    restart, so ``--grace`` still knows how recently you spoke in the first seconds of a fresh process.
+    Its prefix is separate from ``loop:*``, so no loop row is ever touched. Best-effort: a store error
+    is logged at debug and the stamp is simply not persisted.
+    """
+    if not session_key:
+        return
+    db = _get_session_db()
+    if db is None:
+        return
+    value = repr(float(ts if ts is not None else time.time()))
+    _db_op("set_activity", lambda: db.state_meta.set(_activity_key(session_key), value))
+
+
+def last_human_activity(session_key: str) -> Optional[float]:
+    """The stored last-human-message time for *session_key*, or None (never raises)."""
+    if not session_key:
+        return None
+    db = _get_session_db()
+    if db is None:
+        return None
+    raw = _db_op("get_activity", lambda: db.state_meta.get(_activity_key(session_key)))
+    try:
+        return float(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
 def list_active_loops() -> list[tuple[str, LoopState]]:
     """``[(session_id, LoopState), ...]`` for every ACTIVE loop; ``[]`` on any DB error.
 

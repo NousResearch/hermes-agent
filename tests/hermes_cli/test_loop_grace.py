@@ -143,3 +143,20 @@ class TestActivityGrace:
     def test_self_paced_longer_delay(self, hermes_home, age, expected):
         mgr = _mgr(300, wait=600, self_paced=True)
         assert mgr.apply_activity_grace(self.NOW - age, self.NOW) is expected
+
+
+class TestDurableActivityStamp:
+    def test_round_trip(self, hermes_home):
+        from hermes_cli.loops import last_human_activity, note_human_activity
+
+        assert last_human_activity("telegram:1") is None
+        note_human_activity("telegram:1", 1700000000.5)
+        assert last_human_activity("telegram:1") == 1700000000.5
+        assert last_human_activity("telegram:2") is None
+
+    def test_the_stamp_is_not_a_loop_row(self, hermes_home):
+        from hermes_cli.loops import last_human_activity, list_active_loops, note_human_activity
+
+        note_human_activity("telegram:1", 1700000000.5)
+        assert list_active_loops() == []
+        assert last_human_activity("telegram:1") == 1700000000.5

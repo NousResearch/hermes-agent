@@ -1392,10 +1392,17 @@ class GatewayInboundMixin(
 
         _quick_key = self._session_key_for_source(source)
         if not is_internal:  # activity stamp for /loop --grace
+            _spoke_at = time.time()
             try:
-                self._last_human_message_at[_quick_key] = time.time()
+                self._last_human_message_at[_quick_key] = _spoke_at
             except AttributeError:
-                self._last_human_message_at = {_quick_key: time.time()}
+                self._last_human_message_at = {_quick_key: _spoke_at}
+            try:  # durable half — the fallback read after a gateway restart
+                from hermes_cli.loops import note_human_activity
+
+                note_human_activity(_quick_key, _spoke_at)
+            except Exception:
+                logger.debug("loop activity stamp failed", exc_info=True)
         _answered, _reply = await self._hm_pre_turn_intercepts(event, source, _quick_key, is_internal)
         if _answered:
             return _reply

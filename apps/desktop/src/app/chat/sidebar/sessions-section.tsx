@@ -43,7 +43,6 @@ import {
   type SidebarWorkspaceTree
 } from './projects'
 import type { NewSessionOwner } from './projects/gateway-project-rows'
-import type { RowPager } from './projects/model'
 import { WorkspaceAddButton } from './projects/workspace-header'
 import { ReorderableList, useSortableBindings } from './reorderable-list'
 import { SidebarSessionSkeletons } from './section-states'
@@ -165,7 +164,7 @@ interface SidebarSessionsSectionProps {
   // The entered project's flattened content: main-checkout sessions render
   // directly (no redundant repo/branch header); only linked worktrees nest.
   projectContent?: SidebarProjectTree
-  projectContentPaging?: RowPager
+  projectContentPaging?: { hasMore: boolean; loadingMore: boolean; loadOlder: () => void }
   // Live git lanes (`git worktree list`) for repos in the entered project —
   // a VISUAL enhancer only (empty lanes), never session membership.
   projectRepoWorktrees?: Record<string, HermesGitWorktree[]>

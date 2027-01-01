@@ -119,16 +119,14 @@ interface ProjectOverviewRowProps {
   style?: React.CSSProperties
 }
 
-/** The cursor of a project whose lanes have not been loaded yet. */
-const FIRST_PAGE = 'first'
-
 interface ProjectExpansion {
   tree: SidebarProjectTree
   removalSnapshot: SessionTombstoneGenerationSnapshot
 }
 
 // The tree payload carries only each project's newest chats (kept light on
-// purpose). This loads THIS project's lanes from the top, a page per call.
+// purpose). This loads THIS project's lanes from the top, a page per call; the
+// first also covers the chats already at hand, or it could bring nothing new.
 function useOverviewProjectExpansion(project: SidebarProjectTree, onEnter?: (id: string) => void) {
   const [expansion, setExpansion] = useState<null | ProjectExpansion>(null)
   const [loading, setLoading] = useState(false)
@@ -136,7 +134,7 @@ function useOverviewProjectExpansion(project: SidebarProjectTree, onEnter?: (id:
   const tree = expansion?.tree
   const cursor = tree?.hasMore ? (tree.nextCursor ?? null) : null
 
-  const loadOlder = () => {
+  const loadOlder = (atHand: number) => {
     if (inFlight.current || (tree && !cursor)) {
       return
     }
@@ -150,8 +148,9 @@ function useOverviewProjectExpansion(project: SidebarProjectTree, onEnter?: (id:
     const removalSnapshot = expansion?.removalSnapshot ?? captureSessionTombstoneGenerations()
     inFlight.current = true
     setLoading(true)
-    fetchProjectSessions(project.id, { ...(cursor ? { cursor } : {}), limit: 2 * PROJECT_SESSION_PAGE, supersedable: false })
-      .then(page => void (page && setExpansion({ tree: tree ? mergePagedProjectTreePage(tree, page) : page, removalSnapshot })))
+    const page = cursor ? { cursor, limit: PROJECT_SESSION_PAGE } : { limit: atHand + PROJECT_SESSION_PAGE }
+    fetchProjectSessions(project.id, { ...page, supersedable: false })
+      .then(next => void (next && setExpansion({ tree: tree ? mergePagedProjectTreePage(tree, next) : next, removalSnapshot })))
       // Nothing loaded yet: the project's own page can still show its chats.
       .catch(() => void (tree || onEnter?.(project.id)))
       .finally(() => {
@@ -210,22 +209,10 @@ export function ProjectOverviewRow({
   const preview = renderRows ? (visible ? expandedProjectSessions(recent, visible, rankIds, ownerKey) : recent) : []
   const total = project.sessionCount - hiddenSessionCount
   // The whole project is reachable from here, a step at a time (it can hold
-  // thousands of chats). Until the first page is loaded, the count says
-  // whether there is one.
-  const page = useRevealedRows(preview, showAllSessions ? Infinity : PROJECT_PREVIEW_COUNT, total, {
-    cursor: expansion ? cursor : total > preview.length ? FIRST_PAGE : null,
-    loading,
-    loadOlder
-  })
-
-  const showMore = () => {
-    page.showMore()
-
-    // The preview follows recents, which drop old chats; the loaded lanes do not.
-    if (!expansion) {
-      loadOlder()
-    }
-  }
+  // thousands of chats): first the chats at hand, then a page per click.
+  const unloaded = expansion ? Boolean(cursor) : total > preview.length
+  const first = showAllSessions ? PROJECT_SESSION_PAGE : PROJECT_PREVIEW_COUNT
+  const page = useRevealedRows(preview, first, unloaded ? () => loadOlder(preview.length) : undefined)
 
   // #124808: a path-less explicit project (multi-folder, never assigned a
   // primary_path) still carries repo roots. Its trunk "+" must anchor at
@@ -365,19 +352,19 @@ export function ProjectOverviewRow({
       {open && preview.length > 0 && (
         <SidebarRowNest>
           {renderRows?.(page.shown)}
-          {(page.more > 0 || page.uncounted) && (
+          {(page.more > 0 || unloaded) && (
             <WorkspaceShowMoreRow
               disabled={loading}
               label={
                 loading
                   ? s.loading
-                  : page.uncounted
+                  : !page.more
                     ? s.loadOlder
-                    : page.last
-                      ? s.projects.showAllCount(page.shown.length + page.more)
+                    : !unloaded && page.shown.length + page.more === preview.length
+                      ? s.projects.showAllCount(preview.length)
                       : s.showMoreIn(page.more, project.label)
               }
-              onClick={showMore}
+              onClick={page.showMore}
             />
           )}
         </SidebarRowNest>

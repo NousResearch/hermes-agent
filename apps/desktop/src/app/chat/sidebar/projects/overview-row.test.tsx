@@ -3,7 +3,9 @@ import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
+import { $sidebarShowAllSessions, setSidebarOrdering } from '@/store/layout'
 import type * as ProjectsStore from '@/store/projects'
+import { $sessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 
 import type * as Model from './model'
@@ -34,6 +36,8 @@ vi.mock('@/i18n', () => ({
           showAllCount: (count: number) => `Show all ${count} sessions`,
           autoDiscovered: 'Auto-discovered'
         },
+        loadOlder: 'Load older',
+        loading: 'Loading',
         showMoreIn: (count: number, label: string) => `Show ${count} more in ${label}`
       }
     }
@@ -81,7 +85,7 @@ describe('ProjectOverviewRow', () => {
 
   // Group by → Projects previews only the 3 most-recent sessions per project;
   // sessions 4+ need a visible, in-place way to be reached (#112406).
-  it('offers "Show all N sessions" past the preview cap and reveals the rest of the project inline', async () => {
+  it('offers the rest past the preview cap and reveals the rest of the project inline', async () => {
     workspaceOpen.value = true
     const five = Array.from({ length: 5 }, (_, index) => session(`s${index + 1}`, 500 - index))
     const busy = { ...project, sessionCount: 5 } as SidebarProjectTree
@@ -100,11 +104,11 @@ describe('ProjectOverviewRow', () => {
 
     expect(screen.getByTestId('rows').textContent).toBe('s1,s2,s3')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show all 5 sessions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older' }))
 
     await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('s1,s2,s3,s4,s5'))
     expect(projectsStore.fetchProjectSessions).toHaveBeenCalledWith('p1', expect.objectContaining({ supersedable: false }))
-    expect(screen.queryByRole('button', { name: 'Show all 5 sessions' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^(Show all|Load older)/ })).toBeNull()
   })
 
   it('keeps sessions that fall out of the three-row preview after expansion', async () => {
@@ -129,9 +133,10 @@ describe('ProjectOverviewRow', () => {
     const { rerender } = render(row(live, 5))
     expect(screen.getByTestId('rows').textContent).toBe('s5,s6,s7')
     expect(projectsStore.fetchProjectSessions).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Show all 5 sessions' }))
+    fireEvent.click(screen.getByText('Show 1 more in Test D'))
+    fireEvent.click(screen.getByText('Load older'))
 
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Show all 5 sessions' })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^(Show all|Load older)/ })).toBeNull())
     const created = Array.from({ length: 4 }, (_, index) => session(`s${index + 1}`, 900 - index * 100))
     rerender(row([...created, ...live], 9))
 
@@ -165,7 +170,7 @@ describe('ProjectOverviewRow', () => {
         )}
       />
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Show all 3 sessions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older' }))
 
     await waitFor(() =>
       expect(screen.getByTestId('rows').textContent).toBe('local:trip-2,studio:trip,local:notes')
@@ -191,7 +196,7 @@ describe('ProjectOverviewRow', () => {
 
     const shown = () => screen.getByTestId('rows').textContent?.split(',').length
 
-    fireEvent.click(screen.getByText('Show 50 more in Test D'))
+    fireEvent.click(screen.getByText('Load older'))
 
     await waitFor(() => expect(shown()).toBe(53))
     fireEvent.click(screen.getByText('Show 50 more in Test D'))
@@ -202,19 +207,20 @@ describe('ProjectOverviewRow', () => {
   })
 
   // #174526: "Show all 231 sessions" showed one page of 25, and the rest took a
-  // dozen clicks, some of which showed nothing. The gateway pages; the row's
-  // words must not depend on it, nor on the pinned chats a page also holds.
+  // dozen clicks, some of which showed nothing. A row names a number only when
+  // one click shows that many, and every other click shows more chats.
   it.each([
     [231, 25],
-    [106, 100],
+    [231, 80],
     [40, 25]
-  ])('shows what each click promises, for %i chats in pages of %i', async (count, size) => {
+  ])('shows what each click promises, for %i chats with %i at hand', async (count, atHand) => {
     workspaceOpen.value = true
     const pinned = new Set(['s2', 's30'])
     const all = Array.from({ length: count + pinned.size }, (_, index) => session(`s${index + 1}`, 10_000 - index))
     const busy = { ...project, repos: [], sessionCount: count } as unknown as SidebarProjectTree
     projectsStore.fetchProjectSessions.mockImplementation(async (_id, options) => {
       const from = Number(options?.cursor ?? 0)
+      const size = options?.limit ?? 25
       const hasMore = from + size < all.length
 
       return {
@@ -228,30 +234,117 @@ describe('ProjectOverviewRow', () => {
     render(
       <ProjectOverviewRow
         isSessionHidden={item => pinned.has(item.id)}
-        previewSessions={all.slice(0, size).filter(item => !pinned.has(item.id))}
+        previewSessions={all.slice(0, atHand).filter(item => !pinned.has(item.id))}
         project={busy}
         renderRows={items => <div data-testid="rows">{items.map(item => item.id).join(',')}</div>}
       />
     )
 
     const shown = () => screen.getByTestId('rows').textContent?.split(',').length ?? 0
-    const offer = () => screen.queryByText(/^Show/)
+    const offer = () => screen.queryByText(/^(Show|Load older)/)
 
     for (let button = offer(); button; button = offer()) {
-      const step = /^Show (\d+) more in/.exec(button.textContent ?? '')
-      const promised = step ? shown() + Number(step[1]) : Number(/^Show all (\d+)/.exec(button.textContent ?? '')?.[1])
+      const text = button.textContent ?? ''
+      const before = shown()
+      const named = /^Show (\d+) more in/.exec(text)
+      const all = /^Show all (\d+)/.exec(text)
+      const expected = named ? before + Number(named[1]) : Number(all?.[1])
       fireEvent.click(button)
-      await waitFor(() => expect(shown()).toBe(promised))
-      await waitFor(() => expect(shown() === count || offer()).toBeTruthy())
+      await waitFor(() => (text === 'Load older' ? expect(shown()).toBeGreaterThan(before) : expect(shown()).toBe(expected)))
+      await waitFor(() => expect(screen.queryByText('Loading')).toBeNull())
     }
 
     expect(shown()).toBe(count)
   })
 
+  // A list that had been opened once went on loading pages whenever a filter
+  // left it with fewer rows: the whole history, with no click.
+  it.each([
+    [false, 3],
+    [true, 25]
+  ])('loads and draws more only on a click (Show all sessions: %s)', async (showAll, first) => {
+    workspaceOpen.value = true
+    $sidebarShowAllSessions.set(showAll)
+    const all = Array.from({ length: 2000 }, (_, index) => session(`s${index + 1}`, 10_000 - index))
+    const unread = new Set(['s1', 's5', 's9', 's20'])
+    const busy = { ...project, repos: [], sessionCount: all.length } as unknown as SidebarProjectTree
+    projectsStore.fetchProjectSessions.mockImplementation(async (_id, options) => {
+      const from = Number(options?.cursor ?? 0)
+      const to = from + (options?.limit ?? 25)
+      const repos = [{ groups: [{ id: 'lane', sessions: all.slice(from, to) }], id: 'repo', sessionCount: all.length }]
+
+      return { ...busy, hasMore: to < all.length, nextCursor: String(to), repos } as unknown as SidebarProjectTree
+    })
+
+    const row = (isHidden: (item: SessionInfo) => boolean, tree = busy) => (
+      <ProjectOverviewRow
+        isSessionHidden={isHidden}
+        previewSessions={all.slice(0, 25).filter(item => !isHidden(item))}
+        project={tree}
+        renderRows={items => <div data-testid="rows">{items.map(item => item.id).join(',')}</div>}
+      />
+    )
+
+    const rows = () => screen.getByTestId('rows').textContent?.split(',').length
+    const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 30)))
+    const requests = () => projectsStore.fetchProjectSessions.mock.calls.length
+    const everything = () => false
+    $sessions.set(all.slice(0, 60).map((item, index) => ({ ...item, input_tokens: index, output_tokens: 0, started_at: index })))
+    const view = render(row(everything))
+
+    try {
+      await settle()
+      expect([rows(), requests()]).toEqual([first, 0])
+
+      // The chats at hand come first, without a request.
+      if (!showAll) {
+        fireEvent.click(screen.getByText('Show 22 more in Test D'))
+        await settle()
+        expect([rows(), requests()]).toEqual([25, 0])
+
+        // A new chat pushes one out of the preview: the opened list stays open.
+        view.rerender(row(everything, { ...busy, sessionCount: all.length + 1 }))
+        expect([rows(), requests()]).toEqual([25, 0])
+        view.rerender(row(everything))
+      }
+
+      for (const click of [1, 2]) {
+        fireEvent.click(screen.getByText('Load older'))
+        await settle()
+        expect([rows(), requests()]).toEqual([25 + 50 * click, click])
+
+        view.rerender(row(item => !unread.has(item.id)))
+        await settle()
+        expect([rows(), requests()]).toEqual([4, click])
+
+        view.rerender(row(everything))
+        await settle()
+        expect([rows(), requests()]).toEqual([25 + 50 * click, click])
+
+        act(() => setSidebarOrdering(click === 1 ? 'tokens' : 'created'))
+        view.rerender(row(everything, { ...busy }))
+        await settle()
+        expect([rows(), requests()]).toEqual([25 + 50 * click, click])
+      }
+
+      // A click while the filter is on is one page too, and is not counted twice after it.
+      view.rerender(row(item => !unread.has(item.id)))
+      fireEvent.click(screen.getByText('Load older'))
+      await settle()
+      expect([rows(), requests()]).toEqual([4, 3])
+      view.rerender(row(everything))
+      await settle()
+      expect([rows(), requests()]).toEqual([125, 3])
+    } finally {
+      $sidebarShowAllSessions.set(false)
+      setSidebarOrdering('updated')
+      $sessions.set([])
+    }
+  })
+
   // The hydrated lanes are the raw backend payload: pinned, filtered-out and
-  // just-deleted sessions must go through the same exclusion the previews did,
-  // and N must not promise rows the view hides.
-  it('"Show all" runs the hydrated lanes through the tree exclusion and counts only what it will render', async () => {
+  // just-deleted sessions must go through the same exclusion the previews did.
+  it('runs the hydrated lanes through the tree exclusion', async () => {
     workspaceOpen.value = true
     const five = Array.from({ length: 5 }, (_, index) => session(`s${index + 1}`, 500 - index))
     const busy = { ...project, sessionCount: 5 } as SidebarProjectTree
@@ -272,7 +365,7 @@ describe('ProjectOverviewRow', () => {
       />
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show all 3 sessions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older' }))
 
     await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('s1,s3,s4'))
   })
@@ -336,7 +429,7 @@ describe('expanded project archive lifecycle', () => {
     )
 
     const view = render(renderProps())
-    fireEvent.click(screen.getByRole('button', { name: 'Show all 5 sessions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older' }))
     await waitFor(() => expect(screen.getByTestId('rows').textContent).toContain(five[4].id))
     act(() => tombstoneSessions([five[4].id]))
     view.rerender(renderProps())

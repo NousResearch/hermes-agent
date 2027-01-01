@@ -18,13 +18,7 @@ import { $sidebarSessionRankIds } from '@/store/sidebar-sort'
 import { SidebarGroupRow, SidebarRowLead, SidebarRowLink, SidebarRowStack } from '../chrome'
 import { rankSessions } from '../order'
 
-import {
-  PROJECT_PREVIEW_COUNT,
-  type RowPager,
-  SIDEBAR_GROUP_PAGE,
-  useRevealedRows,
-  useWorkspaceNodeOpen
-} from './model'
+import { PROJECT_PREVIEW_COUNT, SIDEBAR_GROUP_PAGE, useRevealedRows, useWorkspaceNodeOpen } from './model'
 import { laneSwitchTarget, type SidebarSessionGroup } from './workspace-groups'
 import {
   WorkspaceAddButton,
@@ -44,8 +38,6 @@ interface SidebarWorkspaceGroupProps {
   onRemove?: () => void
   /** Another gateway's project: the lane's branch switch runs on that gateway's git. */
   owner?: AgentProfileRoute
-  /** The entered project's older pages, for the lane's rows still on the gateway. */
-  paging?: RowPager
 }
 
 // Main-checkout lanes are branch-labeled views over the same repo root path.
@@ -84,8 +76,7 @@ export function SidebarWorkspaceGroup({
   onNewSession,
   onNewSessionSplit,
   onRemove,
-  owner,
-  paging
+  owner
 }: SidebarWorkspaceGroupProps) {
   const { t } = useI18n()
   const s = t.sidebar
@@ -94,7 +85,7 @@ export function SidebarWorkspaceGroup({
   // that leaves this profile's spend unchanged doesn't repaint its header.
   const usage = useStoreSelector($sessionProfilesUsage, all => all[group.id])
   const rankIds = useStore($sidebarSessionRankIds)
-  // The sidebar's "Show all sessions" preference lifts the lane's first page —
+  // The sidebar's "Show all sessions" preference lifts the lane's page too —
   // the same switch that widens the project overview, read at the leaf like
   // overview-row does.
   const showAllSessions = useStore($sidebarShowAllSessions)
@@ -108,14 +99,18 @@ export function SidebarWorkspaceGroup({
   // rows it hides are the ones the sort ranked last.
   const sessions = rankSessions(group.sessions, rankIds)
   // A lane opens on its first few rows and pages the rest in on demand.
-  const first = showAllSessions ? Infinity : SIDEBAR_GROUP_PAGE
-  const lane = useRevealedRows(sessions, first, group.sessionCount, paging)
+  const lane = useRevealedRows(sessions, SIDEBAR_GROUP_PAGE)
 
   // A profile previews the same handful a project does, and clicking its label
   // is how you see the rest. Workspace groups page within what's loaded unless
   // the user asked for everything.
-  const visibleSessions = isProfileGroup ? sessions.slice(0, PROJECT_PREVIEW_COUNT) : lane.shown
-  const nextCount = isProfileGroup ? 0 : lane.more
+  const visibleSessions = isProfileGroup
+    ? sessions.slice(0, PROJECT_PREVIEW_COUNT)
+    : showAllSessions
+      ? sessions
+      : lane.shown
+
+  const nextCount = isProfileGroup || showAllSessions ? 0 : lane.more
 
   // Leading glyph: a home mark for the repo's primary checkout (labeled by its
   // live branch), a branch/kanban mark otherwise.
@@ -261,11 +256,7 @@ export function SidebarWorkspaceGroup({
         <>
           {visibleSessions.length === 0 ? laneEmptyPlaceholder(group.sessionCount, s.noSessions) : renderRows(visibleSessions)}
           {nextCount > 0 && (
-            <WorkspaceShowMoreRow
-              disabled={paging?.loading}
-              label={paging?.loading ? s.loading : s.showMoreIn(nextCount, group.label)}
-              onClick={lane.showMore}
-            />
+            <WorkspaceShowMoreRow label={s.showMoreIn(nextCount, group.label)} onClick={lane.showMore} />
           )}
         </>
       )}

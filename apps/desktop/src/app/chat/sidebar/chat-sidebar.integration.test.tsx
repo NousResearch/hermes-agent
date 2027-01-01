@@ -446,7 +446,9 @@ describe('ChatSidebar project entry', () => {
       act(() => $sessions.set([...created, ...initial]))
 
       expect(screen.getByText('New one')).toBeTruthy()
-      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(screen.getByText('Old four')).toBeTruthy()
+      // All four chats were at hand, so showing them asked the gateway for nothing.
+      expect(fetch).not.toHaveBeenCalled()
     } finally {
       fetch.mockRestore()
       profile.mockRestore()

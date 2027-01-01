@@ -386,7 +386,7 @@ desktop:
 
 Changing any of these values invalidates only that agent's disk-discovery cache and starts a policy-compliant refresh. **Hide from sidebar** remains a separate per-item curation action.
 
-With **Group by → Projects**, each project row previews its three most recent sessions. A project with more ends in a row that shows the rest in place: **Show all N sessions**, or **Show 50 more** at a time while more than 50 are left; the sidebar menu's **Show all sessions** toggle removes the preview cap for every project at once.
+With **Group by → Projects**, each project row previews its three most recent sessions. A project with more ends in a row that shows the rest in place, up to 50 at a time: **Load older** fetches the next chats, **Show all N sessions** shows the last ones; the sidebar menu's **Show all sessions** toggle removes the preview cap for every project at once.
 
 In Advanced mode, a new chat's composer carries a **project tab** on its top-left edge. It shows the project and folder the chat will start in. Open it to search your projects, create one (name and folder), open a folder (which joins the project that already holds it, or makes a new one named after it), or choose **No project**. The list, and the folders you browse, are those of the machine and agent the chat is for. Choosing keeps the message you were writing. The tab leaves with the first message: it never moves a chat that has started. It sets where the agent starts working, not what it may reach. Use approvals or a sandboxed terminal backend for that.
 

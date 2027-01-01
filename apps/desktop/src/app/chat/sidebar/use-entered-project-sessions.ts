@@ -10,7 +10,6 @@ import {
   type SessionTombstoneGenerationSnapshot
 } from '@/store/session-removal'
 
-import { PROJECT_SESSION_PAGE, type RowPager } from './projects/model'
 import {
   excludeProjectSessions,
   mergePagedProjectHead,
@@ -18,6 +17,11 @@ import {
   type SidebarProjectTree
 } from './projects/workspace-groups'
 
+export interface EnteredProjectPaging {
+  hasMore: boolean
+  loadingMore: boolean
+  loadOlder: () => void
+}
 
 const inFlightLoadOlder = new Map<string, Promise<SidebarProjectTree | null>>()
 
@@ -127,7 +131,7 @@ export function useEnteredProjectSessions(
     }
 
     setLoadingMore(true)
-    const job = fetchProjectSessions(projectId, { cursor, limit: PROJECT_SESSION_PAGE, supersedable: false })
+    const job = fetchProjectSessions(projectId, { cursor, supersedable: false })
       .then(page => {
         if (page) {
           setSnapshot(previous => {
@@ -152,9 +156,9 @@ export function useEnteredProjectSessions(
     inFlightLoadOlder.set(requestKey, job)
   }, [project, projectId, ready, scope])
 
-  const paging: RowPager = {
-    cursor: (project?.hasMore && project.nextCursor) || null,
-    loading: loadingMore,
+  const paging: EnteredProjectPaging = {
+    hasMore: Boolean(project?.hasMore),
+    loadingMore,
     loadOlder
   }
 
@@ -162,7 +166,7 @@ export function useEnteredProjectSessions(
   // nothing loaded yet reports loading (the sidebar shows skeletons for it).
   return {
     failed,
-    hasMore: Boolean(project?.hasMore),
+    hasMore: paging.hasMore,
     loading: loading && !project,
     loadingMore,
     loadOlder,

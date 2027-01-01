@@ -2,11 +2,12 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
-import { $opening } from '@/app/gateway/hooks/follow-saved-gateways'
+import { $opening, $openingProfile } from '@/app/gateway/hooks/follow-saved-gateways'
 import { routeSessionId } from '@/app/routes'
 import { isRemoteConfig } from '@/components/boot-failure-reauth'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
+import { profileRunsElsewhere } from '@/lib/profile-override'
 import { $localAgent, isLocalAgentInstalled, isLocalAgentWorking, localAgentBridge } from '@/store/local-agent'
 import { restartOnConnection, windowProfileOverride } from '@/store/windows'
 
@@ -21,9 +22,19 @@ export function useLocalAgentHeld(): boolean {
 
 async function dialedRemote(): Promise<boolean> {
   const desktop = window.hermesDesktop
-  const target = $opening.get() ?? (await desktop?.getConnectionTarget?.(windowProfileOverride()))
+  const named = $openingProfile.get() ?? windowProfileOverride()
+  const target = $opening.get() ?? (await desktop?.getConnectionTarget?.(named))
 
-  return target ? target !== LOCAL_CONNECTION_ID : isRemoteConfig(await desktop?.getConnectionConfig?.())
+  if (target && target !== LOCAL_CONNECTION_ID) {
+    return true
+  }
+
+  // A profile's own override outranks This device.
+  if (await profileRunsElsewhere(named ?? (await desktop?.profile?.get?.())?.profile)) {
+    return true
+  }
+
+  return !target && isRemoteConfig(await desktop?.getConnectionConfig?.())
 }
 
 function useRemoteFailure(): boolean | null {

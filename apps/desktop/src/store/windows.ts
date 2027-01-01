@@ -187,9 +187,8 @@ export function isRestartedWindow(): boolean {
 /** Reload this window without the gateway it was opened on. */
 export const reloadWithoutLaunchRoute = (): void => restartWindow(null)
 
-/** Reload this window on *connectionId*, by default on the profile every gateway has. */
-export const restartOnConnection = (connectionId: string, profile = 'default'): void =>
-  restartWindow(connectionId, profile)
+/** Reload this window on *connectionId*, on the profile every gateway has. */
+export const restartOnConnection = (connectionId: string): void => restartWindow(connectionId)
 
 /** Reload this window where it is, keeping a profile pin to that gateway and profile. No id: the gateway
  *  that profile is routed to. */

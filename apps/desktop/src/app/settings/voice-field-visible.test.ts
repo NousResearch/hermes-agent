@@ -41,6 +41,28 @@ describe('voiceFieldVisible', () => {
     expect(voiceFieldVisible('stt.openai.model', unset)).toBe(false)
   })
 
+  it('gives an explicit STT pick precedence over autodetect and keeps shared fields', () => {
+    const config = cfg({ stt: { enabled: true, provider: ' Gemini ' } })
+    expect(voiceFieldVisible('stt.gemini.mode', config, { sttAuto: 'xai' })).toBe(true)
+    expect(voiceFieldVisible('stt.xai.model', config, { sttAuto: 'xai' })).toBe(false)
+    expect(voiceFieldVisible('stt.language', config, { sttAuto: 'xai' })).toBe(true)
+  })
+
+  it('keeps only local setup available when automatic detection finds no ready engine', () => {
+    const config = cfg({ stt: { enabled: true } })
+    expect(voiceFieldVisible('stt.local.model', config, { sttAuto: 'none' })).toBe(true)
+    expect(voiceFieldVisible('stt.xai.model', config, { sttAuto: 'none' })).toBe(false)
+    expect(voiceFieldVisible('stt.local.model', cfg({ stt: { enabled: false } }), { sttAuto: 'disabled' })).toBe(false)
+  })
+
+  it('hides live engine fields in chained mode and while Auto has no resolved engine', () => {
+    const auto = cfg({ voice: { voice_chat_mode: 'auto' } })
+    const chained = cfg({ voice: { voice_chat_mode: 'chained' } })
+    expect(voiceFieldVisible('voice.gemini_live.voice', auto)).toBe(false)
+    expect(voiceFieldVisible('voice.gemini_live.voice', chained, { live: 'gemini-live' })).toBe(false)
+    expect(voiceFieldVisible('voice.greeting', chained)).toBe(true)
+  })
+
   it('hides every STT provider sub-field when STT is disabled', () => {
     const config = cfg({ stt: { enabled: false, provider: 'local', local: {} } })
     expect(voiceFieldVisible('stt.local.model', config)).toBe(false)

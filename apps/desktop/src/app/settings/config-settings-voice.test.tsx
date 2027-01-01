@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
+import { $shellChoice } from '@/store/shell-variant'
 
 import type { ConfigSettings as ConfigSettingsType } from './config-settings'
 
@@ -18,6 +19,12 @@ const getHermesConfigSchema = vi.fn()
 const saveHermesConfig = vi.fn()
 const getToolsetConfig = vi.fn()
 const selectToolsetProvider = vi.fn()
+const fetchVoiceLiveStatus = vi.fn()
+
+vi.mock('@/lib/voice-live', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  fetchVoiceLiveStatus: (scope?: unknown) => fetchVoiceLiveStatus(scope)
+}))
 
 vi.mock('@/hermes', async () => ({
   ...(await vi.importActual<typeof ConfigApi>('@/api/config')),
@@ -27,6 +34,7 @@ vi.mock('@/hermes', async () => ({
   saveHermesConfig: (config: unknown, profile?: string) => saveHermesConfig(config, profile),
   getElevenLabsVoices: () => Promise.resolve({ available: false }),
   getTerminalBackends: () => Promise.resolve({ backends: [] }),
+  getProfiles: () => Promise.resolve({ profiles: [] }),
   getStatus: () => Promise.resolve({ config_unset: [] }),
   getToolsetConfig: (name: string, scope?: unknown) => getToolsetConfig(name, scope),
   selectToolsetProvider: (name: string, provider: string, model?: string, scope?: unknown) =>
@@ -58,6 +66,7 @@ beforeAll(async () => {
 }, 60_000)
 
 beforeEach(() => {
+  fetchVoiceLiveStatus.mockResolvedValue(null)
   getHermesConfigSchema.mockResolvedValue({ fields: {} })
   saveHermesConfig.mockResolvedValue({ ok: true })
   getToolsetConfig.mockRejectedValue(new Error('no toolset config'))
@@ -65,16 +74,21 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   vi.clearAllMocks()
 })
 
-function renderVoiceSettings() {
+function renderVoiceSettings(agentLayout = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ConfigSettings activeSectionId="voice" importInputRef={createRef<HTMLInputElement>()} />
+        <ConfigSettings
+          activeSectionId="voice"
+          agentLayout={agentLayout}
+          importInputRef={createRef<HTMLInputElement>()}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   )
@@ -183,8 +197,104 @@ describe('ConfigSettings voice providers', () => {
     ...extra
   })
 
+  it('scopes Advanced to the transcription provider and keeps live settings in their own cards', async () => {
+    $shellChoice.set(true)
+    getHermesConfigRecord.mockResolvedValue({
+      stt: {
+        enabled: true,
+        provider: 'xai',
+        local: { model: 'base' },
+        xai: { model: 'grok-voice-transcribe-2.0' },
+        gemini: { mode: 'smart' },
+        elevenlabs: { diarize: false }
+      },
+      voice: {
+        voice_chat_mode: 'grok-live',
+        grok_live: { model: 'grok' },
+        gemini_live: { model: 'gemini' },
+        elevenlabs_live: { voice: 'voice' }
+      }
+    })
+
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      providers: [
+        sttRow('xAI', 'xai', 'ready'),
+        sttRow('Gemini', 'gemini', 'ready'),
+        sttRow('ElevenLabs', 'elevenlabs', 'ready')
+      ]
+    })
+    selectToolsetProvider.mockImplementation(async (_name, provider: string) => ({
+      ok: true,
+      written: { 'stt.provider': provider.toLowerCase() }
+    }))
+
+    renderVoiceSettings(true)
+    const field = (key: string) => globalThis.document.getElementById(`setting-field-${key}`)
+    await waitFor(() => expect(field('stt.xai.model')?.closest('details')).toBeTruthy())
+    const advanced = field('stt.xai.model')!.closest('details')!
+    expect(field('stt.local.model')).toBeNull()
+    expect(field('stt.gemini.mode')).toBeNull()
+    expect(field('stt.elevenlabs.diarize')).toBeNull()
+    expect(advanced.querySelector('[id^="setting-field-voice."][id*="_live."]')).toBeNull()
+    const grok = field('voice.grok_live.model')
+    const gemini = field('voice.gemini_live.model')
+    expect(grok?.closest('[data-engine="grok-live"]')).toBeTruthy()
+    expect(gemini?.closest('[data-engine="gemini-live"]')).toBeTruthy()
+    expect(field('voice.elevenlabs_live.voice')?.closest('[data-engine="elevenlabs-live"]')).toBeTruthy()
+
+    const pick = async (name: string) => {
+      fireEvent.pointerDown(await fieldCombobox('stt.provider'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      fireEvent.click(await screen.findByRole('option', { name }))
+    }
+
+    await pick('Gemini')
+    await waitFor(() => expect(advanced.contains(field('stt.gemini.mode'))).toBe(true))
+    expect(field('stt.xai.model')).toBeNull()
+    expect(field('voice.grok_live.model')).toBe(grok)
+    expect(field('voice.gemini_live.model')).toBe(gemini)
+
+    await pick('ElevenLabs')
+    await waitFor(() => expect(field('stt.elevenlabs.diarize')).toBeTruthy())
+    expect(field('stt.gemini.mode')).toBeNull()
+    await pick('xAI')
+    await waitFor(() => expect(field('stt.xai.model')).toBeTruthy())
+    expect(field('stt.elevenlabs.diarize')).toBeNull()
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('keeps automatic live mode independent of STT (Portal %s)', async portal => {
+    $shellChoice.set(portal)
+    getHermesConfigRecord.mockResolvedValue({
+      stt: { enabled: true, provider: 'xai', xai: { model: 'grok-voice-transcribe-2.0' } },
+      voice: {
+        voice_chat_mode: 'auto',
+        grok_live: { model: 'grok' },
+        gemini_live: { model: 'gemini' },
+        elevenlabs_live: { voice: 'voice' }
+      }
+    })
+    fetchVoiceLiveStatus.mockResolvedValue({ selected: 'auto', mode: 'gemini-live', engines: {} })
+
+    renderVoiceSettings(portal)
+    const field = (key: string) => globalThis.document.getElementById(`setting-field-${key}`)
+    await waitFor(() => expect(field('voice.gemini_live.model')).toBeTruthy())
+    expect(field('stt.xai.model')).toBeTruthy()
+
+    if (portal) {
+      await waitFor(() => expect(field('voice.gemini_live.model')?.closest('details')?.open).toBe(true))
+      expect(field('voice.grok_live.model')?.closest('[data-engine="grok-live"]')).toBeTruthy()
+    } else {
+      expect(field('voice.grok_live.model')).toBeNull()
+      expect(field('voice.elevenlabs_live.voice')).toBeNull()
+    }
+  })
+
   it('names what autodetect runs for an unset provider and warns only when nothing can run', async () => {
-    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true } })
+    getHermesConfigRecord.mockResolvedValue({
+      stt: { enabled: true, local: { model: 'base' }, groq: { model: 'whisper-large-v3' } }
+    })
     getToolsetConfig.mockResolvedValue({
       name: 'stt',
       has_category: true,
@@ -198,6 +308,8 @@ describe('ConfigSettings voice providers', () => {
     const { unmount } = renderVoiceSettings()
     const picker = await fieldCombobox('stt.provider')
     await waitFor(() => expect(picker.textContent).toBe('Automatic: Groq'))
+    expect(globalThis.document.getElementById('setting-field-stt.groq.model')).toBeTruthy()
+    expect(globalThis.document.getElementById('setting-field-stt.local.model')).toBeTruthy()
     expect(screen.queryByText(/isn’t ready|can run for this agent/)).toBeNull()
     unmount()
 

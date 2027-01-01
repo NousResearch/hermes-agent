@@ -67,10 +67,9 @@ const sttToolsetQuery = (profile: ProfileScope) => ({
 export function useSttAutoProvider(
   profile: ProfileScope,
   config: HermesConfigRecord | null | undefined,
-  fields: readonly [string, unknown][]
+  active: boolean
 ): null | string | undefined {
-  const enabled =
-    Boolean(config) && fields.some(([key]) => key === 'stt.provider') && !asText(getNested(config!, 'stt.provider'))
+  const enabled = active && !!config && !asText(getNested(config, STT_KEY))
 
   return useQuery({ ...sttToolsetQuery(profile), enabled }).data?.stt_auto_provider
 }

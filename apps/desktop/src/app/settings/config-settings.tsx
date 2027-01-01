@@ -63,11 +63,12 @@ import {
   clearsEnabledToolsets,
   configFieldValue,
   enumOptionsFor,
+  filterVoiceFields,
   getNested,
   isExternalMemoryProvider,
   sectionFieldEntries,
   setConfigField,
-  voiceFieldVisible
+  type VoiceFieldOptions
 } from './helpers'
 import { GPT_LIVE_VOICE_KEY, gptLiveVoiceIgnoredOn, gptLiveVoices } from './helpers/gpt-live-voices'
 import { HostGatedConfigField } from './host-gated-config-field'
@@ -353,10 +354,9 @@ function filterConfigVisibleFields(
   config: HermesConfigRecord,
   agentModel: boolean | undefined,
   unifiedGlobalModel: boolean,
-  voice: Parameters<typeof voiceFieldVisible>[2]
+  voice: VoiceFieldOptions
 ): [string, ConfigFieldSchema][] {
-  const voiceFiltered =
-    activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config, voice)) : fields
+  const voiceFiltered = activeSectionId === 'voice' ? filterVoiceFields(fields, config, voice) : fields
 
   return voiceFiltered.filter(
     ([key]) =>
@@ -869,7 +869,12 @@ function ConfigSettingsInner({
   const fields = rare.visible
   // The agent whose backend answers what a row can do (host probes, removals).
   const hostScope = () => writeScope ?? requestScope
-  const sttAuto = useSttAutoProvider(hostScope(), config, fields)
+  const [autoLive, setAutoLive] = useState<VoiceFieldOptions['live']>()
+  const sttAuto = useSttAutoProvider(
+    hostScope(),
+    config,
+    fields.some(([key]) => key === 'stt.provider')
+  )
 
   // Deep-link target from the command palette (?field=<key>): the row can be
   // inside a folded disclosure, on another sub-page the route is switching to,
@@ -995,6 +1000,8 @@ function ConfigSettingsInner({
   }
 
   const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel, {
+    live: autoLive,
+    portal: redesign,
     sttAuto
   })
   if (portalSafety) {
@@ -1126,7 +1133,12 @@ function ConfigSettingsInner({
     <div className="scroll-mt-6 rounded-lg" id={`setting-field-${entry[0]}`} key={entry[0]}>
       {renderControl(entry, undefined, route)}
       {entry[0] === 'voice.voice_chat_mode' && (
-        <LiveVoiceAccess authFor={authFor} onAuthChange={onAuthChange} profile={scopeProfile} />
+        <LiveVoiceAccess
+          authFor={authFor}
+          onAuthChange={onAuthChange}
+          onAutoModeChange={setAutoLive}
+          profile={scopeProfile}
+        />
       )}
     </div>
   )

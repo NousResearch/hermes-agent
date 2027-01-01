@@ -1,6 +1,6 @@
 import { foldPersonalityName } from '@/lib/personalities'
 import { asText, normalize } from '@/lib/text'
-import { LIVE_ENGINE_SIGN_IN } from '@/lib/voice-live'
+import { isLiveEngineMode, LIVE_ENGINE_SIGN_IN, type VoiceLiveStatus } from '@/lib/voice-live'
 import { localShowReasoning } from '@/store/reasoning-disclosure'
 import type { ConfigFieldSchema, HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
 
@@ -209,9 +209,22 @@ export function clearsEnabledToolsets(prev: HermesConfigRecord, next: HermesConf
 // page share this rule so every indexed field can actually mount when opened.
 const LIVE_AUTH_KEYS = new Set(Object.values(LIVE_ENGINE_SIGN_IN).map(signIn => signIn.authKey))
 
-interface VoiceFieldOptions {
+export interface VoiceFieldOptions {
   /** What an unset `stt.provider` runs now, as the backend names it (`stt_auto_provider`). */
   sttAuto?: null | string
+  live?: VoiceLiveStatus['mode']
+  portal?: boolean
+}
+
+export function filterVoiceFields(
+  fields: [string, ConfigFieldSchema][],
+  config: HermesConfigRecord,
+  options?: VoiceFieldOptions
+) {
+  // Only Portal pages with the Call Type picker give each live engine its own disclosure.
+  const liveEngineCards = options?.portal && fields.some(([key]) => key === 'voice.voice_chat_mode')
+
+  return fields.filter(([key]) => voiceFieldVisible(key, config, options, liveEngineCards))
 }
 
 // A local command reads the same `stt.local` section as the built-in local engine; Nous serves OpenAI's.
@@ -220,14 +233,38 @@ const VOICE_SECTION_OF = new Map([
   ['nous', 'openai']
 ])
 
+function liveFieldVisible(
+  engine: string,
+  config: HermesConfigRecord,
+  autoMode: VoiceFieldOptions['live'],
+  liveEngineCards: boolean
+): boolean {
+  // Portal keeps every live editor mounted for deep links and edits during a status refresh.
+  if (liveEngineCards && isLiveEngineMode(engine)) {
+    return true
+  }
+
+  const mode = normalize(getNested(config, 'voice.voice_chat_mode')).replace('_', '-')
+
+  return (!mode || mode === 'auto' ? autoMode : mode) === engine
+}
+
 export function voiceFieldVisible(
   key: string,
   config: HermesConfigRecord,
-  { sttAuto }: VoiceFieldOptions = {}
+  options?: VoiceFieldOptions,
+  liveEngineCards = false
 ): boolean {
   // `voice.<engine>.auth` is drawn by the live voice accounts panel under the engine picker.
   if (LIVE_AUTH_KEYS.has(key)) {
     return false
+  }
+
+  // Advanced combines live conversation, transcription and speech. Each has its own picker.
+  const live = /^voice\.([^.]+_live)\./.exec(key)
+
+  if (live) {
+    return liveFieldVisible(live[1].replace('_', '-'), config, options?.live, liveEngineCards)
   }
 
   const match = /^(tts|stt)\.([^.]+)\./.exec(key)
@@ -250,7 +287,7 @@ export function voiceFieldVisible(
     return true
   }
 
-  const selected = picked || (domain === 'stt' && sttAuto) || ''
+  const selected = picked || (domain === 'stt' && options?.sttAuto) || ''
   // Backend defaults when the key is unset: TTS → edge, STT → local.
   // An empty string used to hide every nested model field.
   const fallback = domain === 'tts' ? 'edge' : 'local'

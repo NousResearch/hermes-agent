@@ -12,14 +12,17 @@ import { $activeConnectionId } from '@/store/connections'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
+import { $voiceLiveStatus } from '@/store/voice-live'
 
 import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 
 import { SECTIONS } from './constants'
+import { getNested } from './helpers'
 import { OTHER_SUBPAGES } from './other-subpages'
 import { settingSearchTargets } from './settings-manifest'
 import { buildConfigSearchEntries, buildCredentialSearchEntries, type SettingsSearchEntry } from './settings-search'
+import { useSttAutoProvider } from './stt-provider-field'
 import { settingsSubpages } from './subpages'
 import type { SettingsView } from './types'
 
@@ -111,17 +114,30 @@ export function useSettingsSearchCatalog(enabled: boolean) {
     }))
   ]
 
+  const live = useStore($voiceLiveStatus)
+  const sttAuto = useSttAutoProvider(
+    configQuery.writeScope,
+    configQuery.data,
+    enabled && !!configQuery.data && Boolean(getNested(configQuery.data, 'stt.enabled'))
+  )
+
   // Never expose stale profile-scoped targets while a catalog is refreshing.
   // Field/key results wait for the current profile's data rather than briefly
   // pointing into the previous one.
   const configEntries =
     configQuery.isFetching || schemaQuery.isFetching || configQuery.isError || schemaQuery.isError
       ? []
-      : buildConfigSearchEntries(schemaQuery.data?.fields, configQuery.data, {
-          fieldDescriptions: t.settings.fieldDescriptions,
-          fieldLabels: t.settings.fieldLabels,
-          sections: t.settings.sections
-        })
+      : buildConfigSearchEntries(
+          schemaQuery.data?.fields,
+          configQuery.data,
+          {
+            fieldDescriptions: t.settings.fieldDescriptions,
+            fieldLabels: t.settings.fieldLabels,
+            sections: t.settings.sections
+          },
+          SECTIONS,
+          { live: live?.mode, portal, sttAuto }
+        )
 
   const credentialEntries = buildCredentialSearchEntries(
     envVarsFetching || envVarsError ? null : envVars,

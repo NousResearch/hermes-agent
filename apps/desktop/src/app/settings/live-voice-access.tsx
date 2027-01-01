@@ -21,7 +21,7 @@ import { engineShortName } from '@/lib/voice-live-copy'
 import { activeGatewayProfileKey } from '@/store/gateway'
 import { $desktopOnboarding } from '@/store/onboarding'
 import { requestRoute } from '@/store/recovery-requests'
-import { signInForLiveEngine } from '@/store/voice-live'
+import { autoFallbackMode, signInForLiveEngine } from '@/store/voice-live'
 
 import { type SettingsOwner, settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
 import { useVoiceKindsCopy } from './voice-kinds-copy'
@@ -86,6 +86,8 @@ interface LiveVoiceAccessProps {
   /** The page's draft value of each engine's `voice.<engine>.auth`. */
   authFor: (key: string) => unknown
   onAuthChange: (key: string, value: LiveAuthMode) => void
+  /** Keep the classic page's Advanced fields in sync with this agent's engine. */
+  onAutoModeChange?: (mode: VoiceLiveStatus['mode']) => void
   profile?: string
 }
 
@@ -142,12 +144,17 @@ export function useLiveVoiceStatus(
  * this agent has, a sign-in / add-key action for the missing one, and which of the two the engine
  * runs on (`voice.<engine>.auth`: subscription first by default, then the key).
  */
-export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAccessProps) {
+export function LiveVoiceAccess({ authFor, onAuthChange, onAutoModeChange, profile }: LiveVoiceAccessProps) {
   const { t } = useI18n()
   const c = t.composer
   const kinds = useVoiceKindsCopy()
   const scope = useSettingsRequestScope(profile)
   const status = useLiveVoiceStatus(scope)
+
+  useEffect(() => {
+    // The draft can switch back to Auto before the saved mode catches up.
+    onAutoModeChange?.(status?.selected === 'auto' ? status.mode : autoFallbackMode(status ?? null, []))
+  }, [onAutoModeChange, status])
 
   if (!status) {
     return null

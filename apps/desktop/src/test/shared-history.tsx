@@ -5,8 +5,7 @@ import { HistoryGhost, useHistorySuggestion } from '@/app/chat/composer/history-
 import {
   loadPromptHistory,
   promptHistoryEntries,
-  resetPromptHistoryCache,
-  suggestFromHistory
+  resetPromptHistoryCache
 } from '@/app/chat/composer/prompt-history'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
@@ -102,7 +101,7 @@ export function sharedHistoryCases(boot: () => Promise<() => void>) {
     expect(reads).toHaveLength(1)
     result.current.remember('work just sent')
     await advance()
-    result.current.candidates()
+    result.current.suggest('')
     await advance()
     // Deliver every pre-append snapshot in order while the append stays pending.
     for (const reply of reads) {
@@ -110,7 +109,7 @@ export function sharedHistoryCases(boot: () => Promise<() => void>) {
       await advance()
     }
     rerender('second')
-    expect.soft(suggestFromHistory('work j', result.current.candidates())).toBe('ust sent')
+    expect.soft(result.current.suggest('work j')).toBe('ust sent')
     expect(methods).toEqual(['prompt.history.list', 'prompt.history.add'])
   })
 
@@ -128,10 +127,10 @@ export function sharedHistoryCases(boot: () => Promise<() => void>) {
     const { result } = mountHistory(door)
     const ghost = render(
       <HistoryGhost
-        candidates={result.current.candidates}
         disabled={false}
         editorRef={{ current: editor }}
         onBeforeAccept={vi.fn()}
+        suggest={result.current.suggest}
         trigger={null}
       />
     )
@@ -149,7 +148,7 @@ export function sharedHistoryCases(boot: () => Promise<() => void>) {
     act(move)
     await advance(1000)
     expect(gatewayRouteState(door === 'bare' ? null : 'local', 'work').gateway).toBeNull()
-    expect(result.current.candidates()).toEqual([])
+    expect(result.current.suggest('wor')).toBeNull()
     expect(ghost.queryByText('k suggestion')).toBeNull()
     expect($gatewaySocketStates.get() - before).toBe(2)
   })

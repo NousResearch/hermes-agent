@@ -3,7 +3,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { HermesGateway } from '@/hermes'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { hasCredentialShape } from '@/lib/browser-client-log-redaction'
-import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import { chatMessageText } from '@/lib/chat-messages'
 import { deriveUserHistory } from '@/store/composer-input-history'
 import { $gatewaySocketStates } from '@/store/gateway-socket-states'
 
@@ -65,81 +65,14 @@ function caretAtEnd(editor: HTMLElement): boolean {
   return rest.toString() === ''
 }
 
-// Return only the last line that extends the prefix. Splitting a pasted log into
-// every one of its lines on each selection change can itself take a frame.
-function matchingLine(text: string, line: string): null | string {
-  const boundary = `\n${line}`
-  let start = 0
-  let match = -1
-
-  do {
-    const end = start + line.length
-
-    if (text.startsWith(line, start) && end < text.length && text[end] !== '\n') {
-      match = start
-    }
-
-    start = text.indexOf(boundary, start) + 1
-  } while (start > 0)
-
-  if (match === -1) {
-    return null
-  }
-
-  const newline = text.indexOf('\n', match)
-
-  return newline < 0 ? text.slice(match) : text.slice(match, newline)
-}
-
-type Approvals = WeakMap<ChatMessage['parts'], string>
-
-function localMatch(messages: readonly ChatMessage[], line: string, approved: Approvals): null | string {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i]!
-
-    if (message.role !== 'user') {
-      continue
-    }
-
-    const text = chatMessageText(message).trim()
-    const previous = approved.get(message.parts)
-
-    if (previous !== undefined && previous !== text) {
-      approved.delete(message.parts)
-    }
-
-    const match = matchingLine(text, line)
-
-    if (match === null) {
-      continue
-    }
-
-    // A credential on a different line still disqualifies the entire prompt.
-    if (previous !== text) {
-      if (hasCredentialShape(text)) {
-        continue
-      }
-
-      approved.set(message.parts, text)
-    }
-
-    return match
-  }
-
-  return null
-}
-
-// No argument requests the full list. A line requests just enough to complete it.
-type HistoryCandidates = (line?: string) => readonly string[]
-
 /** The suggestion for the editor as it is right now, or null. Plain-text drafts only: a chip's
  *  rendered width differs from its text, so the ghost could not line up behind it. */
-function ghostFor(editor: HTMLElement, candidates: HistoryCandidates): Ghost | null {
-  const eligible =
-    editor.ownerDocument.activeElement === editor && !editor.querySelector('[data-ref-text]') && caretAtEnd(editor)
-  const text = eligible ? composerPlainText(editor) : ''
-  const line = text.slice(text.lastIndexOf('\n') + 1)
-  const suffix = suggestFromHistory(text, candidates(line))
+function ghostFor(editor: HTMLElement, suggest: (draft: string) => null | string): Ghost | null {
+  const canPaint =
+    document.activeElement === editor && !editor.querySelector('[data-ref-text]') && caretAtEnd(editor)
+
+  const text = canPaint ? composerPlainText(editor) : ''
+  const suffix = suggest(text)
 
   return suffix ? { suffix, text } : null
 }
@@ -173,34 +106,35 @@ export function useHistorySuggestion({
     }
   }, [enabled, gateway, profile, sessionId])
 
-  const candidates = useMemo<HistoryCandidates>(() => {
-    // Only local approvals live here. Recheck the exact text even when the
-    // same parts array is reused, and never cache rejected or shared prompts.
-    const approved: Approvals = new WeakMap()
+  // Read per call: the session's owner can resolve after mount, and this chat's
+  // newest prompts lead (they may not have reached the shared file yet).
+  const suggest = useMemo(() => {
+    const safe = new Map<string, boolean>()
 
-    return (line?: string) => {
-      // Resolve on every lookup, including empty focus: the shared history
-      // may have expired or switched owner before the first keystroke.
+    // The owner keeps a credential shape out of the shared history; this chat's own copy follows the same rule.
+    const isSafe = (text: string) => {
+      const verdict = safe.get(text) ?? !hasCredentialShape(text)
+      safe.set(text, verdict)
+
+      return verdict
+    }
+
+    return (draft: string): null | string => {
       const owner = completionOwner(sessionId)
 
+      // Also for an empty draft, so the history is there for its first letter.
       if (gateway) {
         loadPromptHistory(gateway, owner, profile)
       }
 
-      if (line === undefined) {
-        return [
-          ...deriveUserHistory(scope.$messages.get(), chatMessageText).filter(text => !hasCredentialShape(text)),
-          ...promptHistoryEntries(owner, profile, gateway)
-        ]
+      if (!draft.trim()) {
+        return null
       }
 
-      if (!line.trim()) {
-        return []
-      }
-
-      const match = localMatch(scope.$messages.get(), line, approved)
-
-      return match === null ? promptHistoryEntries(owner, profile, gateway) : [match]
+      return (
+        suggestFromHistory(draft, deriveUserHistory(scope.$messages.get(), chatMessageText), isSafe) ??
+        suggestFromHistory(draft, promptHistoryEntries(owner, profile, gateway))
+      )
     }
   }, [gateway, profile, scope, sessionId])
 
@@ -210,7 +144,7 @@ export function useHistorySuggestion({
     rememberPrompt(gw ?? null, completionOwner(sid), p, text)
   }, [])
 
-  return { candidates, remember }
+  return { remember, suggest }
 }
 
 /** Plain Tab, Right arrow or End, unmodified, outside an IME gesture: the keys that complete a
@@ -227,17 +161,17 @@ function isAcceptKey(event: KeyboardEvent): boolean {
 }
 
 export function HistoryGhost({
-  candidates,
   disabled,
   editorRef,
   onBeforeAccept,
+  suggest,
   trigger
 }: {
-  candidates: HistoryCandidates
   disabled: boolean
   editorRef: RefObject<HTMLDivElement | null>
   /** Banks the pre-accept draft so Undo takes the accepted text back out. */
   onBeforeAccept: () => void
+  suggest: (draft: string) => null | string
   /** An open `/` or `@` completion list owns the keys and the draft's tail. */
   trigger: unknown
 }) {
@@ -268,7 +202,7 @@ export function HistoryGhost({
 
     const compute = () => {
       frame = undefined
-      const next = ghostFor(editor, candidates)
+      const next = ghostFor(editor, suggest)
 
       setGhost(prev => (prev?.text === next?.text && prev?.suffix === next?.suffix ? prev : next))
     }
@@ -292,7 +226,7 @@ export function HistoryGhost({
     // key handling, which then never sees an accepted key. The suggestion is
     // re-derived from the live editor, and taken only while that is what shows.
     const accept = (event: KeyboardEvent) => {
-      const current = isAcceptKey(event) ? ghostFor(editor, candidates) : null
+      const current = isAcceptKey(event) ? ghostFor(editor, suggest) : null
 
       if (!current || current.suffix !== paintedRef.current) {
         return
@@ -327,7 +261,7 @@ export function HistoryGhost({
         window.cancelAnimationFrame(frame)
       }
     }
-  }, [candidates, clearPainted, editorRef, suppressed])
+  }, [clearPainted, editorRef, suggest, suppressed])
 
   // Lay the overlay exactly over the editor's text box, scrolled with it.
   const place = useCallback(() => {

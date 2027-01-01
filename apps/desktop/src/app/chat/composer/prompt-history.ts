@@ -253,9 +253,14 @@ function dedupe(entries: readonly string[]): string[] {
 /**
  * The CLI's history auto-suggest (prompt_toolkit `AutoSuggestFromHistory`):
  * the draft's last line, when not blank, is matched against every line of every
- * entry, newest first; the first line that extends it supplies the rest.
+ * entry, newest first; the first line that extends it supplies the rest. An entry `isSafe` refuses is
+ * passed over; it is asked only about an entry that matches, as reading a long paste takes a while.
  */
-export function suggestFromHistory(draft: string, entries: readonly string[]): null | string {
+export function suggestFromHistory(
+  draft: string,
+  entries: readonly string[],
+  isSafe: (entry: string) => boolean = () => true
+): null | string {
   const line = draft.slice(draft.lastIndexOf('\n') + 1)
 
   if (!line.trim()) {
@@ -263,18 +268,38 @@ export function suggestFromHistory(draft: string, entries: readonly string[]): n
   }
 
   for (const entry of entries) {
-    const lines = entry.split('\n')
+    const suffix = lastLineSuffix(entry, line)
 
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const candidate = lines[i]!
-
-      if (candidate.length > line.length && candidate.startsWith(line)) {
-        return candidate.slice(line.length)
-      }
+    if (suffix !== null && isSafe(entry)) {
+      return suffix
     }
   }
 
   return null
+}
+
+/** What follows `line` in the last line of `text` that extends it. Searches in place: this runs on every
+ *  caret move, and splitting a pasted log into its lines each time takes longer than a frame. */
+function lastLineSuffix(text: string, line: string): null | string {
+  let suffixStart = -1
+
+  for (let start = 0; ; ) {
+    const end = start + line.length
+
+    if (text.startsWith(line, start) && end < text.length && text[end] !== '\n') {
+      suffixStart = end
+    }
+
+    const newline = text.indexOf(`\n${line}`, start)
+
+    if (newline < 0) {
+      break
+    }
+
+    start = newline + 1
+  }
+
+  return suffixStart < 0 ? null : text.slice(suffixStart).split('\n', 1)[0]!
 }
 
 export function resetPromptHistoryCache() {

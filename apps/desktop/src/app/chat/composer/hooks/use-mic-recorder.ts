@@ -6,7 +6,7 @@ import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
 import { isWindowsPlatform } from '@/lib/platform'
 import { openVoiceMicrophone } from '@/lib/voice-input-device'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
-import { createSharedMic, type SharedMic } from '@/lib/voice-shared-mic'
+import { createSharedMic, SHARED_MIC_AUDIO, type SharedMic } from '@/lib/voice-shared-mic'
 import { SOUND_GAP_MS, SOUND_LEVEL } from '@/lib/voice-silent-take'
 import { openUncancelled } from '@/lib/voice-talk-over'
 
@@ -160,7 +160,7 @@ export async function openSharedMic(
   let stream: MediaStream
 
   try {
-    stream = await openVoiceMicrophone({ echoCancellation: true, noiseSuppression: true })
+    stream = await openVoiceMicrophone(SHARED_MIC_AUDIO)
   } catch (error) {
     checkCurrent()
     throw micError(error, copy)
@@ -393,11 +393,22 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     const offLevel = mic.onLevel(levelHandler(options, live, () => startedAt))
     const offPcm = options.onPcm ? mic.onPcm(options.onPcm) : () => undefined
     const offFailure = mic.onFailure(failMeter)
+    const recorder = recorderRef.current
+
+    // The conversation moved to another microphone: a recorder cannot follow, so its take ends here,
+    // kept, as when the OS ends the capture.
+    const offSwitch = mic.onSwitch(() => {
+      if (recorder && recorder.state !== 'inactive') {
+        captureStoppingRef.current = true
+        recorder.stop()
+      }
+    })
 
     sharedUnsubscribeRef.current = () => {
       offLevel()
       offPcm()
       offFailure()
+      offSwitch()
     }
     stopMeterRef.current = offLevel
 

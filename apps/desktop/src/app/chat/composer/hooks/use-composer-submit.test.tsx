@@ -12,11 +12,14 @@ import {
 } from '@/store/composer'
 import { $queuedPromptsBySession, clearQueuedPrompts, getQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests, type ConnectionRequest } from '@/store/connection-request'
+import { $connectionsRegistry } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $notifications } from '@/store/notifications'
 import { $onboardingPhase } from '@/store/onboarding-phase'
 import { $onboardingSession } from '@/store/onboarding-session'
 import { continueReplyPause, endReplyPause, markReplyPaused } from '@/store/paused-replies'
+import { $newChatProfile, $newChatRoute, pinLegacyNewChatProfile } from '@/store/profile'
 import {
   clearAllPrompts,
   hasBlockingPromptRequest,
@@ -32,10 +35,15 @@ import { $shellChoice } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
 import { composerSubmitOutcome, type ComposerTarget, requestComposerSubmit } from '../focus'
+import { forgetLandedWords, landDictation } from '../land-dictation'
 import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
 import type { returnSlashFiles } from './return-slash-files'
 import { useComposerSubmit } from './use-composer-submit'
+
+const restart = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => true))
+
+vi.mock('@/store/system-actions', () => ({ runGatewayRestart: restart }))
 
 interface SubmitHarnessOptions {
   attachments?: ComposerAttachment[]
@@ -1584,5 +1592,229 @@ describe('useComposerSubmit on an insecure origin (plain-HTTP LAN: no crypto.ran
     expect(clearDraft).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(loadIntoComposer).toHaveBeenCalledWith('keep these words', [attachment]))
     expect(stashAt).toHaveBeenCalledWith('stored-session', 'keep these words', [attachment])
+  })
+})
+
+// #172261: messaging catches these before the agent sees them; here they went to the agent, which cannot restart.
+describe('a typed request to restart Hermes', () => {
+  const machine = (id: string, label: string) => ({ id, kind: id === 'local' ? 'local' : 'remote', label })
+
+  const chatOn = (connection_id: string, profile = 'default') =>
+    setSessions([{ connection_id, id: 'stored-session', profile } as unknown as SessionInfo])
+
+  beforeEach(() => {
+    restart.mockClear()
+    $notifications.set([])
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    $connectionsRegistry.set({
+      connections: [machine('local', 'This device'), machine('den', 'Den')],
+      primary: 'local',
+      version: 2
+    } as never)
+    chatOn('local')
+  })
+
+  afterEach(() => {
+    forgetLandedWords('stored-session')
+    setSessions([])
+    $connectionsRegistry.set(null)
+    $connection.set(null)
+  })
+
+  const send = async (options: SubmitHarnessOptions) => {
+    const rendered = renderSubmitHook(options)
+    await act(async () => rendered.hook.result.current.submitDraft())
+
+    return rendered
+  }
+
+  it.each(['/restart', 'Restart Hermes', 'please restart the gateway.', 'RESTART HERMES GATEWAY!'])(
+    '%s does what the menu entry does and never reaches the agent',
+    async text => {
+      for (const busy of [false, true]) {
+        restart.mockClear()
+        const { onSteer, onSubmit, queueCurrentDraft } = await send({ busy, text })
+
+        expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
+        expect(onSubmit).not.toHaveBeenCalled()
+        expect(onSteer).not.toHaveBeenCalled()
+        expect(queueCurrentDraft).not.toHaveBeenCalled()
+      }
+    }
+  )
+
+  it("restarts the gateway of the chat's own agent, not of the agent in view", async () => {
+    chatOn('local', 'workbot')
+    await send({ text: '/restart' })
+    expect(restart.mock.calls).toEqual([[{ connectionId: 'local', profile: 'workbot' }, { confirm: true }]])
+  })
+
+  it('a chat on another machine restarts nothing, says why, and keeps the words', async () => {
+    chatOn('den')
+
+    for (const text of ['/restart', 'Restart Hermes']) {
+      $notifications.set([])
+      const { clearDraft, onSubmit } = await send({ text })
+
+      expect(restart).not.toHaveBeenCalled()
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(clearDraft).not.toHaveBeenCalled()
+      expect($notifications.get().map(note => note.message)).toEqual([expect.stringContaining('runs on Den')])
+    }
+  })
+
+  // #172261: the draft's own key was looked up as a stored chat, so the command failed as the first message.
+  describe.each([
+    ['classic', false],
+    ['redesign', true]
+  ])('as the first message of a new chat in %s', (_layout, redesign) => {
+    beforeEach(() => $shellChoice.set(redesign))
+
+    afterEach(() => {
+      $shellChoice.set(null)
+      $newChatRoute.set(null)
+      $newChatProfile.set(null)
+    })
+
+    const first = (text = '/restart') => send({ sessionKey: '__new__:0e6f', text })
+    const notices = () => $notifications.get().map(note => note.message)
+
+    it.each(['/restart', 'Restart Hermes'])('%s asks for the machine of this window', async text => {
+      const { onSubmit } = await first(text)
+      expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(notices()).toEqual([])
+    })
+
+    it('asks for the agent pinned for the new chat', async () => {
+      $newChatRoute.set({ connectionId: 'local', profile: 'workbot' })
+      await first()
+      expect(restart.mock.calls).toEqual([[{ connectionId: 'local', profile: 'workbot' }, { confirm: true }]])
+    })
+
+    it('pinned to a second machine it never restarts the one in this window', async () => {
+      $newChatRoute.set({ connectionId: 'den', profile: 'workbot' })
+      await first()
+      expect(restart).not.toHaveBeenCalled()
+      expect(notices()).toEqual([expect.stringContaining('runs on Den')])
+
+      $connection.set({ connectionId: 'den', mode: 'remote' } as never)
+      await first()
+      expect(restart.mock.calls).toEqual([[{ connectionId: 'den', profile: 'workbot' }, { confirm: true }]])
+    })
+
+    it('pinned to a machine nobody knows, or to an agent here while the window shows another, it is refused', async () => {
+      $newChatRoute.set({ connectionId: 'gone', profile: 'workbot' })
+      await first()
+      expect(notices()).toEqual([expect.stringContaining('in the menu there')])
+
+      $notifications.set([])
+      $connection.set({ connectionId: 'den', mode: 'remote' } as never)
+      pinLegacyNewChatProfile('workbot')
+      await first()
+      expect(notices()).toEqual([expect.stringContaining('in the menu there')])
+      expect(restart).not.toHaveBeenCalled()
+    })
+  })
+
+  // A row without a machine belongs to the window's primary connection, whatever machine is shown.
+  describe('a stored chat known only by its agent name', () => {
+    const show = (connectionId: null | string, mode = connectionId === 'local' ? 'local' : 'remote') =>
+      $connection.set({ connectionId, mode } as never)
+
+    const primary = (connectionId: null | string, mode: 'local' | 'remote') =>
+      $primaryGatewayRoute.set({ connectionId, mode })
+
+    beforeEach(() => {
+      $connectionsRegistry.set({
+        connections: [machine('local', 'This device'), machine('tower', 'Tower'), machine('spark', 'Spark')],
+        primary: 'tower',
+        version: 2
+      } as never)
+      setSessions([{ id: 'stored-session', profile: 'default' } as unknown as SessionInfo])
+    })
+
+    afterEach(() => $primaryGatewayRoute.set({ connectionId: null, mode: null }))
+
+    it.each([
+      ['primary tower, window on spark', 'tower', 'spark'],
+      ['primary tower, window on this device', 'tower', 'local'],
+      ['primary this device, window on spark', 'local', 'spark'],
+      ['a primary nobody named, window on spark', null, 'spark'],
+      ['a primary nobody named, window on this device', null, 'local']
+    ])('%s: restarts nothing, says why and keeps the words', async (_name, owns, shown) => {
+      primary(owns, owns === 'local' ? 'local' : 'remote')
+      show(shown)
+      const { clearDraft, onSubmit } = await send({ text: '/restart' })
+
+      expect(restart).not.toHaveBeenCalled()
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(clearDraft).not.toHaveBeenCalled()
+      expect($notifications.get().map(note => note.message)).toEqual([expect.stringContaining('cannot tell where')])
+    })
+
+    it.each([
+      ['the primary is the machine shown', 'tower', 'tower', 'remote'],
+      ['this device is both', 'local', 'local', 'local'],
+      ['the webapp on its own gateway, which has no connection id', null, null, 'remote']
+    ] as const)('%s: asks', async (_name, owns, shown, mode) => {
+      primary(owns, mode)
+      show(shown, mode)
+      await send({ text: '/restart' })
+      expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
+    })
+
+    it('one machine and no registry: asks', async () => {
+      $connectionsRegistry.set(null)
+      show(null)
+      await send({ text: '/restart' })
+      expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
+    })
+  })
+
+  it('a chat whose machine is unknown restarts nothing and says what to do', async () => {
+    const lookup = vi.spyOn(sessionOwnerUtils, 'resolveSessionOwner').mockResolvedValue(undefined)
+    setSessions([])
+    const { onSubmit } = await send({ text: 'Restart Hermes' })
+
+    expect(restart).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect($notifications.get().map(note => note.message)).toEqual([
+      expect.stringContaining('in the menu there')
+    ])
+    lookup.mockRestore()
+  })
+
+  it.each(['Restart it', 'Can you restart Hermes after the build?', 'restart hermes and check the logs'])(
+    '%s is an ordinary message',
+    async text => {
+      const { onSubmit } = await send({ text })
+
+      expect(restart).not.toHaveBeenCalled()
+      expect(onSubmit).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('with a file, a quote, dictated or sent by another part of the app it is an ordinary message', async () => {
+    const text = 'Restart Hermes'
+    const withFile = await send({ attachments: [{ id: 'a', kind: 'file', label: 'a.txt' }], text })
+    expect(withFile.onSubmit).toHaveBeenCalledOnce()
+
+    setReplyTarget('stored-session', { messageId: 'm', role: 'assistant', text: 'Done' } as never)
+    const quoting = await send({ text })
+    expect(quoting.onSubmit).toHaveBeenCalledOnce()
+    clearReplyTarget('stored-session')
+
+    await landDictation('stored-session', 'Restart Hermes', {})
+    const dictated = await send({ text })
+    expect(dictated.onSubmit).toHaveBeenCalledOnce()
+    forgetLandedWords('stored-session')
+
+    cleanup()
+    const external = renderSubmitHook()
+    await act(async () => void requestComposerSubmit(text, { target: 'main' }))
+    expect(external.onSubmit).toHaveBeenCalledOnce()
+
+    expect(restart).not.toHaveBeenCalled()
   })
 })

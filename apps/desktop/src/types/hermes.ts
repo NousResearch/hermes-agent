@@ -785,6 +785,8 @@ export interface SessionInfo {
   last_read_at?: null | number
   preview: null | string
   source: null | string
+  /** Where the chat was started (`desktop`, `cli`, `telegram`, …); {@link source} names the app it is routed to now. */
+  created_source?: null | string
   started_at: number
   title: null | string
   /** Title provenance from the backend (`'derived' | 'llm' | 'user'`). */
@@ -813,6 +815,9 @@ export interface SessionInfo {
    *  The sidebar paints it as the muted provisional row under its agent; it is
    *  never part of session history and disappears with its unsent tab. */
   provisional?: boolean
+  /** Client-only marker for a search hit in an agent's own Bot Chat. No list shows that chat; a search may,
+   *  and its row only opens it, as the agent's card does. */
+  bot_chat?: boolean
 }
 
 export type TimelineDisplayMetadata =
@@ -1206,6 +1211,10 @@ export interface ProfileInfo {
   /** Bot Mode title (profile.yaml ui_meta['hermes-bots'].title) — the name the
    *  Bots roster shows for this profile. Presentation-only. */
   bot_title?: string
+  /** Short profile description from profile.yaml when present. */
+  description?: string
+  /** True when the profile stores a server-side avatar asset. */
+  has_avatar?: boolean
   has_env: boolean
   is_default: boolean
   model: null | string
@@ -1213,6 +1222,8 @@ export interface ProfileInfo {
   path: string
   provider: null | string
   skill_count: number
+  /** Compact plugin UI metadata (such as Bot Mode sections, pins, and appearance). */
+  ui_meta?: Record<string, unknown>
 }
 
 export interface ProfileSetupCommand {
@@ -1515,6 +1526,7 @@ export interface SessionSearchResult {
   session_started: number | null
   snippet: string
   source: string | null
+  created_source?: string | null
   /** Real session title from the sessions table; the backend enriches every
    *  search hit with it (web_routers/sessions.py add_lineage_result), absent
    *  for untitled sessions. The sidebar maps it onto the synthesized row so
@@ -1617,17 +1629,7 @@ export interface LocalModelsStatus {
   models_dir: string
 }
 
-export interface LocalHardware {
-  uma: boolean
-  vram_total_bytes: number
-  vram_usable_bytes: number
-  ram_total_bytes: number
-  ram_available_bytes: number
-  vram_label: string
-  gpu_name: string | null
-  gpu_util_percent: number | null
-  vram_used_bytes: number | null
-}
+export type { LocalGpu, LocalHardware } from './local-hardware'
 
 export interface LocalCatalogModel {
   id: string

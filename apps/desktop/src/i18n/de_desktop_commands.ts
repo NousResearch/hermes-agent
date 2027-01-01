@@ -47,5 +47,11 @@ export const deDesktopCommands = {
   timestampsOn: 'Zeitstempel: an (dieses Fenster; display.timestamps in config.yaml setzen, um es zu behalten)',
   timestampsOff: 'Zeitstempel: aus (dieses Fenster; display.timestamps in config.yaml setzen, um es zu behalten)',
   voiceChat: (button: string, shortcuts: string) =>
-    `Einen Sprachchat startest du mit „${button}“ am Ende des leeren Nachrichtenfelds oder mit dem Sprachkürzel unter Einstellungen → ${shortcuts}.`
+    `Einen Sprachchat startest du mit „${button}“ am Ende des leeren Nachrichtenfelds oder mit dem Sprachkürzel unter Einstellungen → ${shortcuts}.`,
+  restartNotTyped:
+    '/restart wirkt nur, wenn du es selbst als ganze Nachricht und ohne Dateien eintippst. Es wurde nichts neu gestartet.',
+  restartOtherMachine: (machine: string) =>
+    `Dieser Chat läuft auf ${machine}, dieses Fenster ist aber woanders verbunden. Es wurde nichts neu gestartet. Wechsle zuerst zu ${machine} und sende das dann noch einmal.`,
+  restartUnknownMachine: (entry: string) =>
+    `Hermes kann nicht feststellen, wo dieser Chat läuft. Deshalb wurde nichts neu gestartet. Wechsle dorthin, wo er läuft, und wähle dort im Menü „${entry}“.`
 }

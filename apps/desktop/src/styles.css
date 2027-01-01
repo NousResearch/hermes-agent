@@ -2737,8 +2737,20 @@ body.guest-pointer-lock :is(webview, iframe) {
    *pairs* qualified meant the live status line (not tool, thinking or prose)
    fell through every branch and carried its own half-size margin instead. */
 [data-slot='aui_assistant-message-content']
-  > :is([data-slot='tool-block'], [data-slot='aui_thinking-disclosure'], [data-slot='aui_turn-activity'], .aui-md)
-  + :is([data-slot='tool-block'], [data-slot='aui_thinking-disclosure'], [data-slot='aui_turn-activity'], .aui-md) {
+  > :is(
+    [data-slot='tool-block'],
+    [data-slot='aui_thinking-disclosure'],
+    [data-slot='aui_turn-activity'],
+    [data-slot='response-reveal'],
+    .aui-md
+  )
+  + :is(
+    [data-slot='tool-block'],
+    [data-slot='aui_thinking-disclosure'],
+    [data-slot='aui_turn-activity'],
+    [data-slot='response-reveal'],
+    .aui-md
+  ) {
   margin-top: var(--turn-block-gap);
 }
 
@@ -2767,7 +2779,9 @@ body.guest-pointer-lock :is(webview, iframe) {
 /* Except prose ↔ prose: one reading column that happens to arrive as several
    parts, so it keeps the in-block paragraph rhythm. Same specificity as the
    rule above and deliberately after it. */
-[data-slot='aui_assistant-message-content'] > .aui-md + .aui-md {
+[data-slot='aui_assistant-message-content']
+  > :is([data-slot='response-reveal'], .aui-md)
+  + :is([data-slot='response-reveal'], .aui-md) {
   margin-top: var(--paragraph-gap);
 }
 
@@ -3025,37 +3039,47 @@ button[data-slot='aui_msg-reactions'] svg {
   }
 }
 
-/* 2-row faded trail for a live chat tool run: previous settled call softly
-   faded at the top via alpha mask (zero blur) + crisp active call below.
-   One shared row-height variable (>= 20px) ensures UserDeviceBadge (18px) and
-   target hints never clip at 90%–175% text scales and keeps scroll aligned. */
+/* Scrolling-row live tool reel (`tool-call-motion.md`):
+   - Stationary 56px viewport with top/bottom gradient mask (applied to viewport,
+     not the moving track)
+   - 23px row pitch; incoming row rises translateY(23px) -> translateY(0)
+   - Center row sharp (opacity 1, blur 0), adjacent rows (opacity 0.48, blur 2px),
+     offscreen rows (opacity 0, blur 4px)
+   - Logo visibility: max 2 marks at once; lower preview text-only; oldest mark
+     fades out in first half of eased motion, incoming mark fades in second half. */
 .tool-trail {
-  --tool-trail-row-height: max(var(--conversation-line-height), 1.25rem);
-  height: calc(var(--tool-trail-row-height) * 2 + var(--tool-row-gap));
+  --tool-trail-viewport-height: 56px;
+  --tool-trail-pitch: 23px;
+  --tool-trail-ease: cubic-bezier(0.42, 0, 0.22, 1);
+  height: var(--tool-trail-viewport-height);
   overflow: hidden;
   overflow: clip;
   isolation: isolate;
 }
 
 .tool-trail[data-tool-trail-faded] {
-  -webkit-mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.52) 0%, #000 54%, #000 100%);
-  mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.52) 0%, #000 54%, #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, #000 68%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, #000 68%, transparent 100%);
 }
 
 .tool-trail__reel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--tool-row-gap);
-  transform: translateY(calc(var(--tool-trail-offset, 0) * (var(--tool-trail-row-height) + var(--tool-row-gap)) * -1));
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  gap: 0;
+  padding-top: calc((var(--tool-trail-viewport-height) - var(--tool-trail-pitch)) / 2);
+  transform: translateY(calc(var(--tool-trail-offset, 0) * var(--tool-trail-pitch) * -1));
+  transition: transform var(--tool-trail-duration, 650ms) var(--tool-trail-ease);
 }
 
 .tool-trail__row {
   display: flex;
   align-items: center;
   min-width: 0;
-  height: var(--tool-trail-row-height);
+  height: var(--tool-trail-pitch);
   overflow: hidden;
+  transition:
+    opacity var(--tool-trail-duration, 650ms) var(--tool-trail-ease),
+    filter var(--tool-trail-duration, 650ms) var(--tool-trail-ease);
 }
 
 .tool-trail__row > * {
@@ -3063,15 +3087,142 @@ button[data-slot='aui_msg-reactions'] svg {
   min-width: 0;
 }
 
+.tool-trail__row[data-tool-trail-pos='center'] {
+  opacity: 1;
+  filter: blur(0px);
+}
+
+.tool-trail__row[data-tool-trail-pos='prev'],
+.tool-trail__row[data-tool-trail-pos='next'] {
+  opacity: 0.48;
+  filter: blur(2px);
+}
+
+.tool-trail__row[data-tool-trail-pos='offscreen'] {
+  opacity: 0;
+  filter: blur(4px);
+}
+
+/* One-shot entrance for newly appended center rows and their marks:
+   - Row enters from adjacent depth (opacity 0.48, blur 2px -> sharp)
+   - Incoming mark fades in during the SECOND half of --tool-trail-duration
+     while the oldest offscreen mark fades out during the FIRST half, so at most
+     two logos appear in the viewport during a transition. */
+@keyframes tool-trail-row-enter {
+  from {
+    opacity: 0.48;
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+  }
+}
+
+@keyframes tool-trail-glyph-enter {
+  0%,
+  50% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.tool-trail__row[data-tool-trail-pos='center'][data-tool-trail-entering] {
+  animation: tool-trail-row-enter var(--tool-trail-duration, 650ms) var(--tool-trail-ease) both;
+}
+
+.tool-trail__row[data-tool-trail-pos='center'][data-tool-trail-entering] [data-slot='tool-glyph'] {
+  animation: tool-trail-glyph-enter var(--tool-trail-duration, 650ms) var(--tool-trail-ease) both;
+}
+
+.tool-trail__row[data-tool-trail-pos='prev'] [data-slot='tool-glyph'] {
+  opacity: 1;
+  transition: opacity calc(var(--tool-trail-duration, 650ms) * 0.5) var(--tool-trail-ease) 0ms;
+}
+
+.tool-trail__row[data-tool-trail-pos='next'] [data-slot='tool-glyph'],
+.tool-trail__row[data-tool-trail-pos='offscreen'] [data-slot='tool-glyph'] {
+  opacity: 0;
+  transition: opacity calc(var(--tool-trail-duration, 650ms) * 0.5) var(--tool-trail-ease) 0ms;
+}
+
 .tool-trail[data-tool-trail-instant] .tool-trail__reel,
-:root[data-renderer-animations-paused] .tool-trail__reel {
+.tool-trail[data-tool-trail-instant] .tool-trail__row,
+.tool-trail[data-tool-trail-instant] [data-slot='tool-glyph'],
+:root[data-renderer-animations-paused] .tool-trail__reel,
+:root[data-renderer-animations-paused] .tool-trail__row,
+:root[data-renderer-animations-paused] [data-slot='tool-glyph'] {
   transition: none;
+  animation: none;
+}
+
+.tool-trail[data-tool-trail-instant] .tool-trail__row {
+  filter: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tool-trail__reel {
+  .tool-trail__reel,
+  .tool-trail__row,
+  .tool-trail__row [data-slot='tool-glyph'] {
     transition: none;
+    animation: none;
   }
+
+  .tool-trail__row {
+    filter: none;
+  }
+}
+
+/* Line-by-line response reveal (`tool-call-motion.md`):
+   Animates the rendered content itself per visual line band (works on opaque
+   themes, Portal artwork, and transparent Glass surfaces):
+   320ms per line, lineIndex * 120ms delay, cubic-bezier(0.22, 0.65, 0.3, 1),
+   vertical offset -7px -> 0px, opacity 15% -> 100%, clip-path top-to-bottom. */
+@keyframes response-line-reveal-content {
+  from {
+    opacity: 0.15;
+    transform: translateY(-7px);
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+.response-reveal__content {
+  opacity: 0;
+}
+
+.response-reveal__slice {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.response-reveal__slice-inner {
+  animation: response-line-reveal-content 320ms cubic-bezier(0.22, 0.65, 0.3, 1) var(--response-line-delay, 0ms) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .response-reveal__content {
+    opacity: 1;
+  }
+
+  .response-reveal__slices {
+    display: none;
+  }
+}
+
+:root[data-renderer-animations-paused] .response-reveal__content {
+  opacity: 1;
+}
+
+:root[data-renderer-animations-paused] .response-reveal__slices {
+  display: none;
 }
 
 @keyframes code-card-stream-enter {

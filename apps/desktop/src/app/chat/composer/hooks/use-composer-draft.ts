@@ -64,7 +64,7 @@ import {
   takeUnclaimedTypedChars
 } from '../focus'
 import { type InlineRefInput, insertInlineRefsIntoEditor } from '../inline-refs'
-import { forgetLandedWords } from '../land-dictation'
+import { forgetLandedWords, noteInsertedWords } from '../land-dictation'
 import {
   caretOffsetInEditor,
   composerPlainText,
@@ -335,6 +335,8 @@ export function useComposerDraft({
         return false
       }
 
+      noteInsertedWords(draftScopeRef.current, value)
+
       // 'prefix' puts the value at the START of the draft — slash commands
       // only route when they lead the message.
       if (mode === 'prefix') {
@@ -563,6 +565,7 @@ export function useComposerDraft({
           if (held) {
             landLate(() => paintDraft(text))
           } else {
+            noteInsertedWords(draftScopeRef.current, text)
             paintDraft(text)
           }
 

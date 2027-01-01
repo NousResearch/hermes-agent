@@ -298,7 +298,10 @@ def _peer_add(args) -> int:
     from hermes_cli.secret_prompt import resolve_secret_arg
 
     # Before the save: cancelling the prompt must not leave the new URL with the old key.
-    key = resolve_secret_arg(getattr(args, "key", ""), f"Peer '{name}' API_SERVER_KEY (Enter to skip): ")
+    # A peer that has a key keeps it, without a question: changing its URL may run unattended.
+    saved = bool(_peer_secret(name))
+    key = resolve_secret_arg(getattr(args, "key", ""),
+                             None if saved else f"Peer '{name}' API_SERVER_KEY (Enter to skip): ")
     peers = _load_peers()
     peers[name] = {"url": url.rstrip("/"), **({"note": args.note.strip()} if getattr(args, "note", "") else {})}
     _save_peers(peers)
@@ -307,6 +310,8 @@ def _peer_add(args) -> int:
 
         save_env_value(_peer_key_env(name), key)
         print(f"Peer '{name}' saved ({url}) — key stored as {_peer_key_env(name)} in ~/.hermes/.env")
+    elif saved:
+        print(f"Peer '{name}' saved ({url}) — its saved key is kept")
     else:
         print(
             f"Peer '{name}' saved ({url}). No key given — set the peer's API_SERVER_KEY with:\n"

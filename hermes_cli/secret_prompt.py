@@ -75,13 +75,22 @@ def resolve_secret_arg(value: str | None, prompt: str | None = None) -> str:
     """
     value = (value or "").strip()
     if value == STDIN_SECRET:
-        piped = sys.stdin.readline().strip()
+        # A terminal echoes what is typed, so it gets the masked prompt. A key file may start with a BOM.
+        piped = (_ask_masked(prompt or "Secret: ") if _stream_is_tty(sys.stdin)
+                 else sys.stdin.readline().lstrip("\ufeff").strip())
         if not piped:
             raise SystemExit("Nothing to read on stdin for '-'; no secret was changed.")
         return piped
     if value or not prompt or not _stream_is_tty(sys.stdin):
         return value
-    return masked_secret_prompt(prompt).strip()
+    return _ask_masked(prompt)
+
+
+def _ask_masked(prompt: str) -> str:
+    try:
+        return masked_secret_prompt(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        raise SystemExit("\nCancelled; no secret was changed.") from None
 
 
 def _stream_is_tty(stream) -> bool:

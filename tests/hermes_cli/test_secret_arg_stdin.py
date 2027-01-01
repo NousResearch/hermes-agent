@@ -1,6 +1,7 @@
 """Secret-taking CLI flags accept ``-`` so the secret stays out of argv and shell history."""
 
 import io
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -30,3 +31,15 @@ def test_peer_add_dash_stores_stdin_key(monkeypatch):
     args = SimpleNamespace(peer_action="add", name="spark", url="http://spark.lan:8377", key="-", note="")
     assert peer_cmd.cmd_peer(args) == 0
     assert list(saved.values()) == ["peer-key-123456"]
+
+
+def test_console_command_never_reads_the_servers_stdin(monkeypatch):
+    """The dashboard runs console commands in its own process: ``--secret -`` stored whatever came on
+    the terminal the server was started from, or waited for it forever."""
+    from hermes_cli.console_engine import ConsoleCommandError, _capture_output
+
+    server_stdin = io.StringIO("typed-into-the-server-terminal\n")
+    monkeypatch.setattr("sys.stdin", server_stdin)
+    with pytest.raises(ConsoleCommandError, match="Nothing to read on stdin"):
+        _capture_output(lambda: secret_prompt.resolve_secret_arg("-"))
+    assert sys.stdin is server_stdin and server_stdin.read() == "typed-into-the-server-terminal\n"

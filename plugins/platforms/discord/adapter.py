@@ -3346,6 +3346,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 captured_for = self._voice_text_channels.get(guild_id)
                 # Pass guild so role checks stay guild-scoped.
                 _vc_guild = self._client.get_guild(guild_id) if self._client is not None else None
+                # Somebody still talking is activity too: a long speech completes no utterance for minutes.
+                if not completed and any(self._is_allowed_user(str(uid), guild=_vc_guild, is_dm=False)
+                                         for uid in receiver.speaking_users()):
+                    self._reset_voice_timeout(guild_id)
                 for user_id, pcm_data in completed:
                     if not self._is_allowed_user(str(user_id), guild=_vc_guild, is_dm=False):
                         continue

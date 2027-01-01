@@ -694,6 +694,8 @@ class StoreHolder:
                 _retry_locked(lambda key=key, conn=conn: _ddl.check_stamp(conn, FILE_KEYS[key]))
                 _retry_locked(lambda conn=conn: _ddl.enable_wal(conn))
                 if key == "projections":
+                    _ddl.restore_indexes(conn, begin=lambda key=key, conn=conn: self._begin_immediate(
+                        key, conn, start, deadline), retry=_retry_locked)
                     # A peer process creating the store at the same time may have stamped projections.db first:
                     # state.db takes the identity projections.db carries, whoever wrote it.
                     store_id = _retry_locked(

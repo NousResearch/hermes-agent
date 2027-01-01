@@ -7,9 +7,9 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import pytest
 
@@ -17,9 +17,10 @@ import persistence_assembly
 from persistence import PermanentStoreError, PersistenceError
 from persistence.core.health import StorageHealth, StorageState
 from persistence.housekeeping.state_meta import StateMetaEntry, StateMetaRepository
-from persistence.sqlite_v2 import _holder, _lineage, _registry, health, sql_registry
+from persistence.sqlite_v2 import _ddl, _holder, _lineage, _registry, health, sql_registry
 from persistence.sqlite_v2._backend import SQLiteV2Backend, SQLiteV2Store
 from persistence.sqlite_v2.authority import _shared
+from persistence.sqlite_v2.ddl import projections
 from persistence.sqlite_v2.housekeeping import state_meta
 from tests.persistence_sqlite_v2 import statement_counting
 
@@ -387,3 +388,48 @@ def test_a_rejected_usage_row_costs_only_itself(store: Any):
     assert store.state_meta.get("unrelated") == "saved"
     with holder.read() as conn:
         assert {7, 9} <= {row[0] for row in conn.execute("SELECT input_tokens FROM usage")}
+
+
+# ------------------------------------------------------------------ a SQLite build without a search feature
+
+@pytest.fixture
+def projections_schema(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], None]]:
+    """Set the projections.db schema text the provider reads, as another SQLite build would judge it."""
+    declared = projections.SQL
+
+    def use(sql: str) -> None:
+        monkeypatch.setattr(projections, "SQL", sql)
+        for cached in (_ddl.statements, _ddl.tables, _ddl._indexes, _ddl._unsupported, _ddl._reference):
+            cached.cache_clear()
+    yield use
+    use(declared)
+
+
+@pytest.mark.parametrize("feature, lacking, left", [
+    ("USING fts5", "USING fts5_missing", set()), ("'trigram'", "'trigram_missing'", {"search_msg"}),
+])
+def test_a_build_without_a_search_feature_opens_and_a_capable_one_adds_the_index(
+        home: Path, projections_schema: Callable[[str], None], feature: str, lacking: str, left: set[str]):
+    def indexes() -> set[str]:
+        with closing(sqlite3.connect(home / "projections.db")) as conn:
+            return {name for name, in conn.execute("SELECT name FROM sqlite_master WHERE sql LIKE 'CREATE VIRTUAL%'")}
+
+    def assert_no_drift() -> None:
+        _holder.StoreHolder(home / "state.db", read_only=True, check_drift=True).close()
+
+    declared = projections.SQL
+    projections_schema(declared.replace(feature, lacking))
+    with closing(_holder.StoreHolder(home / "state.db")) as holder:
+        with holder.write_txn() as conn:
+            conn.execute("INSERT INTO state_meta(key, value) VALUES ('k', 'v')")
+        with holder.write_txn(file="projections") as conn:
+            conn.execute("UPDATE search_state SET indexed_through_msg = 5")
+    assert indexes() == left
+    assert_no_drift()
+
+    projections_schema(declared)
+    assert_no_drift()
+    with closing(_holder.StoreHolder(home / "state.db")) as holder, holder.read() as conn:
+        assert conn.execute("SELECT value FROM state_meta WHERE key = 'k'").fetchone() == ("v",)
+        assert conn.execute("SELECT deferred_total, deferred_indexed FROM pj.projection_state").fetchone() == (5, 0)
+    assert indexes() == {"search_msg", "search_trigram"}

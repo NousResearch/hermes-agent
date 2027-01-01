@@ -4,15 +4,19 @@
 connection that will write it: page size and incremental auto-vacuum before the first table, WAL, then the schema, its
 singleton rows and the file stamp (``application_id``, ``user_version``) in one transaction, so a stamped file always
 carries its whole schema. ``check_stamp`` refuses a file of another kind or version before anything reads it.
+
+A SQLite build without FTS5 or its trigram tokenizer leaves out the search indexes it cannot create, as the current store
+does; ``restore_indexes`` adds them on a build that can.
 """
 
 from __future__ import annotations
 
 import functools
 import importlib
+import logging
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -35,11 +39,14 @@ __all__ = [
     "initialize",
     "is_blank",
     "refuse_unsafe_wal",
+    "restore_indexes",
     "schema_drift",
     "statements",
     "tables",
     "version_refusal",
 ]
+
+logger = logging.getLogger("hermes_state")
 
 #: The schema version every file carries (``PRAGMA user_version``); 34..99 stay free for the legacy ladder. No upgrade
 #: ladder exists between sqlite-v2 versions: a store at any other version is refused (``version_refusal``) and is
@@ -133,6 +140,41 @@ def tables(file: str) -> frozenset[str]:
     return frozenset(m.group(1) for s in statements(file) if (m := _CREATE_TABLE.match(s)))
 
 
+_CREATE_INDEX = re.compile(r"CREATE\s+VIRTUAL\s+TABLE\s+(\w+)", re.IGNORECASE)
+
+
+@functools.cache
+def _indexes(file: str) -> Mapping[str, str]:
+    """The search indexes (FTS5 tables) the schema of ``file`` declares: name to ``CREATE`` statement."""
+    return {m.group(1): s for s in statements(file) if (m := _CREATE_INDEX.match(s))}
+
+
+@functools.cache
+def _unsupported(file: str) -> frozenset[str]:
+    """The ``CREATE`` statements of ``file``'s search indexes this SQLite build cannot run: it has no FTS5 module, or no
+    trigram tokenizer. Logged once per process; any other error raises."""
+    refused = set()
+    conn = sqlite3.connect(":memory:")
+    try:
+        for name, statement in _indexes(file).items():
+            try:
+                conn.execute(statement)
+            except sqlite3.OperationalError as exc:
+                text = str(exc).lower()
+                if not ("no such module" in text and "fts5" in text) and "no such tokenizer: trigram" not in text:
+                    raise
+                logger.warning("SQLite %s cannot create the search index %s; the store opens without it: %s",
+                               sqlite3.sqlite_version, name, exc)
+                refused.add(statement)
+    finally:
+        conn.close()
+    return frozenset(refused)
+
+
+def _table_names(conn: sqlite3.Connection, schema: str = "main") -> set[str]:
+    return {row[0] for row in conn.execute(f"SELECT name FROM {schema}.sqlite_master WHERE type = 'table'")}
+
+
 def _singletons(file: str, store_id: str, now: float, file_generation: str) -> list[tuple[str, tuple]]:
     if file == "state.db":
         return [("INSERT INTO store(singleton, store_id, created_at, file_generation) VALUES (1, ?, ?, ?)",
@@ -217,7 +259,8 @@ def initialize(conn: sqlite3.Connection, file: str, *, store_id: str, now: float
             conn.execute("ROLLBACK")
             return False
         for statement in statements(file):
-            conn.execute(statement)
+            if statement not in _unsupported(file):
+                conn.execute(statement)
         for sql, params in _singletons(file, store_id, now, file_generation):
             conn.execute(sql, params)
         stamp = STAMPS[file]
@@ -229,6 +272,34 @@ def initialize(conn: sqlite3.Connection, file: str, *, store_id: str, now: float
             conn.execute("ROLLBACK")
         raise
     return True
+
+
+def restore_indexes(conn: sqlite3.Connection, *, begin: Callable[[], None],
+                    retry: Callable[[Callable[[], Any]], Any]) -> None:
+    """Create the search indexes the projections.db on ``conn`` lacks and this SQLite build supports. Entries fed while
+    one was missing are in no index of its kind, so a rebuild is then marked deferred. A file with every index, or a
+    build that can add none, takes no write lock."""
+    def absent() -> list[str]:
+        present = _table_names(conn)
+        missing = [statement for name, statement in _indexes("projections.db").items() if name not in present]
+        return [statement for statement in missing if statement not in _unsupported("projections.db")]
+
+    if not retry(absent):
+        return
+    begin()
+    try:
+        created = absent()                                     # a peer may have added them meanwhile
+        for statement in created:
+            conn.execute(statement)
+        if created:
+            conn.execute("UPDATE projection_state SET deferred_indexed = 0, "
+                         "deferred_total = (SELECT indexed_through_msg FROM search_state WHERE singleton = 1) "
+                         "WHERE (SELECT indexed_through_msg FROM search_state WHERE singleton = 1) > 0")
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
 
 
 def version_refusal(file: str, found: Optional[int]) -> str:
@@ -269,19 +340,19 @@ def _table_columns(conn: sqlite3.Connection, table: str, schema: str = "main") -
 def _reference(file: str) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[tuple]]]:
     """``file``'s schema built in memory: each declared table's columns, and what a freshly initialized file holds
     table by table (the store id left out): its singleton rows and no row anywhere else, an FTS5 table read through
-    its ``_docsize`` shadow (one row per indexed doc)."""
+    its ``_docsize`` shadow (one row per indexed doc). A search index this SQLite build cannot create is left out."""
     conn = sqlite3.connect(":memory:")
     try:
         for statement in statements(file):
-            conn.execute(statement)
+            if statement not in _unsupported(file):
+                conn.execute(statement)
         for sql, params in _singletons(file, "", 0.0, ""):
             conn.execute(sql, params)
-        virtual = {row[0] for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%'")}
-        columns = {name: _table_columns(conn, name) for name in tables(file)}
+        built = tables(file) & _table_names(conn)
+        columns = {name: _table_columns(conn, name) for name in built}
         pristine = {}
-        for name in tables(file):
-            table = f"{name}_docsize" if name in virtual else name
+        for name in built:
+            table = f"{name}_docsize" if name in _indexes(file) else name
             pristine[table] = frozenset(conn.execute(_rows_sql(conn, table)).fetchall())
         return columns, pristine
     finally:
@@ -295,8 +366,12 @@ def _rows_sql(conn: sqlite3.Connection, table: str, schema: str = "main") -> str
 
 def holds_data(conn: sqlite3.Connection, file: str, schema: str = "main") -> bool:
     """Whether ``file`` on ``conn`` differs from a freshly initialized one: a row in any table, or a singleton row
-    (watermark, lease, totals, purge debt) away from its initial values."""
+    (watermark, lease, totals, purge debt) away from its initial values. A search index ``file`` lacks holds nothing."""
+    present = _table_names(conn, schema)
+    absent = {f"{name}_docsize" for name in _indexes(file) if name not in present}
     for table, rows in _reference(file)[1].items():
+        if table in absent:
+            continue
         if not rows:
             if conn.execute(f"SELECT EXISTS (SELECT 1 FROM {schema}.{table})").fetchone()[0]:
                 return True
@@ -307,10 +382,13 @@ def holds_data(conn: sqlite3.Connection, file: str, schema: str = "main") -> boo
 
 def schema_drift(conn: sqlite3.Connection, file: str, schema: str = "main") -> Optional[str]:
     """The first declared table or column of ``file`` absent from ``schema`` on ``conn`` (``"table t"`` or
-    ``"column t.c"``), or None (the drift probe)."""
-    present = {row[0] for row in conn.execute(f"SELECT name FROM {schema}.sqlite_master WHERE type = 'table'")}
+    ``"column t.c"``), or None (the drift probe). A missing search index is no drift, as in the current store: the next
+    writable open on a build that supports it adds it."""
+    present = _table_names(conn, schema)
     for name, columns in sorted(_reference(file)[0].items()):
         if name not in present:
+            if name in _indexes(file):
+                continue
             return f"table {name}"
         missing = sorted(columns - _table_columns(conn, name, schema))
         if missing:

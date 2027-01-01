@@ -493,20 +493,36 @@ _GOAL_GATE_MESSAGES = {
     "kanban_complete": {
         "blocked": (
             "Goal completion rejected: judge ruled the goal unachievable — {reason}. The task "
-            "will NOT complete silently. Either re-scope the task with kanban_edit, or record "
-            "the block with kanban_block and hand the decision to a human / reviewer."),
+            "will NOT complete silently. The judge reads the card title and body only, not "
+            'comments. Record the block with kanban_block (kind="needs_input" for a human '
+            'decision or re-scoping, or kind="dependency" if waiting on an open parent) instead '
+            "of completing; if the owner narrowed or changed the scope in comments, include the "
+            "request to update the card body in that first needs_input block (a repeat block "
+            "trips block_loop_detected)."),
         "continue": (
-            "Goal completion rejected by judge: {reason}. To proceed, either: (1) provide "
-            "explicit acceptance evidence in your summary matching the task's criteria, or (2) "
-            "create continuation tasks with parents=[{tid}] and keep this task alive.")},
+            "Goal completion rejected by judge: {reason}. The judge reads the card title and "
+            "body only, not comments. To proceed, either: (1) provide explicit acceptance "
+            "evidence in your summary matching the task's criteria, (2) create continuation "
+            "tasks with parents=[{tid}] and keep this task alive, or (3) if the owner narrowed "
+            'or changed the scope in comments, call kanban_block(kind="needs_input") once with '
+            "the request to update the card body instead of retrying kanban_complete against "
+            "the stale body (a repeat block trips block_loop_detected).")},
     "kanban_request_review": {
         "blocked": (
-            "Goal review handoff rejected: judge ruled the goal unachievable — {reason}. "
-            "Record the block with kanban_block instead of requesting review."),
+            "Goal review handoff rejected: judge ruled the goal unachievable — {reason}. The "
+            "judge reads the card title and body only, not comments. Record the block with "
+            'kanban_block (kind="needs_input" for a human decision or re-scoping, or '
+            'kind="dependency" if waiting on an open parent) instead of requesting review; if '
+            "the owner narrowed or changed the scope in comments, include the request to update "
+            "the card body in that first needs_input block (a repeat block trips "
+            "block_loop_detected)."),
         "continue": (
-            "Goal review handoff rejected by judge: {reason}. Provide acceptance evidence "
-            "matching the card before requesting review.")}}
-
+            "Goal review handoff rejected by judge: {reason}. The judge reads the card title "
+            "and body only, not comments. Provide acceptance evidence matching the card before "
+            "requesting review, or if the owner narrowed or changed the scope in comments, "
+            'call kanban_block(kind="needs_input") once with the request to update the card '
+            "body instead of retrying kanban_request_review against the stale body (a repeat "
+            "block trips block_loop_detected).")}}
 
 def _goal_gate(tool_name: str, task, tid: str, evidence: str) -> None:
     """Goal-mode pre-handoff judge gate: a worker must not complete / request

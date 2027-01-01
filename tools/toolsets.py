@@ -307,6 +307,29 @@ def _registry_tool_names_for_toolset(ts_name: str, registry: Any) -> list[str]:
     return names
 
 
+def _mcp_convention_toolset(name: str, registry: Any) -> Optional[str]:
+    """The ``mcp-<name>`` toolset grouping for a bare MCP server name, or None.
+
+    Bare-name resolution otherwise depends on the registry alias map, which is
+    dropped with a server's last tool entry (``_drop_toolset_aliases``): between
+    that drop and the next discovery tick the name resolves to nothing and the
+    server's registered tools stay invisible. The grouping is the durable join —
+    discovery registers every tool of a server under ``mcp-<server>``. Both
+    spellings are checked because ``sanitize_mcp_name_component`` folds dashes
+    to underscores, so servers named ``demo-cdp`` and ``demo_cdp`` share wire
+    names but can differ in grouping spelling.
+    """
+    if registry is None or not name or name.startswith("mcp-"):
+        return None
+    from tools.mcp.schema import sanitize_mcp_name_component
+    candidates = [f"mcp-{name}", f"mcp-{sanitize_mcp_name_component(name)}"]
+    try:
+        owned = set(registry.get_registered_toolset_names())
+    except Exception:
+        return None
+    return next((c for c in candidates if c in owned), None)
+
+
 def get_toolset(name: str, *, include_registry: bool = True) -> Optional[dict[str, Any]]:
     """Toolset definition, or None if unknown.
 
@@ -341,11 +364,21 @@ def get_toolset(name: str, *, include_registry: bool = True) -> Optional[dict[st
 
     if name in _get_plugin_toolset_names():
         # Plugin toolset; shown as its MCP server alias when one exists.
-        registry_toolset = name
-        alias = _display_alias(name, aliases)
-        description = f"MCP server '{alias}' tools" if alias else f"Plugin toolset: {name}"
+        # A bare name can also be an MCP server's selector even when a registry
+        # grouping exists under it (built-in tools declaring ``toolset="<name>"``
+        # create exactly that grouping). The grouping must not shadow the server,
+        # alias or no alias: resolve the server's own toolset (its alias target,
+        # else the ``mcp-<name>`` convention grouping) instead of the grouping.
+        mcp_owner = aliases.get(name) or _mcp_convention_toolset(name, registry)
+        if mcp_owner and mcp_owner != name:
+            registry_toolset = mcp_owner
+            description = f"MCP server '{name}' tools"
+        else:
+            registry_toolset = name
+            alias = _display_alias(name, aliases)
+            description = f"MCP server '{alias}' tools" if alias else f"Plugin toolset: {name}"
     else:
-        registry_toolset = aliases.get(name)
+        registry_toolset = aliases.get(name) or _mcp_convention_toolset(name, registry)
         if not registry_toolset:
             return _left_core_bundle(name, registry) if registry is not None else None
         description = f"MCP server '{name}' tools"
@@ -578,6 +611,7 @@ def agent_tool_surface(agent: Any, tools: list[dict[str, Any]]) -> list[dict[str
 def validate_toolset(name: str) -> bool:
     return (name in {"all", "*"} or name in TOOLSETS or name in RETIRED_CORE_BUNDLES
             or name in _get_plugin_toolset_names() or name in _get_registry_toolset_aliases()
+            or _mcp_convention_toolset(name, _registry()) is not None
             or (name.startswith("hermes-") and get_toolset(name) is not None))
 
 

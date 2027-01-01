@@ -886,7 +886,11 @@ non-secret `plugins.entries.<id>` keys — secret-shaped key names
 `allow_*` trust gates are rejected on install and stripped on export.
 Plugins that need secrets declare them in their own `requires_env`, which
 prompts during install as usual. Existing user values in
-`plugins.entries.<id>` always win over pack seeds.
+`plugins.entries.<id>` always win over pack seeds. An export keeps a
+`${VAR}` reference as written instead of its value, masks credentials it
+recognizes inside other values and mapping keys (`***`), and drops a login,
+password or query from a plugin's clone URL. Unusual secrets can still slip through, so read the file before
+you share it.
 
 **Partial failure.** Each plugin installs independently; failures are
 reported per plugin, the rest continue, and the command exits non-zero if

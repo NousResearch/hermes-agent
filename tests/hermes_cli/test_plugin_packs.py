@@ -12,6 +12,7 @@ from unittest import mock
 import pytest
 import hermes_yaml as yaml
 
+from hermes_constants import get_hermes_home
 from hermes_cli.plugin_packs import (
     PackError,
     ResolvedPackPlugin,
@@ -156,9 +157,47 @@ def test_sanitized_entry_config_strips_forbidden_keys_at_any_depth():
         "rules": [{"name": "r1", "auth_token": "t"}],
         "voice": "nova",
     }}}}
-    with mock.patch("hermes_cli.config.load_config", return_value=fake_cfg):
+    with mock.patch("hermes_cli.config.read_raw_config_readonly", return_value=fake_cfg):
         assert real_sanitized_entry_config("tts") == {
             "smtp": {"host": "mail.example"}, "rules": [{"name": "r1"}], "voice": "nova"}
+
+
+def test_sanitized_entry_config_reads_raw_unexpanded_config():
+    """A ${VAR} reference must export as the literal reference, never the .env value it
+    resolves to — the sanitizer reads the raw file, not the env-expanded merged config."""
+    fake_cfg = {"plugins": {"entries": {"demo": {
+        "endpoint": "https://svc.example.com/hook?t=${MY_SVC_TOKEN}",
+        "headers": {"X-Service": "${MY_SVC_TOKEN}"},
+    }}}}
+    with mock.patch("hermes_cli.config.read_raw_config_readonly", return_value=fake_cfg):
+        assert real_sanitized_entry_config("demo") == {
+            "endpoint": "https://svc.example.com/hook?t=${MY_SVC_TOKEN}",
+            "headers": {"X-Service": "${MY_SVC_TOKEN}"},
+        }
+
+
+def test_sanitized_entry_config_redacts_credential_bearing_values():
+    """A secret hardcoded in a non-secret-named key (e.g. a DSN) is force-redacted even though
+    its key name doesn't match the secret-key pattern."""
+    fake_cfg = {"plugins": {"entries": {"demo": {
+        "dsn": "postgres://admin:hunter2@db.example.com/app",
+    }}}}
+    with mock.patch("hermes_cli.config.read_raw_config_readonly", return_value=fake_cfg):
+        result = real_sanitized_entry_config("demo")
+    assert "hunter2" not in result["dsn"]
+    assert result["dsn"] == "postgres://***:***@db.example.com/app"
+
+
+def test_sanitized_entry_config_redacts_even_when_redaction_is_disabled(monkeypatch):
+    """``security.redact_secrets: false`` relaxes tool-output redaction, not the pack export: a
+    pack is shared with other people, so the export boundary redacts regardless (force=True)."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    fake_cfg = {"plugins": {"entries": {"demo": {
+        "dsn": "postgres://admin:hunter2@db.example.com/app",
+    }}}}
+    with mock.patch("hermes_cli.config.read_raw_config_readonly", return_value=fake_cfg):
+        result = real_sanitized_entry_config("demo")
+    assert result["dsn"] == "postgres://***:***@db.example.com/app"
 
 
 def test_parse_pack_validates_config_section():
@@ -515,13 +554,164 @@ def test_export_strips_secret_and_capability_config_keys(tmp_path, monkeypatch):
             }
         }
     }
-    with mock.patch("hermes_cli.config.load_config", return_value=fake_cfg):
+    with mock.patch("hermes_cli.config.read_raw_config_readonly", return_value=fake_cfg):
         text, _warnings = export_pack()
     assert "sk-super-secret" not in text
     assert "api_key" not in text
     assert "granted_capabilities" not in text
     assert "allow_tool_override" not in text
     assert "voice: nova" in text
+
+
+def test_export_of_a_real_install_carries_no_credential(tmp_path, monkeypatch):
+    """The real config.yaml, environment and install metadata through ``export_pack``: a ``${VAR}``
+    stays a reference, and credentials typed into config values or a clone URL are left out."""
+    secret, typed = "tok" + "-TEST-0123456789", "typed" + "-pass-4711"
+    monkeypatch.setenv("MY_SVC_TOKEN", secret)
+    home = get_hermes_home()
+    metadata = {
+        "demo": {"pinned": True, "revision": SHA_A, "source": f"https://bob:{typed}@git.example.com/o/demo.git#sub/dir"},
+        "hub": {"pinned": True, "revision": SHA_B, "source": f"https://{typed}@github.com/owner/hub.git"},
+        "ssh": {"pinned": True, "revision": SHA_B, "source": "ssh://git@git.example.com/o/ssh.git"},
+    }
+    for name in metadata:
+        (home / "plugins" / name).mkdir(parents=True)
+    (home / "plugins" / ".install-metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+    (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"entries": {"demo": {
+        "endpoint": "https://svc.example.com/hook?t=${MY_SVC_TOKEN}",
+        "headers": {"X-Service": "${MY_SVC_TOKEN}"},
+        "mirrors": [f"https://bob:{typed}@svc.example.com/x", f"https://svc.example.com/x?token={typed}&room=a"],
+        "model": "flux-3",
+    }}}}), encoding="utf-8")
+
+    text, warnings = export_pack()
+
+    assert warnings == []
+    assert secret not in text
+    assert typed not in text
+    pack = parse_pack(text)
+    assert [(p.repo, p.subdir) for p in pack.plugins] == [
+        ("https://git.example.com/o/demo.git", "sub/dir"), ("owner/hub", None),
+        ("ssh://git@git.example.com/o/ssh.git", None)]
+    seed = pack.config["demo"]
+    assert seed["endpoint"] == "https://svc.example.com/hook?t=${MY_SVC_TOKEN}"
+    assert seed["headers"] == {"X-Service": "${MY_SVC_TOKEN}"}
+    assert seed["model"] == "flux-3"
+
+
+def _export_real_install(entry, sources=("https://github.com/owner/demo.git",)):
+    """``export_pack`` over a real config.yaml and install metadata; returns (text, parsed pack)."""
+    home = get_hermes_home()
+    names = ["demo"] + [f"extra{i}" for i in range(1, len(sources))]
+    for name in names:
+        (home / "plugins" / name).mkdir(parents=True)
+    (home / "plugins" / ".install-metadata.json").write_text(json.dumps({
+        name: {"pinned": True, "revision": SHA_A, "source": source} for name, source in zip(names, sources)
+    }), encoding="utf-8")
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"entries": {"demo": entry}}}), encoding="utf-8")
+    text, warnings = export_pack()
+    assert warnings == []
+    return text, parse_pack(text)
+
+
+def test_export_masks_cookie_headers_whatever_the_value_shape():
+    """A literal under a ``Cookie`` / ``Set-Cookie`` key is the credential in any shape: plain,
+    in a list, or mixed with a reference. A whole ``${VAR}`` and unrelated keys are kept."""
+    typed = "opaque" + "Cookie4711Value"
+    text, pack = _export_real_install({
+        "headers": {"Cookie": f"session={typed}", "Set-Cookie": f"sid={typed}; HttpOnly",
+                    "cookie": [f"session={typed}", typed, 48151623]},
+        "defaults": {"COOKIE": "${MY_COOKIE:-" + typed + "}", "set_cookie": "${MY_COOKIE}" + typed,
+                     "Cookie": "${NAME:-" + typed + "}=${MY_COOKIE}"},
+        "kept": {"Cookie": "${MY_COOKIE}", "cookie": ["session=${MY_SESSION}; theme=${THEME};", True], "set-cookie": ""},
+        "cookie_policy": "strict",
+    })
+    assert typed not in text
+    seed = pack.config["demo"]
+    assert seed["headers"] == {"Cookie": "***", "Set-Cookie": "***", "cookie": ["***", "***", "***"]}
+    assert seed["defaults"] == {"COOKIE": "***", "set_cookie": "***", "Cookie": "***"}
+    assert seed["kept"] == {
+        "Cookie": "${MY_COOKIE}", "cookie": ["session=${MY_SESSION}; theme=${THEME};", True], "set-cookie": ""}
+    assert seed["cookie_policy"] == "strict"
+
+
+def test_export_masks_credentials_in_mapping_keys():
+    """A URL used as a mapping key is masked like the same URL as a value, and two keys that mask
+    to the same text stay two entries. Ordinary keys, phone numbers included, are unchanged."""
+    typed = "typed" + "-pass-4711"
+    text, pack = _export_real_install({"routes": {
+        f"https://alice:{typed}@svc.example.com/x": "first",
+        f"https://bob:{typed}@svc.example.com/x": "second",
+        "+15551234567": "pager", "room-a": "plain",
+    }})
+    assert typed not in text
+    assert pack.config["demo"]["routes"] == {
+        "https://***:***@svc.example.com/x": "first", "https://***:***@svc.example.com/x~": "second",
+        "+15551234567": "pager", "room-a": "plain"}
+
+
+def test_export_keeps_phone_numbers_and_references_used_as_a_whole_value():
+    """A phone number is a setting, and ``key=${VAR}`` in a connection or query string reaches the
+    recipient as a reference. A literal in the same place, or next to the reference, is masked."""
+    typed = "typed" + "-pass-4711"
+    kept = {
+        "notify": "+15551234567",
+        "database": "Host=db.example.com;Password=${DB_PASS};Database=app",
+        "endpoint": "https://svc.example.com/x?token=${SVC_TOKEN}&room=a",
+        "several": "Host=${DB_HOST};Username=${DB_USER};Password=${DB_PASS}",
+    }
+    text, pack = _export_real_install({
+        **kept,
+        "literal": f"Host=db.example.com;Password={typed}",
+        "with_default": "Host=db.example.com;Password=${DB_PASS:-" + typed + "}",
+        "with_tail": "Host=db.example.com;Password=${DB_PASS}" + typed,
+        "mixed": f"https://bob:{typed}@svc.example.com/x?key=${{SVC_TOKEN}}",
+        "header_line": "Cookie: a=${A}; b=" + typed,
+        "own_key_masked": ["Cookie: session=${A}", f"Host=db.example.com;Password={typed}=${{DB_PASS}}",
+                           f"API_KEY={typed};KEY=${{SVC_TOKEN}}"],
+    })
+    assert typed not in text
+    seed = pack.config["demo"]
+    assert {name: seed[name] for name in kept} == kept
+    assert seed["literal"] == seed["with_default"] == seed["with_tail"] == "Host=db.example.com;Password=***"
+    assert seed["mixed"] == "https://***:***@svc.example.com/x?key=${SVC_TOKEN}"
+    assert seed["own_key_masked"] == ["Cookie: ***", "Host=db.example.com;Password=***", "API_KEY=***"]
+
+
+def test_export_drops_clone_url_passwords_and_queries():
+    """A password in a non-http clone URL and a query on an http(s) one stay out of the pack; the
+    user name an ssh clone needs, the port and the subfolder are kept."""
+    typed = "typed" + "-pass-4711"
+    text, pack = _export_real_install({}, sources=(
+        f"ssh://deploy:{typed}@git.example.com:2222/o/demo.git#sub/dir",
+        f"https://git.example.com/o/one.git?access_token={typed}",
+        "ssh://git@git.example.com/o/two.git",
+        f"git+https://bob:{typed}@git.example.com/o/three.git",
+    ))
+    assert typed not in text
+    assert [(p.repo, p.subdir) for p in pack.plugins] == [
+        ("ssh://deploy@git.example.com:2222/o/demo.git", "sub/dir"),
+        ("https://git.example.com/o/one.git", None), ("ssh://git@git.example.com/o/two.git", None),
+        ("git+https://git.example.com/o/three.git", None)]
+
+
+def test_exported_seed_keeps_the_managed_values_unexpanded(tmp_path, monkeypatch):
+    """The managed config still wins over the user's file, and its ``${VAR}`` stays a reference."""
+    secret = "tok" + "-TEST-0123456789"
+    monkeypatch.setenv("MY_SVC_TOKEN", secret)
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    for directory, entry in (
+        (get_hermes_home(), {"voice": "local", "speed": 2}),
+        (managed, {"voice": "managed", "endpoint": "https://svc.example.com/${MY_SVC_TOKEN}"}),
+    ):
+        (directory / "config.yaml").write_text(
+            yaml.safe_dump({"plugins": {"entries": {"tts": entry}}}), encoding="utf-8")
+
+    assert real_sanitized_entry_config("tts") == {
+        "voice": "managed", "speed": 2, "endpoint": "https://svc.example.com/${MY_SVC_TOKEN}"}
 
 
 def test_export_enabled_only_filters(tmp_path, monkeypatch):

@@ -10,8 +10,10 @@ import logging
 import re
 import sys
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, List, Optional
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -429,30 +431,102 @@ _GITHUB_HTTPS_RE = re.compile(r"^https://github\.com/(?P<owner>[^/\s]+)/(?P<repo
 
 
 def _source_to_repo_subdir(source: str) -> tuple[Optional[str], Optional[str]]:
-    """Turn recorded install-metadata source into (repo-or-url, subdir)."""
+    """Turn recorded install-metadata source into (repo-or-url, subdir). Strip clone-URL
+    credentials (http(s)/git+http(s) userinfo and query, or ``user:pass`` on other schemes such as
+    ``ssh://``) while keeping username-only ``ssh://git@host/...`` URLs intact."""
     if not source:
         return None, None
     base, _, subdir = source.partition("#")
-    subdir = subdir.strip("/") or None
-    m = _GITHUB_HTTPS_RE.match(base.strip())
+    base, subdir = base.strip(), subdir.strip("/") or None
+    if "://" in base:
+        parts = urlsplit(base)
+        scheme = parts.scheme.lower()
+        userinfo, sep, hostport = parts.netloc.rpartition("@")
+        if scheme in {"http", "https", "git+http", "git+https"}:
+            base = parts._replace(netloc=hostport, query="").geturl()
+        elif sep and ":" in userinfo:
+            user = userinfo.split(":", 1)[0]
+            netloc = f"{user}@{hostport}" if user else hostport
+            base = parts._replace(netloc=netloc).geturl()
+    m = _GITHUB_HTTPS_RE.match(base)
     if m:
         return f"{m.group('owner')}/{m.group('repo')}", subdir
-    return base.strip() or None, subdir
+    return base or None, subdir
+
+
+# A whole ``${VAR}`` / ``${env:VAR}`` names where a value lives and holds no secret bytes; a
+# ``${VAR:-default}`` or a reference with text around it can, so neither counts.
+_REF = r"\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}"
+# The reference as the value of a ``key=`` assignment (connection string, query string).
+_ASSIGNED_REF_RE = re.compile(rf"(?<==){_REF}")
+_ASSIGNMENT_BREAK_RE = re.compile(r"[;&?\s]")
+_COOKIE_REF_PIECE_RE = re.compile(rf"\s*(?:[\w.-]+=)?{_REF}\s*")
+# Header names whose value is the credential whatever its shape; the redactor sees only the value
+# and cannot tell. Matched whole: ``cookie_policy`` is an ordinary setting.
+_COOKIE_KEYS = frozenset({"cookie", "set-cookie"})
+
+
+def _redact_seed_text(text: str, *, cookie: bool = False) -> str:
+    """One exported string, force-redacted. URL logins and credential query params are masked too:
+    a pack is shared, so no URL in it has to keep working with the exporter's login. Phone numbers
+    are settings here (a destination), not credentials, and stay."""
+    from agent.redact import redact_sensitive_text
+
+    if cookie:
+        pieces = [piece for piece in text.split(";") if piece.strip()]
+        return text if all(_COOKIE_REF_PIECE_RE.fullmatch(piece) for piece in pieces) else "***"
+    redact = partial(redact_sensitive_text, force=True, redact_url_credentials=True, keep_phone_numbers=True)
+    masked = redact(text)
+    refs = _ASSIGNED_REF_RE.findall(text)
+    # ``Password=${VAR}`` must reach the recipient as a reference, or their own VAR cannot fill it
+    # in. The text before each reference's own ``key=`` and the text after the last one are masked
+    # on their own, and the references go back only when that is the full mask everywhere but at
+    # the references. Any other difference means the mask hid more than the reference, or a literal
+    # needed it as context: full mask.
+    *parts, last = _ASSIGNED_REF_RE.split(text)
+    keys = [_ASSIGNMENT_BREAK_RE.split(part)[-1] for part in parts]
+    heads = [redact(part.removesuffix(key)) + key for part, key in zip(parts, keys)]
+    shape = "".join(re.escape(head) + rf"(?:\*\*\*|{re.escape(ref)})" for head, ref in zip(heads, refs))
+    if not re.fullmatch(shape + re.escape(redact(last)), masked):
+        return masked
+    return "".join(head + ref for head, ref in zip(heads, refs)) + redact(last)
+
+
+def _redact_string_leaves(value: Any, *, cookie: bool = False) -> Any:
+    """Force-redact strings at every depth, mapping keys included: belt-and-braces for a secret
+    hardcoded directly in config.yaml rather than referenced via ``${VAR}``."""
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, child in value.items():
+            masked = _redact_seed_text(key)
+            while masked in out:  # two keys that mask to the same text stay two entries
+                masked += "~"
+            out[masked] = _redact_string_leaves(
+                child, cookie=cookie or key.lower().replace("_", "-") in _COOKIE_KEYS)
+        return out
+    if isinstance(value, list):
+        return [_redact_string_leaves(child, cookie=cookie) for child in value]
+    if isinstance(value, str):
+        return _redact_seed_text(value, cookie=cookie)
+    # An all-digit cookie typed without quotes is read as a number.
+    return "***" if cookie and isinstance(value, (int, float)) and not isinstance(value, bool) else value
 
 
 def _sanitized_entry_config(plugin_id: str) -> dict[str, Any]:
-    """Exportable plugins.entries.<id> keys: YAML scalars/containers only, reserved and
-    secret-shaped keys stripped at every depth."""
+    """Exportable plugins.entries.<id> keys: read from the RAW, unexpanded config so a ``${VAR}``
+    reference exports as the literal reference (never the .env value it resolves to), then strip
+    reserved/secret-shaped keys and force-redact remaining string values at every depth."""
     try:
-        from hermes_cli.config import load_config
+        from hermes_cli.config import read_raw_config_readonly
+        from hermes_cli.managed_scope import apply_managed_overlay
 
-        config = load_config() or {}
+        config = apply_managed_overlay(read_raw_config_readonly() or {}, expand=False)
     except Exception:
         return {}
     entry = ((config.get("plugins") or {}).get("entries") or {}).get(plugin_id)
     if not isinstance(entry, dict):
         return {}
-    return _strip_forbidden_keys(entry)
+    return _redact_string_leaves(_strip_forbidden_keys(entry))
 
 
 def export_pack(*, enabled_only: bool = False, pack_name: str = "my-hermes-pack") -> tuple[str, list[str]]:

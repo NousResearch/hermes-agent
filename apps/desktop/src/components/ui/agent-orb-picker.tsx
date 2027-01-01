@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { useI18n } from '@/i18n'
 import { PORTAL_AGENT_MASKS, portalAgentSwatch } from '@/lib/portal-profile-color'
 import { clampAvatarIndex, PORTAL_AVATAR_COUNT } from '@/store/portal-agent-avatar'
 
@@ -48,6 +49,7 @@ export function AgentOrbPicker({
   profile,
   showGrid = true
 }: AgentOrbPickerProps) {
+  const { t } = useI18n()
   const currentMask = portalAgentSwatch(color)
   const clampedIndex = clampAvatarIndex(index)
   const gridRef = useRef<HTMLDivElement | null>(null)
@@ -96,10 +98,10 @@ export function AgentOrbPicker({
             type="button"
             variant={inverted ? 'default' : 'secondary'}
           >
-            Invert
+            {t.common.invert}
           </Button>
           <Button
-            aria-label="Random artwork"
+            aria-label={t.common.randomArtwork}
             className="text-sm"
             onClick={pickRandom}
             size="sm"

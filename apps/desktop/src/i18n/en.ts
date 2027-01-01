@@ -337,6 +337,12 @@ export const en: Translations = {
   common: {
     moreActions: 'More actions',
     apply: 'Apply',
+    invert: 'Invert',
+    randomArtwork: 'Random artwork',
+    scrollTabsLeft: 'Scroll tabs left',
+    scrollTabsRight: 'Scroll tabs right',
+    zoomIn: 'Zoom in',
+    zoomOut: 'Zoom out',
     back: 'Back',
     save: 'Save',
     saving: 'Saving…',
@@ -2617,6 +2623,7 @@ export const en: Translations = {
   commandCenter: {
     close: 'Close command center',
     paletteTitle: 'Command palette',
+    noPageAt: (path: string) => `no page at ${path}`,
     back: 'Back',
     searchPlaceholder: 'Search sessions, views, and actions',
     goTo: 'Go to',
@@ -2981,6 +2988,7 @@ export const en: Translations = {
     },
     telegramQr: {
       title: 'Choose how to connect your Telegram bot',
+      qrAlt: 'Telegram setup QR code',
       subtitle: 'Both options connect a bot you control and save its credentials only to this Hermes installation.',
       quickSetup: 'Quick setup',
       recommended: 'Recommended',
@@ -3291,6 +3299,10 @@ export const en: Translations = {
     emptySoul: 'Empty SOUL.md — start writing the persona...',
     saving: 'Saving...',
     saveSoul: 'Save SOUL.md',
+    removePhoto: 'Remove photo',
+    artworkDescription:
+      'Pick one of 256 cyanotype artworks and mask mode for this agent.',
+    artwork: 'Artwork',
     deleteTitle: 'Delete profile?',
     deleteDescPrefix: 'This will delete ',
     deleteDescMid: ' and remove its ',
@@ -3345,6 +3357,9 @@ export const en: Translations = {
     count: count => `${count} ${count === 1 ? 'job' : 'jobs'}`,
     search: 'Search cron jobs...',
     loading: 'Loading cron jobs...',
+    needsYou: 'Needs you',
+    review: 'Review',
+    filesFromChat: 'Files from this chat show up here',
     states: {
       enabled: 'enabled',
       scheduled: 'scheduled',
@@ -4640,6 +4655,10 @@ export const en: Translations = {
 
   shell: {
     windowControls: 'Window controls',
+    minimizeWindow: 'Minimize window',
+    restoreWindow: 'Restore window',
+    maximizeWindow: 'Maximize window',
+    closeWindow: 'Close window',
     paneControls: 'Pane controls',
     appControls: 'App controls',
     modelMenu: enModelMenu,
@@ -5034,6 +5053,8 @@ export const en: Translations = {
     closeOthers: 'Close others',
     closeToRight: 'Close to the right',
     closeAll: 'Close all',
+    openInThisPanel: 'Open in this panel',
+    morePanelActions: 'More panel actions',
     newSessionTab: 'New session tab',
     newTab: 'New tab',
     pluginDisabled: pluginId => `Plugin "${pluginId}" disabled`,

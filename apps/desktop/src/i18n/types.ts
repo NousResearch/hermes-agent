@@ -383,6 +383,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   common: {
     moreActions: string
     apply: string
+    invert: string
+    randomArtwork: string
+    scrollTabsLeft: string
+    scrollTabsRight: string
+    zoomIn: string
+    zoomOut: string
     back: string
     save: string
     saving: string
@@ -2372,6 +2378,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   commandCenter: {
     close: string
     paletteTitle: string
+    noPageAt: (path: string) => string
     back: string
     searchPlaceholder: string
     goTo: string
@@ -2702,6 +2709,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     telegramQr: {
       title: string
+      qrAlt: string
       subtitle: string
       quickSetup: string
       recommended: string
@@ -2795,6 +2803,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   profiles: {
     close: string
+    removePhoto: string
+    artworkDescription: string
+    artwork: string
     nameHint: string
     title: string
     count: (count: number) => string
@@ -2962,6 +2973,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   cron: {
     close: string
     control: CronControlCopy
+    needsYou: string
+    review: string
+    filesFromChat: string
     title: string
     count: (count: number) => string
     search: string
@@ -4045,6 +4059,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   shell: {
     windowControls: string
+    minimizeWindow: string
+    restoreWindow: string
+    maximizeWindow: string
+    closeWindow: string
     paneControls: string
     appControls: string
     modelMenu: ModelMenuTranslations
@@ -4481,6 +4499,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   zones: {
     showTabStrip: string
+    openInThisPanel: string
+    morePanelActions: string
     hideTabStrip: string
     showStripTab: (title: string) => string
     hideStripTab: (title: string) => string

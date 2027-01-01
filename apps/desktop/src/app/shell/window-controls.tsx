@@ -2,6 +2,7 @@ import type { PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 
 import { Codicon } from '@/components/ui/codicon'
+import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
 interface WindowControlsProps {
@@ -30,6 +31,7 @@ const stopTitlebarDrag = (event: PointerEvent<HTMLButtonElement>) => {
 }
 
 export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProps) {
+  const { t } = useI18n()
   const controls = window.hermesDesktop?.windowControls
 
   if (!controls || isFullscreen) {
@@ -43,7 +45,7 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
   // and the button silently does nothing.
   return createPortal(
     <div
-      aria-label="Window controls"
+      aria-label={t.shell.windowControls}
       // The cluster sits at the physical top-right in every language, so × must stay the outermost
       // button. A flex row follows the document direction and would put minimize in the corner
       // under <html dir="rtl">, the order of a cluster that sits at the top-left.
@@ -53,7 +55,7 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
       role="group"
     >
       <button
-        aria-label="Minimize window"
+        aria-label={t.shell.minimizeWindow}
         className={BUTTON_CLASS}
         onClick={() => controls.minimize()}
         onPointerDown={stopTitlebarDrag}
@@ -62,7 +64,7 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
         <Codicon name="chrome-minimize" size="0.75rem" />
       </button>
       <button
-        aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
+        aria-label={isMaximized ? t.shell.restoreWindow : t.shell.maximizeWindow}
         className={BUTTON_CLASS}
         onClick={() => controls.toggleMaximize()}
         onPointerDown={stopTitlebarDrag}
@@ -72,7 +74,7 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
         <Codicon name={isMaximized ? 'chrome-restore' : 'chrome-maximize'} size="0.625rem" />
       </button>
       <button
-        aria-label="Close window"
+        aria-label={t.shell.closeWindow}
         className={cn(
           BUTTON_CLASS,
           'hover:bg-[#c42b1c] hover:text-white active:bg-[#b3271a] active:text-white dark:hover:bg-[#c42b1c]'

@@ -76,6 +76,12 @@ export const ruOverrides = {
   common: {
     moreActions: 'Ещё действия',
     apply: 'Применить',
+    invert: 'Инвертировать',
+    randomArtwork: 'Случайная иллюстрация',
+    scrollTabsLeft: 'Прокрутить вкладки влево',
+    scrollTabsRight: 'Прокрутить вкладки вправо',
+    zoomIn: 'Увеличить',
+    zoomOut: 'Уменьшить',
     back: 'Назад',
     save: 'Сохранить',
     saving: 'Сохранение…',
@@ -2084,6 +2090,7 @@ export const ruOverrides = {
   commandCenter: {
     close: 'Закрыть командный центр',
     paletteTitle: 'Палитра команд',
+    noPageAt: (path: string) => `Нет страницы по пути ${path}`,
     back: 'Назад',
     searchPlaceholder: 'Поиск сеансов, представлений и действий',
     goTo: 'Перейти',
@@ -2445,6 +2452,7 @@ export const ruOverrides = {
     },
     telegramQr: {
       title: 'Выберите способ подключения Telegram-бота',
+      qrAlt: 'QR-код настройки Telegram',
       subtitle:
         'Оба способа подключают бота под вашим контролем и сохраняют его данные только в этой установке Hermes.',
       quickSetup: 'Быстрая настройка',
@@ -2718,6 +2726,10 @@ export const ruOverrides = {
     emptySoul: 'Пустой SOUL.md — начните писать персону...',
     saving: 'Сохранение...',
     saveSoul: 'Сохранить SOUL.md',
+    removePhoto: 'Удалить фото',
+    artworkDescription:
+      'Выберите одну из 256 цианотипий и режим маски для этого агента.',
+    artwork: 'Артворк',
     deleteTitle: 'Удалить профиль?',
     deleteDescPrefix: 'Это удалит ',
     deleteDescMid: ' и сотрёт его ',
@@ -2766,8 +2778,11 @@ export const ruOverrides = {
     close: 'Закрыть cron',
     title: 'Запланированные задачи',
     count: count => `${count} ${RU_PLURAL(count, 'задача', 'задачи', 'задач')}`,
-    search: 'Поиск cron-задач...',
-    loading: 'Загрузка cron-задач...',
+    search: 'Поиск cron-задач…',
+    loading: 'Загрузка cron-задач…',
+    needsYou: 'Ждёт вас',
+    review: 'Проверить',
+    filesFromChat: 'Файлы из этого чата появятся здесь',
     states: {
       enabled: 'включено',
       scheduled: 'запланировано',
@@ -3895,6 +3910,10 @@ export const ruOverrides = {
   },
   shell: {
     windowControls: 'Управление окном',
+    minimizeWindow: 'Свернуть окно',
+    restoreWindow: 'Восстановить окно',
+    maximizeWindow: 'Развернуть окно',
+    closeWindow: 'Закрыть окно',
     paneControls: 'Управление панелями',
     appControls: 'Управление приложением',
     modelMenu: ruModelMenu,
@@ -4265,6 +4284,8 @@ export const ruOverrides = {
     closeOthers: 'Закрыть другие',
     closeToRight: 'Закрыть справа',
     closeAll: 'Закрыть все',
+    openInThisPanel: 'Открыть в этой панели',
+    morePanelActions: 'Другие действия панели',
     newSessionTab: 'Вкладка нового сеанса',
     pluginDisabled: pluginId => `Плагин «${pluginId}» отключён`,
     pluginDisabledBody: 'Включите его снова в Возможности → Плагины, чтобы вернуть панель.',

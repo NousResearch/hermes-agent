@@ -69,6 +69,35 @@ def _profile_label(profile_id) -> str:
     return profile_name_for_home(text) or 'default'
 
 
+# The refused turn controls whose ``execution_generation`` a Desktop/Webapp build older than its
+# ``session.mutate``-only adoption takes as its own next fence (``canonical-protocol.failure``).
+_CONTROL_REFUSALS = frozenset({'session.interrupt', 'session.steer', 'session.redirect',
+                               'approval.respond', 'clarify.respond', 'prompt.cancel'})
+_DESKTOP_CLIENT_KINDS = frozenset({'desktop', 'webapp'})
+
+
+def _withholds_control_generation(transport) -> bool:
+    """Whether *transport* is a Desktop/Webapp peer that has not declared
+    ``control_refusal_generation``. The self-declared ``client`` label and the local-Desktop ticket
+    only pick the refusal shape; neither grants anything."""
+    if getattr(transport, 'control_refusal_generation', False):
+        return False
+    if getattr(transport, 'desktop_local', False):
+        return True
+    return (getattr(transport, 'client_identity', None) or {}).get('kind') in _DESKTOP_CLIENT_KINDS
+
+
+def _wire_refusal_data(exc: AuthorityRefusal, method: str, transport) -> dict:
+    """The ``error.data`` for one refusal. An older Desktop/Webapp peer moves its cached generation
+    on a refused turn control naming one, ahead of the turn's own ``message.start``; it gets the fence
+    only once it declares ``control_refusal_generation``. Every other client (CLI, TUI, API) never
+    adopts it, so it keeps the generation."""
+    data = _refusal_data(exc)
+    if method in _CONTROL_REFUSALS and _withholds_control_generation(transport):
+        data.pop('execution_generation', None)
+    return data
+
+
 def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     """One line per refusal, at the level its audience deserves.
 
@@ -638,7 +667,7 @@ class AuthorityConnection:
             # A connector refusal keeps the legacy handlers' code and message (gateway/session_connections.py).
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': getattr(exc, 'wire_code', 4001), 'message': getattr(exc, 'wire_message', exc.reason),
-                'data': _refusal_data(exc)}}
+                'data': _wire_refusal_data(exc, method, self.transport)}}
         except (sqlite3.Error, *STORE_FAILURES) as exc:
             _log_storage_failure(getattr(self.actor, 'profile_id', None), method,
                                  params.get('session_id'), exc)

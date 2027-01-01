@@ -102,6 +102,63 @@ async def test_a_late_steer_on_a_settled_turn_names_the_state_not_a_generation(t
         await conn.connection.close()
 
 
+async def _desktop_connection(tmp_path, monkeypatch, *, capable):
+    """A canonical connection that announced itself as the Desktop app — the local-Desktop ticket an
+    older build declares too — optionally declaring the fence capability only the patched build has."""
+    conn = await _connect(tmp_path, monkeypatch)
+    conn.transport.client_identity = {'name': 'hermes-desktop', 'kind': 'desktop'}
+    conn.transport.desktop_local = True
+    if capable:
+        declared = await _request(conn, 90, 'client.capabilities', {'control_refusal_generation': True})
+        assert declared.get('result', {}).get('control_refusal_generation') is True, declared
+    return conn
+
+
+@pytest.mark.asyncio
+async def test_an_older_desktop_peer_is_refused_without_the_control_generation(tmp_path, monkeypatch):
+    """A Desktop build that predates the ``session.mutate``-only adoption moves its cached generation
+    on ANY refused RPC, so its refused Stop/steer names the check but not the fence. A mutate refusal
+    is unchanged: that one it is meant to retry at."""
+    conn = await _desktop_connection(tmp_path, monkeypatch, capable=False)
+    try:
+        session_id, current, release = await _claimed_turn(conn, monkeypatch)
+        try:
+            reply = await _request(conn, 4, 'session.steer', {
+                'session_id': session_id, 'text': 'LATE', 'execution_generation': current - 1})
+            assert reply['error']['message'] == 'stale_generation', reply
+            data = reply['error']['data']
+            assert (data['reason'], data['field']) == ('stale_generation', 'execution_generation'), reply
+            assert data.get('detail') and 'execution_generation' not in data, reply
+
+            revision = (await _request(conn, 5, 'session.resume',
+                                       {'session_id': session_id}))['result']['revision']
+            refused = await _request(conn, 6, 'session.mutate', {
+                'session_id': session_id, 'request_id': 'rename-refused', 'expected_revision': revision,
+                'expected_generation': current - 1, 'operation': 'rename',
+                'payload': {'title': 'refused'}})
+            assert refused['error']['message'] == 'stale_generation', refused
+            assert refused['error']['data']['execution_generation'] == current, refused
+        finally:
+            await _settle(conn, session_id, release)
+    finally:
+        await conn.connection.close()
+
+
+@pytest.mark.asyncio
+async def test_a_desktop_peer_that_declares_the_fence_gets_the_control_generation(tmp_path, monkeypatch):
+    conn = await _desktop_connection(tmp_path, monkeypatch, capable=True)
+    try:
+        session_id, current, release = await _claimed_turn(conn, monkeypatch)
+        try:
+            reply = await _request(conn, 4, 'session.steer', {
+                'session_id': session_id, 'text': 'LATE', 'execution_generation': current - 1})
+            assert _refused_generation(reply) == current, reply
+        finally:
+            await _settle(conn, session_id, release)
+    finally:
+        await conn.connection.close()
+
+
 def test_a_turn_race_stale_generation_logs_debug_while_other_checks_warn(caplog):
     """A Stop or steer that lost the turn-claim race is the client's own state, not a gateway fault:
     it stays out of errors.log. A route or deadline stale_generation is the launch diagnostic a

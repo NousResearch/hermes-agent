@@ -49,11 +49,12 @@ def mounted_api_revision(name: str) -> str:
 
 def api_module_names(name: str, dashboard_dir: Any) -> list[str]:
     """``sys.modules`` names holding plugin ``name``'s dashboard API: its own module, and every
-    ``hermes_dashboard_plugin_<name>_*`` module loaded from a file inside its dashboard directory (the
-    siblings a ``plugin_api.py`` loads by path). The file check keeps a plugin called ``<name>_x`` out."""
+    ``hermes_dashboard_plugin_<name>_*`` module loaded from a file of the plugin (what a ``plugin_api.py``
+    loads by path, from its dashboard directory, which may be a link, or from the plugin around it). The file
+    check keeps a plugin called ``<name>_x`` out."""
     own = f"{_MODULE_PREFIX}{name}"
     try:
-        base = Path(str(dashboard_dir)).resolve()
+        bases = [Path(str(dashboard_dir)).resolve(), Path(str(dashboard_dir)).parent.resolve()]
     except (OSError, RuntimeError):
         return [own] if own in sys.modules else []
     names = []
@@ -62,7 +63,7 @@ def api_module_names(name: str, dashboard_dir: Any) -> list[str]:
             continue
         origin = getattr(module, "__file__", None)
         try:
-            inside = bool(origin) and Path(str(origin)).resolve().is_relative_to(base)
+            inside = bool(origin) and any(Path(str(origin)).resolve().is_relative_to(base) for base in bases)
         except (OSError, RuntimeError, ValueError):
             inside = False
         if inside or module_name == own:

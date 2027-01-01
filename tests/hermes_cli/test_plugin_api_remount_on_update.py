@@ -68,6 +68,29 @@ async def devices():
     return {"devices": []}
 '''
 
+# A backend that shares code with the plugin's tools: the module sits next to dashboard/, and is kept under a
+# name of its own so that only the first import runs it.
+_SHARING_API = '''
+import importlib.util
+import sys
+from pathlib import Path
+
+from fastapi import APIRouter
+
+_NAME = f"{__name__}_core"
+if _NAME not in sys.modules:
+    spec = importlib.util.spec_from_file_location(_NAME, Path(__file__).resolve().parents[1] / "core.py")
+    sys.modules[_NAME] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sys.modules[_NAME])
+core = sys.modules[_NAME]
+router = APIRouter()
+
+
+@router.get("/push/version")
+async def version():
+    return {"version": core.VERSION}
+'''
+
 _STEADY_API = '''
 from fastapi import APIRouter
 
@@ -100,6 +123,19 @@ def _write_plugin(home: Path, name: str, files: dict) -> Path:
 def _write_connector(home: Path, version: str, extra: str = "") -> Path:
     return _write_plugin(home, "connector", {
         "plugin_api.py": _PLUGIN_API, "push_api.py": _PUSH_API.format(version=version, extra=extra)})
+
+
+def _write_core(home: Path, body: str) -> None:
+    """Rewrite only the connector's shared module, as an update that leaves ``dashboard/`` alone does."""
+    plugin = home / "plugins" / "connector"
+    (plugin / "core.py").write_text(body, encoding="utf-8")
+    shutil.rmtree(plugin / "__pycache__", ignore_errors=True)
+
+
+def _write_sharing_connector(home: Path, version: str) -> Path:
+    plugin = _write_plugin(home, "connector", {"plugin_api.py": _SHARING_API})
+    _write_core(home, f"VERSION = {version!r}\n")
+    return plugin
 
 
 def _enable(*names: str, disabled: tuple = ()) -> None:
@@ -257,6 +293,20 @@ def test_an_update_that_does_not_import_keeps_the_previous_version_serving(backe
     assert client.get("/api/plugins/steady/count").json() == {"calls": 2}
     assert "failed to load" in plugins_activation.activation_hint(
         {"gateway_reloaded": True, "activation": activation})
+
+
+def test_an_update_reloads_the_modules_the_api_shares_with_its_plugin(backend):
+    client, home = backend
+    activate = lambda: client.post(ACTIVATE, json={"name": "connector", "home": str(home)})
+    _write_sharing_connector(home, "shared v1")
+    activate()
+    assert client.get("/api/plugins/connector/push/version").json() == {"version": "shared v1"}
+
+    _write_sharing_connector(home, "shared v2")
+    api = home / "plugins" / "connector" / "dashboard" / "plugin_api.py"
+    api.write_text(api.read_text(encoding="utf-8") + "# changed too\n", encoding="utf-8")
+    activate()
+    assert client.get("/api/plugins/connector/push/version").json() == {"version": "shared v2"}
 
 
 def test_an_updated_plugin_that_is_now_disabled_is_not_imported_again(backend):

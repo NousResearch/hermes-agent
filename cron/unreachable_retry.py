@@ -8,7 +8,11 @@ The classes are deliberately narrow:
 
 * model-unreachable: a transient network/DNS failure with zero completed API calls;
 * session-storage-busy: the turn failed closed on a locked session store before any
-  tool call or tool result in the current turn (#138160).
+  tool call or tool result in the current turn (#138160);
+* compression-deferred: the turn loop ended the turn with a soft ``compression_deferred``
+  before any model call — the session's compression lock was held by another path, or a
+  failed summary was still cooling down (#178242). Its recovery contract ("your next
+  message retries once the concurrent compression finishes") has no next message on cron.
 
 Either way, re-running cannot double a tool side effect — unlike a generic failure
 retry (see PR #16512), which has to answer for one-shot dispatch accounting and mid-run
@@ -51,9 +55,17 @@ STORAGE_BUSY_CAUSE = "storage_busy"
 # schedule's own next occurrence.
 STORAGE_BUSY_RETRY_DELAYS_SECONDS: tuple[int, ...] = (60, 300)
 
+COMPRESSION_DEFERRED_CAUSE = "compression_deferred"
+
+# A concurrent compression is one summary call (minutes at most on a slow local model), so
+# this ladder is short like the locked store's: two re-runs, then the schedule's own next
+# occurrence.
+COMPRESSION_DEFERRED_RETRY_DELAYS_SECONDS: tuple[int, ...] = (60, 300)
+
 _RETRY_DELAYS_BY_CAUSE: dict[str, tuple[int, ...]] = {
     MODEL_UNREACHABLE_CAUSE: RETRY_DELAYS_SECONDS,
     STORAGE_BUSY_CAUSE: STORAGE_BUSY_RETRY_DELAYS_SECONDS,
+    COMPRESSION_DEFERRED_CAUSE: COMPRESSION_DEFERRED_RETRY_DELAYS_SECONDS,
 }
 
 # Persisted on the job while a retry cycle is active: {"attempt": <1-based count of
@@ -117,6 +129,21 @@ def is_session_storage_busy_failure(result: Any) -> bool:
             and not result.get("tool_calls_attempted"))
 
 
+def is_compression_deferral_failure(result: Any) -> bool:
+    """True for a soft compression deferral no model call of the run preceded.
+
+    The turn loop ends the turn with ``compression_deferred`` (``failed`` stays False,
+    ``completed`` is False) when the session's compression lock is held by another path
+    or a failed summary is still cooling down (``agent/conversation_loop.py``), on the
+    contract that the caller's next message retries. Cron has no next message, so the
+    scheduler books the run failed (#178242). With ``api_calls == 0`` the run sent
+    nothing and ran nothing — the re-run cannot double a side effect. A deferral after
+    a model call may have run tools earlier in the turn: never re-run that one.
+    """
+    return (isinstance(result, dict) and result.get("compression_deferred") is True
+            and result.get("failed") is not True and not int(result.get("api_calls") or 0))
+
+
 def flag_transient_retry_failure(
     job: dict[str, Any], exc: BaseException, agent: Any = None, result: Any = None,
 ) -> Optional[str]:
@@ -141,6 +168,9 @@ def flag_transient_retry_failure(
     if is_session_storage_busy_failure(result):
         job["_session_storage_busy"] = True
         return STORAGE_BUSY_CAUSE
+    if is_compression_deferral_failure(result):
+        job["_compression_deferred"] = True
+        return COMPRESSION_DEFERRED_CAUSE
     return None
 
 
@@ -151,9 +181,30 @@ def _normalize_cause(cause: Any) -> str:
 def _retry_cause(job: dict[str, Any]) -> str:
     if job.get("_session_storage_busy"):
         return STORAGE_BUSY_CAUSE
+    if job.get("_compression_deferred"):
+        return COMPRESSION_DEFERRED_CAUSE
     if job.get("_model_unreachable"):
         return MODEL_UNREACHABLE_CAUSE
     return _normalize_cause((job.get(STATE_KEY) or {}).get("cause"))
+
+
+# The job-dict flags ``flag_transient_retry_failure`` stamps. The firing scheduler holds a failure
+# notice while one of them will park a re-run (cron/scheduler.py); they ride the owner bridge back
+# to it (gateway/session_cron.py ``RUN_JOB_FLAGS``).
+TRANSIENT_RETRY_FLAGS = ("_model_unreachable", "_session_storage_busy", "_compression_deferred")
+
+
+def retry_cause_of(storage_busy: bool, model_unreachable: bool = False,
+                   compression_deferred: bool = False) -> Optional[str]:
+    """The ladder cause for ``mark_job_run``'s pre-tool verdicts, or None when the failed run
+    proved nothing — the one place the three verdicts map onto their ladders."""
+    if storage_busy:
+        return STORAGE_BUSY_CAUSE
+    if model_unreachable:
+        return MODEL_UNREACHABLE_CAUSE
+    if compression_deferred:
+        return COMPRESSION_DEFERRED_CAUSE
+    return None
 
 
 def _retry_delays(cause: Any) -> tuple[int, ...]:
@@ -287,7 +338,9 @@ def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> 
                 "Job '%s': %s after %d automatic re-runs — waiting for the "
                 "scheduled occurrence at %s",
                 job.get("name", job.get("id", "?")),
-                "session storage still busy" if cause == STORAGE_BUSY_CAUSE else "model unreachable",
+                "session storage still busy" if cause == STORAGE_BUSY_CAUSE
+                else "compression still deferred" if cause == COMPRESSION_DEFERRED_CAUSE
+                else "model unreachable",
                 attempt, job.get("next_run_at"))
         clear_state(job)
         return False
@@ -304,6 +357,11 @@ def plan_retry(job: dict[str, Any], *, cause: Any = MODEL_UNREACHABLE_CAUSE) -> 
         logger.info(
             "Job '%s': session storage busy before any tool ran — automatic re-run %d/%d "
             "in %ds (at %s)",
+            job.get("name", job.get("id", "?")), attempt + 1, len(delays), delay, retry_at)
+    elif cause == COMPRESSION_DEFERRED_CAUSE:
+        logger.info(
+            "Job '%s': turn deferred by a concurrent compression before any model call — "
+            "automatic re-run %d/%d in %ds (at %s)",
             job.get("name", job.get("id", "?")), attempt + 1, len(delays), delay, retry_at)
     else:
         logger.info(

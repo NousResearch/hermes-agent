@@ -77,6 +77,10 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         # Locked session store before any tool ran (#138160): same bounded
         # re-run machinery, shorter ladder, same fenced store write.
         mark_kwargs["storage_busy"] = True
+    if not d.success and job.pop("_compression_deferred", False):
+        # Deferred by a concurrent compression before any model call (#178242): same
+        # bounded re-run machinery, short ladder — the lock clears within minutes.
+        mark_kwargs["compression_deferred"] = True
     from cron.unreachable_retry import is_retry_run
     if is_retry_run(job):
         # A re-run of an occurrence that already counted: must not spend another repeat slot.

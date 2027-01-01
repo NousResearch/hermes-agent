@@ -204,3 +204,101 @@ class TestBrokenFiles:
         assert out["created"] is True
         dormant, text = load_orders(mgr.state.prompt)
         assert not dormant and text.strip() == orders
+
+
+class TestLoadOverrides:
+    def _file(self, text="interval: 30m\n---\ncheck the deploy\n"):
+        from hermes_cli.loops import _loops_dir
+
+        _loops_dir().mkdir(parents=True, exist_ok=True)
+        path = _loops_dir() / "deploy.md"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_flags_override_the_header_for_this_start_only(self, hermes_home):
+        import time
+
+        from hermes_cli.loops import dispatch_loop_command
+
+        path = self._file()
+        before = path.read_text(encoding="utf-8")
+        mgr = _mgr()
+        out = dispatch_loop_command(mgr, "load deploy --delay 30m")
+        assert out["created"] is True
+        assert mgr.state.interval_seconds == 1800
+        assert abs((mgr.state.next_due_at - time.time()) - 1800) < 3
+        assert path.read_text(encoding="utf-8") == before  # the file is never rewritten by a load
+
+    def test_a_leading_interval_overrides_the_cadence(self, hermes_home):
+        import time
+
+        from hermes_cli.loops import dispatch_loop_command
+
+        self._file()
+        mgr = _mgr()
+        out = dispatch_loop_command(mgr, "15m load deploy --delay 30m")
+        assert out["created"] is True
+        assert mgr.state.interval_seconds == 900
+        assert abs((mgr.state.next_due_at - time.time()) - 1800) < 3
+
+    def test_a_prompt_starting_with_load_is_still_a_loop(self, hermes_home):
+        from hermes_cli.loops import dispatch_loop_command
+
+        mgr = _mgr()
+        out = dispatch_loop_command(mgr, "15m load the truck")
+        assert out["created"] is True
+        assert mgr.state.prompt == "load the truck" and mgr.state.interval_seconds == 900
+
+    def test_grace_can_be_overridden_too(self, hermes_home):
+        from hermes_cli.loops import dispatch_loop_command
+
+        self._file()
+        mgr = _mgr()
+        dispatch_loop_command(mgr, "load deploy --grace 15m")
+        assert mgr.state.grace_seconds == 900
+
+    def test_a_clock_time_delay_in_the_header_is_supported(self, hermes_home):
+        from hermes_cli.loops import dispatch_loop_command
+
+        self._file("interval: 30m\ndelay: 22:00\n---\ncheck the deploy\n")
+        mgr = _mgr()
+        out = dispatch_loop_command(mgr, "load deploy")
+        assert out["created"] is True and mgr.state.next_due_at > 0
+
+
+class TestSaveHoldAndReport:
+    def test_save_reports_the_parameters(self, hermes_home):
+        from hermes_cli.loops import dispatch_loop_command
+
+        mgr = _mgr()
+        mgr.set("check the deploy", interval_seconds=1800, grace=900)
+        out = dispatch_loop_command(mgr, "save deploy")
+        assert "every 30m" in out["output"] and "grace 15m" in out["output"]
+
+    def test_a_pending_hold_is_part_of_the_snapshot(self, hermes_home):
+        import time
+
+        from hermes_cli.loops import _loops_dir, dispatch_loop_command
+
+        mgr = _mgr()
+        mgr.set("check the deploy", interval_seconds=1800, delay=3600)
+        out = dispatch_loop_command(mgr, "save deploy")
+        assert "delay 1h" in out["output"]
+        text = (_loops_dir() / "deploy.md").read_text(encoding="utf-8")
+        assert "delay: 1h" in text
+
+    def test_after_the_first_wake_there_is_no_hold_to_save(self, hermes_home):
+        import time
+
+        from hermes_cli.loops import _loops_dir, dispatch_loop_command
+
+        mgr = _mgr()
+        mgr.set("check the deploy", interval_seconds=1800, delay=3600)
+        mgr.state.next_due_at = time.time() - 1
+        mgr.fire_tick()
+        mgr.state.next_due_at = time.time() + 3600  # a normal next tick, not a first-wake hold
+        mgr.complete_tick("still working")
+        mgr.state.next_due_at = time.time() + 3600
+        dispatch_loop_command(mgr, "save deploy")
+        text = (_loops_dir() / "deploy.md").read_text(encoding="utf-8")
+        assert "delay:" not in text

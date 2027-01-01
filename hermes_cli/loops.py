@@ -451,9 +451,9 @@ def _loop_spec_from_fields(fields: dict[str, str], body: str, path) -> dict[str,
     else:
         grace = None
     delay_raw = (fields.get("delay") or "").strip()
-    delay = parse_interval_token(delay_raw) if delay_raw else None
+    delay = _parse_delay_token(delay_raw) if delay_raw else None
     if delay_raw and delay is None:
-        raise ValueError(f"delay {delay_raw!r} is not a duration like 3h")
+        raise ValueError(f"delay {delay_raw!r} is not a duration like 3h or a clock time like 22:00")
     times_raw = (fields.get("times") or "").strip()
     if times_raw and not times_raw.isdigit():
         raise ValueError(f"times {times_raw!r} is not a whole number")
@@ -558,11 +558,37 @@ def _loop_save(mgr: "LoopManager", name: str) -> dict[str, Any]:
             "interval_seconds": None if s.mode == "self_paced" else int(s.interval_seconds),
             "times": s.times, "until": s.until, "forever": bool(not s.max_ticks),
             "later": False, "grace": int(getattr(s, "grace_seconds", 0) or 0), "delay": None}
+    # A first wake still held (--later/--delay) is part of the loop's state — keep it in the snapshot.
+    if not int(getattr(s, "ticks_fired", 0) or 0):
+        _hold = float(getattr(s, "next_due_at", 0) or 0) - time.time()
+        if _hold > 60:
+            spec["delay"] = int(round(_hold / 60.0) * 60)  # whole minutes: a saved "1h" beats "59m59s"
     result = _save_loop_file(name, spec)
     if result is None:
         return {"output": f"/loop save: could not write {path.name} (see logs).", "created": False}
-    return {"output": f"✓ {'Replaced' if result == 'replaced' else 'Saved'} loop file {path.name} "
-                      f"({s.cadence_label()}): {_prompt_display(s.prompt)}", "created": False}
+    return {"output": f"✓ {'Replaced' if result == 'replaced' else 'Saved'} loop file {path.name} — "
+                      f"{_spec_report(spec)}: {_prompt_display(s.prompt)}", "created": False}
+
+
+def _spec_report(spec: dict[str, Any]) -> str:
+    """One line of the parameters a saved loop file carries — the after-action report ``/loop save`` prints."""
+    iv = spec.get("interval_seconds")
+    parts = [f"every {format_interval(int(iv))}" if iv else "self-paced"]
+    g = spec.get("grace")
+    if g is not None and int(g) != 0:
+        parts.append("grace on" if int(g) < 0 else f"grace {format_interval(int(g))}")
+    d = spec.get("delay")
+    if d:
+        parts.append(f"delay {format_interval(int(d))}")
+    elif spec.get("later"):
+        parts.append("later")
+    if spec.get("times"):
+        parts.append(f"times {int(spec['times'])}")
+    if spec.get("forever"):
+        parts.append("no limit")
+    if spec.get("until"):
+        parts.append(f'until "{spec["until"]}"')
+    return ", ".join(parts)
 
 
 def _loop_list() -> dict[str, Any]:
@@ -588,10 +614,22 @@ def _loop_list() -> dict[str, Any]:
     return {"output": "\n".join(lines), "created": False}
 
 
-def _loop_load(mgr: "LoopManager", name: str, route: Optional[dict[str, str]] = None) -> dict[str, Any]:
-    """``/loop load <name>`` (alias ``recall``) — start a saved loop file."""
+def _loop_load(mgr: "LoopManager", rest: str, route: Optional[dict[str, str]] = None,
+               interval: Optional[int] = None) -> dict[str, Any]:
+    """``/loop load <name> [flags]`` (alias ``recall``) — start a saved loop file.
+
+    Flags given here (and a leading interval, ``/loop 15m load deploy``) override the file's header for
+    THIS start only; the file is never rewritten — that takes ``/loop save --force``.
+    """
+    parsed = parse_loop_args((rest or "").strip())
+    if parsed["error"]:
+        return {"output": f"/loop load: {parsed['error']}", "created": False}
+    name = (parsed["prompt"] or "").strip()
     if not name:
         return _loop_list()
+    if " " in name:
+        return {"output": f"/loop load: {name!r} is not a usable loop-file name (letters, digits, . _ - only).",
+                "created": False}
     try:
         spec = _read_loop_file(name)
     except ValueError as exc:
@@ -601,6 +639,22 @@ def _loop_load(mgr: "LoopManager", name: str, route: Optional[dict[str, str]] = 
         return {"output": f"No saved loop {name!r}. Try /loop list.", "created": False}
     if not spec.get("prompt"):
         return {"output": f"Loop file {name!r} has no orders body.", "created": False}
+    if interval is not None:
+        spec["interval_seconds"] = int(interval)
+    if parsed["interval_seconds"] is not None:
+        spec["interval_seconds"] = int(parsed["interval_seconds"])
+    if parsed["grace"] is not None:
+        spec["grace"] = parsed["grace"]
+    if parsed["delay"] is not None:
+        spec["delay"], spec["later"] = int(parsed["delay"]), False
+    elif parsed["later"]:
+        spec["delay"], spec["later"] = None, True
+    if parsed["times"]:
+        spec["times"] = int(parsed["times"])
+    if parsed["forever"]:
+        spec["forever"] = True
+    if parsed["until"]:
+        spec["until"] = parsed["until"]
     return _loop_from_spec(mgr, spec, route, f'Loaded loop "{name}"')
 
 
@@ -1413,8 +1467,16 @@ def dispatch_loop_command(
     _w0, _, _w1 = arg.partition(" ")
     if _w0.lower() == "save":  # /loop save <name>
         return _loop_save(mgr, arg[len(_w0):].strip())
-    if _w0.lower() in {"load", "recall"}:  # /loop load <name> (alias recall)
+    if _w0.lower() in {"load", "recall"}:  # /loop load <name> [flags] (alias recall)
         return _loop_load(mgr, arg[len(_w0):].strip(), route=route)
+    _lead = re.match(r"^(\S+)\s+(load|recall)\s+(\S.*)$", arg, re.IGNORECASE)
+    if _lead and parse_interval_token(_lead.group(1)) is not None:
+        _lrest = _lead.group(3).strip()
+        _lparsed = parse_loop_args(_lrest)
+        # only a real load line: what follows the name must be flags, never more prompt words
+        if not _lparsed["error"] and _lparsed["prompt"] and " " not in _lparsed["prompt"]:
+            return _loop_load(mgr, _lrest, route=route,
+                              interval=parse_interval_token(_lead.group(1)))
     control = _CONTROL_COMMANDS.get(arg.lower())
     if control is not None:
         return _heartbeat_control(mgr, heartbeat, arg.lower()) or {"output": control(mgr), "created": False}

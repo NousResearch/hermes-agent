@@ -226,6 +226,19 @@ a file starts without attachments. `/loop save` refuses an existing name unless 
 `Loop file 'deploy' is broken: interval 'banana' is not a duration like 30m (or 'self-paced') — nothing
 started, the running loop was left alone.`
 
+Overrides for one start: a leading interval and any flags after the name beat the header for that load
+only — the file is never rewritten by a load:
+
+```
+/loop load deploy --delay 30m      # start it, first wake in 30m instead of whatever the header says
+/loop 15m load deploy              # this run every 15m
+/loop 15m load deploy --grace 5m   # both
+```
+
+`/loop save --force deploy` afterwards bakes the overrides into the file and prints the parameters it
+wrote (`every 15m, grace 5m, delay 30m`). A loop still holding its first wake saves that hold as a
+`delay:` line, so the hold survives a save/load round trip.
+
 ## Heartbeats are loops now
 
 `/heartbeat` (alias `/hb`) and `/proactive` retired into `/loop`. Typing one runs nothing and answers with the new form.

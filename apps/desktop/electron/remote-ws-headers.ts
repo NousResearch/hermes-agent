@@ -124,14 +124,21 @@ interface HeaderFile<T> {
   readObserved: (stamp: string | null) => T
 }
 
+function sharingError(error: unknown): boolean {
+  const source = error as NodeJS.ErrnoException
+  const code = source?.code ?? (source?.cause as NodeJS.ErrnoException | undefined)?.code
+
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY'
+}
+
 export function createBrowserHeaderLookup<C, R>(
-  config: HeaderFile<C>,
+  config: HeaderFile<C> & { localFallback: () => C },
   registry: HeaderFile<R>,
   resolve: (url: string, config: C, registry: R) => Record<string, string>
 ) {
   const observe = createConnectionFileObserver(config.file, registry.file)
 
-  async function snapshot(): Promise<[C, R]> {
+  async function snapshot(retried: boolean): Promise<[C, R]> {
     // An external writer can replace either file while the other stat waits.
     // Two matching samples bracket a common snapshot. On churn reload both
     // strictly once, rather than applying a mixed pair or retrying indefinitely.
@@ -139,13 +146,30 @@ export function createBrowserHeaderLookup<C, R>(
     const [configAfter, registryAfter] = await observe()
     const stable = configBefore === configAfter && registryBefore === registryAfter
 
-    return [config.readObserved(stable ? configAfter : null), registry.readObserved(stable ? registryAfter : null)]
+    let current: C
+    try {
+      if (typeof configBefore !== 'string') {
+        throw configBefore
+      }
+      if (typeof configAfter !== 'string') {
+        throw configAfter
+      }
+      current = config.readObserved(stable ? configAfter : null)
+    } catch (error) {
+      // The optional local config can fall back to empty credentials. The
+      // registry remains authoritative for remote routes and must be readable.
+      if (!retried && sharingError(error)) {
+        throw error
+      }
+      current = config.localFallback()
+    }
+
+    return [current, registry.readObserved(stable ? registryAfter : null)]
   }
 
   return async (url: string) => {
-    const [current, saved] = await snapshot().catch(async (error: NodeJS.ErrnoException) => {
-      const code = error?.code ?? (error?.cause as NodeJS.ErrnoException | undefined)?.code
-      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') {
+    const [current, saved] = await snapshot(false).catch(async error => {
+      if (!sharingError(error)) {
         throw error
       }
 
@@ -153,7 +177,7 @@ export function createBrowserHeaderLookup<C, R>(
       // snapshot once, never the request itself or an unchecked old token.
       await new Promise<void>(resume => setTimeout(resume, 25))
 
-      return snapshot()
+      return snapshot(true)
     })
 
     return resolve(url, current, saved)

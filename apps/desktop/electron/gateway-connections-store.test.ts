@@ -346,20 +346,28 @@ test('a stuck worker cannot prevent two fresh samples after the async pool recov
   vi.useFakeTimers()
   try {
     const first = assert.rejects(lookup(url), /timed out/)
-    await vi.advanceTimersByTimeAsync(2100)
+    // Pool deadline, worker deadline, then one turn for any queued reply.
+    await vi.advanceTimersByTimeAsync(2101)
     await first
     await assert.rejects(lookup(url), /still unavailable/)
     assert.equal(stat.mock.calls.length, 2)
     assert.equal(post.mock.calls.length, 1)
     hold.resolve(fs.statSync(registry.file))
     await vi.advanceTimersByTimeAsync(0)
-    vi.useRealTimers()
     stat.mockRestore()
 
-    const reads = vi.spyOn(fs.promises, 'stat')
+    const reads = vi.spyOn(fs.promises, 'stat').mockImplementation(async file => {
+      await new Promise<void>(resolve => setTimeout(resolve, 150))
+
+      return fs.statSync(file)
+    })
     try {
       const headers = { mode: 'local', route: '' }
-      assert.deepEqual(await Promise.all([lookup(url), lookup(url)]), [headers, headers])
+      const recovered = Promise.all([lookup(url), lookup(url)])
+      const checked = assert.doesNotReject(recovered)
+      await vi.advanceTimersByTimeAsync(310)
+      await checked
+      assert.deepEqual(await recovered, [headers, headers])
       assert.deepEqual(
         reads.mock.calls.map(([file]) => file),
         [config.file, registry.file, config.file, registry.file]
@@ -377,6 +385,39 @@ test('a stuck worker cannot prevent two fresh samples after the async pool recov
       await worker.terminate()
     }
   }
+})
+
+test('an unreadable config never supplies its cached token or prevents registry checks', async () => {
+  const { config, registry } = browserRoutes()
+  const url = 'https://work.example'
+  config.write({ mode: 'remote', remote: { url }, profiles: {} })
+  const lookup = createBrowserHeaderLookup(config, registry, (_url, current, saved) => ({
+    current: current.mode,
+    route: saved.connections.find(row => row.id === 'work')?.url ?? ''
+  }))
+  assert.deepEqual(await lookup(url), { current: 'remote', route: '' })
+  const doc = readJson(registry.file)
+  doc.connections.push({ id: 'work', kind: 'remote', label: 'Work', url })
+  doc.revision++
+  writeJson(registry.file, doc)
+  const original = fs.promises.stat.bind(fs.promises)
+  const stat = vi.spyOn(fs.promises, 'stat').mockImplementation(file => {
+    if (file === config.file) {
+      throw Object.assign(new Error('access denied'), { code: 'EACCES' })
+    }
+
+    return original(file)
+  })
+  try {
+    assert.deepEqual(await lookup(url), { current: 'local', route: url })
+    assert.deepEqual(await lookup('wss://work.example'), { current: 'local', route: url })
+    fs.unlinkSync(registry.file)
+    fs.mkdirSync(registry.file)
+    await assert.rejects(lookup(url))
+  } finally {
+    stat.mockRestore()
+  }
+  assert.equal(config.read().mode, 'remote')
 })
 
 test('a failed registry read cannot send cached browser credentials after a detach', async () => {
@@ -434,7 +475,7 @@ test.each(['{', '\uFEFF{"mode":"remote"}'])(
     fs.mkdirSync(config.file)
     // An ordinary settings fallback cannot turn an I/O error into a cache hit.
     assert.equal(config.read().mode, 'local')
-    await assert.rejects(lookup(url))
+    assert.deepEqual(await lookup(url), { mode: 'local' })
   }
 )
 

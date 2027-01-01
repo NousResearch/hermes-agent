@@ -3,19 +3,34 @@ import { Worker } from 'node:worker_threads'
 
 import { connectionFileStamp } from './connection-config-file'
 
-type Stamps = [string, string]
-type FileStats = [fs.Stats | undefined, fs.Stats | undefined]
+type Sample = fs.Stats | undefined | { error: Error; code?: string }
+type FileStats = [Sample, Sample]
+type Stamps = [string | NodeJS.ErrnoException, string]
 
-async function metadata(file: string) {
+function stamp(sample: Sample) {
+  if (sample && 'error' in sample) {
+    return Object.assign(sample.error, { code: sample.code })
+  }
+
+  return sample ? connectionFileStamp(sample) : 'missing'
+}
+
+function stamps([config, registry]: FileStats): Stamps {
+  const saved = stamp(registry)
+  if (typeof saved !== 'string') {
+    throw saved
+  }
+
+  return [stamp(config), saved]
+}
+
+async function metadata(file: string): Promise<Sample> {
   try {
-    return connectionFileStamp(await fs.promises.stat(file))
+    return await fs.promises.stat(file)
   } catch (error) {
-    // Local-only installations can have no connection.json.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return 'missing'
-    }
+    const code = (error as NodeJS.ErrnoException).code
 
-    throw error
+    return code === 'ENOENT' ? undefined : { error: error as Error, code }
   }
 }
 
@@ -25,14 +40,15 @@ async function metadata(file: string) {
 const STAT_WORKER = `
   const { parentPort, workerData } = require('node:worker_threads')
   const fs = require('node:fs')
-  parentPort.on('message', () => {
+  function metadata(file) {
     try {
-      parentPort.postMessage(workerData.map(file => fs.statSync(file, { throwIfNoEntry: false })))
+      return fs.statSync(file, { throwIfNoEntry: false })
     } catch (error) {
       // Structured cloning an Error drops the Node-specific error code.
-      parentPort.postMessage({ error, code: error.code })
+      return { error, code: error.code }
     }
-  })
+  }
+  parentPort.on('message', () => parentPort.postMessage(workerData.map(metadata)))
 `
 
 export function createConnectionFileObserver(config: string, registry: string) {
@@ -50,12 +66,8 @@ export function createConnectionFileObserver(config: string, registry: string) {
 
     if (!worker) {
       worker = new Worker(STAT_WORKER, { eval: true, workerData: [config, registry] })
-      worker.on('message', (result: { error: Error; code?: string } | FileStats) => {
-        if ('error' in result) {
-          pending?.reject(Object.assign(result.error, { code: result.code }))
-        } else {
-          pending?.resolve(result)
-        }
+      worker.on('message', (result: FileStats) => {
+        pending?.resolve(result)
         pending = undefined
       })
       worker.on('error', error => pending?.reject(error))
@@ -70,12 +82,14 @@ export function createConnectionFileObserver(config: string, registry: string) {
     const request = Promise.withResolvers<FileStats>()
     worker.postMessage(null)
     pending = request
-    const timer = setTimeout(() => request.reject(new Error('Connection file check timed out')), 2000)
+    // A stalled main thread may already have a reply waiting in the poll queue.
+    const timer = setTimeout(
+      () => setImmediate(() => request.reject(new Error('Connection file check timed out'))),
+      2000
+    )
 
     try {
-      const [first, second] = await request.promise
-
-      return [first ? connectionFileStamp(first) : 'missing', second ? connectionFileStamp(second) : 'missing']
+      return stamps(await request.promise)
     } finally {
       clearTimeout(timer)
     }
@@ -91,15 +105,16 @@ export function createConnectionFileObserver(config: string, registry: string) {
     // A stalled checkout can occupy every libuv worker. Switch both
     // observations to one reusable thread instead of trusting old stamps.
     const deadline = Promise.withResolvers<null>()
-    const timer = setTimeout(() => deadline.resolve(null), 100)
+    // If the worker itself is stuck, the pool is our only remaining path.
+    const timer = setTimeout(() => deadline.resolve(null), pending ? 2000 : 100)
     try {
-      const stats = [metadata(config), metadata(registry)] as const
       polling = true
-      void Promise.allSettled(stats).then(() => {
+      const pair = Promise.all([metadata(config), metadata(registry)]).finally(() => {
         polling = false
       })
+      const result = await Promise.race([pair, deadline.promise])
 
-      return (await Promise.race([Promise.all(stats), deadline.promise])) ?? dedicated()
+      return result ? stamps(result) : dedicated()
     } finally {
       clearTimeout(timer)
     }

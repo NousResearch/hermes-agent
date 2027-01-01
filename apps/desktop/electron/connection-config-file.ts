@@ -58,6 +58,11 @@ export function createConnectionConfigStore(file: string) {
   return {
     file,
     read: () => read(),
+    localFallback() {
+      cacheStamp = null
+
+      return localConfig()
+    },
     readObserved: (stamp: string | null) => (stamp !== null && cache && cacheStamp === stamp ? cache : read(true)),
     write(config: Config) {
       writeConnectionConfigFile(file, config)

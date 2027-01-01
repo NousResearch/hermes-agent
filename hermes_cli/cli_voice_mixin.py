@@ -118,7 +118,7 @@ class CLIVoiceMixin:
                     return
             _cprint(f"\n{_DIM}{t('cli.voice.silence_autostop')}{_RST}")
             self._voice_invalidate()
-            self._voice_stop_and_transcribe()
+            self._voice_stop_and_transcribe(hands_free=True)
 
         # Audio cue: single beep BEFORE starting stream (avoid CoreAudio conflict)
         self._voice_beep(frequency=880, count=1)
@@ -161,15 +161,16 @@ class CLIVoiceMixin:
     def _voice_stt_model(self) -> Optional[str]:
         """STT model override from config, or None for the provider default.
 
-        For the local provider, prefer stt.local.model (default ``base``) so the CLI passes
-        a real model name into the local STT backend.
+        For the local provider, prefer stt.local.model so the CLI passes a real model name
+        into the local STT backend.
         """
         stt_config = _config_section("stt")
         if str(stt_config.get("provider") or "").strip().lower() == "local":
             local_config = stt_config.get("local") or {}
             if not isinstance(local_config, dict):
                 local_config = {}
-            return local_config.get("model") or "base"
+            from speech.transcription.settings import DEFAULT_LOCAL_MODEL
+            return local_config.get("model") or DEFAULT_LOCAL_MODEL
         return stt_config.get("model")
 
     def _voice_stt_provider(self) -> str:
@@ -192,8 +193,9 @@ class CLIVoiceMixin:
         self._voice_live_text = text
         self._voice_invalidate()
 
-    def _voice_stop_and_transcribe(self):
-        """Stop recording, transcribe via STT, and queue the transcript as input."""
+    def _voice_stop_and_transcribe(self, *, hands_free: bool = False):
+        """Stop recording, transcribe via STT, and queue the transcript as input. ``hands_free``: silence
+        ended the take, not the record key, so one in which nobody speaks is dropped."""
         from cli import _DIM, _RST, _VoiceInputMessage, _cprint
         # Atomic guard; _voice_processing is set immediately so concurrent Ctrl+B presses
         # don't race into the START path while recorder.stop() holds its lock.
@@ -223,7 +225,7 @@ class CLIVoiceMixin:
                 _cprint(f"{_DIM}{t('cli.voice.transcribing')}{_RST}")
             from speech.voice_mode_transcript import is_voice_stop_phrase
             from speech.voice.mode import transcribe_recording
-            result = transcribe_recording(wav_path, model=stt_model)
+            result = transcribe_recording(wav_path, model=stt_model, hands_free=hands_free)
             if result.get("success") and result.get("transcript", "").strip():
                 transcript = result["transcript"].strip()
                 if is_voice_stop_phrase(transcript):
@@ -456,7 +458,7 @@ class CLIVoiceMixin:
         submitted = False
         try:
             from speech.voice.mode import transcribe_recording
-            result = transcribe_recording(wav_path, model=self._voice_stt_model())
+            result = transcribe_recording(wav_path, model=self._voice_stt_model(), hands_free=True)
             transcript = (result.get("transcript") or "").strip() if result.get("success") else ""
             if transcript:
                 from speech.voice_mode_transcript import is_voice_stop_phrase

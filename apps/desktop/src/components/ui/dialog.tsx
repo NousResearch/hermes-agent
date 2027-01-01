@@ -3,12 +3,18 @@ import * as React from 'react'
 
 import { Button } from '@/components/ui/button'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
+import { FieldLabelProvider } from '@/components/ui/field-label'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 function Dialog({ ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  return (
+    <FieldLabelProvider value={undefined}>
+      <DialogPrimitive.Root data-slot="dialog" {...props} />
+    </FieldLabelProvider>
+  )
 }
 
 function DialogTrigger({ ...props }: React.ComponentProps<typeof DialogPrimitive.Trigger>) {
@@ -104,6 +110,7 @@ function DialogContent({
   onOpenAutoFocus,
   onCloseAutoFocus,
   onFocusCapture,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
@@ -219,6 +226,7 @@ function DialogContent({
           data-slot="dialog-content"
           onCloseAutoFocus={handleCloseAutoFocus}
           onFocusCapture={handleFocusCapture}
+          onInteractOutside={keepOpenForToast(onInteractOutside)}
           onOpenAutoFocus={handleOpenAutoFocus}
           ref={setContentNode}
           {...props}
@@ -278,6 +286,7 @@ function DialogContent({
         data-slot="dialog-content"
         onCloseAutoFocus={handleCloseAutoFocus}
         onFocusCapture={handleFocusCapture}
+        onInteractOutside={keepOpenForToast(onInteractOutside)}
         onOpenAutoFocus={handleOpenAutoFocus}
         ref={setContentNode}
         {...props}

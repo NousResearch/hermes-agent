@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from agent.compaction import context_compressor
+from agent.compaction._cut_planner import _user_anchored_cut, _users_anchored_cut
 from agent.compaction.context_compressor import (
     ContextCompressor,
     HISTORICAL_TASK_HEADING,
@@ -2158,7 +2159,7 @@ class TestPreflightSentinelGuard:
 class TestTurnPairPreservation:
     """Causal Coupling guard (#22523): compaction must never orphan a user turn.
 
-    ``_ensure_last_user_message_in_tail`` pulls the cut back to keep the last
+    the planner's user anchor (``_user_anchored_cut``) pulls the cut back to keep the last
     user message in the tail (fixes #10896).  But its final
     ``max(last_user_idx, head_end + 1)`` clamp pushes the cut *past* the user
     when the user sits at ``head_end`` (the first compressible index) — the
@@ -2182,12 +2183,7 @@ class TestTurnPairPreservation:
         )
 
     # ------------------------------------------------------------------
-    # _find_turn_pair_end unit tests
-    # ------------------------------------------------------------------
-
-
-    # ------------------------------------------------------------------
-    # _ensure_last_user_message_in_tail unit tests
+    # The planner's single-user anchor (_cut_planner._user_anchored_cut)
     # ------------------------------------------------------------------
 
 
@@ -2201,7 +2197,7 @@ class TestTurnPairPreservation:
         ]
         # head_end=0, so head_end+1=1 <= last_user_idx=2: the #10896 pullback
         # applies and the user stays in the tail (no forward push).
-        result = compressor._ensure_last_user_message_in_tail(msgs, cut_idx=3, head_end=0)
+        result = _user_anchored_cut(msgs, 3, 0)
         assert result <= 2
 
     def test_orphan_prevented_user_at_head_end(self, compressor):
@@ -2220,7 +2216,7 @@ class TestTurnPairPreservation:
             {"role": "assistant", "content": "final reply"}, # 4
         ]
         head_end = 1
-        result = compressor._ensure_last_user_message_in_tail(msgs, cut_idx=3, head_end=head_end)
+        result = _user_anchored_cut(msgs, 3, head_end)
         # Whole pair (indices 1..3) lands in the compressed region; tail starts at 4.
         assert result == 4
         tail = msgs[result:]
@@ -2705,11 +2701,11 @@ class TestSummaryPromptBounding:
         assert "[TOOL RESULT oversized-mid]: yyyy" in sampled
         assert sampled.count("y" * 1000) < (cap // 2) // 1000
         assert sampled.count("[USER]: record-") > 8
-        # The budget-extension pass hands out headroom round-robin, so no region ends up with
-        # more than its even share plus one record (the granularity of whole-record growth).
+        # The budget-extension pass hands out headroom round-robin, so no region of like-sized records
+        # ends up with more than its even share plus one record (the granularity of whole-record growth).
         per_slice = [
             sec.count("[USER]: record-") for sec in self._ELISION_MARKER.split(sampled)
-            if "[USER]: record-" in sec
+            if "[USER]: record-" in sec and "oversized-mid" not in sec
         ]
         assert max(per_slice) <= sum(per_slice) / len(per_slice) + 1, per_slice
 
@@ -2718,13 +2714,13 @@ class TestSummaryPromptBounding:
         one run joined by the record separator — no zero-width elision marker, no missing
         separator — and the coverage telemetry still counts each shown record once."""
         cap = ContextCompressor._SUMMARY_INPUT_MAX_CHARS
-        records = [f"[USER]: record-{i:02d} " + ("x" * 8500) for i in range(20)]
+        records = [f"[USER]: record-{i:02d} " + ("x" * 4000) for i in range(42)]  # under the fair floor
         assert sum(map(len, records)) > cap  # sampling engages, with headroom > one gap
         sampled, coverage = ContextCompressor._sample_summary_records(records)
         assert len(sampled) <= cap
         shown = [int(i) for i in re.findall(r"record-(\d\d) x", sampled)]
         assert shown == sorted(set(shown))
-        assert shown[-1] == 19 and shown[0] == 0
+        assert shown[-1] == 41 and shown[0] == 0
         assert coverage["sampled_record_count"] == len(shown)
         # At least one initial gap was closed: fewer markers than the n-1 the n slices started with.
         assert sampled.count("chars elided") < ContextCompressor._SAMPLED_INPUT_SLICES - 1
@@ -2773,8 +2769,8 @@ class TestSummaryPromptBounding:
 class TestMinTailUserMessages:
     """COMPRESS-01,02,07,08: N-user-message tail protection.
 
-    Tests the ``_ensure_last_n_user_messages_in_tail`` method and its
-    integration through ``_find_tail_cut_by_tokens``.
+    Tests the planner's N-user anchor (``_cut_planner._users_anchored_cut``) and
+    its integration through ``_find_tail_cut_by_tokens``.
     """
 
 
@@ -2807,9 +2803,7 @@ class TestMinTailUserMessages:
         head_end = c.protect_first_n  # = 1
         # cut_idx=10 → only "real latest" in tail; N=3 must walk back to
         # index 2 ("real oldest"), NOT stop at a blank echo (6/8).
-        result = c._ensure_last_n_user_messages_in_tail(
-            messages, cut_idx=10, head_end=head_end, n=3
-        )
+        result = _users_anchored_cut(messages, 10, head_end, 3)
         assert result == 2, (
             f"3rd real user is at index 2, got cut {result} — blank echoes "
             "must not count toward N"

@@ -13,7 +13,7 @@ import { useFirstTimeCopy } from './first-time-copy'
  * and holds no chat messages, only the held text (store/held-prompt.ts) laid out like the opening of
  * one. A sign up that came back without signing them in says so on its own screen (sign-in-recovery.tsx).
  */
-interface HeldExchangeProps {
+export interface HeldExchangeProps {
   /** The window's own chat, not a tile. */
   primary: boolean
   /** The chat shown is a stored one, not a new chat. */
@@ -22,7 +22,7 @@ interface HeldExchangeProps {
 
 /** Whether a held message stands in this chat: the redesign's new chat, for a visitor who must sign
  *  up and has sent something. It replaces the empty chat's landing. */
-function useHeldExchangeShown({ primary, routed }: HeldExchangeProps): boolean {
+export function useHeldExchangeShown({ primary, routed }: HeldExchangeProps): boolean {
   const portal = usePortalShell()
   const signUpRequired = useStore($signUpRequired)
   const held = useStore($heldPrompt) !== null

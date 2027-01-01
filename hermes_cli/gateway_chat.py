@@ -12,6 +12,7 @@ import uuid
 
 from hermes_cli.gateway_client import RESUME_KEY_MISMATCH, GatewayClientError, GatewayUnavailableError, connect_gateway
 from hermes_cli.gateway_connection import RESUME_REFUSALS
+from utils.text import terminal_text
 
 logger = logging.getLogger(__name__)
 
@@ -193,7 +194,7 @@ async def run_gateway_chat(args, emitter=None):
     oneshot = bool(oneshot_prompt or getattr(args, "oneshot_exit", False) or quiet or
                    (query and not (sys.stdin.isatty() and sys.stdout.isatty())))
     # A finite run starting the gateway itself wakes no bot or cron ticker the user never asked for.
-    async with connect_gateway(sessions_only=oneshot) as client:
+    async with connect_gateway(sessions_only=oneshot, early=True) as client:
         description = await client.rpc("runtime.describe")
         title = continue_title(args)
         create_if_missing = bool(title and getattr(args, "create_if_missing", False))
@@ -269,7 +270,7 @@ async def run_gateway_chat(args, emitter=None):
                 metadata = row.get("display_metadata")
                 merged = isinstance(metadata, dict) and metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY)
                 if row.get("role") in {"user", "assistant"} and isinstance(row.get("content"), str) and not merged:
-                    print(f"{row['role']}: {row['content']}")
+                    print(terminal_text(f"{row['role']}: {row['content']}"))
         return await view.run(query, oneshot=oneshot)
 
 

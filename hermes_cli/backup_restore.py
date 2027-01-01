@@ -17,7 +17,7 @@ import sys
 import tempfile
 import zipfile
 from collections.abc import Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -53,6 +53,10 @@ _STORE_FILE_NAMES = frozenset({"state.db", "shared-state.db"})
 
 # Under a home's ``cache/``: the full tool outputs its state.db points at by path.
 SAVED_TOOL_RESULTS = frozenset({"spillover", "pruned"})
+
+# The memory store's lock files are never archived or restored: a new file in place of the one a running save
+# holds would let that save write over the restored memory.
+MEMORY_LOCK_NAMES = frozenset({"MEMORY.md.lock", "USER.md.lock"})
 
 
 def _is_store_file(path: Path) -> bool:
@@ -863,7 +867,8 @@ def _extract_member_atomically(
                 os.fsync(dst.fileno())
         if before := _before_member_publish.get():
             before(Path(tmp_name), target)
-        real_path = Path(atomic_replace(tmp_name, target))
+        with _memory_store_lock(target):
+            real_path = Path(atomic_replace(tmp_name, target))
         _apply_restored_file_metadata(real_path, owner, mode)
     except BaseException:
         try:
@@ -871,6 +876,14 @@ def _extract_member_atomically(
         except OSError:
             pass
         raise
+
+
+def _memory_store_lock(target: Path):
+    """The memory store's lock when *target* is one of its files, so a save in progress finishes first."""
+    if target.parent.name != "memories" or f"{target.name}.lock" not in MEMORY_LOCK_NAMES:
+        return nullcontext()
+    from tools.memory_tool_store import store_file_lock  # health: allow PLC0415 -- only a restore of memory needs it
+    return store_file_lock(target)
 
 
 def _restored_file_metadata(

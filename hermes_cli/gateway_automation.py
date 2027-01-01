@@ -207,9 +207,18 @@ class GatewayLoopManager(_Remote):
     is_due = _Local.is_due
     del _Local
 
-    def set(self, prompt, *, interval_seconds=None, times=0, until="", route=None, forever=False, later=False):
+    def keep_files(self, files):
+        """The local files uploaded to the gateway, which keeps its own copies when ``set`` names them."""
+        from hermes_cli.gateway_agent import stage_file
+        try:
+            return [stage_file(self._connection, self.session_id, path) for path, _mime in files]
+        except GatewayClientError as exc:
+            raise ValueError(str(exc)) from exc
+
+    def set(self, prompt, *, interval_seconds=None, times=0, until="", route=None, forever=False, later=False,
+            files=None):
         return self._rpc("set", prompt, interval_seconds=interval_seconds, times=times, until=until,
-                         forever=forever, later=later)
+                         forever=forever, later=later, **({"attachments": files} if files else {}))
 
     def pause(self, reason="user-paused"):
         return self._rpc("pause", reason=reason)
@@ -273,7 +282,7 @@ class GatewayHeartbeatManager(_Remote):
         return bool(self._rpc("abandon_fire"))
 
 
-def dispatch_goal_command(mgr, arg, *, authorize_gate, last_user_message=None, progress=None):
+def dispatch_goal_command(mgr, arg, *, authorize_gate, last_user_message=None, progress=None, expand=None):
     """``goal_command.dispatch_goal_command`` for the classic CLI: on a gateway manager ``/goal draft``
     (its contract drafter is an auxiliary-model call) runs whole on the gateway; every other form is
     main's dispatcher over the proxy, so its output strings stay main's."""
@@ -283,7 +292,7 @@ def dispatch_goal_command(mgr, arg, *, authorize_gate, last_user_message=None, p
             progress("Drafting completion contract…")
         return mgr.command(arg, last_user_message)
     return goal_command.dispatch_goal_command(mgr, arg, authorize_gate=authorize_gate,
-                                              last_user_message=last_user_message, progress=progress)
+                                              last_user_message=last_user_message, progress=progress, expand=expand)
 
 
 def gateway_connection(cli):

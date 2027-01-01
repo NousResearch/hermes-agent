@@ -1288,6 +1288,8 @@ hermes import <zipfile> [options]
 
 Restore a previously created Hermes backup into your Hermes home directory. All files in the archive overwrite existing files in your Hermes home; `--force` only skips the confirmation prompt that fires when the target already has a Hermes installation.
 
+A full backup holds every agent, so restore it with `hermes -p default import <zipfile>`: each agent goes back to its own place, whichever one is active. Without `-p default` the target is the active agent's home. When that is a named agent and the archive holds several agents, the default agent would overwrite the active one: the import says so and asks first (default no). With `--force`, which asks nothing, it is refused with exit status `1` and nothing is restored. A backup made while there was only the default agent still replaces the active one. `--keep-host` does too, with any backup, but takes an undo point first.
+
 A memory provider's files the backup carries from outside the Hermes home (the paths its `backup_paths()` names, such as `~/.honcho`) are restored only under paths that a memory provider installed on this machine declares (a declared path outside your home directory, or the home directory itself, never counts). Any other such file is left alone, listed under the import's warnings, and the import ends incomplete. When an installed provider is turned off (`plugins.disabled` lists it), the warning names it: turn it back on, then re-run the import. On a new machine the first import installs the memory provider plugins the backup holds without running them. When it also left such files out, it names the plugin folders it added, leaves the gateway service stopped, and ends incomplete (exit status 1) saying that running the same import again may restore them, with the command to run (`hermes -p <profile> import --force -- <zipfile>`; under a custom `HERMES_HOME` root or on Windows, the instruction and the archive path). That second run loads the plugins as any start does, restores the files they declare and starts the gateway; files they do not declare stay listed under its warnings.
 
 | Option | Description |
@@ -1317,7 +1319,7 @@ The result is a replacement, not a merge. In the root home and in every agent th
 
 `--routines-paused` (the Desktop transfer always passes it) brings every scheduled job over paused, so a routine (a morning briefing, say) keeps running on the computer it came from and not on this one. In the root home and in each agent the backup carries, every job that could run is paused the way `hermes cron pause` pauses it, in the restored job list before it is put in place, so no scheduler tick on this agent ever sees a runnable copy; jobs that were already paused or have finished arrive as they were. An agent that exists only on this machine keeps its jobs as they are. The import prints `Routines paused: 2` (the jobs it paused; nothing when there are none) and the job names per agent. Resume each job on the **Routines** page, or with `hermes cron resume <job>`, once you have paused it on the old computer: a copy paused this way resumes at its next scheduled time, and runs it missed while paused are not caught up (a one-shot whose time passed stays paused). An undo does not pass the flag.
 
-Once the gateway has drained, and before writing anything, it backs up the agent, the memory provider's files outside the home included, to `backups/pre-transfer-<time>.zip` and prints `Undo point: <path>`. The last three are kept. To put the agent back, run `hermes import <that zip> --force --keep-host`: that restores it with the same replace rule, so files the transfer added (the backup's scheduled jobs, its skills, an agent it brought) go again. If a restore fails part-way, the next `--keep-host` import (a retry) reuses that first undo point instead of backing up the half-restored agent.
+Once the gateway has drained, and before writing anything, it backs up the agent, the memory provider's files outside the home included, to `backups/pre-transfer-<time>.zip` and prints `Undo point: <path>`. The last three are kept. To put the agent back, run the command it prints (`hermes -p default import <that zip> --force --keep-host` for the default agent): that restores it with the same replace rule, so files the transfer added (the backup's scheduled jobs, its skills, an agent it brought) go again. If a restore fails part-way, the next `--keep-host` import (a retry) reuses that first undo point instead of backing up the half-restored agent.
 
 Inside the Docker image the gateway owns `state.db`, so a plain `hermes import` refuses the session database while it runs. `--keep-host` asks the gateway to finish its in-flight turns and exit (the `pause-for-update` control-socket request `hermes update` uses). It first marks the gateway's s6 slot run-once so the supervisor does not restart it during the restore, then starts the slot again afterwards. If it cannot tell whether that gateway is running, it refuses. Outside a container nothing is paused; stop the gateway first, as with any import.
 
@@ -1341,9 +1343,9 @@ Importing an older backup over newer work is still allowed, but it is no longer 
 
 ### Examples
 ```bash
-hermes import ~/hermes-backup-20260423.zip           # Prompts before overwriting existing config
-hermes import ~/hermes-backup-20260423.zip --force   # Overwrite without prompting
-hermes import ~/hermes-backup-20260423.zip --keep-host --messaging-off --routines-paused   # Replace a cloud agent, keep its Nous sign-in, bots arrive off, jobs paused
+hermes -p default import ~/hermes-backup-20260423.zip           # Prompts before overwriting existing config
+hermes -p default import ~/hermes-backup-20260423.zip --force   # Overwrite without prompting
+hermes -p default import ~/hermes-backup-20260423.zip --keep-host --messaging-off --routines-paused   # Replace a cloud agent, keep its Nous sign-in, bots arrive off, jobs paused
 ```
 
 ## `hermes cloud`

@@ -15,7 +15,7 @@ On a Webapp that Hermes Cloud itself serves, the section is called **Backup** an
 
 ## Back up
 
-**Back up** runs [`hermes backup`](../reference/cli-commands.md#hermes-backup) on the agent Settings is showing, then asks where to save the zip. The zip holds the whole Hermes home: every agent, memory, persona, skills, conversations, scheduled jobs, settings, and your keys and logins (`.env`, `auth.json`). Keep it private. To restore it, run `hermes import <zip>`.
+**Back up** runs [`hermes backup`](../reference/cli-commands.md#hermes-backup) on the agent Settings is showing, then asks where to save the zip. The zip holds the whole Hermes home: every agent, memory, persona, skills, conversations, scheduled jobs, settings, and your keys and logins (`.env`, `auth.json`). Keep it private. To restore it, run `hermes -p default import <zip>`: with `-p default` every agent goes back to its own place, whichever one is active.
 
 ## Transfer to Hermes Cloud
 
@@ -75,6 +75,6 @@ To do it by hand instead:
 ```bash
 hermes backup -o my-agent.zip                 # on this computer
 # copy my-agent.zip to the cloud agent, then on it:
-hermes import my-agent.zip --keep-host        # prints the undo point
-hermes import <undo point> --force --keep-host   # undo
+hermes -p default import my-agent.zip --keep-host        # prints the undo point
+hermes -p default import <undo point> --force --keep-host   # undo
 ```

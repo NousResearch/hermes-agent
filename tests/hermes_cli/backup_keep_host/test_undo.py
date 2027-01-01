@@ -1,5 +1,7 @@
 import errno
 import os
+import shlex
+import sys
 import zipfile
 from pathlib import Path
 
@@ -37,6 +39,23 @@ def test_a_transfer_and_its_undo_are_recorded_so_a_second_undo_is_refused(homes,
     assert [entry.exit_code for entry in read_record(dst)] == [0, 0]
     assert read_record(dst)[-1].source == str(undo.resolve())
     assert undo_superseded(dst, str(undo))
+
+
+def test_the_printed_undo_command_reaches_the_replaced_agent_whatever_profile_the_backup_had_active(
+        homes, monkeypatch, capsys):
+    from hermes_cli.main import _apply_profile_override
+    src, dst, tmp = homes
+    _write(src, "profiles/writer/config.yaml", "display:\n  skin: ares\n")
+    _write(src, "active_profile", "writer\n")
+
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True)
+    assert (dst / "active_profile").read_text() == "writer\n"  # what a bare `hermes` follows now
+    undo = capsys.readouterr().out.partition("To put this agent back: ")[2].splitlines()[0]
+    monkeypatch.setattr("hermes_cli.main._explicit_cli_profile", None)
+    monkeypatch.setattr(sys, "argv", shlex.split(undo))
+    _apply_profile_override()
+
+    assert Path(os.environ["HERMES_HOME"]) == dst
 
 
 def test_transfer_then_undo_returns_the_agent_byte_for_byte(homes, monkeypatch):

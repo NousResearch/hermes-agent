@@ -42,8 +42,8 @@ The undo point is a full ``hermes backup`` of the destination (memory-provider f
 home included), taken under the reservation after the gateway drained, in
 ``backups/pre-transfer-*.zip`` (the last three are kept). An import that wrote files and did not
 finish leaves a marker naming its undo point, and the next keep-host import (a retry) reuses it
-instead of backing up a half-restored agent. ``hermes import <undo point> --force --keep-host`` puts
-the agent back.
+instead of backing up a half-restored agent. The command it prints (``hermes -p <name> import
+<undo point> --force --keep-host``) puts the agent back.
 
 In an s6 container (the image Hermes Cloud runs) the gateway owns the profile, and ``hermes import``
 refuses ``state.db`` while it does. :func:`gateway_paused` asks the gateway to drain and exit through
@@ -108,6 +108,7 @@ from hermes_cli.backup_restore import (
     _extract_member_atomically,
     _memory_store_lock,
     _restored_file_metadata,
+    profile_of_home,
 )
 from hermes_cli.config import _env_write_lock, atomic_config_replace
 from hermes_cli.home_data_layout import HOME_ENV_FILES
@@ -383,6 +384,12 @@ class KeepHostImport:
     def _marker(self) -> Path:
         return self.root / "backups" / UNFINISHED_MARKER
 
+    def _undo_command(self) -> str:
+        """Always names the profile, ``default`` too: a bare ``hermes`` follows the saved choice, and the
+        archive can bring another one."""
+        name = profile_of_home(self.root)
+        return f"hermes {f'-p {name} ' if name else ''}import {self.undo} --force --keep-host"
+
     def _unfinished_undo(self) -> Optional[Path]:
         try:
             undo = Path(self._marker().read_text(encoding="utf-8-sig").strip())
@@ -420,7 +427,7 @@ class KeepHostImport:
             raise KeepHostRefused("could not back up this agent first (the undo point); nothing was restored")
         if reused:
             print("  An earlier transfer into this agent did not finish; its undo point still applies.")
-        print(f"{UNDO_POINT_LINE}{self.undo}\n  To put this agent back: hermes import {self.undo} --force --keep-host")
+        print(f"{UNDO_POINT_LINE}{self.undo}\n  To put this agent back: {self._undo_command()}")
         record_undo_point(self.undo, self.source)
 
         # Import explicitly recreates these profiles, even after Undo retired them, but only from a
@@ -610,7 +617,7 @@ class KeepHostImport:
         if left:
             print(f"  Left as they are (not in this backup): profile(s) {', '.join(left)}")
         if errors or problems:
-            print(f"\n  The restore did not finish. To put this agent back: hermes import {self.undo} --force --keep-host")
+            print(f"\n  The restore did not finish. To put this agent back: {self._undo_command()}")
             return problems
         self._marker().unlink(missing_ok=True)
         _prune_prefixed_zips(self.root / "backups", _UNDO_PREFIX, _UNDO_KEEP, "pre-transfer backup")
@@ -665,7 +672,7 @@ class KeepHostImport:
             except (OSError, RuntimeError, ValueError) as exc:
                 self.errors.append(f"  profiles/{name}: {exc}")
         if self.tombstoned and self.errors:
-            print(f"\n  The restore did not finish. To put this agent back: hermes import {self.undo} --force --keep-host")
+            print(f"\n  The restore did not finish. To put this agent back: {self._undo_command()}")
 
     def _clear_absent_host_files(self) -> list[str]:
         """A host file the archive does not carry keeps only its host-owned part."""

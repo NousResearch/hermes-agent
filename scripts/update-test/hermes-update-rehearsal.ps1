@@ -500,7 +500,7 @@ function Invoke-Post {
     Say 'Nothing was changed. An exact rollback is no longer possible, but your data is'
     Say "backed up in $zip. To put your config, keys, sessions, memories and"
     Say 'skills back, either:'
-    Say "  hermes import `"$zip`""
+    Say "  hermes -p default import `"$zip`""
     Say 'or, if hermes itself no longer starts, extract the zip over your home:'
     Say "  tar -xf `"$zip`" -C `"$($P.Home)`""
     Say 'then reinstall Hermes to get the program back.'

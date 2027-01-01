@@ -31,11 +31,13 @@ from hermes_cli.stale_modules import drop_stale_root_modules
 drop_stale_root_modules()
 
 from agent.redact_approval_display import sanitize_command_for_display
-from hermes_cli.archive_safe import normalize_archive_parts
+from hermes_cli.archive_safe import archive_parts_or_empty, normalize_archive_parts
 from hermes_cli.backup_members import restored_file_mode, sandbox_location
 from hermes_cli.home_data_layout import external_lands_on_proxy_token
 from hermes_cli.import_record import protected_destination
-from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
+from hermes_constants import (
+    _PROFILE_IDENTITY_MARKERS, get_default_hermes_root, get_hermes_home, profile_layout_name, profile_name_for_home,
+)
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin
 from sqlite_support import read_only_db_uri
@@ -438,6 +440,64 @@ def _restore_snapshot_entry(rel: str, src: Path, dst: Path) -> bool:
         return False
 
 
+def profile_of_home(home: Path) -> Optional[str]:
+    """The profile whose home is exactly *home* (``profile_name_for_home`` also answers for folders below one)."""
+    name = profile_name_for_home(home)
+    return name if name in ("default", profile_layout_name(home)) else None
+
+
+def _profile_replaced_by_default(zf: zipfile.ZipFile, home: Path, *, keep_host: bool) -> Optional[str]:
+    """The named profile living in *home*, when the archive holds other profiles than the default one.
+
+    ``hermes backup`` packs the default profile at the top and the others below ``profiles/``. Restored
+    into a named profile's home, the default one would overwrite it, and its saved copy would land in a
+    ``profiles/`` folder below it, where nothing looks for a profile (#181408). ``--keep-host`` replaces
+    on purpose, and takes an undo point first.
+    """
+    name = profile_of_home(home)
+    if keep_host or name in (None, "default"):
+        return None
+    prefix = _detect_prefix(zf)
+    members = (archive_parts_or_empty(n.removeprefix(prefix)) for n in zf.namelist())
+    return name if any(len(p) == 3 and p[0] == "profiles" and not p[1].startswith(".")
+                       and p[2] in _PROFILE_IDENTITY_MARKERS for p in members) else None
+
+
+def confirm_import(zf: zipfile.ZipFile, home: Path, *, force: bool, keep_host: bool) -> bool:
+    """Ask before an import overwrites *home*: False for a no, exit 1 when nobody can answer.
+
+    ``force`` asks nothing, so it cannot agree to replace a named profile with the default one: that is
+    refused.
+    """
+    has_config = (home / "config.yaml").exists()  # config-reader: ok — profile marker for the backup scope (file tooling)
+    profile = _profile_replaced_by_default(zf, home, keep_host=keep_host)
+    if profile:
+        archive = display_text(str(zf.filename))
+        archive = f'"{archive}"' if " " in archive else archive
+        warning = (f"This backup holds several profiles. Importing it into '{profile}' overwrites that profile with "
+                   f"the default one.\nTo put every profile back in its own place: hermes -p default import {archive}")
+        question = f"Overwrite '{profile}' with the default profile? [y/N] "
+        if force:
+            print(f"\nError: nothing was restored. {warning}")
+            sys.exit(1)
+    elif (has_config or (home / ".env").exists()) and not force:
+        warning = ("Target directory already has Hermes configuration.\n"
+                   "Importing will overwrite existing files with backup contents.")
+        question = "Continue? [y/N] "
+    else:
+        return True
+    print(f"\nWarning: {warning}\n")
+    try:
+        answer = input(question).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print("\nAborted.")
+        sys.exit(1)
+    if answer in {"y", "yes"}:
+        return True
+    print("Aborted.")
+    return False
+
+
 def _validate_backup_zip(zf: zipfile.ZipFile) -> tuple[bool, str]:
     """Check that a zip looks like a Hermes backup.
 
@@ -515,21 +575,26 @@ def _profile_reproduces(home: Path) -> bool:
     return get_default_hermes_root(home=home).resolve() == get_default_hermes_root(home="").resolve()
 
 
-def rerun_lines(args: Any, archive: Path) -> list[str]:
+def rerun_lines(args: Any, zf: zipfile.ZipFile) -> list[str]:
     """How to run this import again: a POSIX command naming the home it restored into by profile
     (``default`` too, so a saved profile choice cannot redirect it), its flags, and the archive by
-    absolute path after ``--``. On Windows, for a home a profile name alone does not reach (under a
+    absolute path after ``--``. Without ``--force`` where the import refuses that flag
+    (:func:`confirm_import`). On Windows, for a home a profile name alone does not reach (under a
     root ``HERMES_HOME`` set), or when an operand would not show as typed, the instruction and the
     archive path instead."""
     from hermes_platform.host.facts import os_family
     home = get_hermes_home()
     profile = profile_name_for_home(home) if _profile_reproduces(home) else None
-    flags = [flag for attr, flag in (("keep_host", "--keep-host"), ("messaging_off", "--messaging-off"),
-                                     ("routines_paused", "--routines-paused")) if getattr(args, attr, False)]
-    argv = ["hermes", "-p", profile or "", "import", "--force", *flags, "--", str(archive)]
+    asks = _profile_replaced_by_default(zf, home, keep_host=getattr(args, "keep_host", False))
+    flags = [] if asks else ["--force"]
+    flags += [flag for attr, flag in (("keep_host", "--keep-host"), ("messaging_off", "--messaging-off"),
+                                      ("routines_paused", "--routines-paused")) if getattr(args, attr, False)]
+    archive = str(zf.filename)
+    argv = ["hermes", "-p", profile or "", "import", *flags, "--", archive]
     if profile and os_family() != "win32" and all(display_text(arg) == arg for arg in argv):
         return [shlex.join(argv)]
-    return ["the same `hermes import` command again, adding --force; the archive:", display_text(str(archive))]
+    adding = "" if asks else ", adding --force"
+    return [f"the same `hermes import` command again{adding}; the archive:", display_text(archive)]
 
 
 @dataclass(frozen=True)
@@ -641,7 +706,7 @@ class ExternalPlan:
         if not self.rerun:
             step(*args)
 
-    def incomplete(self, skipped: int, args: Any, archive: Path) -> str:
+    def incomplete(self, skipped: int, args: Any, zf: zipfile.ZipFile) -> str:
         """The closing lines of an import that did not restore ``skipped`` members: how to run it again
         when this import added memory provider plugins, ending with :data:`RERUN_LINE` when nothing
         else failed."""
@@ -655,7 +720,7 @@ class ExternalPlan:
         return "\n".join([
             f"{head} This import installed memory provider plugin{'s' if len(self.arrived) > 1 else ''} {plugins}; "
             f"running the same import again may restore {len(self.rerun)} of them{held}:",
-            *(f"  {line}" for line in rerun_lines(args, archive)),
+            *(f"  {line}" for line in rerun_lines(args, zf)),
             f"Fix the cause for the other {others}, then run the same import again; it may restore the "
             f"{len(self.rerun)} left out for now." if others else RERUN_LINE])
 

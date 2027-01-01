@@ -21,7 +21,7 @@ from collections.abc import Callable, Collection
 from functools import cache
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from gateway import config as gateway_config_module
 from gateway.config import SHARED_LISTENER_MIRROR_PLATFORMS as _LISTENER_MIRRORS

@@ -4,8 +4,9 @@ Validates that is_network_accessible() correctly classifies addresses and
 that connect() refuses to start without API_SERVER_KEY.
 """
 
+import errno
 import socket
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -178,3 +179,24 @@ class TestBindMechanics:
         finally:
             await first.disconnect()
             await second.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_retryable_bind_failure_does_not_start_sweeper(self):
+        adapter = self._make_adapter(8641)
+        try:
+            with (
+                patch.object(adapter, "_sweep_orphaned_runs", new_callable=AsyncMock) as sweep,
+                patch(
+                    "gateway.platforms.api_server.start_tcp_site",
+                    side_effect=OSError(errno.EADDRNOTAVAIL, "address unavailable"),
+                ) as start,
+            ):
+                result = await adapter.connect()
+
+            start.assert_awaited_once()
+            assert result is False
+            assert not adapter.has_fatal_error
+            sweep.assert_not_called()
+        finally:
+            await adapter.cancel_background_tasks()
+            await adapter.disconnect()

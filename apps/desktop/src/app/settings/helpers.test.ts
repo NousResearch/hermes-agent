@@ -203,6 +203,13 @@ describe('settings helpers', () => {
       expect(voices).not.toContain('marin')
     })
 
+    it('offers only the local speech models the connected Hermes can run', () => {
+      const older = ['base', 'small']
+
+      expect(enumOptionsFor('stt.local.model', 'base', {}, undefined, older)).toEqual(older)
+      expect(enumOptionsFor('stt.local.model', 'base', {}, undefined, ['tinyasr', ...older])).toContain('tinyasr')
+    })
+
     it('keeps the managed Nous subscription selectable for TTS and STT', () => {
       // The runtime routes ``nous`` through its OpenAI audio path, so it is a
       // real selection even though it is not a native OpenAI provider name.
@@ -212,6 +219,16 @@ describe('settings helpers', () => {
       expect(enumOptionsFor('stt.provider', 'local', config)).toContain('nous')
       expect(enumOptionsFor('tts.provider', 'nous', config)).toContain('nous')
       expect(enumOptionsFor('stt.provider', 'nous', config)).toContain('nous')
+    })
+
+    it('suggests the GPT-Live voices of the route the auth policy can use', () => {
+      const voices = (auth: string) => enumOptionsFor('voice.gpt_live.voice', '', { voice: { gpt_live: { auth } } })
+
+      expect(voices('subscription')).toContain('spruce')
+      expect(voices('subscription')).not.toContain('delta')
+      expect(voices('api_key')).toContain('delta')
+      expect(voices('api_key')).not.toContain('spruce')
+      expect(voices('auto')).toEqual(expect.arrayContaining(['cove', 'delta']))
     })
 
     it('narrows OpenAI TTS voice suggestions to what the selected model supports', () => {

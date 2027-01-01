@@ -293,7 +293,8 @@ def _display_after_install(plugin_dir: Path, identifier: str, *, brief: bool = F
     if after_install.exists():
         body, title = Markdown(after_install.read_text(encoding="utf-8-sig")), None
     else:
-        body = f"[green bold]Plugin installed:[/] {identifier}\n[dim]Location:[/] {plugin_dir}"
+        from agent.redaction.url_display import mask_url_credentials
+        body = f"[green bold]Plugin installed:[/] {mask_url_credentials(identifier)}\n[dim]Location:[/] {plugin_dir}"
         title = "✓ Installed"
     console.print()
     console.print(Panel(body, border_style="green", title=title, expand=False))
@@ -727,6 +728,28 @@ def recorded_install(install: Callable[[], tuple], *, catalog_name: Optional[str
     return result
 
 
+def _clear_replaced_update_notice(target: Path, *, entry, replaced: bool) -> None:
+    """A forced reinstall (*replaced*) put a new tree in place: the update the tick left for review is moot
+    when it landed on the reviewed catalog pin, or is an unpinned replacement. An off-pin ``--ref`` hold is
+    the user's own choice and keeps its notice."""
+    from hermes_cli.plugins_auto_update import held_with_ref
+    from hermes_cli.plugins_cadence import clear_update_notices
+    from hermes_cli.plugins_cmd_catalog import at_catalog_pin
+
+    if not replaced:
+        return
+    record = _pc()._read_install_metadata().get(target.name)
+    if not isinstance(record, dict) or held_with_ref(record):
+        return
+    if entry is not None:
+        block = record.get("catalog")
+        if not isinstance(block, dict) or not at_catalog_pin(block, entry.sha):
+            return
+    elif record.get("pinned") is True:
+        return
+    clear_update_notices(target.name)
+
+
 def _announce_source(identifier: str, console, *, brief: bool) -> tuple[Optional[Any], str]:
     """``(catalog entry or None, install identifier)``, printing where the install comes from: the
     catalog pin (plus the entry's description unless *brief*) or the custom-source warning."""
@@ -799,7 +822,8 @@ def cmd_install(
             "Consider using https:// or git@ for production installs.")
 
     if not brief:
-        console.print(f"[dim]Cloning {git_url}{f' (subdir: {_subdir})' if _subdir else ''}...[/dim]")
+        from agent.redaction.url_display import mask_url_credentials
+        console.print(f"[dim]Cloning {mask_url_credentials(git_url)}{f' (subdir: {_subdir})' if _subdir else ''}...[/dim]")
     _interactive_scan_decision = interactive_scan_decision(console, "Install")
 
     def _install() -> tuple:
@@ -824,6 +848,7 @@ def cmd_install(
         # The message quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
         _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] "
                              f"{e.as_markup()}", emoji=False)
+    _clear_replaced_update_notice(target, entry=entry, replaced=force)
     if not _pc()._looks_like_plugin_dir(target):
         console.print(
             f"[yellow]Warning:[/yellow] {installed_name} doesn't contain plugin.yaml, "
@@ -1126,9 +1151,11 @@ def dashboard_install_plugin(
         target, _, _ = placed
         from hermes_cli.plugins_auto_update import plugin_update_lock
         with plugin_update_lock(target) if capability_consent is not None else nullcontext():
-            return _finish_dashboard_install(placed, entry=entry, warnings=warnings, step=step, enable=enable,
-                                             unattended=unattended, capability_consent=capability_consent,
-                                             arrived=arrived)
+            result = _finish_dashboard_install(placed, entry=entry, warnings=warnings, step=step, enable=enable,
+                                               unattended=unattended, capability_consent=capability_consent,
+                                               arrived=arrived)
+        _clear_replaced_update_notice(target, entry=entry, replaced=bool(force and result.get("ok")))
+        return result
 
 
 def _installed_revision_for_consent(target: Path, installed_name: str) -> str:

@@ -8,16 +8,19 @@ from typing import Optional
 
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
 from persistence.conversation.search import SenderScope
+from persistence.conversation.sessions import LOCAL_CHAT_PREFIX
 from persistence.sqlite._schema_ddl import (
     READER_OPTIONAL_COLUMNS, _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
 )
 from persistence.sqlite.conversation._store.rules import (
     AUTO_LOAD_SCAFFOLD_SQL_LIKE, EPOCH_MAX, EPOCH_MIN, SKILL_SCAFFOLD_SQL_LIKE,
 )
+from session_rules.reference_labels import PATH_REFERENCE_STARTS
 from session_rules.turns import (
     LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT, SUMMARY_PREFIX, _HISTORICAL_SUMMARY_PREFIXES, _MERGED_PRIOR_CONTEXT_HEADER,
     _MERGED_SUMMARY_DELIMITER, _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER,
 )
+from session_rules.typed_ask import JOB_PROMPT
 
 
 # Session preview = head of the first user message (shown when a session has no title).  A /skill invocation
@@ -28,6 +31,10 @@ _PREVIEW_HEAD_CHARS = 64 + len(_INFLIGHT_TASK_REPLAY_HEADER)
 
 
 _PREVIEW_SCAFFOLD_WINDOW = 400
+
+
+# A dropped file puts its whole path ahead of the typed words, and ``_shape_preview`` drops it: read past several.
+_PREVIEW_REFERENCE_WINDOW = 4000
 
 
 def sender_scope_sql(scope: Optional[SenderScope], alias: str = "s") -> tuple[str, list]:
@@ -129,6 +136,10 @@ _PREVIEW_ELIGIBLE_SQL = (f"(COALESCE(m.display_kind, '') <> 'hidden'"
     f" AND LENGTH({_sql_trim_whitespace(_PREVIEW_MERGED_PRIOR_UNWRAPPED_SQL)}) > 0)))")
 
 
+_PREVIEW_NEAR_REFERENCE_SQL = "(" + " OR ".join(
+    f"INSTR(SUBSTR(m.content, 1, {_PREVIEW_HEAD_CHARS}), {_sql_literal(start)}) > 0" for start in PATH_REFERENCE_STARTS) + ")"
+
+
 # ``_preview_raw`` SELECT for every listing query (scaffolded rows: head + tail around SKILL_EXCERPT_JOINT).
 _PREVIEW_RAW_SELECT = (
     f"CASE WHEN {_PREVIEW_STANDALONE_SUMMARY_SQL} THEN {_PREVIEW_FORCE_USER_REMAINDER_SQL}"
@@ -137,14 +148,26 @@ _PREVIEW_RAW_SELECT = (
     f" THEN SUBSTR({_PREVIEW_CONTENT_SQL}, 1, {_PREVIEW_SCAFFOLD_WINDOW}) || '{SKILL_EXCERPT_JOINT}'"
     f" || SUBSTR({_PREVIEW_CONTENT_SQL}, -{_PREVIEW_SCAFFOLD_WINDOW})"
     f" WHEN {_PREVIEW_SCAFFOLDED_SQL} THEN SUBSTR({_PREVIEW_CONTENT_SQL}, 1, {_PREVIEW_SCAFFOLD_WINDOW * 2})"
+    f" WHEN {_PREVIEW_NEAR_REFERENCE_SQL}"
+    f" THEN SUBSTR({_sql_ltrim_whitespace(_PREVIEW_CONTENT_SQL)}, 1, {_PREVIEW_REFERENCE_WINDOW})"
     f" ELSE SUBSTR({_sql_ltrim_whitespace(_PREVIEW_CONTENT_SQL)}, 1, {_PREVIEW_HEAD_CHARS}) END")
+
+
+_PREVIEW_JOB_PROMPT_SQL = _sql_json_extract("m.display_metadata", f"$.{JOB_PROMPT}")
+
+
+# A scheduled run's first row shows the job's own prompt, not the scheduler's instructions its content opens with.
+_PREVIEW_ROW_SELECT = (
+    f"CASE WHEN m.display_metadata IS NOT NULL AND {_PREVIEW_JOB_PROMPT_SQL} <> ''"
+    f" AND NOT {_PREVIEW_STANDALONE_SUMMARY_SQL} AND NOT {_PREVIEW_MERGED_SUMMARY_SQL}"
+    f" THEN SUBSTR({_PREVIEW_JOB_PROMPT_SQL}, 1, {_PREVIEW_REFERENCE_WINDOW}) ELSE {_PREVIEW_RAW_SELECT} END")
 
 
 def _sql_preview_raw(session_id_expr: str = "s.id") -> str:
     """Correlated ``_preview_raw`` column: the first eligible user message of *session_id_expr*.
     ``INDEXED BY`` walks the session in timestamp order and stops at the first eligible row; with planner
     stats older than idx_messages_session_id, SQLite otherwise reads and sorts the whole session (#119403)."""
-    return (f"COALESCE((SELECT {_PREVIEW_RAW_SELECT} FROM messages m INDEXED BY idx_messages_session"
+    return (f"COALESCE((SELECT {_PREVIEW_ROW_SELECT} FROM messages m INDEXED BY idx_messages_session"
         f" WHERE m.session_id = {session_id_expr} AND m.role = 'user' AND m.content IS NOT NULL"
         f" AND {_PREVIEW_ELIGIBLE_SQL} ORDER BY m.timestamp, m.id LIMIT 1), '') AS _preview_raw")
 
@@ -200,6 +223,13 @@ _RESUME_SUBAGENT_CHILD_CLAUSE = (f"AND NOT ({_DELEGATE_CHILD_SQL.format(a='child
 # Picker-visible rows: roots + branch/reset children (not subagent runs or compression continuations).
 _LISTABLE_CHILD_SQL = (f"(s.parent_session_id IS NULL OR {_BRANCH_CHILD_SQL.format(a='s')}"
     f" OR {_RESET_CHILD_SQL.format(a='s')})")
+
+
+# Leaves a one-shot run out only when its own row proves it bare (no message is read): the runtime created it (``local-``
+# id) and started one turn at most. A branch's count starts over, and a run from before the runtime (Oct 2026) has none.
+_NOT_A_BARE_ONESHOT_SQL = f"""(s.source != 'oneshot' OR s.pinned = 1 OR s.title_source = 'user'
+    OR s.runtime_generation > 1 OR (s.runtime_generation = 0 AND s.message_count > 0)
+    OR s.id NOT GLOB '{LOCAL_CHAT_PREFIX}*' OR {_sql_json_extract('s.model_config', '$._branched_from')} IS NOT NULL)"""
 
 
 _SQL_IN_WINDOW = f"BETWEEN {EPOCH_MIN!r} AND {EPOCH_MAX!r}"

@@ -158,6 +158,8 @@ MATRIX_USER_ID=@hermes:your-server.org
 MATRIX_PASSWORD=your-password
 ```
 
+如果要使用加密房间，还需设置 `MATRIX_DEVICE_ID`。如果没有配置设备 ID，服务器会在每次启动时注册一个新设备，机器人每次都会得到新的加密身份。
+
 ## 第三步：找到你的 Matrix 用户 ID
 
 Hermes Agent 使用你的 Matrix 用户 ID 来控制谁可以与机器人交互。Matrix 用户 ID 的格式为 `@username:server`。
@@ -256,8 +258,12 @@ hermes pm install --extra matrix-e2ee
 
 `MATRIX_E2EE_BACKEND` 用于选择 Olm/Megolm 实现：`auto`（默认，使用 vodozemac；仅当缺少 vodozemac 时才回退到旧的 python-olm/libolm）、`vodozemac`（绝不回退）或 `libolm`（已弃用的后备方案，仅限 Linux，使用 `hermes pm install --extra matrix-libolm` 安装）。
 
+整个网关共用一个后端。如果一个网关运行多个 profile，请在启动网关的 profile（通常是默认 profile）的 `.env` 中设置 `MATRIX_E2EE_BACKEND`；写在其他 profile 的 `.env` 中会被忽略。`MATRIX_E2EE_MODE` 可以按 profile 分别设置。
+
 :::info[从 libolm 升级现有的 E2EE 机器人]
 首次以 vodozemac 启动时，会就地迁移 `crypto.db`：身份密钥、设备和所有历史消息的解密密钥都会保留。迁移前，Hermes 会把存储复制为 `crypto.db.libolm-backup-<时间戳>`（权限 `0600`，其中包含机器人的私钥）。如果无法写入该副本，E2EE 设置会停止，存储保持不变。
+
+只有机器人保持同一设备时，身份才会保留。访问令牌属于固定的设备，只要不更换令牌就无需操作。使用密码登录时，请在升级前将 `MATRIX_DEVICE_ID` 设为机器人当前的设备 ID。如果从未设置过，请先停止网关，再从 `agent.log` 中找到包含该机器人 `crypto.db` 路径的最近一条 `Matrix: E2EE enabled`，使用其中的 `device_id=` 值。如果该机器人的 profile 由另一个 profile 的网关提供服务，请检查两者的 `agent.log`。
 
 迁移是单向的。要在 Linux 上回到 libolm，请停止网关，安装 `matrix-libolm`，设置 `MATRIX_E2EE_BACKEND=libolm`，并生成新的访问令牌。新令牌会为机器人分配新设备，联系人可以重新与它通信，但它无法读取切换之前的消息。不要只在旧令牌下恢复备份：服务器仍会分发机器人在备份之后创建的一次性密钥，使用这些密钥的联系人发来的消息会丢失。备份仅作为最后手段，确认机器人正常工作后请将其删除。
 :::

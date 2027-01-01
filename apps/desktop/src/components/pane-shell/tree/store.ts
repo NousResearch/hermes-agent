@@ -18,9 +18,12 @@ import { clearAllPaneSizeOverrides } from '@/store/panes'
 import { $portalShell } from '@/store/shell-variant'
 import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
+import { $layoutEditRevealsHidden } from '../edit-mode'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
 
 import { adoptMissingPanesFromSource, type AdoptPaneHint, resolveAdoptTarget } from './adopt-missing'
+import { settlePaneChange } from './dock-weights'
+import { zoneKeepingFront } from './kept-front'
 import {
   allPaneIds,
   anchorsFirst,
@@ -48,6 +51,7 @@ import {
   type SplitNode,
   type TabStripMode
 } from './model'
+import { sideOfColumn } from './own-column'
 import {
   $panesWithCloser,
   paneCloser,
@@ -58,15 +62,24 @@ import {
   runTabPaneClose
 } from './pane-handlers'
 import { isTreePaneParked } from './parked-panes'
+import { returnToPlace } from './parked-places'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
-import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
+import { resolveDisplayedGroupPanes, tabStripPinnedForZone, tabStripVisibleForZone } from './renderer/strip-visibility'
+import { showsInSheet } from './shows-in-sheet'
 import { isNarrowViewport } from './store-narrow-viewport'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
 import { findSplitWeights, keptAsViewSplit } from './store-view-splits'
-import { followTabOpeners } from './tab-opener'
+import { $activeTreeGroup, $hoveredTreeGroup } from './store/group-focus'
 
 export { $panesWithCloser, registerPaneCloser, registerPaneIntent, registerPaneOpener }
 export { $narrowViewport, isNarrowViewport, narrowViewportFor } from './store-narrow-viewport'
+export {
+  $activeTreeGroup,
+  $hoveredTreeGroup,
+  noteActiveTreeGroup,
+  noteHoveredTreeGroup,
+  trackActiveTreeGroup
+} from './store/group-focus'
 
 // v2: v1 trees were saved against placeholder panes with index-order zone
 // assignment (chat could land in a corner cell). Retire them wholesale.
@@ -452,40 +465,14 @@ export function registerLayoutResetHandler(fn: () => void): () => void {
   }
 }
 
-/** The zone the user last interacted with (clicked / focused into) — the ⌘W
- *  target when nothing is DOM-focused (activeElement is often `body` after a
- *  click lands on a non-focusable surface). Tracked by trackActiveTreeGroup. */
-export const $activeTreeGroup = atom<null | string>(null)
-
-/** Record the interacted zone (pointerdown / focusin). Idempotent. */
-export function noteActiveTreeGroup(groupId: null | string) {
-  if (groupId !== $activeTreeGroup.get()) {
-    $activeTreeGroup.set(groupId)
-  }
-}
-
-/** The zone the pointer is currently over, or null off every zone. Transient —
- *  it only OVERRIDES the focused zone while the mouse actually sits in one, so
- *  moving the pointer away reverts the tab verbs to real focus rather than
- *  stranding them on whatever the mouse last brushed past. */
-export const $hoveredTreeGroup = atom<null | string>(null)
-
-/** Record the hovered zone (pointerover / pointer leaving the window). Idempotent. */
-export function noteHoveredTreeGroup(groupId: null | string) {
-  if (groupId !== $hoveredTreeGroup.get()) {
-    $hoveredTreeGroup.set(groupId)
-  }
-}
-
 /** The zone every keyboard tab verb acts on, as an ELIGIBILITY LADDER: the
  *  hovered zone, else the focused one, else the workspace's. Each rung must
  *  satisfy `eligible` to claim the keys, so a pointer parked somewhere that
  *  can't serve the verb — the sidebar, the titlebar, a single-pane rail —
  *  hands off to the next rung instead of swallowing the keystroke. Hover-first
- *  is what makes ⌘1…⌘9 land in the pane you're pointing at without clicking
- *  into it; the rungs below are why the keys still work when you're pointing
- *  at nothing. One resolver so the number keys, ⌃Tab, and the ⌘W / ⌘T family
- *  can never disagree about which zone is "the" zone. */
+ *  makes ⌘1…⌘9 land in the panel you're pointing at without clicking into it.
+ *  Between two chats the one in use wins: the pointer never closes or switches
+ *  the other. One resolver for the number keys, ⌃Tab and the ⌘W / ⌘T family. */
 export function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNode | null {
   const tree = $layoutTree.get()
 
@@ -493,9 +480,10 @@ export function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNo
     return null
   }
 
-  for (const groupId of [$hoveredTreeGroup.get(), $activeTreeGroup.get()]) {
-    const group = groupId ? findGroup(tree, groupId) : null
+  const [hovered, active] = [$hoveredTreeGroup.get(), $activeTreeGroup.get()].map(id => (id ? findGroup(tree, id) : null))
+  const showsChat = (group: GroupNode | null) => Boolean(group && isSessionStripPane(displayedPaneInGroup(group)))
 
+  for (const group of showsChat(hovered) && showsChat(active) ? [active] : [hovered, active]) {
     if (group && eligible(group)) {
       return group
     }
@@ -504,46 +492,6 @@ export function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNo
   const main = findGroupOfPane(tree, 'workspace')
 
   return main && eligible(main) ? main : null
-}
-
-const treeGroupOfEvent = (event: Event): null | string => {
-  const el = event.target instanceof HTMLElement ? event.target : null
-
-  return el?.closest<HTMLElement>('[data-tree-group]')?.dataset.treeGroup ?? null
-}
-
-/** Install the zone trackers (call once from the tree root). Records the
- *  `[data-tree-group]` under each pointerdown / focusin so ⌘W knows which
- *  zone's tab to close even when nothing is DOM-focused, and the one under the
- *  pointer so the tab verbs follow the mouse. */
-export function trackActiveTreeGroup(): () => void {
-  const trackActive = (event: Event) => {
-    const groupId = treeGroupOfEvent(event)
-
-    if (groupId) {
-      noteActiveTreeGroup(groupId)
-    }
-  }
-
-  // `pointerover` fires on every element boundary crossing (not every mouse
-  // move), so leaving the panes for the titlebar reports null and the override
-  // lifts on its own.
-  const trackHover = (event: Event) => noteHoveredTreeGroup(treeGroupOfEvent(event))
-  const clearHover = () => noteHoveredTreeGroup(null)
-
-  window.addEventListener('pointerdown', trackActive, true)
-  window.addEventListener('focusin', trackActive, true)
-  window.addEventListener('pointerover', trackHover, true)
-  document.documentElement.addEventListener('pointerleave', clearHover)
-  window.addEventListener('blur', clearHover)
-
-  return () => {
-    window.removeEventListener('pointerdown', trackActive, true)
-    window.removeEventListener('focusin', trackActive, true)
-    window.removeEventListener('pointerover', trackHover, true)
-    document.documentElement.removeEventListener('pointerleave', clearHover)
-    window.removeEventListener('blur', clearHover)
-  }
 }
 
 const isUncloseablePane = (paneId: string): boolean =>
@@ -745,18 +693,19 @@ export function shownPanesInGroup(group: { panes: readonly string[] }): string[]
 /** The tab a zone paints: its active one, or, while that can't show (hidden or unregistered), the one
  *  TreeGroup stands in for it: the workspace's remembered tab, else the first shown. */
 export function displayedPaneInGroup(group: { active?: string; panes: readonly string[] }): string {
-  return resolveGroupNow(group, workspaceScopeKey($workspaceMode.get(), $workspaceOwnerKey.get())).activeId
+  return resolveGroupNow(group).activeId
 }
 
-// The store's inputs to the renderer's resolver; `memoryKey` adds the workspace's remembered tab.
-function resolveGroupNow(group: { active?: string; panes: readonly string[] }, memoryKey?: string) {
+// The store's inputs to the renderer's resolver.
+function resolveGroupNow(group: { active?: string; panes: readonly string[] }, revealsHidden = false) {
   const registered = registry.getArea('panes')
 
   return resolveDisplayedGroupPanes(group, {
     hiddenPanes: $hiddenTreePanes.get(),
-    memoryKey,
+    memoryKey: workspaceScopeKey($workspaceMode.get(), $workspaceOwnerKey.get()),
     narrow: isNarrowViewport(),
     paneFor: id => contributionById(registered, id),
+    revealsHidden,
     routeCollapsed: $routeCollapsedPanes.get()
   })
 }
@@ -766,16 +715,7 @@ function resolveGroupNow(group: { active?: string; panes: readonly string[] }, m
  *  inputs, so the toggle command and the strip on screen cannot disagree about
  *  which way "toggle" points. */
 export function tabStripVisibleForGroup(group: GroupNode): boolean {
-  const registered = registry.getArea('panes')
-  const shown = shownPanesInGroup(group)
-
-  return tabStripVisibleForZone({
-    active: group.active,
-    isCollapsePane,
-    mode: group.tabStrip,
-    paneFor: (id: string) => contributionById(registered, id),
-    shown
-  })
+  return tabStripVisibleForZone({ ...stripZoneNow(group, false), active: group.active })
 }
 
 /** Remove a pane from the tree WITHOUT a dismissal record — for surfaces
@@ -827,7 +767,8 @@ export function rootRow(): SplitNode | null {
 }
 
 /** Which root-row side a pane currently lives in, or null when it's nested
- *  with main (dragged into the middle) — where a side collapse can't hide it.
+ *  with main (dragged into the middle) or in a column the user built from the
+ *  side panel's tools — where a side collapse can't hide it.
  *  Lets side-bound closers (files/sessions) fall back to dismissal. */
 export function paneRootSide(paneId: string): null | TreeSide {
   const row = rootRow()
@@ -836,24 +777,7 @@ export function paneRootSide(paneId: string): null | TreeSide {
     return null
   }
 
-  const panes = registry.getArea('panes')
-  const index = row.children.findIndex(c => allPaneIds(c).includes(paneId))
-
-  const mainIndices = row.children.flatMap((child, i) =>
-    allPaneIds(child).some(
-      id =>
-        id === 'workspace' ||
-        (contributionById(panes, id)?.data as { placement?: string } | undefined)?.placement === 'main'
-    )
-      ? [i]
-      : []
-  )
-
-  if (index < 0 || mainIndices.length === 0) {
-    return null
-  }
-
-  return index < mainIndices[0] ? 'left' : index > mainIndices[mainIndices.length - 1] ? 'right' : null
+  return sideOfColumn(row.children.map(allPaneIds), paneId, id => id === 'workspace' || isMainStripPane(id))
 }
 
 /** The closer-less Close: dismiss the pane (removed + remembered; reveal
@@ -1099,8 +1023,9 @@ export function revealTreePane(paneId: string) {
   }
 
   const side = treeSideOfPane(paneId)
+  const inSheet = showsInSheet(paneId)
 
-  if (side && $collapsedTreeSides.get().has(side)) {
+  if (side && !inSheet && $collapsedTreeSides.get().has(side)) {
     // Un-collapse the COLUMN, never the side's bound store: on the right that
     // store is ⌘J / $fileBrowserOpen, i.e. the file tree's own toggle. Routing
     // a reveal through it dragged the tree open behind every neighbour that
@@ -1121,15 +1046,11 @@ export function revealTreePane(paneId: string) {
   const group = tree ? findGroupOfPane(tree, paneId) : null
 
   if (tree && group) {
-    // A minimized zone must be restored — "reveal" means show the pane, not
-    // just front its tab behind a collapsed rail. Without this, a tool panel
-    // (terminal/logs) in a shared zone stays minimized after its toggle opens
-    // it: setPaneCollapsed's shared-zone branch calls revealTreePane instead
-    // of setTreeGroupMinimized, so the zone never un-minimizes and the
-    // pane appears to "close but not open" on ctrl-` / tab click.
+    // A minimized zone must be restored: "reveal" means show the pane, not just front its tab
+    // behind a collapsed rail (setPaneCollapsed's shared-zone branch relies on it).
     let next = tree
 
-    if (group.minimized) {
+    if (group.minimized && !inSheet) {
       next = setGroupMinimized(next, group.id, false)
     }
 
@@ -1246,9 +1167,9 @@ interface PaneDockHint {
   before?: null | string
   /** Enforced dock invariant: the pane is re-homed onto this hint's anchor
    *  on EVERY boot when it isn't already in the declared relationship —
-   *  no one-time token, and user placement does not exempt it. Once per
-   *  adoption lifetime (per boot), so an intra-session drag sticks until the
-   *  next boot. See `enforceDockedPanes`. */
+   *  no one-time token. A tab the user dragged stays where it is, except out
+   *  of the sessions strip: there a drag sticks until the next boot only.
+   *  See `enforceDockedPanes`. */
   enforce?: boolean
 }
 
@@ -1280,9 +1201,9 @@ export function resetEnforcedDocks(): void {
 /**
  * A `panes` contribution whose dock hint carries `enforce: true` is re-homed
  * onto the hint's anchor at every boot's first adoption pass when it isn't
- * already docked there. Unlike the retired one-time heal, nothing
- * exempts the pane — not a burned token, not $userPlacedPanes — because the
- * hint is the owner's standing invariant about where the pane lives
+ * already docked there. Unlike the retired one-time heal, nothing exempts a
+ * pane of the sessions strip — not a burned token, not $userPlacedPanes — as
+ * the hint is the owner's standing invariant about where the pane lives
  * (Bot Mode's Bots pane IS the SESSIONS | BOTS tab strip), not a one-shot
  * migration. Center hints consolidate panes into their anchor's tab strip;
  * edge hints restore the declared split beside their anchor.
@@ -1304,7 +1225,8 @@ function enforceDockedPanes(
       continue
     }
 
-    if (enforcedDocksThisBoot.has(pane.id)) {
+    // A side panel tab the user dragged away stays there. The sessions strip (Bots) keeps its owner's rule.
+    if (enforcedDocksThisBoot.has(pane.id) || (dock.pane !== 'sessions' && $userPlacedPanes.get().has(pane.id))) {
       continue
     }
 
@@ -1397,11 +1319,16 @@ export function adoptContributedPanes(): void {
   const have = new Set(allPaneIds(next))
 
   for (const pane of anchorsFirst(missing, id => dataOf(id)?.dock?.pane)) {
-    const landing = resolveAdoptTarget(next, pane.id, dataOf, {
-      defaultPlacement: 'right',
-      have,
-      mainPaneId: mainId
-    })
+    const returned = $userPlacedPanes.get().has(pane.id) ? returnToPlace(next, pane.id) : null
+
+    if (returned) {
+      next = returned
+      have.add(pane.id)
+
+      continue
+    }
+
+    const landing = resolveAdoptTarget(next, pane.id, dataOf, { defaultPlacement: 'right', have, mainPaneId: mainId })
 
     if (landing) {
       // Silent adoption: don't front over the zone's active tab — a reveal
@@ -1470,7 +1397,7 @@ export function hydrateContributedPanes(): void {
 
 function commit(next: LayoutNode | null) {
   if (next) {
-    next = followTabOpeners($layoutTree.get(), next, shownPanesInGroup) // closing a just-opened tab returns to its opener
+    next = settlePaneChange($layoutTree.get(), next, shownPanesInGroup) // closing a just-opened tab returns to its opener, and a dock's row to its weights
     $layoutTree.set(next)
     persist(next)
   }
@@ -1571,9 +1498,10 @@ export function moveTreePane(paneId: string, target: { groupId: string; pos: Dro
  * Replace the whole tree (preset application). Panes living in the CURRENT
  * tree that the preset doesn't know about (e.g. plugin panes vs a bundled
  * preset) are adopted into the group their current siblings land in, so
- * applying a preset never loses a pane.
+ * applying a preset never loses a pane. `front` (the user's chat tab) leads from
+ * the first commit on: a chat switch midway would restore that chat's own tools.
  */
-export function applyTree(tree: LayoutNode, presetId: string, resting: readonly string[] = []) {
+export function applyTree(tree: LayoutNode, presetId: string, resting: readonly string[] = [], front?: null | string) {
   const previous = $layoutTree.get()
 
   // A preset defines the layout's SIZES too — stale drag overrides from the
@@ -1581,14 +1509,14 @@ export function applyTree(tree: LayoutNode, presetId: string, resting: readonly 
   // a layout hands pane placement back to the app (auto-docking resumes).
   clearAllPaneSizeOverrides()
   $userPlacedPanes.set(new Set())
-  commit(previous ? adoptMissingPanes(tree, previous, undefined, presetId === 'demo') : tree)
+  const next = previous ? adoptMissingPanes(tree, previous, undefined, presetId === 'demo') : tree
+  const kept = zoneKeepingFront(next, front, resting, $hiddenTreePanes.get())
+  commit(kept && front ? setActivePaneOp(next, kept, front) : next)
   markActivePreset(presetId)
 
-  // A preset says what is ON SCREEN. Every toggle-gated pane it places opens
-  // through its owning store (so ⌃`/⌘J/⌘G stay truthful), except the ones it
-  // places RESTING, which close through the same store. Iterate the preset's
-  // DECLARED panes (not the adopted result) so only panes it explicitly places
-  // move.
+  // A preset says what is ON SCREEN. Every toggle-gated pane it DECLARES (not
+  // the adopted ones) opens through its owning store (so ⌃`/⌘J/⌘G stay
+  // truthful), except those it places RESTING, which close through it.
   const rests = new Set(resting)
 
   for (const paneId of allPaneIds(tree)) {
@@ -1607,16 +1535,15 @@ export function applyTree(tree: LayoutNode, presetId: string, resting: readonly 
     }
   }
 
-  // Opening fronts the pane in its stack (a reveal is "show me this"), which
-  // steals the active slot from whatever the preset put first — Focus opened
-  // with the terminal over the chat. The preset's own tab order is the intent:
-  // re-assert each declared group's active tab after the reveals.
+  // Opening fronts the pane in its stack, which steals the active slot from
+  // whatever the preset put first — Focus opened with the terminal over the
+  // chat. Re-assert each declared group's active tab after the reveals.
   const applied = $layoutTree.get()
 
   if (applied) {
     for (const groupId of groupLeafIds(tree)) {
       const declared = findGroup(tree, groupId)
-      const want = declared?.active ?? declared?.panes[0]
+      const want = groupId === kept ? front : (declared?.active ?? declared?.panes[0])
       const live = findGroup(applied, groupId)
 
       if (want && live && live.active !== want && live.panes.includes(want)) {
@@ -1991,36 +1918,40 @@ export function setTreeGroupTabStrip(groupId: string, tabStrip: TabStripMode | u
  * eligibility of any tab verb — the whole point of the command is to reach a
  * zone showing no chrome, so it must not require the chrome it restores.
  */
-export const tabStripTargetGroup = () => tabTargetGroup(candidate => shownPanesInGroup(candidate).length > 0)
+export const tabStripTargetGroup = () => tabTargetGroup(candidate => stripZoneNow(candidate).shown.length > 0)
 
 /** Is the toggle's target zone currently showing a strip? Null when no zone
  *  qualifies — the ⌘K row reads this to describe what pressing it will do. */
 export function targetZoneTabStripVisible(): boolean | null {
   const group = tabStripTargetGroup()
 
-  return group ? tabStripVisibleForGroup(group) : null
+  return group ? tabStripVisibleForZone(stripZoneNow(group)) : null
 }
 
-/** Flip a zone's strip against what is currently displayed (`opts` lets callers
- *  that resolved edit-mode displayed panes reuse them without drifting). */
-export function toggleGroupTabStrip(
-  group: GroupNode,
-  opts?: {
-    active?: string
-    paneFor?: Parameters<typeof tabStripVisibleForZone>[0]['paneFor']
-    shown?: readonly string[]
+/** The zone as the strip verbs see it: the tabs on screen, closed tools that layout editing reveals included. */
+export function stripZoneNow(group: GroupNode, revealsHidden = $layoutEditRevealsHidden.get()) {
+  const registered = registry.getArea('panes')
+  const { activeId: active, shown } = resolveGroupNow(group, revealsHidden)
+
+  return {
+    active,
+    isCollapsePane,
+    mode: group.tabStrip,
+    paneFor: (id: string) => contributionById(registered, id),
+    shown
   }
-): TabStripMode {
-  const visible = opts
-    ? tabStripVisibleForZone({
-        active: opts.active ?? group.active,
-        isCollapsePane,
-        mode: group.tabStrip,
-        paneFor: opts.paneFor ?? (id => contributionById(registry.getArea('panes'), id)),
-        shown: opts.shown ?? shownPanesInGroup(group)
-      })
-    : tabStripVisibleForGroup(group)
-  const next: TabStripMode = visible ? 'never' : 'always'
+}
+
+/** Flip a zone's strip against what is on screen. Null, and nothing stored, for a strip that has to
+ *  stay (its zone's last handle). */
+export function toggleGroupTabStrip(group: GroupNode): TabStripMode | null {
+  const zone = stripZoneNow(group)
+
+  if (tabStripPinnedForZone(zone)) {
+    return null
+  }
+
+  const next: TabStripMode = tabStripVisibleForZone(zone) ? 'never' : 'always'
   setTreeGroupTabStrip(group.id, next)
 
   return next

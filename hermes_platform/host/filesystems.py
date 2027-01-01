@@ -1,4 +1,5 @@
-"""Filesystem type of a mounted device, for callers deciding whether its timestamps can be trusted.
+"""Filesystem type of a mounted device, for callers deciding whether its timestamps can be trusted, and
+whether a path is itself a mount.
 
 Uncached on purpose: an unmount and a new mount can reuse a ``st_dev``, so a caller that keeps an
 answer must drop it when :class:`MountTableWatch` reports a change. No subprocesses and no
@@ -124,6 +125,20 @@ def fs_type_from_mountinfo(table: str, major: int, minor: int) -> str | None:
         if sep and len(fields) >= 3 and fields[2] == device and (fs_type := tail.split(" ", 1)[0]):
             return fs_type.lower()
     return None
+
+
+def is_mount_point(path: str) -> bool:
+    """Whether something is mounted at *path* itself, given with its links resolved. Also true for one file
+    (``docker run -v f:/work/f``), which ``os.path.ismount`` misses when both sides share a device: the kernel
+    neither renames nor replaces it. False when this host has no readable mount table (not Linux)."""
+    name = os.fsencode(path)
+    for char in b"\\ \t\n":  # as the kernel writes them there, the backslash first
+        name = name.replace(bytes([char]), b"\\%03o" % char)
+    try:
+        with open(_MOUNTINFO, "rb") as mounts:
+            return any(line.split()[4] == name for line in mounts)
+    except OSError:
+        return False
 
 
 @functools.cache

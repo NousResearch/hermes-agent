@@ -23,6 +23,11 @@ on_event_delivered: ContextVar[Callable[[], None] | None] = ContextVar("on_event
 """Called once the plugin has its event. Until then the time spent is Hermes's, not the plugin's."""
 
 
+asked_args: ContextVar[list[Any] | None] = ContextVar("asked_args", default=None)
+"""Set to a list by the approval path. The first native ``pre_tool_call`` callback that asks for approval leaves
+a copy of the arguments there as they were when it returned: later callbacks can change the shared dict again."""
+
+
 def event_delivered() -> None:
     report = on_event_delivered.get()
     if report is not None:
@@ -41,6 +46,10 @@ class SdkCallback:
             from .facts import event_cost
 
             kwargs = {**kwargs, "cost": event_cost(kwargs)}
+        if self.hook.name == "post_api_request" and not isinstance(kwargs.get("assistant_message"), dict):
+            from .facts import readable_reasoning
+
+            kwargs = {**kwargs, "assistant_reasoning": readable_reasoning(kwargs.get("assistant_message"))}
         try:
             event = self.hook.snapshot(kwargs)
         except (TypeError, ValueError) as exc:
@@ -141,9 +150,18 @@ class Delivery:
         shared = self.payload
         before = dict(shared["args"]) if isinstance(shared.get("args"), dict) else {}
         start = len(self.results)
+        asked = asked_args.get()
         for callback in self.callbacks:
             if not isinstance(callback, SdkCallback):
+                answered = len(self.results)
                 yield callback, shared
+                if asked == [] and any(isinstance(r, dict) and r.get("action") == "approve"
+                                       for r in self.results[answered:]):
+                    try:
+                        asked.append(deepcopy(shared.get("args")))
+                    except (Exception, SystemExit):
+                        logger.exception("Cannot copy arguments for %s", self.name)
+                        self.results.append({"action": "block", "message": "Cannot copy tool arguments"})
         if not subscribers:
             return
         in_place = not edited or _rebound(before, shared["args"])

@@ -4,11 +4,12 @@ import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/u
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
-import { type SessionControlEntry, visibleControlError } from '@/store/session-control'
+import type { SessionControlEntry } from '@/store/session-control'
 
 import { SessionControlGoalSection } from './session-control-goal'
 import { SessionControlHeartbeatSection } from './session-control-heartbeat'
 import { SessionControlLoopSection } from './session-control-loop'
+import { controlReadFailureMessage } from './session-control-utils'
 
 export interface SessionControlSectionsProps {
   /** Shown session id; preserves local card state across preview-to-bound
@@ -46,8 +47,7 @@ export const SessionControlSections = memo(function SessionControlSections({
 
   // Action failures arrive through onFeedback (which wins below); a store
   // error with no feedback is a read/hydration failure, not a failed action.
-  const readError = visibleControlError(entry, sessionBusy)
-  const storeError = readError && ctrl.controlUnavailable(readError)
+  const storeError = controlReadFailureMessage(ctrl, entry, sessionBusy)
   const displayError = feedbackError ?? (entry.error === dismissedStoreError ? null : storeError)
 
   const handleDismissError = useCallback(() => {

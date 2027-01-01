@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Comandos aprovados (padrão aprovado permanentemente) ({count} comandos). O agente está a retomar..."
   background:
     usage: "Uso: /bg <prompt>\nExemplo: /bg Resume as principais histórias do HN de hoje\n\nExecuta o prompt numa sessão separada. Podes continuar a conversar — o resultado aparecerá aqui quando estiver concluído."
+    voice_prompt: "🎙️ mensagem de voz"
     started: "🔄 Tarefa em segundo plano iniciada: \"{preview}\"\nID da tarefa: {task_id}\nPodes continuar a conversar — os resultados aparecerão aqui quando estiverem prontos."
     task_finished: "✅ Tarefa em segundo plano finalizada"
     task_failed: "❌ Tarefa em segundo plano falhou"
@@ -806,6 +807,7 @@ gateway:
     stopped_before_finishing: "⚠️ Tive que parar antes de concluir{reason}. Use /retry para tentar novamente ou /compress se esta conversa ficou muito longa."
     no_response: "⚠️ O processamento foi concluído, mas nenhuma resposta foi gerada. Pode ser um erro transitório — tente enviar sua mensagem novamente."
     previous_turn_cleanup: "⚠️ Sua mensagem não foi processada (o turno anterior ainda estava sendo finalizado). Envie-a novamente."
+    public_run_failed: "⚠️ Esta execução automática falhou antes de terminar. Quem administra este bot pode encontrar a causa no log do gateway."
     unexpected_silence: "⚠️ O modelo retornou apenas um marcador de silêncio para uma mensagem que precisava de resposta. Tente novamente ou reformule."
     empty_response_model_label: "O modelo"
     empty_response_final: "{model} não produziu uma resposta final, mesmo após novas tentativas. Envie `continue` para tentar novamente ou troque de modelo com /model."
@@ -820,6 +822,7 @@ gateway:
     history_unavailable: "⚠️ O histórico desta sessão está temporariamente indisponível, então esta mensagem não foi processada. Peça ao operador para inspecionar o state.db e reenvie quando estiver íntegro. Use /reset apenas se quiser intencionalmente iniciar uma nova conversa."
     no_credentials: "⚠️ Não consegui me conectar ao serviço do modelo de IA, então esta mensagem não foi processada. Use /login para entrar novamente ou /model para escolher outro modelo. Se continuar falhando, execute `hermes doctor` no host."
     cron_session_read_only: "⚠️ Este chat pertence a uma tarefa agendada e só executa essa tarefa, por isso a sua mensagem não foi executada. Inicie um novo chat para enviá-la."
+    cron_session_continued: "↪️ Isto continua em um novo chat, com a saída desta tarefa — a sua mensagem está em execução lá."
     workspace_unavailable: "⚠️ A pasta de trabalho deste chat já não existe ({path}), por isso a sua mensagem não foi executada. Recrie a pasta ou mova o chat para outra (`/worktree new` na CLI, «Move to project» na aplicação de ambiente de trabalho) e envie a mensagem novamente."
     workspace_recreated: "⚠️ O worktree deste chat já não existia, por isso o Hermes criou um novo em {path}. As alterações não confirmadas do anterior não estão nele."
     launch_credentials_unavailable: "⚠️ Este chat não pode mais usar a chave de API com que foi iniciado{detail}, então nada pode ser executado nele. Um chat aberto nunca muda sozinho para outra chave, então /retry falha da mesma forma. Use /new para começar um novo chat com sua chave atual."
@@ -866,6 +869,9 @@ gateway:
     compressing_history: "⏳ O histórico da conversa ainda está sendo compactado. Esta mensagem não foi processada. Reenvie-a daqui a pouco."
     another_turn_running: "⏳ Outro turno ainda está em execução nesta sessão. Para proteger a transcrição, esta mensagem não foi processada. Aguarde o turno ativo terminar e reenvie."
     setup_timeout: "⏳ A preparação do turno travou sem atividade do agente e foi cancelada. Envie sua mensagem novamente."
+    still_starting: "⏳ O Hermes ainda está iniciando. Sua mensagem está aguardando e será executada sozinha assim que possível."
+    still_starting_retry: "O Hermes ainda está iniciando. Tente novamente em instantes."
+    result_late: "⏳ O resultado em segundo plano ainda não chegou. Sua mensagem está sendo executada agora."
     setup_waiting: "⏳ Este turno ainda está iniciando ({minutes} min, sem atividade do agente ainda). Sua mensagem está na fila. Use /stop para cancelá-lo junto com tudo o que está na fila."
     behavior_queue_short: "enfileira para o próximo turno"
     behavior_queue_long: "As mensagens serão enfileiradas para o próximo turno enquanto o Hermes estiver ocupado."
@@ -1052,6 +1058,7 @@ gateway:
     none_to_clear: "Nenhum subobjetivo para limpar."
     added: "✓ Subobjetivo {index} adicionado: {text}"
   loop:
+    paused_chat_too_long: "⏸ Loop pausado — este chat é longo demais para o seu modelo. Mude para um modelo com uma janela de contexto maior ou tente /compress; depois use /loop resume para continuar ou /loop stop para encerrá-lo."
     unavailable: "Loops indisponíveis."
     no_session: "Loops indisponíveis (sem sessão ativa)."
     goal_defers_note: "\nObservação: um /goal ativo está conduzindo esta sessão — os despertares do loop ficam adiados até o objetivo terminar, pausar ou ser estacionado."
@@ -1589,9 +1596,6 @@ platform:
   email:
     image_line: "Imagem: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent encerrando"
-    standalone_quit: "entregue"
   relay:
     confirm_approve_once: "Aprovar uma vez"
     confirm_always_approve: "Aprovar sempre"
@@ -2195,8 +2199,9 @@ cli:
     approval_view: "Mostrar comando completo"
     approval_title: "⚠️  Comando perigoso"
     approval_choose_full: "… (escolha {label})"
-    approval_command_truncated: "… (comando truncado — use /logs ou /debug para o texto completo)"
+    approval_command_truncated: "… (comando truncado — texto completo impresso acima)"
     approval_description_truncated: "… (descrição truncada)"
+    approval_description_printed_above: "… (descrição truncada — texto completo impresso acima)"
     approval_schedule_truncated: "… (tarefa completa impressa acima)"
     approval_title_schedule: "⏰  Agendar esta tarefa?"
     approval_title_schedule_batch: "⏰  Agendar estas tarefas?"
@@ -2761,6 +2766,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Conversa salva em: {path} ({label})"
     save_resume_hint: "Retome a sessão ativa com: hermes --resume {session_id}"
+    save_kept_existing: "{name} já existia, então não foi alterado (adicione `overwrite` para substituí-lo)."
     save_failed: "(x_x) Falha ao salvar: {error}"
     retry_no_messages: "(._.) Nenhuma mensagem para tentar novamente."
     retry_no_user_message: "(._.) Nenhuma mensagem do usuário encontrada para tentar novamente."
@@ -2991,6 +2997,7 @@ cli:
     import:
       usage: "Uso: /backup import <arquivo.tar.gz> [--name <nome>]"
       imported: "✓ Perfil '{name}' importado em {path}"
+      left_out: "Não copiado do config.yaml partilhado (defina-o você mesmo se precisar): {settings}"
       wrapper_created: "Wrapper criado: {path}"
       use_it: "Use-o: hermes -p {name}"
     stop:
@@ -3048,6 +3055,7 @@ cli:
       already_in_flight: "A sessão já está em transferência. Aguarde a conclusão e tente novamente."
       queued: "Transferência de '{title}' → {platform} colocada na fila (canal inicial: {home})."
       waiting: "Aguardando o gateway assumir..."
+      waiting_login: "Aguardando o login de {platform}..."
       config_load_failed: "Não foi possível carregar a configuração do gateway: {error}"
       unknown_platform: "Plataforma desconhecida '{platform}'."
       platform_not_enabled: "A plataforma '{platform}' não está configurada/ativada no gateway."
@@ -3893,7 +3901,7 @@ tips:
   t149: "Se uma resposta de cron começar com [SILENT], a entrega é suprimida — útil para tarefas só de monitoramento."
   t150: "O cron suporta atrasos relativos (30m), intervalos (every 2h), expressões cron e timestamps ISO."
   t151: "Tarefas cron rodam em sessões de agente totalmente novas — os prompts precisam ser autossuficientes."
-  t152: "O modo de voz funciona sem nenhuma chave de API se o faster-whisper estiver instalado (transcrição local gratuita)."
+  t152: "O modo de voz funciona sem nenhuma chave de API: a transcrição roda de graça nesta máquina."
   t153: "Cinco fornecedores de TTS disponíveis: Edge TTS (gratuito), ElevenLabs, OpenAI, NeuTTS (local gratuito), MiniMax."
   t154: "/voice on ativa o modo de voz na CLI. Ctrl+B alterna a gravação push-to-talk."
   t155: "O TTS em streaming reproduz as frases conforme são geradas — sem esperar pela resposta completa."
@@ -4167,3 +4175,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` atua no adaptador de um gateway em execução: envie-o a partir de um chat de mensagens."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — snapshots do estado e da configuração do Hermes\n/backup export [profile] [-o output.tar.gz] — exportar um perfil para um arquivo compartilhável\n/backup import <archive.tar.gz> [--name <name>] — importar um arquivo de perfil compartilhado como novo perfil"
   reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Recarregar os servidores MCP a partir da configuração\n/reload skills — Verificar novamente ~/.hermes/skills/ em busca de skills instaladas ou removidas"
+local_models:
+  engine_in_use: "Outro Hermes neste computador está a executar o modelo local, por isso o motor não pode ser atualizado agora. Feche esse Hermes (um terminal, por exemplo) e tente novamente."
+  restart_failed: "Não foi possível voltar a iniciar o servidor local. Ative-o nos modelos locais."
+  stop_failed: "Não foi possível parar o servidor local. Termine o processo llama-server e tente novamente."

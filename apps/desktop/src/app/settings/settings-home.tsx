@@ -14,12 +14,17 @@ import {
   BarChart3,
   Bell,
   Book,
+  Brain,
   CloudUpload,
   Cpu,
   ExternalLink,
   Gateway,
+  Globe,
   Info,
   Keyboard,
+  Lock,
+  MessageCircle,
+  Mic,
   Palette,
   Settings2,
   Users,
@@ -29,11 +34,10 @@ import type { IconComponent } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { openCommandPalettePage } from '@/store/command-palette'
-import { $activeConnectionId } from '@/store/connections'
-import { $activeGatewayProfile } from '@/store/profile'
 
-import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
-import { agentSettingsHref } from '../agent-settings/settings-routes'
+import { useAgentInUse } from '../agent-settings/agent-in-use'
+import { agentSettingsLabels } from '../agent-settings/labels'
+import { agentSettingsFullHref, agentSettingsHref } from '../agent-settings/settings-routes'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 import { PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
@@ -51,6 +55,15 @@ export const $settingsHomeBannerDismissed = persistentAtom(
   false,
   Codecs.bool
 )
+
+/** The pages of the agent in use that have a row here. A row and its page share one id and one title. */
+const AGENT_ROWS = [
+  { icon: MessageCircle, id: 'chat' },
+  { icon: Mic, id: 'voice' },
+  { icon: Lock, id: 'safety' },
+  { icon: Brain, id: 'memory' },
+  { icon: Globe, id: 'browser' }
+] as const
 
 type Edge = 'first' | 'last' | 'only'
 
@@ -132,10 +145,9 @@ export function SettingsHome() {
   const { t, locale } = useI18n()
   const copy = useSettingsHomeCopy()
   const labels = redesignSettingsLabels(t, redesignNavigationCopy(locale))
-  const editorCopy = useAgentSettingsEditorCopy()
+  const agentLabels = agentSettingsLabels(t, locale)
+  const agent = useAgentInUse()
   const dismissed = useStore($settingsHomeBannerDismissed)
-  const activeConnectionId = useStore($activeConnectionId)
-  const activeProfile = useStore($activeGatewayProfile)
   const pluginEntries = usePluginSettingsEntries()
   const navigate = useNavigate()
   // A Webapp Hermes Cloud serves is backup only: that tab IS a cloud agent (settings/index.tsx).
@@ -143,16 +155,6 @@ export function SettingsHome() {
   const backupLabel = cloudServed ? t.settings.nav.backupOnly : t.settings.nav.backup
 
   const openTab = (tab: string) => void navigate(`${SETTINGS_ROUTE}?tab=${tab}`)
-  const openProviders = () =>
-    void navigate(
-      agentSettingsHref(
-        {
-          connectionId: activeConnectionId,
-          profile: activeProfile || 'default'
-        },
-        'providers'
-      )
-    )
 
   const sections: HomeSection[] = [
     {
@@ -191,6 +193,19 @@ export function SettingsHome() {
       ]
     },
     {
+      id: 'agent',
+      title: copy.sections.agent.title(agent.label),
+      description: copy.sections.agent.description,
+      rows: AGENT_ROWS.map(({ icon, id }) => ({
+        id,
+        label: agentLabels[id],
+        description: copy.rows[id],
+        icon,
+        // The full page, never the one-question sheet the bare link opens for Chat and Safety.
+        onSelect: () => void navigate(agentSettingsFullHref(agent.owner, id))
+      }))
+    },
+    {
       id: 'models',
       title: copy.sections.models.title,
       description: copy.sections.models.description,
@@ -204,10 +219,10 @@ export function SettingsHome() {
         },
         {
           id: 'providers',
-          label: editorCopy.providers,
+          label: agentLabels.providers,
           description: copy.rows.providers,
           icon: Zap,
-          onSelect: openProviders
+          onSelect: () => void navigate(agentSettingsHref(agent.owner, 'providers'))
         }
       ]
     },

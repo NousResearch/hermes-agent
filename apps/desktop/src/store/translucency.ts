@@ -383,6 +383,23 @@ const applyGlassSurfaces = ({ intensity, mode, scope }: TranslucencyState): void
   }
 }
 
+/** `mine` (edited from `base`) on top of `theirs`, setting by setting: each window's edits survive. */
+function mergeBooks(base: TranslucencyBook, theirs: TranslucencyBook, mine: TranslucencyBook): TranslucencyBook {
+  const slot = (name: 'base' | Appearance) => ({
+    ...theirs[name],
+    ...Object.fromEntries(
+      Object.entries(mine[name]).filter(([key, value]) => value !== base[name][key as keyof TranslucencyValues])
+    )
+  })
+
+  return {
+    mode: mine.mode === base.mode ? theirs.mode : mine.mode,
+    base: slot('base'),
+    light: slot('light'),
+    dark: slot('dark')
+  }
+}
+
 if (typeof window !== 'undefined') {
   // The intensity slider fires ~100 updates per drag. The expensive per-tick
   // work is the synchronous localStorage.setItem — so THAT is debounced.
@@ -392,6 +409,9 @@ if (typeof window !== 'undefined') {
   // state and debounces its own disk write, so per-tick sends cost one
   // setOpacity in clear mode and nothing at all under glass.
   let storageTimer: null | number = null
+  // The book an unsaved edit started from: another window may store its own edit meanwhile.
+  let savedBook = $translucencyBook.get()
+  let adopting = false
 
   // Only an edit is written. The book this window loaded, or adopted from a
   // sibling or the machine's shared preferences, already resolves from
@@ -401,7 +421,8 @@ if (typeof window !== 'undefined') {
   // v2 on first load, since v2 does not resolve to it yet.
   const persist = () => {
     storageTimer = null
-    const book = $translucencyBook.get()
+    const book = mergeBooks(savedBook, read(), $translucencyBook.get())
+    savedBook = book
 
     if (JSON.stringify(book) !== JSON.stringify(normalizeBook(readJson<unknown>(KEY), GLASS_SUPPORTED))) {
       writeJson(KEY, book)
@@ -419,6 +440,12 @@ if (typeof window !== 'undefined') {
   // Persistence follows the BOOK, so an appearance switch (which changes the
   // resolved state but not the settings) never schedules a pointless write.
   $translucencyBook.subscribe(() => {
+    // A sibling's book is already stored. Scheduling a write for it could put it back over the
+    // sibling's next value.
+    if (adopting) {
+      return
+    }
+
     if (storageTimer !== null) {
       window.clearTimeout(storageTimer)
     }
@@ -444,10 +471,19 @@ if (typeof window !== 'undefined') {
       return
     }
 
-    const next = read()
+    const stored = read()
+    // A slider being dragged here keeps its value; everything else follows the sibling.
+    const next = storageTimer === null ? stored : mergeBooks(savedBook, stored, $translucencyBook.get())
+    savedBook = stored
 
     if (JSON.stringify(next) !== JSON.stringify($translucencyBook.get())) {
-      $translucencyBook.set(next)
+      adopting = true
+
+      try {
+        $translucencyBook.set(next)
+      } finally {
+        adopting = false
+      }
     }
   })
 

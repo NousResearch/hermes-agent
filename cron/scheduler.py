@@ -542,11 +542,13 @@ def _apply_cron_rbac(policy, job: dict, cfg: dict, result: list[str]) -> list[st
     from gateway.toolset_access import cron_creator_subject, cron_modifier_subject, cron_role_cap
     creator = cron_creator_subject(job)
     if creator is None:
+        logger.warning("toolset_rbac deny: cron job has no verified creator identity")
         raise RuntimeError(
             "Cron RBAC: job has no verified creator identity (origin_platform/origin.user_id); "
             "an owner can take the job over explicitly (cron origin migration). Run refused.")
     modifier = cron_modifier_subject(job)
     if modifier is None:
+        logger.warning("toolset_rbac deny: cron job has no verified last_modified_by")
         raise RuntimeError(
             "Cron RBAC: job has no verified last_modified_by; an owner can take the job over "
             "explicitly (cron origin migration) or edit the job once; Run refused.")

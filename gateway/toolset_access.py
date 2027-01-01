@@ -675,12 +675,14 @@ def cron_write_allowed(policy: Optional[ToolsetPolicy], actor: Any, job: Any = N
         _warn_deny("cron write without verified subject", getattr(actor, "surface", "") or "cron")
         return False
     if job is not None:
-        if is_owner(policy, actor):
+        # Owner without ``is_owner``'s deny WARN: the refusal below is the ONE WARN of this path (I1).
+        entry = explicit_role_entry(policy, actor)
+        if entry is not None and _role_is_owner(*entry):
             return True
         creator = cron_creator_subject(job)
         if (creator is not None and creator.surface == actor.surface
                 and creator.subject_id == actor.subject_id
-                and explicit_role_entry(policy, actor) is not None):
+                and entry is not None):
             return True
         _warn_deny("cron write by non-creator non-owner", actor.surface, actor.subject_id)
         return False

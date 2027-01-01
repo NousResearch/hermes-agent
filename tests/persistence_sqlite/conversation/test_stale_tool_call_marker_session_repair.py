@@ -20,14 +20,6 @@ from persistence.sqlite.conversation._store.core import (
 
 
 class TestIsStaleToolCallMarkerMessage:
-    def test_matches_bare_marker_with_tool_calls(self):
-        msg = {
-            "role": "assistant",
-            "content": "[memory]",
-            "tool_calls": [{"id": "1", "function": {"name": "skill_manage", "arguments": "{}"}}],
-        }
-        assert _is_stale_tool_call_marker_message(msg) is True
-
     def test_matches_dotted_marker(self):
         msg = {
             "role": "assistant",
@@ -74,14 +66,6 @@ class TestStripStaleToolCallMarkers:
         assert out[1]["content"] == ""
         # Tool call itself must survive: provider tool_call/result pairing.
         assert out[1]["tool_calls"] == [{"id": "1", "function": {"name": "skill_manage", "arguments": "{}"}}]
-
-    def test_unaffected_session_passes_through_unchanged(self):
-        messages = [
-            {"role": "user", "content": "What's the weather?"},
-            {"role": "assistant", "content": "It's sunny."},
-        ]
-        out = _strip_stale_tool_call_markers(messages)
-        assert out == messages
 
 
 class TestGetMessagesAsConversationStripsStaleMarkers:

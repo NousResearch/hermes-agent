@@ -1,0 +1,22 @@
+{
+  "jobs": [
+    {
+      "id": "weekday-smoke-walk",
+      "name": "Weekday smoke walk",
+      "prompt": "First check the setup. You need a saved test path: the test site’s address and the steps to check, or the location of the saved flow card. Look only in this prompt and your memory. Saved memory is already in your context; if you see none there, it is empty, so don’t open files to check. If there is none, use no other tools; your whole answer is this message, with nothing added and never [SILENT]: “I don’t have a test path to check yet. Send me the link to your test site in chat and name one task to try. I’ll walk through it with you and save it.” Never pick a site or a task yourself, search the disk or look for logins or credentials. Otherwise continue. Use qa-setup to verify the saved test environment and disposable fixtures. Run only approved critical flows with walkthrough and compare them to the last good baselines with regression-diff. Never touch production or customer data. Report only new regressions with steps, expected and actual results, and screenshot paths. Do not file tickets or replace baselines. Flag a blocked run separately. If green or unchanged, return exactly [SILENT].",
+      "skills": [
+        "bug-report",
+        "qa-setup",
+        "regression-diff",
+        "walkthrough"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 8 * * 1-5",
+        "display": "0 8 * * 1-5"
+      },
+      "schedule_display": "0 8 * * 1-5",
+      "deliver": "inbox"
+    }
+  ]
+}

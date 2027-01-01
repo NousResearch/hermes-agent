@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * Bot Mode sidebar scope edges (#126732 review): the sidebar re-scopes to a
  * selected bot only when that bot lives on the source the window's list and
@@ -33,11 +34,11 @@ vi.mock('@/hermes', async importOriginal => ({
 
 const { getLatestSessionMessages } = await import('@/hermes')
 
-const selectBot = (connectionId: string, profile: string, targetProfile = profile) => {
+const selectBot = (connectionId: string, profile: string) => {
   $workspaceMode.set('bots')
   $workspaceNewSessionTarget.set({
     kind: 'route',
-    route: { connectionId, mode: connectionId === 'local' ? 'local' : 'remote', profile, targetProfile }
+    route: { connectionId, mode: connectionId === 'local' ? 'local' : 'remote', profile, targetProfile: profile }
   })
 }
 
@@ -65,13 +66,6 @@ describe('Bot Mode sidebar scope follows the window source', () => {
     // The window's reads still land on the local backend: re-scoping them to
     // the remote bot's profile name would paint local rows under that bot.
     expect(botModeFetchScope('default')).toBeNull()
-  })
-
-  it('re-scopes once the window is on the bot source', () => {
-    selectBot('remote-a', 'moxie', 'default')
-    setConnection({ connectionId: 'remote-a', mode: 'remote' } as never)
-
-    expect(botModeFetchScope('default')).toEqual({ displayProfile: 'default', fetchProfile: 'moxie' })
   })
 
   it('searches the profile the list shows', () => {

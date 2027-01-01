@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from contextlib import suppress
 
+from terminal_backends.process_owner import started_in_this_profile
+
 
 def caller_session_key() -> str:
     """The current gateway/CLI session key, or "" outside one (#29177)."""
     with suppress(Exception):
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         return get_current_session_key(default="") or ""
     return ""
 
@@ -28,13 +30,17 @@ def session_action_allowed(session, task_id: str, session_key: str) -> bool:
     A caller carrying no identity at all is trusted internal plumbing rather
     than a model call (model calls always pass task_id); a session carrying no
     identity (unowned/detached) has no owner to violate.
+
+    The ids only count within the profile that started the process (``process_owner``).
     """
+    if (task_id or session_key) and not started_in_this_profile(session):
+        return False
     owner = session.owner_task_id or session.task_id
     if task_id and task_id == owner:
         return True
     if session_key and session_key == session.session_key:
         return True
-    from tools.process_registry_results import _owns_result
+    from terminal_backends.process_registry_results import _owns_result
     # Compression continuations: the CLI and TUI rotate the session key, /v1/runs the task id
     # (its session key is a fresh run id per run), so either lineage ties the caller to its process.
     if (task_id and _owns_result(task_id, owner)) or (session_key and _owns_result(session_key, session.session_key)):
@@ -48,7 +54,7 @@ def resolve_actionable(session_id: str, task_id) -> tuple[bool, str]:
     enumerable). An id that resolves to no session (missing, or an ambiguous prefix) is refused
     the same way, and an allowed session is acted on by its FULL id, so no prefix the check did
     not resolve can reach another conversation's process."""
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     session = process_registry.get(session_id)
     if session is None:
         return False, session_id

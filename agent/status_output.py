@@ -8,6 +8,10 @@ import logging
 import sys
 
 from agent.i18n import t
+from agent.compaction.attempt import RAPID_REFILL_REASON
+from agent.credits_tracker import AgentNotice
+from agent.compaction.ui.display import summary_blocked_by_data_policy
+from agent.notice_clear import deliver_notice_clear
 from agent.session_activity import ActivityProvenance
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -18,14 +22,21 @@ def deliver_kept_startup_notices(agent) -> None:
     """Hand *agent*'s turn the notices a migration kept for the home (a gateway start, a CLI resolution, an
     agent's own start, in any process) when someone sees them: the CLI's print sink or a driver's
     ``notice_callback``. A cron run, subagent, curator, kanban worker or background fork leaves them in the
-    home for the next such turn: claiming them there would drop them."""
+    home for the next such turn: claiming them there would drop them. A turn a whole group or channel reads
+    (``_shared_chat_turn``, set by the messaging gateway) leaves the ones that ask nothing of anyone."""
+    from agent.agent_init_plugin_deps import warn_dependency_blocked_plugins
     from agent.side_question_lease import is_unattended_turn
-    if getattr(agent, "suppress_status_output", False) or is_unattended_turn(agent):
+    watched = not (getattr(agent, "suppress_status_output", False) or is_unattended_turn(agent)) and (
+        (getattr(agent, "platform", None) or "cli") == "cli" or bool(getattr(agent, "notice_callback", None)))
+    # Decided here, not at init: a gateway hygiene agent gets its platform and a background-review fork
+    # its _persist_disabled after construction, so at init they look like the user's chat agent.
+    warn_dependency_blocked_plugins(say=(lambda message: agent._emit_startup_warning(message)) if watched else None)
+    if not watched:
         return
-    if (getattr(agent, "platform", None) or "cli") != "cli" and not getattr(agent, "notice_callback", None):
-        return
+    from agent.compaction.ui.display import offer_codex_native_compaction
+    offer_codex_native_compaction(agent)
     from hermes_cli.left_core_migration import claim_kept_notices
-    for message in claim_kept_notices():
+    for message in claim_kept_notices(shared=getattr(agent, "_shared_chat_turn", False)):
         agent._emit_startup_warning(message)
 
 
@@ -124,13 +135,13 @@ class StatusOutputMixin:
     def _emit_startup_warning(self, message: str) -> None:
         """A warning raised during ``__init__`` that the user must see (e.g. a memory provider that
         could not be recovered). The CLI prints it; a CLI session the gateway hosts (``hermes chat``) has
-        no viewer sink until its first turn wires one, so the line waits for that turn. Other drivers get
+        no viewer sink outside a turn, so a line raised then waits for the next one. Other drivers get
         a sticky warn ``AgentNotice``: Desktop renders notices but no warn-kind ``status.update``, and the
         messaging gateway wires its callbacks per turn, after init, so a notice raised before then waits
         for :meth:`_replay_startup_warnings` on the first turn."""
         message = message.strip()
         if (getattr(self, "platform", None) or "cli") == "cli":
-            if getattr(self, "_gateway_session_key", None):
+            if getattr(self, "_gateway_session_key", None) and getattr(self, "_print_fn", None) is None:
                 self._pending_startup_prints = [*getattr(self, "_pending_startup_prints", ()), message]
                 return
             self._emit_warning(message)
@@ -163,15 +174,25 @@ class StatusOutputMixin:
         """Warn (deduped on the block *kind* — ``cooldown`` / ``ineffective`` — not the countdown string;
         cleared by ``_clear_context_overflow_warn``) when context is over the threshold but compression is blocked."""
         _warn_kind = (reason or "unknown").split(":", 1)[0]
+        _refill = getattr(getattr(self, "context_compressor", None), "_refill_watch", None)
+        if _warn_kind == RAPID_REFILL_REASON and _refill is not None:
+            # Once per trip, not per blocked turn: overflow recovery re-arms the generic dedup.
+            if (msg := _refill.take_warning(threshold_tokens)) is not None:
+                self._touch_activity(f"compression blocked ({reason})", provenance=ActivityProvenance.AGENT_COMPRESSION_COOLDOWN)  # ty: ignore[missing-attribute]  # AIAgent mixin
+                self._emit_warning(msg)
+            return
         _warn_key = ("ctx_overflow_blocked", _warn_kind)
         if getattr(self, "_last_ctx_overflow_warn", None) == _warn_key:
             return
         self._last_ctx_overflow_warn = _warn_key
-        from agent.conversation_compression import CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE
+        from agent.compaction.conversation_compression import CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE
 
         # cooldown + anti-thrash (ineffective) are both "compression blocked".
         if _warn_kind in ("cooldown", "ineffective"):
             self._touch_activity(f"compression blocked ({reason})", provenance=ActivityProvenance.AGENT_COMPRESSION_COOLDOWN)
+        # The refusal's own warning already named the compression-model setting; "/compress to retry" is refused again.
+        if summary_blocked_by_data_policy(getattr(getattr(self, "context_compressor", None), "_last_summary_error", None)):
+            return
         self._emit_warning(CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE.format(
             tokens=preflight_tokens, threshold=threshold_tokens, reason=reason,
         ))
@@ -193,13 +214,21 @@ class StatusOutputMixin:
         """Reset the blocked-overflow warning dedup so it can re-fire on the next blocked turn."""
         self._last_ctx_overflow_warn = None
 
-    def _emit_notice(self, notice) -> None:
-        """Fire a structured ``AgentNotice`` to the active driver (TUI / CLI)."""
+    def _emit_notice(self, notice: AgentNotice) -> None:
+        """Fire a structured ``AgentNotice`` to the active driver (TUI / CLI). The annotation is the
+        contract the plugin host uses to rebuild a notice a hosted provider sent over the wire."""
         self._call_callback("notice_callback", notice, origin="_emit_notice")
 
-    def _emit_notice_clear(self, key: str) -> None:
-        """Clear a previously-fired sticky notice by ``key`` (e.g. on recovery)."""
-        self._call_callback("notice_clear_callback", key, origin="_emit_notice_clear")
+    def _emit_notice_clear(self, key: str, *, scope: str | None = None) -> None:
+        """Clear a previously-fired sticky notice by ``key``; ``scope`` names what ended
+        (``NotificationClearPayload.scope``: ``session`` | ``account``). Never raises."""
+        cb = getattr(self, "notice_clear_callback", None)
+        if cb is None:
+            return
+        try:
+            deliver_notice_clear(cb, key, scope)
+        except Exception:
+            logger.debug("notice_clear_callback error in _emit_notice_clear", exc_info=True)
 
     def _emit_wait_notice(self, text: str) -> None:
         """Rewrite the live status line (CLI spinner, TUI ``thinking.delta``, gateway activity)

@@ -178,9 +178,10 @@ async def test_adapter_without_an_authorization_check_keeps_the_unconditional_ca
 _GATED = {"group_allow_admin_from": ["222"], "group_user_allowed_commands": []}
 
 
-async def _runner_busy_stop(user_id: str):
-    runner = _make_runner(platform_extra=_GATED)
+async def _runner_busy_stop(user_id: str, *, extra=_GATED, is_bot=False):
+    runner = _make_runner(platform_extra=extra)
     src = _make_source(user_id=user_id, chat_type="group")
+    src.is_bot = is_bot
     key = build_session_key(src)
     runner._running_agents[key] = object()
     runner._session_state(key).turn.started_ts = 0
@@ -199,6 +200,14 @@ async def test_runner_marks_an_admins_busy_stop_as_accepted():
 @pytest.mark.asyncio
 async def test_runner_leaves_a_slash_denied_busy_stop_unmarked():
     runner, event, reply = await _runner_busy_stop("333")
+    assert "⛔" in str(reply)
+    runner._interrupt_and_clear_session.assert_not_awaited()
+    assert getattr(event, "_interrupt_accepted", False) is False
+
+
+@pytest.mark.asyncio
+async def test_a_bot_no_list_permits_cannot_stop_the_turn():
+    runner, event, reply = await _runner_busy_stop("bot9", extra={}, is_bot=True)
     assert "⛔" in str(reply)
     runner._interrupt_and_clear_session.assert_not_awaited()
     assert getattr(event, "_interrupt_accepted", False) is False
@@ -336,7 +345,7 @@ async def test_a_stop_before_the_owners_task_first_runs_leaves_no_stale_guard(se
         if event.text != "/stop":
             started.set()
             await finish.wait()
-            return "done"
+            return None  # only guard release is under test, not durable final-reply delivery
         await gate.wait()
         if event.source.user_id != OWNER:
             return "⛔ You can't run /stop here."
@@ -372,7 +381,7 @@ async def test_a_drain_started_under_a_settled_refusal_releases_the_session():
             return "⛔ You can't run /stop here."
         started.set()
         await (finish if event.text == "write the report" else drained).wait()
-        return "done"
+        return None  # release the guard without starting an unrelated ledger write
     adapter.set_message_handler(handle)
     adapter.set_authorization_check(lambda *_a, **_kw: True)
     await adapter.handle_message(_event(OWNER, "write the report"))

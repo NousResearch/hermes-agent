@@ -100,4 +100,4 @@ async def test_stop_during_a_remote_image_download_submits_nothing(tmp_path, mon
     response = await asyncio.wait_for(task, 10)
     assert response.stop_reason == 'cancelled'
     assert agent._gateway.calls == []
-    assert 's' not in agent._pending_cancels and 's' not in agent._submitting
+    assert 's' not in agent._submitting and 's' not in agent._staging_tokens

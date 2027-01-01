@@ -88,7 +88,7 @@ async def test_initialization_failure_is_a_failed_receipt_not_completed(api, own
 
 @pytest.mark.asyncio
 async def test_run_sse_carries_controls_tool_payloads_and_authoritative_cancellation(api, owner):
-    from tools import clarify_gateway
+    from approval import clarify_gateway
     admitted = admit_api_turn(api, session_id='sse', user_message='hello', conversation_history=[])
     _, ref, _row = admitted
     launch, queue = _launch(api, admitted)
@@ -294,7 +294,7 @@ async def test_room_grant_answers_the_clarify_prompt_its_run_raised(api, owner, 
     from gateway import hosted_rooms
     from gateway.hosted_room_peer import decode_room_grant, issue_room_grant
     from gateway.platforms.api_server_authority_runs import run_projection
-    from tools import clarify_gateway
+    from approval import clarify_gateway
     api._api_key = 'sk-secret'
     now = time.time()
     grant = issue_room_grant(
@@ -381,10 +381,11 @@ async def test_canonical_sse_projects_the_turn_reasoning(api, owner, path, body,
                 _hooks_ref=SimpleNamespace(loaded_hooks=[]), _status_callback_sync=None, _event_callback_sync=None,
                 _status_adapter=None, session_key='', user_config={}, source=event.source,
                 mute_notification_reply=False, _thinking_enabled=False, agent_holder=[None], tools_holder=[None],
-                process_task_id=None, process_baseline=None, run_generation=0),
+                process_task_id=None, process_baseline=None, process_home='', run_generation=0),
             _approval_owner=turn._approval_owner, combined_tool_start_callback=None,
             combined_tool_complete_callback=None,
-            _runner=SimpleNamespace(_service_tier=None, _consume_pending_turn_sidecar_notes=lambda key: []),
+            _runner=SimpleNamespace(_service_tier=None, _consume_pending_turn_sidecar_notes=lambda key: [],
+                                _reply_will_be_spoken=lambda source, message_type: False),
             _make_bg_review_callbacks=lambda: (lambda message: None, lambda: None),
             _merge_turn_request_overrides=TurnRunner._merge_turn_request_overrides,
             _clarify_callback_sync=None, _notice_callback_sync=None,

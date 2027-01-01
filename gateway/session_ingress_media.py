@@ -6,7 +6,7 @@ native bytes are released by ``release_admission_media`` once their row is
 terminal and no live native input or retained API image context still holds them.
 """
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 import hashlib
 import json
@@ -19,14 +19,17 @@ import stat
 import tempfile
 import threading
 from hermes_dir_acl import make_user_dir
+from pm.filesystem import long_root
 
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
+from session_rules.api_payloads import carries_audio
 from utils import fsync_directory
 
 logger = logging.getLogger(__name__)
 
 _API_IMAGE_NAME = re.compile(r'api_[0-9a-f]{32}\.(png|jpg|gif|webp)')
+_TOOL_IMAGE_NAME = re.compile(r'tool_[0-9a-f]{32}\.(png|jpg|gif|webp)')
 _SHA256_NAME = re.compile(r'[0-9a-f]{64}')
 
 
@@ -40,6 +43,20 @@ _lease_scope = ContextVar('native_media_lease_scope', default=None)
 # release began. Its held set is read in a write that ends before its unlinks, so an admission
 # committed in between is only seen through its lease.
 _releases = {}
+# Unadmitted captures (``/steer``, side agents, ``/review``/``/refine`` files): no admission row holds
+# them, and their consumer can outlive the request (a background reviewer), so each path is held
+# against every release until main's media age passes (path -> expiry). ``sweep_settled_media``'s
+# orphan pass collects them once that age passes and nothing names them.
+_holds = {}
+
+
+def _fs(path):
+    """*path* spelled for this module's own file calls. A retained input sits at
+    ``<profile>/cache/documents/native-inputs/<sha256>/<name>``, which passes Windows' 260-character
+    MAX_PATH for an ordinary upload name when LongPathsEnabled is 0 (the default), and plain
+    spellings then fail as if the file were missing. References, prompts and identity checks keep
+    the plain spelling. Off Windows this returns *path* unchanged."""
+    return long_root(Path(path))
 
 
 def _touch(path):
@@ -89,6 +106,28 @@ def drop_capture_lease(paths=None, *, scope=None):
                 del _leases[path]
 
 
+def hold_unadmitted_media(paths, *, now=None):
+    """Hold *paths* (captured inside the caller's ``capture_lease``, which must still be open) against
+    every release for ``MEDIA_CACHE_MAX_AGE_HOURS``: no admission will ever hold them, but an agent
+    reads them after the capture lease ends. Taken under the lease lock before that lease drops, so a
+    concurrent release never sees them unheld."""
+    import time
+    from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
+    now = time.time() if now is None else now
+    expiry = now + MEDIA_CACHE_MAX_AGE_HOURS * 3600
+    with _lease_lock:
+        for path in [path for path, until in _holds.items() if until <= now]:
+            del _holds[path]
+        for path in paths:
+            _holds[str(path)] = max(_holds.get(str(path), 0), expiry)
+            _touch(str(path))
+
+
+def _held_unadmitted(path):
+    import time
+    return _holds.get(path, 0) > time.time()
+
+
 async def abandon_capture(scope):
     """Mark *scope*'s capture abandoned and release it, once: no row can own these bytes. A no-op for no
     scope, a scope without an authority, or one already abandoned (its release ran or is arranged)."""
@@ -109,6 +148,24 @@ async def release_abandoned_capture(scope):
         from gateway.session_persistence import authority_persistence
         await asyncio.to_thread(release_unheld_media, authority_persistence(scope.authority), references)
 
+
+def release_refused_capture(authority, request, payload):
+    """Retire refused captures without deleting shared bytes or masking the original refusal.
+    Failed collection is retried by delete/prune."""
+    media = payload.get('attachments_v1', {}).get('media', [])
+    if not media:
+        return
+    drop_capture_lease()  # its own lease must not keep the refused bytes from collection
+    from gateway.session_persistence import authority_persistence
+    from session_retention import collect_retired_media
+    from session_rules.media import admission_media_references
+    try:
+        store = authority_persistence(authority)
+        store.admissions.record_retired_media(admission_media_references({'attachments_v1': {'media': media}}))
+        collect_retired_media(store, store.scope.profile_dir)
+    except Exception:
+        logger.exception(
+            'Releasing refused attachments of request %s failed', request.request_id)
 
 def native_inputs_store():
     """The store's path as the profile names it, unresolved. The one value ``make_user_dir`` gets:
@@ -149,6 +206,11 @@ def sniff_image_mime(data):
     return None
 
 
+def _admissible_mime(mime):
+    """An admission image type, or an audio file / video a client staged for native input."""
+    return mime in _ATTACHMENT_MIMES or (isinstance(mime, str) and mime.startswith(('audio/', 'video/')))
+
+
 def admit_attachments(attachments, *, admitted=None):
     """Wire ``attachments: [{path, mime}]`` -> committed payload fields (``{}`` when absent).
 
@@ -156,9 +218,11 @@ def admit_attachments(attachments, *, admitted=None):
     ``None``): a lost-ACK retry whose disposable staging file is gone reconciles against it."""
     if attachments is None:
         return {}
-    if (not isinstance(attachments, list) or not attachments or len(attachments) > _ATTACHMENT_LIMIT
+    if isinstance(attachments, list) and len(attachments) > _ATTACHMENT_LIMIT:
+        raise AuthorityRefusal('invalid_params', field='attachments', detail=f'limit is {_ATTACHMENT_LIMIT} images per message')
+    if (not isinstance(attachments, list) or not attachments
             or any(not isinstance(item, dict) or set(item) != {'path', 'mime'}
-                   or not isinstance(item['path'], str) or item['mime'] not in _ATTACHMENT_MIMES
+                   or not isinstance(item['path'], str) or not _admissible_mime(item['mime'])
                    for item in attachments)):
         raise AuthorityRefusal('invalid_params')
     from gateway.platforms.base import get_image_cache_dir
@@ -169,12 +233,19 @@ def admit_attachments(attachments, *, admitted=None):
     mimes = [item['mime'] for item in attachments]
     row = admitted() if admitted is not None else None
     committed = row['payload'].get('attachments_v1') if row is not None else None
+    if row is None or committed is None:  # no digests to compare: the capture hashes the bytes as it copies them
+        try:
+            for path in paths:
+                _check_staged(path)
+        except OSError as exc:
+            raise AuthorityRefusal('invalid_params') from exc
+        return {'attachments_v1': {'media': capture_native_media(paths), 'media_types': mimes}}
     try:
         hashes = _attachment_hashes(paths)
     except (OSError, ValueError) as exc:
         raise AuthorityRefusal('invalid_params') from exc
     if None in hashes:
-        if (committed is None or [Path(r['path']).name for r in committed['media']] != [p.name for p in paths]
+        if ([Path(r['path']).name for r in committed['media']] != [p.name for p in paths]
                 or committed['media_types'] != mimes):
             raise AuthorityRefusal('invalid_params')
         if any(digest is not None and digest != reference['sha256']
@@ -183,7 +254,7 @@ def admit_attachments(attachments, *, admitted=None):
         retry = True
     else:
         # Retry identity is the committed bytes, not the disposable staging name.
-        retry = (committed is not None and committed['media_types'] == mimes
+        retry = (committed['media_types'] == mimes
                  and [r['sha256'] for r in committed['media']] == hashes)
     if retry:
         # A live row still executes these bytes, so they must verify; a terminal row is
@@ -212,12 +283,17 @@ def ingress_fingerprint(payload, raw=None):
 
 
 # Native event fields an adapter fills in on arrival, not from the provider: the history a thread's
-# first reply re-fetches in a fresh process. A redelivery of the same message may differ in these alone.
-_ARRIVAL_EVENT_FIELDS = ('channel_context',)
+# first reply re-fetches in a fresh process, and a download that failed this time. A redelivery of the same
+# message may differ in these alone.
+_ARRIVAL_EVENT_FIELDS = ('channel_context', 'attachment_note')
+# The same for the source of a "dm", where they are not part of the session key: Matrix looks the
+# member count up on arrival, and the lookup can fail or change between two deliveries. Not for Matrix
+# alone: an upgrade that makes an adapter set the flag can restart into a replay of a stored message.
+_ARRIVAL_DM_SOURCE_FIELDS = ('shared_session', 'shared_session_assumed')
 
 
 def _committed_arrival_context(payload, retained):
-    """Keep committed arrival context and native Slack's re-fetched sender display name."""
+    """Keep committed arrival context, a "dm"'s shared flag and native Slack's re-fetched sender name."""
     envelope = payload['native_text_v1']
     event = {key: value for key, value in envelope.get('event', {}).items()
              if key not in _ARRIVAL_EVENT_FIELDS}
@@ -226,6 +302,11 @@ def _committed_arrival_context(payload, retained):
     envelope = {**envelope, 'event': event}
     source = envelope.get('source', {})
     prior = retained['native_text_v1'].get('source', {})
+    if (source.get('chat_type') == prior.get('chat_type') == 'dm'
+            and 'relay' not in envelope.get('provenance', {})):
+        source = {key: value for key, value in source.items() if key not in _ARRIVAL_DM_SOURCE_FIELDS}
+        source.update({key: prior[key] for key in _ARRIVAL_DM_SOURCE_FIELDS if key in prior})
+        envelope['source'] = source
     # Slack resolves this label from users.info on each fresh process. It is not sender
     # identity. Never replace IDs or other source fields, nor a relay's sealed source.
     if (source.get('platform') == prior.get('platform') == 'slack'
@@ -255,7 +336,9 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
     process (Slack's ``channel_context``, after a restart): the committed row's stands in (or its
     absence does), so a provider's redelivery of the message is the admission it already is.
     Native Slack also re-fetches the sender's display name: with the same user id, the committed
-    source's ``user_name`` stands in. Sender IDs and relay-sealed sources are never substituted."""
+    source's ``user_name`` stands in. So does the committed ``shared_session`` of a "dm" (with its
+    marker for a guess), which Matrix derives from a member lookup. Sender IDs and relay-sealed
+    sources are never substituted."""
     fresh = payload.get('native_text_v1', {}).get('media') or []
     row = store.admissions.find(principal_id=principal_id, session_id=session_id, request_id=request_id)
     retained = row.payload if row is not None else {}
@@ -284,13 +367,17 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
         release_unheld_media(store, unowned, retain_history=False)
     return resolved
 
+def _check_staged(path):
+    """Staging must not provide a second name for a file outside it."""
+    if _fs(path).lstat().st_nlink != 1:
+        raise AuthorityRefusal('invalid_params')
+
+
 def _attachment_hashes(paths):
     hashes = []
     for path in paths:
         try:
-            # Staging must not provide a second name for a file outside it.
-            if path.lstat().st_nlink != 1:
-                raise AuthorityRefusal('invalid_params')
+            _check_staged(path)
             hashes.append(_sha256(path))
         except FileNotFoundError:
             # One pruned file cannot skip validation of the remaining batch.
@@ -308,17 +395,121 @@ def restore_attachments(payload):
     data = payload.get('attachments_v1')
     if not data:
         return {}
-    return {'media_urls': restore_native_media(data['media']), 'media_types': list(data['media_types'])}
+    types = list(data['media_types'])
+    restored = {'media_urls': restore_native_media(data['media']), 'media_types': types}
+    if any(t.startswith('audio/') for t in types):
+        # An attached audio FILE (never a voice note: those keep STT); the inbound
+        # classifier reads AUDIO as a file attachment, per-item MIME still sorts images/videos.
+        from gateway.platforms.base import MessageType
+        restored['message_type'] = MessageType.AUDIO
+    return restored
 
 
 def _open_regular(path):
-    if not path.is_absolute() or path.is_symlink():
+    if not path.is_absolute() or _fs(path).is_symlink():
         raise ValueError('native media must be a local regular file')
-    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0))
+    fd = os.open(_fs(path), os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0))
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise ValueError('native media must be a regular file')
     return os.fdopen(fd, 'rb')
+
+
+# Stable order: one common word per byte. A collision extends the name, never replaces a file.
+_FILE_WORDS = """
+air art ash back ball band bank bar base bat bay beach bean bear bell bike bird black blue board boat book
+boot box cake camp car card cat chain change check chip city class clear cloud club coal coat code cold color
+cook cool corn cup dark day deep desk dog door drive drop duck dust earth east edge egg end eye face fall fan
+farm fast field fine fire fish flag flat floor flower fly food forest fox free frog front game garden gate
+gift gold gray green ground group hand harbor head heart heat high hill home hope house ice iron jump key
+kind king kite lake lamp land leaf light lime line link lion long look love low mail map mark market match
+metal middle mind mint moon name new nice night note number ocean oil old open orange page pair paper park
+part path pear pen photo picture piece pine pinecone pink place plane play point pond pool port post power
+price print radio rain red rest rich ride right ring river road rock roll roof room root rope rose round run
+safe salt scale school sea seat shell shop short side sign silver sky small snow soft solid song space speed
+square stage star start state step stone store storm story sun sunbeam sunset table tea team time tool top
+touch town track tree trip type view wall watch water wave way week west wheel white wide wind window wing
+wise wood word work world yard year yellow zero zone
+""".split()
+
+
+def _short_names(path):
+    # Include the basename: the same bytes retained under different names have independent owners.
+    identity = hashlib.sha256(path.parent.name.encode('ascii') + os.fsencode(path.name)).digest()
+    suffix = path.suffix if re.fullmatch(r'\.[a-zA-Z0-9]{1,16}', path.suffix) else ''
+    words = [_FILE_WORDS[b] for b in identity[:8]]
+    for count in range(3, len(words) + 1):
+        yield '-'.join(words[:count]) + suffix, identity
+
+
+def _reserved(slot, identity):
+    # Never recycle a short name for different bytes: old tool calls can outlive the attachment.
+    # The small reservation contains no user filename or file contents.
+    try:
+        with slot.open('xb') as target:
+            target.write(identity)
+            target.flush()
+            os.fsync(target.fileno())
+    except FileExistsError:
+        if slot.is_symlink() or not slot.is_file():
+            return False
+        with _open_regular(slot) as source:
+            if source.read(len(identity) + 1) != identity:
+                return False
+            if os.name != 'nt':  # a concurrent publisher may not have synced the reservation yet
+                os.fsync(source.fileno())
+    fsync_directory(slot.parent)
+    fsync_directory(slot.parent.parent)
+    return True
+
+
+def _short_path(path, *, publish=False):
+    """Find a real second name for this retained file. Only a validated capture may create one.
+
+    Mounted caches and strict delivery already understand the document root. Keep the original
+    path in admission, history and replay; never open a file or create a link from prompt text.
+    """
+    from agent.file_safety import is_project_env_basename
+    if is_project_env_basename(path.name) or not _SHA256_NAME.fullmatch(path.parent.name):
+        return None
+    root = path.parent.parent
+    files = root.parent / 'files'
+    if files.resolve() != files or path.resolve() != path:
+        return None
+    if publish and not hasattr(os, 'link'):
+        return None
+    if publish and _fs(path).stat().st_nlink > 1 and (existing := _short_path(path)):
+        return existing  # a shorter, formerly occupied name may have become free
+    if publish:
+        from hermes_constants import get_hermes_home
+        store = native_inputs_store()
+        slots = get_hermes_home() / 'cache' / 'attachment-names'
+        if root != store.resolve() or slots.resolve() != get_hermes_home().resolve() / 'cache' / 'attachment-names':
+            return None
+        make_user_dir(store.parent / 'files', mode=0o700, exist_ok=True)
+        make_user_dir(slots, mode=0o700, parents=True, exist_ok=True)
+    source_id = _file_identity(path)
+    for name, identity in _short_names(path):
+        alias = files / name
+        if publish and _reserved(slots / name, identity):
+            try:
+                os.link(_fs(path), _fs(alias), follow_symlinks=False)
+            except FileExistsError:
+                pass
+        try:
+            if _file_identity(alias) == source_id:
+                return alias
+        except (FileNotFoundError, ValueError):
+            continue
+    return None
+
+
+def short_media_path(path, *, publish=False):
+    """Best effort: a filesystem without hard links keeps the full, working path."""
+    try:
+        return _short_path(path, publish=publish)
+    except (OSError, ValueError, RuntimeError, NotImplementedError):
+        return None
 
 
 def capture_native_media(paths):
@@ -337,7 +528,6 @@ def capture_native_media(paths):
             total = sum(reference['size'] for reference in references)
         for temporary, reference in zip(staged, references):
             target = Path(reference['path'])
-            root = target.parent.parent
             if target.parent.resolve() != target.parent:
                 raise AuthorityRefusal('invalid_params')
             make_user_dir(native_inputs_store() / target.parent.name, mode=0o700, exist_ok=True)
@@ -347,17 +537,35 @@ def capture_native_media(paths):
                     scope.append(str(target))
                     _leases[str(target)] += 1
                 _touch(str(target))
-                if target.exists() or target.is_symlink():
+                if _fs(target).exists() or _fs(target).is_symlink():
                     restore_native_media([reference])
-                    os.utime(target)  # a fresh capture restarts the retention age (sweep_settled_media)
+                    os.utime(_fs(target))  # a fresh capture restarts the retention age (sweep_settled_media)
                 else:
-                    os.replace(temporary, target)
-            for directory in (target.parent, root, root.parent, root.parent.parent, root.parent.parent.parent):
+                    os.replace(_fs(temporary), _fs(target))
+                short_media_path(target, publish=True)
+            fsync_directory(target.parent)
+        # The store and its parents hold every file's directory: one sync covers the batch.
+        for root in dict.fromkeys(Path(reference['path']).parent.parent for reference in references):
+            for directory in (root, root.parent, root.parent.parent, root.parent.parent.parent):
                 fsync_directory(directory)
     finally:
         for temporary in staged:
-            temporary.unlink(missing_ok=True)
+            _fs(temporary).unlink(missing_ok=True)
     return references
+
+
+def retain_files(files):
+    """``[(path, mime)]`` of any kind -> ``[{"path", "mime"}]`` of retained copies, for a consumer that is not
+    an admission (a ``/loop``, whose stored state then holds them). Already retained paths stay as they are.
+    The caller stores them within ``MEDIA_CACHE_MAX_AGE_HOURS``."""
+    root = native_inputs_root()
+    fresh = [path for path, _mime in files if Path(path).parent.parent != root]
+    with capture_lease():
+        copies = iter([reference['path'] for reference in capture_native_media(fresh)] if fresh else ())
+        kept = [{'path': str(path) if Path(path).parent.parent == root else next(copies), 'mime': str(mime or '')}
+                for path, mime in files]
+        hold_unadmitted_media(item['path'] for item in kept)
+    return kept
 
 
 def _capture_file(path, limit, total, references, staged):
@@ -390,7 +598,9 @@ def _capture_file(path, limit, total, references, staged):
         if target.parent.resolve() != target.parent:
             raise AuthorityRefusal('invalid_params')
         reference = {'path': str(target), 'sha256': digest.hexdigest(), 'size': size}
-        if target.exists() or target.is_symlink():
+        with _lease_lock:
+            _drop_misplaced_encode(target.parent)
+        if _fs(target).exists() or _fs(target).is_symlink():
             restore_native_media([reference])
         references.append(reference)
 
@@ -436,7 +646,7 @@ def admission_media_references(payload):
 
 
 def _file_identity(path):
-    saved = path.stat(follow_symlinks=False)
+    saved = _fs(path).stat(follow_symlinks=False)
     if not stat.S_ISREG(saved.st_mode) or not saved.st_ino:
         raise ValueError('uncertain native file identity')
     return saved.st_dev, saved.st_ino
@@ -471,8 +681,8 @@ def release_admission_media(store, admission_id):
     if row is None or row.status != 'terminal':
         return 0
     api_turn = row.payload.get('api_turn_v1', {})
-    if api_turn.get('media') or isinstance(api_turn.get('history'), list):
-        # Settled: inline base64 of committed images and the client history are redundant row weight.
+    if api_turn and (api_turn.get('media') or isinstance(api_turn.get('history'), list) or carries_audio(row.payload)):
+        # Settled: inline base64 of committed images/audio and the client history are redundant row weight.
         from gateway.session_api_media import compact_settled_api_payloads
         compact_settled_api_payloads(store, admission_id)
     # Native and hosted inputs are named in the prompt the transcript keeps ("It is saved at: <path>"),
@@ -501,15 +711,66 @@ def sweep_settled_media(store, *, now=None):
         return 0
     _last_sweep[key] = now
     cutoff = now - MEDIA_CACHE_MAX_AGE_HOURS * 3600
-    stale = {}
+    stale = _aged_tool_images(store, cutoff)
     for media in store.admissions.settled_media():
         for reference in media:
             try:
-                if Path(reference['path']).stat(follow_symlinks=False).st_mtime < cutoff:
+                if _fs(reference['path']).stat(follow_symlinks=False).st_mtime < cutoff:
                     stale[reference['path']] = reference
             except OSError:
                 continue
-    return release_unheld_media(store, list(stale.values()), retain_history=False) if stale else 0
+    released = release_unheld_media(store, list(stale.values()), retain_history=False) if stale else 0
+    return released + _sweep_unadmitted_media(store, cutoff, settled=stale)
+
+
+def _aged_tool_images(store, cutoff):
+    """Images a tool showed the model (``agent.image_replay.retain_tool_image``) have no admission
+    to hold them, and their own tool row always names them: the media-cache age bounds them like
+    settled chat media. Enumerated only when *store* is the active profile's, as
+    ``collect_unheld_api_images`` does."""
+    from hermes_constants import get_hermes_home
+    if store.scope.profile_dir != get_hermes_home().resolve():
+        return {}
+    aged = {}
+    for path in _media_root().glob('*/tool_*'):
+        with suppress(OSError):
+            if _TOOL_IMAGE_NAME.fullmatch(path.name) and _fs(path).stat(follow_symlinks=False).st_mtime < cutoff:
+                aged[str(path)] = {'path': str(path), 'sha256': path.parent.name}
+    return aged
+
+
+def _sweep_unadmitted_media(store, cutoff, *, settled):
+    """Aged retained files no settled admission lists (an unadmitted ``/steer``/side/command capture,
+    or a capture whose admission never committed): released only when no live admission, transcript
+    row, lease or hold names them, so hosted documents and anything a transcript still tells an agent
+    to open stay. API images keep their own collector. Enumerates the ACTIVE home's media root, so a
+    store of another profile collects nothing (``collect_unheld_api_images``). An encode finished after
+    its video was released goes too: nothing else would find it."""
+    from hermes_constants import get_hermes_home
+    if store.scope.profile_dir != get_hermes_home().resolve():
+        return 0
+    root = native_inputs_store()
+    orphans = []
+    try:
+        # Compare before enumeration: resolving first would silently adopt another profile's tree.
+        if root.resolve() != root:
+            return 0
+        for path in (root.glob('*/*') if root.is_dir() else ()):
+            if (str(path) in settled or not _SHA256_NAME.fullmatch(path.parent.name)
+                    or _API_IMAGE_NAME.fullmatch(path.name)):
+                continue
+            try:
+                if _fs(path).stat(follow_symlinks=False).st_mtime < cutoff:
+                    orphans.append({'path': str(path), 'sha256': path.parent.name})
+            except OSError:
+                continue
+        for encode in root.glob('*' + _KEPT_ENCODE_SUFFIX):
+            with suppress(OSError), _lease_lock:
+                if not encode.with_name(encode.name.removesuffix(_KEPT_ENCODE_SUFFIX)).exists():
+                    encode.unlink()
+    except OSError:
+        return 0
+    return release_unheld_media(store, orphans) if orphans else 0
 
 
 def collect_unheld_api_images(store):
@@ -542,7 +803,31 @@ def collect_unheld_api_images(store):
 
 def _collectable(references, root):
     return [reference for reference in references if Path(reference['path']).parent.parent == root
-            and Path(reference['path']).parent.name == reference['sha256'] and Path(reference['path']).exists()]
+            and Path(reference['path']).parent.name == reference['sha256'] and _fs(reference['path']).exists()]
+
+
+_KEPT_ENCODE_SUFFIX = '.sent.mp4'
+
+
+def _encode_beside(folder):
+    return folder.with_name(folder.name + _KEPT_ENCODE_SUFFIX)
+
+
+def _drop_misplaced_encode(folder):
+    """v1.1.1 kept the encode inside the digest folder, under a name an attachment can have. Bytes that are not
+    the folder's are that encode. The caller holds ``_lease_lock``, so no capture publishes in between."""
+    encode = folder / _KEPT_ENCODE_SUFFIX
+    with suppress(OSError, ValueError):
+        if encode.is_file() and _sha256(encode) != folder.name:
+            encode.unlink()
+
+
+def kept_encode_path(path):
+    """Where the re-encoded copy sent for a retained video is kept: beside the digest folder, because inside it
+    any name can be an attachment's. Every retained name of these bytes shares it, and ``_unlink_unheld`` removes
+    it with the last one. *path* may be the short name; ``None`` for a file this store does not hold."""
+    folder = native_inputs_root() / _sha256(path.resolve())
+    return _encode_beside(folder) if folder.is_dir() else None
 
 
 def _unlink_unheld(references, held, identities, touched):
@@ -556,12 +841,17 @@ def _unlink_unheld(references, held, identities, touched):
         try:
             with _lease_lock:
                 if (reference['path'] in _leases or reference['path'] in touched
+                        or _held_unadmitted(reference['path'])
                         or path.parent.resolve() != path.parent
                         or _file_identity(path) in identities):
                     continue
-                path.unlink()
-            released += 1
-            path.parent.rmdir()
+                if alias := short_media_path(path):
+                    alias.unlink(missing_ok=True)
+                _fs(path).unlink()
+                released += 1
+                _drop_misplaced_encode(path.parent)
+                path.parent.rmdir()
+                _encode_beside(path.parent).unlink(missing_ok=True)
         except (OSError, ValueError):
             continue
     return released
@@ -600,6 +890,21 @@ def release_unheld_media(store, references, *, retain_history=True):
             del _releases[id(touched)]
 
 
+def _streamed_digest(source, limit):
+    """SHA-256 and byte count of *source*, reading at most *limit* bytes.
+
+    The byte count describes the bytes that were hashed, never what a stat reports about the
+    inode: a FUSE attr cache can serve a stale ``st_size`` (gocryptfs reports its backing
+    ciphertext file's size for about a second after a hardlink publish) while ``read()``
+    returns the real bytes. ``limit`` bounds a file grown after commit instead of hashing it
+    to EOF."""
+    digest, read_bytes = hashlib.sha256(), 0
+    while read_bytes < limit and (chunk := source.read(min(1024 * 1024, limit - read_bytes))):
+        read_bytes += len(chunk)
+        digest.update(chunk)
+    return digest.hexdigest(), read_bytes
+
+
 def restore_native_media(references):
     if not references:
         return []
@@ -614,10 +919,15 @@ def restore_native_media(references):
                     or path.parent.name != reference['sha256']):
                 raise ValueError('foreign media reference')
             with _open_regular(path) as source:
-                if os.fstat(source.fileno()).st_size != reference['size']:
-                    raise ValueError('changed media size')
-                if hashlib.file_digest(source, 'sha256').hexdigest() != reference['sha256']:
-                    raise ValueError('changed media bytes')
+                # Only the bytes actually read are evidence. A stat size would refuse honest
+                # turns on FUSE (above) and never proved anything the digest does not: the read
+                # stops one byte past the committed size, so a file grown after commit is
+                # caught as a length mismatch rather than hashed to EOF.
+                digest, read_bytes = _streamed_digest(source, reference['size'] + 1)
+            if read_bytes != reference['size']:
+                raise ValueError('changed media size')
+            if digest != reference['sha256']:
+                raise ValueError('changed media bytes')
             paths.append(str(path))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise AuthorityRefusal('storage_unavailable') from exc

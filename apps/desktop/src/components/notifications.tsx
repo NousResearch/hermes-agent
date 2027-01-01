@@ -1,17 +1,31 @@
 import { useStore } from '@nanostores/react'
-import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
+import {
+  type ComponentType,
+  createContext,
+  type CSSProperties,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 import { createPortal } from 'react-dom'
 
+import { closedErrorCopy } from '@/app/discovery/closed-error-copy'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { CardStack, type CardStackAction } from '@/components/ui/card-stack'
+import { closeModals } from '@/components/ui/close-modals'
 import { Codicon } from '@/components/ui/codicon'
 import { CopyButton } from '@/components/ui/copy-button'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { AlertCircle, AlertTriangle, CheckCircle2, type IconComponent, Info } from '@/lib/icons'
+import { useRootAttribute } from '@/lib/root-attribute'
 import { cn } from '@/lib/utils'
 import { noticeIdForToast, recordFriction } from '@/store/desktop-metrics'
+import type { ErrorOrigin } from '@/store/error-origin'
 import {
   $notifications,
   type AppNotification,
@@ -19,6 +33,19 @@ import {
   dismissNotification,
   type NotificationKind
 } from '@/store/notifications'
+import { usePortalShell } from '@/store/shell-variant'
+
+import { useNotificationClock } from './notification-clock'
+
+export interface ToastAskButtonProps {
+  disabled: boolean
+  notification: AppNotification & { origin: ErrorOrigin }
+  /** Runs the action as the toast leaves. */
+  onAsk: (action: () => void) => void
+}
+
+/** The button for an error without one of its own (app/contrib/error-toasts.tsx). None where no chat can open. */
+export const ToastAskButton = createContext<ComponentType<ToastAskButtonProps> | null>(null)
 
 type ToneVariant = 'default' | 'destructive' | 'warning' | 'success'
 
@@ -40,7 +67,9 @@ const tone: Record<NotificationKind, { icon: IconComponent; iconClass: string; v
   success: { icon: CheckCircle2, iconClass: 'text-primary', variant: 'success' }
 }
 
-const STACK_SURFACE = 'pointer-events-auto border border-(--stroke-nous) bg-popover/95 shadow-nous backdrop-blur-md'
+// `hermes-toast-surface` is a hook for the redesign's floating language (portal-floating.css).
+const STACK_SURFACE =
+  'hermes-toast-surface pointer-events-auto border border-(--stroke-nous) bg-popover/95 shadow-nous backdrop-blur-md'
 
 function partitionNotifications(notifications: AppNotification[]) {
   const defaultStack: AppNotification[] = []
@@ -57,6 +86,34 @@ function partitionNotifications(notifications: AppNotification[]) {
   return { bottomRightStack, defaultStack }
 }
 
+const NOTICE_STACK_HEIGHT = '--notice-stack-height'
+
+/** Publishes how much of its corner the stack takes, so an open sheet can scroll clear of it (ui/sheet.css). */
+function useNoticeStackHeight(shown: boolean) {
+  const [stack, setStack] = useState<HTMLElement | null>(null)
+
+  useRootAttribute('data-notice-stack', shown)
+
+  useLayoutEffect(() => {
+    if (!stack || !shown) {
+      return
+    }
+
+    const { style } = document.documentElement
+    const publish = () => style.setProperty(NOTICE_STACK_HEIGHT, `${stack.offsetHeight}px`)
+    const observer = new ResizeObserver(publish)
+    observer.observe(stack)
+    publish()
+
+    return () => {
+      observer.disconnect()
+      style.removeProperty(NOTICE_STACK_HEIGHT)
+    }
+  }, [shown, stack])
+
+  return setStack
+}
+
 export function NotificationStack() {
   const notifications = useStore($notifications)
   const { bottomRightStack, defaultStack } = partitionNotifications(notifications)
@@ -64,6 +121,7 @@ export function NotificationStack() {
   const lastNotificationIdRef = useRef<string | null>(null)
   const [expanded, setExpanded] = useState(false)
   const copy = t.notifications
+  const redesign = usePortalShell()
 
   useEffect(() => {
     if (defaultStack.length <= 1) {
@@ -71,7 +129,7 @@ export function NotificationStack() {
     }
   }, [defaultStack.length])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const latest = notifications[0]
 
@@ -89,6 +147,12 @@ export function NotificationStack() {
       triggerHaptic('warning')
     }
   }, [notifications])
+
+  // The redesign has one place for every kind (portal-shell.css): the stage's end corner, clear of
+  // page headers and resting above a docked composer.
+  if (redesign) {
+    return <BottomRightStack anchored copy={copy} notifications={notifications} />
+  }
 
   return (
     <>
@@ -130,14 +194,19 @@ function TopCenterStack({
       aria-label={copy.region}
       className={cn(
         REGION_BASE,
-        'left-1/2 top-[calc(var(--titlebar-height,34px)+0.75rem)] w-[min(28rem,calc(100%-2rem))] -translate-x-1/2 flex-col p-1',
+        'left-1/2 top-[calc(var(--titlebar-band-height)+0.75rem)] w-[min(28rem,calc(100%-2rem))] -translate-x-1/2 flex-col p-1',
         expanded && 'max-h-[70vh] overflow-y-auto overscroll-contain'
       )}
+      data-toast-region=""
       role="region"
     >
       <NotificationDeck expanded={expanded} notifications={notifications} />
       {older.length > 0 && (
-        <div className="pointer-events-auto flex min-h-8 items-center justify-between px-3 text-xs">
+        <div
+          className="hermes-toast-controls pointer-events-auto flex min-h-8 items-center justify-between px-3 text-xs"
+          // "Clear all" unmounts this row before a dialog handles the press, so the row carries the tag too.
+          data-toast-region=""
+        >
           <Button className="-ml-2" onClick={onToggleExpanded} size="xs" type="button" variant="text">
             {expanded ? copy.hide : copy.show} {copy.more(older.length)}
           </Button>
@@ -165,13 +234,17 @@ function TopCenterStack({
 
 // Ambient confirmations use the same bounded depth, rising from the corner.
 function BottomRightStack({
+  anchored = false,
   copy,
   notifications
 }: {
+  /** Placed by the redesign's stylesheet (`hermes-toast-region`) instead of the corner utilities. */
+  anchored?: boolean
   copy: ReturnType<typeof useI18n>['t']['notifications']
   notifications: AppNotification[]
 }) {
   const [expanded, setExpanded] = useState(false)
+  const stackRef = useNoticeStackHeight(notifications.length > 0)
   const older = notifications.slice(1)
 
   useEffect(() => {
@@ -183,15 +256,24 @@ function BottomRightStack({
   return createPortal(
     <div
       aria-label={copy.region}
+      // An open dialog hides the page from screen readers except what is marked live. Without this the empty
+      // region is hidden with it, and an error that comes up then is never announced. The cards speak, not it.
+      aria-live={anchored ? 'off' : undefined}
       className={cn(
         REGION_BASE,
-        'right-4 bottom-4 w-[min(24rem,calc(100%-2rem))] flex-col-reverse p-1',
+        anchored ? 'hermes-toast-region' : 'right-4 bottom-[calc(var(--toast-floor-height,0px)+1rem)]',
+        'w-[min(24rem,calc(100%-2rem))] flex-col-reverse p-1',
         expanded && 'max-h-[70vh] overflow-y-auto overscroll-contain'
       )}
+      data-toast-region=""
+      ref={stackRef}
       role="region"
     >
       {older.length > 0 && (
-        <div className="pointer-events-auto flex items-center justify-between px-2 text-xs">
+        <div
+          className="hermes-toast-controls pointer-events-auto flex items-center justify-between px-2 text-xs"
+          data-toast-region=""
+        >
           <Button onClick={() => setExpanded(value => !value)} size="xs" variant="text">
             {expanded ? copy.hide : copy.show} {copy.more(older.length)}
           </Button>
@@ -228,7 +310,7 @@ export function NotificationDeck({
       surfaceClassName={cn(STACK_SURFACE, 'rounded-lg')}
       swipeDirections={['left', 'right']}
     >
-      {(notification, action) => <NotificationItem notification={notification} stack={action} />}
+      {(notification, action) => <NotificationItem expanded={expanded} notification={notification} stack={action} />}
     </CardStack>
   )
 }
@@ -264,12 +346,60 @@ export function toastTitleClassName() {
   return 'col-start-auto line-clamp-none max-h-[4.5em] overflow-y-auto overscroll-contain whitespace-normal wrap-break-word'
 }
 
-function NotificationItem({ notification, stack }: { notification: AppNotification; stack: CardStackAction }) {
+function AskSlot({ notification, stack }: { notification: AppNotification; stack: CardStackAction }) {
+  const AskButton = useContext(ToastAskButton)
+  const { origin } = notification
+
+  return origin && AskButton ? (
+    <AskButton
+      disabled={stack.busy || !stack.active}
+      notification={{ ...notification, origin }}
+      onAsk={ask => {
+        void stack.depart(() => {
+          dismissNotification(notification.id)
+          // The chat opens on the page. A press here closes only the top one of a dialog over a sheet.
+          void closeModals().then(ask)
+        })
+      }}
+    />
+  ) : null
+}
+
+function NotificationLines({ notification }: { notification: AppNotification }) {
+  const { accentColor, count, message, meta } = notification
+  const { locale } = useI18n()
+
+  return (
+    <>
+      <p className="m-0 wrap-break-word">{renderMessage(message, accentColor)}</p>
+      {meta && <p className="m-0 text-xs text-muted-foreground tabular-nums">{meta}</p>}
+      {count && (
+        <p className="m-0 text-xs text-muted-foreground tabular-nums" data-slot="toast-count">
+          {closedErrorCopy(locale).happened(count)}
+        </p>
+      )}
+    </>
+  )
+}
+
+function NotificationItem({
+  expanded,
+  notification,
+  stack
+}: {
+  expanded: boolean
+  notification: AppNotification
+  stack: CardStackAction
+}) {
   const styles = tone[notification.kind]
   const Icon = styles.icon
   const hasDetail = Boolean(notification.detail && notification.detail !== notification.message)
   const { t } = useI18n()
   const copy = t.notifications
+  const card = useRef<HTMLDivElement>(null)
+
+  // Not while the whole list is open: the person is reading it, and it would move under them.
+  useNotificationClock(notification, stack.active && !stack.busy && !expanded, card)
 
   // Nudge the icon down to sit on the first text line, in `ch` so it tracks the
   // toast's font size instead of a fixed rem. `accentColor` (when set) tints the
@@ -289,20 +419,20 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
       ) : (
         <Icon className={styles.iconClass} style={iconStyle} />
       )}
-      <div className="col-start-2 min-w-0">
+      <div className="col-start-2 min-w-0" ref={card}>
         {notification.title && (
           <AlertTitle className={toastTitleClassName()} title={notification.title}>
             {notification.title}
           </AlertTitle>
         )}
         <AlertDescription className="col-start-auto">
-          <p className="m-0 wrap-break-word">{renderMessage(notification.message, accent)}</p>
-          {notification.meta && <p className="m-0 text-xs text-muted-foreground tabular-nums">{notification.meta}</p>}
-          {hasDetail && <NotificationDetail detail={notification.detail || ''} />}
+          <NotificationLines notification={notification} />
+          {hasDetail && <NotificationDetail detail={notification.detail || ''} open={notification.detailOpen} />}
           {(notification.action || notification.secondaryAction) && (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {notification.action && (
                 <Button
+                  data-toast-action=""
                   disabled={stack.busy || !stack.active}
                   onClick={() => {
                     void stack.depart(() => {
@@ -319,6 +449,7 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
               )}
               {notification.secondaryAction && (
                 <Button
+                  data-toast-action=""
                   disabled={stack.busy || !stack.active}
                   onClick={() => {
                     void stack.depart(() => {
@@ -335,6 +466,7 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
               )}
             </div>
           )}
+          <AskSlot notification={notification} stack={stack} />
         </AlertDescription>
       </div>
       <Button
@@ -354,12 +486,12 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
   )
 }
 
-function NotificationDetail({ detail }: { detail: string }) {
+function NotificationDetail({ detail, open }: { detail: string; open?: boolean }) {
   const { t } = useI18n()
   const copy = t.notifications
 
   return (
-    <details className="mt-2 text-xs text-muted-foreground">
+    <details className="mt-2 text-xs text-muted-foreground" open={open}>
       <summary className="select-none font-medium text-muted-foreground hover:text-foreground">{copy.details}</summary>
       <div className="mt-1 rounded-md bg-background/65 p-2">
         <pre

@@ -28,8 +28,8 @@ def connect_plugin_mcp(activation: dict[str, Any], portable: dict[str, dict[str,
     if not names:
         return []
     try:
-        from tools.mcp_tool_config import _filter_suspicious_mcp_servers, _load_mcp_config
-        from tools.mcp_tool_discovery import register_mcp_servers
+        from tools.mcp.transport import _filter_suspicious_mcp_servers, _load_mcp_config
+        from tools.mcp.manager import register_mcp_servers
         configured = _load_mcp_config()
     except Exception as exc:
         logger.warning("plugin MCP activation could not read server config: %s", exc)
@@ -58,13 +58,13 @@ def connect_plugin_mcp(activation: dict[str, Any], portable: dict[str, dict[str,
 def _utility_suffixes() -> tuple:
     """The resource/prompt wrappers every MCP server gets (``mcp__x__list_resources``, ...): callable,
     but they say nothing about what the plugin does, so they are left out of counts and listings."""
-    from tools.mcp_tool_registration import _UTILITY_HANDLER_FACTORIES
+    from tools.mcp.handlers import _UTILITY_HANDLER_FACTORIES
     return tuple(f"_{kind}" for kind in _UTILITY_HANDLER_FACTORIES)
 
 
 def _server_error(name: str) -> Optional[str]:
     try:
-        from tools.mcp_tool_discovery import get_mcp_status
+        from tools.mcp.manager import get_mcp_status
         for entry in get_mcp_status():
             if entry.get("name") == name:
                 return entry.get("error")
@@ -95,7 +95,7 @@ def catalog_plugin_skill(written: str) -> Optional[str]:
     if target is None:
         return None
     manager = get_plugin_manager()
-    keys = {key for key, loaded in manager._plugins.items()
+    keys = {key for key, loaded in list(manager._plugins.items())
             if loaded.manifest.path and Path(loaded.manifest.path).resolve() == target.resolve()}
     return next((qualified for qualified, entry in sorted(manager._plugin_skills.items())
                  if entry.get("plugin_key") in keys and entry.get("bare_name") == bare), None)
@@ -133,5 +133,5 @@ def live_notice(activation: dict[str, Any]) -> str:
 
 def _tool_prefix(server: str) -> str:
     """``mcp__<server>__``: the start of every registered tool name of ``server``."""
-    from tools.mcp_tool_schema import MCP_TOOL_NAME_PREFIX, sanitize_mcp_name_component
+    from tools.mcp.schema import MCP_TOOL_NAME_PREFIX, sanitize_mcp_name_component
     return f"{MCP_TOOL_NAME_PREFIX}{sanitize_mcp_name_component(server)}__"

@@ -45,12 +45,43 @@ def _idle(fanout):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("viewers", [1, 3])
+async def test_publish_encodes_once_for_replay_and_all_viewers(monkeypatch, viewers):
+    from gateway.session_events import SessionEvents
+
+    events = SessionEvents()
+    sockets = [_Socket() for _ in range(viewers)]
+    for socket in sockets:
+        events.fanout.attach(WSTransport(socket, asyncio.get_running_loop()))
+    payload = {"text": "雪", "nested": [1]}
+    encoded = []
+    dumps = json.dumps
+
+    def count(obj, **kwargs):
+        line = dumps(obj, **kwargs)
+        if "雪" in line:
+            encoded.append(line)
+        return line
+
+    monkeypatch.setattr(json, "dumps", count)
+    assert events.publish('public', payload, event_type='message.delta')
+    payload["nested"].append(2)
+    await async_wait_until(lambda: _idle(events.fanout), what="fanout drained")
+    replay = events.since(events.epoch, 0)["events"]
+    assert replay[0]["session_id"] == "public"
+    assert replay[0]["payload"]["nested"] == [1]
+    for socket in sockets:
+        assert socket.frames == [{"jsonrpc": "2.0", "method": "event", "params": replay[0]}]
+    assert len(encoded) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "action",
     ["detach", "reattach", "close", "overflow", "overflow-reattach", "overflow-detach"],
 )
-async def test_detach_discards_batch_waiting_for_send_lock(monkeypatch, action):
-    socket = _Socket()
+async def test_detach_discards_batch_waiting_behind_another_send(monkeypatch, action):
+    socket = _Socket("held")
     transport = WSTransport(socket, asyncio.get_running_loop())
     fanout = FanoutTransport(transport)
     other_session = FanoutTransport(transport)
@@ -62,12 +93,14 @@ async def test_detach_discards_batch_waiting_for_send_lock(monkeypatch, action):
         await send_many(lines, **kwargs)
 
     monkeypatch.setattr(transport, "_safe_send_many", observed_send)
-    # Keep another producer's buffered token in this exact captured send batch.
-    monkeypatch.setattr(transport, "_arm_token_flush", lambda: None)
+    # Keep another producer's buffered token right ahead of the captured batch.
+    monkeypatch.setattr(transport, "_arm_token_flush", lambda _delay: None)
     buffered = _event("buffered", "other-session")
     reply = {"jsonrpc": "2.0", "id": "private-reply", "result": {"ok": True}}
     notice = _event("resume-required")
-    await transport._send_lock.acquire()
+    held = asyncio.create_task(transport.write_async(_event("held")))
+    await asyncio.wait_for(socket.entered["held"].wait(), timeout=10)
+    entered.clear()
     try:
         assert transport.write(buffered)
         assert fanout.write(_event("stale"))
@@ -91,13 +124,14 @@ async def test_detach_discards_batch_waiting_for_send_lock(monkeypatch, action):
                 assert fanout.write(_event("fresh"))
         assert other_session.write(_event("other", "other-session"))
         response = asyncio.create_task(transport.write_async(reply))
-        transport._send_lock.release()
+        socket.released["held"].set()
+        assert await asyncio.wait_for(held, timeout=10)
         assert await asyncio.wait_for(response, timeout=10)
         await async_wait_until(
             lambda: _idle(fanout) and _idle(other_session),
             what="both fanout writers drained",
         )
-        expected = [buffered, reply, _event("other", "other-session")]
+        expected = [_event("held"), buffered, reply, _event("other", "other-session")]
         if action in {"reattach", "overflow-reattach"}:
             expected.append(_event("fresh"))
         if action == "overflow":
@@ -109,8 +143,7 @@ async def test_detach_discards_batch_waiting_for_send_lock(monkeypatch, action):
     finally:
         fanout.close()
         other_session.close()
-        if transport._send_lock.locked():
-            transport._send_lock.release()
+        socket.released["held"].set()
         transport.close()
         await async_wait_until(
             lambda: _idle(fanout) and _idle(other_session), what="fanout cleanup"

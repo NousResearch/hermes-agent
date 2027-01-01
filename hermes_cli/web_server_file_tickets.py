@@ -95,15 +95,16 @@ def _scope(route_path: str, query: Iterable[tuple[str, str]]) -> _Scope:
 
 def session_token_of(request: Request) -> str | None:
     """The browser session token *request* was admitted with on the loopback gate, or None when it
-    came with any other credential (a sign-in, a native client's grant, a service token)."""
-    from hermes_cli.web_server import _SESSION_HEADER_NAME
+    came with any other credential (a sign-in, a native client's grant, a service token, or a
+    provisioned ``HERMES_DASHBOARD_SESSION_TOKEN``)."""
+    from hermes_cli import web_server
+    from hermes_cli.web_server_boundary import loopback_browser_token
 
     if (getattr(request.app.state, "auth_required", False)
             or getattr(request.state, "native_http_principal", None)
             or getattr(request.state, "token_authenticated", False)):
         return None
-    return (request.headers.get(_SESSION_HEADER_NAME)
-            or request.headers.get("authorization", "").removeprefix("Bearer ") or None)
+    return loopback_browser_token(request, web_server._SESSION_TOKEN, web_server._SESSION_HEADER_NAME)
 
 
 def mint(route: str, query: Mapping[str, str], *, authority: FileAuthority,

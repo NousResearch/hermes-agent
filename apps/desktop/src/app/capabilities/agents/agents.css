@@ -1,0 +1,621 @@
+.agent-market .catalog-bento .catalog-card-image {
+  object-fit: cover;
+}
+.agent-market [data-catalog-variant='hero']:not(:has(.catalog-card-image)) .catalog-card-copy {
+  max-width: 100%;
+}
+.agent-market .catalog-bento .catalog-card-description {
+  display: block;
+  text-wrap: pretty;
+}
+.market-empty {
+  display: grid;
+  gap: 1rem;
+  justify-items: center;
+  padding: 4rem 1rem;
+  color: var(--ui-text-secondary);
+}
+.market-error {
+  padding-block: 1rem;
+}
+/* A handle such as @name keeps its order in a right-to-left interface. */
+.agent-market .catalog-card-topline > :first-child {
+  unicode-bidi: plaintext;
+}
+/* Added and its button wrap in a narrow card before they squeeze the author out. */
+.agent-market .catalog-card-topline > :not(:first-child) {
+  max-width: 75%;
+}
+
+/* The agent sheet. The box, its insets and its title type come from sheet.css. */
+.market-detail {
+  color: var(--ui-text-primary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.market-close {
+  position: absolute;
+  z-index: 1;
+  /* On the right in every language, as the sheet is. */
+  top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+  right: calc(env(safe-area-inset-right, 0px) + 0.875rem);
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--portal-radius-control, var(--radius-sm));
+  color: var(--ui-text-secondary);
+}
+.market-close:hover {
+  background: var(--chrome-action-hover);
+  color: var(--ui-text-primary);
+}
+.market-detail :is(.market-close, .market-info, .market-chip, .market-plugin-name):focus-visible,
+.market-card-head h3 button:focus-visible::after {
+  outline: 2px solid var(--portal-text-brand, var(--primary));
+  outline-offset: 1px;
+}
+.market-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scroll-padding-block: 9rem 1rem;
+}
+.market-head {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 1.125rem;
+  padding-block: calc(env(safe-area-inset-top, 0px) + 4.375rem) 1.5rem;
+  background: var(--portal-surface-elevated, var(--ui-sidebar-surface-background));
+}
+.market-avatar {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  overflow: hidden;
+  border-radius: var(--portal-radius-round, 999px);
+  background: var(--portal-surface-brand-selected, var(--ui-bg-quaternary));
+  color: var(--portal-text-brand, var(--primary));
+  font-size: var(--portal-type-display-sm-size, 1.25rem);
+}
+.market-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.market-avatar:has(img) span {
+  visibility: hidden;
+}
+.market-identity {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.market-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  color: var(--ui-text-secondary);
+}
+.market-body:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  padding-bottom: 1rem;
+}
+.market-card {
+  --market-pad: 1.375rem;
+  border-radius: var(--portal-radius-sheet-card, var(--radius-lg));
+  background: var(--portal-surface-card, var(--ui-bg-quaternary));
+}
+.market-text > h3 {
+  margin: 0 1.375rem 0.5rem;
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-tray-card-title-size, 1rem);
+  font-weight: 600;
+}
+.market-text > .market-card:not(.market-changes),
+.market-guide {
+  display: grid;
+  gap: 0.625rem;
+  padding: 1.0625rem var(--market-pad);
+}
+.market-text > .market-card {
+  border-radius: var(--portal-radius-tile, var(--radius-lg));
+}
+.market-card [data-slot='sheet-description'] {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+.market-source {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  color: var(--ui-text-secondary);
+}
+.market-source a {
+  color: var(--portal-text-brand, var(--primary));
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.market-card-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 3.5rem;
+  padding: 0.4375rem var(--market-pad);
+}
+.market-card-head h3 button {
+  font-weight: 600;
+  text-align: start;
+  outline: none;
+  cursor: pointer;
+}
+.market-card-head h3 button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--portal-radius-sheet-card, var(--radius-lg));
+}
+.market-card-head:hover {
+  border-radius: var(--portal-radius-sheet-card, var(--radius-lg));
+  background: var(--chrome-action-hover);
+}
+.market-info {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  color: var(--ui-text-secondary);
+}
+.market-info svg,
+.market-caret {
+  width: 1rem;
+  height: 1rem;
+}
+.market-card-value {
+  display: grid;
+  flex: 1;
+  color: var(--ui-text-secondary);
+  text-align: end;
+}
+.market-caret {
+  flex-shrink: 0;
+  margin-inline-start: 0.5rem;
+  transition: transform var(--portal-motion-fast, 120ms);
+}
+.market-card[data-open] .market-caret {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .market-caret {
+    transition: none;
+  }
+}
+.market-card-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+  padding: 0 var(--market-pad) 1.0625rem;
+}
+.market-card-body[hidden] {
+  display: none;
+}
+.market-card-body p,
+.market-card-body li > span:not(.market-chip, .market-plugin, .market-type) {
+  color: var(--ui-text-secondary);
+}
+.market-card-body h4 {
+  font-weight: 600;
+}
+.market-card-body h4:not(:first-child) {
+  margin-top: 0.25rem;
+}
+.market-instructions {
+  white-space: pre-wrap;
+  user-select: text;
+}
+.market-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.market-chips > li {
+  max-width: 100%;
+}
+.market-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  min-height: 2rem;
+  padding: 0.25rem 0.875rem;
+  border-radius: var(--portal-radius-surface, var(--radius-sm));
+  background: var(--portal-surface-control-hover, var(--ui-bg-tertiary));
+  font-weight: 600;
+  text-align: start;
+}
+button.market-chip:not(.market-more) {
+  cursor: default;
+}
+.market-more {
+  color: var(--ui-text-secondary);
+}
+.market-chip[data-elevated] {
+  box-shadow: inset 0 0 0 1px var(--ui-text-tertiary);
+}
+.market-chip svg,
+.market-legend svg,
+.market-notice svg {
+  flex-shrink: 0;
+  width: 1rem;
+  height: 1rem;
+}
+.market-legend {
+  display: flex;
+  gap: 0.375rem;
+}
+.market-rows {
+  display: grid;
+  gap: 0.375rem;
+}
+.market-rows > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.5rem;
+}
+.market-rows > li:not(:has(> .market-plugin)) + li {
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
+}
+.market-rows > li > :is(p, .market-server, .market-plugin) {
+  flex-basis: 100%;
+}
+.market-rows strong,
+.app-pack strong {
+  font-weight: 600;
+}
+.market-server {
+  min-width: 0;
+  color: var(--ui-text-secondary);
+  user-select: text;
+}
+.market-server code {
+  color: var(--ui-text-primary);
+}
+.market-type {
+  padding: 0.125rem 0.4375rem;
+  border-radius: var(--portal-radius-card, var(--radius-sm));
+  background: var(--portal-surface-control, var(--ui-bg-tertiary));
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-meta-size, 0.75rem);
+}
+.market-plugin {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+}
+.market-rows .market-plugin {
+  padding: 0.375rem;
+  border-radius: var(--portal-radius-surface, var(--radius-sm));
+  background: var(--portal-surface-control, var(--ui-bg-tertiary));
+}
+.market-plugin-name {
+  min-width: 0;
+  font-weight: 600;
+  text-align: start;
+}
+button.market-plugin-name {
+  cursor: default;
+}
+.market-plugin-logo {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--portal-radius-surface, var(--radius-sm));
+  background: var(--portal-surface-control-hover, var(--ui-bg-tertiary));
+}
+.market-plugin-logo svg {
+  width: 1rem;
+  height: 1rem;
+}
+/* At most half the sheet. Only its notes scroll: the actions and what is pinned above them stay in view. */
+.market-footer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 0.75rem;
+  max-height: 50%;
+  padding-top: 1.25rem;
+}
+.market-footer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: var(--sheet-inset-right);
+  left: var(--sheet-inset-left);
+  border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
+}
+.market-footer > * {
+  flex-shrink: 0;
+}
+.market-notes {
+  display: grid;
+  flex: 0 1 auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.market-notes:empty {
+  display: none;
+}
+/* What a further copy brings, in its name dialog. The buttons below stay in view. */
+.market-new-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  max-height: 40dvh;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.market-required {
+  display: grid;
+  gap: 0.375rem;
+}
+.market-required h3 {
+  font-weight: 600;
+}
+.market-text > h3 > .market-quiet {
+  margin-inline-start: 0.375rem;
+  font-size: var(--portal-type-meta-size, 0.8125rem);
+}
+.market-quiet {
+  color: var(--ui-text-secondary);
+  font-weight: 500;
+}
+.market-model-key {
+  display: grid;
+  gap: 0.5rem;
+}
+.market-model-key > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.125rem 0.625rem;
+}
+.market-model-key label {
+  font-weight: 600;
+}
+.market-model-key > div > p {
+  grid-column: 2;
+}
+.market-notice {
+  display: flex;
+  gap: 0.625rem;
+  padding: 0.625rem 1rem;
+  border-radius: var(--portal-radius-sheet-card, var(--radius-lg));
+  background: var(--portal-surface-card, var(--ui-bg-quaternary));
+  color: var(--ui-text-secondary);
+}
+.market-notice svg {
+  margin-top: 0.15em;
+}
+.market-touch-note {
+  display: none;
+  color: var(--ui-text-secondary);
+}
+@media (hover: none) {
+  .market-touch-note {
+    display: block;
+  }
+}
+.market-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+/* The actions end the row, and the primary one is last when it wraps. */
+.market-actions {
+  justify-content: flex-end;
+}
+/* Agent settings and Start chat move to the next line together. */
+.market-main-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+.market-actions > .market-quiet,
+.market-another:not(:has(+ .market-quiet)) {
+  margin-inline-end: auto;
+}
+
+/* An added copy: what to set up, its routines, its update, or why it was removed. */
+.market-setup-list {
+  display: grid;
+  gap: 0.75rem;
+}
+.market-setup-card,
+.market-recall {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 1.25rem var(--market-pad);
+}
+.market-setup-card > div {
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+}
+.market-setup-card > div > :is(.app-pack-review, .app-pack-fold, .app-pack-details) {
+  justify-self: stretch;
+}
+.market-setup-card > div > .app-pack-actions {
+  margin-top: 0.5rem;
+}
+.market-setup-type {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--portal-radius-surface, var(--radius-sm));
+  background: var(--portal-surface-control-hover, var(--ui-bg-tertiary));
+  color: var(--ui-text-primary);
+}
+.market-setup-type svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+.market-setup-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-self: stretch;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+}
+.market-setup-title strong,
+.market-changes h4,
+.market-update strong,
+.market-recall strong {
+  min-width: 0;
+  color: var(--ui-text-primary);
+  font-weight: 600;
+}
+.market-setup-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+.market-setup-card p,
+.market-changes,
+.market-update,
+.market-recall {
+  color: var(--ui-text-secondary);
+}
+.market-update {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.875rem var(--market-pad);
+}
+.market-recall {
+  --market-pad: 1.125rem;
+  border-radius: var(--portal-radius-sheet-card, var(--radius-lg));
+  background: var(--portal-surface-danger, var(--ui-bg-quaternary));
+}
+.market-recall svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--ui-text-primary);
+}
+.market-recall > div {
+  display: grid;
+  gap: 0.25rem;
+}
+.market-versions {
+  margin: -0.25rem 1.375rem 1rem;
+}
+.market-changes {
+  padding: 0.625rem var(--market-pad);
+}
+.market-changes > section {
+  display: grid;
+  gap: 0.25rem;
+  padding-block: 0.75rem;
+}
+.market-changes > section + section {
+  border-top: 1px solid var(--portal-stroke-divider, var(--ui-stroke-secondary));
+}
+.market-changes li,
+.market-compare dd {
+  user-select: text;
+}
+.market-compare dt {
+  font-weight: 600;
+}
+.market-compare dd {
+  margin: 0 0 0.375rem;
+  white-space: pre-wrap;
+}
+[dir='rtl'] .market-arrow {
+  display: inline-block;
+  transform: scaleX(-1);
+}
+.market-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  color: var(--ui-text-primary);
+}
+
+@media (width <= 640px) {
+  .market-head {
+    gap: 0.875rem;
+    padding-block: calc(env(safe-area-inset-top, 0px) + 1.375rem) 1.25rem;
+  }
+  .market-identity [data-slot='sheet-title'] {
+    /* Clears Close. */
+    padding-right: 2.25rem;
+  }
+  .market-body {
+    gap: 0.75rem;
+  }
+  .market-card {
+    --market-pad: 1rem;
+  }
+  .market-text > h3,
+  .market-versions {
+    margin-inline: 1rem;
+  }
+}
+@media (width > 640px) {
+  .market-head > .market-avatar {
+    margin-inline-start: 2.1875rem;
+  }
+  .market-footer {
+    padding-bottom: 2.5rem;
+  }
+}
+/* A short window, or a zoomed one: the header gives its room to the text. */
+@media (height <= 600px) {
+  .market-head {
+    position: static;
+    padding-top: calc(env(safe-area-inset-top, 0px) + 1.375rem);
+  }
+  .market-scroll {
+    scroll-padding-top: 1rem;
+  }
+  .market-footer {
+    gap: 0.5rem;
+    padding-top: 0.75rem;
+    padding-bottom: var(--sheet-inset-bottom);
+  }
+}

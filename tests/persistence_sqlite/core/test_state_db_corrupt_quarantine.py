@@ -133,6 +133,32 @@ class TestQuarantinedHandleStopsTouchingTheFile:
         assert real_conn.getconfig(flag) is True
         db.close()
 
+    def test_close_retires_unclosed_when_checkpoint_cannot_be_disabled(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """The <3.12 half of the same hazard: with no setconfig the quarantine's
+        skipped PRAGMA still happens implicitly inside Connection.close(). The
+        lost-generation path retires the connection unclosed on such a runtime;
+        the quarantine branch must agree (#146297)."""
+        db, real_conn = _quarantined_db(tmp_path)
+        retired = []
+        monkeypatch.setattr(
+            "persistence.sqlite._holder._close_time_checkpoint_configurable", lambda: False
+        )
+        db._retire_connection = retired.append
+        recorder = _RecordingConn(real_conn)
+        db._conn = recorder
+        try:
+            with caplog.at_level("WARNING"):
+                db.close()
+            assert recorder.recorded == []  # no explicit PRAGMA...
+            assert retired == [recorder]  # ...and no implicit one either: pinned, not closed
+            assert db._conn is None
+            assert db._connection_pinned is True
+            assert real_conn.execute("SELECT 1").fetchone()[0] == 1  # retired open, never closed
+        finally:
+            real_conn.close()
+
     def test_reopen_after_close_refused_when_quarantined(self, tmp_path, monkeypatch):
         from unittest.mock import MagicMock
 
@@ -330,3 +356,47 @@ class TestVacuumAndMaintenanceRespectQuarantine:
             _clear_flag(db, flag_name)
             db._conn = real_conn
             db.close()
+
+
+def _intact_main_with_damaged_wal(tmp_path):
+    """Intact checkpointed main file, newer frames only in -wal, then the -wal rewritten through a
+    lossy UTF-8 round trip behind the handle's back, with no read in between (#146297 scenario B)."""
+    db = StoreHolder(tmp_path / "state.db")
+    create_session(db, "s1", "cli", model="test")
+    for i in range(50):
+        append_message(db, "s1", role="user", content=f"baseline {i} " + "x" * 400)
+    db._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    for i in range(150):
+        append_message(db, "s1", role="user", content=f"wal {i} " + "y" * 400 + " \u2713")
+    wal = tmp_path / "state.db-wal"
+    lossy = wal.read_text(encoding="utf-8-sig", errors="ignore")
+    wal.write_text(lossy, encoding="utf-8")
+    return db
+
+
+def _main_file_quick_check(tmp_path):
+    copy = tmp_path / "copy"
+    copy.mkdir(exist_ok=True)
+    (copy / "state.db").write_bytes((tmp_path / "state.db").read_bytes())
+    conn = sqlite3.connect(copy / "state.db")
+    try:
+        return conn.execute("PRAGMA quick_check").fetchone()[0]
+    except sqlite3.DatabaseError as exc:
+        return str(exc)
+    finally:
+        conn.close()
+
+
+class TestUnobservedDamagedWalNeverCheckpointed:
+    def test_periodic_checkpoint_skips_a_damaged_wal(self, tmp_path):
+        db = _intact_main_with_damaged_wal(tmp_path)
+        try:
+            db._try_wal_checkpoint()
+            assert _main_file_quick_check(tmp_path) == "ok"
+        finally:
+            db.close()
+
+    def test_close_checkpoints_neither_explicitly_nor_implicitly(self, tmp_path):
+        db = _intact_main_with_damaged_wal(tmp_path)
+        db.close()
+        assert _main_file_quick_check(tmp_path) == "ok"

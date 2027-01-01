@@ -73,9 +73,14 @@ class TestProviderPrecedence:
         _login(monkeypatch, "anthropic")
         _config(monkeypatch, {})
 
+        from types import SimpleNamespace
+
         class _Pool:
             def has_credentials(self):
                 return True
+
+            def entries(self):
+                return [SimpleNamespace(last_status="ok")]
 
         monkeypatch.setattr("agent.credential_pool.load_pool", lambda name: _Pool())
         assert resolve_provider("auto") == "openrouter"

@@ -13,6 +13,7 @@ import shutil
 import sys
 
 from agent.i18n import t
+from hermes_cli.stdio import tolerate_lost_stdout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
 from pathlib import Path
@@ -179,10 +180,12 @@ def _save_on_older_gateway(connection, session_id, fmt, filename, redact):
           else t("cli.session.save_failed", error="the gateway returned no file"))
 
 
-def _write_save(session_id, fmt, filename, render):
+def _write_save(session_id, fmt, filename, render, overwrite=False):
     """Write a ``/save`` export on this machine: ``filename`` as typed (relative to the cwd), else
-    ``sessions/saved/hermes_conversation_<ts>.<fmt>`` under this CLI's home."""
+    ``sessions/saved/hermes_conversation_<ts>.<fmt>`` under this CLI's home. An existing file is
+    kept and the export lands beside it as ``<stem>-N`` unless ``overwrite`` was given."""
     from cli import datetime
+    from hermes_cli.session_export import write_new_file
     saved_dir = get_hermes_home() / "sessions" / "saved"
     try:
         saved_dir.mkdir(parents=True, exist_ok=True)
@@ -199,10 +202,13 @@ def _write_save(session_id, fmt, filename, render):
 
     try:
         content = render()
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(content)
+        if overwrite:
+            path.write_text(content, encoding="utf-8")
+        target = path if overwrite else write_new_file(path, content)
         label = {"json": "JSON", "md": t("cli.session.format_markdown"), "html": "HTML"}[fmt]
-        print(t("cli.session.save_ok", path=path, label=label))
+        print(t("cli.session.save_ok", path=target, label=label))
+        if target != path:
+            print(f"       {t('cli.session.save_kept_existing', name=path.name)}")
         if session_id:
             print(f"       {t('cli.session.save_resume_hint', session_id=session_id)}")
     except Exception as e:  # health: allow BLE001 -- /save's user boundary (main's, moved here): any render/write failure is printed
@@ -213,13 +219,20 @@ class CLISessionMixin:
     """Session lifecycle for the interactive CLI: new/resume/save, undo/retry rewinds, yolo
     persistence, manual compression, and exit summary."""
 
-    def _restore_session_cwd(self, session_meta: dict, *, quiet: bool = False) -> None:
+    # Set by CLIInitMixin before the compact startup line is rendered.
+    api_key: Any
+    base_url: str | None
+    _provider_source: str | None
+
+    def _restore_session_cwd(self, session_meta: dict, *, quiet: bool = False, mid_chat: bool = False) -> None:
         """Relaunch a resumed session in the directory it was started from.
 
         Idempotent; called from every resume path. Both ``os.chdir()`` and ``TERMINAL_CWD``
         are retargeted so the process and the terminal/code-exec tools agree (the local
         terminal backend snapshots cwd on first use, after this). No-op when no cwd was
         recorded, the directory is gone (dim warning, never a crash), or we're already there.
+        *mid_chat* (``/resume``): ``-w`` neither moves the process nor records its worktree, so "already there"
+        says nothing about where the terminal points; take the folder the gateway runs this chat in.
         """
         recorded = (session_meta or {}).get("cwd")
         if not recorded:
@@ -230,22 +243,31 @@ class CLISessionMixin:
         except OSError:
             current = None
         if current and os.path.realpath(recorded) == os.path.realpath(current):
+            if mid_chat:
+                from hermes_cli.gateway_tools_notify import gateway_store
+                from hermes_cli.terminal_env import local_backend_active, claim_session_cwd
+                store = gateway_store(self)
+                runs_in = ((store.current or {}).get("info") or {}).get("cwd") if store is not None else None
+                # A remote backend's TERMINAL_CWD is a folder on that host.
+                if runs_in and local_backend_active() and os.path.isdir(runs_in):
+                    claim_session_cwd(runs_in)
             return
         if not os.path.isdir(recorded):
             msg = t("cli.session.cwd_gone", recorded=recorded, current=current or ".")
         else:
             try:
                 os.chdir(recorded)
-                os.environ["TERMINAL_CWD"] = recorded
+                from hermes_cli.terminal_env import claim_session_cwd
+                claim_session_cwd(recorded)
                 msg = t("cli.session.cwd_restored", path=recorded)
             except OSError as e:
                 msg = t("cli.session.cwd_enter_failed", path=recorded, error=e)
         _dim_notice(self, msg, quiet)
 
     def _restore_session_yolo(self, session_meta: dict, *, quiet: bool = False) -> None:
-        """Re-arm the session row's persisted /yolo on every resume path (``tools.approval_yolo``)."""
+        """Re-arm the session row's persisted /yolo on every resume path (``approval.yolo``)."""
         from persistence.conversation.sessions import session_yolo_enabled
-        from tools.approval_yolo import restore_session_yolo
+        from approval.yolo import restore_session_yolo
         if restore_session_yolo(self.session_id or "default", session_yolo_enabled((session_meta or {}).get("model_config"))):
             _dim_notice(self, t("cli.session.yolo_restored"), quiet)
 
@@ -287,10 +309,14 @@ class CLISessionMixin:
                                          disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
             tool_status = t("cli.session.status_tools_count", count=len(tools) if tools else 0)
 
-        model_short = self.model.split("/")[-1] if "/" in self.model else self.model
+        from hermes_cli.cli_info_mixin import startup_info
+        info = startup_info(self)
+        model_short = (info.get("model") or self.model).split("/")[-1]
         if len(model_short) > 30:
             model_short = model_short[:27] + "..."
         api_indicator = "[green bold]●[/]" if self.api_key else "[red bold]●[/]"
+        if not self.api_key and self.base_url and self._provider_source is None:
+            api_indicator = "[dim]○[/]"
         try:
             from hermes_cli.skin_engine import get_active_skin
             skin = get_active_skin()
@@ -303,8 +329,10 @@ class CLISessionMixin:
         toolsets_info = ""
         if self.enabled_toolsets and "all" not in self.enabled_toolsets:
             toolsets_info = f"{sep}[{label_color}]{_escape(t('cli.session.status_toolsets', toolsets=', '.join(self.enabled_toolsets)))}[/]"
-        provider_info = f"{sep}[dim]{_escape(t('cli.session.status_provider', provider=self.provider))}[/]"
-        if self._provider_source:
+        local_provider = getattr(self, "provider", None)
+        provider = info.get("provider") or local_provider
+        provider_info = f"{sep}[dim]{_escape(t('cli.session.status_provider', provider=provider))}[/]"
+        if self._provider_source and provider == local_provider:
             provider_info += f"{sep}[dim]{_escape(t('cli.session.status_auth', source=self._provider_source))}[/]"
         self._console_print(
             f"  {api_indicator} [{accent_color}]{model_short}[/]{sep}"
@@ -312,7 +340,7 @@ class CLISessionMixin:
 
     def _show_session_status(self):
         """Show gateway-style status for the current CLI session."""
-        from hermes_cli.status_report import build_status_fields, status_lines
+        from hermes_cli.status_report import build_status_fields, status_lines, status_sections
         session_meta = {}
         if self._session_db:
             with contextlib.suppress(Exception):
@@ -339,8 +367,8 @@ class CLISessionMixin:
 
         approval_label = None
         try:
-            from tools.approval import is_approval_bypass_active_for_session
-            from tools.approval_context import _get_approval_mode
+            from approval.gate import is_approval_bypass_active_for_session
+            from approval.context import _get_approval_mode
             approval_label = _get_approval_mode()
             if is_approval_bypass_active_for_session(getattr(self, "session_key", "") or ""):
                 approval_label += t("cli.session.yolo_bypass_suffix")
@@ -370,6 +398,7 @@ class CLISessionMixin:
             if value:
                 lines.append(t("cli.shared.label_value", label=label, value=value))
         lines.extend(status_lines(fields, "created", "last_activity", "tokens", "agent_running"))
+        lines.extend(status_sections(fields["provider"]))
         self._console_print("\n".join(lines), highlight=False, markup=False)
 
     def _list_recent_sessions(self, limit: int = 10) -> list[dict[str, Any]]:
@@ -423,6 +452,7 @@ class CLISessionMixin:
     def show_history(self):
         """Display conversation history."""
         from cli import _cli_visible_print
+        from hermes_cli.cli_agent_setup_mixin import _user_row_text
         if not self.conversation_history:
             if not self._show_recent_sessions(reason="history"):
                 _cli_visible_print(t("cli.session.history_empty"))
@@ -465,10 +495,12 @@ class CLISessionMixin:
                 continue
             if role not in {"user", "assistant"}:
                 continue
+            content = _user_row_text(msg) if role == "user" else msg.get("content")
+            if role == "user" and content is None:
+                continue  # a row only the model reads
             flush_tool_summary()
             visible_index += 1
 
-            content = msg.get("content")
             content_text = "" if content is None else str(content)
             preview = content_text[:preview_limit]
             suffix = "..." if len(content_text) > preview_limit else ""
@@ -565,6 +597,9 @@ class CLISessionMixin:
         old_session_id = self.session_id
         _boundary_snapshot = None
         if self.agent:
+            # The user ended this chat: its prepared summary must not be saved for it at the boundary below.
+            from agent.compaction.modes.prepared import forget_for_agent
+            forget_for_agent(getattr(self, "agent", None))
             if self.conversation_history:
                 # Context-engine boundary now; provider extraction is queued below (after
                 # rotation) so /new never blocks on the LLM-bound call.
@@ -594,11 +629,11 @@ class CLISessionMixin:
         self.session_start = datetime.now()
         # The gateway's new session; getattr: tests drive new_session unbound (main's mint then).
         self.session_id = getattr(self, "_new_session_id", lambda now: new_session_id(now))(self.session_start)
-        # getattr: tests drive new_session unbound against a SimpleNamespace stand-in.
-        getattr(self, "_write_terminal_breadcrumb", lambda: None)()
         self.conversation_history = []
         self._pending_title = None
         self._resumed = False
+        # getattr: tests drive new_session unbound against a SimpleNamespace stand-in.
+        getattr(self, "_write_terminal_breadcrumb", lambda: None)()
         # An explicit -m/--model was for the previous session only.
         self._explicit_model_override = False
         # Session-scoped overrides (/model --session, /fast, one-turn restores) don't carry over.
@@ -639,6 +674,8 @@ class CLISessionMixin:
                     self.agent._session_db_created = True
                 if title:
                     title = _apply_new_session_title(self, title)
+                    if title:
+                        getattr(self, "_sync_program_resume", lambda: None)()
             # Tell memory providers the session_id rotated (reset=True flushes per-session
             # state) BEFORE the plugin on_session_reset hook. With old history, end-of-session
             # extraction and this switch are queued as ONE task on the serialized worker —
@@ -699,12 +736,10 @@ class CLISessionMixin:
         redaction pass before writing.
         """
         from hermes_cli.session_export import (
-            SAVE_USAGE, load_save_snapshot, normalize_save_format, render_session_for_save)
+            SAVE_USAGE, load_save_snapshot, normalize_save_format, render_session_for_save, split_save_args)
 
-        parts = cmd.split()[1:]
-        redact = bool(parts) and parts[-1].lower() in ("redact", "--redact")
-        if redact:
-            parts = parts[:-1]
+        parts, flags = split_save_args(cmd.split()[1:])
+        redact, overwrite = "redact" in flags, "overwrite" in flags
         if not parts:
             print(SAVE_USAGE)
             return
@@ -723,7 +758,7 @@ class CLISessionMixin:
                 return
             content = _export_on_gateway(store.connection, self.session_id, fmt, filename, redact)
             if content is not None:
-                _write_save(self.session_id, fmt, filename, lambda: content)
+                _write_save(self.session_id, fmt, filename, lambda: content, overwrite)
             return
 
         # Prefer the durable DB row (metadata + tool calls); fall back to in-memory history.
@@ -751,15 +786,21 @@ class CLISessionMixin:
             from hermes_cli.session_export_md import redact_session_data
 
             session_data = redact_session_data(session_data)
-        _write_save(self.session_id, fmt, filename, lambda: render_session_for_save(session_data, fmt))
+        _write_save(self.session_id, fmt, filename, lambda: render_session_for_save(session_data, fmt), overwrite)
 
     def _publish_truncated_history(self, truncated: list, *, invalidate_prompt: bool) -> None:
         """Install a rewound history and mirror it onto the agent (flush index reset so the
         next turn re-flushes from the truncated head)."""
         self.conversation_history = truncated
+        if self.session_id:  # the removed turn may hold the result an "unchanged" stub points at
+            from agent.tool_guardrails import _reset_read_dedup_caches
+            _reset_read_dedup_caches(self.session_id, session_id=self.session_id)
         agent = self.agent
         if agent is None:
             return
+        # The agent keeps the session: a prepared summary of cut messages must not block a fresh one.
+        from agent.compaction.modes.prepared import revalidate_for_agent
+        revalidate_for_agent(agent)
         if invalidate_prompt and hasattr(agent, "_invalidate_system_prompt"):
             with contextlib.suppress(Exception):
                 agent._invalidate_system_prompt()
@@ -909,6 +950,10 @@ class CLISessionMixin:
             from hermes_cli.terminal_breadcrumbs import write_breadcrumb
 
             write_breadcrumb(self.session_id)
+        sync_resume = getattr(self, "_sync_program_resume", None)
+        if callable(sync_resume):
+            with contextlib.suppress(Exception):
+                sync_resume()
 
     def _title_session_id(self) -> str:
         """The row holding this conversation's title: its compression tip. A gateway-backed CLI keeps
@@ -921,10 +966,10 @@ class CLISessionMixin:
         return db.get_compression_tip(session_id) or session_id
 
     def _is_session_yolo_active(self) -> bool:
-        """Whether YOLO bypass is on for this session: reads ``tools.approval._session_yolo``
+        """Whether YOLO bypass is on for this session: reads ``approval.gate._session_yolo``
         (not a stale env var) and honors the frozen process-start ``--yolo`` flag."""
         try:
-            from tools.approval import _YOLO_MODE_FROZEN, is_session_yolo_enabled
+            from approval.gate import _YOLO_MODE_FROZEN, is_session_yolo_enabled
         except Exception:
             return False
         if _YOLO_MODE_FROZEN:
@@ -933,18 +978,18 @@ class CLISessionMixin:
         # swallow exceptions but would lose every field after the failure.
         return is_session_yolo_enabled(getattr(self, "session_id", None) or "default")
 
-    def _toggle_yolo(self):
-        """Toggle per-session YOLO mode (skip dangerous-command approvals).
+    def _toggle_yolo(self, enabled=None):
+        """Toggle (or set, with *enabled*) per-session YOLO mode (skip dangerous-command approvals).
 
         Mirrors the gateway/TUI ``/yolo`` handlers. Deliberately does NOT touch
-        ``HERMES_YOLO_MODE``: that env var is frozen into ``tools.approval._YOLO_MODE_FROZEN``
+        ``HERMES_YOLO_MODE``: that env var is frozen into ``approval.gate._YOLO_MODE_FROZEN``
         at import (so prompt-injected skills can't flip the bypass), making a later set a
         silent no-op. ``run_conversation`` binds ``self.session_id`` as the active approval
         key, so the bypass applies to the very next dangerous command.
         """
         from cli import _cprint
         from hermes_cli.colors import Colors as _Colors
-        from tools.approval import _YOLO_MODE_FROZEN
+        from approval.gate import _YOLO_MODE_FROZEN
 
         # A frozen process-level bypass short-circuits the approval gate ahead of the session
         # check — toggling "OFF" would be a false safety claim. Say so instead.
@@ -953,12 +998,12 @@ class CLISessionMixin:
             _cprint(f"  {t('cli.session.yolo_locked', state=state)}")
             return
 
-        from tools.approval_yolo import toggle_session_yolo
+        from approval.yolo import toggle_session_yolo
         session_key = self.session_id or "default"
         db = getattr(self, "_session_db", None)  # getattr: tests call this unbound against a stand-in
         # The row is created lazily on the first turn; until then with_session_yolo records the toggle.
         persist = (lambda on: db.set_session_yolo(session_key, on)) if db and session_key != "default" else None
-        if toggle_session_yolo(session_key, persist=persist):
+        if toggle_session_yolo(session_key, enabled, persist=persist):
             state = f"{_Colors.BOLD}{_Colors.GREEN}{t('cli.shared.label_on_upper')}{_Colors.RESET}"
             _cprint(f"  {t('cli.session.yolo_on', state=state)}")
         else:
@@ -976,8 +1021,8 @@ class CLISessionMixin:
         No ``compression_enabled`` gate: that flag disables *automatic* compaction only, and
         the context-overflow error path directs users here when it is off.
         """
-        from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.conversation_compression_manual import (
+        from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+        from agent.compaction.modes.manual import (
             AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args, render_compress_result)
 
         if len(self.conversation_history or ()) < MIN_MESSAGES:
@@ -1018,7 +1063,7 @@ class CLISessionMixin:
                 # generation point at the live continuation, not the ended parent.
                 agent_sid = getattr(self.agent, "session_id", None)
                 if agent_sid and agent_sid != self.session_id:
-                    from tools.approval_yolo import transfer_session_yolo
+                    from approval.yolo import transfer_session_yolo
                     transfer_session_yolo(self.session_id, agent_sid)
                     self.session_id = self.agent.session_id
                     self._write_terminal_breadcrumb()
@@ -1026,7 +1071,7 @@ class CLISessionMixin:
                     # Persist the new handoff from offset 0 so resume can recover it after exit.
                     self.agent._flush_messages_to_session_db(self.conversation_history, None)
                 finalize_context_engine_compression_notification(self.agent, committed=True)
-                summary = result.summary
+                summary = result.summary or {}
                 if summary.get("aborted") or summary.get("fallback_used") or summary.get("refused_would_grow"):
                     icon = "⚠️"
                 else:
@@ -1072,7 +1117,7 @@ class CLISessionMixin:
                 from hermes_cli._subprocess_compat import windows_hide_flags
 
                 if os.name == "nt":
-                    argv = ["cmd", "/c", "cls"]  # `cls` is a cmd builtin, not an exe
+                    argv = ["cmd", "/c", "cls"]  # windows-footgun: ok — a cmd builtin; the OS searches System32 before PATH
                 else:
                     clear_bin = shutil.which("clear")
                     argv = [clear_bin] if clear_bin else []
@@ -1165,6 +1210,7 @@ class CLISessionMixin:
         except (Exception, KeyboardInterrupt) as e:
             logger.debug("Could not persist active CLI session before close: %s", e)
 
+    @tolerate_lost_stdout
     def _print_exit_summary(self, clear_screen: bool = True):
         """Print session resume info on exit. ``clear_screen`` (interactive TUI teardown)
         wipes screen + scrollback first; single-query mode passes False to keep the answer.
@@ -1215,21 +1261,32 @@ class CLISessionMixin:
             with contextlib.suppress(Exception):
                 session_title = self._session_db.get_session_title(self._title_session_id())
 
-        print(t("cli.session.exit_resume_hint"))
-        # Session IDs are profile-constrained: non-default profiles need `-p <profile>` in
-        # the hint ("default"/"custom" use the standard HERMES_HOME).
-        try:
-            from hermes_cli.profiles import get_active_profile_name
-            _active_profile = get_active_profile_name()
-        except Exception:
-            _active_profile = "default"
-        profile_flag = "" if _active_profile in ("default", "custom") else f" -p {_active_profile}"
-        print(f"  hermes --resume {self.session_id}{profile_flag}")
-        if session_title:
-            print(f"  hermes -c \"{session_title}\"{profile_flag}")
+        _print_resume_hint(self, session_title)
         print()
         print(t("cli.session.exit_label_session", session_id=self.session_id))
         if session_title:
             print(t("cli.session.exit_label_title", title=session_title))
         print(t("cli.session.exit_label_duration", duration=duration_str))
         print(t("cli.session.exit_label_messages", count=msg_count, user=user_msgs, tool_calls=tool_calls))
+
+
+def _print_resume_hint(cli, session_title):
+    """How to resume this session, unless one of its replies never reached the store: then
+    resuming would not bring it back, and saying so replaces the command."""
+    sid, cause = getattr(cli, "_unsaved_reply", None) or (None, None)
+    if cause and sid == cli.session_id:
+        from storage_user_copy import unsaved_exit_notice
+        print(unsaved_exit_notice(cause))
+        return
+    print(t("cli.session.exit_resume_hint"))
+    # Session IDs are profile-constrained: non-default profiles need `-p <profile>` in
+    # the hint ("default"/"custom" use the standard HERMES_HOME).
+    try:
+        from hermes_cli.profiles import get_active_profile_name
+        _active_profile = get_active_profile_name()
+    except Exception:  # health: allow BLE001 -- moved from _print_exit_summary: the epilogue never fails on it
+        _active_profile = "default"
+    profile_flag = "" if _active_profile in ("default", "custom") else f" -p {_active_profile}"
+    print(f"  hermes --resume {cli.session_id}{profile_flag}")
+    if session_title:
+        print(f"  hermes -c \"{session_title}\"{profile_flag}")

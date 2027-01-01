@@ -1055,11 +1055,12 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         if outcome == "unknown":
             # Our own lost turn: the same refusal whether session.info or this completion woke us.
             raise GatewayClientError(self._unknown_recovery(session_id, admission_id))
-        if outcome == "failed":
+        limit = terminal.get("stop_reason") if outcome in {"completed", "failed"} else None
+        if outcome == "failed" and limit is None:
             raise _turn_failed(terminal)
         from acp_adapter.gateway_session_meta import turn_usage
         # The turn's last ``session.usage`` precedes its ``message.complete`` on the stream.
-        return PromptResponse(stop_reason="cancelled" if outcome == "cancelled" else "end_turn",
+        return PromptResponse(stop_reason=limit or ("cancelled" if outcome == "cancelled" else "end_turn"),
                               usage=turn_usage(self._usage.get(session_id)))
 
     async def _admission_from_receipt(self, client, held_id, session_id, receipt):

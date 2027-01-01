@@ -129,6 +129,13 @@ uses the full description.
 Writes go only to the first location. Use `services.profile_home` to reopen legacy files
 in the serving profile. New plugin files belong in `services.data_dir`.
 
+`services.shared_data_dir` is one folder for your plugin across every profile of the install,
+`<install root>/shared-plugin-data/<plugin id>`. Use it only for data that must be the same everywhere,
+such as one install-wide key. Create it before writing, and lock or atomically replace files, because
+several profiles can write at once. Hermes raises `PermissionError` unless the plugin is bundled or
+installed from the catalog at tier verified or official and at the reviewed commit. `ModelServices` has no
+shared folder.
+
 ## Work in the serving profile
 
 Keep the `Services` object passed to your plugin. `services.profile` identifies its profile.
@@ -138,6 +145,7 @@ describes the parent process even when your code runs in a plugin host.
 | Task | Where to start | Boundary |
 | --- | --- | --- |
 | Read conversation history | `services.sessions` | List, search and read messages in this profile. Deletion refuses busy sessions. |
+| Keep a transcript per notification | `services.sessions.record_delivery(text, title=...)` | For a bundled plugin, or a verified or official catalog install, that registered a platform. Needs a running gateway; without one it raises and saves nothing. |
 | Post progress | `ctx.session.post(text)` | Keep the receipt to edit that message in the same chat. Check `ok` before editing. |
 | Ask for a choice | `ctx.ask_choice(title, choices)` in a slash command | Cancellation or an unavailable picker returns `None`. For local commands use `CliUI`. |
 | Ask for approval during a tool call | `ctx.request_approval(action, reason, rule_key=...)` on the `register(ctx)` context | `True` only when a person allowed it. See [Ask for approval while a tool runs](./index.md#ask-for-approval-while-a-tool-runs). |
@@ -226,6 +234,50 @@ sends `Outbound` messages and returns a `Receipt`. Its `connect` method receives
 if the listener stops unexpectedly. Import the records from `hermes_sdk.platform`.
 Set `cards=True` only if the transport renders `ApprovalCard` and `ClarifyCard` payloads.
 
+To receive webhooks, let Hermes open the port instead of binding one in `connect`. This also works for
+every profile of a gateway that serves several:
+
+```python
+from hermes_sdk.platform import Platform, PlatformTraits, RouteResponse, WebhookSpec
+
+class Transport:  # plus connect, disconnect, send and get_chat_info
+    async def webhook(self, request):
+        if not self.signature_is_valid(request.headers.get("x-signature", ""), request.body):
+            return RouteResponse(401, "Invalid signature")
+        await self.dispatch(self.parse(request.body))
+        return RouteResponse(200, "ok")
+
+plugin.platform(Platform(
+    name="courier", label="Courier", available=available, create=create,
+    binds_port=lambda settings: settings.extra.get("mode") == "webhook",
+    traits=PlatformTraits(
+        listen_port=("webhook_port", 8765),
+        webhook=WebhookSpec(host_key="webhook_host", path_key="webhook_path", default_path="/courier/webhook"),
+    ),
+))
+```
+
+Hermes accepts POST requests only, limits the body size and answers 503 when `webhook` takes longer than 30
+seconds. **It does not check who sent a request.** Verify the signature or token over `request.body` before
+you trust anything in it, and compare secrets with `hmac.compare_digest`. Leave out `binds_port` if the
+platform always uses webhooks. The user sets the host, port and path in the platform's `extra` settings;
+return them from `seed` to also accept environment variables. The default profile listens on that port.
+Another profile's address is `/p/<profile>/courier/webhook` on the default profile's API server or webhook
+listener. Only bundled plugins and official or verified catalog plugins at the reviewed version may declare
+a webhook.
+
+On the platform's own port, `request.body` holds the bytes as they were sent. If `content-encoding` says the
+body is compressed, verify the signature first, then decompress it with a size limit of your own. The shared
+listener may decompress a body before Hermes can pass it on, so another profile's webhook answers 415 to any
+`Content-Encoding` other than `identity`. Set the service to send uncompressed requests there.
+
+`max_body_bytes` can be up to 16 MiB on the platform's own port or a shared webhook listener. A shared API
+server refuses requests that declare more than 10,000,000 bytes, whatever `max_body_bytes` says.
+
+A service may resend a request after a 503 or a timeout, so deduplicate by the provider's message ID. Await
+`dispatch` before you answer 2xx: it hands the message to the gateway without waiting for the agent's turn. If
+the connection closes after a 2xx but before `dispatch`, the message is lost and the service does not resend it.
+
 For Telegram, pair `button_data(prefix, value)` with `@plugin.button(prefix)`.
 `@plugin.http_route(method, path)` mounts under `/plugins/<id>` on the API server.
 The host checks access before calling either handler. Use `services.media.save_inbound`
@@ -263,6 +315,9 @@ takes a synchronous receiver. Return `True` to request another chunk.
 
 `services.inventory()` lists registered plugins and tools for this profile.
 `ctx.session.cron` identifies the current cron execution, or returns `None` outside one.
+`ctx.session.viewers` lists the clients showing this session. `ctx.session.active_clients` lists every client
+connected to the gateway, across profiles, to tell whether the user is active anywhere. It requires a bundled,
+verified or official plugin and raises `PermissionError` for any other.
 A missing or non-mapping legacy `plugins.<id>` entry allows defaults.
 
 Use `hermes_sdk.context` for turn snapshots and compaction events, and

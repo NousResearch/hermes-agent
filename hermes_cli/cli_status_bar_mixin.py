@@ -1071,8 +1071,8 @@ class CLIStatusBarMixin:
 
         Fields: model, context_detail, context_pct, cache_hit, cache_state, latency, tps, compressions,
         bg_tasks, bg_processes, bg_subagents, goal, git_branch (opt-in only), duration,
-        prompt_elapsed, idle_since, focus, yolo, stash, battery, title, total_tokens
-        (opt-in only). Order is fixed; the config controls visibility only.
+        prompt_elapsed, idle_since, focus, yolo, stash, battery, title, tokens (opt-in only:
+        ``↑ prompt ↓ output``), total_tokens (opt-in only). Order is fixed; the config controls visibility only.
         """
         from cli import CLI_CONFIG
         if hasattr(self, "_status_bar_field_set_cache"):
@@ -1153,13 +1153,6 @@ class CLIStatusBarMixin:
                     label = snapshot.get(key) or ""
                     if label:
                         add(name, _DIM, f"{glyph} {label}")
-                # Session token totals: ↑ input sent to the model, ↓ output it
-                # produced — the same convention as the live spinner's "↓ 1.2k tok".
-                tok_in = snapshot.get("session_input_tokens", 0) or 0
-                tok_out = snapshot.get("session_output_tokens", 0) or 0
-                if (tok_in or tok_out) and _ok("tokens"):
-                    add("tokens", _DIM,
-                        f"↑{format_token_count_compact(tok_in)} ↓{format_token_count_compact(tok_out)}")
             add_count("compressions", "compressions", "🗜️", self._compression_count_style)
             add_count("bg_tasks", "active_background_tasks", "▶")
             add_count("bg_processes", "active_background_processes", "⚙")
@@ -1181,6 +1174,13 @@ class CLIStatusBarMixin:
         if yolo_active:
             add("yolo", "class:status-bar-yolo", t("cli.status_bar.yolo_badge"))
         if wide:
+            # Opt-in tail, in trim order (the right end is dropped first, so these can never push out
+            # focus/yolo/goal/bg badges). Session tokens: ↑ whole prompt sent to the model (input +
+            # cache reads/writes, same as the TUI), ↓ output it produced — as the live spinner's "↓ 1.2k tok".
+            tok_in = snapshot.get("session_prompt_tokens", 0) or 0
+            tok_out = snapshot.get("session_output_tokens", 0) or 0
+            if (tok_in or tok_out) and field_set is not None and "tokens" in field_set:
+                segs.append([(_DIM, f"↑ {format_token_count_compact(tok_in)} ↓ {format_token_count_compact(tok_out)}")])
             # Session token total (Σ) — opt-in only via an explicit fields list.
             total_tokens = snapshot.get("session_total_tokens", 0)
             if total_tokens and field_set is not None and "total_tokens" in field_set:

@@ -922,8 +922,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # context_detail, context_pct, cache_hit, latency, tps, compressions, bg_tasks,
         # bg_processes, bg_subagents, goal, git_branch (⎇ current branch, opt-in only), duration,
         # prompt_elapsed, idle_since, focus, yolo,
-        # stash, battery, title, total_tokens (session Σ, opt-in only). Narrow terminals still drop
-        # context_detail/prompt_elapsed/idle_since.
+        # stash, battery, title, tokens (session ↑ prompt sent / ↓ output, opt-in only),
+        # total_tokens (session Σ, opt-in only). tps shows ↓ (tokens/s produced). Narrow terminals
+        # still drop context_detail/prompt_elapsed/idle_since.
         "status_bar": {
             "fields": [],
         },

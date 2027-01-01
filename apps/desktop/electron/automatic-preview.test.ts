@@ -41,7 +41,9 @@ test('automatic thumbnail and stream reads stop before stat, including relative 
   const stat = vi.fn().mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }))
   const options = { automatic: true, baseDir: share, fs: { promises: { stat } } as unknown as typeof fs }
 
-  await expect(readFileDataUrlForIpc('chart.png', { ...options, mimeType: 'image/png' })).rejects.toMatchObject({
+  await expect(
+    readFileDataUrlForIpc('chart.png', { ...options, maxBytes: 1024, mimeType: 'image/png' })
+  ).rejects.toMatchObject({
     code: 'EACCES'
   })
   await expect(resolveReadableFileForIpc(`${share}\\clip.mp4`, options)).rejects.toMatchObject({ code: 'EACCES' })

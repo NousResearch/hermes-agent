@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { test, vi } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import {
   ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,
@@ -1576,6 +1576,109 @@ test('a path:line link opens the file, unless a file really has that name', asyn
     assert.equal(await open(literal), literal)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Runs `change` after every path check has passed and before the file is read.
+const fsChangingAfterChecks = (change: () => void) =>
+  ({
+    ...fs,
+    promises: {
+      ...fs.promises,
+      access: async (...args: Parameters<typeof fs.promises.access>) => {
+        await fs.promises.access(...args)
+        change()
+      }
+    }
+  }) as typeof fs
+
+test('readFileDataUrlForIpc refuses a file that grows past the cap after the check', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-data-url-grow-'))
+
+  try {
+    const image = path.join(tempDir, 'shot.png')
+    fs.writeFileSync(image, 'small')
+
+    await assert.rejects(
+      readFileDataUrlForIpc(image, {
+        fs: fsChangingAfterChecks(() => fs.appendFileSync(image, 'x'.repeat(64))),
+        maxBytes: 16,
+        mimeType: 'image/png',
+        purpose: 'File preview'
+      }),
+      /changed while opening/
+    )
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+// Windows can report different ids for a path and a handle, so the swap check is off there.
+test.skipIf(process.platform === 'win32')('readFileDataUrlForIpc refuses a file swapped in late', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-data-url-swap-'))
+
+  try {
+    const image = path.join(tempDir, 'shot.png')
+    const other = path.join(tempDir, '.env')
+    fs.writeFileSync(image, 'image')
+    fs.writeFileSync(other, 'KEY=tok-TEST')
+
+    await assert.rejects(
+      readFileDataUrlForIpc(image, {
+        fs: fsChangingAfterChecks(() => {
+          fs.rmSync(image)
+          fs.symlinkSync(other, image)
+        }),
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'File preview'
+      }),
+      /changed while opening/
+    )
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test.each([
+  ['grows', (file: string) => fs.appendFileSync(file, 'x'.repeat(64)), 'small'],
+  ['shrinks', (file: string) => fs.truncateSync(file, 2), 'sm']
+])('readFileDataUrlForIpc keeps to the opened size when the file %s before the read', async (_name, change, text) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-data-url-bound-'))
+  const image = path.join(tempDir, 'shot.png')
+  const open = fs.promises.open
+  let closed = false
+
+  // The open handle reports its size, then the file changes under it.
+  const spy = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+    const handle = await open(...args)
+    const stat = handle.stat.bind(handle)
+    const close = handle.close.bind(handle)
+
+    return Object.assign(handle, {
+      close: async () => {
+        closed = true
+        await close()
+      },
+      stat: async () => {
+        const opened = await stat()
+        change(image)
+
+        return opened
+      }
+    })
+  })
+
+  try {
+    fs.writeFileSync(image, 'small')
+
+    const url = await readFileDataUrlForIpc(image, { maxBytes: 16, mimeType: 'image/png', purpose: 'File preview' })
+
+    expect(Buffer.from(url.split(',')[1], 'base64').toString()).toBe(text)
+    expect(closed).toBe(true)
+  } finally {
+    spy.mockRestore()
+    fs.rmSync(tempDir, { recursive: true, force: true })
   }
 })
 

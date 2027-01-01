@@ -1185,14 +1185,34 @@ async function resolveNamedFileForIpc(filePath, options: IpcFileReadOptions) {
   }
 }
 
-async function readFileDataUrlForIpc(filePath, options: IpcFileReadOptions & { mimeType: string }): Promise<string> {
-  const { resolvedPath } = await resolveNamedFileForIpc(filePath, options)
-  const data = await (options.fs || fs).promises.readFile(resolvedPath)
+async function readFileDataUrlForIpc(
+  filePath,
+  options: IpcFileReadOptions & { maxBytes: number; mimeType: string }
+): Promise<string> {
+  const { handle, size } = await openFileForIpc(filePath, options)
 
-  return `data:${options.mimeType};base64,${data.toString('base64')}`
+  try {
+    // Bounded by the checked size: a file that grows after the check must not be read past the cap.
+    const data = Buffer.alloc(size)
+    let length = 0
+
+    while (length < size) {
+      const { bytesRead } = await handle.read(data, length, size - length, length)
+
+      if (bytesRead === 0) {
+        break
+      }
+
+      length += bytesRead
+    }
+
+    return `data:${options.mimeType};base64,${data.subarray(0, length).toString('base64')}`
+  } finally {
+    await handle.close()
+  }
 }
 
-/** `readFileDataUrlForIpc`'s checks, then the file itself, open for reading. The caller closes it. */
+/** Check a file the renderer named, then open that same file for reading. The caller closes it. */
 export async function openFileForIpc(filePath: string, options: IpcFileReadOptions & { maxBytes: number }) {
   const { resolvedPath, stat } = await resolveNamedFileForIpc(filePath, options)
   const handle = await fs.promises.open(resolvedPath, 'r')

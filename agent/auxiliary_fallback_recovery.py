@@ -188,6 +188,8 @@ def candidate_ladder(
     reason = None if stale else aux_errors.fallback_label(failure, rung_spent=bool(repairs))
     if reason is None and not stale:
         raise failure.error
+    if failure.verdict.error_context.get("gateway_budget"):
+        reason = "rate limit"  # it can be raised at any moment: the short hold, not the one for an unpaid account
     aux._quarantine_fallback_candidate(
         task, fb_label, fb_provider, failure.error, base_url=destination.base_url, tag=tag, reason=reason,
         model=failure.verdict.model or destination.model, credential=client_credential(client))

@@ -600,10 +600,10 @@ def recover_with_credential_pool(
         rotate_status = default_status if status_code is None or behind_auth else status_code
         kwargs = {
             "status_code": rotate_status,
-            "error_context": error_context,
-            "api_key_hint": api_key_hint,
+            "error_context": error_context, "api_key_hint": api_key_hint,
             **({"credential_id": credential_id} if credential_id else {}),
             **({"bench": True} if bench else {}),
+            **({"base_url": agent.base_url} if (error_context or {}).get("gateway_budget") else {}),
         }
         # Pass classified semantics, not just the status: a billing 403 and an edge-throttle 403
         # need opposite cooldowns.

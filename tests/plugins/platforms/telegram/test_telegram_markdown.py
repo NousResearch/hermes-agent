@@ -209,6 +209,8 @@ def test_rich_currency_escape_does_not_backtrack_on_tex_commands(adapter, markdo
         ("Already underway in [Long-Term Fix](Long-Term Fix).", "Already underway in Long\\-Term Fix\\."),
         ("See [Run](@session:default/20260101_abc).", "See Run\\."),
         ("[Docs](https://example.com/a_b)", "[Docs](https://example.com/a_b)"),
+        ("[router](http://192.168.1.1)", "[router](http://192.168.1.1)"),
+        ("[v6](http://[::1]:3000)", "[v6](http://[::1]:3000)"),
         ("[me](tg://user?id=1) [w](example.com)", "[me](tg://user?id=1) [w](example.com)"),
     ],
 )
@@ -216,6 +218,22 @@ def test_link_targets_telegram_cannot_open_degrade_to_label(adapter, markdown, e
     out = adapter.format_message(markdown)
     assert out == expected
     assert mdv2_error(out) is None
+
+
+@pytest.mark.parametrize("label, target, legacy, rich", [
+    ("Run", "http://localhost:3000", r"Run \(http://localhost:3000\)", "Run (`http://localhost:3000`)"),
+    ("Open", "<http://nas>", r"Open \(http://nas\)", "Open (`http://nas`)"),
+    ("Open", " <http://nas> ", r"Open \(http://nas\)", "Open (`http://nas`)"),
+    ("Open", " http://nas ", r"Open \(http://nas\)", "Open (`http://nas`)"),
+    ("Files", "HTTPS://nas/a.b?q=*x*", r"Files \(HTTPS://nas/a\.b?q\=\*x\*\)", "Files (`HTTPS://nas/a.b?q=*x*`)"),
+    ("http://dev", "http://dev", "http://dev", "`http://dev`"),
+])
+def test_telegram_keeps_a_local_link_address_visible(adapter, label, target, legacy, rich):
+    markdown = f"[{label}]({target})"
+    rendered = adapter.format_message(markdown)
+    assert rendered == legacy
+    assert mdv2_error(rendered) is None
+    assert adapter._rich_message_payload(markdown)["markdown"] == rich
 
 
 @pytest.mark.parametrize("span", ["``[k](v w)``", "``a ` [k](v w)``", "`[k](v w)`"])

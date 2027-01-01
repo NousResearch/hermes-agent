@@ -179,8 +179,28 @@ class TestInstallerSeededConfigThroughGatewayResolver:
 # ---------------------------------------------------------------------------
 
 class TestShowCredits:
-    """show_credits gates per-turn credit notices, on by default for
+    """show_credits gates routine per-turn credit notices, on by default for
     edit-capable tiers and off for no-edit / batch tiers."""
+
+    @staticmethod
+    def _tier_expectations():
+        """Every core-only surface and registered platform with its expected show_credits.
+
+        Derived from the tier tables and registry, never a fixed platform list.
+        """
+        from gateway.display_config import _GLOBAL_DEFAULTS, _PLATFORM_DEFAULTS, _TIERS
+        from gateway.platform_registry import platform_registry
+        from hermes_cli.plugins import discover_plugins
+
+        discover_plugins()
+        expected = {name: defaults.get("show_credits", _GLOBAL_DEFAULTS["show_credits"])
+                    for name, defaults in _PLATFORM_DEFAULTS.items()}
+        for entry in platform_registry.all_entries():
+            tier = _TIERS.get(str(entry.display_tier or "").lower(), {})
+            overrides = entry.display_overrides or {}
+            expected[entry.name] = overrides.get(
+                "show_credits", tier.get("show_credits", _GLOBAL_DEFAULTS["show_credits"]))
+        return expected
 
     def test_overrideable_and_global_default_on(self):
         from gateway.display_config import OVERRIDEABLE_KEYS, _GLOBAL_DEFAULTS
@@ -188,30 +208,28 @@ class TestShowCredits:
         assert "show_credits" in OVERRIDEABLE_KEYS
         assert _GLOBAL_DEFAULTS["show_credits"] is True
 
-    def test_high_and_medium_tiers_default_on(self):
-        """Edit-capable, desktop/personal platforms keep the credit footer."""
-        from hermes_cli.plugins import discover_plugins
+    def test_tiers_default_on_for_editing_tiers_and_off_for_no_edit_tiers(self):
+        from gateway.display_config import _TIERS
+
+        assert _TIERS["high"]["show_credits"] is True
+        assert _TIERS["medium"]["show_credits"] is True
+        assert _TIERS["low"]["show_credits"] is False
+        assert _TIERS["minimal"]["show_credits"] is False
+
+    def test_every_platform_resolves_to_its_tier_default(self):
+        """Edit-capable tiers keep the credit footer; no-edit / batch tiers suppress it."""
         from gateway.display_config import resolve_display_setting
 
-        discover_plugins()  # platform tiers ship on each PlatformEntry (display_tier)
-        for plat in ("telegram", "discord", "slack", "mattermost", "matrix", "whatsapp"):
-            assert resolve_display_setting({}, plat, "show_credits") is True, plat
-
-    def test_low_and_minimal_tiers_default_off(self):
-        """No-edit / per-message-cost / batch platforms suppress it by default."""
-        from hermes_cli.plugins import discover_plugins
-        from gateway.display_config import resolve_display_setting
-
-        discover_plugins()
-        for plat in ("signal", "bluebubbles", "photon", "whatsapp_cloud", "email", "webhook"):
-            assert resolve_display_setting({}, plat, "show_credits") is False, plat
+        expected = self._tier_expectations()
+        assert expected  # core-only surfaces are always present
+        for name, value in sorted(expected.items()):
+            assert resolve_display_setting({}, name, "show_credits") is value, name
 
     def test_unknown_platform_falls_back_to_global_default(self):
-        """A platform with no registered tier resolves to the global default
-        (True) until it is given a tier."""
+        """A platform with no registered tier resolves to the global default (True)."""
         from gateway.display_config import resolve_display_setting
 
-        assert resolve_display_setting({}, "sendblue", "show_credits", True) is True
+        assert resolve_display_setting({}, "not-a-registered-platform", "show_credits") is True
 
     def test_per_platform_override_beats_tier(self):
         """display.platforms.<platform>.show_credits overrides the tier default."""
@@ -228,7 +246,6 @@ class TestShowCredits:
         from gateway.display_config import resolve_display_setting
 
         config = {"display": {"show_credits": False}}
-        # telegram has no per-platform override here → global False wins over tier True.
         assert resolve_display_setting(config, "telegram", "show_credits") is False
 
     def test_yaml_bare_off_normalised_to_false(self):
@@ -242,41 +259,52 @@ class TestShowCredits:
         assert resolve_display_setting(on, "signal", "show_credits") is True
 
 
+ROUTINE_CREDIT_KEYS = (
+    "credits.usage", "credits.grant_spent", "credits.window.hour", "credits.window.week",
+)
+NEVER_GATED_KEYS = (
+    "credits.depleted", "credits.restored", "credits.window_limit", "credits.window_payg",
+    "credits.some_future_notice", "some.other.notice", "",
+)
+
+
 class TestShouldShowCreditNotice:
     """should_show_credit_notice() is the single gating decision shared by the
-    gateway and CLI render paths: routine credit notices honor show_credits,
-    depletion/restored always pass, non-credit notices are never gated."""
+    gateway and CLI render paths: only the explicit routine credit keys honor
+    show_credits; everything else (including critical and unknown keys) is never gated."""
 
-    def test_non_credit_notice_always_shown(self):
-        """A notice whose key is not a credits.* key is never gated, even on a
-        platform with show_credits off."""
+    def test_only_routine_credit_keys_are_filtered(self):
+        """show_credits off suppresses exactly the routine balance cues."""
         from gateway.display_config import should_show_credit_notice
 
-        # signal is a low tier (show_credits False) but this isn't a credit notice.
-        assert should_show_credit_notice({}, "signal", "some.other.notice") is True
-        assert should_show_credit_notice({}, "signal", "") is True
+        off = {"display": {"platforms": {"telegram": {"show_credits": False}}}}
+        for key in ROUTINE_CREDIT_KEYS:
+            assert should_show_credit_notice(off, "telegram", key) is False, key
 
-    def test_depleted_and_restored_always_shown(self):
-        """Depletion / restored bypass the toggle so a muted platform still learns
-        the agent stopped (or resumed) for credit reasons."""
+    def test_critical_and_unknown_notices_are_never_gated(self):
+        """Depletion, restored, the usage-window hard stop (credits.window_limit),
+        the paid-spending transition (credits.window_payg), unknown credit keys and
+        non-credit notices always pass even when show_credits is off."""
         from gateway.display_config import should_show_credit_notice
 
-        for plat in ("signal", "sms", "telegram"):
-            assert should_show_credit_notice({}, plat, "credits.depleted") is True, plat
-            assert should_show_credit_notice({}, plat, "credits.restored") is True, plat
+        off = {"display": {"platforms": {"telegram": {"show_credits": False}}}}
+        for key in NEVER_GATED_KEYS:
+            assert should_show_credit_notice(off, "telegram", key) is True, key
 
     def test_routine_credit_notices_follow_tier_default(self):
-        """grant_spent / usage band follow show_credits: on for high/medium,
-        off for low/minimal."""
-        from hermes_cli.plugins import discover_plugins
+        """Routine keys follow show_credits: on for high/medium tiers, off for low/minimal."""
         from gateway.display_config import should_show_credit_notice
+        from gateway.platform_registry import platform_registry
 
-        discover_plugins()
-        for key in ("credits.grant_spent", "credits.usage"):
-            assert should_show_credit_notice({}, "telegram", key) is True, key
-            assert should_show_credit_notice({}, "discord", key) is True, key
-            assert should_show_credit_notice({}, "signal", key) is False, key
-            assert should_show_credit_notice({}, "email", key) is False, key
+        expected = TestShowCredits._tier_expectations()
+        checked_true = checked_false = False
+        for name, value in sorted(expected.items()):
+            for key in ROUTINE_CREDIT_KEYS:
+                assert should_show_credit_notice({}, name, key) is value, (name, key)
+            checked_true |= value is True
+            checked_false |= value is False
+        assert checked_true and checked_false
+        assert platform_registry.all_entries()
 
     def test_per_platform_override_controls_routine_notices(self):
         """Explicit per-platform show_credits flips routine notices either way."""
@@ -288,22 +316,12 @@ class TestShouldShowCreditNotice:
         on = {"display": {"platforms": {"signal": {"show_credits": True}}}}
         assert should_show_credit_notice(on, "signal", "credits.grant_spent") is True
 
-    def test_override_does_not_suppress_depletion(self):
-        """Even with show_credits off, depletion still shows."""
-        from gateway.display_config import should_show_credit_notice
-
-        off = {"display": {"platforms": {"sms": {"show_credits": False}}}}
-        assert should_show_credit_notice(off, "sms", "credits.depleted") is True
-
     def test_render_filter_is_orthogonal_to_global_credits_notices_gate(self):
         """Precedence contract: this render filter does NOT re-read the global
         display.credits_notices switch. That switch gates emission upstream in
         AIAgent._emit_credits_notices (covered by
         tests/run_agent/test_credits_notices_toggle.py: credits_notices=false
-        emits nothing, including depleted). Here, a config with credits_notices
-        false must not change this filter's decisions: it only ever sees notices
-        that were already emitted, so it keeps honoring show_credits and always
-        passes depleted/restored. The two gates are separate layers."""
+        emits nothing, including depleted). The two gates are separate layers."""
         from gateway.display_config import should_show_credit_notice
 
         cfg = {
@@ -312,11 +330,78 @@ class TestShouldShowCreditNotice:
                 "platforms": {"signal": {"show_credits": True}},
             }
         }
-        # Depleted passes regardless of the (upstream) global gate value here.
         assert should_show_credit_notice(cfg, "signal", "credits.depleted") is True
-        # Routine still follows the per-platform show_credits (True), unaffected
-        # by credits_notices being false in the same config blob.
         assert should_show_credit_notice(cfg, "signal", "credits.grant_spent") is True
+
+    def test_diagnostic_suppression_still_hides_credit_notices(self):
+        """Precedence contract: show_credits True never bypasses
+        display.suppress_warning_notifications. is_diagnostic_notice classifies every
+        credits.* notice as diagnostic, so render_notification drops it when muted."""
+        from types import SimpleNamespace
+        from gateway.display_config import should_show_credit_notice
+        from gateway.warning_notifications import is_diagnostic_notice, render_notification
+
+        notice = SimpleNamespace(level="warning", key="credits.depleted")
+        assert is_diagnostic_notice(notice) is True
+
+        muted = {"display": {"platforms": {"telegram": {"suppress_warning_notifications": True}}}}
+        assert should_show_credit_notice(muted, "telegram", "credits.depleted") is True
+        calls = []
+        assert render_notification(lambda: calls.append("rendered"), platform="telegram",
+                                    diagnostic=is_diagnostic_notice(notice), user_config=muted) is False
+        assert calls == []
+
+        unmuted = {"display": {"platforms": {"telegram": {"suppress_warning_notifications": False}}}}
+        assert render_notification(lambda: calls.append("rendered"), platform="telegram",
+                                    diagnostic=is_diagnostic_notice(notice), user_config=unmuted) is True
+        assert calls == ["rendered"]
+
+
+class TestShowCreditsThroughConfigLoaders:
+    """The setting is registered in DEFAULT_CONFIG as null so merged configs keep
+    tier inheritance, and reaches the surfaces through their real loaders."""
+
+    @staticmethod
+    def _load_merged(tmp_path, monkeypatch, yaml_text):
+        import hermes_cli.config as config_module
+
+        home = tmp_path / "home"
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text(yaml_text, encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        config_module._LOAD_CONFIG_CACHE.clear()
+        config_module._RAW_CONFIG_CACHE.clear()
+        try:
+            return config_module.load_config()
+        finally:
+            config_module._LOAD_CONFIG_CACHE.clear()
+            config_module._RAW_CONFIG_CACHE.clear()
+
+    def test_default_config_registers_null_so_tiers_still_inherit(self, tmp_path, monkeypatch):
+        from gateway.display_config import resolve_display_setting
+
+        cfg = self._load_merged(tmp_path, monkeypatch, "{}\n")
+        assert cfg["display"]["show_credits"] is None
+        for name, value in sorted(TestShowCredits._tier_expectations().items()):
+            assert resolve_display_setting(cfg, name, "show_credits") is value, name
+
+    def test_cli_loader_reads_the_global_setting(self, tmp_path, monkeypatch):
+        from gateway.display_config import should_show_credit_notice
+
+        cfg = self._load_merged(tmp_path, monkeypatch, "display:\n  show_credits: false\n")
+        assert cfg["display"]["show_credits"] is False
+        assert should_show_credit_notice(cfg, "cli", "credits.grant_spent") is False
+        assert should_show_credit_notice(cfg, "cli", "credits.depleted") is True
+
+    def test_gateway_loader_reads_the_platform_setting(self, tmp_path):
+        from gateway.display_config import should_show_credit_notice
+        from gateway.run import _load_gateway_config
+
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            "display:\n  platforms:\n    telegram:\n      show_credits: false\n", encoding="utf-8")
+        cfg = _load_gateway_config(config_path)
+        assert should_show_credit_notice(cfg, "telegram", "credits.usage") is False
 
 
 # ---------------------------------------------------------------------------
@@ -450,3 +535,67 @@ class TestGatewayNoticeCallbackShowCredits:
             TurnRunner._notice_callback_sync(
                 holder, SimpleNamespace(level="info", text="Memory updated", key="memory.updated"))
         assert len(scheduled) == 1
+
+    def test_show_credits_off_keeps_window_payg_and_drops_window_heads_up(self):
+        """The paid-spending transition (credits.window_payg) is a critical notice and
+        still delivers; the 90% allowance heads-up (credits.window.<id>) is already
+        dropped by the pre-existing chat skip."""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from gateway.config import Platform
+        from gateway.run_turn_runner import TurnRunner
+        from gateway.session import SessionSource
+        from gateway.turn_context import TurnContext
+
+        scheduled = []
+        ctx = TurnContext(
+            source=SessionSource(platform=Platform.TELEGRAM, chat_id="c1"),
+            user_config={"display": {"platforms": {"telegram": {"show_credits": False}}}},
+            mute_notification_reply=False,
+        )
+        holder = SimpleNamespace(
+            _ctx=ctx,
+            _status_live=lambda: True,
+            _schedule=lambda coro, *args: scheduled.append(coro),
+            _runner=SimpleNamespace(_deliver_platform_notice=lambda *args: "notice-send"),
+        )
+        with patch("gateway.run.render_notice_line", lambda notice: notice.text):
+            TurnRunner._notice_callback_sync(
+                holder, SimpleNamespace(level="warn", text="• Now using credits",
+                                         key="credits.window_payg"))
+            TurnRunner._notice_callback_sync(
+                holder, SimpleNamespace(level="warn", text="⚠ 90% of your daily limit used",
+                                         key="credits.window.day"))
+        assert len(scheduled) == 1
+
+    def test_suppress_warning_notifications_still_hides_credit_notices(self):
+        """show_credits is a render filter only: suppress_warning_notifications still
+        drops credit notices as diagnostics, even depleted ones."""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from gateway.config import Platform
+        from gateway.run_turn_runner import TurnRunner
+        from gateway.session import SessionSource
+        from gateway.turn_context import TurnContext
+
+        scheduled = []
+        ctx = TurnContext(
+            source=SessionSource(platform=Platform.TELEGRAM, chat_id="c1"),
+            user_config={"display": {"platforms": {"telegram": {
+                "show_credits": True, "suppress_warning_notifications": True}}}},
+            mute_notification_reply=False,
+        )
+        holder = SimpleNamespace(
+            _ctx=ctx,
+            _status_live=lambda: True,
+            _schedule=lambda coro, *args: scheduled.append(coro),
+            _runner=SimpleNamespace(_deliver_platform_notice=lambda *args: "notice-send"),
+        )
+        with patch("gateway.run.render_notice_line", lambda notice: notice.text):
+            TurnRunner._notice_callback_sync(
+                holder, SimpleNamespace(level="error", text="✕ Credit access paused",
+                                         key="credits.depleted"))
+            TurnRunner._notice_callback_sync(
+                holder, SimpleNamespace(level="info", text="• Grant spent · $5.00 top-up left",
+                                         key="credits.grant_spent"))
+        assert scheduled == []

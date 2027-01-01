@@ -161,7 +161,7 @@ class CLIStreamMixin:
             for entry in pending:
                 level, text = entry[0], entry[1]
                 # Older/manual queue entries are (level, text); they carry no notice key
-                # and are treated as non-credit, which is never gated.
+                # and are treated as non-routine, which is never gated.
                 key = entry[2] if len(entry) > 2 else ""
                 if not should_show_credit_notice(user_config, "cli", key):
                     continue

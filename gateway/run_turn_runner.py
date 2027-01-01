@@ -614,8 +614,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         key = str(getattr(notice, "key", "") or "")
         if key == "credits.window_limit" or key.startswith("credits.window."):
             return
-        # Per-platform credit-notice suppression. Routine credit notices honor show_credits;
-        # depletion / restored always pass; non-credit notices are never gated.
+        # Per-platform credit-notice suppression. Only the routine credit notices honor
+        # show_credits; depletion / restored / usage-window stop / paid-spending transition
+        # always pass; non-credit notices are never gated.
         # See should_show_credit_notice.
         from gateway.display_config import should_show_credit_notice
         if not should_show_credit_notice(self._ctx.user_config, _platform_config_key(self._ctx.source.platform), key):

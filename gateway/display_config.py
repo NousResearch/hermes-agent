@@ -32,12 +32,16 @@ _GLOBAL_DEFAULTS: dict[str, Any] = {
     # Delete tool-progress / "⏳ Working" bubbles after a SUCCESSFUL final response where deletion is
     # supported (Telegram); failed runs keep them as breadcrumbs.
     "cleanup_progress": False,
-    # Per-turn credit notices ("• Grant spent · $X top-up left" and usage-band
+    # Routine credit notices ("• Grant spent · $X top-up left" and usage-band
     # warnings). On by default; per-message-cost platforms (SMS/iMessage) can opt
-    # down. Depletion / restored notices ignore this filter and always deliver
-    # when emitted. This is a render-layer per-platform refinement; the global
-    # display.credits_notices switch still gates emission upstream (off = nothing,
-    # including depleted). See should_show_credit_notice.
+    # down. Only the routine keys in _ROUTINE_CREDIT_KEYS/_ROUTINE_CREDIT_PREFIXES
+    # are filtered: depletion, restored, the usage-window hard stop
+    # (credits.window_limit) and the paid-spending transition (credits.window_payg)
+    # always render when emitted. This is a render-layer per-platform refinement;
+    # the global display.credits_notices switch still gates emission upstream
+    # (off = nothing, including depleted), and display.suppress_warning_notifications
+    # can still suppress every credit notice as a diagnostic. See
+    # should_show_credit_notice.
     "show_credits": True,
     # Working-state text on text-rendering indicators (Slack assistant status): "full"/true = verb +
     # argument preview, "verb" = verb only (keeps paths out of shared channels), "off"/false = static.
@@ -149,9 +153,20 @@ def resolve_tool_progress(user_config: dict, platform_key: str, env_mode: str | 
     return resolve_display_setting(user_config, platform_key, "tool_progress"), False
 
 
-# Credit notices that always deliver regardless of show_credits: the agent stops
-# (or resumes) responding on these, so a muted platform still needs to know.
-_ALWAYS_DELIVER_CREDIT_KEYS = frozenset({"credits.depleted", "credits.restored"})
+# Credit notices that follow show_credits: the routine balance cues, which are
+# footer noise on per-message-cost transports. Everything else is never gated by
+# this filter -- notably credits.depleted / credits.restored (the agent stops or
+# resumes), credits.window_limit (the usage-window hard stop) and
+# credits.window_payg (the switch to purchased credits), which are emitted by
+# agent/credits_tracker.py.
+_ROUTINE_CREDIT_KEYS = frozenset({"credits.usage", "credits.grant_spent"})
+_ROUTINE_CREDIT_PREFIXES = ("credits.window.",)  # credits.window.<gauge id>: 90% heads-up
+
+
+def is_routine_credit_notice(notice_key: str | None) -> bool:
+    """True only for the explicit routine credit keys that show_credits filters."""
+    key = notice_key or ""
+    return key in _ROUTINE_CREDIT_KEYS or key.startswith(_ROUTINE_CREDIT_PREFIXES)
 
 
 def should_show_credit_notice(
@@ -163,20 +178,28 @@ def should_show_credit_notice(
 
     The single gating decision shared by the gateway and CLI render paths:
 
-    * Non-credit notices (key not starting ``credits.``) are never gated.
-    * ``credits.depleted`` / ``credits.restored`` always deliver: the agent
-      stops or resumes responding on these, so even a muted platform needs them.
-    * Routine credit notices (grant-spent footer, usage-band warnings) follow the
-      resolved ``show_credits`` setting for the platform.
+    * Only the explicit routine credit notices -- ``credits.usage`` (usage-band
+      warnings), ``credits.grant_spent`` (grant-spent footer) and
+      ``credits.window.<id>`` (the 90% allowance heads-up) -- follow the resolved
+      ``show_credits`` setting for the platform.
+    * Every other notice is never gated by this filter, including non-credit
+      notices, ``credits.depleted`` / ``credits.restored``, ``credits.window_limit``
+      (the usage-window hard stop) and ``credits.window_payg`` (purchased credits
+      being used). Unknown credit keys fail open so a new critical notice is not
+      hidden by an old allow-list.
 
-    Precedence. This is a render-layer refinement, not the master switch. The
-    global ``display.credits_notices`` setting gates *emission* upstream in
-    ``AIAgent._emit_credits_notices`` (run_agent.py): when it is false, no credit
-    notice is emitted at all, including depleted/restored, and this filter never
-    runs. So "always deliver" above is relative to this filter (it never drops
-    depleted/restored); the global off-switch still wins because emission never
-    happens. The two are orthogonal layers, and this function deliberately does
-    not re-read ``credits_notices``.
+    Precedence. This is a render-layer refinement, not the master switch:
+
+    * The global ``display.credits_notices`` setting gates *emission* upstream in
+      ``AIAgent._emit_credits_notices`` (run_agent.py): when it is false, no credit
+      notice is emitted at all, including depleted/restored, and this filter never
+      runs. So "never gated" here is relative to this filter; the global off-switch
+      still wins because emission never happens.
+    * ``display.suppress_warning_notifications`` (per platform or global) can still
+      suppress these notices after emission: ``gateway/warning_notifications.py::
+      is_diagnostic_notice`` classifies every ``credits.*`` key as a diagnostic, so
+      ``render_notification`` drops it when diagnostics are muted. That gate is
+      downstream of this one and is not bypassed by "never gated" here.
 
     Scope. This governs the gateway platform notice callback
     (``gateway/run_turn_runner.py``) and the CLI REPL flush
@@ -186,10 +209,7 @@ def should_show_credit_notice(
     ``notification.show`` WS event, so ``show_credits`` has no effect there.
     Wiring that path is out of scope for this setting.
     """
-    key = notice_key or ""
-    if not key.startswith("credits."):
-        return True
-    if key in _ALWAYS_DELIVER_CREDIT_KEYS:
+    if not is_routine_credit_notice(notice_key):
         return True
     return bool(resolve_display_setting(user_config, platform_key, "show_credits", True))
 

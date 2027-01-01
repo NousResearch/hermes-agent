@@ -281,13 +281,25 @@ class LlamaServerSupervisor:
         from utils import atomic_json_write
 
         proc = psutil.Process(self.proc.pid)
-        # create_time stays for runtimes that predate start_time.
+        owner = psutil.Process()
+        start_time = get_process_start_time(proc.pid)
+        owner_start_time = get_process_start_time(os.getpid())
+        # create_time stays for runtimes that predate start_time. On Android/Termux
+        # /proc/stat can be unreadable, so psutil's create_time() can fail even when
+        # /proc/<pid>/stat still gives the boot-relative start_time fingerprint.
+        try:
+            create_time = float(proc.create_time())
+            owner_create_time = float(owner.create_time())
+        except (OSError, psutil.Error):
+            if start_time is None or owner_start_time is None:
+                raise
+            create_time, owner_create_time = float(start_time), float(owner_start_time)
         self._state = {"base_url": self.base_url, "api_key": self.api_key,
-                       "pid": proc.pid, "create_time": proc.create_time(),
-                       "start_time": get_process_start_time(proc.pid),
+                       "pid": proc.pid, "create_time": create_time,
+                       "start_time": start_time,
                        "executable": proc.exe(), "owner_pid": os.getpid(),
-                       "owner_create_time": psutil.Process().create_time(),
-                       "owner_start_time": get_process_start_time(os.getpid())}
+                       "owner_create_time": owner_create_time,
+                       "owner_start_time": owner_start_time}
         path = state_path()
         from hermes_constants import mkdir_under_hermes_home
         mkdir_under_hermes_home(path.parent)
@@ -389,11 +401,16 @@ class LlamaServerSupervisor:
             timeouts += (psutil.TimeoutExpired,)
             if verified_root:
                 # Recovery retains the birth identity; never rebuild it from a PID.
-                children = proc.children(recursive=True)
+                # children() calls create_time(); an unreadable /proc/stat must still
+                # let us terminate the verified root instead of aborting recovery.
+                try:
+                    children = proc.children(recursive=True)
+                except (psutil.AccessDenied, PermissionError, OSError):
+                    children = []
                 if not proc.is_running():
                     raise psutil.NoSuchProcess(proc.pid)
             else:
-                with suppress(psutil.Error):
+                with suppress(psutil.Error, OSError):
                     children = psutil.Process(proc.pid).children(recursive=True)
         try:
             for child in children:

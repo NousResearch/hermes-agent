@@ -61,13 +61,16 @@ def recorded_process(state: dict):
         if (not proc.is_running() or not _same_birth(proc, state)
                 or Path(proc.exe()) != Path(exe)):
             return None
-        # Windows retains the original parent PID; POSIX reparents orphans.
-        if os.name == "nt" and proc.ppid() != owner_pid:
-            return None
-        parent = proc.parent()
-        if parent is not None:
-            if parent.pid == owner_pid:
-                if not _same_birth(parent, state, "owner_"):
+        # Use ppid() rather than parent(): psutil.parent() calls create_time(),
+        # which reads /proc/stat and raises on Android/Termux. Windows retains the
+        # original parent PID; POSIX reparents orphans.
+        ppid = proc.ppid()
+        if ppid is not None and ppid > 0:
+            if os.name == "nt" and ppid != owner_pid:
+                return None
+            if ppid == owner_pid:
+                parent = psutil.Process(ppid)
+                if not parent.is_running() or not _same_birth(parent, state, "owner_"):
                     return None
             elif os.name == "nt" or not _owner_is_dead(state):
                 return None  # POSIX may reparent a router whose recorded owner exited.

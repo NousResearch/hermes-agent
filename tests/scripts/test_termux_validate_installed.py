@@ -386,6 +386,77 @@ def test_proof_home_dir_cleans_up_reparented_writer_and_never_masks_validation_f
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize(
+    "error",
+    [psutil.NoSuchProcess(123), psutil.AccessDenied(123), PermissionError("denied"), OSError("unreadable")],
+    ids=["no-such-process", "access-denied", "permission-error", "os-error"],
+)
+def test_stop_child_tree_survives_proc_stat_errors(monkeypatch, error):
+    from scripts.termux import validate_installed
+
+    killed = []
+    waited = []
+
+    class DeniedProcess:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def children(self, recursive=True):
+            assert recursive is True
+            raise error
+
+    class Child:
+        pid = 123
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            waited.append(timeout)
+
+    monkeypatch.setattr(psutil, "Process", DeniedProcess)
+    monkeypatch.setattr(
+        "agent.deadline.kill_process_tree",
+        lambda pid: killed.append(pid) or True,
+    )
+    validate_installed.stop_child_tree(Child())
+    assert killed == [123]
+    assert waited == [10]
+
+
+@pytest.mark.platforms("posix")
+def test_excluded_pids_walks_proc_ppid_without_psutil_parents(monkeypatch):
+    from scripts.termux import validate_installed
+
+    parent = 930001
+    grandparent = 930002
+    chain = {os.getpid(): parent, parent: grandparent, grandparent: 1, 1: 0}
+    monkeypatch.setattr(validate_installed, "_read_proc_ppid", lambda pid: chain.get(pid))
+    monkeypatch.setattr(
+        psutil,
+        "Process",
+        lambda *args, **kwargs: pytest.fail("parents() must not be used for exclusion"),
+    )
+    excluded = validate_installed._excluded_pids()
+    assert parent in excluded
+    assert grandparent in excluded
+    assert 1 in excluded
+    assert os.getpid() in excluded
+
+
+def test_read_proc_ppid_parses_status_and_ignores_missing(tmp_path):
+    from scripts.termux import validate_installed
+
+    status_dir = tmp_path / "123"
+    status_dir.mkdir()
+    (status_dir / "status").write_text("Name:\tpython\nPPid:\t456\n", encoding="utf-8")
+    assert validate_installed._read_proc_ppid(123, proc_root=tmp_path) == 456
+    assert validate_installed._read_proc_ppid(999, proc_root=tmp_path) is None
+    (status_dir / "status").write_text("Name:\tpython\nPPid:\tbad\n", encoding="utf-8")
+    assert validate_installed._read_proc_ppid(123, proc_root=tmp_path) is None
+
+
+@pytest.mark.platforms("posix")
 def test_build_validation_env_disables_lazy_installs_and_isolates_home(tmp_path):
     prefix = tmp_path / "data" / "data" / "com.termux" / "files" / "usr"
     root = prefix / "lib" / "hermes-agent"

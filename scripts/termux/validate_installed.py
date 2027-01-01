@@ -61,7 +61,7 @@ def stop_child_tree(child: subprocess.Popen) -> None:
         return
     try:
         descendants = psutil.Process(child.pid).children(recursive=True)
-    except psutil.NoSuchProcess:
+    except (psutil.NoSuchProcess, psutil.AccessDenied, PermissionError, OSError):
         descendants = []
     kill_process_tree(child.pid)
     child.wait(timeout=10)
@@ -109,15 +109,42 @@ def _path_under_prefixes(raw: str, prefixes: tuple[str, ...]) -> bool:
     return any(norm == prefix or norm.startswith(prefix + os.sep) for prefix in prefixes)
 
 
-def _excluded_pids() -> set[int]:
-    import psutil
+def _read_proc_ppid(pid: int, *, proc_root: Path = Path("/proc")) -> int | None:
+    """Parent PID from /proc/<pid>/status, or None when unreadable."""
+    try:
+        status_text = (proc_root / str(pid) / "status").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in status_text.splitlines():
+        if line.startswith("PPid:"):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                return None
+    return None
 
+
+def _ancestor_pids(pid: int) -> set[int]:
+    """Ancestors of *pid* by walking PPid from /proc, without psutil.parents()."""
+    ancestors: set[int] = set()
+    seen = {pid}
+    current = pid
+    for _ in range(2048):  # cycle / corrupt-PPid guard
+        parent = _read_proc_ppid(current)
+        if parent is None or parent <= 0 or parent in seen:
+            break
+        ancestors.add(parent)
+        seen.add(parent)
+        current = parent
+    return ancestors
+
+
+def _excluded_pids() -> set[int]:
     excluded = {os.getpid()}
     if hasattr(os, "getpgrp"):
         with contextlib.suppress(OSError):
             excluded.add(os.getpgrp())
-    with contextlib.suppress(psutil.Error, OSError):
-        excluded.update(parent.pid for parent in psutil.Process(os.getpid()).parents())
+    excluded.update(_ancestor_pids(os.getpid()))
     return excluded
 
 

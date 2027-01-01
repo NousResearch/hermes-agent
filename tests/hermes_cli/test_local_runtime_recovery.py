@@ -472,6 +472,71 @@ def test_a_stepped_clock_never_buries_a_live_owner_of_an_older_record(monkeypatc
     assert recovery._owner_is_dead(state) is False
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize(
+    "error",
+    [lambda: psutil.AccessDenied(), lambda: PermissionError("denied")],
+    ids=["access-denied", "permission-error"],
+)
+def test_supervisor_write_state_survives_unreadable_proc_stat(tmp_path, monkeypatch, error):
+    import psutil._pslinux
+    from hermes_cli.local_runtime import supervisor
+
+    monkeypatch.setattr(supervisor, "runtimes_root", lambda: tmp_path)
+    sup = supervisor.LlamaServerSupervisor(tmp_path, tmp_path, port=59998)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        sup.proc = proc
+        with monkeypatch.context() as m:
+            m.setattr(psutil._pslinux, "boot_time", lambda: (_ for _ in ()).throw(error()))
+            with pytest.raises((psutil.Error, OSError)):
+                psutil.Process(proc.pid).create_time()
+            sup._write_state()
+        state = json.loads(supervisor.state_path().read_text())
+        assert state["pid"] == proc.pid
+        assert state["create_time"] > 0
+        assert state["owner_create_time"] > 0
+        assert state["owner_create_time"] <= state["create_time"]
+        assert state["start_time"] is not None
+        assert state["owner_start_time"] is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.live_system_guard_bypass
+def test_recovery_reads_and_stops_router_when_proc_stat_unreadable(tmp_path, monkeypatch):
+    import psutil._pslinux
+    from hermes_cli.local_runtime import endpoint, recovery, supervisor
+
+    monkeypatch.setattr(supervisor, "runtimes_root", lambda: tmp_path)
+    sup = supervisor.LlamaServerSupervisor(tmp_path, tmp_path, port=59998)
+    router = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        sup.proc = router
+        with monkeypatch.context() as m:
+            m.setattr(psutil._pslinux, "boot_time", lambda: (_ for _ in ()).throw(psutil.AccessDenied()))
+            sup._write_state()
+            state = json.loads(supervisor.state_path().read_text())
+            assert recovery.recorded_process(state) is not None
+            assert endpoint._state_endpoint() == {"base_url": sup.base_url, "api_key": sup.api_key}
+
+            # Make the recorded owner provably dead so recovery may stop the router.
+            dead = subprocess.Popen([sys.executable, "-c", "pass"])
+            dead.wait(timeout=5)
+            state.update(owner_pid=dead.pid, owner_create_time=1.0, owner_start_time=1.0)
+            supervisor.state_path().write_text(json.dumps(state), encoding="utf-8")
+            assert recovery.recorded_process(state) is not None
+            assert recovery.stop_recorded_orphan() is True
+            assert router.wait(timeout=10) is not None
+    finally:
+        if router.poll() is None:
+            router.kill()
+        router.wait(timeout=5)
+
+
 def test_the_process_that_boots_the_server_stops_it_on_a_clean_exit(tmp_path):
     """Every surface that boots the managed server (CLI, gateway, desktop backend) frees it when it
     exits; before, only the desktop backend's shutdown handler did and every other owner orphaned

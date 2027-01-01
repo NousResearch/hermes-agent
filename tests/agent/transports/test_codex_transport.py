@@ -1653,11 +1653,12 @@ class TestCodexTransportXaiReasoningEffort:
 
         assert kw["reasoning"]["effort"] == "xhigh"
 
-    @pytest.mark.parametrize("model", ["x-ai/grok-4.6-latest", "x-ai/grok-4.7-latest", "grok-5"])
+    @pytest.mark.parametrize("model,ceiling", [
+        ("x-ai/grok-4.6-latest", "xhigh"), ("x-ai/grok-4.7-latest", "xhigh"), ("grok-5-beta", "max")])
     @pytest.mark.parametrize("effort", ["max", "ultra"])
-    def test_grok_46_clamps_hermes_aliases_to_model_ceiling(self, transport, model, effort):
+    def test_grok_46_clamps_hermes_aliases_to_model_ceiling(self, transport, model, ceiling, effort):
         """Hermes ladder aliases mean "this model's ceiling" — on grok-4.6
-        that is xhigh, not one rung below it (#87279)."""
+        that is xhigh, on grok-5 max, not one rung below it (#87279)."""
         kw = transport.build_kwargs(
             model=model,
             messages=[{"role": "user", "content": "hi"}],
@@ -1666,11 +1667,11 @@ class TestCodexTransportXaiReasoningEffort:
             reasoning_config={"effort": effort},
         )
 
-        assert kw["reasoning"]["effort"] == "xhigh"
+        assert kw["reasoning"]["effort"] == ceiling
 
     @pytest.mark.parametrize("model", ["grok-4.7", "grok-4.9", "grok-5", "x-ai/grok-5.1-latest"])
     def test_newer_grok_sends_only_a_chosen_effort(self, transport, model):
-        """Unset effort keeps xAI's default (high); a chosen medium is still sent (#121796)."""
+        """Unset effort keeps the model's own default; a chosen medium is still sent (#121796)."""
         request = dict(model=model, messages=[{"role": "user", "content": "hi"}], tools=[], is_xai_responses=True)
         assert "reasoning" not in transport.build_kwargs(**request, reasoning_config=None)
         kw = transport.build_kwargs(**request, reasoning_config={"enabled": True, "effort": "medium"})

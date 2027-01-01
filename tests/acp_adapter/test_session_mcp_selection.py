@@ -74,3 +74,56 @@ def test_editor_tool_names_keep_the_server_name(server_spec, tmp_path, monkeypat
     with policy_scope(old, authority=authority):
         (legacy_name,) = _editor_tools()
     assert legacy_name in data['schemas']
+
+
+def test_a_server_down_since_the_session_opened_joins_once_it_is_back(server_spec, tmp_path, monkeypatch):
+    """Its failed start stays parked. Every due turn start wakes it without waiting for its answer, and a
+    later turn start, due or not, freezes it in."""
+    import asyncio
+    from types import SimpleNamespace
+    from gateway import session_local_mcp as local_mcp, session_policy
+    from tests.waiting import wait_until
+    from tools.mcp import models
+    monkeypatch.setattr(models, '_MAX_INITIAL_CONNECT_RETRIES', 0)
+    down, silent = tmp_path / 'down', tmp_path / 'silent'
+    down.touch()
+    silent.touch()
+    peer = tmp_path / 'flaky_mcp.py'
+    peer.write_text(f"import pathlib, runpy, sys, time\nif pathlib.Path({str(down)!r}).exists(): sys.exit(1)\n"
+                    f"while pathlib.Path({str(silent)!r}).exists(): time.sleep(.05)\n"
+                    f"runpy.run_path({server_spec['args'][0]!r})\n")
+    authority = owner()
+    p = _policy(authority, 'down', [dict(server_spec, args=[str(peer)])], tmp_path)
+    scope = local_mcp.session_scope(authority, 'down')
+    assert json.loads(p.editor_mcp_json)['names'] == {}
+    joined = []
+
+    async def commit(_authority, _ref, _servers, found):
+        joined.append(found)
+    monkeypatch.setattr(local_mcp, '_viewed', lambda *_: True)
+    monkeypatch.setattr(local_mcp, '_commit_refreeze', commit)
+    monkeypatch.setattr(local_mcp, 'authority_persistence', lambda _authority: SimpleNamespace(
+        bindings=SimpleNamespace(receipt=lambda _sid: SimpleNamespace(policy=None))))
+    monkeypatch.setattr(session_policy, 'restore_policy', lambda _policy: p)
+    held = local_mcp._held(authority, scope)
+
+    def turn_start(due=True):
+        if due:
+            held.left_out = (*held.left_out[:2], 0.0)  # its backoff has passed
+        asyncio.run(local_mcp._refreeze(authority, SimpleNamespace(session_id='down')))
+        return joined
+    try:
+        turn_start()
+        (server,) = _mcp_store.servers.values()
+        failures = server._connect_failure_seq
+        assert not turn_start()
+        wait_until(lambda: server._connect_failure_seq > failures, timeout=20, what='the woken start failed too')
+        down.unlink()
+        started = time.monotonic()
+        assert not turn_start()
+        assert time.monotonic() - started < 8, 'a turn start waited for a server that does not answer'
+        silent.unlink()
+        wait_until(lambda: turn_start(due=False), timeout=20, what='a later turn start freezes it in')
+        assert [connected for _schemas, connected in joined] == [[0]] and joined[0][0]
+    finally:
+        local_mcp._disconnect(held, scope)

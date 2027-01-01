@@ -444,6 +444,7 @@ async def refreeze_editor_mcp(authority, ref, live):
 
 async def _refreeze(authority, ref):
     from gateway.session_policy import restore_policy
+    from tools.mcp.runtime import _server_is_ready, _signal_reconnect, live_mcp_servers_in_scope
     # The committed policy the claim just restored (``restore_local_session``).
     receipt = await asyncio.to_thread(authority_persistence(authority).bindings.receipt, ref.session_id)
     policy = restore_policy(receipt.policy)
@@ -455,14 +456,21 @@ async def _refreeze(authority, ref):
         return  # the execution reports launch_credentials_unavailable
 
     def probe():
-        frozen = _frozen_names(data, servers)
-        held, names = _held(authority, data['scope']), frozen
-        if len(frozen) != len(servers) and held.retry_due(data['fingerprint']):
-            # Servers too slow (or down) when the selection was frozen: one more try, in the same pass.
-            names = {**_server_names(data['scope'], servers), **frozen}
+        frozen, held = _frozen_names(data, servers), _held(authority, data['scope'])
+        # Servers too slow (or down) when the selection was frozen. A due retry starts the ones with no
+        # connection in the same pass. One whose start failed is parked, and is only woken: no turn waits for
+        # it, and a later turn start, due or not, finds it connected.
+        missing = {i: name for i, name in _server_names(data['scope'], servers).items() if i not in frozen}
+        due = missing and held.retry_due(data['fingerprint'])
+        known = {server.name: server for server in live_mcp_servers_in_scope(missing.values(), data['scope'])}
+        for server in known.values() if due else ():
+            if server.session is None and not server._in_connect_attempt:
+                _signal_reconnect(server)
+        names = frozen | {i: name for i, name in missing.items() if (
+            known[name].session and _server_is_ready(known[name]) if name in known else due)}
         with _borrowed(authority, data['scope'], servers, names, policy.cwd, partial=True,
                        retry=True) as (schemas, connected):
-            if len(connected) != len(names) and names is not frozen:
+            if due and len(connected) != len(servers):
                 held.retry_failed(data['fingerprint'])
             complete = set(frozen) <= set(connected)
             # A held connection keeps the registry schemas it was discovered with: ask the server.

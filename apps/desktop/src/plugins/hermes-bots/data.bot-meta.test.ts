@@ -90,9 +90,14 @@ beforeEach(() => {
   vi.clearAllMocks()
   $botMeta.set({})
   botMetaWriteAt.clear()
-  storageMock.get.mockResolvedValue(null)
-  storageMock.set.mockResolvedValue(undefined)
-  storageMock.remove.mockResolvedValue(undefined)
+  const disk = new Map<string, unknown>()
+  storageMock.get.mockImplementation((key: string) => disk.get(key) ?? null)
+  storageMock.set.mockImplementation((key: string, value: unknown) => {
+    disk.set(key, structuredClone(value))
+  })
+  storageMock.remove.mockImplementation((key: string) => {
+    disk.delete(key)
+  })
   recordRequests()
 })
 
@@ -232,6 +237,139 @@ describe('avatar asset sync fires only on a real change', () => {
 
     expect(uiMeta).toEqual({ title: 'Ops' })
   })
+
+  it('reclaims an early avatar read once the pending fleet settles as local only', async () => {
+    const data = await import('./data')
+    const ops = await import('./profile-ops')
+    const image = 'data:image/png;base64,EARLY'
+    const row = { has_avatar: true, name: 'early' }
+    hostMock.agents = vi.fn()
+
+    try {
+      data.$botMeta.set({ early: { image } })
+      await data.persistBotMetaSnapshot(data.$botMeta.get())
+      storageMock.set.mockClear()
+      hostMock.request.mockResolvedValue({ data: image, found: true })
+      data.observeRosterTopology([row], null, true)
+      ops.pullServerAvatars([row])
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(storageMock.set).not.toHaveBeenCalled()
+
+      data.observeAgentTopology({ sources: [{ connectionId: 'local', kind: 'local' }] })
+      ops.pullServerAvatars([row])
+      await vi.waitFor(() => expect(storageMock.set).toHaveBeenCalledWith('bot-meta', { early: {} }))
+      expect(hostMock.request).toHaveBeenCalledTimes(1)
+    } finally {
+      hostMock.agents = undefined
+    }
+  })
+
+  it('does not let an older server photo erase a replacement on a gateway without set_asset', async () => {
+    const image = 'data:image/png;base64,LOCAL'
+    const calls = recordRequests(method => {
+      if (method === 'profiles.set_asset') {
+        throw new Error('Method not found')
+      }
+
+      return { data: 'data:image/png;base64,OLDER', found: true }
+    })
+
+    await saveBotMeta('researcher', { image, imageKind: 'photo' })
+    botMetaWriteAt.clear()
+    pullServerAvatars([{ has_avatar: true, name: 'researcher' }])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(calls.some(call => call.method === 'profiles.get_asset')).toBe(true)
+    expect($botMeta.get().researcher.image).toBe(image)
+    await saveBotMeta('researcher', { title: 'Research' })
+    expect(storageMock.set).toHaveBeenLastCalledWith('bot-meta', {
+      researcher: { image, imageKind: 'photo', title: 'Research' }
+    })
+  })
+
+  it('retries a stale readback while an upload is settling and then compacts the replacement', async () => {
+    const image = 'data:image/png;base64,REPLACEMENT'
+    const row = { has_avatar: true, name: 'beta' }
+    await saveBotMeta('beta', { image })
+    botMetaWriteAt.clear()
+    hostMock.request.mockResolvedValueOnce({ data: 'data:image/png;base64,OLD', found: true })
+    pullServerAvatars([row])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(storageMock.get('bot-meta')).toEqual({ beta: { image } })
+
+    hostMock.request.mockResolvedValueOnce({ data: image, found: true })
+    pullServerAvatars([row])
+    await vi.waitFor(() => expect(storageMock.get('bot-meta')).toEqual({ beta: {} }))
+    expect($botMeta.get().beta.image).toBe(image)
+  })
+
+  it('keeps an uploaded photo on disk if profiles.set_asset fails, and drops it only after profiles.get_asset confirms those bytes (#159315)', async () => {
+    const png = 'data:image/png;base64,DDDD'
+    const png2 = 'data:image/png;base64,EEEE'
+
+    // Upload fails (offline or gateway without profiles.set_asset): photo must stay on disk.
+    hostMock.request.mockImplementation(async (method: string) => {
+      if (method === 'profiles.list') {
+        return SERVED_PROFILES
+      }
+
+      if (method === 'profiles.set_asset') {
+        throw new Error('offline')
+      }
+
+      return {}
+    })
+
+    await saveBotMeta('ops', { image: png, imageKind: 'photo', title: 'Ops' })
+
+    expect($botMeta.get().ops).toMatchObject({ image: png, imageKind: 'photo', title: 'Ops' })
+    const [, offlinePersisted] = storageMock.set.mock.calls.at(-1) as [string, Record<string, Record<string, unknown>>]
+
+    expect(offlinePersisted.ops).toEqual({ image: png, imageKind: 'photo', title: 'Ops' })
+
+    // A later metadata save still keeps the unconfirmed photo on disk.
+    await saveBotMeta('ops', { title: 'Ops Renamed' })
+    const [, stillPersisted] = storageMock.set.mock.calls.at(-1) as [string, Record<string, Record<string, unknown>>]
+
+    expect(stillPersisted.ops).toEqual({ image: png, imageKind: 'photo', title: 'Ops Renamed' })
+
+    // Once profiles.get_asset returns those exact bytes in this session, disk copy is reclaimed.
+    hostMock.request.mockImplementation(async (method: string) => {
+      if (method === 'profiles.list') {
+        return SERVED_PROFILES
+      }
+
+      if (method === 'profiles.get_asset') {
+        return { data: png, found: true }
+      }
+
+      return {}
+    })
+
+    botMetaWriteAt.clear()
+    storageMock.set.mockClear()
+    pullServerAvatars([{ has_avatar: true, name: 'ops' } as RosterRow])
+
+    await vi.waitFor(() => expect(storageMock.set).toHaveBeenCalled())
+    const [, compacted] = storageMock.set.mock.calls.at(-1) as [string, Record<string, Record<string, unknown>>]
+
+    expect(compacted.ops).toEqual({ imageKind: 'photo', title: 'Ops Renamed' })
+    expect(Object.hasOwn(compacted.ops, 'image')).toBe(false)
+    expect($botMeta.get().ops?.image).toBe(png)
+
+    // Subsequent metadata saves also stay image-free while confirmed bytes match.
+    storageMock.set.mockClear()
+    await saveBotMeta('ops', { title: 'Ops Final' })
+    const [, afterSave] = storageMock.set.mock.calls.at(-1) as [string, Record<string, Record<string, unknown>>]
+
+    expect(afterSave.ops).toEqual({ imageKind: 'photo', title: 'Ops Final' })
+
+    // Replacing the photo with a new unconfirmed image keeps the new bytes on disk until confirmed.
+    storageMock.set.mockClear()
+    await saveBotMeta('ops', { image: png2 })
+    const [, newPhotoPersisted] = storageMock.set.mock.calls.at(-1) as [string, Record<string, Record<string, unknown>>]
+
+    expect(newPhotoPersisted.ops?.image).toBe(png2)
+  })
 })
 
 describe('the disk load never clobbers a write from this session', () => {
@@ -316,6 +454,35 @@ describe('server metadata reconciliation', () => {
 
     expect(key).toBe('bot-meta')
     expect(Object.hasOwn(value.default, 'chat')).toBe(false)
+    // Unconfirmed inline data URLs stay on disk until profiles.get_asset proves the server holds them.
+    expect(value.default.image).toBe('data:image/png;base64,avatar')
+  })
+
+  it('never writes back to legacy v1 bot-meta after v2 is active (#159315)', async () => {
+    vi.resetModules()
+    const data = await import('./data')
+    const ops = await import('./profile-ops')
+
+    storageMock.get.mockImplementation(async (key: string) => {
+      if (key === 'bot-meta-v2') {
+        return { 'local::default': { title: 'Before' } }
+      }
+
+      if (key === 'bot-meta-v2-migrated') {
+        return true
+      }
+
+      return null
+    })
+
+    await expect(data.migrateBotMeta(storageMock)).resolves.toBe(true)
+    storageMock.set.mockClear()
+
+    ops.mergeServerMeta([serverRow('default', { color: '#8b5cf6', title: 'After' })])
+    await vi.waitFor(() =>
+      expect(storageMock.set.mock.calls.some(([key]: unknown[]) => key === 'bot-meta-v2')).toBe(true)
+    )
+    expect(storageMock.set.mock.calls.some(([key]: unknown[]) => key === 'bot-meta')).toBe(false)
   })
 
   it('mirrors the server orb and a preserved custom photo into Redesign', () => {

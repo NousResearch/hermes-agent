@@ -6,11 +6,20 @@
  * on routing.ts, for the owner descriptors it dispatches through.
  */
 
-import * as sdk from '@hermes/plugin-sdk'
 import { atom, host, queryClient, useQuery, useValue } from '@hermes/plugin-sdk'
 import type { QueryFunctionContext } from '@tanstack/react-query'
 
-import { isBackfilledFacePng } from './avatar-image'
+import {
+  $botMeta,
+  botOwner,
+  mirrorOrbAppearanceToPortal,
+  noteBotMetaWrite,
+  noteLocalAvatarEdit,
+  observeAgentTopology,
+  observeRosterTopology,
+  persistBotMetaSnapshot,
+  type StoredBotMeta
+} from './bot-meta-storage'
 import { botsText } from './i18n'
 import { defaultBotMachineName, displayName } from './labels'
 import { findQualifiedMentionBot, keepOwnMentionForms } from './mention-match'
@@ -30,6 +39,22 @@ import type {
   SessionPreview
 } from './types'
 
+export {
+  $botMeta,
+  type BotMetaSnapshot,
+  botMetaV2Active,
+  botMetaWriteAt,
+  botOwner,
+  commitBotMetaV2,
+  migrateBotMeta,
+  mirrorOrbAppearanceToPortal,
+  noteBotMetaWrite,
+  noteServerAvatarConfirmed,
+  observeAgentTopology,
+  observeRosterTopology,
+  persistBotMetaSnapshot
+} from './bot-meta-storage'
+
 export { ROSTER_ERROR_BACKOFF_MAX_MS, ROSTER_FOCUS_MIN_GAP_MS, ROSTER_POLL_BACKSTOP_MS, ROSTER_POLL_VISIBLE_MS, ROSTER_SESSION_CHANGE_DEBOUNCE_MS, ROSTER_SESSION_CHANGE_GAP_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterWindowIsViewed } from './roster-poll-config'
 export const ROSTER_KEY = [ID, 'roster']
 // Bounded retries. `retry: true` keeps React Query in isLoading until the
@@ -37,13 +62,6 @@ export const ROSTER_KEY = [ID, 'roster']
 // flap) leaves the Bots sidebar on a spinner with no error card. The
 // refetchInterval and the gateway-open effect already recover drops.
 const ROSTER_QUERY_RETRY = 2
-
-export const BOT_META_V1_KEY = 'bot-meta'
-const BOT_META_V2_KEY = 'bot-meta-v2'
-const BOT_META_MIGRATION_KEY = 'bot-meta-v2-migrated'
-export let botMetaV2Active = false
-let botMetaV2Commit = Promise.resolve()
-const migratedLocalRoutes = new Map<string, ProfileRoute>()
 
 /** Live roster snapshot for imperative handlers (context menus). */
 export const $lastRoster = atom<RosterRow[]>([])
@@ -160,146 +178,6 @@ export function clearBotAttention(key: string) {
 
   delete next[key]
   $botAttention.set(next)
-}
-
-/** The persisted record adds two keys the shared domain model deliberately
- *  omits: `chat`, the dead canonical-chat pointer that mergeServerMeta strips
- *  on sight, and `pet`, the extracted pet icon that stays local and is never
- *  sent to the server. */
-interface StoredBotMeta extends BotMeta {
-  chat?: unknown
-  pet?: unknown
-}
-
-/** Appearance records keyed by meta key — `connectionId::profile`, or the bare
- *  bot name on legacy single-source installs. */
-export type BotMetaSnapshot = Record<string, StoredBotMeta>
-
-/** `ctx.storage` as this file consumes it. `get` is optional because the write
- *  path feature-detects it mid-body, and it is called without the SDK's
- *  required `fallback`, so it resolves whatever JSON was persisted. */
-interface BotMetaStorage {
-  get?: (key: string, fallback?: unknown) => any
-  remove: (key: string) => unknown
-  set: (key: string, value: unknown) => unknown
-}
-
-/** Per-bot appearance + display meta, persisted via ctx.storage:
- *  { [botName]: { shape, color, title } } */
-export const $botMeta = atom<BotMetaSnapshot>({})
-
-// One desktop.log line per route key whose title changes, from any writer
-// (hydrate, server merge, save): a title that jumps between scoped keys names
-// the moment, the window and the key it landed on.
-$botMeta.listen(snapshot => {
-  for (const [key, meta] of Object.entries(snapshot)) {
-    host.traceIdentityChange?.('bot-meta', key, `title=${JSON.stringify(meta?.title ?? null)}`)
-  }
-})
-
-export function commitBotMetaV2(storage: BotMetaStorage | undefined, snapshot: BotMetaSnapshot) {
-  const commit = botMetaV2Commit.then(async () => {
-    if (typeof storage?.remove !== 'function' || typeof storage?.set !== 'function') {
-      throw new Error('bot metadata v2 storage is unavailable')
-    }
-
-    const [previousSnapshot, previousMarker] =
-      typeof storage.get === 'function'
-        ? await Promise.all([storage.get(BOT_META_V2_KEY), storage.get(BOT_META_MIGRATION_KEY)])
-        : [null, null]
-
-    const hasCommittedPrevious =
-      previousMarker === true &&
-      previousSnapshot &&
-      typeof previousSnapshot === 'object' &&
-      !Array.isArray(previousSnapshot)
-
-    try {
-      await storage.remove(BOT_META_MIGRATION_KEY)
-      await storage.set(BOT_META_V2_KEY, snapshot)
-      await storage.set(BOT_META_MIGRATION_KEY, true)
-    } catch (error) {
-      if (hasCommittedPrevious) {
-        try {
-          await storage.set(BOT_META_V2_KEY, previousSnapshot)
-          await storage.set(BOT_META_MIGRATION_KEY, true)
-        } catch {
-          await Promise.allSettled([storage.remove(BOT_META_MIGRATION_KEY), storage.remove(BOT_META_V2_KEY)])
-        }
-      } else {
-        await Promise.allSettled([BOT_META_MIGRATION_KEY, BOT_META_V2_KEY].map(key => storage.remove(key)))
-      }
-
-      throw error
-    }
-  })
-
-  botMetaV2Commit = commit.catch(() => undefined)
-
-  return commit
-}
-
-/** A save target resolved into the four things every write site needs. */
-interface BotOwner {
-  bot: RosterRow
-  key: string
-  name: string
-  route: null | ProfileRoute
-}
-
-export function botOwner(owner: RosterRow | string): BotOwner {
-  if (typeof owner === 'string') {
-    const name = owner.trim()
-    const route = migratedLocalRoutes.get(name)
-
-    return {
-      bot: route
-        ? {
-            name,
-            sourceScoped: true,
-            route
-          }
-        : {
-            name
-          },
-      name,
-      key: route ? botRouteKey(route) : name,
-      route: route || null
-    }
-  }
-
-  const name = String(owner?.name || '').trim()
-  const route = botConnectionRoute(owner)
-
-  return {
-    bot: owner,
-    name,
-    key: route ? botRouteKey(route) : name,
-    route
-  }
-}
-
-/** Freshness fence for the server-meta overlay: a roster snapshot fetched
- * before the latest local/server metadata write must not overwrite it. */
-export const botMetaWriteAt = new Map<string, number>()
-
-/** How long a write can still outrank a roster snapshot. The overlay only
- *  skips a bot while some snapshot ISSUED before the write is still landing,
- *  and the roster refetches every 5s with retry backoff capped at 15s — well
- *  inside a minute. Past that the stamp can never fence anything again, so
- *  keeping it just grows the map for the life of the renderer. */
-const BOT_META_WRITE_FENCE_MS = 60_000
-
-export function noteBotMetaWrite(key: string) {
-  const now = Date.now()
-
-  for (const [written, at] of botMetaWriteAt) {
-    if (now - at > BOT_META_WRITE_FENCE_MS) {
-      botMetaWriteAt.delete(written)
-    }
-  }
-
-  botMetaWriteAt.set(key, now)
 }
 
 /** Three-way outcome of the server half of a save — see the block comment on
@@ -458,20 +336,7 @@ function writeLocalBotMeta(key: string, route: null | ProfileRoute, patch: Store
   $botMeta.set(next)
 
   // Local plugin storage: instant, and the fallback for older gateways.
-  try {
-    const persisted =
-      route || botMetaV2Active
-        ? commitBotMetaV2(getPluginCtx()?.storage, next)
-        : Promise.resolve(getPluginCtx()?.storage?.set?.(BOT_META_V1_KEY, next))
-
-    return persisted.then(
-      () => undefined,
-      () => undefined
-    )
-  } catch {
-    /* storage unavailable — look persists for this window only */
-    return Promise.resolve()
-  }
+  return persistBotMetaSnapshot(next, Boolean(route))
 }
 
 /** Mirror a value the bot's own backend reported into this window only. */
@@ -497,55 +362,6 @@ export async function readBotMetaFromServer(owner: RosterRow | string): Promise<
  *  a delta such as "drop this one room" never writes back another edit's stale list. */
 export type BotMetaRebase = (server: StoredBotMeta) => StoredBotMeta
 
-const parseOrbShape = typeof sdk !== 'undefined' && 'parseOrbShape' in sdk ? sdk.parseOrbShape : undefined
-const setPortalAgentAvatar =
-  typeof sdk !== 'undefined' && 'setPortalAgentAvatar' in sdk ? sdk.setPortalAgentAvatar : undefined
-const setProfileColor = typeof sdk !== 'undefined' && 'setProfileColor' in sdk ? sdk.setProfileColor : undefined
-
-/** Keep the Redesign sidebar, Overview, and Agent Settings in sync whenever a bot's orb,
- *  mask color, or custom photo is saved through Bot Mode dialogs. `connectionId` scopes
- *  the record to the bot's machine; omitting it keeps the legacy bare key. */
-export function mirrorOrbAppearanceToPortal(
-  name: string,
-  patch: Pick<BotMeta, 'color' | 'image' | 'shape'>,
-  connectionId?: null | string
-): void {
-  if (!name) {
-    return
-  }
-
-  const isLocalScope = !connectionId || connectionId === 'local'
-
-  if (patch.color !== undefined && isLocalScope && setProfileColor) {
-    setProfileColor(name, patch.color || null)
-  }
-
-  if (!setPortalAgentAvatar) {
-    return
-  }
-
-  const orb = parseOrbShape?.(patch.shape)
-  const hasImageUpdate = 'image' in patch
-  // A rasterized classic face is not a photo: when one arrives, leave any
-  // already-mirrored custom photo alone instead of clearing it.
-  const removeImage = hasImageUpdate && !patch.image
-  const cleanImage = patch.image && !isBackfilledFacePng(patch.image) ? patch.image : null
-  const imagePatch = removeImage ? { image: null } : cleanImage ? { image: cleanImage } : {}
-  const colorPatch = patch.color !== undefined ? { color: patch.color || null } : {}
-
-  if (orb || 'image' in imagePatch || 'color' in colorPatch) {
-    setPortalAgentAvatar(
-      name,
-      {
-        ...(orb ? { index: orb.index, inverted: orb.inverted } : {}),
-        ...colorPatch,
-        ...imagePatch
-      },
-      connectionId
-    )
-  }
-}
-
 export async function saveBotMeta(
   owner: RosterRow | string,
   patch: StoredBotMeta,
@@ -553,6 +369,16 @@ export async function saveBotMeta(
 ): Promise<BotMetaSaveResult> {
   const { bot, key, name, route } = botOwner(owner)
   const prevMeta = $botMeta.get()[key] || {}
+  // This window may not have read a stored photo yet, so the row's word counts.
+  const storedPhoto = Boolean(prevMeta.image || prevMeta.imageKind === 'photo' || bot.has_avatar)
+  const imageChanged = 'image' in patch && (patch.image ? patch.image !== prevMeta.image : storedPhoto)
+
+  if (imageChanged) {
+    // Drop any prior confirmation before persisting so a newly uploaded photo
+    // stays on disk until `profiles.get_asset` confirms those exact bytes.
+    noteLocalAvatarEdit(key, patch.image)
+  }
+
   const localPersistence = writeLocalBotMeta(key, route, patch)
   mirrorOrbAppearanceToPortal(name, patch, route?.connectionId || bot.connectionId || undefined)
 
@@ -577,36 +403,18 @@ export async function saveBotMeta(
   // remains the fallback rendering source on older gateways) — but only when
   // the image actually CHANGED: a no-op `clear` can race another machine's
   // just-pushed avatar and wipe it, a no-op `data` re-uploads it for nothing.
-  // This window may not have read a stored photo yet, so the row's word counts.
-  const storedPhoto = Boolean(prevMeta.image || prevMeta.imageKind === 'photo' || bot.has_avatar)
-
-  if ('image' in patch && (patch.image ? patch.image !== prevMeta.image : storedPhoto)) {
+  if (imageChanged) {
     try {
-      const req = patch.image
-        ? route
-          ? requestForBot(bot, 'profiles.set_asset', {
-              name,
-              asset: 'avatar',
-              data: patch.image
-            })
-          : host.request('profiles.set_asset', {
-              name,
-              asset: 'avatar',
-              data: patch.image
-            })
-        : route
-          ? requestForBot(bot, 'profiles.set_asset', {
-              name,
-              asset: 'avatar',
-              clear: true
-            })
-          : host.request('profiles.set_asset', {
-              name,
-              asset: 'avatar',
-              clear: true
-            })
+      const params = { name, asset: 'avatar', ...(patch.image ? { data: patch.image } : { clear: true }) }
+      const req = route ? requestForBot(bot, 'profiles.set_asset', params) : host.request('profiles.set_asset', params)
 
-      req.catch(() => undefined)
+      req
+        .then(() => {
+          if (patch.image) {
+            void queryClient?.invalidateQueries?.({ queryKey: ROSTER_KEY })
+          }
+        })
+        .catch(() => undefined)
     } catch {
       /* older gateway */
     }
@@ -641,189 +449,6 @@ export async function saveBotMeta(
     serverPersisted: serverOutcome === 'persisted',
     serverOutcome
   }
-}
-
-/** Migrate name-keyed appearance state only when the live registry proves
- * there is one local source. A v1 name cannot identify a machine in a
- * multi-source desktop, so the conservative result there is to retain v1 as
- * rollback data and leave remote rows unpainted. */
-function hydrateBotMeta(snapshot: BotMetaSnapshot, remap: Map<string, string> | null = null): BotMetaSnapshot {
-  const next = {
-    ...snapshot
-  }
-
-  for (const [key, meta] of Object.entries($botMeta.get())) {
-    const target = remap?.get(key) || key
-    next[target] = {
-      ...(next[target] || {}),
-      ...meta
-    }
-  }
-
-  $botMeta.set(next)
-
-  // Boot hydration is the first chance Redesign has to see a synced custom
-  // photo or orb shape — before the first roster poll. Mirror only positive
-  // values: an absent image must never clear a photo chosen in Redesign.
-  for (const [key, meta] of Object.entries(next)) {
-    const separator = key.indexOf('::')
-    const connectionId = separator > 0 ? key.slice(0, separator) : undefined
-    const name = separator > 0 ? key.slice(separator + 2) : key
-
-    if (!name || connectionId === 'legacy') {
-      continue
-    }
-    const patch: Pick<BotMeta, 'color' | 'image' | 'shape'> = {}
-
-    if (meta.color) {
-      patch.color = meta.color
-    }
-
-    if (meta.shape) {
-      patch.shape = meta.shape
-    }
-
-    if (meta.image && !isBackfilledFacePng(meta.image)) {
-      patch.image = meta.image
-    }
-
-    if (Object.keys(patch).length > 0) {
-      mirrorOrbAppearanceToPortal(name, patch, connectionId)
-    }
-  }
-
-  return next
-}
-
-export async function migrateBotMeta(storage: BotMetaStorage | undefined = getPluginCtx()?.storage) {
-  let v1: BotMetaSnapshot | null = null
-  let v2: BotMetaSnapshot | null = null
-  let v2Committed = false
-
-  try {
-    ;[v1, v2, v2Committed] = await Promise.all([
-      storage?.get?.(BOT_META_V1_KEY),
-      storage?.get?.(BOT_META_V2_KEY),
-      storage?.get?.(BOT_META_MIGRATION_KEY)
-    ])
-  } catch {
-    return false
-  }
-
-  if (v2Committed === true && v2 && typeof v2 === 'object' && !Array.isArray(v2)) {
-    hydrateBotMeta(v2)
-    botMetaV2Active = true
-
-    return true
-  }
-
-  if (!v1 || typeof v1 !== 'object' || Array.isArray(v1) || typeof host.agents !== 'function') {
-    if (v1 && typeof v1 === 'object' && !Array.isArray(v1)) {
-      hydrateBotMeta(v1)
-    }
-
-    return false
-  }
-
-  let union
-  let routes
-
-  try {
-    union = await host.agents()
-    routes = typeof host.profileRoutes === 'function' ? await host.profileRoutes() : []
-  } catch {
-    hydrateBotMeta(v1)
-
-    return false
-  }
-
-  const sources = Array.isArray(union?.sources) ? union.sources : []
-  const localAgents = (union?.agents || []).filter(agent => agent?.connectionKind === 'local')
-
-  const soleLocal =
-    sources.length === 1
-      ? sources[0]?.kind === 'local'
-      : sources.length === 0 &&
-        localAgents.length > 0 &&
-        (union?.agents || []).every(agent => agent?.connectionKind === 'local')
-
-  if (!soleLocal) {
-    hydrateBotMeta(v1)
-
-    return false
-  }
-
-  const migrated: BotMetaSnapshot = {}
-  const pendingLocalRoutes = new Map<string, ProfileRoute>()
-
-  for (const [name, meta] of Object.entries(v1)) {
-    const route =
-      (routes || []).find(candidate => candidate?.mode === 'local' && candidate?.profile === name) ||
-      (() => {
-        const agent = localAgents.find(candidate => candidate.profile === name)
-
-        return agent
-          ? {
-              connectionId: agent.connectionId,
-              mode: 'local',
-              profile: name,
-              targetProfile: agent.targetProfile || name
-            }
-          : null
-      })()
-
-    if (!route?.connectionId) {
-      // A missing route makes the topology proof unusable for this key. Keep
-      // the v1 record intact rather than guessing a local/remote projection.
-      hydrateBotMeta(v1)
-
-      return false
-    }
-
-    const captured: ProfileRoute = {
-      connectionId: route.connectionId,
-      mode: 'local',
-      profile: name,
-      targetProfile: route.targetProfile || name
-    }
-
-    migrated[botRouteKey(captured)] = meta
-    pendingLocalRoutes.set(name, captured)
-  }
-
-  const remap = new Map([...pendingLocalRoutes].map(([name, route]) => [name, botRouteKey(route)]))
-
-  const hydrated = {
-    ...migrated
-  }
-
-  for (const [key, meta] of Object.entries($botMeta.get())) {
-    const target = remap.get(key) || key
-    hydrated[target] = {
-      ...(hydrated[target] || {}),
-      ...meta
-    }
-  }
-
-  try {
-    await commitBotMetaV2(storage, hydrated)
-  } catch {
-    botMetaV2Active = false
-    hydrateBotMeta(v1)
-
-    return false
-  }
-
-  migratedLocalRoutes.clear()
-
-  for (const [name, route] of pendingLocalRoutes) {
-    migratedLocalRoutes.set(name, route)
-  }
-
-  hydrateBotMeta(hydrated)
-  botMetaV2Active = true
-
-  return true
 }
 
 // ── data ─────────────────────────────────────────────────────────────────────
@@ -921,6 +546,7 @@ async function readActiveRoster(
     try {
       routes = await host.profileRoutes(activeConnectionId || undefined)
       checkOwner()
+      observeAgentTopology(null, routes)
       indexAliasRoutes(routes, epoch, activeConnectionId || undefined)
     } catch {
       /* keep the previous alias index */
@@ -1035,6 +661,7 @@ async function fetchRosterSnapshot(
     )
 
     const early = mergeMultiSourceRoster({ ...local, profiles: verified }, null, activeConnectionId, previous)
+    observeRosterTopology(early.profiles || [], null, true)
     await reconcileBotMeta(verified, issuedAt, checkOwner)
     checkOwner()
     publish({ ...early, fetchedAt: issuedAt, fleetPending: true })
@@ -1057,10 +684,12 @@ async function fetchRosterSnapshot(
       const previous: RosterRow[] = $lastRoster.get().filter(row => !row?.ghost)
       const merged = mergeMultiSourceRoster(local, union, activeConnectionId, previous)
       const sources = Array.isArray(union?.sources) ? union.sources : []
+      observeAgentTopology(union)
       traceRosterSnapshot(local, sources, activeConnectionId, merged?.profiles || [])
       const annotated = (merged?.profiles || []).map(row => annotateBotSource(row, sources))
       // A relayed pop-out keeps the inventory but leaves other machines' background reads to the opener.
       const profiles = isRelayedBrowserSecondaryWindow() ? annotated : await hydrateRemoteRoster(annotated, checkOwner)
+      observeRosterTopology(profiles, sources, false)
       await reconcileBotMeta(profiles, issuedAt, checkOwner)
 
       return {
@@ -1083,6 +712,7 @@ async function fetchRosterSnapshot(
         row?.remoteSource ? { ...row, sourceReachable: false } : row
       )
 
+      observeRosterTopology(profiles, null, true)
       await reconcileBotMeta(profiles, issuedAt, checkOwner)
 
       return {
@@ -1788,18 +1418,6 @@ export function botMetaKey(bot: Partial<RosterRow> | null | undefined): string |
   }
 
   return resolved.route ? botRouteKey(resolved.route) : bot?.name
-}
-
-export function persistBotMetaSnapshot(value: Record<string, BotMeta>, scoped = false): Promise<void> {
-  try {
-    const persisted = scoped
-      ? commitBotMetaV2(getPluginCtx()?.storage, value)
-      : Promise.resolve(getPluginCtx()?.storage?.set?.(BOT_META_V1_KEY, value))
-
-    return persisted.catch(() => undefined)
-  } catch {
-    return Promise.resolve()
-  }
 }
 
 export function sourceByConnection(sources: GatewaySource[] | null | undefined): Map<string, GatewaySource> {

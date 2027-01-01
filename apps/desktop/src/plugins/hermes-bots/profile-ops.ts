@@ -11,17 +11,21 @@
 import { forgetBotChatUnread, forgetSessionUnread, host, queryClient } from '@hermes/plugin-sdk'
 
 import { isBackfilledFacePng } from './avatar-image'
+import {
+  avatarValidated,
+  clearServerAvatarConfirmed,
+  noteServerAvatarConfirmed,
+  syncConfirmedAvatars
+} from './bot-meta-storage'
 import { $focusedBotOwner, $openBotChat, $selectedBot, clearSelectedRosterBot, focusedRosterOwner } from './bot-state'
 import { ensureBotProfile } from './canonical-chat'
 import {
   $botMeta,
-  BOT_META_V1_KEY,
   botMetaKey,
   type BotMetaSnapshot,
   botMetaWriteAt,
   botRosterKey,
   botSelectionKey,
-  commitBotMetaV2,
   isDefaultBot,
   mirrorOrbAppearanceToPortal,
   persistBotMetaSnapshot,
@@ -30,7 +34,6 @@ import {
 } from './data'
 import { botUnreadConnection, botUnreadKey, botUnreadProfile, rosterWatermarks } from './remote-roster'
 import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './routing'
-import { getPluginCtx } from './shared'
 import type { BotMeta, RosterRow } from './types'
 
 /** The connection whose Redesign avatar record this row owns. */
@@ -47,11 +50,6 @@ const avatarPushInflight = new Set<string>()
 // Rows whose server avatar is only the plugin's own face raster: nothing to
 // paint, so the roster must not re-fetch it on every tick.
 const avatarFaceOnly = new Set<string>()
-// A cache entry is not proof the asset still matches it: the same profile can
-// be edited from another window (the Agents tab writes the asset directly), so
-// the first roster tick of a session re-reads the asset once and replaces a
-// stale data URL. Without this the roster reloads the pre-edit image forever.
-const avatarValidated = new Set<string>()
 
 /** Asset RPC for a row of the ACTIVE source's roster (#102978, #99336, #102913). These rows
  *  came back from the active gateway's own `profiles.list`, which reads every
@@ -175,18 +173,19 @@ interface ProfilesGetAssetResult {
 /** Fetch server-side avatars for roster rows flagged has_avatar when the
  *  local cache doesn't already have an image for them. Fire-and-forget. */
 export function pullServerAvatars(roster: RosterRow[]) {
+  syncConfirmedAvatars()
   pushLocalAvatars(roster)
 
   for (const bot of roster) {
     const key = botMetaKey(bot)
 
-    if (!bot.has_avatar || avatarFetchInflight.has(key) || avatarFaceOnly.has(key)) {
+    if (!bot.has_avatar || avatarFetchInflight.has(key)) {
       continue
     }
 
     // A cached data URL is only skipped once this session has confirmed it
     // still matches the asset — see `avatarValidated`.
-    if ($botMeta.get()[key]?.image && avatarValidated.has(key)) {
+    if (avatarValidated.has(key) && ($botMeta.get()[key]?.image || avatarFaceOnly.has(key))) {
       continue
     }
 
@@ -208,10 +207,6 @@ export function pullServerAvatars(roster: RosterRow[]) {
           return
         }
 
-        // A definitive answer — including "no asset" — is what closes this
-        // row for the session; a transport failure must stay retryable.
-        avatarValidated.add(key)
-
         if (res?.found && res.data) {
           const current = $botMeta.get()
           const mine = current[key] || {}
@@ -222,10 +217,19 @@ export function pullServerAvatars(roster: RosterRow[]) {
           // same raster on every roster tick.
           if (isBackfilledFacePng(res.data) && mine.imageKind !== 'photo' && !mine.pet) {
             avatarFaceOnly.add(key)
+            avatarValidated.add(key)
+            clearServerAvatarConfirmed(key)
 
             return
           }
 
+          // A read of the old asset while a replacement is uploading is
+          // not definitive. Let the next roster pass try again.
+          if (!noteServerAvatarConfirmed(key, res.data)) {
+            return
+          }
+
+          avatarValidated.add(key)
           if (res.data !== mine.image) {
             $botMeta.set({
               ...current,
@@ -234,10 +238,13 @@ export function pullServerAvatars(roster: RosterRow[]) {
                 image: res.data
               }
             })
-            void persistBotMetaSnapshot($botMeta.get(), Boolean(bot.sourceScoped))
           }
 
+          syncConfirmedAvatars({ key, image: res.data, previous: current[key] })
           mirrorOrbAppearanceToPortal(bot.name, { image: res.data }, mirrorConnectionId(bot))
+        } else {
+          avatarValidated.add(key)
+          clearServerAvatarConfirmed(key)
         }
       })
       .catch(() => undefined)
@@ -598,21 +605,14 @@ export async function deleteBot(bot: RosterRow) {
   delete meta[botMetaKey(bot)]
   $botMeta.set(meta)
 
-  try {
-    if (route) {
-      await commitBotMetaV2(getPluginCtx()?.storage, meta)
-    } else {
-      await Promise.resolve(getPluginCtx()?.storage?.set?.(BOT_META_V1_KEY, meta))
-    }
-  } catch {
-    /* profile is deleted; stale local appearance is harmless if storage fails */
-  }
+  await persistBotMetaSnapshot(meta, Boolean(route))
 
   forgetBotUnread(bot)
   rosterWatermarks.delete(botUnreadKey(bot))
   avatarFetchInflight.delete(botMetaKey(bot))
   avatarFaceOnly.delete(botMetaKey(bot))
   avatarValidated.delete(botMetaKey(bot))
+  clearServerAvatarConfirmed(botMetaKey(bot))
   avatarPushInflight.delete(botMetaKey(bot))
 
   if ($selectedBot.get() === botSelectionKey(bot)) {

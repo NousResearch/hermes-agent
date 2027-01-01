@@ -2,7 +2,7 @@ import { atom, host } from '@hermes/plugin-sdk'
 import { useEffect } from 'react'
 
 import { canonicalChatIds } from './canonical-chat'
-import { $lastRoster } from './data'
+import { $lastRoster, observeRosterTopology } from './data'
 import type { useRoster } from './data'
 import { displayName } from './labels'
 import { pullServerAvatars } from './profile-ops'
@@ -46,6 +46,8 @@ export function publishRosterSnapshot({
   if (Array.isArray(data?.sources)) {
     $lastSources.set(data.sources)
   }
+
+  observeRosterTopology(roster, data?.sources, Boolean(data?.fleetPending))
 
   // Names were already reconciled when the snapshot was fetched
   // (data.ts::fetchRosterSnapshot), for every reader, pane open or not.

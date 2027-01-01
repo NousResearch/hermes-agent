@@ -59,7 +59,11 @@ export function startPreviewPrint(sender: WebContents, guest: undefined | WebCon
   return true
 }
 
-export function notePreviewPrint(sender: WebContents, guest: undefined | WebContents, notice: PreviewPrintNotice): void {
+export function notePreviewPrint(
+  sender: WebContents,
+  guest: undefined | WebContents,
+  notice: PreviewPrintNotice
+): void {
   const print = printOf(sender, guest)
 
   if (print && notice === 'failed') {

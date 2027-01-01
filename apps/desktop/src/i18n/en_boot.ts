@@ -40,7 +40,8 @@ export const enBoot = {
       machineUpdating: machine => `Hermes on ${machine} is being updated`,
       machineUpdatingDetail: 'Its chats open again when the update finishes. Hermes reconnects by itself.',
       gatewayStopped: machine => (machine ? `Hermes is stopped on ${machine}` : 'Hermes is stopped on that machine'),
-      gatewayStoppedDetail: 'Someone stopped it there, so Hermes did not start it again by itself. Start it when you need its chats.',
+      gatewayStoppedDetail:
+        'Someone stopped it there, so Hermes did not start it again by itself. Start it when you need its chats.',
       startStoppedGateway: 'Start Hermes',
       gatewaySignInRequired: 'Your remote Hermes signed you out',
       gatewaySignInRequiredDetail: 'Sign in again to reconnect. Your chats and settings are safe.',

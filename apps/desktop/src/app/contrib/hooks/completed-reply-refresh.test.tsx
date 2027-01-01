@@ -676,7 +676,9 @@ it('adds the prompt another agent sent to a chat that is off screen when its rep
   setSelectedStoredSessionId('other-stored')
   render(<Harness fallback tile />)
   // Opened before, then left: no tab holds it, so the published state keeps no rows.
-  void act(() => cache.updateSessionState(RUNTIME, state => ({ ...state, messages: toChatMessages(history.slice(0, 2)) }), STORED))
+  void act(() =>
+    cache.updateSessionState(RUNTIME, state => ({ ...state, messages: toChatMessages(history.slice(0, 2)) }), STORED)
+  )
   const stored = deferredHistory()
   vi.mocked(getLatestSessionMessages).mockReturnValueOnce(stored.promise)
 
@@ -693,12 +695,20 @@ it('adds the prompt another agent sent to a chat that is off screen when its rep
       session_id: STORED,
       messages: [
         ...history.slice(0, 2),
-        { id: 3, role: 'user', content: 'Message from 🤖 asker (@asker): ping', display_kind: 'internal_notification', timestamp: 3 },
+        {
+          id: 3,
+          role: 'user',
+          content: 'Message from 🤖 asker (@asker): ping',
+          display_kind: 'internal_notification',
+          timestamp: 3
+        },
         { id: 4, role: 'assistant', content: 'PONG', timestamp: 4 }
       ]
     })
     await vi.advanceTimersByTimeAsync(0)
   })
 
-  expect(cache.sessionStateByRuntimeIdRef.current.get(RUNTIME)?.messages.map(message => message.rowId)).toEqual([1, 2, 3, 4])
+  expect(cache.sessionStateByRuntimeIdRef.current.get(RUNTIME)?.messages.map(message => message.rowId)).toEqual([
+    1, 2, 3, 4
+  ])
 })

@@ -30,7 +30,11 @@ export function dropOverlayKind(dragKind: DragKind, sessionDragging: boolean, se
 }
 
 /** An empty composer slot: nothing said, nothing to resume, and not still hydrating. */
-export function composerShowsEmpty(messagesEmpty: boolean, routedHasHistory: boolean, loadingSession: boolean): boolean {
+export function composerShowsEmpty(
+  messagesEmpty: boolean,
+  routedHasHistory: boolean,
+  loadingSession: boolean
+): boolean {
   return messagesEmpty && !routedHasHistory && !loadingSession
 }
 

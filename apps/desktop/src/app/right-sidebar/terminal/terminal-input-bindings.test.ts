@@ -105,10 +105,15 @@ it('types the punctuation a macOS layout composes with Option and keeps every ot
   const term = { attachCustomKeyEventHandler, getSelection: () => '', input } as unknown as Terminal
   const dispose = bindTerminalClipboard(term, document.createElement('div'), markActivity, vi.fn(), () => true)
   const passToPty = attachCustomKeyEventHandler.mock.calls[0]![0] as (event: KeyboardEvent) => boolean
-  const option = (key: string, code: string) => new KeyboardEvent('keydown', { altKey: true, cancelable: true, code, key })
+  const option = (key: string, code: string) =>
+    new KeyboardEvent('keydown', { altKey: true, cancelable: true, code, key })
 
   // German layout: Option+L is `@`, Option+7 is `|`, Option+5 is `[`.
-  for (const [key, code] of [['@', 'KeyL'], ['|', 'Digit7'], ['[', 'Digit5']] as const) {
+  for (const [key, code] of [
+    ['@', 'KeyL'],
+    ['|', 'Digit7'],
+    ['[', 'Digit5']
+  ] as const) {
     const event = option(key, code)
     expect(passToPty(event)).toBe(false)
     expect(event.defaultPrevented).toBe(true)
@@ -261,9 +266,13 @@ describe('terminal paste chord', () => {
 
       expect(pty).not.toHaveBeenCalled()
       expect(markActivity).not.toHaveBeenCalled()
-      await vi.waitFor(() => expect($notifications.get().map(({ message }) => message)).toEqual([expect.stringMatching(/Shift\+Insert/)]), {
-        timeout: 3000
-      })
+      await vi.waitFor(
+        () =>
+          expect($notifications.get().map(({ message }) => message)).toEqual([expect.stringMatching(/Shift\+Insert/)]),
+        {
+          timeout: 3000
+        }
+      )
       unmount()
     })
   })

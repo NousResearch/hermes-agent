@@ -38,7 +38,8 @@ export function createPresencePulse({ file, now = Date.now, setTimeoutFn = setTi
 
   async function goOnline(sock) {
     // Baileys drops available/unavailable without an error until it knows the account's profile name.
-    if (!sock.user?.name) {
+    // Read where Baileys reads it: `sock.user` is a copy from when the socket was made.
+    if (!sock.authState.creds.me?.name) {
       if (!namelessLogged) log('[bridge] daily online signal waits: WhatsApp has not sent this account\'s profile name yet');
       namelessLogged = true;
       arm(RETRY_MS, goOnline);

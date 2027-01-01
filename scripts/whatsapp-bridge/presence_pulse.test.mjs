@@ -42,6 +42,10 @@ const STUB = `
   for (const at of scenario.drops || []) {
     pending.add({ at, run: () => socket.end(new Error('dropped')) });
   }
+  if (scenario.namedAt) {
+    // The way Baileys stores a name that arrives later: a new creds.me, which sock.user does not follow.
+    pending.add({ at: scenario.namedAt, run: () => { const { creds } = socket.authState; creds.me = { ...creds.me, name: 'Owner' }; } });
+  }
   setInterval(() => {
     const next = [...pending].sort((a, b) => a.at - b.at)[0];
     if (!socket) return;
@@ -51,7 +55,7 @@ const STUB = `
   }, 15);
   export async function useMultiFileAuthState() {
     const creds = initAuthCreds();
-    creds.me = { id: '15551234567:1@s.whatsapp.net', name: 'Owner' };
+    creds.me = { id: '15551234567:1@s.whatsapp.net', ...(scenario.namedAt ? {} : { name: 'Owner' }) };
     return { state: { creds }, saveCreds() {} };
   }
   export async function fetchLatestBaileysVersion() { return { version: [2, 3000, 1] }; }
@@ -123,5 +127,12 @@ test('a device that cannot go offline again reconnects instead of staying online
   withBridge((runBridge) => {
     const events = runBridge({ from: 0, until: 12 * HOUR, failing: 'unavailable' }).map(([, event]) => event);
     assert.deepEqual(events, ['open', 'available', 'closed', 'open']);
+  });
+});
+
+test('a profile name that arrives while connected is noticed at the next hourly try', () => {
+  withBridge((runBridge) => {
+    const events = runBridge({ from: 0, until: 12 * HOUR, namedAt: 2.5 * HOUR });
+    assert.deepEqual(events, [[0, 'open'], [60 + 3 * HOUR, 'available'], [65 + 3 * HOUR, 'unavailable']]);
   });
 });

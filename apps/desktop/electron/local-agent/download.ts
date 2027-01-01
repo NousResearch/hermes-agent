@@ -180,9 +180,10 @@ function feedTar(stdin: Writable): Writable {
         stdin.write(chunk, () => done())
       }
     },
-    final(done) {
+    // Also runs after a failure, when tar would otherwise wait for more input.
+    destroy(error, done) {
       stdin.end()
-      done()
+      done(error)
     }
   })
 }

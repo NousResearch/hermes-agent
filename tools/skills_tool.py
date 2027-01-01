@@ -516,21 +516,24 @@ def skill_search_dirs() -> tuple[list[tuple[int, Path]], Path]:
 
 def _skill_catalog(
     *, skip_disabled: bool = False, include_hidden: bool = False, include_hidden_revoked: bool = False,
+    fresh: bool = False, roots: list[tuple[int, Path]] | None = None,
 ) -> list[dict[str, Any]]:
     """Every scanned skill resolved by ``agent.skill_utils.resolve_skill_catalog`` (status /
     load_name / tier / path), visible ones only unless *include_hidden*; cached per session.
     Resolution runs over ALL files first — skill_view ignores platform/disabled gates when
-    collecting candidates, so it asks for hidden rows too. When *skip_disabled* is set, revoked
+    collects candidates, so it asks for hidden rows too. When *skip_disabled* is set, revoked
     rows blocked by platform/environment/app gates are included only when *include_hidden_revoked*
-    (or *include_hidden*) is also True."""
+    (or *include_hidden*) is also True. A *fresh* read bypasses scan caches; host callers can
+    reuse a set of native *roots* already captured for the same operation."""
     from agent.skill_utils import (
         TIER_PROJECT, is_disabled_entry, iter_project_skill_files, iter_skill_index_files, resolve_skill_catalog)
     cache_key = ("with_disabled" if skip_disabled else "filtered", include_hidden, include_hidden_revoked)
     disabled = set() if skip_disabled else _get_disabled_skill_names()
-    roots, _ = skill_search_dirs()
-    signature = _skills_scan_signature([d for _t, d in roots], disabled)
+    if roots is None:
+        roots, _ = skill_search_dirs()
+    signature = None if fresh else _skills_scan_signature([d for _t, d in roots], disabled)
     now = time.monotonic()
-    cached = _SKILLS_CACHE.get(cache_key)
+    cached = None if fresh else _SKILLS_CACHE.get(cache_key)
     # ``environments:`` verdicts (e.g. kanban) change without any file changing: the cached view
     # holds only while every detector it was filtered with still answers the same. One call reads
     # each detector once, so a change mid-call cannot split equivalent gates.
@@ -597,7 +600,8 @@ def _skill_catalog(
                       for s, notice in revoked if s.pop("visible") or include_hidden or include_hidden_revoked]
     # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the
     # signature, so the next call re-scans instead of serving a torn result.
-    _SKILLS_CACHE[cache_key] = (signature, now, skills, tuple(environment.items()))
+    if not fresh:
+        _SKILLS_CACHE[cache_key] = (signature, now, skills, tuple(environment.items()))
     return [dict(s) for s in skills]
 
 

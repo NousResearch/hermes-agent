@@ -13,6 +13,7 @@ from .llm import _Llm
 from .model_host import ModelHost, ModelSecrets, ProfileModelHost, model_manifest, process_env
 from .policy import HostPolicy, _Events, _HostSettings, _Policy, _Redaction, _Secrets, _Settings, _skills, _StateAdapter
 from .sessions import _Sessions
+from .skills import _skill_discovery, _resolve_skill
 
 if TYPE_CHECKING:
     from hermes_sdk import Services
@@ -104,4 +105,6 @@ def bind_services(
         state=_StateAdapter(ctx, check), events=_Events(ctx, check),
         _legacy_directory=legacy_data_dir, _curated_memory=curated_memory,
         _cli_prefix=cli_prefix, _shared_directory=shared_data_dir,
+        _skill_discovery=lambda: _skill_discovery(ctx, check),
+        _resolve_skill=lambda selector: _resolve_skill(ctx, check, selector),
     )

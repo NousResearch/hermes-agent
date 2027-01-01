@@ -166,6 +166,26 @@ Use `plugin.locale_dir` for translations inside the package. `@plugin.idle_task`
 Hermes is idle. In setup, `ctx.spawn(coro)` ties background work to the activation. Hermes
 cancels pending work on unload. Put per-activation state in setup, not in module-level code.
 
+### Discover on-disk skills
+
+Use `services.skill_discovery()` when you need the current serving profile's own
+skills directory, effective discovery working directory, or ordered search roots.
+The profile directory is reported even before it exists. The search roots come
+from Hermes and include empty roots; don't reconstruct them from the selectors.
+
+Discovery returns `selectors` as a tuple of strings, not descriptions or skill
+contents. Pass one of these strings to `services.resolve_skill(selector)` for a fresh lookup.
+Use the exact selector shown, including any category path Hermes supplies to
+disambiguate same-tier duplicates. A refusal has an `error` and no resolved
+paths; ambiguity can include `matches` and `load_names`. Both calls raise
+`PermissionError` where host skill discovery isn't allowed.
+
+When checking a saved selection, compare the returned context and paths with
+the expected scope and location. A selector can now point to a different skill.
+Paths preserve the native spelling, including links; they aren't a containment
+check or permission to read, modify, or publish anything. These methods don't
+accept a profile, root, working directory, or file path override.
+
 ## Choose the right point to change a call
 
 | Goal | Declaration | Result |

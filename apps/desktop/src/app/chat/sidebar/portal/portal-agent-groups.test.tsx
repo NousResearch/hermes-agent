@@ -257,12 +257,16 @@ it('outlines only the draft owner, not every expanded agent or the socket’s ho
     agent('lab', 'ops', 'Lab box')
   ])
 
+  act(() => $freshDraftReady.set(true))
+
   for (const [connectionId, name] of [['lab', 'Lab box'], ['studio', 'Studio']] as const) {
     act(() => profile.$newChatRoute.set({ connectionId, profile: 'ops' }))
     const selected = screen.getByRole('group', { current: true, name: `ops · ${name}` })
     expect(container.querySelectorAll('[data-outline-visible]')).toHaveLength(1)
     expect(selected.querySelector('[data-active-agent][data-outline-visible]')).toBeTruthy()
   }
+
+  act(() => $freshDraftReady.set(false))
 })
 
 it('gives every machine its own New agent, each for its own machine', () => {

@@ -571,19 +571,21 @@ def _oauth_http_error(exc: Any, *, what: str) -> AnthropicOAuthError:
 
 
 def _post_oauth_token(
-    data: bytes, *, content_type: str, timeout: int, what: str, user_agent: str = _OAUTH_TOKEN_USER_AGENT
+    data: bytes, *, content_type: str, timeout: float, what: str, user_agent: str = _OAUTH_TOKEN_USER_AGENT
 ) -> dict[str, Any]:
     """POST to the token endpoints in order; if all fail raise the last error, except that the legacy host's
-    404 never replaces an earlier endpoint's outage (it would read as a lost login)."""
+    404 never replaces an earlier endpoint's outage (it would read as a lost login). A request that was sent but not
+    answered in time is not repeated: its single-use token may be spent, and a second use ends the login. *timeout*
+    covers all endpoints together, plus 5s for a later one: the margin of the locks held around a refresh."""
     import urllib.error
     import urllib.request
-    last_error = None
+    last_error, deadline = None, time.monotonic() + timeout
     for endpoint in _OAUTH_TOKEN_URLS:
         req = urllib.request.Request(
             endpoint, data=data, method="POST", headers={"Content-Type": content_type, "User-Agent": user_agent}
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=max(deadline - time.monotonic(), 5.0)) as resp:
                 return json.loads(resp.read().decode())
         except urllib.error.HTTPError as exc:
             error = _oauth_http_error(exc, what=what)
@@ -596,6 +598,8 @@ def _post_oauth_token(
         except Exception as exc:
             last_error = exc
             logger.debug("Anthropic token %s failed at %s: %s", what, endpoint, exc)
+            if isinstance(exc, TimeoutError):  # a connect timeout arrives as URLError: nothing was sent
+                break
     raise last_error or ValueError(f"Anthropic token {what} failed")
 
 
@@ -645,14 +649,16 @@ def refresh_anthropic_oauth_pure(refresh_token: str, *, use_json: bool = False) 
     """Refresh an Anthropic OAuth token without mutating local credential files (or spending a Claude Code token
     whose Keychain item could not take the rotation, see ``_check_claude_code_keychain_refresh``)."""
     import urllib.parse
+    from hermes_cli.auth import env_float
     if not refresh_token:
         raise ValueError("refresh_token is required")
     _check_claude_code_keychain_refresh(refresh_token)  # direct and pooled paths both POST here
     payload = {"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": _OAUTH_CLIENT_ID}
     encode, content_type = ((json.dumps, "application/json") if use_json
                             else (urllib.parse.urlencode, "application/x-www-form-urlencoded"))
-    result = _post_oauth_token(encode(payload).encode(), content_type=content_type, timeout=10, what="refresh",
-                               user_agent=_OAUTH_TOKEN_USER_AGENT)
+    result = _post_oauth_token(encode(payload).encode(), content_type=content_type, what="refresh",
+                               # The callers' lock waits are sized from the same setting.
+                               timeout=env_float("HERMES_ANTHROPIC_REFRESH_TIMEOUT_SECONDS", 20))
     if not isinstance(result, dict) or not result.get("access_token"):
         raise ValueError("Anthropic refresh response was missing access_token")
     return _oauth_token_state(result, fallback_refresh_token=refresh_token)

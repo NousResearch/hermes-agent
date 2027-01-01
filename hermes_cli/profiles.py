@@ -244,7 +244,7 @@ _DEFAULT_EXPORT_EXCLUDE_ROOT = DEFAULT_EXPORT_EXCLUDE_ROOT = frozenset({
     "gateway.pid", "gateway_state.json", "processes.json",
     "auth.json",            # API keys, OAuth tokens, credential pools
     ".env",                 # API keys (dotenv)
-    "auth.lock", "active_profile", ".update_check", "source-checks",
+    "auth.lock", "auth.minimax-oauth.lock", "active_profile", ".update_check", "source-checks",
     "errors.log",
     ".hermes_history",
     # Caches (regenerated on use)

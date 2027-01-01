@@ -48,6 +48,7 @@ def engine(tmp_path, monkeypatch):
         out.setframerate(16000)
         out.writeframes(b"\1\0" * 1600)
     monkeypatch.setattr(transcriber, "_action_provider", lambda _cfg: "local")
+    monkeypatch.setattr(transcriber.tinyasr, "installable", lambda: True)
     monkeypatch.setattr(transcriber, "_transcribe_local",
                         lambda _path, model, **_kw: {"success": True, "transcript": model})
 

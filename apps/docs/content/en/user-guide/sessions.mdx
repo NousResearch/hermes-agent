@@ -140,6 +140,41 @@ Each session is tagged with its source platform:
 
 A session compressed mid-conversation continues under the same source: the compression child of a `--source tool` or `oneshot` run is tagged the same way, so it inherits the same picker visibility.
 
+## Start a Chat from the CLI
+
+`hermes sessions new` starts a new chat and sends its first message — from a script, a cron job,
+or another agent's terminal:
+
+```bash
+hermes sessions new "Review the open PRs and summarise them"
+hermes -p researcher sessions new "Draft the weekly digest" -m anthropic/claude-sonnet-4 --reasoning high
+hermes sessions new "Rebuild the index" --yolo --in ~/ws/project --background --json
+```
+
+- **The agent** is selected with `-p/--profile` like every other command; the chat lives in that
+  agent's session store.
+- **The model and the reasoning effort** are fixed for the new session with `-m/--model` and
+  `--reasoning` (alias `--effort`): `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or
+  `ultra`. As on `hermes chat`, `-m/--model`, `--reasoning`, `--yolo` and `--in` are accepted before
+  or after `sessions new`; the `--effort` alias is only spelled after it. An explicit `-m/--model`
+  runs the same startup model-selection guard (expensive-model consent) as `hermes chat`.
+- **It is a normal chat.** The session is created the way the app's own chats are (session label
+  `cli`, not the hidden `oneshot` of a plain `hermes chat -q`), so it appears in the app's chat
+  list, in `hermes sessions list`, and `hermes --resume <id>` continues it.
+- **Foreground (default)** prints the reply on stdout and `Session: <id>` on stderr, and exits with
+  the turn's exit code; `--json` prints one object on stdout: `{"session_id", "source", "response",
+  "exit_code"}` (plus `error` when the turn failed).
+- **`--background`** creates the session, submits the message and returns once the gateway has
+  admitted it (`Session: <id>` on stderr; `--json` gives `{"session_id", "source", "background":
+  true}`, plus `exit_code` and `error` if the handoff failed), leaving the turn running at the
+  gateway. A turn whose admission the gateway never confirms fails the command instead of reporting
+  an empty chat. `--source oneshot` is refused with `--background`: an oneshot session cancels its
+  turn when its client disconnects.
+- `--yolo` bypasses dangerous-command approvals in that chat and `--in DIR` picks its working
+  directory (an unknown directory is refused before anything starts). `--source` overrides the
+  session label; the gateway accepts its creation surfaces: `cli`, `tui`, `acp`, `tool`, `oneshot`
+  or `gui`.
+
 ## CLI Session Resume
 
 Resume previous conversations from the CLI using `--continue` or `--resume`:

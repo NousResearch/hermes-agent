@@ -479,7 +479,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // would otherwise log with a stack), each its own variant, never by shape.
   api: request => ipcRenderer.invoke('hermes:api', request).then(unwrapCloudSignInIpc),
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
+  notifySeen: sessionId => ipcRenderer.invoke('hermes:notify:seen', sessionId),
   notifySupported: () => ipcRenderer.invoke('hermes:notify:supported'),
+  doNotDisturb: process.platform === 'linux' ? () => ipcRenderer.invoke('hermes:do-not-disturb') : undefined,
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
   gatewayConnected: () => ipcRenderer.send('hermes:gateway:connected'),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),

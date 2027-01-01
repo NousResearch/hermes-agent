@@ -50,7 +50,12 @@ signal.signal(signal.SIGTERM, stop)
 api = socket.create_server(("127.0.0.1", 0))
 (home / "port").write_text(str(api.getsockname()[1]))
 clients = []
-threading.Thread(target=lambda: clients.append(api.accept()), daemon=True).start()
+
+def accept():
+    clients.append(api.accept())
+    (home / "accepted").touch()
+
+threading.Thread(target=accept, daemon=True).start()
 (home / "argv.tmp").write_text(json.dumps(sys.argv))
 (home / "argv.tmp").rename(home / "argv")
 time.sleep(60)
@@ -176,6 +181,8 @@ def test_one_with_a_socket_is_not_stopped_while_it_works(case, home, old_gateway
     if case == "api-client":
         port = int((home / "port").read_text(encoding="utf-8-sig"))
         request.addfinalizer(socket.create_connection(("127.0.0.1", port)).close)
+        # Until it is accepted, the connection is the kernel's and not one of the gateway's.
+        wait_until(lambda: (home / "accepted").exists(), what="the old gateway to accept its client")
 
     result = runtime.ensure_gateway_runtime(home, timeout=8)
 

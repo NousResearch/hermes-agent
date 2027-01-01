@@ -65,6 +65,11 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   lowDiskRepo: 'Репозиторий',
   lowDiskCreateAnyway: 'Всё равно создать',
   lowDiskCreating: 'Создание…',
+  gitInitTitle: 'Инициализировать Git в этой папке?',
+  gitInitBody:
+    'Эта папка ещё не является Git-репозиторием. Hermes может инициализировать его здесь с пустым первым коммитом, чтобы создать worktree. Ваши файлы останутся как есть и не попадут в коммит. Новый worktree сначала будет пустым: файлов, которые сейчас лежат в этой папке, в нём не будет.',
+  gitInitFolder: 'Папка',
+  gitInitConfirm: 'Инициализировать Git',
   worktreeProjectLabel: 'Проект',
   worktreeProjectPlaceholder: 'Поиск проектов…',
   worktreeProjectNone: 'Нет проектов с папкой',

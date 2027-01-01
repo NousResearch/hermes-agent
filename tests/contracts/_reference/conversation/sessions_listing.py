@@ -49,6 +49,7 @@ from persistence.conversation.sessions import (
     SessionRecord,
     SessionWindow,
     SkillScaffoldedSession,
+    TitleSource,
 )
 from session_rules.legacy_local import same_owner
 from session_rules.typed_ask import JOB_PROMPT
@@ -216,6 +217,12 @@ class SessionListingMixin:
             return False
         if row["source"] in query.exclude_sources:
             return False
+        if query.exclude_oneshot_runs and row["source"] == "oneshot" and not (row["pinned"] or row["title_source"] is TitleSource.USER):
+            runtime = authority_state(self._backend, scope).snapshot["sessions"].get(row["session_id"])
+            turns = runtime["generation"] if runtime is not None else 0
+            if ((turns == 1 or not turns and not self._counter(scope, row["session_id"]))
+                    and row["session_id"].startswith(LOCAL_CHAT_PREFIX) and row["model_config"].get("_branched_from") is None):
+                return False
         if query.cwd_prefix and not _under(row["cwd"], query.cwd_prefix):
             return False
         workspace = getattr(query, "workspace_key", None)

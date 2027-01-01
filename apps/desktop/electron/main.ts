@@ -125,7 +125,7 @@ import {
 } from './bootstrap-platform'
 import { decideBootstrapRepair } from './bootstrap-repair-guard'
 import { bootstrapSnapshot } from './bootstrap-state'
-import { installBrowserNavGestures } from './browser-nav-gestures'
+import { forceReload, installBrowserNavGestures } from './browser-nav-gestures'
 import {
   BROWSER_WINDOW_HEIGHT,
   BROWSER_WINDOW_MIN_HEIGHT,
@@ -5863,7 +5863,7 @@ function buildApplicationMenu() {
       // on every platform (this menu exists only on macOS). Declaring it here
       // too would fire the item and the input hook for one keypress.
       { click: () => sendPreviewNavCommand('reload', focusedAppWindow() ?? mainWindow), label: 'Reload' },
-      { role: 'forceReload' },
+      { accelerator: 'Shift+CmdOrCtrl+R', click: () => forceReload(electronWebContents), label: 'Force Reload' },
       {
         label: 'Toggle Developer Tools',
         accelerator: process.platform === 'darwin' ? 'Alt+Cmd+I' : 'Ctrl+Shift+I',

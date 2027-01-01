@@ -187,6 +187,7 @@ _SDK_DOC_SOURCES = frozenset({
     "cron/blueprint_catalog.py",
     "cron/execution_identity.py",
     "gateway/platform_adapter.py",
+    "gateway/platforms/access_policy_mixin.py",
     "gateway/platforms/base.py",
     "gateway/platforms/plugin.py",
     "gateway/platforms/session_model.py",

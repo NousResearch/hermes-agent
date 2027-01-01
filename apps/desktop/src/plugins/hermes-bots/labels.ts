@@ -60,6 +60,46 @@ export function defaultBotMachineName(bot: Partial<RosterRow> | null | undefined
     : null
 }
 
+/** Whether a row repeats its source's last answer instead of a fresh one: a sleeping or
+ *  signed-out machine stays listed with an error and the agents it last reported. */
+export function replaysCachedMetadata(bot: Partial<RosterRow> | null | undefined): boolean {
+  return Boolean(bot?.remoteSource && String(bot?.sourceError || '').trim())
+}
+
+// Record which value was cleared. An unrelated edit or a never-named
+// profile must not shadow a name another client gives it later.
+export function reconcileTitle(target: BotMeta, previous: BotMeta | undefined, title: string): void {
+  const old = previous?.title?.trim() || previous?.localClearedTitle
+  delete target.localClearedTitle
+  if (title) {
+    target.title = title
+  } else {
+    delete target.title
+    if (old) {
+      target.localClearedTitle = old
+    }
+  }
+}
+
+export function titleSource<T extends Partial<RosterRow>>(
+  bot: T | null | undefined,
+  held?: BotMeta | null
+): null | T {
+  if (!bot || !held || !replaysCachedMetadata(bot)) {
+    return bot ?? null
+  }
+  const name = String(bot.ui_meta?.['hermes-bots']?.title || bot.title || '').trim()
+
+  return held.title || (name && held.localClearedTitle === name) ? null : bot
+}
+
+/** The Bot Mode title for a row: the one this window holds, else the row's own. */
+export function heldOrRowTitle(bot: Partial<RosterRow>, held?: BotMeta | null): string {
+  const own = titleSource(bot, held)
+
+  return String(held?.title || own?.ui_meta?.['hermes-bots']?.title || own?.title || '').trim()
+}
+
 function explicitBotDisplayName(bot: Partial<RosterRow>, hasAlias: boolean): string {
   if (hasAlias || (bot?.display_name_from_machine && bot?.remoteSource)) {
     return ''
@@ -77,9 +117,9 @@ export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null): str
   // The Bot Mode title the row's own backend reports: rich rows carry it in
   // ui_meta, thin rows from another connection as `title` (bot_title). Same
   // rung as botFriendlyNames, so the row and its @handle name the same bot.
-  const backendTitle = alias
-    ? ''
-    : String(bot?.ui_meta?.['hermes-bots']?.title || (typeof bot?.title === 'string' ? bot.title : '')).trim()
+  const own = alias ? null : titleSource(bot, meta)
+  const ownTitle = typeof own?.title === 'string' ? own.title : ''
+  const backendTitle = String(own?.ui_meta?.['hermes-bots']?.title || ownTitle).trim()
   const explicitDisplayName = explicitBotDisplayName(bot, Boolean(alias))
 
   // An untitled "default" reads as the name of the machine its row lives on —
@@ -126,11 +166,11 @@ export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null): str
   // The primary profile is literally named "default" — as a bot identity
   // that reads like nobody bothered. Present it as Hermes (the agent it is)
   // unless the user gives it a real title.
-  if ((bot.name || '').trim().toLowerCase() === 'default' && !bot.title) {
+  if ((bot.name || '').trim().toLowerCase() === 'default' && !own?.title) {
     return 'Hermes'
   }
 
-  const raw = (bot.title || bot.name || '').replace(/[-_]+/g, ' ').trim()
+  const raw = (own?.title || bot.name || '').replace(/[-_]+/g, ' ').trim()
 
   return raw.replace(/\b\w/g, ch => ch.toUpperCase())
 }

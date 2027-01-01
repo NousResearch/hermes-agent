@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ コマンドを承認しました (パターンを永続的に許可) ({count} 件)。エージェントを再開しています..."
   background:
     usage: "使い方: /bg <プロンプト>\n例: /bg 今日の HN トップ記事を要約して\n\nプロンプトを別のセッションで実行します。チャットを続けられます — 完了したらここに結果が表示されます。"
+    voice_prompt: "🎙️ 音声メッセージ"
     started: "🔄 バックグラウンドタスクを開始しました: 「{preview}」\nタスク ID: {task_id}\nチャットを続けられます — 完了したらここに結果が表示されます。"
     task_finished: "✅ バックグラウンドタスクが終了しました"
     task_failed: "❌ バックグラウンドタスクが失敗しました"
@@ -806,6 +807,7 @@ gateway:
     stopped_before_finishing: "⚠️ 完了前に停止する必要がありました{reason}。/retry で再試行するか、会話が非常に長くなっている場合は /compress を使ってください。"
     no_response: "⚠️ 処理は完了しましたが、応答が生成されませんでした。一時的なエラーの可能性があります — メッセージをもう一度送信してみてください。"
     previous_turn_cleanup: "⚠️ あなたのメッセージは処理されませんでした (前のターンの後処理がまだ進行中でした)。もう一度送信してください。"
+    public_run_failed: "⚠️ この自動実行は完了前に失敗しました。原因は、このボットの運用者がゲートウェイのログで確認できます。"
     unexpected_silence: "⚠️ 返答が必要なメッセージに対して、モデルは沈黙マーカーのみを返しました。もう一度試すか、言い換えてください。"
     empty_response_model_label: "モデル"
     empty_response_final: "{model} は再試行後も最終回答を生成しませんでした。`continue` を送信して再試行するか、/model でモデルを切り替えてください。"
@@ -820,6 +822,7 @@ gateway:
     history_unavailable: "⚠️ このセッションの履歴が一時的に利用できないため、このメッセージは処理されませんでした。運用者に state.db の確認を依頼し、正常になってから再送信してください。/reset は意図的に新しい会話を始めたい場合のみ使ってください。"
     no_credentials: "⚠️ AI モデルサービスに接続できなかったため、このメッセージは処理されませんでした。/login で再度サインインするか、/model で別のモデルを選んでください。失敗が続く場合は、ホストで `hermes doctor` を実行してください。"
     cron_session_read_only: "⚠️ このチャットはスケジュールされたジョブ専用で、そのジョブしか実行しないため、メッセージは実行されませんでした。送信するには新しいチャットを開始してください。"
+    cron_session_continued: "↪️ このジョブの出力を引き継いで、新しいチャットで続けます。メッセージはそちらで実行中です。"
     workspace_unavailable: "⚠️ このチャットの作業フォルダーが見つかりません（{path}）。そのためメッセージは実行されませんでした。フォルダーを作り直すか、チャットを別のフォルダーへ移動してから（CLI では `/worktree new`、デスクトップアプリでは「Move to project」）、もう一度送信してください。"
     workspace_recreated: "⚠️ このチャットの worktree が見つからなかったため、Hermes が {path} に新しく作成しました。以前の worktree のコミットされていない変更は含まれていません。"
     launch_credentials_unavailable: "⚠️ このチャットは開始時の API キーをもう使えないため{detail}、このチャットでは何も実行できません。開いているチャットが自動で別のキーに切り替わることはないので、/retry でも同じように失敗します。/new で現在のキーを使う新しいチャットを始めてください。"
@@ -866,6 +869,9 @@ gateway:
     compressing_history: "⏳ 会話履歴を圧縮中です。このメッセージは処理されませんでした。しばらくしてから再送してください。"
     another_turn_running: "⏳ このセッションでは別のターンがまだ実行中です。トランスクリプトを保護するため、このメッセージは処理されませんでした。アクティブなターンの完了を待ってから再送信してください。"
     setup_timeout: "⏳ ターンの準備がエージェントの動作なしで停止したため、キャンセルしました。メッセージを再送信してください。"
+    still_starting: "⏳ Hermes はまだ起動中です。メッセージは待機中で、準備ができしだい自動的に実行されます。"
+    still_starting_retry: "Hermes はまだ起動中です。少し待ってからもう一度お試しください。"
+    result_late: "⏳ バックグラウンドの結果がまだ届いていません。メッセージを今から実行します。"
     setup_waiting: "⏳ このターンはまだ開始中です（{minutes} 分、エージェントの動作はまだありません）。メッセージはキューに入っています。/stop でこのターンとキュー内のすべてをキャンセルできます。"
     behavior_queue_short: "次のターンにキュー"
     behavior_queue_long: "Hermes がビジー状態の間、メッセージは次のターンにキューされます。"
@@ -1052,6 +1058,7 @@ gateway:
     none_to_clear: "クリアするサブ目標がありません。"
     added: "✓ サブ目標 {index} を追加しました: {text}"
   loop:
+    paused_chat_too_long: "⏸ ループを一時停止しました — このチャットは現在のモデルには長すぎます。コンテキストウィンドウの大きいモデルに切り替えるか /compress を試してから、/loop resume で再開、/loop stop で終了してください。"
     unavailable: "ループは利用できません。"
     no_session: "ループは利用できません (アクティブなセッションなし)。"
     goal_defers_note: "\n注: アクティブな /goal がこのセッションを駆動しています — ループの起動は目標が完了、一時停止、または待機状態になるまで延期されます。"
@@ -1589,9 +1596,6 @@ platform:
   email:
     image_line: "画像: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent をシャットダウンしています"
-    standalone_quit: "配信済み"
   relay:
     confirm_approve_once: "一度だけ承認"
     confirm_always_approve: "常に承認"
@@ -2762,6 +2766,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v 会話を保存しました: {path} ({label})"
     save_resume_hint: "ライブセッションを再開するには: hermes --resume {session_id}"
+    save_kept_existing: "{name} は既に存在するため変更していません（置き換えるには `overwrite` を付けてください）。"
     save_failed: "(x_x) 保存に失敗しました: {error}"
     retry_no_messages: "(._.) 再試行するメッセージがありません。"
     retry_no_user_message: "(._.) 再試行するユーザーメッセージが見つかりません。"
@@ -2992,6 +2997,7 @@ cli:
     import:
       usage: "使い方: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ プロファイル '{name}' を {path} にインポートしました"
+      left_out: "共有された config.yaml からコピーしなかった設定（必要なら自分で設定してください）: {settings}"
       wrapper_created: "ラッパーを作成しました: {path}"
       use_it: "使うには: hermes -p {name}"
     stop:
@@ -3049,6 +3055,7 @@ cli:
       already_in_flight: "セッションはすでに引き継ぎ処理中です。落ち着くのを待ってから再試行してください。"
       queued: "'{title}' の引き継ぎを {platform} にキューしました（ホーム: {home}）。"
       waiting: "ゲートウェイが受け取るのを待っています..."
+      waiting_login: "{platform} のログインを待っています..."
       config_load_failed: "ゲートウェイ設定を読み込めませんでした: {error}"
       unknown_platform: "不明なプラットフォーム '{platform}' です。"
       platform_not_enabled: "プラットフォーム '{platform}' はゲートウェイで設定/有効化されていません。"
@@ -3894,7 +3901,7 @@ tips:
   t149: "cron の応答が [SILENT] で始まる場合、配信は抑制されます。監視専用のジョブに便利です。"
   t150: "cron は相対的な遅延（30m）、間隔（every 2h）、cron 式、ISO タイムスタンプに対応しています。"
   t151: "cron ジョブは完全に新しいエージェントセッションで実行されるため、プロンプトはそれ単体で完結している必要があります。"
-  t152: "faster-whisper がインストールされていれば、音声モードは API キーなしで動作します（無料のローカル音声認識）。"
+  t152: "音声モードは API キーなしで動作します。音声認識はこのマシン上で無料で実行されます。"
   t153: "TTS プロバイダーは 5 つ利用できます: Edge TTS（無料）、ElevenLabs、OpenAI、NeuTTS（無料・ローカル）、MiniMax。"
   t154: "/voice on は CLI で音声モードを有効にします。Ctrl+B でプッシュトゥトーク録音を切り替えます。"
   t155: "ストリーミング TTS は文が生成されるそばから再生するため、応答全体を待つ必要がありません。"
@@ -4168,3 +4175,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` は実行中のゲートウェイのアダプターに作用します。メッセージングのチャットから送信してください。"
   backup_usage: "使い方: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes の設定と状態のスナップショット\n/backup export [profile] [-o output.tar.gz] — プロファイルを共有可能なアーカイブにエクスポート\n/backup import <archive.tar.gz> [--name <name>] — 共有されたプロファイルアーカイブを新しいプロファイルとしてインポート"
   reload_usage: "使い方: /reload <mcp|skills>\n/reload mcp — 設定から MCP サーバーを再読み込み\n/reload skills — ~/.hermes/skills/ を再スキャンし、新規インストールまたは削除されたスキルを検出"
+local_models:
+  engine_in_use: "このコンピューターの別の Hermes がローカルモデルを実行しているため、今はエンジンを更新できません。その Hermes（ターミナルなど）を閉じてから、もう一度お試しください。"
+  restart_failed: "ローカルサーバーを再起動できませんでした。「ローカルモデル」でオンにしてください。"
+  stop_failed: "ローカルサーバーを停止できませんでした。llama-server プロセスを終了してから、もう一度お試しください。"

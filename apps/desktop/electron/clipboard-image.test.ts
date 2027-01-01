@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { readClipboardImagePng } from './clipboard-image'
+import { clipboardHoldsPathlessFile, readClipboardImagePng } from './clipboard-image'
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
@@ -76,4 +76,17 @@ test('readClipboardImagePng tolerates malformed items in the read result', async
   const clipboard = clipboardWith([null, { types: 'not-an-array' }, itemOf([], () => Promise.resolve(blobOf(fakePngBuffer())))])
 
   assert.equal(await readClipboardImagePng(clipboard), null)
+})
+
+test('clipboardHoldsPathlessFile tells a file copied over Remote Desktop from every other clipboard', async () => {
+  const raw = (name) => `electron application/osclipboard;format="${name}"`
+  const holds = (...types) => clipboardHoldsPathlessFile(clipboardWith([itemOf(types, null)]))
+
+  // What rdpclip.exe advertises for a PNG copied as a file (#172267).
+  assert.equal(await holds(raw('FileGroupDescriptorW'), raw('FileContents')), true)
+  // Explorer describes a local file the same way, and gives its path too: that one pastes.
+  assert.equal(await holds('text/uri-list', raw('FileGroupDescriptorW'), raw('FileContents')), false)
+  assert.equal(await holds('image/png'), false)
+  assert.equal(await holds(), false)
+  assert.equal(await clipboardHoldsPathlessFile({ read: () => Promise.reject(new Error('busy')) }), false)
 })

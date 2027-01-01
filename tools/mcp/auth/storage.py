@@ -348,6 +348,8 @@ class HermesTokenStorage:
         # the advertised server recorded with it.
         self.declined_metadata: tuple[OAuthMetadata, str | None] | None = None
         self._bound_issuer: str | None = None
+        # Seconds the current access token was issued for; ``expires_in`` of a loaded one is only what is left.
+        self.issued_lifetime: Any = None
 
     def _path(self, suffix: str) -> Path:
         return _get_token_dir(self._hermes_home) / f"{self._server_name}{suffix}"
@@ -423,6 +425,7 @@ class HermesTokenStorage:
         True for tokens that expired while down. Legacy files without it use the file mtime, clamped
         to zero (self-heals on the next ``set_tokens``)."""
         absolute_expiry = data.pop("expires_at", None)
+        self.issued_lifetime = data.get("expires_in")
         if absolute_expiry is not None:
             data["expires_in"] = _remaining_seconds(absolute_expiry)
         elif data.get("expires_in") is not None:

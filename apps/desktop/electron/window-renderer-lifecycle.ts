@@ -104,9 +104,9 @@ export interface WindowRendererLifecycleOptions {
    *  handoff). A renderer killed then is expected teardown even though its
    *  window may still report live, so it is never reloaded or surfaced. */
   isIntentionalTeardown?: () => boolean
-  /** Rolling crash-loop window, ms. Defaults to 60_000 (RENDERER_RELOAD_WINDOW_MS). */
+  /** Rolling crash-loop window, ms. Defaults to 60_000. */
   reloadWindowMs?: number
-  /** Max reloads per rolling window. Defaults to 3 (RENDERER_RELOAD_MAX). */
+  /** Max reloads per rolling window. Defaults to 3. */
   reloadMax?: number
   /** Shared per-process reload budget. Omitted → per-window budget (tests). */
   recentReloadTimesRef?: { current: number[] }

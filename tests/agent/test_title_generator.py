@@ -121,6 +121,9 @@ class TestGenerateTitle:
 
         assert is_titleable_user_message(msg) is True
         assert derive_title(msg) == "Review @file:notes.txt and fix the off-by-one"
+        # A dropped file leads the message: the instant title is the request, not the path.
+        dropped = "@file:`/srv/shared documents/Q3 plan.pdf` Please review this"
+        assert derive_title(dropped) == derive_title("@file:/srv/plan.pdf\n\nPlease review this") == "Please review this"
 
     def test_title_input_budget_and_manual_attachments_stay_unread(self):
         title_input = build_title_input("Describe the release plan", "p" * MAX_TITLE_INPUT_CHARS)
@@ -1020,3 +1023,19 @@ class TestTitlesThroughTheStorageInterface:
         assert title == "Subagent: Audit the billing module"
         assert handle.sessions.get_title("sess-1") == title
         assert store.method_calls == []
+
+
+@pytest.mark.parametrize("opening, title", [
+    ('```json\n{"a": 1}\n```\nwhy?', '{"a": 1}'),
+    ("~~~ c#\nvar x = 1;\n~~~", "var x = 1;"),
+    ("![](https://img.example/a_(1).png) ![b](b.png)\n\nwhy does this crash?", "why does this crash?"),
+    ("```notafence but prose", "```notafence but prose"),
+    ("![chart](a.png) explain this", "![chart](a.png) explain this"),
+    ("Fix `a**2` in [CI](https://ci.example)\n```js\ncode\n```", "Fix `a**2` in [CI](https://ci.example)"),
+    ("```\n```", "```"),
+])
+def test_instant_title_skips_fence_and_image_lines_and_changes_no_other(opening, title):
+    """The same cases as apps/desktop/src/lib/draft-title.test.ts: the draft label is the title stored on send."""
+    from agent.title_generator import derive_title
+
+    assert derive_title(opening) == title

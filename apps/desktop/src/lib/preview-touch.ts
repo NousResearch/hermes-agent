@@ -10,6 +10,7 @@ const OPEN_MARK_MS = 10_000
 
 const userLast = new Map<string, boolean>()
 const agentAt = new Map<string, number>()
+const agentWatchers = new Map<string, () => void>()
 const userOpens = new Map<string, { at: number; tabId?: string }>()
 
 export function noteUserTouch(tabId: string): void {
@@ -19,11 +20,26 @@ export function noteUserTouch(tabId: string): void {
 export function noteAgentTouch(tabId: string): void {
   userLast.set(tabId, false)
   agentAt.set(tabId, Date.now())
+  agentWatchers.get(tabId)?.()
 }
+
+/** Calls `run` just before the agent does something in `tabId`. */
+export function watchAgentTouch(tabId: string, run: () => void): () => void {
+  agentWatchers.set(tabId, run)
+
+  return () => {
+    if (agentWatchers.get(tabId) === run) {
+      agentWatchers.delete(tabId)
+    }
+  }
+}
+
+/** Input reaching the page now may be the agent's own. */
+export const agentTouchedJustNow = (tabId: string): boolean => Date.now() - (agentAt.get(tabId) ?? 0) <= AGENT_ECHO_MS
 
 /** The page reported real input. */
 export function notePageInput(tabId: string): void {
-  if (Date.now() - (agentAt.get(tabId) ?? 0) > AGENT_ECHO_MS) {
+  if (!agentTouchedJustNow(tabId)) {
     noteUserTouch(tabId)
   }
 }

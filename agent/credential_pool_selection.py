@@ -13,6 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
 
+from agent.credential_persistence import fingerprint_secret_value
+from hermes_cli.login_inheritance import inherits_default_logins
 from hermes_constants import get_hermes_home
 
 
@@ -115,6 +117,24 @@ class CredentialPoolSelectionMixin:
     # The store's view of each row this pool owns, as last read or written (id -> health stamp), or None while it holds
     # rows it does not own (a profile reading the root's pool through the fallback), whose membership it never decides.
     _store_seen: Optional[dict] = None
+    _lent_ids: frozenset[str] = frozenset()  # rows that are the default profile's, read through the fallback
+    _borrowed_root_ids: set[str] = set()  # replaced, never mutated; see ``CredentialPool.__init__``
+
+    def _lending_ended(self) -> bool:
+        """``auth.inherit_default_logins`` was turned off after this pool loaded rows of the default profile. They
+        may no longer be used, refreshed or saved: a save would now put a copy of that login in this profile."""
+        return bool(self._lent_ids) and not inherits_default_logins()
+
+    def _usable_rows(self) -> list[PooledCredential]:
+        rows = self._entries  # ty: ignore[unresolved-attribute]
+        return [e for e in rows if e.id not in self._lent_ids] if self._lending_ended() else rows
+
+    def _savable_rows(self) -> list[PooledCredential]:
+        """The rows a save writes. Once this profile stopped inheriting, none of the default profile's, nor an own
+        login seeded over one of its single-use rows: that carries the row's id, so it would later pass for a copy
+        of it. The profile's own store (``providers.<id>``) already holds such a login."""
+        rows, borrowed = self._entries, self._lent_ids | self._borrowed_root_ids  # ty: ignore[unresolved-attribute]
+        return rows if not borrowed or inherits_default_logins() else [e for e in rows if e.id not in borrowed]
 
     @contextlib.contextmanager
     def _store_synced(self, *, counters: bool = False) -> Iterator[None]:
@@ -664,8 +684,10 @@ class CredentialPoolSelectionMixin:
 
 def _health(row: dict[str, Any]) -> tuple:
     cooldowns = row.get("model_cooldowns")  # a model-only 429 changes nothing else on the row
+    dated = row.get("model_cooldown_provider_dated")
     return (row.get("last_status"), row.get("last_status_at"), row.get("status_cleared_at"),
-            tuple(sorted(cooldowns.items())) if isinstance(cooldowns, dict) else None)
+            tuple(sorted(cooldowns.items())) if isinstance(cooldowns, dict) else None,
+            tuple(sorted(dated.items())) if isinstance(dated, dict) else None)
 
 
 def persisted_row(rows, entry_id: str) -> dict[str, Any]:
@@ -722,9 +744,11 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         # Model cooldowns are health too: another pool's model-only 429 benches the model here as well, and a
         # `hermes auth reset` run elsewhere cleared this pool's (#148937), which a later write must not put back.
         cooldowns = merged.get("model_cooldowns") or None
-        if cooldowns != (entry.model_cooldowns or None):
+        dated = merged.get("model_cooldown_provider_dated") or None
+        if cooldowns != (entry.model_cooldowns or None) or dated != (entry.model_cooldown_provider_dated or None):
             updates["model_cooldowns"] = cooldowns
             updates["model_cooldown_kinds"] = merged.get("model_cooldown_kinds") or None
+            updates["model_cooldown_provider_dated"] = dated
         cleared = _parse_absolute_timestamp(row.get("status_cleared_at"))
         if cleared and cleared > (entry.status_cleared_at or 0.0):
             updates["status_cleared_at"] = cleared
@@ -732,4 +756,7 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         updates["request_count"] = int(row["request_count"])
     if counters and int(row.get("priority", entry.priority) or 0) != entry.priority:  # unchanged: keep the live object
         updates["priority"] = int(row.get("priority", entry.priority) or 0)
+    saved_url = row.get("base_url") or ""  # another process may have detected the address since
+    if entry.saved_base_url not in (None, saved_url) and row.get("secret_fingerprint") == fingerprint_secret_value(entry.access_token):
+        updates["saved_base_url"] = saved_url
     return replace(entry, **updates) if updates else entry

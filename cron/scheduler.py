@@ -3385,7 +3385,7 @@ def _wait_for_external_cron_worker_body(
         # retires the claim and reports the uncertain run.
         from cron.scheduler_worker_failure import external_worker_exited_reason
 
-        reason = external_worker_exited_reason(returncode)
+        reason = external_worker_exited_reason(returncode, argv=getattr(process, "args", None))
         if not terminalize_dead_owner(execution_id, reason=reason):
             recover_interrupted_executions()
             # A concurrent sweep may have won the unknown transition. Still

@@ -1,6 +1,9 @@
 """Job-level visibility for a recovered, acknowledged worker death."""
 
 
+_SCOPE_OOM = "OOM kill in the cron worker scope"
+
+
 def record_unknown_worker_outcome(
     job: dict, *, error=None, adapters=None, loop=None
 ) -> bool:
@@ -28,8 +31,11 @@ def record_unknown_worker_outcome(
         scope_tokens = scheduler._install_fire_secret_scope()
         delivery_error = None
         try:
+            # A provider error in stderr would override the confirmed cause in the
+            # delivery classifier. Keep the full diagnostics on the job itself.
+            notice = error.partition("; worker stderr:")[0] if error.startswith(_SCOPE_OOM) else error
             delivery_error, _ = scheduler._deliver_crash_failure(
-                job, error, adapters=adapters, loop=loop
+                job, notice, adapters=adapters, loop=loop
             )
         finally:
             scheduler._reset_fire_secret_scope(scope_tokens)
@@ -45,7 +51,7 @@ def record_unknown_worker_outcome(
     return True
 
 
-def external_worker_exited_reason(returncode: int | None) -> str:
+def external_worker_exited_reason(returncode: int | None, *, argv: list[str] | None = None) -> str:
     """Cause for an attempt whose restart-safe worker this process watched exit.
 
     The generic dead-owner sweep can only say the owner vanished, so it names a
@@ -54,6 +60,15 @@ def external_worker_exited_reason(returncode: int | None) -> str:
     The run is still ``unknown`` rather than ``failed`` (whether side effects ran is
     still unknown); only the cause becomes truthful (#128509).
     """
+    if returncode is not None and returncode < 0:
+        from gateway.systemd_scope import worker_scope_oom_evidence
+
+        if evidence := worker_scope_oom_evidence(argv):
+            return (
+                f"{_SCOPE_OOM} ({evidence}). The adopted worker "
+                f"exited with status {returncode} without a durable result. "
+                "Whether side effects ran is unknown."
+            )
     return (
         f"Restart-safe cron worker exited with status {returncode} after adopting this "
         "execution, without writing a durable terminal state; whether side effects ran "

@@ -153,6 +153,47 @@ def _systemd_scope_argv(binary: str, unit_name: str, *argv: str, memory_max: boo
     ]
 
 
+def worker_scope_oom_evidence(argv: list[str] | None) -> str | None:
+    """Check the actual launch wrapper. --collect usually removes the scope before wait returns."""
+    if not _IS_LINUX or not argv or Path(argv[0]).name != "systemd-run":
+        return None
+    try:
+        options = argv[1:argv.index("--")]
+        if "--scope" not in options or "--user" not in options:
+            return None
+        unit = options[options.index("--unit") + 1] + ".scope"
+        # Match manager records, never worker output. SD_MESSAGE_UNIT_OOM precedes
+        # the final result, which may not have reached journald when wait returns.
+        manager = ["_COMM=systemd", f"USER_UNIT={unit}"]
+        query = [
+            "journalctl", "--user", "--boot", "--since=-30s", "--no-pager", "-n1",
+            "-o", "cat", "--output-fields=USER_UNIT",
+            *manager, "MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef", "+",
+            *manager, "UNIT_RESULT=oom-kill",
+        ]
+        deadline = time.monotonic() + 1.0
+        result = subprocess.run(query, capture_output=True, timeout=1.0, check=False)
+        # Reaping can beat both journal records. Retry only a clean miss, once,
+        # charging the pause and both queries to the same one-second budget.
+        if not result.returncode and not result.stdout and not result.stderr:
+            if deadline - time.monotonic() <= 0.1:
+                return None
+            time.sleep(0.1)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            result = subprocess.run(query, capture_output=True, timeout=remaining, check=False)
+    except (IndexError, ValueError, OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode or result.stdout.strip() != unit.encode():
+        return None
+    for option in options:
+        limit = option.removeprefix("MemoryMax=")
+        if limit != option and limit.isdecimal():
+            return f"configured limit {int(limit) / (1024 * 1024):g} MiB"
+    return "confirmed by systemd"
+
+
 def _default_user_runtime_dir() -> Path:
     """``/run/user/<uid>``; a function so tests can point it at a temp dir with a real socket."""
     return Path(f"/run/user/{os.getuid()}")  # windows-footgun: ok — only reached behind the _IS_LINUX gate in systemd_user_bus_env

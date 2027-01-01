@@ -91,3 +91,76 @@ def test_scoped_command_is_preferred_oom_victim_and_always_runs(monkeypatch, tmp
     served = subprocess.run(server, capture_output=True, text=True, encoding="utf-8", timeout=120,
                             stdin=subprocess.DEVNULL, check=True, env={**os.environ, "PYTHONPATH": root})
     assert served.stdout.strip() == ("200" if "1000" in (score, inherited) else inherited)
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("outcome", ["missing", "timeout", "denied", "warning", "other", "malformed"])
+def test_worker_signal_needs_oom_evidence_from_its_own_scope(monkeypatch, outcome):
+    from cron.scheduler_worker_failure import external_worker_exited_reason
+
+    calls = []
+
+    def journal(args, *, timeout, **kwargs):
+        calls.append(args)
+        assert args[0] == "journalctl" and "-n1" in args
+        assert 0 < timeout <= 1
+        assert "--boot" in args and "--since=-30s" in args
+        assert args.count("USER_UNIT=hermes-worker-cron-job-exec-1.scope") == 2
+        assert "UNIT_RESULT=oom-kill" in args
+        if outcome == "missing":
+            raise FileNotFoundError
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(args, timeout)
+        output = b"other.scope" if outcome == "other" else b""
+        if outcome == "malformed":
+            output = b"hermes-worker-cron-job-exec-1.scope\n\xff"
+        if outcome == "denied":
+            output = b"hermes-worker-cron-job-exec-1.scope"
+        return subprocess.CompletedProcess(args, int(outcome == "denied"), stdout=output,
+                                           stderr=b"Access denied" if outcome == "warning" else b"")
+
+    monkeypatch.setattr(subprocess, "run", journal)
+    argv = systemd_scope._systemd_scope_argv(
+        "systemd-run", "hermes-worker-cron-job-exec-1", "python", memory_max=False
+    )
+    ordinary = external_worker_exited_reason(-15)
+    assert "status -15" in ordinary and "OOM" not in ordinary
+    assert external_worker_exited_reason(-15, argv=["python"]) == ordinary
+    assert external_worker_exited_reason(-15, argv=["systemd-run", "--scope", "--user", "--"]) == ordinary
+    assert external_worker_exited_reason(1, argv=argv) == external_worker_exited_reason(1)
+    assert not calls
+    assert external_worker_exited_reason(-15, argv=argv) == ordinary
+    assert len(calls) == 1
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("outcome", ["delayed", "empty", "exhausted"])
+def test_worker_scope_journal_publication_race(monkeypatch, outcome):
+    from types import SimpleNamespace
+    from cron.scheduler_worker_failure import external_worker_exited_reason
+
+    now = 0.0
+    timeouts = []
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def journal(args, *, timeout, **kwargs):
+        assert 0 < timeout <= 1.0 - now
+        timeouts.append(timeout)
+        assert len(timeouts) <= 2
+        if len(timeouts) == 1:
+            advance(1.0 if outcome == "exhausted" else 0.25)
+        elif outcome == "delayed" and now > 0.25:
+            return subprocess.CompletedProcess(args, 0, stdout=b"worker.scope\n", stderr=b"")
+        return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(systemd_scope, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    monkeypatch.setattr(subprocess, "run", journal)
+    argv = systemd_scope._systemd_scope_argv("systemd-run", "worker", "python", memory_max=False)
+    reason = external_worker_exited_reason(-15, argv=argv)
+    assert ("OOM kill" in reason) == (outcome == "delayed")
+    assert "status -15" in reason and "side effects ran is unknown" in reason
+    assert len(timeouts) == (1 if outcome == "exhausted" else 2)
+    assert now <= 1.0

@@ -1,6 +1,7 @@
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { atom, computed } from 'nanostores'
 
+import { hermesApiFresh } from '@/api/client'
 import { setSessionProjectMembershipRemote } from '@/api/sessions'
 import type { NewSessionPlacement } from '@/app/chat/new-session-drag'
 import {
@@ -27,7 +28,7 @@ import {
   isActivePrimary
 } from '@/store/gateway'
 import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
-import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
+import { setSidebarAgentsGrouped } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import { evictRemovedPortalRows } from '@/store/portal-project-delta'
@@ -76,7 +77,15 @@ export const $projects = atom<ProjectInfo[]>([])
 // existing import path keeps working — projects.ts remains its only writer.
 import { pickProjectFolder, pickProjectFolders } from './project-folder-picker'
 import { $projectTree } from './project-tree'
-import { coalesceProjectTreeRefresh, currentProjectTreeRead } from './project-tree-refresh'
+import {
+  coalesceProjectTreeRefresh,
+  gatewaySupportsProjectSessionsPaging,
+  isRetryableProjectTreeReadError,
+  type OverviewPass,
+  PROJECT_TREE_REQUEST_TIMEOUT_MS,
+  projectTreePreviewLimit,
+  refreshProjectMembership
+} from './project-tree-refresh'
 import { confirmLowDiskRetry, worktreeLowDiskOf } from './worktree-low-disk'
 export { $projectTree }
 export { $projectTreeLoading } from './project-tree-refresh'
@@ -242,7 +251,20 @@ export async function followActiveSessionCwd(cwd: string): Promise<void> {
     return
   }
 
-  await Promise.all([refreshProjects(), refreshProjectTree()])
+  const owner = activeAgentKey()
+  const selected = $selectedStoredSessionId.get()
+  const [, fresh] = await Promise.all([
+    refreshProjects(),
+    refreshProjectMembership(loadProjectTree, () => owner === activeAgentKey())
+  ])
+  if (
+    !fresh ||
+    owner !== activeAgentKey() ||
+    selected !== $selectedStoredSessionId.get() ||
+    target !== $currentCwd.get()?.trim()
+  ) {
+    return
+  }
 
   // Resolve only after the refresh, so a just-created/auto project is in the tree.
   const projectId = projectIdForCwd(target)
@@ -318,12 +340,6 @@ async function gatewayRequestOn<T>(
   params: Record<string, unknown> = {}
 ): Promise<T> {
   return gateway.request<T>(method, params)
-}
-
-function isRetryableProjectTreeReadError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-
-  return message.includes('request timed out') || message.includes('gateway connection closed')
 }
 
 interface ProjectRowOwner {
@@ -445,21 +461,7 @@ interface ProjectTreePayload {
   scoped_session_ids: string[]
 }
 
-// Expanded previews need the complete existing tree window before the renderer
-// finds its two recency groups. Keep the normal three-row payload unchanged on
-// legacy gateways; S4-capable gateways page 25 chats at a time per project.
-const projectTreePreviewLimit = () => ($sidebarShowAllSessions.get() ? 2000 : 3)
 export const PROJECT_SESSIONS_PAGE_SIZE = 25
-// The all-profiles fan-out reads one database per profile, so it is allowed the
-// same headroom as the cross-profile session list rather than the interactive
-// default.
-const PROJECT_TREE_REQUEST_TIMEOUT_MS = 60_000
-
-async function gatewaySupportsProjectSessionsPaging(gateway: HermesGateway): Promise<boolean> {
-  await gateway.waitForCapabilities?.()
-
-  return gateway.projectSessionsPaging === true
-}
 
 // Like REST session-list rows, tree-only rows need their registry owner, stamped
 // at the response boundary rather than derived on click. The canonical stamper
@@ -569,13 +571,14 @@ function applyProjectTreePayload(
   }
 }
 
-async function requestProjectTree(context: ActiveProjectsContext | null, latest: () => boolean) {
+async function requestProjectTree(context: ActiveProjectsContext | null, pass: OverviewPass) {
   const previewLimit = projectTreePreviewLimit()
   // All profiles uses the REST fan-out. One gateway's projects.tree would
   // only describe its own slice of that view.
   if (!context) {
     const fetchStartedAt = nextDeltaFenceTick()
-    const res = await hermesApi<ProjectTreePayload>({
+    pass.dispatched()
+    const res = await (pass.replacement ? hermesApiFresh : hermesApi)<ProjectTreePayload>({
       path: `/api/profiles/projects/tree?preview_limit=${previewLimit}`,
       timeoutMs: PROJECT_TREE_REQUEST_TIMEOUT_MS
     })
@@ -586,7 +589,7 @@ async function requestProjectTree(context: ActiveProjectsContext | null, latest:
   const { gateway, profile } = context
   const paged = await gatewaySupportsProjectSessionsPaging(gateway)
 
-  if (!latest()) {
+  if (!pass.canPublish()) {
     return null
   }
 
@@ -603,12 +606,13 @@ async function requestProjectTree(context: ActiveProjectsContext | null, latest:
   let res: ProjectTreePayload
   let fetchStartedAt = nextDeltaFenceTick()
 
+  pass.dispatched()
   try {
     res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
   } catch (error) {
     // A newly opened socket can drop its first read. A pending refresh
     // already replaces this request, so only retry a still-current read.
-    if (!isRetryableProjectTreeReadError(error) || !latest()) {
+    if (!isRetryableProjectTreeReadError(error) || !pass.latest()) {
       throw error
     }
 
@@ -634,17 +638,25 @@ function refreshProjectTreeOn(context: ActiveProjectsContext | null): Promise<bo
     )
   }
 
-  return coalesceProjectTreeRefresh(current, async (latest, canPublish) => {
+  return coalesceProjectTreeRefresh(current, async pass => {
+    const before = $projectTree.get()
+    const activeId = $activeProjectId.get()
     try {
-      const result = await requestProjectTree(context, canPublish)
+      const result = await requestProjectTree(context, pass)
 
-      if (!result || !canPublish()) {
+      if (!result || !pass.canPublish()) {
         return false
       }
 
       // Paged gateways always return the same page size. A legacy or
       // whole-connection response must match the requested preview size.
-      if (result.previewLimit !== null && result.previewLimit !== projectTreePreviewLimit()) {
+      // Never restore a project or session that a local edit has changed
+      // since this read began, even on the last pass of a busy refresh.
+      if (
+        before !== $projectTree.get() ||
+        activeId !== $activeProjectId.get() ||
+        (result.previewLimit !== null && result.previewLimit !== projectTreePreviewLimit())
+      ) {
         return 'retry'
       }
       applyProjectTreePayload(
@@ -657,7 +669,7 @@ function refreshProjectTreeOn(context: ActiveProjectsContext | null): Promise<bo
 
       return true
     } catch (err) {
-      if (latest()) {
+      if (pass.canPublish()) {
         markProjectsRpcFailure(err)
       }
 
@@ -1944,17 +1956,14 @@ export async function openFolderAsProject(dir?: string): Promise<void> {
 
   // Refresh first so the membership check runs against live truth — a repo
   // cloned since the last scan should enter its auto project, not double-create.
-  let loaded = await loadProjectTree()
-  if (!loaded && owner === activeAgentKey()) {
-    loaded = (await currentProjectTreeRead()) ?? false
-  }
+  const loaded = await refreshProjectMembership(loadProjectTree, () => owner === activeAgentKey())
   if (owner !== activeAgentKey()) {
     return
   }
 
   // An unavailable overview is not evidence that the folder is new.
   // Preserve the plain workspace fallback without creating a duplicate.
-  const existing = projectIdForCwd(target)
+  const existing = loaded ? projectIdForCwd(target) : null
 
   if (existing) {
     setSidebarAgentsGrouped(true)

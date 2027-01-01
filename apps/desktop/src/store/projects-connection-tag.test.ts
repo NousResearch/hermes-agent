@@ -1,26 +1,33 @@
 import { atom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { hermesApiFresh } from '@/api/client'
 import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import { hermesApi } from '@/hermes'
 import { $gateway, activeGateway, activeGatewayConnectionId, isActivePrimary } from '@/store/gateway'
 import { $sidebarShowAllSessions } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
 import { $projectScope } from '@/store/project-scope'
-import { $sessions } from '@/store/session'
+import { $currentCwd, $selectedStoredSessionId, $sessions } from '@/store/session'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { deferred } from '@/test/deferred'
 
 import {
+  $activeProjectId,
   $projectsRpcAvailable,
   $projectTree,
   $projectTreeLoading,
   $startWorkSessionRequest,
   fetchProjectSessions,
+  followActiveSessionCwd,
   openFolderAsProject,
   refreshProjectTree
 } from './projects'
 
+vi.mock(import('@/api/client'), async importOriginal => ({
+  ...(await importOriginal()),
+  hermesApiFresh: vi.fn()
+}))
 vi.mock('@/store/gateway', () => ({
   $gateway: atom(null),
   activeGateway: vi.fn(),
@@ -82,6 +89,10 @@ function connect(request = vi.fn()) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(hermesApiFresh).mockImplementation(request => hermesApi(request))
+  $activeProjectId.set(null)
+  $selectedStoredSessionId.set(null)
+  $currentCwd.set('')
   $sidebarShowAllSessions.set(false)
   $activeGatewayProfile.set('default')
   // A real all-profiles window: the hidden single-profile preference never
@@ -240,6 +251,80 @@ describe('project overview refreshes', () => {
     expect($projectTree.get()[0]?.label).toBe('new socket')
   })
 
+  it.each(['not started', 'finished'])('reads on a replacement socket when its refresh has %s', async state => {
+    $projectScope.set('before')
+    const slow = pendingTree()
+    connect().mockImplementationOnce(slow.read)
+    const opening = openFolderAsProject('/project')
+    await slow.started
+    const request = connect().mockResolvedValue(tree('fresh'))
+    if (state === 'finished') {
+      await refreshProjectTree()
+    }
+    slow.resolve(tree('old'))
+    await opening
+    expect(request).toHaveBeenCalledWith('projects.tree', expect.anything())
+    expect($projectScope.get()).toBe('project')
+  })
+
+  it('a busy last pass cannot undo a local removal when the following read fails', async () => {
+    const batch = [pendingTree(), pendingTree(), pendingTree(), pendingTree()]
+    const request = connect()
+    for (const step of batch) {
+      request.mockImplementationOnce(step.read)
+    }
+    $projectTree.set(tree('before').projects)
+    $activeProjectId.set('project')
+    const first = refreshProjectTree()
+    for (const [i, step] of batch.slice(0, 3).entries()) {
+      await step.started
+      if (i === 2) {
+        $projectTree.set([])
+        $activeProjectId.set(null)
+      }
+      void refreshProjectTree()
+      step.resolve(tree('outdated'))
+    }
+    await first
+    await batch[3].started
+    batch[3].reject(new Error('busy'))
+    await vi.waitFor(() => expect($projectTreeLoading.get()).toBe(false))
+    expect($projectTree.get()).toEqual([])
+    expect($activeProjectId.get()).toBeNull()
+  })
+
+  it.each(['folder', 'move', 'changed selection'])(
+    'checks membership after the busy last pass for %s',
+    async action => {
+      const batch = [pendingTree(), pendingTree(), pendingTree(), pendingTree()]
+      const queue = [...batch]
+      const request = connect().mockImplementation((method: string) => {
+        if (method === 'projects.tree') {
+          return queue.shift()!.read()
+        }
+
+        return { projects: [], active_id: null }
+      })
+      $projectScope.set('before')
+      $currentCwd.set('/project')
+      $selectedStoredSessionId.set('current')
+      const opening = action === 'folder' ? openFolderAsProject('/project') : followActiveSessionCwd('/project')
+      for (const step of batch.slice(0, 3)) {
+        await step.started
+        void refreshProjectTree()
+        step.resolve({ ...tree('outdated'), projects: [] })
+      }
+      await batch[3].started
+      if (action === 'changed selection') {
+        $selectedStoredSessionId.set('different')
+      }
+      batch[3].resolve(tree('fresh'))
+      await opening
+      expect(request.mock.calls.some(([method]) => method === 'projects.create')).toBe(false)
+      expect($projectScope.get()).toBe(action === 'changed selection' ? 'before' : 'project')
+    }
+  )
+
   it('Open Folder never infers an empty project list from a failed read', async () => {
     const request = connect().mockRejectedValue(new Error('unavailable'))
     await openFolderAsProject('/project')
@@ -356,6 +441,9 @@ describe('project overview refreshes', () => {
         await vi.advanceTimersByTimeAsync(1)
         expect(request).toHaveBeenCalledTimes(2)
         await Promise.all([first, ...more])
+        if (view === 'all profiles') {
+          expect(hermesApiFresh).toHaveBeenCalledOnce()
+        }
         expect($projectTree.get()[0].label).toBe('replacement')
         expect($projectTreeLoading.get()).toBe(false)
 

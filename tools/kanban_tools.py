@@ -24,6 +24,7 @@ from tools.registry import no_cache_check_fn, registry, tool_error
 from utils.url_safety import create_ssrf_safe_client, is_safe_url
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
 from hermes_cli.config import cfg_get, load_config
+from hermes_cli.kanban_db_connect import promote_before_listing
 from hermes_cli.kanban_db_project_link import same_dir_workspace
 from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_SCHEMA,
@@ -753,7 +754,7 @@ def _handle_list(args: dict, **kw) -> str:
     with _board(args.get("board")) as (kb, conn):
         # Match CLI list: dependencies cleared since the last dispatcher tick
         # should be visible to orchestrators immediately.
-        promoted = kb.recompute_ready(conn)
+        promoted = promote_before_listing(conn)
         # One extra row lets the output report truncation without dumping the board.
         rows = kb.list_tasks(
             conn, assignee=args.get("assignee"), status=args.get("status"),

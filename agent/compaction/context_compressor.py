@@ -46,7 +46,7 @@ from agent.compaction.media import (
 )
 from agent.compaction.assembly import (
     _COMPACTION_TAIL_MARKER, _NO_USER_TASK_SENTINEL, HandoffAndInflightMixin, _HandoffScan, _typed_user_text,
-    _fresh_compaction_message_copy, _last_template_visible_role, _template_visible_role,
+    _fresh_compaction_message_copy, _last_template_visible_role, _template_visible_role, expire_quoted_confirmations,
 )
 from agent.compaction.skills import (
     LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS, TAIL_MAX_CONTEXT_FRACTION, _LEAN_RECOVERY_HEADING,
@@ -1792,7 +1792,7 @@ class ContextCompressor(
         head/tail compress at all (#61932); tool-call arguments are never rewritten by pruning."""
         compressed = self._assemble_head(messages, compress_start)
         tail_messages = self._assemble_tail(messages, compress_end, scan.tail_start, scan.summary_indices)
-        summary, compressed, tail_messages = with_skill_safety_rule(summary, compressed, tail_messages)
+        summary, compressed, tail_messages = with_skill_safety_rule(expire_quoted_confirmations(summary), compressed, tail_messages)
         summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
             self._summary_placement(compressed, tail_messages, compress_start)
         )

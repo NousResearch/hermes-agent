@@ -408,6 +408,9 @@ export const en: Translations = {
 
   notifications: {
     region: 'Notifications',
+    providerAuth: {
+      signInExpired: provider => `${provider} sign-in expired. Sign in again.`
+    },
     hide: 'Hide',
     show: 'Show',
     more: count => `${count} more ${count === 1 ? 'notification' : 'notifications'}`,
@@ -498,6 +501,7 @@ export const en: Translations = {
       microphoneNeedsHttps:
         'The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.',
       microphonePermissionDenied: 'Microphone permission was denied.',
+      microphoneBlockedByWindows: 'Windows is blocking the microphone. Turn on Hermes Agent (or desktop apps) in Windows Settings > Privacy & security > Microphone, then try again.',
       microphoneStartFailed: 'Could not start microphone recording.',
       microphoneUnsupported: 'This runtime does not support microphone recording.',
       noMicrophone: 'No microphone was found.',
@@ -1640,7 +1644,8 @@ export const en: Translations = {
       sshErrPlatform:
         'Unsupported remote platform. Hermes Desktop SSH mode supports Linux, macOS, and Windows remote hosts.',
       sshRetryPaused: (seconds: number) => `Retry paused for ${seconds} s.`,
-      sshErrTimeout: 'SSH connection timed out. The host may be unreachable or asleep.',
+      sshErrTimeout:
+        'SSH connection timed out. The host may be unreachable or asleep. If your SSH key requires approval, check for a pending request.',
       sshErrUpdateRequired: 'Update Hermes on the remote host before connecting with Desktop SSH.',
       sshErrInteractiveAuth:
         'Tailscale SSH requires an interactive browser check. In Terminal, run `ssh <host> true`, complete the check, then retry — Hermes runs SSH non-interactively.',
@@ -2036,6 +2041,9 @@ export const en: Translations = {
       disconnectInTerminal: 'Disconnect (runs the removal command in the terminal)',
       removeConfirm: provider => `Remove ${provider}?`,
       removeExternalGeneric: provider => `${provider} is managed by its own CLI — remove it there.`,
+      openDefaultProfile: 'Open the default profile’s accounts',
+      removeInherited: (provider, command) =>
+        `${provider} is signed in through the default profile; disconnect it there. \`${command}\` gives this profile a login of its own.`,
       removeKeyManaged: provider => `${provider} is configured from an API key. Remove it from API Keys.`,
       removeTerminalConfirm: (provider, command) =>
         `Disconnect ${provider}? This runs "${command}" in the terminal to clear the credential.`,
@@ -2594,7 +2602,10 @@ export const en: Translations = {
       generatedTag: 'Generated',
       adoptFailed: 'Could not adopt that pet.',
       toggleFailed: enabled => `Could not turn the pet ${enabled ? 'on' : 'off'}.`,
-      noneAvailable: 'No pets available — pick one below to install.'
+      noneAvailable: 'No pets available — pick one below to install.',
+      otherConnection: machine => `This chat runs on ${machine}. Switch to ${machine} to change its pet.`,
+      unclearConnection: 'It is not clear where this chat runs. Open another chat to change the pet.',
+      madeElsewhere: machine => `This pet was made on ${machine}. Switch to ${machine} to finish it.`
     },
     generatePet: {
       title: 'Generate a pet',
@@ -2784,6 +2795,8 @@ export const en: Translations = {
       installedDetail: 'Enter its credentials to connect it.',
       installFailed: (name: string) => `Could not install ${name}`,
       lazyOff: 'Automatic plugin installs are off (security.allow_lazy_installs), so Hermes does not install it from here.',
+      pluginNeedsPackage: module => `This plugin needs the Python package ${module}, which is not installed. Update or reinstall the plugin, then restart the gateway.`,
+      pluginNotLoaded: 'This plugin could not be loaded. See the gateway log for the cause.',
       runCommand: 'Install it from a terminal:',
     },
     search: 'Search messaging...',
@@ -3279,6 +3292,7 @@ export const en: Translations = {
     runAgain: 'Run again',
     deliveryLabels: {
       local: 'This desktop',
+      inbox: 'Inbox',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -3723,6 +3737,8 @@ export const en: Translations = {
     voiceAccessNextNous: 'Next call: your Nous credits (billed per second)',
     voiceAccessNextNone: 'Next call: not available yet.',
     voiceAccessNextPinned: 'Next call: not available with this choice. Sign in, or pick another option above.',
+    voiceAccessVoiceChatGptOnly: 'This voice only works with a ChatGPT sign-in, so calls use the default voice.',
+    voiceAccessVoiceIgnored: "This voice is not available with your ChatGPT sign-in, so calls use ChatGPT's default voice.",
     voiceEngineChangeFailed: 'Could not change the voice chat engine',
     voiceEngineChainedShort: 'speech-to-text',
     voiceEngineLiveShort: 'GPT-Live',
@@ -4128,6 +4144,11 @@ export const en: Translations = {
       noChanges: 'No changes',
       notRepo: 'Not a git repository',
       noDiff: 'No diff to show',
+      noDiffBecause: {
+        failed: 'The changes could not be loaded.',
+        outside: 'This file is outside the folder that may be shown here.',
+        refused: 'This file is protected and cannot be shown here.'
+      },
       scopeUncommitted: 'Uncommitted',
       scopeBranch: 'Branch',
       scopeLastTurn: 'Last turn',
@@ -4809,6 +4830,10 @@ export const en: Translations = {
     terminalGatewayRemovedBody: 'The gateway this terminal ran on was removed, so it can\'t reopen. Close this tab.',
     terminalGatewayNoShellBody: 'This gateway has no shell access, so this terminal can\'t reopen. Close this tab.',
     terminalGatewayTooOldBody: 'This gateway\'s Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.',
+    terminalGatewayUnsupportedSurfaceBody:
+      'Hermes runs there as a dashboard without terminals. On that computer, run `hermes gateway migrate --backends --apply`, then open a new terminal.',
+    terminalGatewayNoTerminalBody:
+      "That address opened no terminal and didn't say why: it may not offer any, or its Hermes may be too old. Check the address and update Hermes there.",
     terminalGatewayUnresolvedBody: "Desktop couldn't load its saved gateways, so this terminal can't open yet. It opens once they load.",
     terminalPasteRefused:
       'Your browser blocked the paste. Press Shift+Insert, or allow pasting in the browser’s settings and try again.',
@@ -5286,7 +5311,8 @@ export const en: Translations = {
         session_search: { done: 'Searched past chats', pending: 'Searching past chats' },
         skill_manage: { done: 'Updated a skill', pending: 'Updating a skill' },
         skill_view: { done: 'Loaded a skill', pending: 'Loading a skill' },
-        skills_list: { done: 'Checked skills', pending: 'Checking skills' }
+        skills_list: { done: 'Checked skills', pending: 'Checking skills' },
+        text_to_speech: { done: 'Generated speech', pending: 'Generating speech' }
       },
       actions: {
         read: 'Read',
@@ -5461,6 +5487,8 @@ export const en: Translations = {
     regenerateFailed: 'Regenerate failed',
     editFailed: 'Edit failed',
     editTurnUnavailable: 'This turn is no longer in server history (it may have been compressed away).',
+    rewindTargetUnknown:
+      "Hermes couldn't find this message in the saved chat, so nothing was changed. Try again in a moment.",
     resumeFailed: 'Resume failed',
     readOnlyTranscriptTitle: 'Opened read-only',
     readOnlyTranscriptBody:
@@ -5528,6 +5556,8 @@ export const en: Translations = {
     attachImages: 'Attach images',
     clipboard: 'Clipboard',
     noClipboardImage: 'No image found in clipboard',
+    clipboardFileElsewhere:
+      'The file you copied isn’t saved on this computer (it may come from Remote Desktop), so it can’t be pasted here. Paste it into a folder on this computer first, then attach it from there.',
     clipboardPasteFailed: 'Clipboard paste failed',
     dropFiles: 'Drop files',
     dropFilesMore: (count: number) => `and ${count} more`,
@@ -5538,6 +5568,7 @@ export const en: Translations = {
       failed: error => `Handoff failed: ${error}`,
       timedOut:
         "Hermes couldn't reach your messaging connection. Start it from Settings → Messaging, then try the handoff again.",
+      waitingForLogin: platform => `Waiting for ${platform} to log in. The handoff starts right after.`,
       startMessaging: 'Start messaging'
     }
   },
@@ -5590,6 +5621,7 @@ export const en: Translations = {
   },
 
   pageDescriptions: {
+    inbox: 'Results your agents sent you, newest first.',
     library: 'Images, files and links your agents made or saved, all in one place.',
     agent: 'What this agent can do, what it knows, and when it works on its own.',
     providers: 'The AI services this agent runs on. Sign in with an account or add a key.',

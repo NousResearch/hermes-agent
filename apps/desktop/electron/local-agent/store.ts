@@ -44,7 +44,9 @@ export interface AgentRecord {
 /** One store per Hermes home and overridden app data folder, each of which has its own app lock. */
 export function agentStoreRoot(env: NodeJS.ProcessEnv, home: string, hermesHome: string): string {
   const data = path.dirname(path.dirname(payloadCopiesRoot(env, home)))
-  const userData = env.HERMES_DESKTOP_USER_DATA_DIR ? path.resolve(env.HERMES_DESKTOP_USER_DATA_DIR) : ''
+  const userData = env.HERMES_DESKTOP_USER_DATA_DIR
+    ? path.resolve(env.HERMES_DESKTOP_USER_DATA_DIR)
+    : env.HERMES_DATA_DIR_SUFFIX || ''
 
   if (!userData && path.resolve(hermesHome) === platformDefaultHermesHome(home, {}, 'linux')) {
     return path.join(data, 'hermes', 'light-agent')
@@ -55,9 +57,6 @@ export function agentStoreRoot(env: NodeJS.ProcessEnv, home: string, hermesHome:
   // hermes_cli/bundled_app.py knows the store by these last two names.
   return path.join(data, 'hermes', 'isolated', owner, 'hermes', 'light-agent')
 }
-
-export const isIsolatedStore = (root: string, env: NodeJS.ProcessEnv, home: string): boolean =>
-  root !== path.join(path.dirname(payloadCopiesRoot(env, home)), 'light-agent')
 
 export const downloadsDir = (root: string) => path.join(root, '.downloads')
 

@@ -454,10 +454,10 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
 
   test('an install that cannot read the saved data is not borrowed', async () => {
     publish(NEW)
-    let other = payload(path.join(tmp, 'other-1'), OLD)
-    const refused = new Set([path.join(other, 'agent-payload')])
+    const others = [payload(path.join(tmp, 'other-1'), OLD)]
+    const refused = new Set([path.join(others[0], 'agent-payload')])
     const run = launch(NEW, {
-      findExisting: async () => other,
+      findExisting: async (skip = []) => others.find(dir => !skip.includes(dir)) ?? null,
       checkCompatible: async found => {
         if (refused.has(found.root)) {
           throw new LocalAgentFailure('incompatible', 'newer')
@@ -470,13 +470,21 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
 
     refused.clear()
     await run.agent.act('state')
-    const kept = other
+    const kept = others[0]
     const again = launch(NEW, { findExisting: run.host.findExisting, checkCompatible: run.host.checkCompatible })
     expect(await again.install()).toMatchObject({ status: 'ready', borrowed: true })
-    other = payload(path.join(tmp, 'other-2'), OLD)
+    const other = payload(path.join(tmp, 'other-2'), OLD)
+    others.unshift(other)
     refused.add(path.join(other, 'agent-payload'))
     expect((await again.agent.payload())!.root).toBe(path.join(kept, 'agent-payload'))
     expect(again.seen.record?.borrowed).toBe(kept)
+
+    others.pop()
+    const third = launch(NEW, { findExisting: run.host.findExisting, checkCompatible: run.host.checkCompatible })
+    await third.agent.act('remove')
+    others.push(kept)
+    expect(await third.install()).toMatchObject({ status: 'ready', borrowed: true })
+    expect(third.seen.record?.borrowed).toBe(kept)
   })
 
   test('builds stay while the record of what was installed cannot be read', async () => {
@@ -511,9 +519,10 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     const others = [
       agentStoreRoot(env, '/u', '/u/.hermes-beta'),
       agentStoreRoot(env, '/u', '/elsewhere'),
+      agentStoreRoot({ ...env, HERMES_DATA_DIR_SUFFIX: '-beta' }, '/u', '/u/.hermes'),
       agentStoreRoot({ ...env, HERMES_DESKTOP_USER_DATA_DIR: '/rehearsal' }, '/u', '/u/.hermes')
     ]
-    expect(new Set([usual, ...others]).size).toBe(4)
+    expect(new Set([usual, ...others]).size).toBe(5)
     expect(others.every(other => other.endsWith('/hermes/light-agent'))).toBe(true)
   })
 })

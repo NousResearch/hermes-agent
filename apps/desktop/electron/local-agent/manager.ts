@@ -46,8 +46,7 @@ export interface LocalAgentHost {
   findRelease: () => Promise<AgentRelease | null>
   releaseFor: (tag: string) => Promise<AgentRelease | null>
   /** Another install's agent: the folder holding its payload, '' for a source install, null for none. */
-
-  findExisting: () => Promise<null | string>
+  findExisting: (skip?: readonly string[]) => Promise<null | string>
   hasSourceInstall: () => Promise<boolean>
   holdBorrowed: (dir: string) => Promise<boolean>
   /** Throws a LocalAgentFailure when this payload cannot read the saved data. */
@@ -209,26 +208,32 @@ export class LocalAgent {
 
   /** Another install's agent, unless it is known not to read the saved data. */
   private async findUsable(): Promise<null | string> {
-    const existing = await this.host.findExisting()
-    const found = existing ? readPayload(existing) : null
+    const refused: string[] = []
 
-    if (!found) {
+    for (;;) {
+      const existing = await this.host.findExisting(refused)
+      const found = existing ? readPayload(existing) : null
+
+      if (!existing || !found) {
+        return existing
+      }
+
+      try {
+        await this.host.checkCompatible(found.payload)
+      } catch (error) {
+        const { error: code, detail } = failureOf(error)
+        this.host.log(`[local-agent] ${existing}: ${detail}`)
+
+        // Older installs have no such check.
+        if (code === 'incompatible') {
+          refused.push(existing)
+
+          continue
+        }
+      }
+
       return existing
     }
-
-    try {
-      await this.host.checkCompatible(found.payload)
-    } catch (error) {
-      const { error: code, detail } = failureOf(error)
-      this.host.log(`[local-agent] ${existing}: ${detail}`)
-
-      // Older installs have no such check.
-      if (code === 'incompatible') {
-        return (await this.host.hasSourceInstall()) ? '' : null
-      }
-    }
-
-    return existing
   }
 
   /** The other app moves to a new folder when it updates. */
@@ -709,8 +714,8 @@ export class LocalAgent {
       const { root } = this.host
 
       if (!this.record) {
-        if (recordExists(this.host.root)) {
-          this.host.log(`[local-agent] cannot read what is installed in ${this.host.root}; keeping its files`)
+        if (recordExists(root)) {
+          this.host.log(`[local-agent] cannot read what is installed in ${root}; keeping its files`)
 
           return
         }

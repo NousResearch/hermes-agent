@@ -112,6 +112,19 @@ def test_the_read_only_refusal_names_the_file_and_the_way_out(root, monkeypatch,
     assert locked.read_text(encoding="utf-8") == "new\n"
 
 
+@not_root
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+def test_a_folder_that_takes_no_new_file_is_named_instead_of_the_temp(root, monkeypatch, native):
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    (root / "a").chmod(0o555)
+    try:
+        error = _j(write_file_tool(str(root / "a/new.txt"), "x\n", task_id="perm"))["error"]
+    finally:
+        (root / "a").chmod(0o755)
+    assert "Permission denied" in error and str(root / "a/new.txt") in error
+    assert f"no file can be created in its folder {root / 'a'}" in error and ".hermes-tmp" not in error
+
+
 def _foreign(root, someone_elses, name="shared/foreign.txt"):
     path = root / name
     path.parent.mkdir(exist_ok=True)

@@ -29,6 +29,10 @@ READ_ONLY_TARGET_ERROR = ("is marked read-only and was not changed. If the user 
 # temp, not the file.
 READ_ONLY_SHELL_CHECK = ("[ -O \"$t\" ] && [ ! -w \"$tmp\" ] && { printf 'Permission denied: %s %s' \"$t\" "
                          f"'{READ_ONLY_TARGET_ERROR}'; exit 1; }}; ")
+# What both write lanes say when the target's folder takes no new file: the writer's temp is not the caller's path.
+FOLDER_TARGET_ERROR = "no file can be created in its folder"
+NO_TEMP_SHELL_ERROR = ("[ -n \"$tmp\" ] || { [ -w \"$d\" ] || printf 'Permission denied: '; "
+                       f"printf '%s (%s %s)' \"$t\" '{FOLDER_TARGET_ERROR}' \"$d\"; exit 1; }}; ")
 
 
 def _open_regular(path: str) -> Optional[int]:
@@ -175,11 +179,14 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
             mode = None
         if refusal := write_refusal(target):
             return refusal
-        tmp = os.path.join(parent, f".hermes-tmp.{secrets.token_hex(6)}")
+    except OSError as e:
+        return f"{e.strerror or e}: {e.filename or target}"
+    tmp = os.path.join(parent, f".hermes-tmp.{secrets.token_hex(6)}")
+    try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
                      0o666 if mode is None else 0o600)
     except OSError as e:
-        return f"{e.strerror or e}: {e.filename or target}"
+        return f"{e.strerror or e}: {target} ({FOLDER_TARGET_ERROR} {parent})"
     try:
         if mode is not None:
             try:

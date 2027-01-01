@@ -306,6 +306,22 @@ FOOTGUNS: list[Footgun] = [
         ),
     ),
     Footgun(
+        name="DETACHED_PROCESS creation flag",
+        pattern=re.compile(r"\bDETACHED_PROCESS\b|creationflags\s*=.*\b0x0*8\b(?!\w)"),
+        message=(
+            "A DETACHED_PROCESS child has no console, so every console program it starts "
+            "(git, cmd, python, powershell, ...) allocates its own and opens a visible window; "
+            "CREATE_NO_WINDOW is ignored alongside it (hermes_cli/_subprocess_compat.py, #54220/#56747)."
+        ),
+        fix=(
+            "Give the child a hidden console instead:\n"
+            "  creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW\n"
+            "or hermes_cli._subprocess_compat.windows_detach_flags() / popen_detached() for a child "
+            "that must outlive this process."
+        ),
+        needles=("DETACHED_PROCESS", "creationflags"),
+    ),
+    Footgun(
         name="bare os.killpg",
         pattern=re.compile(r"\bos\.killpg\b"),
         message="os.killpg does not exist on Windows.",

@@ -427,9 +427,11 @@ def spawn_backend(payload: dict[str, Any]) -> dict[str, Any]:
     import msvcrt
     log_fd = msvcrt.open_osfhandle(int(log_handle), os.O_WRONLY)
     with os.fdopen(log_fd, "wb", buffering=0) as log_stream:
-        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+        # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB: the server owns a hidden
+        # console its children inherit, instead of none (DETACHED_PROCESS), where each console program it ran
+        # allocated a console of its own. Breakaway is what lets it outlive the SSH session's job.
         process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log_stream, stderr=log_stream,
-                                   close_fds=True, creationflags=0x00000008 | 0x00000200 | 0x01000000, env=env)
+                                   close_fds=True, creationflags=0x08000000 | 0x00000200 | 0x01000000, env=env)
     creation_time_ns = int(__import__("psutil").Process(process.pid).create_time() * 1_000_000_000)
     return {"pid": process.pid, "creationTimeNs": str(creation_time_ns),
             "logPath": str(log_path), "tokenPath": token_path}

@@ -1525,7 +1525,7 @@ def _detach_kwargs(system: str) -> dict:
         # /browser connect launches the USER's debug browser: it must outlive this Hermes (the connection persists in
         # BROWSER_CDP_URL and a later session re-attaches to it), and it is never ours to stop.
         return {"start_new_session": True}  # detached-spawn: ok — the user's browser, meant to outlive Hermes
-    flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
+    flags = (getattr(subprocess, "DETACHED_PROCESS", 0)  # windows-footgun: ok — a GUI browser opens no console
              | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
     return {"creationflags": flags} if flags else {}
 

@@ -2,8 +2,65 @@
 import asyncio
 import hashlib
 import json
+import logging
 import uuid
+from contextlib import AsyncExitStack
 from typing import Any
+
+from hermes_cli import gateway_client
+
+logger = logging.getLogger(__name__)
+ATTACH_RETRY_DELAYS = (2.0, 5.0)
+
+
+class _AttachExhausted(RuntimeError):
+    """No owner connection was established for a fresh fire."""
+
+
+class _CancelledBeforeSubmit(Exception):
+    """The firing scheduler owns cancellation bookkeeping for a run we have not sent."""
+
+
+def _check_cancelled(event):
+    if event is not None and event.is_set():
+        raise _CancelledBeforeSubmit
+
+
+async def _wait_to_retry(delay, cancel_event):
+    # The operator's marker can be written by another process; the combined event only has is_set().
+    if cancel_event is None:
+        await asyncio.sleep(delay)
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + delay
+    while (remaining := deadline - loop.time()) > 0:
+        _check_cancelled(cancel_event)
+        await asyncio.sleep(min(remaining, .1))
+
+
+async def _attach_for_fire(stack, *, fresh, cancel_event):
+    # Retry only context entry. Even before submit, a gate can have side effects or raise
+    # the same OSError as a ticket request. The caller owns the connection through teardown.
+    for delay in (*ATTACH_RETRY_DELAYS, None):
+        _check_cancelled(cancel_event)
+        try:
+            client = await stack.enter_async_context(gateway_client.connect_gateway())
+        except (OSError, gateway_client.GatewayClientError) as exc:
+            # A WebSocket-open failure is wrapped; a definite owner verdict is not retryable.
+            cause = exc.__cause__ if type(exc) is gateway_client.GatewayClientError else exc
+            transient = isinstance(cause, (OSError, gateway_client.GatewayControlInterrupted))
+            if not fresh or not transient or isinstance(cause, PermissionError):
+                raise
+            if delay is None:
+                # A bare TimeoutError would tell the operator to add a backup model provider.
+                raise _AttachExhausted(
+                    f'Gateway did not answer before the run was sent ({type(cause).__name__}, '
+                    f'{len(ATTACH_RETRY_DELAYS) + 1} attempts); the job was not started') from exc
+            logger.warning('Cron gateway attach failed (%s); retrying in %.0fs', type(cause).__name__, delay)
+            await _wait_to_retry(delay, cancel_event)
+        else:
+            _check_cancelled(cancel_event)
+            return client
 
 
 class CronExecutionUnknown(RuntimeError):
@@ -83,7 +140,6 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
     params. ``booked``: the result a finished ledger identity already booked; such an identity is
     only observed (its existing admission) and never submitted again."""
     from gateway.session_cron import owner_for_home, operation
-    from hermes_cli.gateway_client import connect_gateway
     from hermes_constants import get_hermes_home
     from storage_user_copy import error_type_name
     from utils import atomic_json_write
@@ -96,11 +152,14 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
     root = get_hermes_home() / 'cron' / 'admissions'
     journal = journal_path(params['job_id'], params['request_id'])
     record: dict[str, Any] = {'params': params, 'receipt': None}
-    if journal.exists():
+    attempted = journal.exists()
+    if attempted:
         record = json.loads(journal.read_text(encoding='utf-8-sig'))
         if record['params'] != params:
             raise CronExecutionUnknown('cron admission identity conflict')
-    attempted = journal.exists()
+    fresh = not attempted and booked is None
+    # Once a submit may have reached the owner, only poll() can cancel that admission.
+    fresh_cancel = cancel_event if fresh else None
     owner = owner_for_home(get_hermes_home())
 
     def write_journal():
@@ -112,8 +171,15 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         # write (file and directory) waits in a worker, and still completes before the next step.
         await asyncio.to_thread(write_journal)
 
-    def gate(prepared_now):
-        early, prepared = prepared_now
+    def failed(exc):
+        error = str(exc) if isinstance(exc, _AttachExhausted) else f'{error_type_name(exc)}: {exc}'
+        return False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error
+
+    def gate():
+        if pregate is None:
+            return None
+        _check_cancelled(fresh_cancel)
+        early, prepared = pregate()
         if early is None:
             record['prepared'] = prepared
         return early
@@ -125,15 +191,19 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             if state['status'] == 'missing':
                 return tuple(record.get('refusal') or booked)
             return await poll(call, {'session_id': state['session_id'], 'admission_id': state['admission_id']})
+        _check_cancelled(fresh_cancel)
         attempted = True
         await save()
+        if fresh_cancel is not None and fresh_cancel.is_set():
+            # Cancelled during fsync. This fresh journal is ours and no submit has crossed the wire.
+            await asyncio.to_thread(journal.unlink, missing_ok=True)
+            raise _CancelledBeforeSubmit
         try:
             receipt = await call('submit', params)
         except Exception as exc:
-            from hermes_cli.gateway_client import GatewayRPCError
             # A returned owner exception is definite; a transport disconnect is not. Even an
             # owner error after commit must retain the admitted identity, so verify its absence.
-            if owner is not None or isinstance(exc, GatewayRPCError):
+            if owner is not None or isinstance(exc, gateway_client.GatewayRPCError):
                 state = await call('recover', params)
                 if state['status'] == 'missing':
                     error = f'{error_type_name(exc)}: {exc}'
@@ -148,6 +218,11 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                 receipt = {'session_id': state['session_id'], 'admission_id': state['admission_id']}
             else:
                 raise
+        return await record_and_poll(call, receipt)
+
+    async def record_and_poll(call, receipt):
+        nonlocal attempted
+        attempted = True
         record['receipt'] = receipt
         await save()
         return await poll(call, receipt)
@@ -176,10 +251,12 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             delay = min(delay * 2, 2.0)
 
     async def remote():
-        async with connect_gateway() as client:
+        async with AsyncExitStack() as stack:
+            client = await _attach_for_fire(stack, fresh=fresh, cancel_event=fresh_cancel)
+
             async def call(op, data):
                 return await client.rpc('cron.' + op, **data)
-            if pregate is not None and not attempted and booked is None:
+            if pregate is not None and fresh:
                 # Negotiated on the connection that will receive the submission: an owner that does
                 # not affirm it reads forwarded output would run the gates again, so it gets none.
                 # A fresh nonce in a marker beside this journal; an owner that echoes it reads this journal.
@@ -190,8 +267,16 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                     probe = await call('recover', params)
                 finally:
                     marker.unlink(missing_ok=True)
+                if probe.get('status') in {'queued', 'started', 'terminal', 'unknown'}:
+                    # The owner knows this identity even though the firer had no journal.
+                    receipt = {'session_id': probe['session_id'], 'admission_id': probe['admission_id']}
+                    return await record_and_poll(call, receipt)
                 if probe.get('status') == 'missing' and probe.get('consumes_prepared') == nonce:
-                    early = gate(await asyncio.to_thread(pregate))
+                    try:
+                        early = await asyncio.to_thread(gate)
+                    except OSError as exc:
+                        # connect_gateway would report the script's I/O error as a failed WebSocket.
+                        return failed(exc)
                     if early is not None:
                         return tuple(early)
             return await observe(call)
@@ -205,18 +290,20 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                 current = None
             if current is loop:
                 raise RuntimeError('cron synchronous execution must run off the owner event loop')
-            if pregate is not None and not attempted and booked is None:
-                early = gate(pregate())  # this process's own owner reads forwarded output
+            if fresh:
+                early = gate()  # this process's own owner reads forwarded output
                 if early is not None:
                     return tuple(early)
             return asyncio.run_coroutine_threadsafe(
                 observe(lambda op, data: operation(authority, op, data)), loop).result()
         return asyncio.run(remote())
+    except _CancelledBeforeSubmit:
+        return False, '', '', 'Cancelled before submission'
     except Exception as exc:
         if attempted:
             raise CronExecutionUnknown(f'Cron execution unverified; reconcile {journal}: {exc}') from exc
-        error = f'{error_type_name(exc)}: {exc}'
-        return False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error
+        return failed(exc)
+
 
 def _retire_deleted_job(state, params, journal):
     """Retire the admission of a job deleted before its receipt was recovered, publishing nothing.
@@ -245,14 +332,12 @@ def reconcile_pending(*, allow_connect=True):
     """
     from gateway.session_cron import owner_for_home, operation
     from hermes_constants import get_hermes_home
-    from hermes_cli.gateway_client import connect_gateway
     from cron.executions import FIRER_FINISHED_STATES, execution_owner_live, get_execution
     from cron.jobs import get_job, pause_job
     from cron.scheduler import (_RunDelivery, _FireOwnership, _apply_agent_failure_marker,
                                 _fire_secret_scope, _save_compose_deliver)
     from cron.scheduler_bookkeeping import fail_empty_response, finish_completed_run
     from utils import atomic_json_write
-    import logging
 
     root = get_hermes_home() / 'cron' / 'admissions'
     for journal in sorted(root.glob('*.json')):
@@ -280,7 +365,7 @@ def reconcile_pending(*, allow_connect=True):
                 async def observe():
                     if owner is not None:
                         return await operation(owner[0], 'recover', params)
-                    async with connect_gateway() as client:
+                    async with gateway_client.connect_gateway() as client:
                         return await client.rpc('cron.recover', **params)
                 if owner is not None:
                     state = asyncio.run_coroutine_threadsafe(observe(), owner[1]).result(timeout=20)
@@ -323,4 +408,4 @@ def reconcile_pending(*, allow_connect=True):
             if finish_completed_run(delivery, None, params['request_id'], recovered=True):
                 _lift_pause(params['job_id'], record.get('pause_recorded'))
         except Exception:
-            logging.getLogger(__name__).warning('Cron receipt recovery deferred: %s', journal, exc_info=True)
+            logger.warning('Cron receipt recovery deferred: %s', journal, exc_info=True)

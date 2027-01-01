@@ -1,0 +1,21 @@
+name: pugi
+title: Pugi
+repo: https://github.com/pugi-io/pugi-mcp
+sha: "82b51039937b8a3912d1061fc30a23b9bce695a4"
+subdir: hermes
+version: "1.0.0"
+description: "Full-stack AI product team. Build websites and web apps, make logos, publish, and check public sites and GitHub repositories for security issues with Pugi's hosted MCP server. Configuration and one skill, no local code. Disclosure: Hermes connects to https://api.pugi.io/api/agent/v1/mcp and signs in with OAuth (dynamic client registration, PKCE); building, changing and publishing need a Pugi account; builds, changes and repository checks can use the plan allowance or prepaid credit, only after the account owner turns on spending for AI assistants in Pugi, within the daily limit set there. If the account has the Pugi CRM, tools can read and change its contacts, deals and messages. Only the publish tool puts a site on the public internet. The server is declared trust: untrusted. The tool list is served by the remote server and is not covered by the pinned sha."
+maintainer: pugi-io
+tier: community
+category: web
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/pugi-io/pugi-mcp/tree/main/hermes
+image: https://raw.githubusercontent.com/pugi-io/pugi-mcp/82b51039937b8a3912d1061fc30a23b9bce695a4/hermes/banner.png
+readme: true
+known_issues:
+  - "Every tool call asks for approval until you approve that tool for the session or always."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -147,6 +147,19 @@ def accept(cli, buffer) -> bool:
     return True
 
 
+def accept_or_right(cli, buffer) -> bool:
+    """Right key: take the painted suggestion when accept() can, else move the caret like the stock key.
+
+    Right is bound whenever painted_suggestion() reports one, but accept() also bails while a draft is
+    typed or a completion menu is open. Without the caret fallback the key is swallowed there, which
+    is what wedged the cursor mid-line. True means the suggestion was accepted.
+    """
+    if accept(cli, buffer):
+        return True
+    buffer.cursor_position += buffer.document.get_cursor_right_position()
+    return False
+
+
 def dismiss(cli) -> bool:
     """Esc: hide the painted suggestion until the next turn brings one. True when one was hidden."""
     state = _session_state(cli)

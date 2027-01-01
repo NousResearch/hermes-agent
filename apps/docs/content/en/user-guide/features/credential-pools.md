@@ -281,7 +281,7 @@ configured at all.
 
 ## Agent-CLI providers (several logins in one agent) [#agent-cli-providers-several-logins-in-one-profile]
 
-A provider plugin that runs an agent CLI (for example the Claude Subscription DirectSDK plugin, which runs Claude Code) can pool that CLI's logins the same way: `hermes auth add <provider>` stores one row per login (the plugin decides what a row is: a CLI config directory, or a long-lived token), and every request, auxiliary call and rotation hands the selected row to the CLI. A usage-limit error benches that login until its reset time and the next request uses the next login; a signed-out login shows as `signed out (left rotation; sign in again)` in `hermes auth list` and is skipped. `credential_pool_strategies` applies to them like any pool: the pick moves on each runtime resolution, not each turn (a chat keeps the login it started on until that login is benched; a one-shot run can resolve more than once), and every resolution is saved, so `least_used` and `round_robin` balance across sessions, one-shot runs and processes. Keep the default `fill_first` for these: every switch to another account starts with a cold prompt cache there. When every login is cooling down or signed out, the turn is refused with the soonest reset instead of running the CLI on its default login; an auxiliary task (titles, compression) with a `fallback_chain` uses that backup instead. A signed-out login stays in the pool (it is not pruned after a day like a dead API key), so the profile keeps refusing until you sign it in again or `hermes auth remove` it. These logins belong to the profile that added them: unlike API keys, a named profile never falls back to the root profile's rows, so its own login (and the plugin's profile-isolation setting) still applies.
+A provider plugin that runs an agent CLI (for example the Claude Subscription DirectSDK plugin, which runs Claude Code) can pool that CLI's logins the same way: `hermes auth add <provider>` stores one row per login (the plugin decides what a row is: a CLI config directory, or a long-lived token), and every request, auxiliary call and rotation hands the selected row to the CLI. A usage-limit error benches that login until its reset time and the next request uses the next login; a signed-out login shows as `signed out (left rotation; sign in again)` in `hermes auth list` and is skipped. `credential_pool_strategies` applies to them like any pool: the pick moves on each runtime resolution, not each turn (a chat keeps the login it started on until that login is benched; a one-shot run can resolve more than once), and every resolution is saved, so `least_used` and `round_robin` balance across sessions, one-shot runs and processes. Keep the default `fill_first` for these: every switch to another account starts with a cold prompt cache there. When every login is cooling down or signed out, the turn is refused with the soonest reset instead of running the CLI on its default login; an auxiliary task (titles, compression) with a `fallback_chain` uses that backup instead. A signed-out login stays in the pool (it is exempt from the retention policy for dead manual entries), so the profile keeps refusing until you sign it in again or `hermes auth remove` it. These logins belong to the profile that added them: unlike API keys, a named profile never falls back to the root profile's rows, so its own login (and the plugin's profile-isolation setting) still applies.
 
 ## Custom Endpoint Pools
 
@@ -329,7 +329,19 @@ Hermes automatically discovers credentials from multiple sources and seeds the p
 | Custom endpoint config | `model.api_key` in config.yaml | Yes (custom endpoints) |
 | Manual entries | Added via `hermes auth add` | Persisted in auth.json |
 
-Auto-seeded entries are updated on each pool load — if you remove an env var, its pool entry is automatically pruned. Manual entries (added via `hermes auth add`) are never auto-pruned.
+Auto-seeded entries are updated on each pool load — if you remove an env var, its pool entry is automatically pruned. Manual entries added via `hermes auth add` are automatically pruned only if marked `DEAD` and past the retention period. This policy does not prune singleton-seeded credentials or agent CLI logins. A retained `DEAD` entry is still excluded from credential selection.
+
+By default, eligible entries are pruned after 24 hours. You can change that per profile in `config.yaml`:
+
+```yaml
+credential_pool:
+  prune_dead_manual_entries: true
+  dead_manual_prune_ttl_hours: 24
+```
+
+Set `prune_dead_manual_entries: false` to retain these entries until you remove them. The retention period accepts numbers from 0 to 8760 hours; invalid values fall back to 24 hours. With `0`, an eligible entry is pruned on the next selection check after it is marked `DEAD`.
+
+For ordinary managed sessions, the gateway reads the current retention policy when it assigns the next turn to a worker. Changing it does not alter the session's model or routing settings.
 
 ### Several keys from the environment
 

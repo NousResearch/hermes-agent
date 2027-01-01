@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Optional
 
 from agent.credential_pool.entries import (
     CUSTOM_POOL_PREFIX,
+    DEAD_MANUAL_PRUNE_TTL_SECONDS,
     STRATEGY_FILL_FIRST,
     SUPPORTED_POOL_STRATEGIES,
 )
@@ -23,6 +25,40 @@ def _load_config_safe() -> Optional[dict]:
         return _FROZEN_RUNTIME_CONFIG.get() or load_config_readonly()
     except Exception:
         return None
+
+
+def read_dead_manual_prune_policy(config_path: Path | None = None) -> tuple[bool, float]:
+    """Read enabled/TTL-hours from effective config without producing backups.
+
+    The owner reads the current profile when assigning a worker. Inside a
+    worker, use that assignment's retention settings, like other config.
+    """
+    from agent.safe_worker_policy import worker_config_snapshot
+    from hermes_cli import managed_scope
+    from hermes_cli.config_backend import user_config_ignored
+    from hermes_cli.config_env_refs import expand_config_refs
+    from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+
+    default_hours = DEAD_MANUAL_PRUNE_TTL_SECONDS / 3600
+    try:
+        snapshot = worker_config_snapshot()
+        if snapshot is not None:
+            settings = snapshot.get("credential_pool")
+        else:
+            store = ConfigStore.for_path(config_path) if config_path is not None else ConfigStore.active()
+            raw = {} if user_config_ignored() else store.read(ConfigLayer.RAW, on_error=OnReadError.RAISE, backup=False)
+            retention = {"credential_pool": expand_config_refs(raw["credential_pool"])} if "credential_pool" in raw else {}
+            settings = managed_scope.apply_managed_overlay(retention, strict=True).get("credential_pool")
+    except Exception:
+        return False, default_hours  # Don't prune if policy can't be read.
+    if not isinstance(settings, dict):
+        return True, default_hours
+    enabled = settings.get("prune_dead_manual_entries") is not False
+    hours = settings.get("dead_manual_prune_ttl_hours")
+    # Compare before converting: YAML integers can exceed float range.
+    if type(hours) in (int, float) and 0 <= hours <= 24 * 365:
+        return enabled, float(hours)
+    return enabled, default_hours
 
 
 # --- Custom (OpenAI-compatible) endpoint pool keys ---

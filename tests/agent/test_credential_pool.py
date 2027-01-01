@@ -504,8 +504,139 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
     assert persisted[0]["id"] == "cred-ok"
 
 
+@pytest.mark.parametrize(
+    ("settings", "age_hours", "retained"),
+    [
+        pytest.param({"dead_manual_prune_ttl_hours": 1}, 2, False, id="shorter-than-default"),
+        pytest.param({"dead_manual_prune_ttl_hours": 48}, 25, True, id="longer-than-default"),
+        pytest.param({"prune_dead_manual_entries": False}, 25, True, id="disabled"),
+        pytest.param({"dead_manual_prune_ttl_hours": 10**1000}, 23, True, id="oversized-before-default"),
+        pytest.param({"dead_manual_prune_ttl_hours": 10**1000}, 25, False, id="oversized-after-default"),
+        pytest.param({"dead_manual_prune_ttl_hours": True}, 2, True, id="boolean-is-not-a-ttl"),
+        pytest.param({"dead_manual_prune_ttl_hours": 8761}, 25, False, id="out-of-range"),
+        pytest.param({"dead_manual_prune_ttl_hours": float("nan")}, 25, False, id="non-finite"),
+        pytest.param({"dead_manual_prune_ttl_hours": 0}, 0.1, False, id="zero-ttl"),
+    ],
+)
+@pytest.mark.parametrize("source", ["manual:device_code", "device_code"])
+@pytest.mark.parametrize("resumed", [False, True], ids=["live", "resumed"])
+def test_dead_credential_retention_policy(tmp_path, monkeypatch, settings, age_hours, retained, source, resumed):
+    from contextlib import nullcontext
+
+    from agent.credential_pool import load_pool
+    from hermes_cli.runtime_provider import frozen_runtime_config
+
+    home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _write_auth_store(tmp_path, {"version": 1, "credential_pool": {"openai-codex": [
+        {"id": "old", "label": "old", "auth_type": "oauth", "priority": 0,
+         "source": source, "access_token": "fixture-old", "refresh_token": "fixture-old-refresh",
+         "last_status": "dead", "last_status_at": time.time() - age_hours * 3600},
+        {"id": "active", "label": "active", "auth_type": "oauth", "priority": 1,
+         "source": "manual:device_code", "access_token": "fixture-active",
+         "refresh_token": "fixture-active-refresh"},
+    ]}})
+    from ruamel.yaml import YAML
+
+    with (home / "config.yaml").open("w", encoding="utf-8") as config:
+        YAML().dump({"credential_pool": settings}, config)
+    with frozen_runtime_config({}) if resumed else nullcontext():
+        pool = load_pool("openai-codex")
+        assert {entry.id for entry in pool.entries()} == {"old", "active"}
+        selected = pool.select()
+
+    assert selected is not None and selected.id == "active"
+    persisted = json.loads((home / "auth.json").read_text())["credential_pool"]["openai-codex"]
+    assert {row["id"] for row in persisted} == (
+        {"old", "active"} if retained or source == "device_code" else {"active"}
+    )
 
 
+def test_dead_manual_agent_cli_login_is_exempt_from_pruning(tmp_path, monkeypatch):
+    import providers
+    from agent.credential_pool import CredentialPool, PooledCredential, STATUS_DEAD
+    from hermes_cli import auth
+    from providers.base import ProviderProfile
+
+    home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    provider = "retention-fixture-acp"
+    profile = ProviderProfile(name=provider, auth_type="external_process")
+    monkeypatch.setitem(providers._REGISTRY, provider, profile)
+    monkeypatch.setitem(auth.PROVIDER_REGISTRY, provider, auth.ProviderConfig(provider, provider, profile.auth_type))
+    _write_auth_store(tmp_path, {"version": 1})
+    (home / "config.yaml").write_text("credential_pool:\n  dead_manual_prune_ttl_hours: 0\n", encoding="utf-8")
+    entry = PooledCredential(
+        provider=provider, id="dead-cli", label="dead CLI login", auth_type="oauth", priority=0,
+        source="manual:device_code", access_token="fixture-cli", last_status=STATUS_DEAD,
+        last_status_at=time.time() - 48 * 3600,
+    )
+    pool = CredentialPool(provider, [entry])
+    assert auth.pool_is_per_profile(provider)
+
+    assert not pool.has_available()
+    assert [row.id for row in pool.entries()] == ["dead-cli"]
+
+
+@pytest.mark.parametrize("policy_source", ["profile", "admin", "invalid-admin"])
+@pytest.mark.parametrize("assignment", ["direct", "worker"])
+def test_current_retention_policy_preserves_dead_row(tmp_path, monkeypatch, policy_source, assignment):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from gateway.session_managed_worker import _worker_config
+    from gateway.session_policy import build_policy
+
+    home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    policy = build_policy({"source": "cli", "cwd": str(tmp_path)}, {"model": {"default": "fixture-frozen"}})
+    _write_auth_store(tmp_path, {"version": 1, "credential_pool": {"openai-codex": [
+        {"id": "dead", "label": "dead", "auth_type": "oauth", "priority": 0,
+         "source": "manual:device_code", "access_token": "fixture-dead", "refresh_token": "fixture-dead-refresh",
+         "last_status": "dead", "last_status_at": time.time() - 25 * 3600},
+        {"id": "healthy", "label": "healthy", "auth_type": "oauth", "priority": 1,
+         "source": "manual:device_code", "access_token": "fixture-healthy", "refresh_token": "fixture-healthy-refresh"},
+    ]}})
+    live_yaml = "model:\n  default: fixture-live\n"
+    opt_out = "credential_pool:\n  prune_dead_manual_entries: false\n"
+    if policy_source == "profile":
+        live_yaml += opt_out
+    else:
+        managed = tmp_path / "managed"
+        managed.mkdir()
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+        admin_yaml = opt_out if policy_source == "admin" else "credential_pool: ["
+        (managed / "config.yaml").write_text(admin_yaml, encoding="utf-8")
+    (home / "config.yaml").write_text(live_yaml, encoding="utf-8")
+    if assignment == "direct":
+        from agent.credential_pool import load_pool
+
+        pool = load_pool("openai-codex")
+        assert {row.id for row in pool.entries()} == {"dead", "healthy"}
+        assert pool.select().id == "healthy"
+    else:
+        config = _worker_config(SimpleNamespace(profile_id=str(home)), policy)
+        result = subprocess.run(
+            [sys.executable, "-c", """
+import json, sys
+from agent.managed_worker import bind_worker_policy
+bind_worker_policy(json.loads(sys.argv[1]))
+from hermes_cli.config import load_config_readonly
+assert load_config_readonly()['model']['default'] == 'fixture-frozen'
+from agent.credential_pool import load_pool
+pool = load_pool('openai-codex')
+assert {row.id for row in pool.entries()} == {'dead', 'healthy'}
+assert pool.select().id == 'healthy'
+""", json.dumps({"policy": {"config_json": json.dumps(config)}, "ignore_user_config": False})],
+            cwd=Path(__file__).resolve().parents[2], env=os.environ.copy(),
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+    persisted = json.loads((home / "auth.json").read_text())["credential_pool"]["openai-codex"]
+    assert {row["id"] for row in persisted} == {"dead", "healthy"}
 
 
 def test_load_pool_does_not_persist_env_seeded_secret_value(tmp_path, monkeypatch):

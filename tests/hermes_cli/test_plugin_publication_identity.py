@@ -4,6 +4,7 @@ import gc
 import importlib
 import json
 import sys
+import weakref
 from importlib import resources
 from importlib.machinery import PathFinder
 from pathlib import Path
@@ -396,6 +397,26 @@ def test_a_plugin_reads_what_it_pickled_before_an_update_and_a_restart(active):
     manager.unload()
     _restarted, tools = _tools_after_start(root)
     assert tools["reload_alpha_one"] == 4
+
+
+def test_reading_an_earlier_pickle_after_each_update_keeps_no_old_version(active):
+    manager, root = active
+    _publish_counter(root, 2)
+    manager.discover_and_load(force=True)
+    state = root / "reload_alpha" / "state.pkl"
+    written, versions = b"", []
+    for generation in range(3, 7):
+        state.unlink(missing_ok=True)
+        _publish_counter(root, generation)
+        assert manager.reload_changed_plugins({"reload_alpha"}) == {"reload_alpha"}
+        gc.collect()
+        if written:
+            state.write_bytes(written)
+        registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({})
+        written = state.read_bytes()
+        versions.append(weakref.ref(manager._plugins["reload_alpha"].module))
+    gc.collect()
+    assert [version() is not None for version in versions] == [False, False, False, True]
 
 
 def test_an_earlier_name_never_reaches_another_plugin(active):

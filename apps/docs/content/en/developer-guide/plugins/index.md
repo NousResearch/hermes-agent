@@ -3564,7 +3564,7 @@ At startup Hermes reads the package's Python files once and runs exactly those b
 including modules an old handler imports later. If the directory no longer matches the
 published digest, because the plugin stored data there or a user edited it, the plugin
 loads as it is on disk, and its next update uses full discovery instead of hot replacement.
-Packages with native extensions or linked files use the ordinary importer.
+Packages with native extensions or linked files use the ordinary importer, and their updates use full discovery.
 
 An active, in-process, standalone user plugin that registers only tools can replace their
 implementation without changing an open conversation's tool definitions. Keep the same
@@ -3582,7 +3582,10 @@ the running manager waits for an explicit activation request or another publishe
 version. Keep registration free of external side effects because the host cannot undo them.
 
 Each activation has its own module name. A pickle of your plugin's classes still loads after an update or a
-restart, as long as the class keeps its module and name inside the plugin.
+restart, as long as the class keeps its module and name inside the plugin. While the version that wrote the
+pickle is still in memory, the pickle yields that version's class, so an `isinstance` check against the new class
+fails. That lasts until its last handler is released, or until a restart for a plugin that registers more than
+tools. Store plain data if an update may change the class.
 
 Version isolation covers Python source loaded by package-relative imports. It does not
 freeze a file reopened by path, an external service, a native extension or a process

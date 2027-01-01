@@ -27,7 +27,9 @@ from hermes_cli.plugins_loader import (
     run_with_load_deadline,
 )
 from hermes_cli.plugins_manifest import PluginManifest
-from hermes_cli.plugins_revision import ReloadFailure, ReloadResult, publication_versions, reload_revision
+from hermes_cli.plugins_revision import (
+    ReloadFailure, ReloadResult, UnfreezablePluginLayout, publication_versions, reload_revision,
+)
 from registration_lifecycle import replacement_coordinator
 from utils import env_var_enabled
 
@@ -225,9 +227,10 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
             return ReloadResult.INELIGIBLE
         revision = reload_revision(root)
         _scan_plugin_tree(root, key, force=False)
-    except PluginScanBlocked:
-        # The install already settled this (--force, a reviewed pin). Never run it unasked, but a
-        # requested activation takes the same full discovery as a restart.
+    except (PluginScanBlocked, UnfreezablePluginLayout):
+        # The install already settled the scan (--force, a reviewed pin), and a link or native code needs
+        # the ordinary importer. Never run either unasked, but a requested activation takes the same full
+        # discovery as a restart.
         return ReloadResult.INELIGIBLE
     except OSError:
         return ReloadResult.UNREADABLE
@@ -251,6 +254,8 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
 
     try:
         candidate = run_with_load_deadline(key, ctx, prepare)
+    except UnfreezablePluginLayout:  # raised before any of the candidate's code ran
+        return ReloadResult.INELIGIBLE
     except Exception:
         if ctx.refused and not ctx.broken:
             return ReloadResult.INELIGIBLE

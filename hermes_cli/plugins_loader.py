@@ -377,7 +377,11 @@ class _EarlierName:
     def forget(cls, stable: str) -> None:
         for name in [name for name, owner in cls.resolved.copy().items() if owner == stable]:
             cls.resolved.pop(name, None)
-            sys.modules.pop(name, None)
+            module = sys.modules.pop(name, None)
+            # The import system also set the package on its parent, which would keep every old version alive.
+            parent, _, leaf = name.rpartition(".")
+            if module is not None and parent == _NS_PARENT and vars(sys.modules[parent]).get(leaf) is module:
+                delattr(sys.modules[parent], leaf)
 
     @classmethod
     def find_spec(cls, fullname: str, path: Any = None, target: Any = None) -> importlib.machinery.ModuleSpec | None:

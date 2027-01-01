@@ -386,6 +386,18 @@ def test_an_update_that_moves_to_the_sdk_goes_live(active):
     assert "sdk" in str(registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({}))
 
 
+@pytest.mark.platforms("posix")
+def test_an_update_that_adds_a_link_goes_live(active):
+    """A linked file needs the ordinary importer. That is a reason for full discovery, not a read error to retry."""
+    manager, root = active
+    (root / "reload_alpha" / "AGENTS.md").write_text("notes\n", encoding="utf-8")
+    (root / "reload_alpha" / "CLAUDE.md").symlink_to("AGENTS.md")
+    _publish(root, "reload_alpha", 2)
+    assert activate_published(manager, "reload_alpha") is None
+    manager.discover_and_load(force=True)
+    assert registry.get_entry("reload_alpha_one", scope=manager.scope_key).handler({}) == 2
+
+
 def test_data_written_after_an_update_does_not_block_its_activation(active):
     manager, root = active
     _publish(root, "reload_alpha", 2)

@@ -165,11 +165,14 @@ def _backup_urls(entry: dict[str, Any]) -> list[str]:
     from hermes_cli.auth_codex import _codex_base_url
     from hermes_cli.auth_declared_providers import provider_env_base_url
     from hermes_cli.auth_nous import _nous_inference_env_override
+    from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
     from hermes_cli.runtime_provider_backends import pickable_login_urls
     from hermes_constants import OPENROUTER_BASE_URL
     name = str(entry.get("provider") or "").strip().lower()
     provider, model_cfg = _normalize_aux_provider(name), rp._get_model_config()
     named = rp._get_named_custom_provider(name, resolve_credentials=False) or {}
+    if name in LLAMACPP_ALIASES and not (entry.get("base_url") or named):
+        return []  # the server Hermes runs on this machine, not the main ``custom`` endpoint: only the switch looks it up
     urls = [entry.get("base_url"), named.get("base_url")]
     urls += pickable_login_urls(rp, provider, str(entry.get("model") or ""), model_cfg)
     if provider == _normalize_aux_provider(str(model_cfg.get("provider") or "")):

@@ -459,6 +459,8 @@
     "plugins/platforms/telegram/telegram_flood_window.py gateway.telegram_identity.message_chat": 1,
     "plugins/platforms/telegram/telegram_ids.py gateway.platforms.send_targets.parse_nonempty": 1,
     "plugins/platforms/telegram/telegram_ids.py gateway.platforms.send_targets.regex_groups_parser": 1,
+    "plugins/platforms/telegram/telegram_markdown.py agent.latex_macros.normalize_latex_macros": 1,
+    "plugins/platforms/telegram/telegram_markdown.py agent.latex_macros.replace_macros_outside": 1,
     "plugins/platforms/telegram/telegram_network.py agent.ssl_verify.platform_ssl_context": 1,
     "plugins/platforms/telegram/telegram_topic_transfer.py gateway.session_identity.replace_source": 1,
     "plugins/platforms/telegram/update_admission.py gateway.telegram_identity.known_chat_ids": 1,

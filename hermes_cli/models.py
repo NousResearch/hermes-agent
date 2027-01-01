@@ -1777,9 +1777,8 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
     Failures are swallowed — the stale entry stays served until a later refresh succeeds.
     ``refresh_fn`` (no-args → fresh entry dict or None) lets ``custom:<base_url>`` keys from
     :func:`cached_fetch_api_models` reuse the same inflight-dedupe scaffolding."""
-    # Under a routed profile the inflight key includes the home: the same provider slug names a
-    # different disk cache and credential set per profile, so one profile's refresh must not
-    # suppress another's. Unscoped keeps the bare key (tests inspect the set by slug).
+    # Under a routed profile the inflight key includes the home (its own disk cache and credentials), so
+    # one profile's refresh never suppresses another's. Unscoped keeps the bare key (tests inspect it).
     from hermes_constants import get_hermes_home_override, hermes_home_key
     inflight_key = cache_key if get_hermes_home_override() is None else (hermes_home_key(), cache_key)
     with _swr_refresh_lock:
@@ -1797,10 +1796,11 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
 
     def _refresh() -> None:
         try:
+            from hermes_cli.codex_models import CATALOG_BACKGROUND_TIMEOUT, CATALOG_TIMEOUT
+            CATALOG_TIMEOUT.set(CATALOG_BACKGROUND_TIMEOUT)  # nobody waits here; this copied context ends with the thread
             entry = (refresh_fn or _default_refresh)()
             if entry:
-                # _store_cache_entry re-reads under the write lock: the GUI read path spawns one of these
-                # per stale provider, so a plain load-modify-save would let concurrent warms drop rows.
+                # Re-reads under the write lock: a plain load-modify-save would let concurrent warms drop rows.
                 _store_cache_entry(cache_key, entry)
         except Exception:
             logger.debug("SWR refresh failed for %s", cache_key, exc_info=True)

@@ -144,7 +144,10 @@ function scopeFor(owner: PreviewOwner | undefined): { tabIds?: string[] } {
 
   const tabIds = previewTabIdsVisibleTo(owner)
   const who = ownerIdentity(owner)
-  const own = agentTabAmong(turnAgent(who.runtimeId, who), tabIds.map(id => ({ id })))
+  const own = agentTabAmong(
+    turnAgent(who.runtimeId, who),
+    tabIds.map(id => ({ id }))
+  )
 
   return { tabIds: own === undefined ? tabIds : own ? [own.id] : [] }
 }

@@ -59,7 +59,12 @@ function shownMention(token: string, names?: MentionNames) {
 }
 
 /** Split one text node into prose and recognized mention spans. */
-export function renderGroupMentionText(text: string, members: GroupMember[], labels: MentionLabels, names?: MentionNames): ReactNode {
+export function renderGroupMentionText(
+  text: string,
+  members: GroupMember[],
+  labels: MentionLabels,
+  names?: MentionNames
+): ReactNode {
   const parts: ReactNode[] = []
   let last = 0
 
@@ -79,7 +84,12 @@ export function renderGroupMentionText(text: string, members: GroupMember[], lab
     }
 
     parts.push(
-      <span className="ref font-medium" data-ref={kind} key={`${start}:${match[0]}`} title={shown ? `${label} · @${shown.handle}` : label}>
+      <span
+        className="ref font-medium"
+        data-ref={kind}
+        key={`${start}:${match[0]}`}
+        title={shown ? `${label} · @${shown.handle}` : label}
+      >
         {shown?.text ?? match[0]}
       </span>
     )
@@ -97,8 +107,15 @@ export function renderGroupMentionText(text: string, members: GroupMember[], lab
   return <Fragment>{parts}</Fragment>
 }
 
-function mapTextChildren(children: ReactNode, members: GroupMember[], labels: MentionLabels, names?: MentionNames): ReactNode {
-  return Children.map(children, child => (typeof child === 'string' ? renderGroupMentionText(child, members, labels, names) : child))
+function mapTextChildren(
+  children: ReactNode,
+  members: GroupMember[],
+  labels: MentionLabels,
+  names?: MentionNames
+): ReactNode {
+  return Children.map(children, child =>
+    typeof child === 'string' ? renderGroupMentionText(child, members, labels, names) : child
+  )
 }
 
 /** `decorateText` hook for the shell's `MessageTextContent`: the same
@@ -115,8 +132,12 @@ export function groupMentionText(members: GroupMember[], labels: MentionLabels, 
  *  mention inside a backtick span is left literal on purpose. */
 export function groupMentionComponents(members: GroupMember[], labels: MentionLabels) {
   return {
-    li: ({ children, ...props }: ComponentProps<'li'>) => <li {...props}>{mapTextChildren(children, members, labels)}</li>,
+    li: ({ children, ...props }: ComponentProps<'li'>) => (
+      <li {...props}>{mapTextChildren(children, members, labels)}</li>
+    ),
     p: ({ children, ...props }: ComponentProps<'p'>) => <p {...props}>{mapTextChildren(children, members, labels)}</p>,
-    td: ({ children, ...props }: ComponentProps<'td'>) => <td {...props}>{mapTextChildren(children, members, labels)}</td>
+    td: ({ children, ...props }: ComponentProps<'td'>) => (
+      <td {...props}>{mapTextChildren(children, members, labels)}</td>
+    )
   }
 }

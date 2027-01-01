@@ -36,7 +36,13 @@ import {
 import { $activeSessionId, $busy, $connection, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { sessionWorkspaceCwd } from './session-cwd'
 import { $focusedStoredSessionId } from './session-focus'
-import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, knownOwnerForSession, ownerConnectionMode } from './session-states'
+import {
+  $focusedWorkspaceCwd,
+  $sessionStates,
+  $sessionTiles,
+  knownOwnerForSession,
+  ownerConnectionMode
+} from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
 export type { ReviewScopeSource, ReviewTurnFile, ReviewTurnOpenOptions } from './review-helpers'
@@ -583,8 +589,7 @@ export async function refreshReview(): Promise<boolean> {
   const ctx = intentCwd && review ? { cwd: intentCwd, review } : null
   const seq = (reviewRefreshSeq += 1)
   const selectionSeq = reviewSelectionSeq
-  const ownsList = () =>
-    seq === reviewRefreshSeq && repoCwd() === intentCwd && currentGatewayKey() === intentGatewayKey
+  const ownsList = () => seq === reviewRefreshSeq && repoCwd() === intentCwd && currentGatewayKey() === intentGatewayKey
 
   if (!$reviewOpen.get()) {
     if (ownsList()) {

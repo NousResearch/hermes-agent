@@ -228,7 +228,8 @@ _PLACED = "sqlite_v2_placed"          # (store key, file) the first handler to p
 
 def _damaged_file(path: Path) -> Optional[str]:
     """The first file of the store whose ``state.db`` is ``path`` whose schema cannot be read, state.db first; None
-    when every schema reads (page damage below the schema is never placed). Never raises."""
+    when every schema reads (page damage below the schema is placed only by a read that names its file with
+    ``_blame``). Never raises."""
     for key in ("state", "payloads", "projections"):
         if _check(path if key == "state" else path.parent / FILE_KEYS[key], _SCHEMA_CHECK) is False:
             return key

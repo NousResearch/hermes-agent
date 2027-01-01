@@ -30,6 +30,10 @@ _CODE_CHARS = 20_000  # per call: enough for any hand-written script, bounded fo
 
 # How Hermes opens each step of a /goal run (hermes_cli/goals/manager.py): a user row nobody typed.
 _GOAL_STEP = "[Continuing toward your standing goal"
+# How a refused request quotes the user's own words (tools/cronjob_consent.py).
+_DENIED_BECAUSE = "Reason given by the user"
+# More than this is not worth a separate question: the review reads it anyway.
+_QUESTION_MESSAGES, _QUESTION_CHARS = 20, 1500
 
 
 def user_wrote(message: Mapping[str, Any]) -> bool:
@@ -37,6 +41,31 @@ def user_wrote(message: Mapping[str, Any]) -> bool:
     from agent.compaction.row_kinds import _message_text, is_real_user_message
 
     return is_real_user_message(message) and _GOAL_STEP not in _message_text(message)[:200]  # may follow a timestamp
+
+
+def user_lines(messages: list[dict[str, Any]]) -> str:
+    """What the person wrote in this chat, one ``- `` entry per message, for the question before a review. Empty when
+    that would not be all they said: a "no" about half of it would lose the other half, so the review runs instead."""
+    from agent.compaction.row_kinds import _message_text, is_summary_carrier
+    from session_rules.timestamps import strip_leading_timestamp_prefixes
+    from session_rules.turns import extract_user_instruction_from_skill_message
+
+    rows = [message for message in messages if user_wrote(message)]
+    if len(rows) > _QUESTION_MESSAGES or any(
+        is_summary_carrier(message)
+        or any(name == "clarify" for _, name, _ in _calls(message))  # the user's answer is in the tool's result
+        or (message.get("role") == "tool" and _DENIED_BECAUSE in str(message.get("content")))
+        for message in messages
+    ):
+        return ""
+    if any(isinstance(row.get("content"), list) and any(part.get("type") not in {"text", "input_text"} for part in row["content"]
+                                                        if isinstance(part, dict)) for row in rows):
+        return ""  # an image or a file
+    # A /skill command carries the whole skill: only the words the user added to it count.
+    texts = [extract_user_instruction_from_skill_message(strip_leading_timestamp_prefixes(_message_text(row))) for row in rows]
+    if any(text and len(text) > _QUESTION_CHARS for text in texts):
+        return ""
+    return "\n".join(f"- {text}" for text in texts if text)
 
 
 def _calls(message: Mapping[str, Any]) -> Iterable[tuple[str, str, dict[str, Any]]]:

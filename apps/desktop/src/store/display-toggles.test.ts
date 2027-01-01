@@ -21,6 +21,9 @@ vi.mock('@/store/gateway', () => ({
 }))
 
 const { mirrorDisplayToggle } = await import('./display-toggles')
+const { $reactionsEnabled } = await import('./reactions-enabled')
+const { $tipsEnabled } = await import('./tips')
+const { $toursEnabled } = await import('./tours')
 
 const STORAGE_KEY = 'hermes.desktop.test-toggle.v1'
 
@@ -61,5 +64,29 @@ describe('display toggle mirror', () => {
     $gateway.set({})
 
     expect(sets()).toEqual([])
+  })
+})
+
+describe.each([
+  ['reactions', $reactionsEnabled, 'hermes.desktop.reactions.v1', 'on', 'display.message_reactions'],
+  ['tips', $tipsEnabled, 'hermes.desktop.tips.rotation.v1', 'false', 'display.in_app_tips'],
+  ['tours', $toursEnabled, 'hermes.desktop.tours.v1', 'false', 'display.in_app_tours']
+] as const)('%s, toggled in another window', (_name, $toggle, key, stored, configKey) => {
+  it('follows without writing the config of the agent this window is on', () => {
+    const before = $toggle.get()
+
+    localStorage.setItem(key, stored)
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+
+    expect($toggle.get()).toBe(!before)
+    expect(sets()).toEqual([])
+
+    // The next connect still sends it, and so does an answer given here.
+    $gateway.set({})
+    expect(sets()).toEqual([{ key: configKey, profile: 'work', value: String(!before) }])
+
+    request.mockClear()
+    $toggle.set(before)
+    expect(sets()).toEqual([{ key: configKey, profile: 'work', value: String(before) }])
   })
 })

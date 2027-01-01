@@ -9,12 +9,20 @@ import type {
 } from '@/types/hermes'
 
 import { $apiRequestScope, capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
+import { locateSupportFor } from './locate-sessions'
 
 export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
+  const target = scope === undefined ? {} : capabilityScoped(scope)
+  const noteLocateSupport = locateSupportFor(target.connectionId)
+
   return hermesApi<ProfilesResponse>({
-    ...(scope === undefined ? {} : capabilityScoped(scope)),
+    ...target,
     path: '/api/profiles',
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+  }).then(response => {
+    noteLocateSupport(response?.locate_sessions === true)
+
+    return response
   })
 }
 

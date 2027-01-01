@@ -17,10 +17,14 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInSubmit: 'Anmelden',
   siteSignInPopup: 'Die Anfrage kommt aus dem Fenster, das diese Seite geöffnet hat.',
   leaveTitle: 'Diese Seite verlassen?',
+  commentsAdded: (count, chat) =>
+    count === 1 ? `Kommentar zu „${chat}“ hinzugefügt` : `${count} Kommentare zu „${chat}“ hinzugefügt`,
   leaveAsk: {
     back: 'Wenn du zurückgehst, können deine Eingaben auf dieser Seite verloren gehen.',
+    chat: 'Wenn du diesen Chat löschst, wird seine Seite geschlossen. Dabei können deine Eingaben verloren gehen.',
     close: 'Wenn du diesen Tab schließt, können deine Eingaben auf dieser Seite verloren gehen.',
     forward: 'Wenn du vorwärts gehst, können deine Eingaben auf dieser Seite verloren gehen.',
+    move: 'Die Seite wird im anderen Fenster neu geladen. Dabei können deine Eingaben verloren gehen.',
     open: address => `Wenn du ${address} öffnest, können deine Eingaben auf dieser Seite verloren gehen.`,
     reload: 'Wenn du neu lädst, können deine Eingaben auf dieser Seite verloren gehen.'
   },

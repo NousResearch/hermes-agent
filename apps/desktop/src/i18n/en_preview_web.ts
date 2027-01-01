@@ -14,10 +14,14 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   siteSignInSubmit: 'Sign in',
   siteSignInPopup: 'The window this page opened is asking.',
   leaveTitle: 'Leave this page?',
+  commentsAdded: (count, chat) =>
+    count === 1 ? `Comment added to “${chat}”` : `${count} comments added to “${chat}”`,
   leaveAsk: {
     back: 'Going back can lose what you entered on this page.',
+    chat: 'Deleting this chat closes its page, which can lose what you entered on it.',
     close: 'Closing this tab can lose what you entered on this page.',
     forward: 'Going forward can lose what you entered on this page.',
+    move: 'The page loads again in the other window, which can lose what you entered on it.',
     open: address => `Opening ${address} can lose what you entered on this page.`,
     reload: 'Reloading can lose what you entered on this page.'
   },

@@ -419,6 +419,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     send: string
     set: string
     skip: string
+    /** Read by screen readers only: the name of a list of completions beside a text field. */
+    suggestions: string
     update: string
     tryHint: (term: string) => string
     on: string
@@ -456,6 +458,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   notifications: {
     region: string
+    providerAuth: {
+      signInExpired: (provider: string) => string
+    }
     hide: string
     show: string
     more: (count: number) => string
@@ -542,6 +547,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       microphoneInUse: string
       microphoneNeedsHttps: string
       microphonePermissionDenied: string
+      microphoneBlockedByWindows: string
       microphoneStartFailed: string
       microphoneUnsupported: string
       noMicrophone: string
@@ -900,6 +906,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       hideThreadTimelineDesc: string
       reasoningCollapsedTitle: string
       reasoningCollapsedDesc: string
+      turnWorkFoldTitle: string
+      turnWorkFoldDesc: string
       chatTextScaleTitle: string
       chatTextScaleDesc: string
       uiScaleTitle: string
@@ -1850,6 +1858,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       disconnectInTerminal: string
       removeConfirm: (provider: string) => string
       removeExternalGeneric: (provider: string) => string
+      openDefaultProfile: string
+      removeInherited: (provider: string, command: string) => string
       removeKeyManaged: (provider: string) => string
       removeTerminalConfirm: (provider: string, command: string) => string
       removeTerminalRunning: (provider: string) => string
@@ -2225,6 +2235,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noFindings: string
       installStarted: (name: string) => string
       uninstallStarted: (name: string) => string
+      uninstallConfirmTitle: (name: string) => string
+      uninstallConfirmBody: (name: string) => string
+      updateOneUnsupported: string
+      updateSkillStarted: (name: string) => string
       updateStarted: string
       actionFailed: string
       installBlockedTitle: (name: string) => string
@@ -2355,6 +2369,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       adoptFailed: string
       toggleFailed: (enabled: boolean) => string
       noneAvailable: string
+      otherConnection: (machine: string) => string
+      unclearConnection: string
+      madeElsewhere: (machine: string) => string
     }
     generatePet: {
       title: string
@@ -2529,6 +2546,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       installedDetail: string
       installFailed: (name: string) => string
       lazyOff: string
+      pluginNeedsPackage: (module: string) => string
+      pluginNotLoaded: string
       runCommand: string
     }
     search: string
@@ -3293,6 +3312,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessNextNone: string
     /** The profile holds the other credential, but the choice excludes it. */
     voiceAccessNextPinned: string
+    voiceAccessVoiceChatGptOnly: string
+    voiceAccessVoiceIgnored: string
     voiceEngineChangeFailed: string
     voiceEngineChainedShort: string
     voiceEngineLiveShort: string
@@ -3392,6 +3413,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     removeAttachment: (label: string) => string
     dictating: string
     preparingAudio: string
+    tapToHearReply: string
     speakingResponse: string
     readingAloud: string
     themeSuggestions: string
@@ -3531,6 +3553,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       continuationQueued: string
       continuationBusy: string
       controlUnavailable: (msg: string) => string
+      mustUsePlatform: (platform: string) => string
+      cannotControl: string
       dismissError: string
       add: string
     }
@@ -3562,6 +3586,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noChanges: string
       notRepo: string
       noDiff: string
+      noDiffBecause: Record<'failed' | 'outside' | 'refused', string>
       scopeUncommitted: string
       scopeBranch: string
       scopeLastTurn: string
@@ -4248,10 +4273,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       siteSignInSubmit: string
       siteSignInPopup: string
       leaveTitle: string
+      commentsAdded: (count: number, chat: string) => string
       leaveAsk: {
         back: string
+        chat: string
         close: string
         forward: string
+        move: string
         open: (address: string) => string
         reload: string
       }
@@ -4805,7 +4833,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         | 'session_search'
         | 'skill_manage'
         | 'skill_view'
-        | 'skills_list',
+        | 'skills_list'
+        | 'text_to_speech',
         { done: string; pending: string }
       >
       actions: {
@@ -4922,6 +4951,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string
+    rewindTargetUnknown: string
     resumeFailed: string
     readOnlyTranscriptTitle: string
     readOnlyTranscriptBody: string
@@ -4986,6 +5016,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     attachImages: string
     clipboard: string
     noClipboardImage: string
+    clipboardFileElsewhere: string
     clipboardPasteFailed: string
     dropFiles: string
     dropFilesMore: (count: number) => string
@@ -4995,6 +5026,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       systemNote: (platform: string) => string
       failed: (error: string) => string
       timedOut: string
+      waitingForLogin: (platform: string) => string
       startMessaging: string
     }
   }
@@ -5011,6 +5043,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   /** The one-line description under each page's H1 (HADESK-387). */
   pageDescriptions: {
+    inbox: string
     library: string
     agent: string
     providers: string

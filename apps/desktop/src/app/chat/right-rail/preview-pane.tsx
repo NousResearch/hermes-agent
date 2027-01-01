@@ -17,17 +17,19 @@ import { hostHas } from '@/lib/host-capabilities'
 import { isLoopbackPreviewUrl, openPreviewTargetInBrowser } from '@/lib/local-preview'
 import { isRemoteGateway } from '@/lib/media'
 import {
-  addAnnotatePin,
   ANNOTATE_PILL_BG,
   ANNOTATE_PILL_FG,
   ANNOTATE_PILL_SEND,
+  type AnnotateStack,
   beginAnnotateMode,
   clearAnnotatePins,
   compactIdentity,
   emptyAnnotateSession,
   emptyAnnotateStack,
   endAnnotateMode,
-  flushAnnotateStack
+  flushAnnotateStack,
+  removeAnnotatePin,
+  saveAnnotateDraft
 } from '@/lib/preview-annotate'
 import { handoffPreviewAnnotateStack } from '@/lib/preview-annotate/handoff'
 import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview-external'
@@ -70,6 +72,7 @@ import { ArtifactPreview } from './preview-artifact'
 import { externalOpenerFor, PreviewBrowserToolbar } from './preview-browser-bar'
 import { mountBrowserPreviewFrame, type PreviewNavigationSurface } from './preview-browser-frame'
 import { PreviewBrowserFrameHint } from './preview-browser-frame-hint'
+import { noteCommentsAdded } from './preview-comments-added'
 import {
   compactUrl,
   formatLogLine,
@@ -225,6 +228,17 @@ const asUser = (tabId: string | undefined, run: () => unknown) => () => {
 
   run()
 }
+
+/** The comments with the one that is open in the card, as it reads now. */
+const withOpenComment = ({ draft, stack }: ReturnType<typeof emptyAnnotateSession>, note: string) =>
+  draft ? saveAnnotateDraft(stack, draft, note.trim()) : stack
+
+/** The comments without the one that is open in the card. */
+const withoutOpenComment = ({ draft, stack }: ReturnType<typeof emptyAnnotateSession>) =>
+  draft?.id ? removeAnnotatePin(stack, draft.id) : stack
+
+/** As the window's x does: `window.close()` would skip the `close` that main holds to ask the page. */
+const closeByMain = () => window.hermesDesktop?.windowControls.close()
 
 /** Escape is the universal "leave where I am" key, and a preview webview that
  *  navigated away from the original page (a report's in-page links) is a
@@ -653,37 +667,32 @@ export function PreviewPane({
     }
   }, [resetAnnotateForConversation, selectedStoredSessionId])
 
-  const saveAnnotateDraft = useCallback(async () => {
-    const session = annotateRef.current
+  const closeAnnotateCard = useCallback(
+    async (stack: AnnotateStack) => {
+      // The card is done with; `stack` is what its comment made of the others.
+      const { draft, stack: before } = annotateRef.current
+      const guest = annotateGuest()
 
-    if (!session.draft) {
-      return
-    }
+      setDraftNote('')
+      setAnnotate(session => ({ ...session, draft: null, stack }))
 
-    const draft = { ...session.draft, note: draftNote.trim() }
-    const guest = annotateGuest()
+      if (guest && draft) {
+        const { url } = guestPage(webviewRef.current, draft.pageUrl)
 
-    const stack = addAnnotatePin(session.stack, draft)
-    setAnnotate({ ...session, draft: null, stack })
-    setDraftNote('')
+        if (stack !== before) {
+          await syncAnnotatePins(guest, stack.pins, url).catch(() => undefined)
+        }
 
-    if (guest) {
-      const { url } = guestPage(webviewRef.current, draft.pageUrl)
-      await syncAnnotatePins(guest, stack.pins, url).catch(() => undefined)
-      await hideAnnotateDraft(guest).catch(() => undefined)
-    }
-  }, [annotateGuest, draftNote])
+        await hideAnnotateDraft(guest).catch(() => undefined)
+      }
 
-  const cancelAnnotateDraft = useCallback(async () => {
-    setDraftNote('')
-    setAnnotate(session => ({ ...session, draft: null }))
-
-    const guest = annotateGuest()
-
-    if (guest) {
-      await hideAnnotateDraft(guest).catch(() => undefined)
-    }
-  }, [annotateGuest])
+      // It was opened from its mark in the page: the keyboard goes back there.
+      if (draft?.number !== undefined) {
+        webviewRef.current?.focus()
+      }
+    },
+    [annotateGuest]
+  )
 
   const flushComments = useCallback(async () => {
     const pins = annotateRef.current.stack.pins
@@ -722,6 +731,7 @@ export function PreviewPane({
         currentUrl
       )
       requestComposerFocus(composerTarget)
+      noteCommentsAdded(pins.length, tabId)
     }
 
     setAnnotate(session => ({ ...session, draft: null, stack: clearAnnotatePins(session.stack) }))
@@ -796,6 +806,19 @@ export function PreviewPane({
         setAnnotate(session =>
           session.draft ? { ...session, draft: { ...session.draft, page: event.page, rect: event.rect } } : session
         )
+
+        continue
+      }
+
+      if (event.type === 'open-pin') {
+        const { number, rect } = event
+        const pin = annotateRef.current.stack.pins.find(one => one.number === number)
+
+        if (pin) {
+          await showAnnotateDraft(guest, rect, number).catch(() => undefined)
+          setDraftNote(pin.note)
+          setAnnotate(session => ({ ...session, draft: { ...pin, rect } }))
+        }
 
         continue
       }
@@ -1555,7 +1578,7 @@ export function PreviewPane({
             onNavigate={navigateTo}
             onOpenExternal={externalOpenerFor(currentUrl)}
             onPageKey={onAddressKey}
-            onPopIn={isBrowserWindow() ? () => window.close() : undefined}
+            onPopIn={isBrowserWindow() ? closeByMain : undefined}
             onPopOut={
               target.kind !== 'url' || isBrowserWindow() || !tabId || !canOpenBrowserWindow()
                 ? undefined
@@ -1625,10 +1648,11 @@ export function PreviewPane({
             draftNote={draftNote}
             isWebPreview={isWebPreview}
             loadError={loadError}
-            onCancelDraft={() => void cancelAnnotateDraft()}
+            onCancelDraft={() => void closeAnnotateCard(annotateRef.current.stack)}
             onChangeDraft={setDraftNote}
+            onDeleteComment={() => void closeAnnotateCard(withoutOpenComment(annotateRef.current))}
             onFlushComments={() => void flushComments()}
-            onSaveDraft={() => void saveAnnotateDraft()}
+            onSaveDraft={() => void closeAnnotateCard(withOpenComment(annotateRef.current, draftNote))}
             onStopAnnotate={stopAnnotate}
             pageZoom={pageZoom}
             portal={portal}
@@ -1655,6 +1679,7 @@ function PreviewAnnotateAndConsoleOverlays({
   loadError,
   onCancelDraft,
   onChangeDraft,
+  onDeleteComment,
   onFlushComments,
   onSaveDraft,
   onStopAnnotate,
@@ -1666,7 +1691,7 @@ function PreviewAnnotateAndConsoleOverlays({
 }: {
   advanced: boolean
   annotate: {
-    draft: { rect: { height: number; width: number; x: number; y: number } } | null
+    draft: { number?: number; rect: { height: number; width: number; x: number; y: number } } | null
     mode: boolean
     stack: { nextNumber: number; pins: readonly unknown[] }
   }
@@ -1680,6 +1705,7 @@ function PreviewAnnotateAndConsoleOverlays({
   loadError: unknown
   onCancelDraft: () => void
   onChangeDraft: (note: string) => void
+  onDeleteComment: () => void
   onFlushComments: () => void
   onSaveDraft: () => void
   onStopAnnotate: () => void
@@ -1689,6 +1715,10 @@ function PreviewAnnotateAndConsoleOverlays({
   startConsoleResize: (event: React.PointerEvent<HTMLDivElement>) => void
   usesWebview: boolean
 }) {
+  const { t } = useI18n()
+  const savedNumber = annotate.draft?.number
+  const number = savedNumber ?? annotate.stack.nextNumber
+
   return (
     <>
       {isWebPreview && annotate.draft ? (
@@ -1698,14 +1728,16 @@ function PreviewAnnotateAndConsoleOverlays({
             paneWidth: previewContentRef.current?.clientWidth || 360,
             rect: pageRectInPane(annotate.draft.rect, pageZoom)
           })}
+          deleteLabel={t.common.delete}
           note={draftNote}
-          number={annotate.stack.nextNumber}
+          number={number}
           onCancel={onCancelDraft}
           onChange={onChangeDraft}
+          onDelete={savedNumber === undefined ? undefined : onDeleteComment}
           onSave={onSaveDraft}
           placeholder={copy.commentPlaceholder}
           saveLabel={copy.saveComment}
-          title={copy.commentTitle(annotate.stack.nextNumber)}
+          title={copy.commentTitle(number)}
         />
       ) : null}
       {portal && annotate.mode && isWebPreview && !loadError ? (

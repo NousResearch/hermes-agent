@@ -510,6 +510,7 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
         configured_provider if runtime.get("provider") == _RUNTIME_PROVIDER_CUSTOM else runtime.get("provider"),
         runtime.get("base_url"), api_key, runtime.get("api_mode"),
         _merge_request_overrides(runtime.get("request_overrides"), explicit_request_overrides) or {},
+        fallback_service_tier_override=runtime.get("fallback_service_tier_override"),
         command=pinned_command, args=list(runtime.get("args") or []),
         configured_provider=configured_provider,  # the winner's name: a fallback's own, not the failed primary's
     )
@@ -566,10 +567,13 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
         return _direct_endpoint_credentials(values, explicit_request_overrides, parent_base_url or "",
                                             getattr(parent_agent, "model", None))
     if not values["provider"]:
-        # Pure inherit; explicit request_overrides still merge OVER the parent's.
+        # A model pin owns its route; only an unpinned child follows the parent's active fallback.
         return _credential_bundle(
             values["model"], None, None, None, None,
             _merge_request_overrides(getattr(parent_agent, "request_overrides", None), explicit_request_overrides),
+            fallback_service_tier_override=(
+                None if values["model"] else getattr(parent_agent, "_active_fallback_service_tier_override", None)
+            ),
         )
     return _runtime_provider_credentials(values, explicit_request_overrides)
 

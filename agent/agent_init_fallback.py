@@ -7,6 +7,8 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, NoReturn, Optional
 
+from agent.fallback_policy import activate_fallback_service_tier_override, validated_fallback_entry
+
 logger = logging.getLogger("run_agent")
 
 
@@ -21,7 +23,7 @@ def _fallback_entries(fallback_model) -> list[dict[str, Any]]:
     ]
 
 
-def _init_fallback_chain(agent, fallback_model):
+def _init_fallback_chain(agent, fallback_model, service_tier_override=None):
     # Stable pool-entry identity: OAuth refreshes can replace the token before a failed
     # request is recovered, so the key value alone can't attribute the failure.
     from agent.agent_runtime_helpers import sync_credential_pool_entry_id
@@ -31,6 +33,10 @@ def _init_fallback_chain(agent, fallback_model):
     agent._fallback_chain = _fallback_entries(fallback_model)
     agent._fallback_index = 0
     agent._fallback_activated = getattr(agent, "_fallback_activated", False)
+    if not agent._fallback_activated:
+        # A caller that resolved a fallback entry before construction (gateway, cron, TUI) passes
+        # that entry's tier policy; an init-time chain walk already activated its own rung's.
+        activate_fallback_service_tier_override(agent, {"service_tier_override": service_tier_override})
     # Legacy attribute kept for backward compat (tests, external callers)
     agent._fallback_model = agent._fallback_chain[0] if agent._fallback_chain else None
     chain = agent._fallback_chain
@@ -63,6 +69,7 @@ def walk_init_fallback_chain(agent, fallback_model, *, primary: Optional[tuple[A
     primary_provider, primary_model = primary or (agent.provider, agent.model)
     refused = []
     for index, fb in enumerate(_fallback_entries(fallback_model)):
+        fb = validated_fallback_entry(fb)
         fb_provider = str(fb["provider"])
         try:
             from hermes_cli.fallback_config import resolve_entry_api_key
@@ -82,6 +89,7 @@ def walk_init_fallback_chain(agent, fallback_model, *, primary: Optional[tuple[A
             refused.append((fb_provider, "no usable credentials"))
             continue
         agent._fallback_activated = True
+        activate_fallback_service_tier_override(agent, fb)
         # Shown at turn start ("⚠️ Provider fallback: X unavailable; using Y"): the user must see which provider
         # answers. The gateway and TUI replace it with their own when they switched before building the agent.
         agent._pending_fallback_notice = pre_agent_fallback_notice(primary_provider, primary_model, fb_provider, fb["model"])

@@ -24,6 +24,7 @@ from agent.credential_pool import (  # custom_provider_pool_key_candidates is re
     AUTH_TYPE_OAUTH, CredentialPool, PooledCredential, _is_manual_source, credential_pool_matches_provider,
     custom_provider_pool_key_candidates, load_pool,
 )
+from agent.fallback_policy import runtime_with_fallback_service_tier_override, validated_fallback_entry
 from agent.secret_scope import get_secret_str
 from hermes_cli.runtime_readiness import runtime_has_credentials
 from hermes_cli.auth import (  # resolve_external_process_provider_credentials is read via origin by runtime_provider_backends
@@ -1655,6 +1656,7 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
             if not provider or not model:
                 continue
             try:
+                entry = validated_fallback_entry(entry)
                 with frozen_runtime_config(live) if live else nullcontext():
                     runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
             except AuthError as fb_exc:
@@ -1679,5 +1681,6 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
             if failure := primary_auth_failure_from_exc(primary_exc, resolve_requested_provider(requested),
                                                         runtime["provider"]):
                 runtime[RUNTIME_KEY] = failure
-            return runtime, entry
+            # The entry's tier policy travels with its credentials to the agent constructor.
+            return runtime_with_fallback_service_tier_override(runtime, entry), entry
         raise primary_exc

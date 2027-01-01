@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 # new model's effort behind with the old route.
 _RUNTIME_FIELDS = (
     "model", "provider", "requested_provider", "_explicit_api_key", "_explicit_base_url",
+    "_fallback_service_tier_override",
     "api_key", "base_url", "api_mode", "reasoning_config")
 
 _SWITCH_INIT_FIELDS = (
@@ -662,6 +663,7 @@ class CLIModelSwitchMixin:
         stored_model, stored_provider, stored_base_url, stored_api_mode, provider_changed = route
         from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
         managed = str(stored_provider or "").strip().lower() in LLAMACPP_ALIASES
+        self._fallback_service_tier_override = None
         self.model = stored_model
         if stored_provider:
             self.provider = stored_provider
@@ -909,6 +911,7 @@ class CLIModelSwitchMixin:
         cold_init = previous_agent is None and getattr(self, "_gateway_session_open", False)
         snapshot = {**_runtime_fields(self),
                     **{key: getattr(self, key, None) for key in _SWITCH_INIT_FIELDS}}
+        self._fallback_service_tier_override = None
         self.model = result.new_model
         # An explicit pick: _normalize_model_for_provider must not swap it for the catalog head.
         self._model_is_default = False
@@ -1219,9 +1222,11 @@ class CLIModelSwitchMixin:
         self._pending_moa_restore_model = {
             key: getattr(self, key, None)
             for key in (
-                "requested_provider", "provider", "model", "api_key", "base_url", "api_mode")}
+                "requested_provider", "provider", "model", "api_key", "base_url", "api_mode",
+                "_fallback_service_tier_override")}
         self.requested_provider = "moa"
         self.provider = "moa"
+        self._fallback_service_tier_override = None
         self.model = preset
         self.api_key = "moa-virtual-provider"
         self.base_url = "moa://local"

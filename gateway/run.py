@@ -2093,10 +2093,10 @@ def _runtime_agent_kwargs(runtime: dict) -> dict:
         "provider": runtime.get("provider"),
         "requested_provider": runtime.get("requested_provider"),
         "api_mode": runtime.get("api_mode"),
-        "command": runtime.get("command"),
-        "args": list(runtime.get("args") or []),
+        "command": runtime.get("command"), "args": list(runtime.get("args") or []),
         "credential_pool": runtime.get("credential_pool"), "credential_source": runtime_credential_source(runtime),
-        "request_overrides": runtime.get("request_overrides")}
+        "request_overrides": runtime.get("request_overrides"),
+        "fallback_service_tier_override": runtime.get("fallback_service_tier_override")}
 
 
 @dataclasses.dataclass(frozen=True)

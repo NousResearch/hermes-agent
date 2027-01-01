@@ -9,6 +9,7 @@ import sys
 
 from rich.markup import escape as _escape
 
+from agent.fallback_policy import validated_fallback_entry
 from agent.i18n import t
 from utils import base_url_host_matches
 
@@ -40,14 +41,16 @@ def _current_runtime(cli) -> dict:
         "args": list(cli.acp_args or []),
         "credential_pool": getattr(cli, "_credential_pool", None),
         # "explicit" for a key typed on this launch (--api-key): restoring the primary keeps it.
-        "credential_source": getattr(cli, "_credential_source", None)}
+        "credential_source": getattr(cli, "_credential_source", None),
+        "fallback_service_tier_override": getattr(cli, "_fallback_service_tier_override", None)}
 
 
 def _route_signature(model, runtime: dict) -> tuple:
     """Hashable identity of (model, routing) used to detect when the agent must be rebuilt."""
     return (
         model, runtime.get("provider"), runtime.get("requested_provider"), runtime.get("base_url"),
-        runtime.get("api_mode"), runtime.get("command"), tuple(runtime.get("args") or ()))
+        runtime.get("api_mode"), runtime.get("command"), tuple(runtime.get("args") or ()),
+        runtime.get("fallback_service_tier_override"))
 
 
 def _cooldown_cause(entry) -> str:
@@ -423,6 +426,7 @@ class CLIAgentSetupMixin:
                 from hermes_cli.fallback_config import fallback_entry_runtime_kwargs
                 # target_model: the fallback entry names the model that will be sent; without it the
                 # ladder keys off config `default` (see _ensure_runtime_credentials, #112600).
+                _fb = validated_fallback_entry(_fb)
                 runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(_fb))
                 _why_log, _why = primary_failure_wording(primary_exc)  # #117482: quota is not auth
                 logger.warning(
@@ -434,6 +438,8 @@ class CLIAgentSetupMixin:
                     platform="cli")
                 self.requested_provider = _fb_provider
                 self.model = _fb_model
+                # Follow this route across credential refreshes, until an explicit switch.
+                self._fallback_service_tier_override = _fb.get("service_tier_override")
                 # reasoning_config follows the swap in _ensure_runtime_credentials (the only caller).
                 return runtime
             except Exception:

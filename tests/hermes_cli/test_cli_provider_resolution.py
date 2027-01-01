@@ -274,6 +274,36 @@ def test_fallback_runtime_resolves_the_fallback_entry_model(monkeypatch, tmp_pat
     assert runtime["base_url"] == "https://opencode.ai/zen/go/v1"
 
 
+def test_cli_background_route_retains_fallback_policy_across_credential_refresh(monkeypatch):
+    from typing import Any
+    from cli import HermesCLI
+    from hermes_cli.auth import AuthError
+    from tests.agent.fallback_policy_wire import first_wire_from_runtime
+
+    shell: Any = HermesCLI.__new__(HermesCLI)
+    shell.provider = shell.requested_provider = "openai"
+    shell.model = "primary"
+    shell._explicit_reasoning_config = {}
+    shell._explicit_base_url = shell._explicit_api_key = shell.agent = None
+    shell.api_key = shell.base_url = shell.api_mode = shell.acp_command = None
+    shell.acp_args = []
+    shell._fallback_model = [{"provider": "custom", "model": "backup", "service_tier_override": "normal"}]
+
+    def resolve(**kwargs):
+        if kwargs["requested"] == "openai":
+            raise AuthError("no key")
+        return {"provider": "custom", "base_url": "https://fixture.example.test/v1", "api_key": "fixture-key",
+                "api_mode": "chat_completions"}
+
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve)
+    monkeypatch.setattr("cli._cprint", lambda *a, **k: None, raising=False)
+    for _ in range(2):
+        assert shell._ensure_runtime_credentials()
+        route = shell._resolve_turn_agent_config("background")
+        wire, _ = first_wire_from_runtime({"model": route["model"], **route["runtime"]})
+        assert "service_tier" not in wire and "speed" not in wire["extra_body"]
+
+
 def _quota_auth_error():
     from hermes_cli.auth import CODEX_RATE_LIMITED_CODE, AuthError
     return AuthError(

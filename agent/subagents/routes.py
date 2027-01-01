@@ -244,6 +244,7 @@ def _profile_route(home: Path) -> TaskRoute:
     creds = _credential_bundle(
         model, provider, rt.get("base_url"),
         rt.get("api_key") or "no-key-required", rt.get("api_mode"), dict(rt.get("request_overrides") or {}),
+        fallback_service_tier_override=rt.get("fallback_service_tier_override"),
         command=rt.get("command"), args=list(rt.get("args") or []),
     )
     return TaskRoute(creds, {"fallback_providers": fallback},

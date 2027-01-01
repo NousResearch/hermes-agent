@@ -149,6 +149,11 @@ function unwrapCmd(tokens: string[]): string[] {
   return at < 0 ? tokens : tokens.slice(at + 1)
 }
 
+// Most certain first: `npx …`, the same program behind `cmd /c` or a full path, a general launcher.
+const READINGS = ['plain', 'wrapped', 'launcher'] as const
+
+type Reading = (typeof READINGS)[number]
+
 function startsServer(tokens: string[]): boolean {
   const program = tokens.length > 0 ? programName(tokens[0]) : ''
   const rest = `${tokens.slice(1).join(' ')} `
@@ -232,10 +237,18 @@ function inferCommandName(rawCommand: string, rawArgs: string[]): string {
   return command
 }
 
-function fromCommandLine(tokens: string[], guess: boolean): McpImportEntry | null {
+function fromCommandLine(tokens: string[], reading: Reading): McpImportEntry | null {
   const command = tokens[0]
+  const program = unwrapCmd(tokens)
 
-  if (!(guess ? startsServer(unwrapCmd(tokens)) : STDIO_COMMANDS.has(command))) {
+  const known =
+    reading === 'plain'
+      ? STDIO_COMMANDS.has(command)
+      : reading === 'wrapped'
+        ? program.length > 0 && STDIO_COMMANDS.has(programName(program[0]))
+        : startsServer(program)
+
+  if (!known) {
     return null
   }
 
@@ -539,7 +552,7 @@ function fromJson(text: string): McpImportEntry[] | null {
   return out
 }
 
-function parseLine(line: string, guess: boolean): McpImportEntry[] | null {
+function parseLine(line: string, reading: Reading): McpImportEntry[] | null {
   if (URL_RE.test(line)) {
     return [{ config: { url: line }, name: nameFromUrl(line) }]
   }
@@ -562,7 +575,7 @@ function parseLine(line: string, guess: boolean): McpImportEntry[] | null {
     return entry ? [entry] : null
   }
 
-  const entry = fromCommandLine(tokens, guess)
+  const entry = fromCommandLine(tokens, reading)
 
   return entry ? [entry] : null
 }
@@ -598,10 +611,10 @@ export function parseMcpImport(text: string): McpImportEntry[] | null {
     .map(line => line.trim())
     .filter(Boolean)
 
-  // A general launcher's line is a guess, so one counts only when no line is certain: the form takes the
-  // first entry, and a setup step must not win over the server written below it.
-  for (const guess of [false, true]) {
-    const results = lines.flatMap(line => parseLine(line, guess) ?? [])
+  // The form takes the first entry, and a setup step must not win over the server written below it, so a
+  // less certain reading counts only when no line has a more certain one.
+  for (const reading of READINGS) {
+    const results = lines.flatMap(line => parseLine(line, reading) ?? [])
 
     if (results.length > 0) {
       return results

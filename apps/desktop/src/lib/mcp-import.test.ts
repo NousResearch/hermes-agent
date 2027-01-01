@@ -104,6 +104,7 @@ describe('parseMcpImport', () => {
       expect(parseMcpImport([...setup, 'claude mcp add playwright -- npx -y @playwright/mcp@latest'].join('\n'))).toEqual([
         { config: { args: ['-y', '@playwright/mcp@latest'], command: 'npx' }, name: 'playwright' }
       ])
+      expect(parseMcpImport([...setup, 'cmd /c npx -y @upstash/context7-mcp'].join('\n'))?.map(entry => entry.name)).toEqual(['context7'])
       expect(parseMcpImport([...setup.slice(0, 3), 'python -m mcp_server_git'].join('\n'))?.map(entry => entry.name)).toEqual(['git'])
     })
 

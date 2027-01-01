@@ -1372,9 +1372,14 @@ def drain_delivery_queue(adapters, loop, awaits_login: Any = None) -> int:
             for_failure=queued_for_failure,
         )
         # The ping left the process: book the incident alerted. A notice every target hid
-        # (warning notifications suppressed) is a durable disposition, not an alert.
-        if (not error and queued_for_failure
-                and not queued_job.get("_notification_all_targets_suppressed")):
+        # (warning notifications suppressed) is a durable disposition, not an alert. A partly
+        # refused lane books the same way when the Bot Chat leg left a durable receipt: the owner
+        # was told, so the incident is alerted as a whole (cron.scheduler_bookkeeping). Admission
+        # alone still books nothing — a row this drain never reached stays queued for the next
+        # gateway, which is exactly why the queue is not the alert.
+        if (queued_for_failure
+                and not queued_job.get("_notification_all_targets_suppressed")
+                and (not error or _bot_chat_notice_durably_queued(queued_job))):
             _mark_incident_alerted(queued_job.get("_failure_incident_id"))
         return error
 
@@ -3036,10 +3041,11 @@ def _deliver_crash_failure(
         normalized_deliver=normalized_deliver, incident_acked=False, success=False,
         delivery_queued=job.get("last_delivery_queued"),
         notification_suppressed=bool(job.get("_notification_all_targets_suppressed")))
-    if delivery_outcome in ("delivered", "not_configured") or (
-            delivery_outcome == "queued" and _bot_chat_notice_durably_queued(job)):
-        # A durably queued Bot Chat notice is the alert on this inline lane: no drain will ever
-        # book it later (see cron.scheduler_bookkeeping._bot_chat_notice_durably_queued).
+    if delivery_outcome in ("delivered", "not_configured") or _bot_chat_notice_durably_queued(job):
+        # A durably queued Bot Chat notice is the alert on this inline lane — including a mixed
+        # lane whose other destination refused (outcome ``failed``): the owner was told, so the
+        # incident is alerted as a whole and the cooldown withholds every destination's retry
+        # until it expires (see cron.scheduler_bookkeeping._bot_chat_notice_durably_queued).
         _mark_incident_alerted(failure_incident_id)
     return delivery_error, delivery_outcome
 

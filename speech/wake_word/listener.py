@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, Optional
 
 # The engine classes are re-exported on purpose: _build_engine resolves the
 # _PROVIDERS names on THIS module so a test (or plugin) can swap one engine.
-from speech.portaudio_device import resolve_input_device
+from speech.portaudio_device import resolve_device
 from speech.wake_word.engines import (
     _Engine,
     _OpenWakeWordEngine,
@@ -210,30 +210,13 @@ def _audio_available() -> bool:
     return False
 
 
-class _UnsetType:
-    pass
-
-
-_UNSET = _UnsetType()
-
-
-def _describe_input_device(
-    selector: int | str | None,
-    sd=None,
-    *,
-    resolved: int | str | None | _UnsetType = _UNSET,
-) -> dict[str, Any]:
+def _describe_input_device(selector: int | str | None, sd=None) -> dict[str, Any]:
     """Resolve a PortAudio selector into JSON-safe diagnostics (``InputStream`` stays the
     authority on whether the device actually opens). Imports sounddevice unless ``sd`` is given."""
     details: dict[str, Any] = {"selector": selector}
     try:
         sd = sd or _import_audio()[0]
-        query_selector: int | str | None = (
-            resolve_input_device(selector, sd)
-            if isinstance(resolved, _UnsetType)
-            else resolved
-        )
-        info = sd.query_devices(query_selector, "input")
+        info = sd.query_devices(resolve_device(sd, selector, "input"), "input")
     except Exception as e:
         details["error"] = str(e)
         return details
@@ -619,23 +602,20 @@ class WakeWordDetector:
         except (ImportError, OSError) as e:
             logger.error("wake word: audio libraries unavailable: %s", e)
             raise
-        resolved_device = resolve_input_device(self.input_device, sd)
-        details = self.input_device_details = _describe_input_device(
-            self.input_device, sd, resolved=resolved_device
-        )
+        details = self.input_device_details = _describe_input_device(self.input_device, sd)
         # Capture at the device's native rate when PortAudio reports one; frames are resampled to the engine.
         cap, rate = _Capture(np=np), details.get("default_samplerate")
         if isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate > 0:
             with suppress(OverflowError, ValueError):
                 cap.rate = round(rate)
         cap.frame_length = max(1, round(frame_length * cap.rate / SAMPLE_RATE))
-        logger.info("wake word: opening microphone device=%s selector=%r resolved=%r hostapi=%s "
+        logger.info("wake word: opening microphone device=%s selector=%r hostapi=%s "
                     "default_rate=%s capture_rate=%d engine_rate=%d", details.get("name") or "system default",
-                    self.input_device, resolved_device, details.get("hostapi") or "unknown",
+                    self.input_device, details.get("hostapi") or "unknown",
                     details.get("default_samplerate") or "unknown", cap.rate, SAMPLE_RATE)
         try:
-            cap.stream = sd.InputStream(device=resolved_device, samplerate=cap.rate, channels=1,
-                                        dtype="int16", blocksize=cap.frame_length)
+            cap.stream = sd.InputStream(device=resolve_device(sd, self.input_device, "input"),
+                                        samplerate=cap.rate, channels=1, dtype="int16", blocksize=cap.frame_length)
             cap.stream.start()
         except Exception as e:
             cap.close()

@@ -3,6 +3,7 @@ import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopConnectionsRegistry, DesktopProfileRoute, DesktopRegistryConnection } from '@/global'
+import type { HostCapability } from '@/lib/host-capabilities'
 import { $findInPage } from '@/store/find-in-page'
 
 import { ConnectionSwitcher } from './connection-switcher'
@@ -32,6 +33,32 @@ vi.mock('@/store/default-profile', () => ({
 vi.mock('@/store/windows', () => ({
   canOpenNewWindow: vi.fn(() => true),
   openNewWindow: vi.fn(async () => undefined)
+}))
+
+// The local-install gate is a hook the switcher owns; stub it so the peer
+// tests assert the switcher's own wiring (confirm-then-launch, cancel
+// launches nothing) without the real probe/dialog stack.
+const mocks = vi.hoisted(() => ({
+  hostConnectionWindowLaunch: true,
+  requestLocalDevice: vi.fn(async () => true)
+}))
+
+// The switcher is mounted on the Electron host; the Webapp case is flipped
+// through this flag instead of the live host marker.
+vi.mock('@/lib/host-capabilities', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return {
+    ...actual,
+    hostHas: (capability: HostCapability) =>
+      capability === 'connectionWindowLaunch'
+        ? mocks.hostConnectionWindowLaunch
+        : (actual.hostHas as (c: HostCapability) => boolean)(capability)
+  }
+})
+
+vi.mock('./local-device-switch', () => ({
+  useLocalDeviceSwitch: () => ({ dialog: null, request: mocks.requestLocalDevice })
 }))
 
 vi.mock('@/i18n', () => ({
@@ -101,12 +128,44 @@ afterEach(() => {
   cleanup()
   vi.clearAllMocks()
   canOpenNewWindow.mockReturnValue(true)
+  mocks.hostConnectionWindowLaunch = true
+  mocks.requestLocalDevice.mockReset()
+  mocks.requestLocalDevice.mockResolvedValue(true)
   $connectionsRegistry.set(null)
   $defaultProfileRoute.set(null)
   $activeConnectionId.set('local')
   $pendingConnectionId.set(null)
   $findInPage.set({ active: false, query: '', matchOrdinal: 0, matchCount: 0, focusRequest: 0 })
 })
+
+/** Opens the menu and performs a full modified press (down + click) on a row. */
+function shiftClickRow(name: string) {
+  const trigger = screen.getByRole('button', { name: /Registered gateways/ })
+
+  fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+
+  const row = screen.getByRole('menuitemradio', { name })
+
+  fireEvent.pointerDown(row, { button: 0, pointerType: 'mouse', shiftKey: true })
+  fireEvent.click(row, { shiftKey: true })
+
+  return row
+}
+
+/** Opens the menu and presses Shift+Enter on a focused row (full gesture). */
+function shiftEnterRow(name: string) {
+  const trigger = screen.getByRole('button', { name: /Registered gateways/ })
+
+  fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+
+  const row = screen.getByRole('menuitemradio', { name })
+
+  row.focus()
+  fireEvent.keyDown(row, { key: 'Enter', shiftKey: true })
+  fireEvent.click(row, { shiftKey: true })
+
+  return row
+}
 
 describe('ConnectionSwitcher', () => {
   it('adds no source chrome for a local-only setup', () => {
@@ -280,63 +339,44 @@ describe('ConnectionSwitcher', () => {
 
   // Shift is the desktop convention for "open this somewhere else". The radio
   // group cannot carry it — re-picking the active row fires no value change —
-  // so each row handles the modified press itself.
-  it('shift-clicks a gateway into a peer window and leaves this window alone', () => {
+  // so each row consumes the modified activation at Radix's click boundary
+  // and launches the peer there. These tests drive the COMPLETE gesture
+  // (press + click / keydown + click), not pointer-down alone: a pointer-down
+  // launch would leave the trailing click free to re-home this window.
+  it('shift-clicks a gateway into a peer window and leaves this window alone', async () => {
     $connectionsRegistry.set(registry([connection('local', 'This device', 'local'), connection('homelab', 'Homelab')]))
     render(<ConnectionSwitcher onConnect={onConnect} />)
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Registered gateways: This device' }), {
-      button: 0,
-      pointerType: 'mouse'
-    })
-    fireEvent.pointerDown(screen.getByRole('menuitemradio', { name: 'Homelab' }), {
-      button: 0,
-      pointerType: 'mouse',
-      shiftKey: true
-    })
+    shiftClickRow('Homelab')
 
+    await waitFor(() => expect(openNewWindow).toHaveBeenCalledTimes(1))
     expect(openNewWindow).toHaveBeenCalledWith({ connectionId: 'homelab', profile: 'default' })
     expect(selectConnection).not.toHaveBeenCalled()
   })
 
-  it('opens a peer window from the gateway that is already active', () => {
+  it('opens a peer window from the gateway that is already active', async () => {
     $connectionsRegistry.set(registry([connection('local', 'This device', 'local'), connection('homelab', 'Homelab')]))
     $activeConnectionId.set('homelab')
     render(<ConnectionSwitcher onConnect={onConnect} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Registered gateways: Homelab' }))
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Registered gateways: Homelab' }), {
-      button: 0,
-      pointerType: 'mouse'
-    })
-    fireEvent.pointerDown(screen.getByRole('menuitemradio', { name: 'Homelab' }), {
-      button: 0,
-      pointerType: 'mouse',
-      shiftKey: true
-    })
 
+    shiftClickRow('Homelab')
+
+    await waitFor(() => expect(openNewWindow).toHaveBeenCalledTimes(1))
     expect(openNewWindow).toHaveBeenCalledWith({ connectionId: 'homelab', profile: 'default' })
     expect(selectConnection).not.toHaveBeenCalled()
   })
 
-  it('launches the profile this app defaults to on that gateway', () => {
+  it('launches the profile this app defaults to on that gateway', async () => {
     $connectionsRegistry.set(registry([connection('local', 'This device', 'local'), connection('homelab', 'Homelab')]))
     $defaultProfileRoute.set({ connectionId: 'homelab', profile: 'research' })
     render(<ConnectionSwitcher onConnect={onConnect} />)
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Registered gateways: This device' }), {
-      button: 0,
-      pointerType: 'mouse'
-    })
-    fireEvent.pointerDown(screen.getByRole('menuitemradio', { name: 'Homelab' }), {
-      button: 0,
-      pointerType: 'mouse',
-      shiftKey: true
-    })
+    shiftClickRow('Homelab')
 
-    expect(openNewWindow).toHaveBeenCalledWith({ connectionId: 'homelab', profile: 'research' })
+    await waitFor(() => expect(openNewWindow).toHaveBeenCalledWith({ connectionId: 'homelab', profile: 'research' }))
   })
 
-  it('falls back to the SSH pinned profile when no default names that gateway', () => {
+  it('falls back to the SSH pinned profile when no default names that gateway', async () => {
     $connectionsRegistry.set(
       registry([
         connection('local', 'This device', 'local'),
@@ -345,34 +385,52 @@ describe('ConnectionSwitcher', () => {
     )
     render(<ConnectionSwitcher onConnect={onConnect} />)
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Registered gateways: This device' }), {
-      button: 0,
-      pointerType: 'mouse'
-    })
-    fireEvent.pointerDown(screen.getByRole('menuitemradio', { name: 'Work VPS' }), {
-      button: 0,
-      pointerType: 'mouse',
-      shiftKey: true
-    })
+    shiftClickRow('Work VPS')
 
-    expect(openNewWindow).toHaveBeenCalledWith({ connectionId: 'vps', profile: 'ops' })
+    await waitFor(() => expect(openNewWindow).toHaveBeenCalledWith({ connectionId: 'vps', profile: 'ops' }))
   })
 
-  it('opens a peer window from the keyboard with shift+enter', () => {
+  it('opens a peer window from the keyboard with shift+enter', async () => {
     $connectionsRegistry.set(registry([connection('local', 'This device', 'local'), connection('homelab', 'Homelab')]))
     render(<ConnectionSwitcher onConnect={onConnect} />)
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Registered gateways: This device' }), {
-      button: 0,
-      pointerType: 'mouse'
-    })
-    fireEvent.keyDown(screen.getByRole('menuitemradio', { name: 'Homelab' }), { key: 'Enter', shiftKey: true })
+    shiftEnterRow('Homelab')
 
+    await waitFor(() => expect(openNewWindow).toHaveBeenCalledTimes(1))
     expect(openNewWindow).toHaveBeenCalledWith({ connectionId: 'homelab', profile: 'default' })
     expect(selectConnection).not.toHaveBeenCalled()
   })
 
-  it('does not advertise the peer-window gesture where no window can open', () => {
+  it('gates a This-device peer launch on the local install check', async () => {
+    $connectionsRegistry.set(registry([connection('local', 'This device', 'local'), connection('homelab', 'Homelab')]))
+    // This window is homed on Homelab, so opening This device on a peer must
+    // confirm (the gate choose() applies when switching there).
+    $activeConnectionId.set('homelab')
+    render(<ConnectionSwitcher onConnect={onConnect} />)
+
+    shiftClickRow('This device')
+
+    await waitFor(() =>
+      expect(mocks.requestLocalDevice).toHaveBeenCalledWith({ connectionId: 'local', label: 'This device' })
+    )
+    await waitFor(() => expect(openNewWindow).toHaveBeenCalledWith({ connectionId: 'local', profile: 'default' }))
+    expect(selectConnection).not.toHaveBeenCalled()
+  })
+
+  it('launches nothing when the local install confirmation is cancelled', async () => {
+    mocks.requestLocalDevice.mockResolvedValue(false)
+    $connectionsRegistry.set(registry([connection('local', 'This device', 'local'), connection('homelab', 'Homelab')]))
+    $activeConnectionId.set('homelab')
+    render(<ConnectionSwitcher onConnect={onConnect} />)
+
+    shiftClickRow('This device')
+
+    await waitFor(() => expect(mocks.requestLocalDevice).toHaveBeenCalledTimes(1))
+    expect(openNewWindow).not.toHaveBeenCalled()
+    expect(selectConnection).not.toHaveBeenCalled()
+  })
+
+  it('does not advertise the peer-window gesture where no window can open', async () => {
     canOpenNewWindow.mockReturnValue(false)
     $connectionsRegistry.set(registry([connection('local', 'This device', 'local'), connection('homelab', 'Homelab')]))
     render(<ConnectionSwitcher onConnect={onConnect} />)
@@ -384,11 +442,33 @@ describe('ConnectionSwitcher', () => {
 
     expect(screen.queryByText('Shift-click a gateway to open it in a new window')).toBeNull()
 
-    fireEvent.pointerDown(screen.getByRole('menuitemradio', { name: 'Homelab' }), {
-      button: 0,
-      pointerType: 'mouse',
-      shiftKey: true
-    })
+    const row = screen.getByRole('menuitemradio', { name: 'Homelab' })
+
+    fireEvent.pointerDown(row, { button: 0, pointerType: 'mouse', shiftKey: true })
+    fireEvent.click(row, { shiftKey: true })
     expect(openNewWindow).not.toHaveBeenCalled()
+    // With no peer launch available, the modified press falls back to a
+    // plain switch — the gesture never becomes a dead click.
+    await waitFor(() => expect(selectConnection).toHaveBeenCalledWith('homelab'))
+  })
+
+  it('does not advertise named-connection launches on the Webapp bridge', async () => {
+    mocks.hostConnectionWindowLaunch = false
+    canOpenNewWindow.mockReturnValue(true)
+    $connectionsRegistry.set(registry([connection('local', 'This device', 'local'), connection('homelab', 'Homelab')]))
+    render(<ConnectionSwitcher onConnect={onConnect} />)
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Registered gateways: This device' }), {
+      button: 0,
+      pointerType: 'mouse'
+    })
+
+    expect(screen.queryByText('Shift-click a gateway to open it in a new window')).toBeNull()
+
+    const row = screen.getByRole('menuitemradio', { name: 'Homelab' })
+
+    fireEvent.click(row, { shiftKey: true })
+    expect(openNewWindow).not.toHaveBeenCalled()
+    await waitFor(() => expect(selectConnection).toHaveBeenCalledWith('homelab'))
   })
 })

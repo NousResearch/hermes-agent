@@ -23,6 +23,7 @@ import {
   sortConnectionsForDisplay
 } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
+import { hostHas } from '@/lib/host-capabilities'
 import { AppWindow, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $activeConnectionId, $connectionsRegistry, $pendingConnectionId, selectConnection } from '@/store/connections'
@@ -52,6 +53,17 @@ function windowProfileFor(connection: DesktopRegistryConnection, defaultRoute: D
   return connection.remoteProfile?.trim() || DEFAULT_PROFILE
 }
 
+/**
+ * Whether a peer window may launch on `connection`. Electron carries an
+ * explicit (connectionId, profile) route (`resolveDesktopWindowRoute`), so
+ * any registry connection can be named. The Webapp bridge drops the
+ * connection id (`requireProfileRoute` throws for anything but the serving
+ * origin's), so only the serving origin's connections may launch there.
+ */
+function canOpenConnectionWindow(connection: DesktopRegistryConnection): boolean {
+  return hostHas('connectionWindowLaunch') && canOpenNewWindow()
+}
+
 export function ConnectionSwitcher({ compact = false, onConnect }: { compact?: boolean; onConnect: () => void }) {
   const { t } = useI18n()
   const registry = useStore($connectionsRegistry)
@@ -61,11 +73,13 @@ export function ConnectionSwitcher({ compact = false, onConnect }: { compact?: b
   const [menuOpen, setMenuOpen] = useState(false)
   const connectionListRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  // Set on the modified press, read by onSelect to launch, and left set
+  // through the trailing radio-group change so choose() swallows it. onSelect
+  // fires BEFORE that change (Radix composes our onSelect, then the group's
+  // onValueChange), so neither handler may clear it — only choose() does.
+  const lastModifiedActivationRef = useRef(false)
   const { dialog: localDeviceDialog, request: requestLocalDevice } = useLocalDeviceSwitch()
   const defaultProfileRoute = useStore($defaultProfileRoute)
-  // Only Electron can open a peer window; the web dashboard renders the same
-  // switcher and must not advertise a gesture it cannot serve.
-  const windowHint = canOpenNewWindow()
 
   const connections = useMemo(() => sortConnectionsForDisplay(registry?.connections ?? []), [registry?.connections])
 
@@ -116,12 +130,49 @@ export function ConnectionSwitcher({ compact = false, onConnect }: { compact?: b
     return null
   }
 
+  // The peer-window gesture is only advertised where a launch on some listed
+  // connection actually works: Electron names any registry connection, the
+  // Webapp only its serving origin's (see canOpenConnectionWindow).
+  const windowHint = connections.some(connection => canOpenConnectionWindow(connection))
+
+  // A modified activation opens a peer window and leaves this one alone. The
+  // gate is the same one switching applies: opening This device on a peer
+  // still needs a local install, so requestLocalDevice confirms first and a
+  // cancellation launches nothing. (When This device is already this
+  // window's home the peer launches ungated, exactly as re-picking it
+  // switches ungated.)
   const openInNewWindowFor = (connection: DesktopRegistryConnection) => {
+    if (!canOpenConnectionWindow(connection)) {
+      return
+    }
+
     triggerHaptic('selection')
-    void openNewWindow({ connectionId: connection.id, profile: windowProfileFor(connection, defaultProfileRoute) })
+
+    void (async () => {
+      if (connection.kind === 'local') {
+        const accepted = await requestLocalDevice({ connectionId: connection.id, label: connection.label })
+
+        if (!accepted) {
+          return
+        }
+      }
+
+      await openNewWindow({
+        connectionId: connection.id,
+        profile: windowProfileFor(connection, defaultProfileRoute)
+      })
+    })()
   }
 
   const choose = (connectionId: string) => {
+    // A modified (Shift) activation launches a peer instead of switching;
+    // swallow its radio-group change here so this window never re-homes.
+    if (lastModifiedActivationRef.current) {
+      lastModifiedActivationRef.current = false
+
+      return
+    }
+
     triggerHaptic('selection')
     const connection = connections.find(candidate => candidate.id === connectionId)
 
@@ -239,29 +290,50 @@ export function ConnectionSwitcher({ compact = false, onConnect }: { compact?: b
                   // Shift opens a peer window instead of re-homing this one. It
                   // cannot ride the radio group's onValueChange: re-picking the
                   // already-active row fires no change, and that is exactly the
-                  // row a second window is most often wanted on.
+                  // row a second window is most often wanted on. The launch
+                  // itself rides Radix's click boundary (onSelect) so the
+                  // modified activation is consumed exactly once: a
+                  // pointerdown handler would leave the trailing click to
+                  // select this window-home as well.
+                  onClick={event => {
+                    if (!windowHint || !event.shiftKey) {
+                      return
+                    }
+
+                    // Mark the activation modified so the radio group's value
+                    // change is swallowed below. Do NOT preventDefault here:
+                    // Radix composes this click with its select step and
+                    // checks defaultPrevented between the two, so cancelling
+                    // would suppress onSelect (and the launch) entirely.
+                    lastModifiedActivationRef.current = true
+                  }}
                   onKeyDown={event => {
                     if (!windowHint || !event.shiftKey || (event.key !== 'Enter' && event.key !== ' ')) {
                       return
                     }
 
+                    lastModifiedActivationRef.current = true
                     event.preventDefault()
                     event.stopPropagation()
-                    openInNewWindowFor(connection)
                   }}
-                  onPointerDown={event => {
-                    if (!windowHint || !event.shiftKey) {
+                  onSelect={() => {
+                    // Radix dispatches onSelect as a fresh CustomEvent
+                    // (`menu.itemSelect`) carrying no modifier keys, so the
+                    // Shift state is read from the ref the click/keydown
+                    // handlers set on this same activation — never from
+                    // this event. The ref stays set: the group's
+                    // onValueChange follows immediately and choose() clears
+                    // it while swallowing that change.
+                    if (!windowHint || !lastModifiedActivationRef.current || !canOpenConnectionWindow(connection)) {
                       return
                     }
 
-                    event.preventDefault()
-                    event.stopPropagation()
                     openInNewWindowFor(connection)
                   }}
                   value={connection.id}
                 >
                   <ConnectionLabel connection={connection} />
-                  {windowHint && (
+                  {windowHint && canOpenConnectionWindow(connection) && (
                     <span
                       aria-hidden="true"
                       className="ml-auto shrink-0 pl-1 opacity-0 transition-opacity group-focus-within/item:opacity-60 group-hover/item:opacity-60"

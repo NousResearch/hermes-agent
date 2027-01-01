@@ -29,6 +29,10 @@ export const HOST_CAPABILITIES = Object.freeze({
   clipboardIpc: 'native',
   /** Gateway connection management (switch, connect, recover) lives on this host. */
   gatewayManagement: 'native',
+  /** A peer window can be opened on a named registry connection (Electron's openWindow route). The
+   *  Webapp bridge carries only a profile name and no connection id, so the connection switcher's
+   *  per-gateway new-window affordance is native-only; profile-named windows still open there. */
+  connectionWindowLaunch: 'native',
   /** Links may open in the in-app browser pane instead of the OS browser. */
   inAppLinks: 'native',
   /** A composer press keeps editor focus (iOS blurs before submit runs). */

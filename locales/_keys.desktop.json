@@ -2516,6 +2516,7 @@
     "profiles.notServedHere",
     "profiles.notSet",
     "profiles.openInNewWindow",
+    "profiles.openInNewWindowHint",
     "profiles.refresh",
     "profiles.refreshing",
     "profiles.remoteOverride.authFailedMessage",

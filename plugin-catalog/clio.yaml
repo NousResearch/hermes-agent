@@ -1,0 +1,30 @@
+name: clio
+title: Clio
+repo: https://github.com/agentmemoir/clio
+sha: 28918c9da284a1ea8d673d86cca88f204e5d4a52
+subdir: integrations/hermes/clio
+version: "0.1.0"
+description: >-
+  Long-term memory provider backed by Clio, a memory store on your machine with an admission gate. Hermes recalls
+  before each turn, and the model gets clio_recall and clio_remember. Disclosure: runs the local clio mcp stdio
+  command as a subprocess for each recall or write and sends your prompt (first 4000 characters) and each saved
+  statement on its standard input. The plugin makes no network request of its own; Clio sends text to the
+  embedding, reranking and extraction services set in clio setup, which can be online services. Writes only the
+  bank name under the Hermes home; memories and the records of each recall stay in Clio's store. No daemon,
+  telemetry or self-updater.
+maintainer: agentmemoir
+tier: community
+category: memory
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/agentmemoir/clio/blob/28918c9da284a1ea8d673d86cca88f204e5d4a52/integrations/hermes/clio/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - clio_recall
+    - clio_remember
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - Install the clio command and run clio setup before you select the provider with hermes memory setup.

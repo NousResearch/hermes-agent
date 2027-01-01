@@ -13,6 +13,7 @@ import {
 } from './realtime-socket-vendors'
 import {
   chunkForCommentary,
+  keepFragment,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
   parseAuthFallback,
@@ -407,11 +408,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       ...extra,
       text: speaker === 'user' ? `${text} ` : text
     }
-    this.transcript.push(fragment)
-
-    if (this.transcript.length > 2_000) {
-      this.transcript.splice(0, this.transcript.length - 1_500)
-    }
+    keepFragment(this.transcript, fragment)
 
     this.handlers.onTranscript?.(fragment)
   }

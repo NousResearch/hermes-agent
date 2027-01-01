@@ -77,7 +77,6 @@ vi.mock('@/i18n', () => ({
           reveal: 'Reveal in file manager',
           toggle: (label: string, open: boolean) => `${open ? 'Show' : 'Hide'} ${label} sessions`
         },
-        loadOlder: 'Load older',
         showMoreIn: (count: number, label: string) => `Show ${count} more in ${label}`
       },
       profiles: { switchToProfile: (label: string) => `Switch to ${label}` },
@@ -268,36 +267,6 @@ describe('entered project reaches every session', () => {
     expect(shownCount()).toBe(55)
     fireEvent.click(screen.getByText('Show 5 more in feature'))
     expect(shownCount()).toBe(60)
-  })
-
-  // One "Load older" is one request, and it shows what it loaded. A filter that
-  // leaves fewer rows, and clearing it, neither loads nor changes the list.
-  it('loads an older page of Home only on a click', () => {
-    const all = many(200)
-    const loadOlder = vi.fn()
-
-    const view = (sessions: SessionInfo[]) => (
-      <EnteredProjectContent
-        paging={{ hasMore: true, loadingMore: false, loadOlder }}
-        project={project({
-          id: '__no_project__',
-          isNoProject: true,
-          label: 'Home',
-          repos: [{ groups: [group({ sessions })], id: 'home', label: 'Home', path: null, sessionCount: all.length }],
-          sessionCount: all.length
-        })}
-        renderRows={renderRows}
-      />
-    )
-
-    const { rerender } = render(view(all.slice(0, 50)))
-    fireEvent.click(screen.getByText('Load older'))
-    rerender(view(all.slice(0, 75)))
-    expect([shownCount(), loadOlder.mock.calls.length]).toEqual([75, 1])
-    rerender(view(all.slice(0, 4)))
-    expect([shownCount(), loadOlder.mock.calls.length]).toEqual([4, 1])
-    rerender(view(all.slice(0, 75)))
-    expect([shownCount(), loadOlder.mock.calls.length]).toEqual([75, 1])
   })
 
   it('pages an entered Home instead of rendering every chat at once', () => {

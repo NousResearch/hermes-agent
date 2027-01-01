@@ -142,7 +142,7 @@ function HomeSessions({
 }) {
   const { t } = useI18n()
   const sessions = useMemo(() => project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions)), [project])
-  const home = useRevealedRows(sessions, PROJECT_SESSION_PAGE, onLoadOlder)
+  const home = useRevealedRows(sessions, PROJECT_SESSION_PAGE)
 
   return (
     <>
@@ -153,7 +153,7 @@ function HomeSessions({
         <WorkspaceShowMoreRow
           disabled={loadingMore}
           label={loadingMore ? t.sidebar.loading : t.sidebar.loadOlder}
-          onClick={home.showMore}
+          onClick={onLoadOlder}
         />
       ) : null}
     </>

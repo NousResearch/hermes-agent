@@ -19,35 +19,22 @@ export const SIDEBAR_GROUP_PAGE = 5
 // Recent sessions previewed under each project in the overview.
 export const PROJECT_PREVIEW_COUNT = 3
 
-// Rows each "Show more" adds to a project's list (an overview row, an entered
-// lane, entered Home). Large enough that 50+ sessions are a click or two away,
-// small enough that a 5000-chat Home never mounts every row at once.
+// Rows each "Show more" adds once a project's full list is open (an expanded
+// overview row, an entered lane, entered Home). Large enough that 50+ sessions
+// are a click or two away, small enough that a 5000-chat Home never mounts
+// every row at once.
 export const PROJECT_SESSION_PAGE = 50
 
-// Reveal `rows` a step at a time: the first `first`, then PROJECT_SESSION_PAGE
-// per `showMore()`. `more` counts loaded rows only, so a row that names a number
-// can keep it. At 0, a step asks the gateway for one older page (`loadOlder`);
-// nothing but a step loads or raises what is drawn (#174526).
-export function useRevealedRows<T>(
-  rows: T[],
-  first: number,
-  loadOlder?: () => void
-): { more: number; shown: T[]; showMore: () => void } {
-  const [asked, setAsked] = useState(first)
-  const limit = Math.max(first, asked)
-  const shown = rows.length > limit ? rows.slice(0, limit) : rows
-  const more = Math.min(PROJECT_SESSION_PAGE, rows.length - shown.length)
+// Reveal `rows` a page at a time: the first `first`, then PROJECT_SESSION_PAGE
+// per `showMore()`. `more` is the next step's size (0 once everything shows).
+export function useRevealedRows<T>(rows: T[], first: number): { more: number; shown: T[]; showMore: () => void } {
+  const [count, setCount] = useState(first)
+  const shown = rows.length > count ? rows.slice(0, count) : rows
 
   return {
-    more,
+    more: Math.min(PROJECT_SESSION_PAGE, rows.length - shown.length),
     shown,
-    showMore: () => {
-      setAsked(Math.max(limit, shown.length + PROJECT_SESSION_PAGE))
-
-      if (!more) {
-        loadOlder?.()
-      }
-    }
+    showMore: () => setCount(current => current + PROJECT_SESSION_PAGE)
   }
 }
 

@@ -420,7 +420,7 @@ describe('ChatSidebar project entry', () => {
     const row = (id: string, time: number) =>
       makeSessionInfo({ cwd: project.path, id, last_active: time, profile: 'default', title: id })
     const initial = [row('Old one', 5), row('Old two', 4), row('Old three', 3), row('Old four', 2)]
-    const overview = { ...project, previewSessions: initial.slice(0, 3), sessionCount: initial.length }
+    const overview = { ...project, hasMore: false, previewSessions: initial.slice(0, 3), sessionCount: initial.length }
     const profile = vi.spyOn(projectsStore, 'projectProfile').mockReturnValue('default')
     const fetch = vi.spyOn(projectsStore, 'fetchProjectSessions').mockResolvedValue({
       ...overview,
@@ -446,9 +446,7 @@ describe('ChatSidebar project entry', () => {
       act(() => $sessions.set([...created, ...initial]))
 
       expect(screen.getByText('New one')).toBeTruthy()
-      expect(screen.getByText('Old four')).toBeTruthy()
-      // All four chats were at hand, so showing them asked the gateway for nothing.
-      expect(fetch).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledTimes(1)
     } finally {
       fetch.mockRestore()
       profile.mockRestore()
@@ -459,7 +457,7 @@ describe('ChatSidebar project entry', () => {
     const rows = Array.from({ length: 6 }, (_, index) =>
       makeSessionInfo({ cwd: project.path, id: `chat-${index}`, last_active: 9 - index, profile: 'default' })
     )
-    $projectTree.set([{ ...project, previewSessions: rows, sessionCount: rows.length }])
+    $projectTree.set([{ ...project, hasMore: false, previewSessions: rows, sessionCount: rows.length }])
     $sessions.set(rows)
     $pinnedSessionIds.set(['chat-1'])
 

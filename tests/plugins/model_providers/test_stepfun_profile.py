@@ -1,9 +1,9 @@
 """Unit tests for the StepFun provider profile's reasoning_effort wiring.
 
-Step-3.7-flash (and later reasoning-capable StepFun models) take top-level
+Step-3.7-flash (the documented reasoning-capable StepFun family) takes top-level
 ``reasoning_effort`` (low/medium/high) on the Chat Completions path. The profile
-must emit it correctly, fill ``medium`` for an unset main-loop effort, and leave
-legacy 3.5-flash models completely untouched.
+forwards an explicit Hermes reasoning setting there, leaves an unset effort unset
+(no invented default), and leaves every other StepFun model family untouched.
 
 These tests pin the profile's wire-shape contract so StepFun requests stay
 correctly shaped without going live.
@@ -37,21 +37,13 @@ def stepfun_profile():
 class TestStepFunReasoningWireShape:
     """``build_api_kwargs_extras`` produces StepFun's exact wire format."""
 
-    def test_unset_effort_is_left_to_the_main_loop_default(self, stepfun_profile):
-        """``reasoning_config=None`` (an aux call with nothing configured) sends nothing."""
+    def test_unset_effort_sends_nothing(self, stepfun_profile):
+        """``reasoning_config=None`` sends nothing: no effort is invented."""
         extra_body, top_level = stepfun_profile.build_api_kwargs_extras(
             reasoning_config=None, model="step-3.7-flash"
         )
         assert extra_body == {}
         assert top_level == {}
-
-    def test_37_flash_main_loop_default_effort_is_medium(self, stepfun_profile):
-        """The main loop fills an unset effort with ``medium`` (server default is low)."""
-        assert stepfun_profile.default_reasoning_config("step-3.7-flash") == {
-            "enabled": True,
-            "effort": "medium",
-        }
-        assert stepfun_profile.default_reasoning_config("step-3.5-flash") is None
 
     def test_37_flash_explicit_high_effort(self, stepfun_profile):
         extra_body, top_level = stepfun_profile.build_api_kwargs_extras(
@@ -104,13 +96,13 @@ class TestStepFunReasoningWireShape:
         )
         assert top_level == {}
 
-    def test_unknown_effort_falls_back_to_medium(self, stepfun_profile):
-        """Garbage effort → still emit a valid StepFun level (medium)."""
+    def test_unknown_effort_is_not_forwarded(self, stepfun_profile):
+        """An unrecognized effort never reaches the wire as an invalid level."""
         _, top_level = stepfun_profile.build_api_kwargs_extras(
             reasoning_config={"enabled": True, "effort": "garbage"},
             model="step-3.7-flash",
         )
-        assert top_level == {"reasoning_effort": "medium"}
+        assert top_level == {}
 
     def test_empty_effort_is_treated_as_unset(self, stepfun_profile):
         _, top_level = stepfun_profile.build_api_kwargs_extras(
@@ -121,7 +113,7 @@ class TestStepFunReasoningWireShape:
 
 
 class TestStepFunModelGating:
-    """Only 3.7+ / reasoning models get the parameter; legacy models stay clean."""
+    """Only the documented step-3.7 family gets the parameter; every other model stays clean."""
 
     @pytest.mark.parametrize(
         "model",
@@ -130,11 +122,10 @@ class TestStepFunModelGating:
             "step-3.7-flash-something",
             "stepfun/step-3.7-flash",
             "STEP-3.7-FLASH",  # case-insensitive
-            "some-reasoning-model",
-            "step-3.7-reasoning",
+            "step-3.7",
         ],
     )
-    def test_reasoning_capable_models_emit_effort(self, stepfun_profile, model):
+    def test_documented_family_models_emit_effort(self, stepfun_profile, model):
         extra_body, top_level = stepfun_profile.build_api_kwargs_extras(
             reasoning_config={"enabled": True, "effort": "high"}, model=model
         )
@@ -147,11 +138,13 @@ class TestStepFunModelGating:
             "step-3.5-flash",
             "step-3.5-flash-2603",
             "step-3.5-flash-something",
-            "",                       # bare/unknown
-            None,                     # missing
-            "step-3-unknown",         # unrecognized
+            "",
+            None,
+            "step-3-unknown",
             "some-other-model",
-            "step-13.7-flash",        # bare-substring over-match guard
+            "some-reasoning-model",  # a name carrying "reasoning" is not a wire contract
+            "step-13.7-flash",       # bare-substring over-match guard
+            "step-3.70-flash",       # family token must end at a boundary
         ],
     )
     def test_non_reasoning_models_emit_nothing(self, stepfun_profile, model):
@@ -162,10 +155,10 @@ class TestStepFunModelGating:
         assert top_level == {}
 
 
-class TestStepFunMainLoopDefault:
-    """The agent fills an unset main-loop effort with the profile default."""
+class TestStepFunUnsetMainLoopEffort:
+    """An unset main-loop effort keeps the server default; the profile invents none."""
 
-    def test_unset_main_loop_effort_defaults_to_medium(self, tmp_path, monkeypatch):
+    def test_unset_main_loop_effort_stays_unset(self, tmp_path, monkeypatch):
         import model_tools  # provider discovery
         from agent.reasoning_params import unset_reasoning_default
 
@@ -176,7 +169,7 @@ class TestStepFunMainLoopDefault:
             model="step-3.7-flash",
             _ollama_num_ctx=None,
         )
-        assert unset_reasoning_default(agent) == {"enabled": True, "effort": "medium"}
+        assert unset_reasoning_default(agent) is None
 
     def test_non_reasoning_model_gets_no_default(self, tmp_path, monkeypatch):
         import model_tools  # provider discovery
@@ -190,6 +183,13 @@ class TestStepFunMainLoopDefault:
             _ollama_num_ctx=None,
         )
         assert unset_reasoning_default(agent) is None
+
+
+class TestStepFunAuxDefault:
+    """Auxiliary routing keeps the existing curated model."""
+
+    def test_default_aux_model_is_unchanged(self, stepfun_profile):
+        assert stepfun_profile.default_aux_model == "step-3.5-flash"
 
 
 class TestStepFunFullKwargsIntegration:
@@ -211,6 +211,20 @@ class TestStepFunFullKwargsIntegration:
         assert kwargs["reasoning_effort"] == "high"
         # No extra_body.reasoning pollution for StepFun
         assert "reasoning" not in kwargs.get("extra_body", {})
+
+    def test_full_kwargs_omit_effort_when_unset(self, stepfun_profile):
+        from agent.transports.chat_completions import ChatCompletionsTransport
+
+        kwargs = ChatCompletionsTransport().build_kwargs(
+            model="step-3.7-flash",
+            messages=[{"role": "user", "content": "ping"}],
+            tools=None,
+            provider_profile=stepfun_profile,
+            reasoning_config=None,
+            base_url="https://api.stepfun.ai/step_plan/v1",
+            provider_name="stepfun",
+        )
+        assert "reasoning_effort" not in kwargs
 
     def test_full_kwargs_omit_effort_for_legacy_model(self, stepfun_profile):
         from agent.transports.chat_completions import ChatCompletionsTransport

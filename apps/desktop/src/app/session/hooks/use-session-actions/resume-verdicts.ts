@@ -1,11 +1,32 @@
+// Anchored so only the failure's own status counts, not a port, duration, id or
+// quoted upstream 404. Electron IPC drops `statusCode` and prefixes the message.
+const HTTP_404_MESSAGE_RE =
+  /^(?:error invoking remote method '[^']*': )?(?:error: )?(?:(?:http |request failed (?:with status code )?)404(?=$|[:\s])|404(?=$|:|\s+not found\b))/i
+
 // A "session genuinely doesn't exist" failure (deleted, or an id from a wiped /
 // rotated backend) — the REST transcript 404s with `Session not found`. Distinct
 // from a transient/wedged backend (ECONNREFUSED, timeout), which must still
 // retry rather than discard the id.
 export function isSessionGoneError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err ?? '')
+  const fields = (typeof err === 'object' && err !== null ? err : {}) as {
+    message?: unknown
+    status?: unknown
+    statusCode?: unknown
+  }
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof fields.message === 'string'
+        ? fields.message
+        : String(err ?? '')
 
-  return message.includes('404') || /session not found/i.test(message)
+  if (/session not found/i.test(message)) {
+    return true
+  }
+
+  const httpStatus = [fields.statusCode, fields.status].find(value => typeof value === 'number')
+
+  return httpStatus === undefined ? HTTP_404_MESSAGE_RE.test(message) : httpStatus === 404
 }
 
 /**

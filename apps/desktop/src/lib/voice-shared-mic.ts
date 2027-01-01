@@ -248,7 +248,7 @@ export async function createSharedMic(opened: MediaStream, talkOver: SharedMicTa
     stream = next
     switchSource(next)
     switchListeners.forEach(listener => listener())
-    void attachTwin(openUncancelled())
+    void attachTwin(openUncancelled(next))
   }
 
   if (!released) {

@@ -104,7 +104,7 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
     cancelled = next
     cutFrames()
     io.onSwitch?.(next)
-    void openUncancelled().then(twin => {
+    void openUncancelled(next).then(twin => {
       if (!twin) {
         return
       }

@@ -15,9 +15,12 @@ import { openVoiceMicrophone, resolveVoiceInputDevice } from './voice-input-devi
 const SETTLE_MS = 300
 /** A dead capture with no microphone to replace it is tried again this often. */
 const RETRY_MS = 2_000
+const DELIVER_MS = 5_000
 const QUIET_POLL_MS = 250
 /** A switch waits this long at most for the user to stop talking. */
 const QUIET_WAIT_MS = 5_000
+
+type TrackProcessor = new (init: { track: MediaStreamTrack }) => { readable: ReadableStream }
 
 export interface FollowedMicrophone {
   /** The constraints the capture was opened with. */
@@ -37,20 +40,36 @@ function captureEnded(stream: MediaStream): boolean {
   return tracks.length > 0 && tracks.every(track => track.readyState === 'ended')
 }
 
-/** Which microphone a call should use now, or the one `opened` came from. Null: the browser does not say. */
-async function microphoneKey(opened?: MediaStream): Promise<null | string> {
-  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => [])
-  const chosen = resolveVoiceInputDevice(devices, $voiceInputDevice.get())
+const deviceOf = (stream?: MediaStream) => stream?.getAudioTracks()[0]?.getSettings().deviceId
 
-  // The chosen one is there but would not open: `opened` is the default after all.
-  if (chosen && (opened?.getAudioTracks()[0]?.getSettings().deviceId ?? chosen) === chosen) {
-    return `chosen ${chosen}`
+/** The real devices: the one the user chose, and the one behind the system default. Undefined: the
+ *  browser does not say (Linux names neither, and moves a running capture by itself). */
+async function findMicrophones() {
+  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => [])
+  const inputs = devices.filter(({ deviceId, kind }) => kind === 'audioinput' && deviceId !== 'communications')
+  const entry = inputs.find(({ deviceId }) => deviceId === 'default')
+  // The entry's id is always "default"; the device behind it shows in the group and the name.
+  const group = inputs.filter(device => device !== entry && device.groupId === entry?.groupId)
+  const standard = group.length > 1 ? group.find(({ label }) => entry?.label.endsWith(label)) : group[0]
+
+  return { chosen: resolveVoiceInputDevice(devices, $voiceInputDevice.get()), standard: standard?.deviceId }
+}
+
+/** The capture hands over sound (silence counts): a headset can take seconds to wake up. */
+async function delivers(stream: MediaStream): Promise<boolean> {
+  const Processor = (globalThis as { MediaStreamTrackProcessor?: TrackProcessor }).MediaStreamTrackProcessor
+
+  if (!Processor) {
+    return true
   }
 
-  const standard = devices.find(device => device.kind === 'audioinput' && device.deviceId === 'default')
+  const reader = new Processor({ track: stream.getAudioTracks()[0] }).readable.getReader()
+  const timer = setTimeout(() => void reader.cancel(), DELIVER_MS)
+  const { done } = await reader.read()
+  clearTimeout(timer)
+  void reader.cancel()
 
-  // Its id is always "default"; the device behind it shows in the group and the name.
-  return standard ? `default ${standard.groupId} ${standard.label}` : null
+  return !done
 }
 
 /** Follow until the returned function is called; a microphone still opening then is closed unused. */
@@ -66,7 +85,12 @@ export function followVoiceMicrophone({ adopt, audio, quiet, stream }: FollowedM
   let running = false
   let again = false
   let timer: ReturnType<typeof setTimeout> | undefined
-  let inUse = microphoneKey(stream)
+  let opening: MediaStream | null = null
+
+  // A chosen microphone that is there but would not open: `stream` is the default after all.
+  let inUse = findMicrophones().then(({ chosen, standard }) =>
+    chosen && (deviceOf(stream) ?? chosen) === chosen ? chosen : standard
+  )
 
   const schedule = (delay: number) => {
     clearTimeout(timer)
@@ -85,11 +109,16 @@ export function followVoiceMicrophone({ adopt, audio, quiet, stream }: FollowedM
     }
   }
 
+  const muteAlike = () =>
+    opening?.getAudioTracks().forEach(track => (track.enabled = current.getAudioTracks()[0]?.enabled ?? true))
+
   const follow = async () => {
     const using = await inUse
-    const wanted = await microphoneKey()
+    const { chosen, standard } = await findMicrophones()
+    const wanted = chosen ?? standard
 
-    if (!captureEnded(current) && (wanted === null || wanted === using)) {
+    // Without the real device's id a second capture could be the open one again: stay.
+    if (!captureEnded(current) && (!wanted || wanted === using)) {
       return
     }
 
@@ -99,9 +128,14 @@ export function followVoiceMicrophone({ adopt, audio, quiet, stream }: FollowedM
       return
     }
 
-    const next = await openVoiceMicrophone(audio).catch(() => null)
+    // The old capture runs on until the new one delivers: no gap, and nothing lost if it never does.
+    const next = await openVoiceMicrophone(audio, standard).catch(() => null)
+    opening = next
+    muteAlike()
 
-    if (!next) {
+    if (!next || stopped || !(await delivers(next).catch(() => false))) {
+      next && stopCapture(next)
+
       if (!stopped && captureEnded(current)) {
         schedule(RETRY_MS)
       }
@@ -109,20 +143,18 @@ export function followVoiceMicrophone({ adopt, audio, quiet, stream }: FollowedM
       return
     }
 
-    const opened = await microphoneKey(next)
-
     // Hung up meanwhile, or the chosen microphone still does not open and this is the same default again.
-    if (stopped || (!captureEnded(current) && opened === using)) {
+    if (stopped || (!captureEnded(current) && deviceOf(next) === using)) {
       stopCapture(next)
 
       return
     }
 
     const previous = current
-    const enabled = previous.getAudioTracks()[0]?.enabled ?? true
-    next.getAudioTracks().forEach(track => (track.enabled = enabled))
+    muteAlike()
     current = next
-    inUse = Promise.resolve(opened)
+    opening = null
+    inUse = Promise.resolve(deviceOf(next))
     watchEnd(next)
 
     try {
@@ -155,6 +187,7 @@ export function followVoiceMicrophone({ adopt, audio, quiet, stream }: FollowedM
   return () => {
     stopped = true
     clearTimeout(timer)
+    opening && stopCapture(opening)
     media.removeEventListener('devicechange', onDeviceChange)
   }
 }

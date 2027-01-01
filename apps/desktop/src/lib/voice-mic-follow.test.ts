@@ -42,6 +42,7 @@ class Devices extends EventTarget {
   plugged = [LAPTOP, PODS]
   standard = LAPTOP
   tracks: Track[] = []
+  refuse: null | string = null
 
   enumerateDevices = async () => [
     { deviceId: 'default', groupId: this.standard.groupId, kind: 'audioinput', label: `Default - ${this.standard.label}` },
@@ -50,10 +51,12 @@ class Devices extends EventTarget {
 
   getUserMedia = async ({ audio }: { audio: MediaTrackConstraints }) => {
     const id = (audio.deviceId as undefined | { exact: string })?.exact
-    const mic = id ? this.plugged.find(({ groupId }) => `id-${groupId}` === id) : this.standard
+    // Chromium: asking for the default again while a default capture is open hands that one back.
+    const open = this.live().find(track => track.settings.deviceId === 'default')?.mic
+    const mic = id ? this.plugged.find(({ groupId }) => `id-${groupId}` === id) : (open ?? this.standard)
 
-    if (!mic) {
-      throw new DOMException('gone', 'NotFoundError')
+    if (!mic || mic.label === this.refuse) {
+      throw new DOMException('gone', mic ? 'NotReadableError' : 'NotFoundError')
     }
 
     const settings = { deviceId: id ?? 'default', echoCancellation: audio.echoCancellation !== false }
@@ -227,6 +230,28 @@ describe('a running call and the system microphone', () => {
       expect($notifications.get()).toHaveLength(1)
       call.close()
     })
+  })
+
+  it('keeps the call on the old microphone when the new one does not open or never delivers', async () => {
+    const call = await engines['GPT-Live']()
+    await settle()
+    const [before] = devices.tracks
+    devices.refuse = PODS.label
+    devices.setDefault(PODS)
+    await settle()
+    expect(sent).toBe(before)
+
+    devices.refuse = null
+    const read = () => new Promise(() => undefined)
+    const reader = { cancel: vi.fn(async () => undefined), read }
+    vi.stubGlobal('MediaStreamTrackProcessor', class { readable = { getReader: () => reader } })
+    devices.setDefault(PODS)
+    await settle()
+    expect(sent).toMatchObject({ enabled: true, mic: LAPTOP, readyState: 'live' })
+
+    // Hang-up while the headset is still waking up.
+    call.close()
+    expect(devices.live()).toEqual([])
   })
 
   it('another device coming or going leaves the capture alone', async () => {

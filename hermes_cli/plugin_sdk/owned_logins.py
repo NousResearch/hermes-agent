@@ -1,7 +1,8 @@
-"""Which model package may use a provider's pooled logins: the one that published it, at a reviewed catalog pin.
+"""Which model package may use a provider's pooled logins: the only one that published it, however it was installed.
 
 Decided in the Hermes process on every operation, for the profile the call serves, so neither a plugin host
-nor a handle kept across profiles or an update can widen it.
+nor a handle kept across profiles or an update can widen it. The default profile's login folder is not the
+package's own: that also needs a bundled or reviewed install.
 """
 
 import dataclasses
@@ -12,8 +13,8 @@ from typing import TYPE_CHECKING, cast
 if TYPE_CHECKING:
     from hermes_cli.plugins_manifest import PluginManifest
 
-OWNED_LOGINS_RULE = ("a provider's pooled logins are available only to plugins bundled with Hermes or installed "
-                     "from the Hermes plugin catalog at tier verified or official")
+INHERITED_LOGIN_DIR_RULE = ("the default profile's login folder is available only to plugins bundled with Hermes or "
+                            "installed from the Hermes plugin catalog at tier verified or official")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -38,11 +39,16 @@ class ModelPackage:
         installed = dataclasses.replace(
             self.manifest, source="bundled" if self._bundled() else "user",
             path=str(self.directory.parent if companion else self.directory))
-        if problem := login_backend_provenance_error(installed, rule=OWNED_LOGINS_RULE):
+        if problem := login_backend_provenance_error(installed, rule=INHERITED_LOGIN_DIR_RULE):
             raise PermissionError(problem)
 
+    def _folder(self) -> str:
+        """The installed folder, recorded on each login saved. The manifest's ``name`` may be another package's."""
+        name = self.directory.name
+        return f"{self.directory.parent.name}/{name}" if self.manifest.companion_of else name
+
     def _publishes(self, provider: str) -> bool:
-        """Whether *provider*'s live registration in the bound profile is this package's."""
+        """Whether *provider* is this package's in the bound profile, and nobody else's."""
         import providers
 
         if self._bundled():
@@ -54,22 +60,27 @@ class ModelPackage:
         """Run one operation of ``hermes_sdk.models.OwnedLogins`` on *provider*'s pool in the bound profile."""
         from agent.credential_pool.entries import CUSTOM_POOL_PREFIX
         from agent.credential_pool.owned_logins import ExternalLoginPool, OwnedLoginPool
-        from hermes_cli.auth import BUILTIN_PROVIDER_IDS
+        from agent.credential_pool.providers import configured_custom_pool
+        from hermes_cli.auth import _PROVIDER_ALIASES, BUILTIN_PROVIDER_IDS
+        from hermes_cli.auth_commands import _PROVIDER_ALIASES as _COMMAND_ALIASES
         from hermes_cli.auth_plugin_providers import _REGISTRY_PLUGIN_SKIP, registry_lookup
 
-        self.require_reviewed()
         # The pool folds case, and Hermes signs in to its own providers itself, whoever overrides their profile.
-        if (provider != provider.strip().lower() or provider in BUILTIN_PROVIDER_IDS | _REGISTRY_PLUGIN_SKIP
-                or provider.startswith(CUSTOM_POOL_PREFIX) or not self._publishes(provider)):
-            raise PermissionError(f"This package did not publish a provider {provider!r} with logins of its own")
+        reserved = BUILTIN_PROVIDER_IDS | _REGISTRY_PLUGIN_SKIP | _PROVIDER_ALIASES.keys() | _COMMAND_ALIASES.keys()
+        if (provider != provider.strip().lower() or provider in reserved
+                or provider.startswith(CUSTOM_POOL_PREFIX) or not self._publishes(provider)
+                or configured_custom_pool(provider)):
+            raise PermissionError(
+                f"This package did not publish a provider {provider!r} with logins of its own, or the name is also "
+                "used by another package, by Hermes or by an endpoint in config.yaml")
         row = registry_lookup(provider)
         auth_type = row.auth_type if row is not None else ""
         options = dict(arguments)
         subject_keys = tuple(cast("Iterable[str]", options.pop("subject_extra_keys", ())))
         if auth_type == "external_process":
-            pool: OwnedLoginPool = ExternalLoginPool(provider, subject_keys)
+            pool: OwnedLoginPool = ExternalLoginPool(provider, self._folder(), subject_keys)
         elif auth_type.startswith("oauth"):
-            pool = OwnedLoginPool(provider, subject_keys)
+            pool = OwnedLoginPool(provider, self._folder(), subject_keys)
         else:
             raise ValueError(f"{provider!r} has no account logins: its auth_type is {auth_type!r}")
         run = pool.operations().get(operation)

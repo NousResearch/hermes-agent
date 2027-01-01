@@ -367,11 +367,12 @@ class OwnedExternalLogins(OwnedLogins):
 
     def current(self) -> tuple[OwnedLogin, str] | None:
         """The login Hermes would use next and its reference, or `None` when none is usable. Nothing is
-        counted or rotated."""
+        counted or rotated. `None` too when that login is not a CLI login this package may use."""
         return cast("tuple[OwnedLogin, str] | None", self._ask("current"))
 
     def reference(self, login_id: str) -> str | None:
-        """The reference stored for a login, or `None` when the ID is unknown."""
+        """The reference stored for a login, or `None` when the ID is unknown or the login holds an OAuth token
+        or API key instead."""
         return cast("str | None", self._ask("reference", login_id=login_id))
 
     def record_login_dir(self, login_id: str, login_dir: str) -> bool:

@@ -3,6 +3,9 @@
 ``hermes_cli.plugin_sdk.owned_logins`` decides who may open one. A row this profile only inherits from the
 default profile is listed and never changed: the default profile owns it, and saving it here would leave two
 stores rotating one grant.
+
+Each row saved here names its package, so a later package that takes over the provider's name does not see it. A row
+saved by other means names none: only the profile that holds it lists it.
 """
 
 import logging
@@ -30,18 +33,28 @@ logger = logging.getLogger(__name__)
 
 # The row key `hermes auth logout --sub` matches by default (``OAuthPKCEConfig.subject_extra_keys``).
 _SUBJECT = "sub"
+_PACKAGE = "published_by"
 
 
 class OwnedLoginPool:
-    """The rows of an OAuth provider. *subject_extra_keys* also name the account on rows saved before ``add``."""
+    """The rows *package* has for an OAuth provider. *subject_extra_keys* also name the account on rows saved
+    before ``add``."""
 
     default_kind = "loopback_pkce"
 
-    def __init__(self, provider: str, subject_extra_keys: tuple[str, ...] = ()) -> None:
+    def __init__(self, provider: str, package: str, subject_extra_keys: tuple[str, ...] = ()) -> None:
         if secret := [key for key in subject_extra_keys if _is_secret_payload_key(key)]:
             raise ValueError(f"{', '.join(secret)} may hold a token, not an account ID")
         self.provider = provider
+        self._package = package
         self._subject_keys = tuple(dict.fromkeys((_SUBJECT, *subject_extra_keys)))
+
+    def _owns(self, pool: CredentialPool, entry: PooledCredential) -> bool:
+        package = entry.extra.get(_PACKAGE)
+        return package == self._package if package else entry.id not in pool.inherited_ids()
+
+    def _rows(self, pool: CredentialPool) -> list[PooledCredential]:
+        return [entry for entry in pool.entries() if self._owns(pool, entry)]
 
     def _subjects(self, entry: PooledCredential) -> list[str]:
         return [str(value) for key in self._subject_keys if (value := entry.extra.get(key))]
@@ -55,7 +68,7 @@ class OwnedLoginPool:
         rows = pool.entries()
         ready = eligible_pool_entries(rows)
         current = pick_pool_entry(ready, get_pool_strategy(self.provider)).id if ready else None
-        return tuple(self._view(pool, entry, current) for entry in rows)
+        return tuple(self._view(pool, entry, current) for entry in self._rows(pool))
 
     def add(self, reference: str, *, label: str, kind: str = "", login_dir: str = "", priority: int | None = None,
             refresh_token: str = "", expires_at: float | None = None, subject: str = "") -> OwnedLogin:
@@ -64,7 +77,8 @@ class OwnedLoginPool:
         if not reference.strip():
             raise ValueError("A login needs a reference")
         self._check_fields(login_dir=login_dir, refresh_token=refresh_token, expires_at=expires_at)
-        extra = {key: value for key, value in (("login_dir", login_dir), (_SUBJECT, subject)) if value}
+        extra = {key: value for key, value in (
+            ("login_dir", login_dir), (_SUBJECT, subject), (_PACKAGE, self._package)) if value}
         entry = PooledCredential(
             provider=self.provider, id=uuid.uuid4().hex[:6], label=label, auth_type=AUTH_TYPE_OAUTH, priority=0,
             source=SOURCE_PREFIX + (kind or self.default_kind), access_token=reference,
@@ -91,7 +105,8 @@ class OwnedLoginPool:
         return removed is not None
 
     def find_reference(self, reference: str) -> OwnedLogin | None:
-        match = next((e.id for e in load_pool(self.provider).entries() if reference and e.access_token == reference), None)
+        rows = self._rows(load_pool(self.provider))
+        match = next((e.id for e in rows if reference and e.access_token == reference), None)
         return next((login for login in self.logins() if login.id == match), None)
 
     def sign_out(self, login_id: str, message: str) -> bool:
@@ -122,12 +137,12 @@ class OwnedLoginPool:
         return None
 
     def _replaced_by(self, pool: CredentialPool, subject: str) -> list[PooledCredential]:
-        return [e for e in pool.entries() if subject and subject in self._subjects(e)]
+        return [e for e in self._rows(pool) if subject and subject in self._subjects(e)]
 
     def _pool_owning(self, login_id: str) -> CredentialPool | None:
-        """The pool, when this profile has a login of its own with that ID."""
+        """The pool, when this profile has a login of its own with that ID, and it is the package's."""
         pool = load_pool(self.provider)
-        own = {entry.id for entry in pool.entries()} - pool.inherited_ids()
+        own = {entry.id for entry in self._rows(pool)} - pool.inherited_ids()
         return pool if login_id in own else None
 
     @staticmethod
@@ -175,15 +190,23 @@ class ExternalLoginPool(OwnedLoginPool):
         from agent.credential_pool_plugin import external_process_login
 
         picked = external_process_login(self.provider, mode="choose", refuse=False)
-        if picked is None:
+        if picked is None or not self._owns(picked.pool, picked.entry) or not self._names_cli_login(picked.entry):
             return None
         return self._view(picked.pool, picked.entry, picked.entry.id), picked.api_key.strip()
 
     def reference(self, login_id: str) -> str | None:
-        return next((e.access_token for e in load_pool(self.provider).entries() if e.id == login_id), None)
+        return next((e.access_token for e in self._rows(load_pool(self.provider))
+                     if e.id == login_id and self._names_cli_login(e)), None)
 
     def record_login_dir(self, login_id: str, login_dir: str) -> bool:
-        return load_pool(self.provider).set_extra(login_id, login_dir=login_dir) is not None
+        pool = self._pool_owning(login_id)
+        return pool is not None and pool.set_extra(login_id, login_dir=login_dir) is not None
+
+    @staticmethod
+    def _names_cli_login(entry: PooledCredential) -> bool:
+        """Whether the row holds a reference, not the token or key of an HTTP provider that had this name before."""
+        scheme = (entry.base_url or "").partition("://")[0].lower()
+        return not entry.refresh_token and scheme not in ("", "http", "https")
 
     def _check_fields(self, *, login_dir: str, refresh_token: str, expires_at: float | None) -> None:
         if refresh_token or expires_at is not None:

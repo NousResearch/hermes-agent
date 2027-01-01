@@ -90,7 +90,11 @@ def is_plugin_text(segments: list[str]) -> bool:
     at = segments.index("settings", 3)
     found = _find_plugin_entry(".".join(segments[2:at]))
     spec = _manifest_config_schema(Path(str(found[4]))).get(".".join(segments[at + 1:])) if found and found[4] else None
-    return spec is not None and str(spec.get("type")).lower() in ("str", "string")
+    if not spec or spec.get("type"):
+        return bool(spec) and str(spec["type"]).lower() in ("str", "string")
+    # Without a type, its choices or its default say what it holds.
+    samples = spec.get("choices", spec.get("enum")) or [spec.get("default")]
+    return isinstance(samples, list) and all(isinstance(sample, str) for sample in samples)
 
 
 def parse_setting_text(value: str, default: Any) -> Any:

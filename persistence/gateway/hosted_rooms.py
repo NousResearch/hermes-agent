@@ -790,7 +790,7 @@ class HostedRoomReplicaRepository(Protocol):
         ...
 
     def replica_state(self, *, placement: HostedPlacement, room_id: str) -> Mapping[str, JsonValue]:
-        """The stored replica's coverage and authority, else ``ReplicaError('replica not found')``."""
+        """The stored replica's coverage and authority, else ``ReplicaError('replica not found')``; a stored roster that is not a JSON list refuses ``ReplicaError``."""
         ...
 
 

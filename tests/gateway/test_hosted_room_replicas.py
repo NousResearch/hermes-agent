@@ -1,7 +1,9 @@
 """Tests for gateway/hosted_room_replicas.py — replica ingest, promotion, and
 stale-authority demotion for hosted Group Chat rooms."""
 
+import contextlib
 import json
+import sqlite3
 
 import pytest
 
@@ -88,6 +90,21 @@ def test_ingest_page_persists_events_and_lineage(authority_store, replica_store)
     assert state["last_seq"] == 3
     assert state["authority"] == page["authority"]
     assert state["members"] == MEMBERS
+
+
+@pytest.mark.parametrize("members_json", ["{bad", "{}", "null"])
+def test_replica_state_refuses_a_corrupt_stored_roster(authority_store, replica_store, tmp_path, members_json):
+    """Regression for #178250: the decode error of a corrupt roster reached the caller raw."""
+    page = _seed_room(authority_store)
+    replicas.ingest_page(
+        replica_store, placement=PLACEMENT, room_id="room-1", room_name="Field Room", members=MEMBERS, page=page
+    )
+    with contextlib.closing(sqlite3.connect(tmp_path / "replica" / "shared-state.db")) as conn, conn:
+        updated = conn.execute(
+            "UPDATE hosted_room_replicas SET members_json=? WHERE room_id=?", (members_json, "room-1"))
+        assert updated.rowcount == 1
+    with pytest.raises(ReplicaError, match="stored replica members are invalid"):
+        replicas.replica_state(replica_store, placement=PLACEMENT, room_id="room-1")
 
 
 def test_ingest_page_is_idempotent(authority_store, replica_store):

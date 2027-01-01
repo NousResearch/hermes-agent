@@ -19,21 +19,27 @@ from agent.turn_recovery import _pool_error_context, nonretryable_client_error_r
 SENTENCE = "Budget has been exceeded! Team=core Current cost: 52.1, Max budget: 50.0"
 
 
-def _rests_after_each_key_is_refused(home, error, recover, provider) -> list[int]:
-    """Seconds each of two saved keys rests (as the next process reads it) once both got ``error`` in one turn."""
-    keys = ["saved-key-0000", "saved-key-0001"]
-    (home / "config.yaml").write_text(json.dumps({"custom_providers": [{"name": "gw", "base_url": "http://gateway.test/v1"}]}))
+KEYS = ["saved-key-0000", "saved-key-0001", "saved-key-0002"]
+HERE, ELSEWHERE = "http://gateway.test/v1", "http://other-gateway.test/v1"
+
+
+def _save_keys(home, provider, *rows) -> None:
+    """Save one key per row (what differs from a plain key of this gateway)."""
+    (home / "config.yaml").write_text(json.dumps({"custom_providers": [{"name": "gw", "base_url": HERE}]}))
     (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {provider: [
         {"id": key, "label": key, "auth_type": "api_key", "source": "manual", "priority": i, "access_token": key,
-         "base_url": "http://gateway.test/v1"} for i, key in enumerate(keys)]}}))
-    assert [recover(error, key) for key in keys] == [True, False]  # the second key is tried in the same turn
+         "base_url": HERE, **row} for i, (key, row) in enumerate(zip(KEYS, rows))]}}))
+
+
+def _rests(provider) -> list[int]:
+    """Seconds each saved key rests, as the next process reads it."""
     now = time.time()
     return [round((_exhausted_until(entry) or now) - now) for entry in load_pool(provider).entries()]
 
 
-def _recover_turn(error, key) -> bool:
-    agent = SimpleNamespace(_credential_pool=load_pool("custom:gw"), provider="custom", requested_provider="custom:gw",
-                            base_url="http://gateway.test/v1", model="m", api_key=key, _swap_credential=lambda entry: True)
+def _recover_turn(error, key, pool=None) -> bool:
+    agent = SimpleNamespace(_credential_pool=pool or load_pool("custom:gw"), provider="custom", requested_provider="custom:gw",
+                            base_url=HERE, model="m", api_key=key, _swap_credential=lambda entry: True)
     verdict = classify_api_error(error, provider="custom", model="m")
     return recover_with_credential_pool(
         agent, status_code=error.status_code, has_retried_429=False, classified_reason=verdict.reason,
@@ -41,7 +47,8 @@ def _recover_turn(error, key) -> bool:
 
 
 def _recover_side_task(error, key) -> bool:
-    return _recover_provider_pool("openai-api", error, failed_api_key=key, base_url="http://gateway.test/v1")
+    return _recover_provider_pool("openai-api", error, failed_api_key=key, base_url=HERE,
+                                  verdict=classify_api_error(error, provider="openai-api", model="m"))
 
 
 def _refusal(status: int, **error) -> openai.APIStatusError:
@@ -72,12 +79,31 @@ def test_a_spent_gateway_budget_is_billing_whatever_its_status(status, today, tm
     # A raised budget must work on the next message: a key rests only while another one can take over, and briefly.
     # An ordinary billing refusal keeps its long rest on every key.
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    spent = _refusal(status, message=SENTENCE, type="budget_exceeded", code=code)
+    spent = _refusal(status, message="Budget limit exceeded for this key", type="budget_exceeded", code=code)
+    unpaid = _refusal(402, message="Insufficient credits", code="402")
+    brief = pytest.approx(TRANSIENT_BACKOFF_SECONDS[0], abs=5)
     for recover, provider in ((_recover_turn, "custom:gw"), (_recover_side_task, "openai-api")):
-        assert _rests_after_each_key_is_refused(tmp_path, spent, recover, provider) == [
-            pytest.approx(TRANSIENT_BACKOFF_SECONDS[0], abs=5), 0]
-        unpaid = _refusal(402, message="Insufficient credits", code="402")
-        assert min(_rests_after_each_key_is_refused(tmp_path, unpaid, recover, provider)) > 3000
+        _save_keys(tmp_path, provider, {}, {})
+        assert [recover(spent, key) for key in KEYS[:2]] == [True, False]  # the second key is tried in the same turn
+        assert _rests(provider) == [brief, 0]
+        _save_keys(tmp_path, provider, {}, {})
+        assert [recover(unpaid, key) for key in KEYS[:2]] == [True, False]
+        assert min(_rests(provider)) > 3000
+        # "Another one can take over" means at this gateway (a key may name none) and for this model.
+        for rows, recovered, rests in (
+            ([{}, {"base_url": ELSEWHERE}], False, [0, 0]),
+            ([{"base_url": None}, {"base_url": ELSEWHERE}], False, [0, 0]),
+            ([{}, {"base_url": ELSEWHERE}, {}], True, [brief, 0, 0]),
+            ([{}, {"model_cooldowns": {"another-model": time.time() + 3000}}], True, [brief, 0]),
+        ):
+            _save_keys(tmp_path, provider, *rows)
+            assert (recover(spent, KEYS[0]), _rests(provider)) == (recovered, rests), (provider, rows)
+    # Two open chats on different keys, both spent: the second one sees that the first key already rests.
+    for first, second in ((0, 1), (1, 0)):
+        _save_keys(tmp_path, "custom:gw", {}, {})
+        chats = [load_pool("custom:gw"), load_pool("custom:gw")]
+        assert [_recover_turn(spent, KEYS[i], chat) for i, chat in zip((first, second), chats)] == [True, False]
+        assert (_rests("custom:gw")[first], _rests("custom:gw")[second]) == (brief, 0)
 
 
 class _Agent:

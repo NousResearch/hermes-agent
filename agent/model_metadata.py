@@ -23,10 +23,10 @@ from agent.model_metadata_cache import (
 )
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
-from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
+from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models, remember_local_probe
 from agent.process_transport import is_local_server as _is_local_server
-from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
-from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot, forget_local_probe_memo, local_probe_memo_key
+from agent.model_metadata_auth import local_probe_memo_key, probe_api_key, probe_headers, probe_memo_key
+from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot, forget_local_probe_memo
 
 from utils import atomic_json_write, base_url_host_matches, base_url_hostname
 
@@ -284,8 +284,7 @@ def _warn_context_length_fallback(model: str, base_url: str) -> None:
 
 # Sessions, model switches and cron jobs reject models below this (too little working memory).
 MINIMUM_CONTEXT_LENGTH = 64_000
-# In-process (kind, model, base_url, credential slot) -> (result, monotonic_ts) memo for local probes: one
-# startup resolves the same model several times (banner, /model, compressor). Never persisted (#181569).
+# In-process (kind, model, base_url, credential slot) -> (result, monotonic_ts) local-probe memo; never persisted (#181569).
 _LOCAL_CTX_PROBE_TTL_SECONDS = 30.0
 _LOCAL_CTX_PROBE_CACHE: dict[tuple, tuple] = {}
 # In-process (model, region) -> monotonic_ts memo of a FAILED Bedrock context probe. That probe pads
@@ -1411,15 +1410,14 @@ def query_ollama_supports_vision(model: str, base_url: str, api_key: object = ""
 
 
 def _memo_local_probe(cache_key: tuple, probe: Callable[[], Optional[int]]) -> Optional[int]:
-    """Short-TTL, positive-only memo of a local probe (see _LOCAL_CTX_PROBE_CACHE): a failure during
-    a startup race must not suppress the retry once the server is up, so only truthy results memoize."""
-    now = time.monotonic()
-    cached = _LOCAL_CTX_PROBE_CACHE.get(cache_key)
+    """Short-TTL, positive-only memo of a local probe (see _LOCAL_CTX_PROBE_CACHE): one startup resolves
+    the same model several times, and a failure must not suppress the retry once the server is up."""
+    now, cached = time.monotonic(), _LOCAL_CTX_PROBE_CACHE.get(cache_key)
     if cached is not None and (now - cached[1]) < _LOCAL_CTX_PROBE_TTL_SECONDS:
         return cached[0]
     result = probe()
     if result:
-        _LOCAL_CTX_PROBE_CACHE[cache_key] = (result, now)
+        remember_local_probe(cache_key, result, now)
     return result
 
 
@@ -1427,10 +1425,11 @@ def _memo_local_probe(cache_key: tuple, probe: Callable[[], Optional[int]]) -> O
 def _query_ollama_api_show(model: str, base_url: str, api_key: str = "") -> Optional[int]:
     """Provider-agnostic Ollama ``/api/show`` probe (any hostname; non-Ollama servers 404 fast).
     GGUF-first (hosted users can't set num_ctx) — the reverse of query_ollama_num_ctx(), hence the namespaced memo key."""
-    return _memo_local_probe(local_probe_memo_key("ollama_show", _strip_provider_prefix(model), base_url, api_key), lambda: _query_ollama_api_show_uncached(model, base_url, api_key=api_key))
+    effective_key = probe_api_key(api_key, base_url)  # resolved before the memo, so the slot is the sending account's
+    return _memo_local_probe(local_probe_memo_key("ollama_show", _strip_provider_prefix(model), base_url, effective_key), lambda: _query_ollama_api_show_uncached(model, base_url, api_key=effective_key))
 
 
-def _query_ollama_api_show_uncached(model: str, base_url: str, api_key: str = "") -> Optional[int]:
+def _query_ollama_api_show_uncached(model: str, base_url: str, api_key: object = "") -> Optional[int]:
     """Uncached body of ``_query_ollama_api_show`` — one POST to ``/api/show``."""
     server_url = _server_root(base_url)
     if _endpoint_blackholed(server_url):
@@ -1494,7 +1493,8 @@ def _model_name_suggests_stale_32k_underreport(model: str) -> bool:
 
 def _query_local_context_length(model: str, base_url: str, api_key: str = "") -> Optional[int]:
     """Local-server context probe, short-TTL cached (see _LOCAL_CTX_PROBE_CACHE)."""
-    return _memo_local_probe(local_probe_memo_key("local", _strip_provider_prefix(model), base_url, api_key), lambda: _query_local_context_length_uncached(model, base_url, api_key=api_key))
+    effective_key = probe_api_key(api_key, base_url)  # resolved before the memo, so the slot is the sending account's
+    return _memo_local_probe(local_probe_memo_key("local", _strip_provider_prefix(model), base_url, effective_key), lambda: _query_local_context_length_uncached(model, base_url, api_key=effective_key))
 
 
 def _positive_int(value: Any) -> Optional[int]:
@@ -1534,7 +1534,7 @@ def _openai_models_list_context(client, server_url: str, model: str) -> Optional
     return None
 
 
-def _query_local_context_length_uncached(model: str, base_url: str, api_key: str = "") -> Optional[int]:
+def _query_local_context_length_uncached(model: str, base_url: str, api_key: object = "") -> Optional[int]:
     """Query a local server for the model's context length."""
     import httpx
     model = _strip_provider_prefix(model)

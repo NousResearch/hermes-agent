@@ -140,3 +140,13 @@ def probe_memo_key(normalized: str, api_key: object) -> tuple[str, str]:
     url, slot = endpoint_memo_key(normalized, api_key)
     headers = _resolve(normalized)[1] if normalized else {}
     return (url, f"{slot}|h:{fingerprint_secret_value(repr(sorted(headers.items())))}") if headers else (url, slot)
+
+
+def local_probe_memo_key(kind: str, model: str, base_url: str, api_key: object = "") -> tuple[str, str, str, str]:
+    """In-process local-probe memo key: the probe it repeats plus the identity it authenticates as.
+
+    A local probe answers according to the credential *and* the headers configured for that endpoint,
+    so a second profile pointing at the same URL must not be served the first one's window without a
+    request. The keyless identity keeps the empty slot, shared exactly as before (#181569).
+    """
+    return kind, model, *probe_memo_key(base_url.rstrip("/"), api_key)

@@ -918,7 +918,8 @@ _CONTEXT_GATEWAY_WINDOWS = {"ctx-large": 262_144, "ctx-small": 65_536}
 @pytest.fixture()
 def context_gateway():
     """Loopback provider whose `/v1/models` list omits the window and whose model-detail endpoint
-    answers it per bearer credential — the shape that leaked one credential's window to another."""
+    answers it per route — the bearer credential, or the `X-Route` header a profile configures —
+    the shape that leaked one credential's window to another."""
     requests: list[tuple[str, str]] = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -935,8 +936,9 @@ def context_gateway():
 
         def do_GET(self):
             credential = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-            window = _CONTEXT_GATEWAY_WINDOWS.get(credential)
-            requests.append((self.path, credential))
+            route = self.headers.get("X-Route", "") or credential
+            window = _CONTEXT_GATEWAY_WINDOWS.get(route)
+            requests.append((self.path, route))
             if window is None:
                 return self._json(401, {"error": "unauthorized"})
             if self.path == "/version":  # detects as vLLM, which is what unlocks the detail probe
@@ -976,3 +978,47 @@ class TestContextWindowIsPerCredential:
 
         assert second == _CONTEXT_GATEWAY_WINDOWS[second_credential]
         assert (f"/v1/models/{CONTEXT_GATEWAY_MODEL}", second_credential) in requests
+
+
+def _save_profile(base_url: str, route: str, api_key: str = "", headers: dict | None = None) -> None:
+    """Point the active profile at the gateway, routed by its configured credential or headers."""
+    from hermes_cli.config import save_config
+
+    model_cfg: dict[str, object] = {"provider": "custom", "base_url": base_url, "api_key": api_key, "default": CONTEXT_GATEWAY_MODEL}
+    if headers:
+        model_cfg["default_headers"] = headers
+    save_config({"model": model_cfg})
+
+
+def _resolve_keyless(base_url: str) -> int:
+    """Resolve as a caller that drops the key: the profile's own credential/headers must decide."""
+    from agent.model_metadata import get_model_context_length
+
+    return get_model_context_length(CONTEXT_GATEWAY_MODEL, base_url=base_url, api_key="", provider="custom", custom_providers=[])
+
+
+class TestConfiguredProfileScopesTheProbeMemo:
+    """A caller with no explicit key is authenticated by its profile, so the probe memo must follow
+    that profile's configured credential and headers — not the bare URL (#181569)."""
+
+    @pytest.mark.parametrize("first_route,second_route", [("ctx-large", "ctx-small"), ("ctx-small", "ctx-large")])
+    def test_configured_api_key_switch_probes_the_second_profile(self, context_gateway, first_route, second_route):
+        base_url, requests = context_gateway
+        _save_profile(base_url, first_route, api_key=first_route)
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[first_route]
+
+        _save_profile(base_url, second_route, api_key=second_route)
+        requests.clear()
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[second_route]
+        assert (f"/v1/models/{CONTEXT_GATEWAY_MODEL}", second_route) in requests
+
+    @pytest.mark.parametrize("first_route,second_route", [("ctx-large", "ctx-small"), ("ctx-small", "ctx-large")])
+    def test_configured_headers_switch_probes_the_second_profile(self, context_gateway, first_route, second_route):
+        base_url, requests = context_gateway
+        _save_profile(base_url, first_route, headers={"X-Route": first_route})
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[first_route]
+
+        _save_profile(base_url, second_route, headers={"X-Route": second_route})
+        requests.clear()
+        assert _resolve_keyless(base_url) == _CONTEXT_GATEWAY_WINDOWS[second_route]
+        assert (f"/v1/models/{CONTEXT_GATEWAY_MODEL}", second_route) in requests

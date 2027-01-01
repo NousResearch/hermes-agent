@@ -41,17 +41,6 @@ def endpoint_disk_slot(memo_key: tuple[str, str]) -> Optional[str]:
     return None if slot.startswith(_MINTED) else f"{normalized} [{slot}]"
 
 
-def local_probe_memo_key(kind: str, model: str, base_url: str, api_key: object = "") -> tuple[str, str, str, str]:
-    """In-process local-probe memo key: the probe it repeats plus the credential that runs it.
-
-    A local probe answers according to the key it sends, so one credential's window must never stand
-    in for another's without a request. A keyless probe keeps the empty slot — shared, as before
-    (#181569). *model* is expected already stripped of a provider prefix.
-    """
-    url, slot = endpoint_memo_key(base_url.rstrip("/"), api_key)
-    return kind, model, url, slot
-
-
 def forget_local_probe_memo(cache: dict, model: str, base_url: str) -> None:
     """Drop every credential slot of one ``(model, URL)`` local-probe memo.
 

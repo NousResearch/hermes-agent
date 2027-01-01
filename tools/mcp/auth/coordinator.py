@@ -30,6 +30,7 @@ from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.entra import entra_refresh_retry
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
+from tools.mcp.auth.refresh import finish_refresh
 from tools.mcp.auth.request_headers import (
     _default_auth_request_user_agent, forwarding_configured_headers, stamp_configured_headers, stamp_default_user_agent,
 )
@@ -1133,7 +1134,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     raise _RefreshCompletedByPeer
                 if self._hermes_live_ttl() and self.context.is_token_valid():
                     raise _RefreshCompletedByPeer
-            return self._prepare_token_request(await super()._refresh_token())
+            request = self._prepare_token_request(await super()._refresh_token())
+            request.extensions["hermes_mcp_refresh"] = True
+            return request
         except BaseException:
             await self._hermes_release_refresh_fence()
             raise
@@ -1682,7 +1685,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         settled = _scope_names(tokens.scope) | (not_granted if asked_with == tokens.access_token else set())
         return _scope_names(needed) <= settled
 
-    async def async_auth_flow(self, request):
+    async def async_auth_flow(self, request, *, refresh_client=None):
         if self._hermes_grant_set_aside and self._hermes_token_due_soon():
             self._hermes_grant_set_aside, self._initialized = False, False
         try:
@@ -1713,6 +1716,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     # then says nothing held this flow, and every call behind its lock, without limit.
                     outgoing.extensions.setdefault("timeout", dict.fromkeys(
                         ("connect", "read", "write", "pool"), _OAUTH_REQUEST_TIMEOUT_SECONDS))
+                    if refresh_client is not None and outgoing.extensions.get("hermes_mcp_refresh"):
+                        outgoing = await finish_refresh(self, refresh_client, outgoing, inner, _OAUTH_REQUEST_TIMEOUT_SECONDS)
+                        continue
                 incoming = yield outgoing
                 if resource_lock_released:
                     await self.context.lock.acquire()

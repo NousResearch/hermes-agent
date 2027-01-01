@@ -383,6 +383,7 @@ def _report_unclean_exit(evidence: dict[str, Any], home: Optional[Path], *, defe
     gate platform startup); the record carries ``state_db_integrity: "deferred"`` and
     :func:`run_deferred_integrity_check` runs the scan post-connect.
     """
+    _invalidate_kanban_clean_markers(home)
     if defer_integrity_check:
         evidence["state_db_integrity"] = "deferred"
     else:
@@ -404,6 +405,20 @@ def _report_unclean_exit(evidence: dict[str, Any], home: Optional[Path], *, defe
         evidence.get("last_heartbeat_mem"), evidence.get("suspected_oom", False),
         evidence.get("oom_kill_seen", False), evidence.get("oom_kill_scope"),
     )
+
+
+def _invalidate_kanban_clean_markers(home: Optional[Path]) -> None:
+    """An unclean gateway death makes every cached kanban integrity result suspect."""
+    try:
+        from hermes_cli.kanban_db_connect import invalidate_clean_check_markers
+        from hermes_cli.profiles import profiles_to_serve
+
+        homes = [path for _name, path in profiles_to_serve(multiplex=True)]
+        if home is not None:
+            homes.append(_home_path(home))
+        invalidate_clean_check_markers(homes)
+    except Exception as exc:  # health: allow BLE001 -- diagnostics must not block gateway boot
+        logger.warning("could not invalidate kanban clean-check markers after unclean exit: %s", exc)
 
 
 def _report_watchdog_exit(sentinel: dict[str, Any], home: Optional[Path]) -> dict[str, Any]:

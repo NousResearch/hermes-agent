@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
+import os
 import random
 import re
 import secrets
@@ -20,6 +22,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from agent.deadline import poll_until
 from hermes_cli.kanban_db_schedule import backfill_scheduled_deadlines
+from hermes_cli.process_identity import _live_boot_id
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing
 from pathlib import Path
 from typing import Any
@@ -30,13 +33,43 @@ from typing import Optional
 # Connection helpers
 # ---------------------------------------------------------------------------
 
-_INITIALIZED_PATHS: set[str] = set()
+class _InitializedPaths(set[str]):
+    """Paths initialized in this process; evicting one also drops its clean-check marker."""
+
+    def discard(self, value: str, /) -> None:  # ty: ignore[incompatible-method-override]  # evicting a path also drops its on-disk clean-check marker
+        super().discard(value)
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            _drop_clean_check_marker(Path(value))
+
+    def clear(self) -> None:
+        items = list(self)
+        super().clear()
+        for item in items:
+            with contextlib.suppress(OSError, TypeError, ValueError):
+                _drop_clean_check_marker(Path(item))
+
+
+_INITIALIZED_PATHS: set[str] = _InitializedPaths()
 # resolved path -> (st_dev, st_ino, PRAGMA schema_version) of the file the init pass ran on. A
 # backup restored at the same path is a different file (or schema) and must be migrated again.
 _INITIALIZED_FILES: dict[str, tuple[int, int, int]] = {}
 _INIT_LOCK = threading.RLock()
 _SQLITE_HEADER = b"SQLite format 3\x00"
 DEFAULT_BUSY_TIMEOUT_MS = 120_000
+# The read-only integrity probe scans tables and indexes; the default 2 MB page
+# cache turns a large board's check into several times its on-disk size in reads.
+_PROBE_CACHE_SIZE_KIB = 65_536
+# A clean integrity check is cached beside the board for cold processes on the
+# same boot and file identity. Keep the window short enough that external
+# damage is noticed promptly; no marker is used when the boot id is unavailable.
+_CLEAN_CHECK_TTL_SECONDS = 24 * 60 * 60
+_CLEAN_CHECK_MARKER_VERSION = 1
+# The three legacy event kinds are renamed once per board on first open. An OR
+# predicate (unlike IN) lets SQLite use this partial index for those UPDATEs.
+_LEGACY_EVENT_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_events_legacy_kind ON task_events(kind) "
+    "WHERE kind = 'ready' OR kind = 'priority' OR kind = 'spawn_auto_blocked'"
+)
 
 # Cap on ``<db>.corrupt.<hash>.bak`` quarantines per board: content-addressing
 # dedupes identical bytes, but mutating corruption mints a new fingerprint each
@@ -57,6 +90,89 @@ def _resolve_busy_timeout_ms() -> int:
     long timeout lets WAL serialize writers instead of surfacing transient
     ``database is locked`` failures."""
     return _kb._env_int("HERMES_KANBAN_BUSY_TIMEOUT_MS", DEFAULT_BUSY_TIMEOUT_MS, minimum=1)
+
+
+def _clean_check_marker_path(path: Path) -> Path:
+    return path.with_name(path.name + ".clean-check.json")
+
+
+def _drop_clean_check_marker(path: Path) -> None:
+    with contextlib.suppress(OSError):
+        _clean_check_marker_path(path).unlink(missing_ok=True)
+
+
+def invalidate_clean_check_markers(homes: list[Path]) -> list[Path]:
+    """Drop cached clean probes for every board under *homes* (e.g. after an unclean exit)."""
+    candidates: set[Path] = set()
+    pinned = os.environ.get("HERMES_KANBAN_DB", "").strip()
+    if pinned:
+        candidates.add(Path(pinned).expanduser())
+    for home in homes:
+        candidates.add(home / "kanban.db")
+        boards = home / "kanban" / "boards"
+        try:
+            if boards.is_dir():
+                candidates.update(child / "kanban.db" for child in boards.iterdir() if child.is_dir())
+        except OSError as exc:
+            _kb._log.warning("could not list kanban boards under %s to invalidate clean checks: %s", boards, exc)
+    dropped: list[Path] = []
+    for path in sorted(candidates):
+        marker = _clean_check_marker_path(path)
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError as exc:
+            _kb._log.warning("could not drop kanban clean-check marker %s: %s", marker, exc)
+        else:
+            if not marker.exists():
+                dropped.append(marker)
+    return dropped
+
+
+def _write_clean_check_marker(path: Path) -> None:
+    """Record a clean probe for the same inode and boot; no-op without a boot id."""
+    boot_id = _live_boot_id()
+    if boot_id is None:
+        return
+    try:
+        st = path.stat()
+        marker = _clean_check_marker_path(path)
+        payload = {
+            "version": _CLEAN_CHECK_MARKER_VERSION,
+            "boot_id": boot_id,
+            "dev": st.st_dev,
+            "ino": st.st_ino,
+            "checked_at": time.time(),
+        }
+        tmp = marker.with_name(f"{marker.name}.tmp-{os.getpid()}-{threading.get_ident()}")
+        try:
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(tmp, marker)
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+    except OSError:
+        _kb._log.debug("kanban clean-check marker write failed for %s", path, exc_info=True)
+
+
+def _clean_check_marker_valid(path: Path) -> bool:
+    """Whether *path* has a recent clean probe for this exact file and boot."""
+    boot_id = _live_boot_id()
+    if boot_id is None:
+        return False
+    try:
+        st = path.stat()
+        marker = json.loads(_clean_check_marker_path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(marker, dict) or marker.get("version") != _CLEAN_CHECK_MARKER_VERSION:
+        return False
+    if marker.get("boot_id") != boot_id or marker.get("dev") != st.st_dev or marker.get("ino") != st.st_ino:
+        return False
+    checked_at = marker.get("checked_at")
+    if not isinstance(checked_at, (int, float)):
+        return False
+    age = time.time() - checked_at
+    return 0 <= age <= _CLEAN_CHECK_TTL_SECONDS
 
 
 def _sqlite_connect(path: Path) -> sqlite3.Connection:
@@ -432,6 +548,7 @@ def _probe_integrity(path: Path) -> list[str]:
     messages. ``OperationalError`` (locked/busy) propagates raw — not corruption."""
     probe = _sqlite_connect(path)
     try:
+        probe.execute(f"PRAGMA cache_size=-{_PROBE_CACHE_SIZE_KIB}")
         return _run_integrity_check(probe)
     finally:
         probe.close()
@@ -468,6 +585,8 @@ def _attempt_index_reindex_repair(path: Path, index_names: list[str]) -> tuple[b
     except sqlite3.Error as exc:
         return False, [f"could not reopen for REINDEX: {exc}"]
     try:
+        with contextlib.suppress(sqlite3.Error):
+            conn.execute(f"PRAGMA cache_size=-{_PROBE_CACHE_SIZE_KIB}")
         try:
             for name in index_names:
                 escaped = name.replace('"', '""')
@@ -524,11 +643,18 @@ def _guard_existing_db_is_healthy(path: Path) -> None:
         resolved = path.resolve()
     except OSError:
         return
-    if _missing_or_empty(resolved) or str(resolved) in _INITIALIZED_PATHS:
+    if _missing_or_empty(resolved):
+        _drop_clean_check_marker(resolved)
+        return
+    if str(resolved) in _INITIALIZED_PATHS or _clean_check_marker_valid(resolved):
         return
     messages, reason = _probe_for_corruption(resolved)
     if reason is None:
+        _write_clean_check_marker(resolved)
         return
+    # Any failed/malformed probe invalidates a previous clean result before
+    # another process can mistake it for fresh.
+    _drop_clean_check_marker(resolved)
     # Quarantine FIRST — both the repair and fail-closed paths preserve the
     # pre-touch bytes before anything mutates the file.
     backup = _backup_corrupt_db(resolved)
@@ -546,6 +672,7 @@ def _guard_existing_db_is_healthy(path: Path) -> None:
                 "integrity_check now clean. Pre-repair copy kept at %s.",
                 resolved, ", ".join(index_names), _backup_label(backup),
             )
+            _write_clean_check_marker(resolved)
             return
         reason = (
             f"{reason}; REINDEX auto-repair attempted but integrity_check "
@@ -583,11 +710,13 @@ def repair_db(db_path: Optional[Path] = None, *, board: Optional[str] = None) ->
     except OSError:
         resolved = path
     if _missing_or_empty(resolved):
+        _drop_clean_check_marker(resolved)
         return RepairResult(status="missing", db_path=resolved)
 
     with _cross_process_init_lock(resolved):
         messages, reason = _probe_for_corruption(resolved)
         if messages is None:
+            _drop_clean_check_marker(resolved)
             # Same quarantine the connect-time guard takes when sqlite
             # refuses to open the file at all.
             return RepairResult(
@@ -595,8 +724,10 @@ def repair_db(db_path: Optional[Path] = None, *, board: Optional[str] = None) ->
                 backup_path=_backup_corrupt_db(resolved),
             )
         if reason is None:
+            _write_clean_check_marker(resolved)
             return RepairResult(status="ok", db_path=resolved, messages=messages)
 
+        _drop_clean_check_marker(resolved)
         # Quarantine FIRST — identical policy to the connect-time guard.
         backup = _backup_corrupt_db(resolved)
         index_names = _repairable_index_names(messages)
@@ -607,6 +738,8 @@ def repair_db(db_path: Optional[Path] = None, *, board: Optional[str] = None) ->
         # to re-probe instead of trusting the stale healthy-path cache.
         with _INIT_LOCK:
             _INITIALIZED_PATHS.discard(str(resolved))
+        if repaired:
+            _write_clean_check_marker(resolved)
         return RepairResult(
             status="repaired" if repaired else "corrupt",
             db_path=resolved,
@@ -763,23 +896,32 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
     # nothing for it to protect (no schema/migration writes).
     resolved = str(path.resolve())
     if resolved in _INITIALIZED_PATHS:
-        conn, same_file = _open_configured(path, lambda c: _is_initialized_file(path, resolved, c))
-        if same_file:
-            return conn
-        # Cache says "initialized", but the file is not the one this process initialized: it was
-        # deleted, replaced (a backup restore) or migrated externally. Left alone, queries fail with
-        # "no such table: tasks" (empty re-create) or "no such table: task_runs" (an older board)
-        # for the rest of the process's life. Drop the stale entry and re-init.
-        conn.close()
-        with _INIT_LOCK:
-            # Drop the stale cache entry and fall through to the full init path, which re-runs the header
-            # and integrity probes and the schema script under the cross-process lock. See #83445.
-            _INITIALIZED_PATHS.discard(resolved)
-        _kb._log.warning(
-            "kanban DB %s changed after this process initialized it "
-            "(deleted, replaced or migrated externally); re-initializing.",
-            path,
-        )
+        # Another process may have removed or expired the clean marker after
+        # this process initialized the path. On hosts with a boot id a
+        # missing/expired marker invalidates the in-process shortcut too.
+        if _live_boot_id() is not None and not _clean_check_marker_valid(Path(resolved)):
+            with _INIT_LOCK:
+                _INITIALIZED_PATHS.discard(resolved)
+                _INITIALIZED_FILES.pop(resolved, None)
+        else:
+            conn, same_file = _open_configured(path, lambda c: _is_initialized_file(path, resolved, c))
+            if same_file:
+                return conn
+            # Cache says "initialized", but the file is not the one this process initialized: it was
+            # deleted, replaced (a backup restore) or migrated externally. Left alone, queries fail with
+            # "no such table: tasks" (empty re-create) or "no such table: task_runs" (an older board)
+            # for the rest of the process's life. Drop the stale entry and re-init.
+            conn.close()
+            with _INIT_LOCK:
+                # Drop the stale cache entry and fall through to the full init path, which re-runs the header
+                # and integrity probes and the schema script under the cross-process lock. See #83445.
+                _INITIALIZED_PATHS.discard(resolved)
+                _INITIALIZED_FILES.pop(resolved, None)
+            _kb._log.warning(
+                "kanban DB %s changed after this process initialized it "
+                "(deleted, replaced or migrated externally); re-initializing.",
+                path,
+            )
 
     with _cross_process_init_lock(path):
         # Read-only file/sidecar preflight first, so a stray read-only kanban.db
@@ -798,10 +940,13 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
             # threads can't race the ALTER TABLE pass with stale PRAGMA snapshots.
             if resolved not in _INITIALIZED_PATHS:
                 conn.executescript(_kb.SCHEMA_SQL)
+                conn.execute(_LEGACY_EVENT_INDEX_SQL)
                 _migrate_add_optional_columns(conn)
                 identity = _file_identity(path, conn)
                 if identity is not None:
                     _INITIALIZED_FILES[resolved] = identity
+                if not _clean_check_marker_valid(Path(resolved)):
+                    _write_clean_check_marker(Path(resolved))
                 _INITIALIZED_PATHS.add(resolved)
 
         conn, _ = _open_configured(path, _init_if_needed)

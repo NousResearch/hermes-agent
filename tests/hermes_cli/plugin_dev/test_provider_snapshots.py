@@ -24,7 +24,10 @@ _CHILD = textwrap.dedent("""
     home, plugin, receipt, warm, failing = sys.argv[2:]
     home, plugin, receipt = Path(home), Path(plugin), Path(receipt)
     before = get_provider_profile("live-provider") if warm == "1" else None
-    before_path = before.process_command if before else None
+    if warm == "1":
+        assert before is not None, "Initial live provider lookup failed"
+        before_path = Path(before.process_command)
+        assert before_path.is_file()
 
     report = doctor_plugin(plugin)
     assert report.ok == (failing == "0"), report.format_text()
@@ -43,8 +46,16 @@ _CHILD = textwrap.dedent("""
     path = Path(after.process_command)
     assert path.is_relative_to(home), "Normal provider snapshots must not reuse the retired Doctor home"
     assert path.is_file(), "The live provider must retain its snapshot"
-    if before_path is not None:
-        assert after.process_command == before_path, "Doctor must preserve the live provider's snapshot"
+    if warm == "1":
+        assert path == before_path, "Doctor must preserve the live provider's snapshot"
+        (home.parent / "second-provider").rename(home / "plugins" / "second-provider")
+        second = get_provider_profile("second-provider")
+        assert second is not None, "Doctor must allow new provider discovery"
+        second_path = Path(second.process_command)
+        assert second_path.is_file()
+        assert second_path != before_path
+        # Snapshots live under <root>/<module>/<plugin>/__init__.py.
+        assert second_path.parents[2] == before_path.parents[2], "Doctor must restore the live snapshot root"
     print(json.dumps({"ok": report.ok, "snapshot": str(path)}))
 """)
 
@@ -81,6 +92,8 @@ def test_doctor_scopes_provider_snapshots(
     # Install the cold case's live provider only after Doctor returns.
     live = home / "plugins" / "live-provider" if warm else tmp_path / "waiting-provider"
     _write_provider(live, "live-provider")
+    if warm:
+        _write_provider(tmp_path / "second-provider", "second-provider")
     receipt = tmp_path / "doctor-home.txt"
     plugin = tmp_path / "doctor-probe"
     _write_provider(plugin, "doctor-probe")

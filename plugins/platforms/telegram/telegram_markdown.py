@@ -67,6 +67,40 @@ class _SpanEdges:
         return i < len(self.quote_edges) and self.quote_edges[i] < end
 
 
+# An ``_`` that may open or close ``_italic_``. Narrower than CommonMark on purpose: an opener follows only
+# space, an opening bracket or quote, another mark, or full-width punctuation, so faces (``^_^``, ``>_<``)
+# and names (``/_cache_/``, ``obj._x_``) stay literal. ``\x00`` ends a stashed code span, link or URL.
+_UNDERSCORE_OPEN_RE = re.compile(r"""(?<![^\s(\[{"'“‘«*~|—–\x00：，。、；！？（「『【])_(?=[^\s_])""")
+_UNDERSCORE_CLOSE_RE = re.compile(r"(?<=[^\s_\\])_(?![\w/=@$#&%+(\[-]|\.\w)")
+
+# The ``_`` ending a name that code goes on from (``_t_(s)``): its opener is part of that name too.
+_UNDERSCORE_NAME_END_RE = re.compile(r"(?<=[^\s_\\])_(?=[/=@$#&%+(\[-]|\.\w)")
+_SPACE_RE = re.compile(r"\s")
+
+
+def _underscore_italic_to_star(text: str) -> str:
+    """Rewrite single-line ``_italic_`` as ``*italic*`` so it nests with bold like any other emphasis.
+
+    One pass, nearest opener wins. Text holding a ``*`` run other than ``**`` keeps its underscores: a
+    star added around it would pair with the one inside."""
+    parts, copied, opener = [], 0, None
+    for m in re.finditer(r"[_\n]", text):
+        pos = m.start()
+        if m.group() == "\n":
+            opener = None
+        elif opener is not None and _UNDERSCORE_CLOSE_RE.match(text, pos):
+            inner = text[opener + 1:pos]
+            if all(len(run) == 2 for run in re.findall(r"\*+", inner)):
+                parts += [text[copied:opener], "*", inner, "*"]
+                copied = pos + 1
+            opener = None
+        elif _UNDERSCORE_OPEN_RE.match(text, pos):
+            opener = pos
+        elif opener is not None and _UNDERSCORE_NAME_END_RE.match(text, pos) and not _SPACE_RE.search(text, opener, pos):
+            opener = None
+    return "".join(parts) + text[copied:]
+
+
 def _resolve_emphasis(text: str, stash, escape) -> str:
     """Resolve **bold** and *italic* delimiter runs together so nested/combined emphasis keeps its
     inner markers (***x*** → _*x*_, **a *i* b** → *a _i_ b*) instead of the bold pass swallowing
@@ -432,6 +466,8 @@ def to_markdown_v2(content: str, *, expand_tables: bool = True) -> str:
     # 4b) An expandable quote opener (**> at line start) is quote syntax, not a bold delimiter: hide its
     #     ** behind a sentinel so step 5 cannot pair it with a later ** in the quoted text.
     text = re.sub(r'(?m)^\*\*(?=>{1,3} )', _EXPANDABLE_QUOTE, text)
+    # 4c) _italic_ joins *italic* before step 5 pairs emphasis; code, links and URLs are already stashed.
+    text = _underscore_italic_to_star(text)
     # 5) Bold **text** and *italic* resolve together so nested emphasis survives; unmatched
     # markers stay literal (bullet lists rely on that); 6) Strikethrough; 7) Spoiler kept as-is.
     text = _resolve_emphasis(text, _ph, _escape_mdv2)

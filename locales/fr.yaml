@@ -998,7 +998,7 @@ gateway:
     behavior_interrupt_short: "interruption de l'exécution en cours"
     behavior_interrupt_long: "Les messages interrompront l'exécution en cours pendant que Hermes est occupé."
     status: |-
-      **Mode de saisie quand occupé : `{mode}`
+      **Mode de saisie quand occupé :** `{mode}`
       Messages pendant l'occupation : _{behavior}_
       Modifiez-le avec `/busy queue`, `/busy steer` ou `/busy interrupt`.
     unknown_mode: "Mode inconnu `{arg}`. Utilisez `/busy queue`, `/busy steer` ou `/busy interrupt`."

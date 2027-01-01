@@ -41,6 +41,51 @@ def test_bold_without_quote_keeps_its_markers(adapter):
 @pytest.mark.parametrize(
     ("markdown", "expected"),
     [
+        ("_interrupts current run_", "_interrupts current run_"),
+        ("_(session only — add `--global` to persist)_", "_\\(session only — add `--global` to persist\\)_"),
+        ("**Total** _(estimated)_.", "*Total* _\\(estimated\\)_\\."),
+        ("**bold _both_ bold**", "*bold _both_ bold*"),
+        ("_italic **both** italic_", "_italic *both* italic_"),
+        ("_uses self._client internally_", "_uses self\\.\\_client internally_"),
+        ("_a snake_case name_", "_a snake\\_case name_"),
+        ("_[docs](https://e.co/a_b)_", "_[docs](https://e.co/a_b)_"),
+    ],
+)
+def test_underscore_italic_renders(adapter, markdown, expected):
+    out = adapter.format_message(markdown)
+    assert out == expected
+    assert mdv2_error(out) is None
+
+
+@pytest.mark.parametrize("markdown", [
+    "snake_case, trailing_ and _private",
+    "__init__ and /srv/_cache_/x and obj._x_ and _t_(s)",
+    "^_^ all done ^_^",
+    "(>_<) sorry (>_<)",
+    "(•_•) hm (•_•)",
+    "_t_(s) and obj._x_",
+    "\\_escaped\\_",
+    "_two\nlines_",
+    "_5*3 = 15_",
+])
+def test_underscores_that_are_not_italic_stay_literal(adapter, markdown):
+    out = adapter.format_message(markdown)
+    assert mdv2_error(out) is None
+    assert not re.search(r"(?<!\\)_", out)
+
+
+def test_busy_status_reply_renders_in_every_language(adapter):
+    """The reply left its bold open, so Telegram showed a literal ``**`` (#178710)."""
+    from agent.i18n import SUPPORTED_LANGUAGES, t
+    for lang in SUPPORTED_LANGUAGES:
+        out = adapter.format_message(t("gateway.busy.status", lang=lang, mode="steer", behavior="now"))
+        assert mdv2_error(out) is None, lang
+        assert "\\*" not in out and "_now_" in out, (lang, out)
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
         ("API $395k vs UI $483k **88k gap**", "API \\$395k vs UI \\$483k **88k gap**"),
         ("R$ 1.000 e R$ 2.000", "R\\$ 1.000 e R\\$ 2.000"),
         ("US$ 1,200 vs US$ 900", "US\\$ 1,200 vs US\\$ 900"),

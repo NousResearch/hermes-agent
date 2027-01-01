@@ -37,10 +37,21 @@ interface InlineTextSegment {
   text: string
 }
 
-type TopSegment = FenceSegment | InlineSegment
+interface QuoteSegment {
+  kind: 'quote'
+  text: string
+}
+
+type TopSegment = FenceSegment | InlineSegment | QuoteSegment
 type InlineNode = InlineCodeSegment | InlineTextSegment
 
-const FENCE_RE = /```([^\n`]*)\n([\s\S]*?)```/g
+// Fence delimiters must own their line: a fence INSIDE a blockquote arrives
+// with a `> ` prefix, and an unanchored pattern would claim it and leak the
+// quote markers into the code.
+const FENCE_RE = /^[ \t]{0,3}```([^\n`]*)\n([\s\S]*?)^[ \t]{0,3}```[^\S\n]*(?=\n|$)/gm
+
+// A Markdown blockquote line: up to three spaces, `>`, one optional space.
+const QUOTE_LINE_RE = /^[ \t]{0,3}>[ ]?/
 
 // Greedy backtick run length so ``code with `backticks` inside`` works.
 const INLINE_CODE_RE = /(`+)([^`\n][\s\S]*?)\1/g
@@ -67,6 +78,46 @@ function inlineCodeOutsideDirectives(text: string): RegExpMatchArray[] {
   })
 }
 
+/** Group runs of blockquote-prefixed lines, then parse their unquoted contents. */
+function splitQuotes(text: string): TopSegment[] {
+  if (!text.includes('>')) {
+    return text ? [{ kind: 'inline', text }] : []
+  }
+
+  const segments: TopSegment[] = []
+  let inline: string[] = []
+  let quoted: string[] = []
+
+  const flushInline = () => {
+    if (inline.length > 0) {
+      segments.push({ kind: 'inline', text: inline.join('\n') })
+      inline = []
+    }
+  }
+
+  const flushQuote = () => {
+    if (quoted.length > 0) {
+      segments.push({ kind: 'quote', text: quoted.join('\n') })
+      quoted = []
+    }
+  }
+
+  for (const line of text.split('\n')) {
+    if (QUOTE_LINE_RE.test(line)) {
+      flushInline()
+      quoted.push(line.replace(QUOTE_LINE_RE, ''))
+    } else {
+      flushQuote()
+      inline.push(line)
+    }
+  }
+
+  flushQuote()
+  flushInline()
+
+  return segments
+}
+
 function splitFences(text: string): TopSegment[] {
   const segments: TopSegment[] = []
   let cursor = 0
@@ -75,7 +126,7 @@ function splitFences(text: string): TopSegment[] {
     const start = match.index ?? 0
 
     if (start > cursor) {
-      segments.push({ kind: 'inline', text: text.slice(cursor, start) })
+      segments.push(...splitQuotes(text.slice(cursor, start)))
     }
 
     segments.push({
@@ -87,7 +138,7 @@ function splitFences(text: string): TopSegment[] {
   }
 
   if (cursor < text.length) {
-    segments.push({ kind: 'inline', text: text.slice(cursor) })
+    segments.push(...splitQuotes(text.slice(cursor)))
   }
 
   return segments
@@ -153,6 +204,23 @@ export function renderUserMessageText({
                 {segment.code}
               </code>
             </pre>
+          )
+        }
+
+        if (segment.kind === 'quote') {
+          const inner = renderUserMessageText({ className, separateMedia, text: segment.text })
+
+          media.push(<Fragment key={`quote-media-${segmentIndex}`}>{inner.media}</Fragment>)
+
+          return (
+            <blockquote
+              className="my-1.5 border-s-2 border-(--ui-stroke-tertiary) ps-2.5 italic text-muted-foreground/85"
+              data-slot="aui_user-quote"
+              dir="auto"
+              key={`quote-${segmentIndex}`}
+            >
+              {inner.body}
+            </blockquote>
           )
         }
 

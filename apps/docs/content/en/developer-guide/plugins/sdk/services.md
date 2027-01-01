@@ -856,7 +856,9 @@ The pooled logins of *provider*, an OAuth or external-process provider this pack
 
 Any enabled plugin may use it, however it was installed. Any provider of someone else raises
 `PermissionError`, and so does a name that another loaded plugin, Hermes or an endpoint in
-`config.yaml` also uses. Logins another package saved through this handle are not listed.
+`config.yaml` also uses. Logins another package saved through this handle are not listed. An inherited
+login saved any other way is listed only for a package that is bundled or an official or verified
+catalog install at the reviewed pin.
 
 `subject_extra_keys` names the fields where logins this plugin saved without `add` keep their account
 ID, as in `OAuthPKCEConfig`. `add` then finds and replaces those too. Naming a token field raises

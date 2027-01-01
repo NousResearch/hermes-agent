@@ -5,7 +5,8 @@ default profile is listed and never changed: the default profile owns it, and sa
 stores rotating one grant.
 
 Each row saved here names its package, so a later package that takes over the provider's name does not see it. A row
-saved by other means names none: only the profile that holds it lists it.
+saved by other means, or before rows named one, names none: the profile that holds it lists it, and a profile that
+inherits it does so only for a bundled or reviewed package.
 """
 
 import logging
@@ -37,21 +38,25 @@ _PACKAGE = "published_by"
 
 
 class OwnedLoginPool:
-    """The rows *package* has for an OAuth provider. *subject_extra_keys* also name the account on rows saved
-    before ``add``."""
+    """The rows *package* has for an OAuth provider. *reviewed* tells whether its install may also read inherited
+    rows that name no package. *subject_extra_keys* also name the account on rows saved before ``add``."""
 
     default_kind = "loopback_pkce"
 
-    def __init__(self, provider: str, package: str, subject_extra_keys: tuple[str, ...] = ()) -> None:
+    def __init__(self, provider: str, package: str, reviewed: Callable[[], bool],
+                 subject_extra_keys: tuple[str, ...] = ()) -> None:
         if secret := [key for key in subject_extra_keys if _is_secret_payload_key(key)]:
             raise ValueError(f"{', '.join(secret)} may hold a token, not an account ID")
         self.provider = provider
         self._package = package
+        self._reviewed = reviewed
         self._subject_keys = tuple(dict.fromkeys((_SUBJECT, *subject_extra_keys)))
 
     def _owns(self, pool: CredentialPool, entry: PooledCredential) -> bool:
         package = entry.extra.get(_PACKAGE)
-        return package == self._package if package else entry.id not in pool.inherited_ids()
+        if package:
+            return package == self._package
+        return entry.id not in pool.inherited_ids() or self._reviewed()
 
     def _rows(self, pool: CredentialPool) -> list[PooledCredential]:
         return [entry for entry in pool.entries() if self._owns(pool, entry)]

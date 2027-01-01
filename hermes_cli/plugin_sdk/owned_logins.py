@@ -1,8 +1,8 @@
 """Which model package may use a provider's pooled logins: the only one that published it, however it was installed.
 
 Decided in the Hermes process on every operation, for the profile the call serves, so neither a plugin host
-nor a handle kept across profiles or an update can widen it. The default profile's login folder is not the
-package's own: that also needs a bundled or reviewed install.
+nor a handle kept across profiles or an update can widen it. What belongs to the default profile also needs a
+bundled or reviewed install: its login folder, and an inherited login that does not name the package that saved it.
 """
 
 import dataclasses
@@ -42,6 +42,13 @@ class ModelPackage:
         if problem := login_backend_provenance_error(installed, rule=INHERITED_LOGIN_DIR_RULE):
             raise PermissionError(problem)
 
+    def _reviewed(self) -> bool:
+        try:
+            self.require_reviewed()
+        except PermissionError:
+            return False
+        return True
+
     def _folder(self) -> str:
         """The installed folder, recorded on each login saved. The manifest's ``name`` may be another package's."""
         name = self.directory.name
@@ -78,9 +85,9 @@ class ModelPackage:
         options = dict(arguments)
         subject_keys = tuple(cast("Iterable[str]", options.pop("subject_extra_keys", ())))
         if auth_type == "external_process":
-            pool: OwnedLoginPool = ExternalLoginPool(provider, self._folder(), subject_keys)
+            pool: OwnedLoginPool = ExternalLoginPool(provider, self._folder(), self._reviewed, subject_keys)
         elif auth_type.startswith("oauth"):
-            pool = OwnedLoginPool(provider, self._folder(), subject_keys)
+            pool = OwnedLoginPool(provider, self._folder(), self._reviewed, subject_keys)
         else:
             raise ValueError(f"{provider!r} has no account logins: its auth_type is {auth_type!r}")
         run = pool.operations().get(operation)

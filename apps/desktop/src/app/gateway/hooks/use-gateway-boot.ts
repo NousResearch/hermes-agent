@@ -192,14 +192,27 @@ export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'c
   return connection.mode === 'local' ? 'local' : null
 }
 
-/** The route a reconnect dial serves: the socket applyActive() put in front. A
- *  primary socket object outlives a Settings → Gateway switch (softSwitch reuses
- *  the client), so its generation — not its identity — fences that swap; every
- *  other socket is its own identity, and a generation never equals one. */
-function servingGatewayRoute(primary: HermesGateway | null): unknown {
-  const serving = $gateway.get()
+/** Registers the reconnect handler with the route a dial serves: the socket
+ *  applyActive() put in front. A primary socket object outlives a Settings →
+ *  Gateway switch (softSwitch reuses it), so the generation — not the object —
+ *  fences that swap. A secondary is fenced per visit: leaving the foreground
+ *  cancels its recovery, so returning to the same client must not join it. */
+function registerServingReconnect(
+  primary: HermesGateway,
+  reconnect: (options?: GatewayReconnectOptions) => Promise<void>
+): () => void {
+  let secondaryVisit = Symbol()
+  const stop = $gateway.listen(() => {
+    secondaryVisit = Symbol()
+  })
+  const unregister = registerGatewayReconnect(reconnect, () =>
+    $gateway.get() === primary ? $primaryGatewayGeneration.get() : secondaryVisit
+  )
 
-  return serving === primary ? $primaryGatewayGeneration.get() : serving
+  return () => {
+    stop()
+    unregister()
+  }
 }
 
 // A freshly spawned backend can block its event loop for 15-30s while it
@@ -1464,9 +1477,7 @@ export function useGatewayBoot({
         'manual'
       )
     }
-    // The serving socket, not the epoch: the epoch moves before the socket does,
-    // and a re-selection moves it without moving the socket.
-    const offGatewayReconnect = registerGatewayReconnect(reconnectActive, () => servingGatewayRoute(gateway))
+    const offGatewayReconnect = registerServingReconnect(gateway, reconnectActive)
 
     const primaryEdit = createPrimaryEditRedial({
       canRedial: () => bootCompleted && isActivePrimary() && !$gatewaySwitching.get(),

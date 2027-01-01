@@ -17,11 +17,8 @@ export async function redialActiveSecondaryRoute(options: {
   const { forceRevalidate, isCancelled, revalidate } = options
 
   if (forceRevalidate) {
-    // The socket this revalidation is for. Only applyActive() can move it, and
-    // watching that is not the same as watching the activation epoch: re-picking
-    // the secondary already serving bumps the epoch without moving the socket,
-    // and a switch away and back leaves the epoch advanced but restores the same
-    // socket — this route is the one serving either way, so it still gets redialed.
+    // Re-picking the serving secondary does not cancel recovery. Switching away
+    // does, even if the same client is back before revalidation finishes.
     const serving = $gateway.get()
     let moved = false
     const stop = $gateway.listen(active => {

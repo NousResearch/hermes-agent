@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HermesGateway } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $desktopBoot } from '@/store/boot'
-import { activeGateway, closeSecondaryGateways, ensureGatewayForAgent } from '@/store/gateway'
+import { activeGateway, closeSecondaryGateways, ensureGatewayForAgent, ensureGatewayForProfile } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { endGatewaySwitch } from '@/store/gateway-switch'
 import { clearNotifications } from '@/store/notifications'
@@ -1008,6 +1008,60 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(redialed).not.toBe(coderSocket)
     expect(redialed.url).toBe(secondaryConn.wsUrl)
     expect(redialed.readyState).toBe(FakeWebSocket.OPEN)
+  })
+
+  it.each([false, true])('isolates a returned secondary from its old recovery (retry: %s)', async retry => {
+    const desktop = fakeDesktop()
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+
+    const coderSockets = () => FakeWebSocket.instances.filter(socket => socket.url === secondaryConn.wsUrl)
+    const selectCoder = async () => {
+      await act(async () => {
+        const selected = ensureGatewayForAgent(secondaryConn.connectionId, secondaryConn.profile)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(await selected).toBe(true)
+      })
+    }
+
+    await selectCoder()
+    expect(coderSockets()).toHaveLength(1)
+
+    const revalidated = deferred<{ ok: boolean; rebuilt: boolean }>()
+    desktop.revalidateConnection.mockReturnValueOnce(revalidated.promise)
+
+    let interrupted!: Promise<void>
+    await act(async () => {
+      interrupted = reconnectGateway({ forceRevalidate: true })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // Leaving the secondary cancels the recovery it started, even though its
+    // client is retained and comes back unchanged.
+    await act(async () => {
+      await ensureGatewayForProfile('default')
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await selectCoder()
+
+    let retried: Promise<void> = Promise.resolve()
+    if (retry) {
+      await act(async () => {
+        retried = reconnectGateway({ forceRevalidate: true })
+        await vi.advanceTimersByTimeAsync(0)
+      })
+    }
+
+    await act(async () => {
+      revalidated.resolve({ ok: true, rebuilt: true })
+      await vi.advanceTimersByTimeAsync(0)
+      await interrupted
+      await retried
+    })
+
+    expect(coderSockets()).toHaveLength(retry ? 2 : 1)
+    expect(coderSockets().at(-1)?.readyState).toBe(FakeWebSocket.OPEN)
   })
 
   it('keeps manual reconnect refreshes inside the active-route guard when the user switched routes', async () => {

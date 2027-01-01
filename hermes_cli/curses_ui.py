@@ -211,21 +211,41 @@ def _is_boundary(target: str, index: int) -> bool:
     """Mirrors ``isBoundary`` in the TS scorer: start, after a separator, or lower->Upper."""
     if index == 0:
         return True
+    if index < 0 or index >= len(target):
+        return False
     prev, cur = target[index - 1], target[index]
     return prev in _WORD_BOUNDARY or (
         prev == prev.lower() and cur != cur.lower() and cur == cur.upper())
 
 
-def _score_positions(orig: str, lower: str, token: str, positions: list[int]) -> float:
+def _lower_to_orig_indices(orig: str, lower: str) -> list[int] | None:
+    """Map indices in ``lower`` back to ``orig`` when case-lowering changes string length."""
+    if len(orig) == len(lower):
+        return None
+    mapping: list[int] = []
+    for orig_idx, ch in enumerate(orig):
+        mapping.extend((orig_idx,) * len(ch.lower()))
+    return mapping if len(mapping) == len(lower) else None
+
+
+def _score_positions(
+    orig: str,
+    lower: str,
+    token: str,
+    positions: list[int],
+    orig_indices: list[int] | None = None,
+) -> float:
     """Score one alignment of ``token`` in ``lower`` (mirrors ``scorePositions`` in ``fuzzy.ts``)."""
     score, prev = 0.0, -1
+    boundary_target = orig if orig_indices is not None or len(orig) == len(lower) else lower
     for idx in positions:
         score += 1
         if prev >= 0 and idx == prev + 1:
             score += 5
         elif prev >= 0:
             score -= min(idx - prev - 1, 3)
-        if _is_boundary(orig, idx):
+        boundary_idx = orig_indices[idx] if orig_indices is not None else idx
+        if _is_boundary(boundary_target, boundary_idx):
             score += 3
         if idx == 0:
             score += 5
@@ -255,7 +275,8 @@ def _token_score(orig: str, lower: str, token: str) -> float | None:
     positions = _align_from(lower, token, 0)
     if positions is None:
         return None
-    best = _score_positions(orig, lower, token, positions)
+    orig_indices = _lower_to_orig_indices(orig, lower)
+    best = _score_positions(orig, lower, token, positions, orig_indices)
     # The greedy alignment can scatter the token over an earlier, unrelated part of the label (``opus55``
     # via ``anthropic``/``claude`` in ``anthropic/claude-opus-5.5``). Also align from every occurrence of
     # its leading run of letters or digits (``opus``), else of the whole token, and keep the best.
@@ -263,7 +284,7 @@ def _token_score(orig: str, lower: str, token: str) -> float | None:
     anchor = lead.group() if lead else token
     start = lower.find(anchor)
     while start >= 0 and (positions := _align_from(lower, token, start)):
-        best = max(best, _score_positions(orig, lower, token, positions))
+        best = max(best, _score_positions(orig, lower, token, positions, orig_indices))
         start = lower.find(anchor, start + 1)
     return best
 

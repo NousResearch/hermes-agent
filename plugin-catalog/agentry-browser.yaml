@@ -1,6 +1,6 @@
 name: agentry-browser
 repo: https://github.com/OrHershko/agentry-browser
-sha: 2f06810703f7ed0f29364d82e9885cc04cb89b64
+sha: 71c2e1d0eb021f282f39ee727e42aeda4fd0a133
 description: >-
   A live card of the agent's browser in the Agentry iPhone app: watch it browse, take over
   on your phone, hand back. Needs Node.js 22.13+, Tailscale and the free Agentry app.
@@ -13,9 +13,9 @@ requires_hermes: ">=0.21.0"
 docs_url: https://github.com/OrHershko/agentry-browser#readme
 version: "0.1.0"
 screenshots:
-  - https://raw.githubusercontent.com/OrHershko/agentry-browser/2f06810703f7ed0f29364d82e9885cc04cb89b64/assets/app-browser.jpg
-  - https://raw.githubusercontent.com/OrHershko/agentry-browser/2f06810703f7ed0f29364d82e9885cc04cb89b64/assets/app-approval.jpg
-  - https://raw.githubusercontent.com/OrHershko/agentry-browser/2f06810703f7ed0f29364d82e9885cc04cb89b64/assets/app-live.jpg
+  - https://raw.githubusercontent.com/OrHershko/agentry-browser/71c2e1d0eb021f282f39ee727e42aeda4fd0a133/assets/app-browser.jpg
+  - https://raw.githubusercontent.com/OrHershko/agentry-browser/71c2e1d0eb021f282f39ee727e42aeda4fd0a133/assets/app-approval.jpg
+  - https://raw.githubusercontent.com/OrHershko/agentry-browser/71c2e1d0eb021f282f39ee727e42aeda4fd0a133/assets/app-live.jpg
 platforms: [windows, linux]
 capabilities:
   provides_tools: [agentry_browser]

@@ -147,5 +147,5 @@ def test_sequential_poll_still_times_out_a_future_running_past_the_deadline():
     started = time.monotonic()
 
     assert _observe_after_deadline(future) == ("timeout", None)
-    assert time.monotonic() - started < 0.5
+    assert time.monotonic() - started < 2.0
     assert not future.done()

@@ -11,9 +11,34 @@ target a different attribute (e.g. `regex_pattern`, `sql_query`, `code_block`).
 from __future__ import annotations
 
 import argparse
+import io
 import pickle
 import sys
 from pathlib import Path
+
+
+class _DriverObject:
+    """Holds the attributes of an object whose class was defined in the driver script."""
+
+    def __setstate__(self, state: dict) -> None:
+        # Pydantic models keep their fields one level down, under "__dict__".
+        self.__dict__.update(state.get("__dict__", state))
+
+
+class _SnapshotUnpickler(pickle.Unpickler):  # noqa: S301 -- inner pickle of the same user-produced snapshot
+    """Opens snapshots written by a driver that was run directly.
+
+    Pickle records that driver's classes under `__main__`, which is normally this
+    script by the time the snapshot is read, so they cannot be found by name.
+    """
+
+    def find_class(self, module: str, name: str) -> object:
+        try:
+            return super().find_class(module, name)
+        except AttributeError:
+            if module != "__main__":
+                raise
+            return _DriverObject
 
 
 def main() -> int:
@@ -54,12 +79,12 @@ def main() -> int:
     )
 
     # The outer pickle wraps a dict; the inner pickle contains the actual organism
-    # objects, which must be importable under their original dotted path. If you
-    # ran a custom driver, make sure its module is on sys.path before calling this.
+    # objects. Classes from an imported module must be importable under their original
+    # dotted path, so make sure that module is on sys.path before calling this.
     outer = pickle.loads(args.snapshot.read_bytes())  # noqa: S301 -- darwinian-evolver snapshots are pickles by format; this reads the user's own run output
     if not isinstance(outer, dict) or "population_snapshot" not in outer:
         sys.exit("not a darwinian-evolver snapshot (no population_snapshot key)")
-    inner = pickle.loads(outer["population_snapshot"])  # noqa: S301 -- inner pickle of the same user-produced snapshot
+    inner = _SnapshotUnpickler(io.BytesIO(outer["population_snapshot"])).load()
     pairs = inner["organisms"]  # list of (Organism, EvaluationResult)
 
     print(f"# organisms: {len(pairs)}\n")

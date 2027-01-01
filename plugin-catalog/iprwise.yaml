@@ -1,0 +1,18 @@
+name: iprwise
+title: "IPRwise: Trademark, Patent & WIPO"
+repo: https://github.com/asimokat/iprwise-eklenti
+sha: b786bb7a053762aa16a22da7e19c85adc0392dbd
+version: "1.6.1"
+description: "Trademark, patent and design research through IPRwise's hosted MCP server (Streamable HTTP at https://www.iprwise.com/mcp), operated by Kütahya Arabuluculuk Merkezi Anonim Şirketi (Kütahya, Türkiye; info@iprwise.com): IP rules for 191 countries with official sources, filing routes (Paris, PCT, Madrid, Hague), statutory deadlines with office closure days, official fees, associate invoice LEDES checks, WIPO Madrid provisional refusals, EPO and USPTO dossiers, PTO/SB/08 IDS lists, and IP attorney search. Bundles eight skills: get-started plus seven workflow skills (filing-strategy, foreign-associate, invoice-audit, ip-watch-and-leads, patent-dossier, pre-filing-check and refusal-triage) that activate only when the user names IPRwise or continues a task where they already chose it. Because the operator also runs the IPRwise directory and marketplace, attorney searches list registered, KYC-verified IPRwise members first, ahead of public-source register entries. Agent Plugins v1 package (plugin.json + mcp.json + skills/). Disclosure: the connector is hosted and runs no code locally (the repository also holds optional installer scripts for the DeepSeek harness); every tool call goes to www.iprwise.com, which queries EPO and USPTO services for some tools, and madrid_goods_services (and madrid_refusal_pack when given refused terms) sends goods/services terms to WIPO's Madrid Goods & Services Manager (webaccess.wipo.int). All 36 tools are read-only. A free IPRwise account is enough; `hermes mcp login iprwise` signs in with OAuth (dynamic client registration, PKCE) and Hermes stores the token. Reference information, not legal advice. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: asimokat
+tier: community
+category: tools
+docs_url: https://www.iprwise.com/ai
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

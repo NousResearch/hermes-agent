@@ -863,7 +863,7 @@ export default {
           // fresh working context, SAME conversation) and say so. Only
           // guards the canonical chat: Sessions-mode scratchpads on the
           // same profile keep full /new freedom.
-          const slashNew = /^\/(new|reset)\s*$/.exec(text.trim())
+          const slashNew = /^\/(new|reset|clear)\s*$/.exec(text.trim())
 
           if (slashNew) {
             const activeBot = $selectedBot.get()

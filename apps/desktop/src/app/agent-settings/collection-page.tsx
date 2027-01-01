@@ -5,12 +5,7 @@ import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { SearchField } from '@/components/ui/search-field'
 import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
@@ -167,7 +162,8 @@ export function SwitchCollection({
   const appItems = appWide?.items ?? []
   const long = items.length + appItems.length > 8
   // One switch column down the page: rows without the ⋯ menu keep its place once any row has it.
-  const menuColumn = (onRemove && items.some(item => item.removable)) || (appWide?.onRemove && appItems.some(item => item.removable))
+  const menuColumn =
+    (onRemove && items.some(item => item.removable)) || (appWide?.onRemove && appItems.some(item => item.removable))
   const needle = search.trim().toLocaleLowerCase()
   const matches = (item: CollectionItem) =>
     `${item.name}\n${item.description ?? ''}`.toLocaleLowerCase().includes(needle)
@@ -557,9 +553,7 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
             return
           }
 
-          const changed = (tools.data ?? []).filter(
-            toolset => toolset.configured && toolset.enabled !== enabled
-          )
+          const changed = (tools.data ?? []).filter(toolset => toolset.configured && toolset.enabled !== enabled)
 
           if (!changed.length) {
             return
@@ -594,7 +588,11 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         searchPlaceholder={copy.searchPlaceholder(items.length, copy.actions.toLocaleLowerCase())}
       />
       {/* The context engine is a choice, not an action switch: point to where it is picked. */}
-      <button className="agent-sheet-more" onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))} type="button">
+      <button
+        className="agent-sheet-more"
+        onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))}
+        type="button"
+      >
         {copy.contextEngineLink}
         <Codicon aria-hidden name="chevron-right" />
       </button>
@@ -610,7 +608,12 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         <Sheet onOpenChange={open => !open && setSetupName(null)} open>
           <SheetContent className="agent-sheet" data-page-surface="" showCloseButton={false}>
             <div className="agent-sheet-toprow">
-              <SheetCloseButton aria-label={t.common.close} asDialogClose className="agent-sheet-close" srLabel={t.common.close} />
+              <SheetCloseButton
+                aria-label={t.common.close}
+                asDialogClose
+                className="agent-sheet-close"
+                srLabel={t.common.close}
+              />
             </div>
             <header className="agent-sheet-header">
               <SheetTitle className="agent-sheet-title">{toolsetDisplayLabel(setup)}</SheetTitle>
@@ -738,13 +741,7 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
     // A unified package's desktop half goes with its agent half; its folder grants follow.
     const desktop = desktopHalfOf(row)
 
-    return runAgentPluginUninstall(
-      request,
-      row,
-      desktop,
-      { owner, scope: owner.profile, scopeLabel: agentLabel },
-      p
-    )
+    return runAgentPluginUninstall(request, row, desktop, { owner, scope: owner.profile, scopeLabel: agentLabel }, p)
   }
 
   function removeDesktop(item: CollectionItem) {
@@ -789,7 +786,11 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
           notify({
             action: {
               label: copy.undo,
-              onClick: () => void setMany(changed.filter(item => items.some(row => row.id === item.id)), !enabled)
+              onClick: () =>
+                void setMany(
+                  changed.filter(item => items.some(row => row.id === item.id)),
+                  !enabled
+                )
             },
             kind: 'success',
             message: copy.bulkDone(changed.length, enabled),
@@ -871,7 +872,11 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
           ))}
         </PageCard>
       </PageSection>
-      <button className="agent-sheet-more" onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))} type="button">
+      <button
+        className="agent-sheet-more"
+        onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))}
+        type="button"
+      >
         {copy.moreSettings}
         <Codicon aria-hidden name="chevron-right" />
       </button>

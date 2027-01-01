@@ -7,9 +7,9 @@ import { noteAgentTouch, noteTabOpened, noteUserOpen, noteUserTouch, userTouched
 import { watchVisitedPages } from './preview-visits'
 
 const urls = () =>
-  (JSON.parse(localStorage.getItem('hermes.desktop.browserRecents.work') ?? '[]') as { title: string; url: string }[]).map(
-    page => `${page.url} ${page.title}`.trim()
-  )
+  (
+    JSON.parse(localStorage.getItem('hermes.desktop.browserRecents.work') ?? '[]') as { title: string; url: string }[]
+  ).map(page => `${page.url} ${page.title}`.trim())
 
 const guest = (type: string, detail: object) => Object.assign(new Event(type), detail)
 

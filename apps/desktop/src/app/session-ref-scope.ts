@@ -63,7 +63,8 @@ function inTime<T>(answer: Promise<T>): Promise<T | undefined> {
   ])
 }
 
-const NO_CHAT = /\b404\b.*(session not found|profile '[^']*' does not exist)|\b503\b.*session store is not initialized/is
+const NO_CHAT =
+  /\b404\b.*(session not found|profile '[^']*' does not exist)|\b503\b.*session store is not initialized/is
 
 // The app itself refuses a dial to a missing agent, without a status.
 const NO_AGENT =

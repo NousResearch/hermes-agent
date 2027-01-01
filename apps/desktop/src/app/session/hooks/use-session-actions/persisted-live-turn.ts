@@ -20,11 +20,7 @@ import { appendLiveSessionProjection, reconcileDurableHistory } from './utils'
 const rowId = (row: SessionMessage) => row.row_id ?? row.id
 const userText = (text: string) => textWithoutReferenceLines(text).trim()
 const hasTools = (row: SessionMessage) => Array.isArray(row.tool_calls) && row.tool_calls.length > 0
-const isCorrectionContinuation = (
-  rows: SessionMessage[],
-  index: number,
-  corrections: string[]
-): boolean => {
+const isCorrectionContinuation = (rows: SessionMessage[], index: number, corrections: string[]): boolean => {
   const next = rows[index + 1]
   if (next?.role !== 'user' || !corrections.length) {
     return false
@@ -67,11 +63,7 @@ function assistantRowContent(
   return row.content
 }
 
-function assistantRowIsDisplayed(
-  row: SessionMessage,
-  turnMessages: ChatMessage[],
-  rendered: string
-): boolean {
+function assistantRowIsDisplayed(row: SessionMessage, turnMessages: ChatMessage[], rendered: string): boolean {
   const id = rowId(row)
 
   return (
@@ -100,16 +92,13 @@ function findLocalTurnStart(previous: ChatMessage[], turn: PersistedTurn): numbe
       .slice(index + 1)
       .some(row => row.parts.some(part => part.type === 'tool-call' && tools.has(part.toolCallId)))
   const samePromptText = (message: ChatMessage) =>
-    message.role === turn.prompt.role &&
-    userText(chatMessageText(message)) === userText(chatMessageText(turn.prompt))
+    message.role === turn.prompt.role && userText(chatMessageText(message)) === userText(chatMessageText(turn.prompt))
 
   if (turn.prompt.role === 'system') {
     // A live notice carries its turn uid instead of a stored row id.
     localStart = previous.findLastIndex(
       message =>
-        message.role === 'system' &&
-        Boolean(turn.prompt.messageUid) &&
-        message.messageUid === turn.prompt.messageUid
+        message.role === 'system' && Boolean(turn.prompt.messageUid) && message.messageUid === turn.prompt.messageUid
     )
     if (localStart < 0) {
       localStart = previous.findLastIndex(
@@ -135,9 +124,7 @@ function candidateTurn(
   const promptRow = rows[start]
   const promptId = rowId(promptRow)
   const promptRole = isNoticeRow(promptRow) ? 'system' : 'user'
-  const displayStart = messages.findIndex(
-    message => message.role === promptRole && message.rowId === promptId
-  )
+  const displayStart = messages.findIndex(message => message.role === promptRole && message.rowId === promptId)
 
   if (promptId === undefined || displayStart < 0) {
     return null
@@ -152,9 +139,8 @@ function candidateTurn(
       const id = rowId(row)
       // REST keeps the provider envelope in content. Compare the actual
       // displayed occurrence, just as we do for the cached correction below.
-      const steer = id === undefined
-        ? undefined
-        : turnMessages.find(message => message.role === 'user' && message.rowId === id)
+      const steer =
+        id === undefined ? undefined : turnMessages.find(message => message.role === 'user' && message.rowId === id)
       if (!steer || userText(chatMessageText(steer)) !== userText(corrections[intervals.length - 1] ?? '')) {
         return null
       }
@@ -391,7 +377,10 @@ function reconcileTruncatedTurn(
   // Without local bubbles the projection keeps its own order of replies and corrections.
   const tail = local.length
     ? [
-        ...mergeLiveAssistantRun(projected.filter(message => message.role === 'assistant'), local),
+        ...mergeLiveAssistantRun(
+          projected.filter(message => message.role === 'assistant'),
+          local
+        ),
         ...projected.filter(message => message.role !== 'assistant')
       ]
     : projected
@@ -426,7 +415,9 @@ export function reconcilePersistedLiveTurn(
     }
     // _apply_active_turn_redirect writes an empty checkpoint and an untagged
     // correction. Never cross a possible new opening prompt on that evidence.
-    const plainRedirect = row.content === '' && next.display_kind == null &&
+    const plainRedirect =
+      row.content === '' &&
+      next.display_kind == null &&
       userText(String(next.content ?? '')) !== userText(inflight.user ?? '')
     return next.display_kind !== 'steer' && !plainRedirect
   })

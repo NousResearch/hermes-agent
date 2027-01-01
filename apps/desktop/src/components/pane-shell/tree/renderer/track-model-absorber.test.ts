@@ -32,7 +32,11 @@ describe('allFixedAbsorberIndex', () => {
 })
 
 describe('fixedTrackSize', () => {
-  const sizes: Record<string, object> = { workspace: { placement: 'main' }, terminal: { width: '380px' }, files: { width: '380px' } }
+  const sizes: Record<string, object> = {
+    workspace: { placement: 'main' },
+    terminal: { width: '380px' },
+    files: { width: '380px' }
+  }
 
   const ctx: TrackContext = {
     overrides: {},

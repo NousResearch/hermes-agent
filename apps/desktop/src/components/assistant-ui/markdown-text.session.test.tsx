@@ -59,10 +59,7 @@ describe('MarkdownTextContent session refs', () => {
 
   it('isolates a leading session link so it cannot override the prose direction', async () => {
     const { container } = render(
-      <MarkdownTextContent
-        isRunning={false}
-        text="[Branch plan](#session/work%2F20260101_abc123) שלום עולם"
-      />
+      <MarkdownTextContent isRunning={false} text="[Branch plan](#session/work%2F20260101_abc123) שלום עולם" />
     )
 
     const link = await screen.findByTitle('work/20260101_abc123')

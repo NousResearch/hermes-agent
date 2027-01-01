@@ -604,12 +604,24 @@ export async function revalidateSuspectPooledRemoteBackends<TConnection extends 
  * redial, which would otherwise pick up the connection still being closed and fail with "SSH connection is closed".
  */
 export async function evictDeadSshConnectionsAfterResume<
-  TState extends { ownershipId?: null | string; ssh?: { isAlive: (opts?: { verifyMux?: boolean }) => Promise<boolean> } },
+  TState extends {
+    ownershipId?: null | string
+    ssh?: { isAlive: (opts?: { verifyMux?: boolean }) => Promise<boolean> }
+  },
   TPrimary extends RemoteConnectionDescriptor & { remoteIdentity?: null | string; remoteKind?: null | string }
 >({
-  bootstraps, connections, currentConnection, currentPrimaryPromise, discard, log, resetPrimary
+  bootstraps,
+  connections,
+  currentConnection,
+  currentPrimaryPromise,
+  discard,
+  log,
+  resetPrimary
 }: {
-  bootstraps: { cancelAndWait: (scope: string, work: () => Promise<void>) => Promise<void>; pending: { has: (scope: string) => boolean } }
+  bootstraps: {
+    cancelAndWait: (scope: string, work: () => Promise<void>) => Promise<void>
+    pending: { has: (scope: string) => boolean }
+  }
   connections: Iterable<[string, TState]>
   currentConnection: (scope: string) => TState | undefined
   currentPrimaryPromise: () => null | Promise<TPrimary>
@@ -622,34 +634,42 @@ export async function evictDeadSshConnectionsAfterResume<
   const primaryPromise = currentPrimaryPromise()
 
   await Promise.all(
-    [...connections].filter(([scope, state]) => Boolean(state?.ssh) && !bootstraps.pending.has(scope)).map(async ([scope, state]) => {
-      if (
-        (await state.ssh!.isAlive({ verifyMux: true }).catch(() => false)) ||
-        currentConnection(scope) !== state ||
-        bootstraps.pending.has(scope)
-      ) {
-        return
-      }
-      log(`[ssh] cached control master for "${scope || 'primary'}" failed post-resume verification; evicting stale transport.`)
-      try {
-        await bootstraps.cancelAndWait(scope, () => discard(scope, state))
-      } catch (error) {
-        log(`[ssh] could not discard stale transport for "${scope || 'primary'}" after resume (${error instanceof Error ? error.message : String(error)}).`)
-        return
-      }
-      evicted.push(scope)
-      if (state.ownershipId) {
-        evictedOwnershipIds.add(state.ownershipId)
-      }
-    })
+    [...connections]
+      .filter(([scope, state]) => Boolean(state?.ssh) && !bootstraps.pending.has(scope))
+      .map(async ([scope, state]) => {
+        if (
+          (await state.ssh!.isAlive({ verifyMux: true }).catch(() => false)) ||
+          currentConnection(scope) !== state ||
+          bootstraps.pending.has(scope)
+        ) {
+          return
+        }
+        log(
+          `[ssh] cached control master for "${scope || 'primary'}" failed post-resume verification; evicting stale transport.`
+        )
+        try {
+          await bootstraps.cancelAndWait(scope, () => discard(scope, state))
+        } catch (error) {
+          log(
+            `[ssh] could not discard stale transport for "${scope || 'primary'}" after resume (${error instanceof Error ? error.message : String(error)}).`
+          )
+          return
+        }
+        evicted.push(scope)
+        if (state.ownershipId) {
+          evictedOwnershipIds.add(state.ownershipId)
+        }
+      })
   )
 
   let didResetPrimary = false
   if (evictedOwnershipIds.size > 0 && primaryPromise && currentPrimaryPromise() === primaryPromise) {
     const primary = await primaryPromise.catch(() => null)
     if (
-      primary?.mode === 'remote' && primary.remoteKind === 'ssh' &&
-      primary.remoteIdentity && evictedOwnershipIds.has(primary.remoteIdentity) &&
+      primary?.mode === 'remote' &&
+      primary.remoteKind === 'ssh' &&
+      primary.remoteIdentity &&
+      evictedOwnershipIds.has(primary.remoteIdentity) &&
       currentPrimaryPromise() === primaryPromise
     ) {
       log('Primary SSH transport failed post-resume verification; resetting cached remote connection.')

@@ -314,11 +314,7 @@ function dropDeletedRecordState(merged: BotMetaSnapshot[string], bot: RosterRow,
 
 /** Fold one roster row's server metadata over its local record; null when the
  *  row cannot correct anything (retained/fenced/absent). */
-function reconcileServerRow(
-  bot: RosterRow,
-  next: BotMetaSnapshot,
-  fetchedAt: number
-): null | ReconciledServerRow {
+function reconcileServerRow(bot: RosterRow, next: BotMetaSnapshot, fetchedAt: number): null | ReconciledServerRow {
   // A row retained from an earlier paint (its source did not answer this
   // fetch) is as old as that paint: it cannot correct anything. Neither can a
   // sleeping or signed-out machine's row, which repeats its last answer.

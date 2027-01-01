@@ -652,10 +652,18 @@ describe('inbox store', () => {
 
     const lists = holdLists()
     const refresh = refreshInbox()
-    const row = { ...item('new'), connectionId: 'local', key: JSON.stringify(['local', 'default', 'new']), profile: 'default' }
+    const row = {
+      ...item('new'),
+      connectionId: 'local',
+      key: JSON.stringify(['local', 'default', 'new']),
+      profile: 'default'
+    }
     await markInboxItemRead(row)
 
-    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'default', 'inbox.read', { read: true, session_id: 'new' })
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'default', 'inbox.read', {
+      read: true,
+      session_id: 'new'
+    })
     // The list read that was under way answers from before the write.
     lists.answer('default', item('new'))
     await vi.waitFor(() => expect(lists.waiting()).toEqual(['default']))
@@ -736,7 +744,12 @@ describe('inbox store', () => {
       expect(reads.filter(call => call[1] === profile).map(call => call[3].session_id)).toEqual(wanted)
     }
     expect(peak).toBe(6)
-    expect($inboxItems.get().filter(row => row.unread).map(row => row.session_id)).toEqual(['late'])
+    expect(
+      $inboxItems
+        .get()
+        .filter(row => row.unread)
+        .map(row => row.session_id)
+    ).toEqual(['late'])
     expect($inboxUnreadCount.get()).toBe(1)
   })
 
@@ -760,7 +773,10 @@ describe('inbox store', () => {
     await expect(markAllInboxRead()).rejects.toThrow()
 
     const unread = (profile: string) =>
-      $inboxItems.get().filter(row => row.profile === profile && row.unread).map(row => row.session_id)
+      $inboxItems
+        .get()
+        .filter(row => row.profile === profile && row.unread)
+        .map(row => row.session_id)
     expect(unread('default')).toEqual(['run-3', 'run-7'])
     expect(unread('work')).toHaveLength(20)
     expect($inboxUnreadCount.get()).toBe(22)
@@ -894,7 +910,11 @@ describe('inbox store', () => {
       // 30 2s ticks for known non-cron chat-1 -> 0 inbox.list calls (was 30).
       for (let i = 1; i <= 30; i++) {
         notifySessionsChanged(
-          { broadcast_id: `nc-${i}`, changes: [{ profile: 'default', seq: i, session_ids: ['chat-1'], tree_changed: false }], profiles: ['default'] },
+          {
+            broadcast_id: `nc-${i}`,
+            changes: [{ profile: 'default', seq: i, session_ids: ['chat-1'], tree_changed: false }],
+            profiles: ['default']
+          },
           { connectionId: 'local', replayEpoch: 'ep-1' }
         )
         await vi.advanceTimersByTimeAsync(2_000)
@@ -904,7 +924,11 @@ describe('inbox store', () => {
       // Known cron session -> refreshes after 1.5s coalesce.
       serveList([item('inbox-1')])
       notifySessionsChanged(
-        { broadcast_id: 'cr-1', changes: [{ profile: 'default', seq: 31, session_ids: ['cron-1'], tree_changed: false }], profiles: ['default'] },
+        {
+          broadcast_id: 'cr-1',
+          changes: [{ profile: 'default', seq: 31, session_ids: ['cron-1'], tree_changed: false }],
+          profiles: ['default']
+        },
         { connectionId: 'local', replayEpoch: 'ep-1' }
       )
       await vi.advanceTimersByTimeAsync(1_600)
@@ -915,7 +939,11 @@ describe('inbox store', () => {
       sessionsAtom.set([...sessionsAtom.get(), { id: 'inbox-1', source: 'cli' }])
       serveList([item('inbox-1', { unread: false })])
       notifySessionsChanged(
-        { broadcast_id: 'ib-1', changes: [{ profile: 'default', seq: 32, session_ids: ['inbox-1'], tree_changed: false }], profiles: ['default'] },
+        {
+          broadcast_id: 'ib-1',
+          changes: [{ profile: 'default', seq: 32, session_ids: ['inbox-1'], tree_changed: false }],
+          profiles: ['default']
+        },
         { connectionId: 'local', replayEpoch: 'ep-1' }
       )
       await vi.advanceTimersByTimeAsync(5_100)
@@ -925,7 +953,11 @@ describe('inbox store', () => {
       requestGatewayForAgent.mockClear()
       serveList([item('inbox-1'), item('new-cron')])
       notifySessionsChanged(
-        { broadcast_id: 'uk-1', changes: [{ profile: 'default', seq: 33, session_ids: ['new-cron'], tree_changed: false }], profiles: ['default'] },
+        {
+          broadcast_id: 'uk-1',
+          changes: [{ profile: 'default', seq: 33, session_ids: ['new-cron'], tree_changed: false }],
+          profiles: ['default']
+        },
         { connectionId: 'local', replayEpoch: 'ep-1' }
       )
       await vi.advanceTimersByTimeAsync(5_100)

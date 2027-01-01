@@ -1,11 +1,6 @@
 import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import { localPreviewTarget } from '@/lib/local-preview'
-import {
-  gatewayImageProxyDataUrl,
-  isArtifactFilePath,
-  isFileMediaPath,
-  resolveMediaDisplaySrc
-} from '@/lib/media'
+import { gatewayImageProxyDataUrl, isArtifactFilePath, isFileMediaPath, resolveMediaDisplaySrc } from '@/lib/media'
 import { sessionWorkspaceCwd } from '@/store/session-cwd'
 
 import type { LibraryPick } from './library-attach'

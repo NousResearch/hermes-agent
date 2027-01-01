@@ -323,6 +323,26 @@ def test_prune_source_filter_composes(backend, scope_a):
     assert store_a.sessions.get(SessionId("s-prune-cli")) is not None
 
 
+def test_prune_source_filter_matches_a_local_row_by_its_creating_surface(backend, scope_a):
+    store_a = backend.open(scope_a)
+    for session_id, created in (("s-src-cli", "cli"), ("s-src-tui", "tui"), ("s-src-desktop", "desktop")):
+        store_a.sessions.create(NewSession(session_id=SessionId(session_id), source="local"))
+        store_a.sessions.create(NewSession(session_id=SessionId(session_id), source=created))
+        store_a.sessions.end(SessionId(session_id), "done")
+    everything = PruneCriteria(last_active_before=time.time() + 60)
+
+    def selected(source):
+        rows = store_a.maintenance.list_prune_candidates(None, source, criteria=everything)
+        return {str(row.session_id) for row in rows}
+
+    # CONTRACT: a surface name selects its relabelled rows, ``gui`` and ``desktop`` name one surface.
+    assert selected("cli") == {"s-src-cli"}
+    assert selected("gui") == selected("desktop") == {"s-src-desktop"}
+    assert {str(export.session.id) for export in store_a.maintenance.export_all("cli")} == {"s-src-cli"}
+    assert store_a.maintenance.prune_sessions(
+        None, "cli", criteria=everything, media_root=MEDIA_ROOT).deleted_ids == (SessionId("s-src-cli"),)
+
+
 def test_prune_spares_the_unpinned_continuations_of_a_pinned_segment(backend, scope_a):
     store_a = backend.open(scope_a)
     root, tip = SessionId("s-pin-root"), SessionId("s-pin-tip")

@@ -664,8 +664,8 @@ def _guard_exports(store, session_ids: list[str]) -> None:
 
 @_captured
 def _sessions_export(_engine: HermesConsoleEngine, args: list[str]) -> None:
+    from hermes_cli.gateway_session_store import SurfaceLabelReader
     from hermes_cli.session_export import export_projection, to_legacy_export_dict
-    from persistence.conversation.sessions import SessionWindow
 
     ns = _parse("sessions export", args, "output", "--source", "--session-id")
     with _session_db() as store:
@@ -679,9 +679,8 @@ def _sessions_export(_engine: HermesConsoleEngine, args: list[str]) -> None:
                 raise ConsoleCommandError(f"Session '{ns.session_id}' not found.")
             rows = [to_legacy_export_dict(export)]
         else:
-            found = store.sessions.search_sessions(
-                sources=[ns.source] if ns.source else None, window=SessionWindow(limit=100000))
-            _guard_exports(store, [entry.session.session_id for entry in found])
+            found = SurfaceLabelReader(store).search_sessions(ns.source, limit=100000)
+            _guard_exports(store, [row["id"] for row in found])
             rows = [to_legacy_export_dict(export)
                     for export in store.maintenance.export_all(source=ns.source, **export_projection(False))]
         text = "\n".join(json.dumps(row, ensure_ascii=False) for row in rows)

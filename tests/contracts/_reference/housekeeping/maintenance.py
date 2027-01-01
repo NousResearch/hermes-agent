@@ -47,6 +47,7 @@ from persistence.housekeeping.maintenance import (
 from session_rules.activity import session_is_active
 from session_rules.imports import IMPORT_MESSAGE_JSON_FIELDS, validate_import_payload
 from session_rules.session_ids import new_session_id
+from session_rules.surfaces import SURFACE_GROUPS
 
 from .._authority import authority_state
 from .._lease_fence import _lease_rows, lease_guarded
@@ -197,6 +198,13 @@ def _export_row(record: SessionRecord, *, last_active: Optional[float] = None) -
     return SessionExportRow(**columns)
 
 
+def _source_match(record: SessionRecord, source: str) -> bool:
+    group = SURFACE_GROUPS.get(source)
+    if group is None:
+        return record.source == source
+    return record.source in group or (record.source == "local" and record.created_source in group)
+
+
 class InMemoryMaintenance:
     """See module docstring; semantics follow persistence/housekeeping/maintenance.py."""
 
@@ -257,7 +265,7 @@ class InMemoryMaintenance:
     @staticmethod
     def _text_match(record: SessionRecord, c: PruneCriteria, source: Optional[str]) -> bool:
         return not (
-            (source and record.source != source)
+            (source and not _source_match(record, source))
             or (c.title_like and not _like(record.title, c.title_like))
             or (c.end_reason and record.end_reason != c.end_reason)
             or (c.cwd_prefix and not _under(record.cwd, c.cwd_prefix))
@@ -520,7 +528,7 @@ class InMemoryMaintenance:
         return SessionLineageExport(segments=segments, lineage_session_ids=tuple(segment.session.id for segment in segments), message_count=len(messages), messages=messages)
 
     def export_all(self, source: Optional[str] = None, include_compacted: bool = False, include_inactive: bool = False) -> tuple[SessionExport, ...]:
-        rows = [row for row in self._rows().values() if not source or row["source"] == source]
+        rows = [row for row in self._rows().values() if not source or _source_match(self._record(row), source)]
         ranked = sorted(((self._recency(row), row) for row in rows), key=lambda pair: (pair[0], pair[1]["started_at"], pair[1]["session_id"]), reverse=True)[:100000]
         return tuple(
             SessionExport(session=_export_row(_without_dead_clock(self._record(row), last_active), last_active=last_active), messages=self._messages(SessionId(row["session_id"]), include_compacted, include_inactive))

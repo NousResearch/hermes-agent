@@ -116,6 +116,29 @@ class WarmFork:
             skip_cache_write=True, cancel_event=self.cancel_event, accept=_is_complete_summary,
         )
 
+    def run_for_summary(
+        self, compressor: Any, turns: list[dict[str, Any]], summary_budget: int,
+        focus_topic: Optional[str], memory_context: str, has_user_turn: bool, prompt_started_at: float,
+    ) -> Optional[str]:
+        """Ask the fork using the standard summary prompt and record aux telemetry; None on miss."""
+        language_anchor = compressor._summary_language_anchor(turns)
+        instructions, source = compressor._build_summary_prompt(
+            self.turns_pointer, summary_budget, focus_topic, memory_context, has_user_turn,
+        )
+        query = f"{instructions['content']}\n\n{source['content']}{language_anchor}"
+        started = compressor._summary_monotonic()
+        content = self.ask(query)
+        if content:
+            compressor._last_aux_resolved_model = compressor.model or None
+            compressor._record_aux_compression_call(
+                prompt_messages=self.request_messages(query), max_tokens=None,
+                duration_ms=int((compressor._summary_monotonic() - started) * 1000),
+                aux_provider=compressor.provider, aux_model=compressor.model,
+                effective_aux_context=compressor.context_length,
+                phase_timings={"prompt_build_ms": max(0, int((started - prompt_started_at) * 1000))},
+            )
+        return content
+
 
 def plan_warm_fork(
     agent: Any, compressor: Any, prefix: list[dict[str, Any]], turns: list[dict[str, Any]],

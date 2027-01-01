@@ -962,16 +962,13 @@ class PreparedCompaction:
         focus = planner._derive_auto_focus_topic(working)
 
         def job() -> tuple[Any, ...]:
-            # The pass summarizes the window's ORIGINAL rows and writes nothing: the splicing compaction
-            # archives what it replaces once its summary is adopted (summarize first, archive after).
             from agent.compaction.attempt import summary_view
             from agent.compaction.modes.warm_fork import plan_warm_fork
 
             source = summary_view(working, compressor._drop_blank_echoes(messages), start, end)
             worker = _worker_copy(compressor)  # the gating scan mutated the planner
             turns = worker._scan_window_handoffs(source, start, end, source[start:end]).turns_to_summarize
-            cancelled = self._pending.cancelled if self._pending is not None else threading.Event()
-            warm_fork = plan_warm_fork(agent, compressor, messages[:end], turns, cancelled)
+            warm_fork = plan_warm_fork(agent, compressor, messages[:end], turns, self._pending.cancelled if self._pending is not None else threading.Event())
             return worker, copy.deepcopy(turns), focus, warm_fork
 
         window = _Window(compressor._session_id, start, end, prefix_identities(working, end))
@@ -1012,8 +1009,7 @@ class PreparedCompaction:
             from agent.compaction.modes.summary_call_state import SummaryCallState, summary_failure_class
 
             window = token.window
-            extra = {"warm_fork": warm_fork} if warm_fork is not None else {}
-            summary = worker._generate_summary(turns, focus_topic=focus, **extra)
+            summary = worker._generate_summary(turns, focus_topic=focus, **({"warm_fork": warm_fork} if warm_fork is not None else {}))
             if not summary:
                 return _Failed(
                     worker._last_summary_error or "summariser returned nothing", summary_failure_class(worker),

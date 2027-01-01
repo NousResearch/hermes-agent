@@ -213,6 +213,7 @@ export const en: Translations = {
     noMatch: "No sessions match your search",
     startConversation: "Start a conversation to see it here",
     noMessages: "No messages",
+    showEarlier: "Show earlier messages",
     untitledSession: "Untitled session",
     deleteSession: "Delete session",
     confirmDeleteTitle: "Delete session?",
@@ -282,7 +283,6 @@ export const en: Translations = {
 
   models: {
     modelsUsed: "Models Used",
-    estimatedCost: "Est. Cost",
     tokens: "tokens",
     sessions: "sessions",
     avgPerSession: "avg/session",
@@ -973,6 +973,12 @@ export const en: Translations = {
       confirmManyTitle: "Delete {n} tasks?",
     },
   },
+  mcpSignIn: {
+    kept: (name: string) => `Your previous sign-in to ${name} is still in use.`,
+    keep: "Keep",
+    signOut: "Sign out",
+    signedOut: (name: string) => `Signed out of ${name}.`,
+  },
   channelsCatalog: {
     title: "Available to install",
     hint: "Messaging platforms from the Hermes plugin catalog. Installing one adds and enables its plugin, then opens its setup.",
@@ -980,6 +986,8 @@ export const en: Translations = {
     badgeVerified: "Verified",
     disclosure: "Disclosure:",
     lazyInstallsOff: "Automatic plugin installs are off (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `This plugin needs the Python package ${module}, which is not installed. Update or reinstall the plugin, then restart the gateway.`,
+    pluginNotLoaded: "This plugin could not be loaded. See the gateway log for the cause.",
     run: "Run:",
     install: "Install",
     installing: "Installing…",

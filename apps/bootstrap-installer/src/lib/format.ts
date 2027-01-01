@@ -8,9 +8,11 @@
 export function formatDuration(ms: number): string {
   if (ms < 1000) {return `${ms}ms`}
 
-  if (ms < 60000) {return `${(ms / 1000).toFixed(1)}s`}
-  const m = Math.floor(ms / 60000)
-  const s = Math.round((ms % 60000) / 1000)
+  // Pick the unit from the value as displayed, so 119.7 s never reads "1m 60s".
+  if (Number((ms / 1000).toFixed(1)) < 60) {return `${(ms / 1000).toFixed(1)}s`}
+  const total = Math.round(ms / 1000)
+  const m = Math.floor(total / 60)
+  const s = total % 60
 
   if (m < 60) {return `${m}m ${s}s`}
   const h = Math.floor(m / 60)

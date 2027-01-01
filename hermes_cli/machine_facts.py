@@ -77,7 +77,7 @@ def normalize_facts(raw: Any) -> dict[str, Any]:
 
 def facts_probe_command() -> str:
     """The remote command that prints the ``HERMES_FACT`` lines; it never fails the command it follows."""
-    from hermes_cli.gateway_connections_ssh_transport import login_shell_quote
+    from terminal_backends.remote_common import login_shell_quote
 
     return f"sh -c {login_shell_quote(_FACTS_SH)} 2>/dev/null || true"
 

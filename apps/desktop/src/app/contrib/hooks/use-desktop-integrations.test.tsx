@@ -9,7 +9,7 @@ import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
-import { adoptNewSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import { adoptNewSessionDraft, clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -20,6 +20,7 @@ import {
   secondaryRouteOpened
 } from '@/store/gateway-kept-routes'
 import { $hubInstalledOverride } from '@/store/hub-actions'
+import { getLastFocusedChat } from '@/store/last-focused-chat'
 import { $launchRestore } from '@/store/launch-restore'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
@@ -38,7 +39,7 @@ import {
   setSessionOwnerHint,
   setSessions
 } from '@/store/session'
-import { dropSessionState, publishSessionState } from '@/store/session-states'
+import { $botChatSessionIds, dropSessionState, publishSessionState } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { hydrateSidebarSnapshot, saveSidebarSnapshot } from '@/store/sidebar-snapshot'
 import { saveTranscriptTail } from '@/store/transcript-tail-cache'
@@ -399,17 +400,17 @@ describe('useDesktopIntegrations', () => {
       }
     })
 
-    it('announces the restored session so the pre-session draft follows the cold-start navigation', () => {
+    it("never hands a new chat's unsent message to the chat it reopens (#179080)", () => {
       window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')
-      // Typed on the fresh chat while the backend was still coming up.
-      stashSessionDraft(null, 'typed while booting', [])
+      // Left in the new chat before the user moved on to the remembered one.
+      stashSessionDraft(null, 'for the new chat', [])
 
       render({ profileReady: true, sessions: [session({ id: 'remembered-session', profile: 'default' })] })
 
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
-      // The composer's scope swap may only carry the draft when the restore announced this key.
-      expect(adoptNewSessionDraft('remembered-session')).toBe(true)
-      expect(takeSessionDraft('remembered-session').text).toBe('typed while booting')
+      expect(adoptNewSessionDraft('remembered-session')).toBe(false)
+      expect(takeSessionDraft(null).text).toBe('for the new chat')
+      clearSessionDraft(null)
     })
 
     it('waits for sessions before validating a remembered session route', () => {
@@ -667,19 +668,149 @@ describe('useDesktopIntegrations', () => {
     })
   })
 
-  describe('delegate subagent sessions', () => {
-    const stubGetSession = (row: Partial<SessionInfo>) => {
-      vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>).mockImplementation(
-        async (request: { path?: string }) => {
-          if (request.path?.startsWith('/api/sessions/')) {
-            return session({ profile: 'default', ...row })
-          }
-
-          throw new Error(`unexpected api call: ${request.path}`)
+  const stubGetSession = (row: Partial<SessionInfo>) => {
+    vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>).mockImplementation(
+      async (request: { path?: string }) => {
+        if (request.path?.startsWith('/api/sessions/')) {
+          return session({ profile: 'default', ...row })
         }
-      )
-    }
 
+        throw new Error(`unexpected api call: ${request.path}`)
+      }
+    )
+  }
+
+  describe('hidden Bot Chat navigation', () => {
+    const id = 'bot-chat'
+    const owner = { connectionId: 'local', profile: 'default' }
+    const routeKey = 'hermes.desktop.lastRoute.profile.default'
+    const idKey = 'hermes.desktop.lastSessionId.profile.default'
+    const bot = session({ id, title: 'Bot Chat', hidden: true, profile: 'default' })
+
+    beforeEach(() => {
+      $botChatSessionIds.set(new Set([id]))
+      setSessionOwnerHint(id, owner)
+    })
+
+    afterEach(() => {
+      $botChatSessionIds.set(new Set())
+    })
+
+    it('remembers a hidden chat and reopens it when the sidebar is empty', async () => {
+      stubGetSession(bot)
+      const open = render({ profileReady: true, locationPathname: '/' + id, routedSessionId: id })
+
+      await waitFor(() => expect(window.localStorage.getItem(idKey)).toBe(id))
+      expect(window.localStorage.getItem(routeKey)).toBe('/' + id)
+      expect(getLastFocusedChat()).toEqual({ id, owner })
+      open.unmount()
+      _resetSessionOwnerHintsForTests({ storage: true })
+      navigate.mockClear()
+
+      render({ profileReady: true })
+
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/' + id, { replace: true }))
+      expect(getSessionOwnerHint(id)).toMatchObject(owner)
+    })
+
+    it('checks the remembered owner even when another connection lists the same id', async () => {
+      window.localStorage.setItem(idKey, id)
+      const api = vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>)
+      api.mockResolvedValue(bot)
+      render({ profileReady: true, sessions: [session({ id, profile: 'default', connection_id: 'peer' })] })
+
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/' + id, { replace: true }))
+      expect(api).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'local', profile: 'default' }))
+      expect(getSessionOwnerHint(id)).toMatchObject(owner)
+    })
+
+    it.each([
+      { archived: true },
+      { hidden: false },
+      { profile: 'work' },
+      { connection_id: 'peer' },
+      { id: 'bot-chat-longer' },
+      { source: 'subagent' }
+    ])('rejects a stale Bot Chat marker for %o', async override => {
+      window.localStorage.setItem(routeKey, '/' + id)
+      stubGetSession({ ...bot, ...override })
+      render({ profileReady: true, sessions: [session({ id: 'other', profile: 'default' })] })
+
+      await waitFor(() => expect(window.localStorage.getItem(routeKey)).not.toBe('/' + id))
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('does not fall back to a same-id peer after a rejected lookup', async () => {
+      window.localStorage.setItem(idKey, id)
+      stubGetSession({ ...bot, archived: true })
+      render({ profileReady: true, sessions: [session({ id, profile: 'default', connection_id: 'peer' })] })
+
+      await waitFor(() => expect(window.localStorage.getItem(idKey)).toBeNull())
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('reopens a Bot Chat whose title was numbered when it was compacted', async () => {
+      window.localStorage.setItem(idKey, id)
+      stubGetSession({ ...bot, title: 'Bot Chat #2' })
+      render({ profileReady: true, sessions: [] })
+
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/' + id, { replace: true }))
+    })
+
+    it('leaves the saved chat intact when the owner is offline', async () => {
+      window.localStorage.setItem(idKey, id)
+      const api = vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>)
+      api.mockRejectedValue(new Error('disconnected'))
+      render({ profileReady: true, sessions: [session({ id: 'other' })] })
+
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(window.localStorage.getItem(idKey)).toBe(id)
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('does not wait on a previous Bot Chat when a page should reopen', () => {
+      window.localStorage.setItem(idKey, id)
+      window.localStorage.setItem(routeKey, '/capabilities')
+      render({ profileReady: true })
+      expect(navigate).toHaveBeenCalledWith('/capabilities', { replace: true })
+      expect(desktopWindow.hermesDesktop!.api).not.toHaveBeenCalled()
+    })
+
+    it('skips the lookup when resume is switched off', () => {
+      window.localStorage.setItem(idKey, id)
+      render({ profileReady: true, resumeLastSession: false })
+      expect(desktopWindow.hermesDesktop!.api).not.toHaveBeenCalled()
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('keeps the listed fast path for a side chat', () => {
+      window.localStorage.setItem(idKey, id)
+      render({ profileReady: true, sessions: [session({ id, profile: 'default', connection_id: 'local' })] })
+      expect(desktopWindow.hermesDesktop!.api).not.toHaveBeenCalled()
+      expect(navigate).toHaveBeenCalledWith('/' + id, { replace: true })
+    })
+
+    it('does not displace typing while the owner lookup is pending', async () => {
+      window.localStorage.setItem(idKey, id)
+      const api = vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>)
+      const lookup = Promise.withResolvers<SessionInfo>()
+      api.mockReturnValue(lookup.promise)
+      render({ profileReady: true })
+      expect(api).toHaveBeenCalled()
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+      })
+      await act(async () => {
+        lookup.resolve(bot)
+      })
+      expect(navigate).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('delegate subagent sessions', () => {
     it('repairs a remembered delegate child to its parent on restore', async () => {
       // Written by an older build (or a list slice that served the child).
       window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'delegate-child')
@@ -1536,6 +1667,14 @@ describe('useDesktopIntegrations', () => {
       $hubInstalledOverride.set({})
       setApiRequestConnection(null)
       setApiRequestProfile(null)
+    })
+
+    it('opens hermes://agent/install for review with a single encoded ID and ignores blank IDs', () => {
+      const deepLink = listen()
+      deepLink({ kind: 'agent', name: 'install', params: { id: ' ' } })
+      deepLink({ kind: 'agent', name: 'install', params: { id: 'desk &notes#1', repo: 'owner/repo' } })
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/capabilities?tab=agents&agent=desk%20%26notes%231')
+      expect(openPluginInstallRequest).not.toHaveBeenCalled()
     })
 
     it('opens repository confirmation without trusting catalog metadata from the link', () => {

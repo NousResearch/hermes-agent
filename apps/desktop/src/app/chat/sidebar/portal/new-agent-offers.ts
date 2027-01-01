@@ -1,3 +1,4 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 
 import type { AgentSettingsOwner } from '@/app/agent-settings/data'
@@ -13,9 +14,8 @@ import { machineRowFacts, machineState, type MachineState } from '@/store/machin
 import { $portalMachineOrder, compareMachineOrder, machineOrderKey } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
-import { secondaryWindowOwnerRoute } from '@/store/windows'
 
-import type { SimplifiedAgent, useSimplifiedAgents } from '../use-simplified-agents'
+import { sidebarConnectionFilter, type SimplifiedAgent, type useSimplifiedAgents } from '../use-simplified-agents'
 
 export function useMachineStatusText(): Record<MachineState, string> {
   const { t } = useI18n()
@@ -75,12 +75,12 @@ function installIdsOf(
 function addRosterMachines(
   machines: Map<string, ListedMachine>,
   sources: DesktopAgentRoster['sources'],
-  pinnedMachineKey: null | string,
+  allowed: (id: string) => boolean,
   shownInstallIds: Set<string>,
   installIds: ReadonlyMap<string, string>
 ) {
   for (const source of sources) {
-    if (pinnedMachineKey && machineOrderKey(source.connectionId) !== pinnedMachineKey) {
+    if (!allowed(source.connectionId)) {
       continue
     }
 
@@ -104,12 +104,12 @@ function addRosterMachines(
 function addRegistryMachines(
   machines: Map<string, ListedMachine>,
   connections: DesktopConnectionsRegistry['connections'],
-  pinnedMachineKey: null | string,
+  allowed: (id: string) => boolean,
   shownInstallIds: Set<string>,
   installIds: ReadonlyMap<string, string>
 ) {
   for (const connection of connections) {
-    if (pinnedMachineKey && machineOrderKey(connection.id) !== pinnedMachineKey) {
+    if (isAgentToolsOnlyConnection(connection) || !allowed(connection.id)) {
       continue
     }
 
@@ -162,11 +162,9 @@ function collectListedMachines(
     }
   }
 
-  const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId
-  const pinnedMachineKey = pinnedConnectionId ? machineOrderKey(pinnedConnectionId) : null
-
-  addRosterMachines(machines, roster?.sources ?? [], pinnedMachineKey, shownInstallIds, installIds)
-  addRegistryMachines(machines, registry?.connections ?? [], pinnedMachineKey, shownInstallIds, installIds)
+  const allowed = sidebarConnectionFilter(registry)
+  addRosterMachines(machines, roster?.sources ?? [], allowed, shownInstallIds, installIds)
+  addRegistryMachines(machines, registry?.connections ?? [], allowed, shownInstallIds, installIds)
 
   return machines
 }

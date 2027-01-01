@@ -9,6 +9,7 @@ and the pet signature only moves for a *renderable* pet.
 
 import os
 import sqlite3
+import sys
 import time
 from contextlib import closing
 
@@ -27,7 +28,7 @@ def watcher_home(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_change_sigs", {})
     monkeypatch.setattr(server, "_change_checked_at", {})
     monkeypatch.setattr(server, "_change_broadcast_at", {})
-    monkeypatch.setattr(server, "_bot_relay_outbox_seen", 0)
+    monkeypatch.setattr(server, "_bot_relay_outbox_seen", {})
     monkeypatch.setattr(server, "_pairing_roots_cache", None, raising=False)
     monkeypatch.setattr(server, "_sessions_db_sig_cache", {})
     server._reset_change_notice_state()
@@ -435,8 +436,12 @@ def test_rate_limit_churn_does_not_broadcast_pairing_changed(watcher_home):
     assert ("pairing.changed", {}) not in events
 
 
-def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home):
+def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home, monkeypatch):
     home, events = watcher_home
+    interval, read_sigs, *rest = server._CHANGE_WATCHES["sessions.changed"]
+    reads = []
+    counted = (interval, lambda: reads.append(1) or read_sigs(), *rest)
+    monkeypatch.setitem(server._CHANGE_WATCHES, "sessions.changed", counted)
     server._broadcast_watched_changes(now=0.0)
 
     _write_session_change(home / "state.db", "first")
@@ -446,14 +451,34 @@ def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home):
     # A second write lands inside the 2s floor: no broadcast yet…
     time.sleep(0.02)
     _write_session_change(home / "state.db", "second")
+    reads.clear()
     server._broadcast_watched_changes(now=11.0)
     assert events == []
+    assert reads == []  # and no store read whose answer could not be sent
 
     # …but the change is not lost — it fires once the window opens.
     server._broadcast_watched_changes(now=13.0)
     payloads = _event_payloads(events, "sessions.changed")
     assert len(payloads) == 1
     assert payloads[0]["profiles"] == ["default"]
+
+
+def test_only_the_sessions_probe_waits_for_its_floor(watcher_home, monkeypatch):
+    """Other floored watches keep probing at their own interval while a broadcast is held back."""
+    probes = []
+
+    def watch(event, interval):
+        return interval, lambda: probes.append(event) or len(probes), dict
+
+    monkeypatch.setattr(server, "_CHANGE_WATCHES", {
+        "sessions.changed": watch("sessions.changed", 0.5), "platforms.changed": watch("platforms.changed", 0.5),
+    })
+    server._broadcast_watched_changes(now=0.0)
+    server._broadcast_watched_changes(now=10.0)  # both broadcast: their floors run to 12.0 and 15.0
+    probes.clear()
+
+    server._broadcast_watched_changes(now=11.0)
+    assert probes == ["platforms.changed"]
 
 
 def test_pet_sig_stays_off_without_a_renderable_pet(watcher_home):
@@ -507,6 +532,31 @@ def test_enqueued_envelope_broadcasts_outbox_pending(watcher_home):
     server._broadcast_watched_changes(now=10.0)
 
     assert ("bot_relay.outbox.pending", {}) in events
+
+
+def test_named_profile_envelope_signals_and_is_delivered_after_an_empty_drain(watcher_home, monkeypatch):
+    """One connection serves every profile of a machine (#171694): mail a named profile queues while the
+    launch profile sends nothing must still signal the Desktop, whose drain then gets the envelope."""
+    from types import SimpleNamespace
+
+    from bots.relay import claim_pending_envelopes, enqueue_envelope
+
+    home, events = watcher_home
+    beta = home / "profiles" / "beta"
+    beta.mkdir(parents=True)
+    runner = SimpleNamespace(_served_profile_homes={"default": home, "beta": beta})
+    monkeypatch.setitem(sys.modules, "gateway.run_api", SimpleNamespace(_ACTIVE_RUNNER=runner))
+    assert claim_pending_envelopes(beta) == []
+    server._broadcast_watched_changes(now=0.0)
+
+    queued = enqueue_envelope(beta, target={"connection_id": "local", "profile": "ada", "handle": "ada"},
+                              message="hi", sender_profile="beta", sender_handle="beta")
+    server._broadcast_watched_changes(now=10.0)
+
+    assert _event_payloads(events, "bot_relay.outbox.pending") == [{}]
+    assert [env["id"] for env in claim_pending_envelopes(beta)] == [queued["id"]]
+    server._broadcast_watched_changes(now=20.0)
+    assert len(_event_payloads(events, "bot_relay.outbox.pending")) == 1
 
 
 def test_drained_outbox_does_not_rebroadcast_pending(watcher_home):
@@ -644,3 +694,23 @@ def test_a_skill_installed_in_another_sessions_repo_broadcasts_skills_changed(wa
 
 def test_projects_sig_omits_profiles_with_no_store(watcher_home):
     assert server._projects_sig() == {}
+
+
+def test_a_plugin_page_replaced_by_an_update_broadcasts_plugins_changed(watcher_home):
+    """An app runs a copy of a plugin's page, so an update from a terminal or the daily check has to be told to it.
+    What the plugin writes beside its page (its data, bytecode) is not an update."""
+    home, events = watcher_home
+    package = home / "plugins" / "board"
+    (package / "desktop").mkdir(parents=True)
+    (package / "plugin.yaml").write_text("name: board\nversion: 1.0.0\n")
+    (package / "desktop" / "plugin.js").write_text("export default 1")
+    server._broadcast_watched_changes(now=0.0)
+    (package / "notes.json").write_text("{}")
+    server._broadcast_watched_changes(now=60.0)
+    assert _event_payloads(events, "plugins.changed") == []
+
+    (package / "desktop" / "plugin.js").write_text("export default 'two'")
+    server._broadcast_watched_changes(now=120.0)
+    server._broadcast_watched_changes(now=180.0)
+
+    assert _event_payloads(events, "plugins.changed") == [{}]

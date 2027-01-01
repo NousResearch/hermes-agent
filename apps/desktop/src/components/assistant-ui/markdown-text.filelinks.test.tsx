@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { MarkdownTextContent } from './markdown-text'
+import { MarkdownTextContent, MessageTextContent } from './markdown-text'
 
 // Regression for #82140: a plain filesystem href in assistant markdown
 // (`[report](/home/user/report.md)`) rendered as a bare dead anchor —
@@ -63,18 +63,41 @@ describe('MarkdownLink filesystem hrefs', () => {
     expect(container.querySelector('a[href="/tmp/demo.mp4"]')).toBeNull()
   })
 
-  it('leaves anchors and relative links out of the preview pipeline', () => {
-    render(
-      <MarkdownTextContent
-        isRunning={false}
-        text={'[frag](#section-2) and [rel](docs/guide.md) and [site](https://example.com)'}
-      />
-    )
+  it.each([
+    ['[guide](docs/guide.md)', 'guide.md'],
+    ['[`main.py:42`](main.py:42)', 'main.py:42'],
+    ['[`main.py:42`](~/p/main.py:42)', 'main.py:42'],
+    ['[page](src/app/(auth)/page.tsx#L4 "Page")', 'page.tsx#L4'],
+    ['[up](<../My Notes/todo.md>)', 'todo.md'],
+    ['[clip](out/demo.mp4)', 'demo.mp4'],
+    ['[setup](docs/guide.md#install)', 'guide.md']
+  ])('opens %s in the preview', async (text, name) => {
+    render(<MarkdownTextContent isRunning={false} relativeFileLinks text={text} />)
 
-    // Fragment anchors survive untouched; relative links are NOT rewritten
-    // (they keep Streamdown's pre-existing handling) — neither gains a
-    // preview affordance.
-    expect(screen.queryByRole('button', { name: 'Open preview' })).toBeNull()
-    expect(document.querySelector('a[href="#section-2"]')).not.toBeNull()
+    await screen.findByText(name)
+    expect(screen.getAllByRole('button', { name: 'Open preview' })).toHaveLength(1)
+  })
+
+  it('leaves anchors and web links alone', () => {
+    render(<MarkdownTextContent isRunning={false} text="[frag](#section-2) and [site](https://example.com)" />)
+
+    expect(screen.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+      '#section-2',
+      'https://example.com/'
+    ])
+  })
+
+  it('shows a refused link as its plain label', () => {
+    const { container } = render(<MarkdownTextContent isRunning={false} text="[plans](pricing) [v2](release.v2) [web](github.com/o/r/README.md) [x](javascript:alert(1))" />)
+
+    expect(container.textContent).toBe('plans v2 web x')
+    expect(container.querySelector('a')).toBeNull()
+  })
+
+  it('keeps a relative link inert in text not written in this chat, such as a room or report', () => {
+    render(<MessageTextContent text="See [guide](docs/guide.md) and [report](/home/user/report.md)" />)
+
+    expect(screen.getAllByRole('button', { name: 'Open preview' })).toHaveLength(1)
+    expect(screen.getByText('guide')).toBeTruthy()
   })
 })

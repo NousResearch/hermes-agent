@@ -21,7 +21,7 @@ from .groups_bot_relay import (
     GroupsPeerRegisterResult, GroupsPeerRevokeResult, GroupsPeerSeatParams,
     Room, RoomParams, RoomTaskReceipt,
 )
-from .prompt_voice import ClarifyLockParams, ClarifyLockResult
+from .prompt_voice import ClarifyLockParams, ClarifyLockResult, ClarifyLockStatus
 from .registry import canonical_method, canonical_namespace, method
 
 # ── admissions ────────────────────────────────────────────────────────────────────────────────
@@ -582,6 +582,21 @@ canonical_method("clarify.lock", params=ClarifyLockParams, result=ClarifyLockRes
                      "locked); only a viewer attached to that session with session:respond may lock.")
 
 
+class ClarifyActivityParams(Params):
+    session_id: str
+    request_id: str  # the question set's ``srq-`` id, or a single question's prompt id
+    profile: str | None = None
+
+
+class ClarifyActivityResult(Result):
+    status: ClarifyLockStatus  # ``expired``: no wait was extended (it ended, or has no timeout to extend)
+
+
+canonical_method("clarify.activity", params=ClarifyActivityParams, result=ClarifyActivityResult,
+                 doc="Someone is filling in this question's card: its wait starts its timeout again. Same "
+                     "viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal.")
+
+
 # ── cron / kanban / a2a producers ─────────────────────────────────────────────────────────────
 
 
@@ -649,11 +664,16 @@ class InboxItem(Result):
     preview: str
     unread: bool
     running: bool
+    failed: bool | None = None  # true only for a failed run the user has not replied in
 
 
 class InboxListResult(Result):
+    """``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A
+    gateway that does not say so keeps listing archived runs."""
+
     items: list[InboxItem]
     unread_count: int
+    archive: bool = False
 
 
 canonical_method("inbox.list", params=InboxListParams, result=InboxListResult,
@@ -745,12 +765,14 @@ class WorkerAdoption(WorkerExecution):
     ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
     ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;
     ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the
-    transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it."""
+    transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``; ``compression_count`` means
+    it takes the ``compression.count`` receipt. An owner predating any of them omits it."""
 
     dispatch_receipts: bool
     publish_excluded_tail_ids: bool = False
     compaction_prompt: bool = False
     turn_clock: bool = False
+    compression_count: bool = False
 
 
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,

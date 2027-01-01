@@ -165,6 +165,15 @@ export function removedFromProjectSnapshot(
   })
 }
 
+/** The `ids` whose copy on `owner`'s agent is on its way out. Another agent's copy of a chat shares its id. */
+export function idsRemovedFrom(
+  owner: { connection_id?: null | string; profile?: null | string },
+  ids: readonly string[],
+  removed: ReadonlySet<string>
+): Set<string> {
+  return new Set(ids.filter(id => removedFromProjectSnapshot({ ...owner, id }, tombstoneGenerations, removed)))
+}
+
 /** The agent whose chat a tombstone removed, read off the removed row's owner tags (the same
  *  `connection_id` / `profile` the Portal caches stamp on their rows). */
 export interface SessionRemovalOwner {
@@ -176,7 +185,7 @@ export interface SessionRemovalOwner {
  *  scope the removal was routed to. */
 export type SessionRemovalOwnerSource = SessionOwnerScope | { connection_id?: null | string; profile?: null | string }
 
-function removalOwner(source: SessionRemovalOwnerSource): SessionRemovalOwner | null {
+export function removalOwner(source: SessionRemovalOwnerSource): SessionRemovalOwner | null {
   if (!source) {
     return null
   }

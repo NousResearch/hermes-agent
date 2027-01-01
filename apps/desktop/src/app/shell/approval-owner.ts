@@ -1,11 +1,20 @@
+import { jsonRpcErrorReason, type JsonRpcGatewayError } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect } from 'react'
 
+import { gatewayRefusalDetail } from '@/lib/gateway-rpc'
 import { useStoresSelector } from '@/lib/use-session-slice'
+import { type GatewayRequester, syncSessionYolo } from '@/lib/yolo-session'
 import {
+  $approvalModes,
+  type ApprovalMode,
+  approvalModeForOwner,
+  approvalModeKey,
+  approvalModeRead,
   type ApprovalModeRequester,
   type ApprovalOwner,
   forgetApprovalModeForOwner,
+  setApprovalModeForOwner,
   syncApprovalModeForOwner
 } from '@/store/approval-mode'
 import { $focusedAgentOwner } from '@/store/focused-agent'
@@ -17,9 +26,11 @@ import {
   requestGatewayForAgent
 } from '@/store/gateway'
 import { $gatewaySocketStates } from '@/store/gateway-socket-states'
+import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessionOwnerHintsVersion, getSessionOwnerHints } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $focusedRuntimeId, $focusedSessionState } from '@/store/session-states'
 
 /** The owner named by `connectionId` + `profile`, completed from the window's active route: a
  *  missing profile is the active agent, a missing connection the active connection. */
@@ -71,6 +82,85 @@ export function useFocusedApprovalOwner(): ApprovalOwner {
   return focused && targetProfile ? { ...owner, targetProfile } : owner
 }
 
+export interface ApprovalSaveCopy {
+  managedDescription: string
+  notSaved: string
+  unchangedMessage: (mode: string) => string
+  unchangedTitle: string
+  updateFailed: (mode: string) => string
+}
+
+/** The user's latest pick per agent: an earlier one that fails late has nothing left to say. */
+const latestPick = new Map<string, symbol>()
+
+/** Why the gateway refused the save, in words: its own message can be a bare reason code. */
+function refusalMessage(error: unknown, copy: ApprovalSaveCopy): string | undefined {
+  const reason = jsonRpcErrorReason(error)
+
+  if (!reason) {
+    return undefined
+  }
+
+  // SAFETY: a refusal that carries a reason carries the gateway's own `data` object.
+  const { field } = (error as JsonRpcGatewayError).data as { field?: unknown }
+
+  // The same code without the key is a missing right to change settings, not a pinned mode.
+  return reason === 'permission_denied' && field === 'approvals.mode' ? copy.managedDescription : copy.notSaved
+}
+
+/** Write `mode` for `owner`; one that did not take effect says so, naming the mode still in force. */
+export async function selectApprovalModeForOwner(
+  requestGateway: ApprovalModeRequester,
+  owner: ApprovalOwner,
+  mode: ApprovalMode,
+  labels: Record<ApprovalMode, string>,
+  copy: ApprovalSaveCopy
+): Promise<void> {
+  const id = `approval-mode:${approvalModeKey(owner)}`
+  const pick = Symbol(id)
+  latestPick.set(id, pick)
+  dismissNotification(id)
+
+  const failure = await setApprovalModeForOwner(requestGateway, owner, mode).then(
+    saved => (saved === mode ? null : { error: undefined }),
+    (error: unknown) => ({ error })
+  )
+
+  if (!failure || latestPick.get(id) !== pick) {
+    return
+  }
+
+  // The refusal may be news (a policy pinned since the last read), so read what is in force now.
+  await syncApprovalModeForOwner(requestGateway, owner).catch(() => undefined)
+
+  if (latestPick.get(id) !== pick) {
+    return
+  }
+
+  const read = approvalModeRead($approvalModes.get(), owner)
+  const effective = approvalModeForOwner(owner)
+
+  if (read && effective === mode) {
+    return // It landed after all: only the reply was lost.
+  }
+
+  const title = read ? copy.updateFailed(labels[effective]) : copy.unchangedTitle
+
+  if (failure.error === undefined) {
+    notify({ id, kind: 'warning', message: copy.unchangedMessage(labels[effective]), title: copy.unchangedTitle })
+
+    return
+  }
+
+  const message = refusalMessage(failure.error, copy)
+
+  if (message) {
+    notify({ detail: gatewayRefusalDetail(failure.error) || undefined, id, kind: 'error', message, title })
+  } else {
+    notifyError(failure.error, title, { id })
+  }
+}
+
 /** Reads and writes `owner`'s `approvals.mode` on `owner`'s own gateway. */
 export function useApprovalOwnerRequester(owner: ApprovalOwner): ApprovalModeRequester {
   const connectionId = owner.connectionId ?? null
@@ -92,6 +182,37 @@ export function useApprovalOwnerOpen(owner: ApprovalOwner): boolean {
     [$gatewaySocketStates, $gateway, $activeGatewayRoute],
     () => gatewayRouteState(connectionId, profile).open
   )
+}
+
+/** Read the front chat's own bypass when it is attached, when its gateway comes back, when its cached
+ *  value moves (a late snapshot can put an older one back), and on return to the window. */
+function useFrontChatYoloSync(requestGateway: ApprovalModeRequester, enabled: boolean): void {
+  const sessionId = useStore($focusedRuntimeId)
+  const shown = useStoresSelector([$focusedSessionState], () => $focusedSessionState.get()?.yolo)
+
+  useEffect(() => {
+    if (!enabled || !sessionId) {
+      return
+    }
+
+    // SAFETY: the requester returns the gateway's untyped answer; the read checks the value it uses.
+    const sync = () => void syncSessionYolo(requestGateway as GatewayRequester, sessionId).catch(() => undefined)
+
+    const onReturn = () => {
+      if (document.visibilityState === 'visible') {
+        sync()
+      }
+    }
+
+    sync()
+    window.addEventListener('focus', onReturn)
+    document.addEventListener('visibilitychange', onReturn)
+
+    return () => {
+      window.removeEventListener('focus', onReturn)
+      document.removeEventListener('visibilitychange', onReturn)
+    }
+  }, [enabled, requestGateway, sessionId, shown])
 }
 
 /**
@@ -135,6 +256,8 @@ export function useApprovalOwnerSync(owner: ApprovalOwner, enabled: boolean, rou
       sync()
     }
   }, [enabled, ownerOpen, routeIdentity, sync])
+
+  useFrontChatYoloSync(requestGateway, enabled && ownerOpen)
 
   return ownerOpen
 }

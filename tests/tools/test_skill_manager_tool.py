@@ -360,6 +360,16 @@ class TestEditSkill:
         assert found is not None
         assert found["path"] == tmp_path / "example-category" / "eng-conduct"
 
+    def test_find_skill_accepts_name_from_frontmatter_longer_than_4000_chars(self, tmp_path):
+        """skills_list shows this name, so skill_manage must resolve it too."""
+        with _skill_dir(tmp_path):
+            _create_skill("eng-conduct", MISMATCHED_NAME_CONTENT)
+            skill_md = tmp_path / "eng-conduct" / "SKILL.md"
+            skill_md.write_text(MISMATCHED_NAME_CONTENT.replace("---\n", "---\n# " + "history " * 700 + "\n", 1), encoding="utf-8")
+            found = _find_skill("keeta-eng-conduct")
+        assert found is not None
+        assert found["path"] == tmp_path / "eng-conduct"
+
     def test_edit_existing_skill_by_frontmatter_name(self, tmp_path):
         with _skill_dir(tmp_path):
             _create_skill(

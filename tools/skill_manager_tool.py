@@ -271,14 +271,14 @@ def _read_frontmatter_name(skill_md: Path, wanted: Optional[str] = None) -> Opti
     """
     try:
         content = read_regular_text(skill_md, errors="replace")
-        return None if wanted is not None and not may_declare_name(content[:4000], wanted) else _frontmatter_name(content)
+        return None if wanted is not None and not may_declare_name(content, wanted) else _frontmatter_name(content)
     except OSError:
         logger.debug("frontmatter read failed for %s", skill_md, exc_info=True)
         return None
 
 
 def _frontmatter_name(content: str) -> Optional[str]:
-    name = _parse_frontmatter(content[:4000])[0].get("name")
+    name = _parse_frontmatter(content)[0].get("name")
     if isinstance(name, str):
         return name[:MAX_NAME_LENGTH]
     return None

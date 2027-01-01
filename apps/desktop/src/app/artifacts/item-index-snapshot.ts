@@ -88,6 +88,8 @@ const KINDS: readonly ArtifactKind[] = ['image', 'file', 'link']
 interface StoredItem {
   /** On the user's computer, put there by an agent on another machine. */
   d?: 1
+  /** Deliberately delivered; exempt from ignore rules. */
+  e?: 1
   h: string
   k: ArtifactKind
   l: string
@@ -141,7 +143,8 @@ function decodeItem(raw: unknown, chat: { profile: string; sessionId: string; ti
     profile: chat.profile,
     sessionTitle: chat.title,
     timestamp: item.t,
-    ...(item.d ? { onUserDevice: true } : {})
+    ...(item.d ? { onUserDevice: true } : {}),
+    ...(item.e ? { explicit: true } : {})
   }
 }
 
@@ -233,6 +236,7 @@ function encodeChat(chat: IndexedChat): StoredChat {
     ...(lossless && chat.needsFullRead ? { fr: 1 } : {}),
     i: items.map(item => ({
       ...(item.onUserDevice ? { d: 1 as const } : {}),
+      ...(item.explicit ? { e: 1 as const } : {}),
       h: item.href,
       k: item.kind,
       l: item.label,

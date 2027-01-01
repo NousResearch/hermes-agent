@@ -14,6 +14,8 @@ export interface StoredLibraryItem {
   kind: 'file' | 'image' | 'link'
   label: string
   on_user_device?: boolean
+  /** A deliberate delivery, exempt from ignore rules. */
+  explicit?: boolean
   timestamp: number
   value: string
 }

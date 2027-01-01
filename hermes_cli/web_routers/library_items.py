@@ -34,6 +34,7 @@ class LibraryItem(BaseModel):
     label: _Text
     timestamp: float = Field(ge=0, allow_inf_nan=False)
     on_user_device: bool = False
+    explicit: bool = False
 
 
 class LibraryItemsWrite(BaseModel):

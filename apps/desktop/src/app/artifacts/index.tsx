@@ -1,7 +1,10 @@
+import { useStore } from '@nanostores/react'
 import type * as React from 'react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
+import { useHermesConfigRecord } from '@/app/hooks/use-config-record'
+import { getNested } from '@/app/settings/helpers'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { PageLoader } from '@/components/page-loader'
@@ -19,7 +22,6 @@ import {
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
 import { getSessionMessages, listAllProfileSessions } from '@/hermes'
-import { useHermesConfigRecord } from '@/app/hooks/use-config-record'
 import { type Translations, useI18n } from '@/i18n'
 import { resolveBrandIcon } from '@/lib/brand-icon'
 import {
@@ -35,6 +37,7 @@ import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import { fmtDayTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { $artifactIgnoreRules } from '@/store/artifact-ignore'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -50,6 +53,7 @@ import {
   type ArtifactFilter,
   artifactImageSrc,
   type ArtifactRecord,
+  compileArtifactIgnoreRules,
   loadArtifactsForSessions,
   openArtifactRecord,
   paginationItems
@@ -92,13 +96,25 @@ interface ArtifactsViewProps extends React.ComponentProps<'section'> {
 
 /** The Library route: the redesign's page (app/library), or classic's Artifacts page as on main. */
 export function ArtifactsView({ setStatusbarItemGroup: _setStatusbarItemGroup, ...props }: ArtifactsViewProps) {
+  // The ONE place that reads the config for both shells: the compiled rules are published on a
+  // nanostore so the Library needs no react-query provider to apply them.
+  const { data: config } = useHermesConfigRecord()
+  // Memoize on the pattern list, not the whole record: a config arriving without these rules keeps
+  // the identity here stable, so the classic scan below is not replayed for nothing.
+  const ignorePatterns = config ? getNested(config, 'desktop.artifacts.ignore') : undefined
+  const ignoreRules = useMemo(() => compileArtifactIgnoreRules(ignorePatterns), [ignorePatterns])
+
+  useEffect(() => {
+    $artifactIgnoreRules.set(ignoreRules)
+  }, [ignoreRules])
+
   return usePortalShell() ? <LibraryPage {...props} /> : <ClassicArtifactsView {...props} />
 }
 
 function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
   const { t } = useI18n()
   const a = t.artifacts
-  const { data: config } = useHermesConfigRecord()
+  const ignoreRules = useStore($artifactIgnoreRules)
   const navigate = useNavigate()
   const [artifacts, setArtifacts] = useState<ArtifactRecord[] | null>(null)
   const [query, setQuery] = useState('')
@@ -116,7 +132,6 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
   const pendingRefreshRef = useRef(false)
   const latestRefreshRef = useRef<() => Promise<void>>(async () => undefined)
   const indexedRef = useRef(false)
-  const ignoreRules = useMemo(() => compileArtifactIgnoreRules(config?.desktop?.artifacts?.ignore), [config])
 
   const refreshArtifacts = useCallback(async () => {
     if (refreshInFlightRef.current) {

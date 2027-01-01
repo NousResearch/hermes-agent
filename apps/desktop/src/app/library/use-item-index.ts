@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo } from 'react'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
 import { type IndexedChat, mergeChatItems } from '@/app/artifacts/item-index-snapshot'
+import { $artifactIgnoreRules } from '@/store/artifact-ignore'
 import { $activeConnectionId } from '@/store/connections'
 import { $itemHistory, EMPTY_HISTORY, loadOlderItems, refreshAllItems } from '@/store/item-history'
 import { $itemIndex, INDEXED_CHAT_WINDOW, ownerIndex, ownerItems, ownerKeyOf, peekOwnerIndex } from '@/store/item-index'
@@ -46,6 +47,7 @@ export interface ItemHistoryView {
  *  does not say how many there are. */
 export function useItemIndex({ autoRefresh = true }: { autoRefresh?: boolean } = {}): ItemIndexView {
   const owner = ownerKeyOf(useStore($activeConnectionId))
+  const ignore = useStore($artifactIgnoreRules)
   const index = useStore($itemIndex)[owner] ?? peekOwnerIndex(owner)
   const older = useStore($itemHistory)[owner] ?? EMPTY_HISTORY
 
@@ -93,7 +95,7 @@ export function useItemIndex({ autoRefresh = true }: { autoRefresh?: boolean } =
       ? Object.keys(index.snapshot.chats).length >= INDEXED_CHAT_WINDOW
       : (index.listed ?? 0) > INDEXED_CHAT_WINDOW
 
-  const items = useMemo(() => ownerItems(snapshot), [snapshot])
+  const items = useMemo(() => ownerItems(snapshot, ignore), [ignore, snapshot])
   const refresh = useCallback(() => refreshAllItems(), [])
   const loadOlder = useCallback(() => loadOlderItems(), [])
 

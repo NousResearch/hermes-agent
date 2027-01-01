@@ -75,7 +75,7 @@ export const BOTS_RU: BotsMessages = {
     shareKeysHint:
       'Подписки, входы через OAuth и API-ключи остаются общими с профилем по умолчанию (а не копируются), поэтому обновление токена в одном профиле не сбрасывает его в другом. Снимите флажок, чтобы получить отдельную копию-снимок.',
     needsModel:
-      'Для него пока не готов ни один провайдер модели, поэтому бот не представился. Выберите провайдера и модель в разделе «Дополнительно».',
+      'Для бота пока не готов ни один провайдер модели, поэтому он не представился. Выберите провайдера и модель в разделе «Дополнительно».',
     configureModel: 'Настроить модель',
     createEmpty: 'Создать пустым (без встроенных навыков)',
     nameTakenHint: 'Это имя занято — выберите другое, прежде чем настраивать возможности.',
@@ -130,7 +130,7 @@ export const BOTS_RU: BotsMessages = {
     deleteTitle: 'Удалить бота и профиль?',
     deleteBusy: 'Удаление…',
     deleteDescPrefix: 'Это безвозвратно удалит бота ',
-    deleteDescMid: ' и связанный с ним профиль Hermes по адресу ',
+    deleteDescMid: ' и связанный с ним профиль Hermes по пути ',
     deleteDescSuffix: '. Это действие нельзя отменить.',
     deleteDone: 'Удалено',
     profileDeleted: name => `Профиль «${name}» удалён`,
@@ -184,11 +184,11 @@ export const BOTS_RU: BotsMessages = {
     ...GROUP_SURFACE_RU.screen,
     holderAgent: 'Бот',
     holderYou: 'Вы',
-    holderViewer: 'Наблюдатель',
+    holderViewer: 'Зритель',
     title: 'Экран',
     unsupportedTitle: 'На этом хосте нет экрана бота',
     unsupportedBody: 'Экраны ботов работают на хостах шлюза с Linux. Этот бот использует собственный дисплей хоста.',
-    notInstalledTitle: 'Не установлены пакеты экрана',
+    notInstalledTitle: 'Не установлены пакеты для экрана',
     notInstalledBody:
       'Чтобы у этого бота появился экран, на хосте шлюза нужны TigerVNC и базовые компоненты Xfce. Выполните на хосте:',
     installHint:
@@ -215,7 +215,7 @@ export const BOTS_RU: BotsMessages = {
     portalNotInstalled: 'Не установлен на хосте',
     portalUnsupported: 'Недоступен на этом хосте',
     portalUnavailable: 'Обновите Hermes бота, чтобы пользоваться экраном',
-    portalUnavailableManaged: 'В этом управляемом выпуске Hermes экран пока недоступен',
+    portalUnavailableManaged: 'В этой управляемой версии Hermes экран пока недоступен',
     managedNotIncludedTitle: 'У этого бота нет экрана',
     managedNotIncludedBody:
       'В Hermes Cloud экран есть у ботов с памятью от 8 ГБ. На бота с меньшим объёмом памяти его установить нельзя.',
@@ -245,7 +245,7 @@ export const BOTS_RU: BotsMessages = {
     controlTaken: 'Управление взял другой зритель. Только просмотр.',
     needsHttps:
       'Для экранов ботов нужно защищённое соединение. Чтобы посмотреть этот экран, откройте веб-приложение по HTTPS или через SSH-туннель к 127.0.0.1.',
-    attachTimedOut: 'Экран не подключился вовремя. Повторите попытку или перезагрузите это окно.',
+    attachTimedOut: 'Экран не успел подключиться. Повторите попытку или перезагрузите это окно.',
     viewerLoadFailed: 'Не удалось загрузить просмотрщик экрана. Перезагрузите это окно и повторите попытку.'
   },
   cron: {
@@ -254,7 +254,7 @@ export const BOTS_RU: BotsMessages = {
     instructionNul: 'Инструкция задачи не может содержать NUL (U+0000).',
     minutesFromNow: 'мин от текущего момента',
     hoursFromNow: 'ч от текущего момента',
-    daysFromNow: 'дн. от текущего момента',
+    daysFromNow: 'дн от текущего момента',
     stopAfter: 'Лимит запусков',
     runsHint: '(пусто — без ограничений)',
     detailDescription: 'Что выполняет эта задача и когда она запустится в следующий раз.',
@@ -306,7 +306,7 @@ export const BOTS_RU: BotsMessages = {
     freqAdvanced: 'Своё расписание…',
     unitMinutes: 'мин',
     unitHours: 'ч',
-    unitDays: 'дн.',
+    unitDays: 'дн',
     runsOnce: (count, unit) => `Выполнится один раз через ${count} ${unit}`,
     runsHourly: 'Выполняется в начале каждого часа',
     runsDaily: time => `Выполняется каждый день в ${time}`,

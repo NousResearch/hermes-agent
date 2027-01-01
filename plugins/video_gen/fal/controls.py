@@ -44,6 +44,9 @@ def capabilities(family_id: str) -> dict[str, Any]:
         caps.update(description_notes=["For keyframes pair reference_image_urls with model_options.frame_indices."])
     if family_id == "seedance-2.6":
         caps.update(description_notes=["With image_url the clip takes the image's framing; aspect_ratio applies to text and reference jobs."])
+    if family_id == "magi-2":
+        caps.update(description_notes=["With image_url the clip is 16:9 unless aspect_ratio is passed, and the model paints in the missing sides: "
+                                       "pass the ratio closest to the picture's shape to keep its framing."])
     if family_id == "muse-video-2":
         caps.update(description_notes=[
             "To edit or restyle a clip, or swap an object or person in it, put the clip first in reference_video_urls and describe "

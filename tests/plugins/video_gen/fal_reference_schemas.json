@@ -102,8 +102,143 @@
   }
  },
  "schemas": {
-  "fal-ai/veo3.1/reference-to-video": {"required": ["prompt", "image_urls"], "properties": {"auto_fix": {"type": "boolean"}, "duration": {"const": "8s", "type": "string"}, "aspect_ratio": {"enum": ["16:9", "9:16"], "type": "string"}, "image_urls": {"type": "array"}, "prompt": {"type": "string"}, "generate_audio": {"type": "boolean"}, "resolution": {"enum": ["720p", "1080p", "4k"], "type": "string"}, "safety_tolerance": {"enum": ["1", "2", "3", "4", "5", "6"], "type": "string"}}},
-  "fal-ai/wan/v2.7/reference-to-video": {"required": ["prompt"], "properties": {"reference_image_urls": {"anyOf": [{"type": "array"}, {"type": "null"}]}, "aspect_ratio": {"enum": ["16:9", "9:16", "1:1", "4:3", "3:4"], "type": "string"}, "enable_safety_checker": {"type": "boolean"}, "negative_prompt": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "multi_shots": {"type": "boolean"}, "reference_video_urls": {"anyOf": [{"type": "array"}, {"type": "null"}]}, "resolution": {"enum": ["720p", "1080p"], "type": "string"}, "seed": {"anyOf": [{"type": "integer"}, {"type": "null"}]}, "prompt": {"type": "string"}, "duration": {"enum": [2, 3, 4, 5, 6, 7, 8, 9, 10], "type": "integer"}}},
+  "fal-ai/veo3.1/reference-to-video": {
+   "required": [
+    "prompt",
+    "image_urls"
+   ],
+   "properties": {
+    "auto_fix": {
+     "type": "boolean"
+    },
+    "duration": {
+     "const": "8s",
+     "type": "string"
+    },
+    "aspect_ratio": {
+     "enum": [
+      "16:9",
+      "9:16"
+     ],
+     "type": "string"
+    },
+    "image_urls": {
+     "type": "array"
+    },
+    "prompt": {
+     "type": "string"
+    },
+    "generate_audio": {
+     "type": "boolean"
+    },
+    "resolution": {
+     "enum": [
+      "720p",
+      "1080p",
+      "4k"
+     ],
+     "type": "string"
+    },
+    "safety_tolerance": {
+     "enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6"
+     ],
+     "type": "string"
+    }
+   }
+  },
+  "fal-ai/wan/v2.7/reference-to-video": {
+   "required": [
+    "prompt"
+   ],
+   "properties": {
+    "reference_image_urls": {
+     "anyOf": [
+      {
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "aspect_ratio": {
+     "enum": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4"
+     ],
+     "type": "string"
+    },
+    "enable_safety_checker": {
+     "type": "boolean"
+    },
+    "negative_prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "multi_shots": {
+     "type": "boolean"
+    },
+    "reference_video_urls": {
+     "anyOf": [
+      {
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "resolution": {
+     "enum": [
+      "720p",
+      "1080p"
+     ],
+     "type": "string"
+    },
+    "seed": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "prompt": {
+     "type": "string"
+    },
+    "duration": {
+     "enum": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+     ],
+     "type": "integer"
+    }
+   }
+  },
   "alibaba/happy-horse/v1.1/reference-to-video": {
    "properties": {
     "aspect_ratio": {
@@ -1919,6 +2054,205 @@
      ]
     }
    }
+  },
+  "sand-ai/magi-2/text-to-video": {
+   "properties": {
+    "aspect_ratio": {
+     "enum": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+     ],
+     "type": "string"
+    },
+    "duration": {
+     "maximum": 30,
+     "minimum": 4,
+     "type": "integer"
+    },
+    "enable_prompt_expansion": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "enable_safety_checker": {
+     "type": "boolean"
+    },
+    "generate_audio": {
+     "type": "boolean"
+    },
+    "prompt": {
+     "type": "string"
+    },
+    "seed": {
+     "anyOf": [
+      {
+       "maximum": 4294967295,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "prompt"
+   ]
+  },
+  "sand-ai/magi-2/image-to-video": {
+   "properties": {
+    "aspect_ratio": {
+     "enum": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+     ],
+     "type": "string"
+    },
+    "duration": {
+     "maximum": 30,
+     "minimum": 4,
+     "type": "integer"
+    },
+    "enable_prompt_expansion": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "enable_safety_checker": {
+     "type": "boolean"
+    },
+    "end_image_url": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "generate_audio": {
+     "type": "boolean"
+    },
+    "image_url": {
+     "type": "string"
+    },
+    "prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "seed": {
+     "anyOf": [
+      {
+       "maximum": 4294967295,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "image_url"
+   ]
+  },
+  "sand-ai/magi-2/reference-to-video": {
+   "properties": {
+    "aspect_ratio": {
+     "enum": [
+      "21:9",
+      "16:9",
+      "4:3",
+      "1:1",
+      "3:4",
+      "9:16"
+     ],
+     "type": "string"
+    },
+    "duration": {
+     "maximum": 30,
+     "minimum": 4,
+     "type": "integer"
+    },
+    "enable_prompt_expansion": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "enable_safety_checker": {
+     "type": "boolean"
+    },
+    "generate_audio": {
+     "type": "boolean"
+    },
+    "prompt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "reference_audio_urls": {
+     "maxItems": 5,
+     "type": "array"
+    },
+    "reference_image_urls": {
+     "maxItems": 10,
+     "type": "array"
+    },
+    "reference_video_urls": {
+     "maxItems": 5,
+     "type": "array"
+    },
+    "seed": {
+     "anyOf": [
+      {
+       "maximum": 4294967295,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": []
   }
  }
 }

@@ -1003,7 +1003,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
         # Re-inject AFTER the size cap: markers live at the end, where truncation cuts.
         summary = _reinject_pruned_skill_markers(summary, self._lost_skill_names(turns_to_summarize))
-        return self._augment_summary_lean(summary, self._section_turns(turns_to_summarize))
+        return self._augment_summary_lean(summary, self._section_turns(turns_to_summarize), widen_carried=True)
 
     # The in-flight user row compress() restates after this summary, bound only while compress() writes
     # it. The deterministic task-snapshot and verbatim-user sections skip that row: the restatement right
@@ -1089,7 +1089,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             logger.info("Lean tail: demoted %d stale tool result(s)", demoted)
         return result
 
-    def _augment_summary_lean(self, summary: str, turns_to_summarize: list[Message]) -> str:
+    def _augment_summary_lean(
+        self, summary: str, turns_to_summarize: list[Message], *, widen_carried: bool = False) -> str:
         """Append deterministic lean-mode sections to a summary; legacy mode only quotes the opening requests when no newer one was compacted."""
         searchable = self._session_search_available()
         if self.tail_mode != "lean":
@@ -1097,14 +1098,13 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
                 return summary
             return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
-        # Lean: the code-built sections are rebuilt every time. *summary* holds none: the summarizer's copies are
-        # dropped as soon as it answers, and the fallback's snapshot comes from _carried_previous_summary. From the
-        # previous summary, code carries the anchors and only the oldest quote (the opening brief): the narrative
-        # carries the earlier regions' other asks, so the quotes stay as large as the region's own.
+        # Lean: the code-built sections are rebuilt every time; *summary* holds none (the summarizer's copies are
+        # dropped, the fallback's snapshot comes from _carried_previous_summary). Code carries the anchors and the
+        # oldest quote, since a model's narrative holds the earlier asks; widen_carried (the fallback) carries all (#181216).
         carried = carried_sections(self._previous_summary or "")
         return summary.rstrip() + "".join((
             _redact_compaction_text(_build_anchor_index(turns_to_summarize, searchable=searchable, carried=carried.anchors)),
-            _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes[-1:])),
+            _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes if widen_carried else carried.quotes[-1:])),
             _build_recovery_footer(self._session_id, len(turns_to_summarize), searchable=searchable),
         ))
 

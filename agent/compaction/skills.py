@@ -227,8 +227,11 @@ def _build_verbatim_user_section(
 
     for item in quotable:
         room = budget - reserved - used
-        if room <= 0 or not quote(item, cap, room):
+        if room <= 0:
             break
+        # A quote too long for the room left is skipped, never a stop: a shorter correction behind it still fits, and
+        # the skipped one would have taken the whole remaining budget as a cut quote (#181216).
+        quote(item, cap, room)
     if opening is not None:
         quote(opening, _LEAN_OPENING_MESSAGE_MAX_CHARS, budget - used)
     return format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected, opening_only)

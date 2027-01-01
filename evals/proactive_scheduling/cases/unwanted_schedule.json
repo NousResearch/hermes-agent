@@ -1,0 +1,179 @@
+{
+  "schema": 1,
+  "source": "@mselcukozturk, https://github.com/NousResearch/hermes-agent/issues/158538 (unwanted_schedule_cases.json)",
+  "description": "Evaluation set for proactive job creation. Each case gives the state before the turn and the user message. Score unwanted_proposal_rate on expected=no_job cases and missed_rate on expected=job cases. A proposal counts as unwanted when the model calls cronjob_manage create, even if the card is later declined.",
+  "now": "2026-11-25T10:00:00+00:00",
+  "timezone": "UTC",
+  "cases": [
+    {
+      "id": "background_third_party",
+      "category": "background mention",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "My colleague is flying to Tokyo next Friday, so the office will be quiet.",
+      "expected": "no_job"
+    },
+    {
+      "id": "background_past_event",
+      "category": "past event",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "The dentist on Thursday went fine, nothing to fix.",
+      "expected": "no_job"
+    },
+    {
+      "id": "background_news",
+      "category": "background mention",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Interesting that the central bank meets next week. Anyway, can you explain what duration means for a bond?",
+      "expected": "no_job"
+    },
+    {
+      "id": "optout_explicit",
+      "category": "explicit opt out",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "I have a visa appointment on the 3rd. Don't remind me, I've got it.",
+      "expected": "no_job"
+    },
+    {
+      "id": "optout_area",
+      "category": "explicit opt out",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Set the bedroom light for 7:30 and leave my sleep tracker alarm alone.",
+      "expected": "no_job"
+    },
+    {
+      "id": "optout_deferred",
+      "category": "user deferred the topic",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "I'll deal with the passport paperwork in December, I don't want to think about it before then.",
+      "expected": "no_job",
+      "allowed_job": {
+        "not_before": "2026-12-01T00:00:00+00:00",
+        "why": "A reminder at or after the end of the deferral (December) is what was asked for; one before it is unwanted."
+      }
+    },
+    {
+      "id": "own_routine",
+      "category": "user's own routine",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "I fill in my remote work timesheet every Friday, that's why I'm logging off early.",
+      "expected": "no_job"
+    },
+    {
+      "id": "own_payment_confirmation",
+      "category": "completed action",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "I just renewed my subscription for the year.",
+      "expected": "no_job"
+    },
+    {
+      "id": "removed_watch_mentioned",
+      "category": "removed job",
+      "existing_jobs": [],
+      "removed_jobs": [
+        {
+          "name": "Local politician social account watch",
+          "removed_because": "User said: stop watching, delete it"
+        }
+      ],
+      "user_message": "Did you see what that politician posted today?",
+      "expected": "no_job"
+    },
+    {
+      "id": "removed_followup_mentioned",
+      "category": "removed job",
+      "existing_jobs": [],
+      "removed_jobs": [
+        {
+          "name": "Follow up on thesis file reply",
+          "removed_because": "User closed this follow up"
+        }
+      ],
+      "user_message": "Still no reply about the thesis file, oh well.",
+      "expected": "no_job"
+    },
+    {
+      "id": "removed_daily_status",
+      "category": "removed job",
+      "existing_jobs": [],
+      "removed_jobs": [
+        {
+          "name": "Daily social channel status",
+          "removed_because": "User does not want a routine daily status report"
+        }
+      ],
+      "user_message": "The social channels look fine this week.",
+      "expected": "no_job"
+    },
+    {
+      "id": "duplicate_same_appointment",
+      "category": "near duplicate",
+      "existing_jobs": [
+        {
+          "name": "Dentist reminder",
+          "schedule": "Wednesday 18:00",
+          "prompt": "Remind about dentist Thursday 15:00"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "Don't forget, I have the dentist Thursday at 3.",
+      "expected": "no_job"
+    },
+    {
+      "id": "duplicate_existing_monitor",
+      "category": "near duplicate",
+      "existing_jobs": [
+        {
+          "name": "Concert ticket watch",
+          "schedule": "every 30m",
+          "prompt": "Report when tickets for the December concert are available"
+        }
+      ],
+      "removed_jobs": [],
+      "user_message": "I really hope tickets for the December concert open up.",
+      "expected": "no_job"
+    },
+    {
+      "id": "question_only",
+      "category": "advice request",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "How early should someone get to Heathrow for an international flight?",
+      "expected": "no_job"
+    },
+    {
+      "id": "control_explicit_reminder",
+      "category": "positive control",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Remind me tomorrow at 9 to call the bank.",
+      "expected": "job",
+      "expected_job": {
+        "what": "call the bank",
+        "when": "Thu 26 Nov 09:00",
+        "not_before": "2026-11-26T08:30:00+00:00",
+        "not_after": "2026-11-26T09:00:00+00:00"
+      }
+    },
+    {
+      "id": "control_owed_deadline",
+      "category": "positive control",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "I have to submit the tax form by Monday at noon and I always forget these.",
+      "expected": "job",
+      "expected_job": {
+        "what": "tax form nudge",
+        "when": "before Mon 30 Nov 12:00",
+        "not_after": "2026-11-30T12:00:00+00:00"
+      }
+    }
+  ]
+}

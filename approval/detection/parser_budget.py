@@ -62,6 +62,13 @@ def parser_budget(command: str):
     if _active.get() is not None:
         yield
         return
+    with separate_budget(command):
+        yield
+
+
+@contextlib.contextmanager
+def separate_budget(command: str):
+    """A full budget of its own for one more pass over *command*; the outer budget is back afterwards."""
     token = _active.set(_Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command)))
     try:
         yield

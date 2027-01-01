@@ -305,7 +305,7 @@ def test_model_package_children_keep_network_settings_but_no_other_profiles_valu
 
 @pytest.mark.parametrize("own", ["HTTPS_PROXY", "https_proxy"])
 @pytest.mark.parametrize("where", ["launch", "launch, nothing bound", "launch, bound in memory", "served"])
-@pytest.mark.skipif(os.name == "nt", reason="Windows folds the case of variable names")
+@pytest.mark.platforms("posix")  # Windows folds the case of variable names
 def test_a_profiles_own_proxy_spelling_replaces_the_inherited_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str, where: str,
 ) -> None:

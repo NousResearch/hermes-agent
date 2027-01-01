@@ -55,13 +55,7 @@ curl -s "https://export.arxiv.org/api/query?search_query=all:GRPO+reinforcement+
 ### Clean output (parse XML to readable format)
 
 ```bash
-(
-TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
-trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
-TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.xml'))" "$TEMP_DIR")
-curl -s "https://export.arxiv.org/api/query?search_query=all:GRPO+reinforcement+learning&max_results=5&sortBy=submittedDate&sortOrder=descending" -o "$TMPFILE"
-
-python -c "
+python scripts/fetch_and_parse.py "https://export.arxiv.org/api/query?search_query=all:GRPO+reinforcement+learning&max_results=5&sortBy=submittedDate&sortOrder=descending" -- python -c "
 import xml.etree.ElementTree as ET
 import sys
 ns = {'a': 'http://www.w3.org/2005/Atom'}
@@ -79,8 +73,7 @@ for i, entry in enumerate(root.findall('a:entry', ns)):
     print(f'   Abstract: {summary}...')
     print(f'   PDF: https://arxiv.org/pdf/{arxiv_id}')
     print()
-" "$TMPFILE"
-)
+"
 ```
 
 ## Search Query Syntax
@@ -139,17 +132,11 @@ curl -s "https://export.arxiv.org/api/query?id_list=2402.03300,2401.12345,2403.0
 
 ## BibTeX Generation
 
-After fetching metadata for a paper (saved to a file), generate a BibTeX entry from that file:
+Fetch metadata and generate a BibTeX entry from the response:
 
 &#123;% raw %&#125;
 ```bash
-(
-TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
-trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
-TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.xml'))" "$TEMP_DIR")
-curl -s "https://export.arxiv.org/api/query?id_list=1706.03762" -o "$TMPFILE"
-
-python -c "
+python scripts/fetch_and_parse.py "https://export.arxiv.org/api/query?id_list=1706.03762" -- python -c "
 import sys, xml.etree.ElementTree as ET
 ns = {'a': 'http://www.w3.org/2005/Atom', 'arxiv': 'http://arxiv.org/schemas/atom'}
 root = ET.parse(sys.argv[1]).getroot()
@@ -171,8 +158,7 @@ print(f'  archivePrefix = {{arXiv}},')
 print(f'  primaryClass  = {{{primary}}},')
 print(f'  url       = {{https://arxiv.org/abs/{raw_id}}}')
 print('}')
-" "$TMPFILE"
-)
+"
 ```
 &#123;% endraw %&#125;
 
@@ -237,80 +223,43 @@ arXiv doesn't provide citation data or recommendations. Use the **Semantic Schol
 ### Get paper details + citations
 
 ```bash
-(
-TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
-trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
-TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
-curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300?fields=title,authors,citationCount,referenceCount,influentialCitationCount,year,abstract" -o "$TMPFILE"
-python -m json.tool "$TMPFILE"
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300?fields=title,authors,citationCount,referenceCount,influentialCitationCount,year,abstract" -- python -m json.tool
 
 # By Semantic Scholar paper ID or DOI
-curl -s "https://api.semanticscholar.org/graph/v1/paper/DOI:10.1234/example?fields=title,citationCount" -o "$TMPFILE"
-python -m json.tool "$TMPFILE"
-)
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/paper/DOI:10.1234/example?fields=title,citationCount" -- python -m json.tool
 ```
 
 ### Get citations OF a paper (who cited it)
 
 ```bash
-(
-TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
-trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
-TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
-curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300/citations?fields=title,authors,year,citationCount&limit=10" -o "$TMPFILE"
-python -m json.tool "$TMPFILE"
-)
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300/citations?fields=title,authors,year,citationCount&limit=10" -- python -m json.tool
 ```
 
 ### Get references FROM a paper (what it cites)
 
 ```bash
-(
-TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
-trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
-TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
-curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300/references?fields=title,authors,year,citationCount&limit=10" -o "$TMPFILE"
-python -m json.tool "$TMPFILE"
-)
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/paper/arXiv:2402.03300/references?fields=title,authors,year,citationCount&limit=20" -- python -m json.tool
 ```
 
 ### Search papers (alternative to arXiv search, returns JSON)
 
 ```bash
-(
-TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
-trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
-TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
-curl -s "https://api.semanticscholar.org/graph/v1/paper/search?query=GRPO+reinforcement+learning&limit=5&fields=title,authors,year,citationCount,externalIds" -o "$TMPFILE"
-python -m json.tool "$TMPFILE"
-)
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/paper/search?query=GRPO+reinforcement+learning&limit=5&fields=title,authors,year,citationCount,externalIds" -- python -m json.tool
 ```
 
 ### Get paper recommendations
 
 ```bash
-(
-TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
-trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
-TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
-curl -s -X POST "https://api.semanticscholar.org/recommendations/v1/papers/" \
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/recommendations/v1/papers/" \
   -H "Content-Type: application/json" \
   -d '{"positivePaperIds": ["arXiv:2402.03300"], "negativePaperIds": []}' \
-  -o "$TMPFILE"
-python -m json.tool "$TMPFILE"
-)
+  -- python -m json.tool
 ```
 
 ### Author profile
 
 ```bash
-(
-TEMP_DIR=$(python -c "import tempfile; print(tempfile.mkdtemp())")
-trap 'python -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TEMP_DIR"' EXIT
-TMPFILE=$(python -c "import os, sys; print(os.path.join(sys.argv[1], 'response.json'))" "$TEMP_DIR")
-curl -s "https://api.semanticscholar.org/graph/v1/author/search?query=Yann+LeCun&fields=name,hIndex,citationCount,paperCount" -o "$TMPFILE"
-python -m json.tool "$TMPFILE"
-)
+python scripts/fetch_and_parse.py "https://api.semanticscholar.org/graph/v1/author/search?query=Yann+LeCun&fields=name,hIndex,citationCount,paperCount" -- python -m json.tool
 ```
 
 ### Useful Semantic Scholar fields
@@ -322,10 +271,10 @@ python -m json.tool "$TMPFILE"
 ## Complete Research Workflow
 
 1. **Discover**: `python scripts/search_arxiv.py "your topic" --sort date --max 10`
-2. **Assess impact**: Fetch paper from Semantic Scholar and save to temp file (see "Get paper details + citations")
+2. **Assess impact**: Fetch paper details including `citationCount` and `influentialCitationCount` (see "Get paper details + citations")
 3. **Read abstract**: `web_extract(urls=["https://arxiv.org/abs/ID"])`
 4. **Read full paper**: `web_extract(urls=["https://arxiv.org/pdf/ID"])`
-5. **Find related work**: Fetch references (see "Get references FROM a paper")
+5. **Find related work**: Fetch up to 20 references (see "Get references FROM a paper")
 6. **Get recommendations**: POST to Semantic Scholar (see "Get paper recommendations")
 7. **Track authors**: Search author profiles (see "Author profile")
 
@@ -338,14 +287,13 @@ python -m json.tool "$TMPFILE"
 
 ## Notes
 
-- **Portable temp files**: Use `tempfile.mkdtemp()` to create a per-invocation directory, then remove it on exit instead of using hardcoded paths like `/tmp/`.
-- arXiv returns Atom XML — save it to a portable temp file, then use the helper script or a parsing snippet for clean output.
-- Semantic Scholar returns JSON — save it to a portable temp file and then use `python -m json.tool` for readability.
+- **Portable temp files**: `scripts/fetch_and_parse.py` uses `tempfile.TemporaryDirectory()` to remove each response after the parser exits.
+- arXiv returns Atom XML — use `scripts/search_arxiv.py` for direct searches or `scripts/fetch_and_parse.py` for custom parsing.
+- Semantic Scholar returns JSON — use `scripts/fetch_and_parse.py` with `python -m json.tool` to format responses.
 - arXiv IDs: old format (`hep-th/0601001`) vs new (`2402.03300`)
 - PDF: `https://arxiv.org/pdf/{id}` — Abstract: `https://arxiv.org/abs/{id}`
 - HTML (when available): `https://arxiv.org/html/{id}`
 - For local PDF processing, see the `pdf` skill
-- Use `read_file` tool (native Hermes tool) to inspect saved files in the agent, rather than shell commands
 
 ## ID Versioning
 

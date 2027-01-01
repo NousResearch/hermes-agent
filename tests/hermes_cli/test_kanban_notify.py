@@ -756,7 +756,14 @@ async def test_gateway_autosubscribe_roundtrips_user_id_alt_for_session_key(
     assert "open-id" not in replayed_key
 
 @pytest.mark.asyncio
-async def test_notifier_artifact_delivery_skips_missing_files(kanban_home, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("failure", "attempts"), [
+    (None, 1),
+    ({"retryable": True, "error_kind": "transient"}, 2),
+    ({"retryable": True, "error_kind": "transient", "raw_response": {"ambiguous": True}}, 1),
+    ({"retryable": True, "error_kind": "transient", "retry_after": 120}, 1),
+    ({"error_kind": "forbidden"}, 1),
+])
+async def test_notifier_artifact_delivery_skips_missing_files(kanban_home, tmp_path, monkeypatch, failure, attempts):
     """Missing artifact paths are silently skipped — they may have been
     referenced by name only. The notifier must not crash and must still
     deliver any artifacts that do exist."""
@@ -811,7 +818,11 @@ async def test_notifier_artifact_delivery_skips_missing_files(kanban_home, tmp_p
         runner._running = False
 
     async def _send_document(chat_id, file_path, metadata=None, **_kw):
+        from gateway.platforms.base import SendResult
         documents_uploaded.append(file_path)
+        if failure and len(documents_uploaded) == 1:
+            return SendResult(success=False, **failure)
+        return SendResult(success=True)
 
     fake_adapter.send = AsyncMock(side_effect=_send)
     fake_adapter.send_document = AsyncMock(side_effect=_send_document)
@@ -833,8 +844,8 @@ async def test_notifier_artifact_delivery_skips_missing_files(kanban_home, tmp_p
         )
 
     # Only the real file was uploaded.
-    assert len(documents_uploaded) == 1
-    assert "real.pdf" in documents_uploaded[0]
+    fake_adapter.send.assert_awaited_once()
+    assert documents_uploaded == [str(real_pdf)] * attempts
 
 @pytest.mark.asyncio
 async def test_notifier_uploads_review_handoff_artifacts(kanban_home, tmp_path, monkeypatch):

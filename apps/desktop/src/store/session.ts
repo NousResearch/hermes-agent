@@ -431,6 +431,26 @@ function updateAtom<T>(store: AppAtom<T>, next: Updater<T>) {
   store.set(typeof next === 'function' ? (next as (current: T) => T)(store.get()) : next)
 }
 
+/** A heartbeat advances last_active, not the time the user received an answer. */
+export function replyActivity(row: SessionInfo) {
+  return row.last_completed_at === undefined
+    ? row.last_active || row.started_at
+    : (row.last_completed_at ?? row.started_at)
+}
+
+export const activityMs = (time: number) => (time > 1e11 ? time : time * 1000)
+
+/** A legacy cache can contain a send or heartbeat from the turn we just reattached. */
+export function preTurnActivity(row: SessionInfo, activity: number, runtimeStart?: number | null) {
+  const start = row.turn_started_at || runtimeStart
+  return start && activityMs(activity) >= activityMs(start) ? row.started_at : activity
+}
+
+/** Older listings may have a current-turn clock but no explicit running flag. */
+export function listedTurnRunning(row: SessionInfo) {
+  return row.is_running ?? Boolean(row.turn_started_at)
+}
+
 /** Durable id for pinning. Auto-compression rotates a conversation's session
  *  id (root -> continuation tip), so pins keyed on the live id evaporate. The
  *  lineage root is stable across every compression, so we pin on that. */
@@ -784,7 +804,7 @@ export function mergeSessionPage(
 /** Raise a session in recents on user send (before stream / turn resolve). */
 export function touchSessionActivity(
   sessionId: string | null | undefined,
-  options?: { at?: number; preview?: string }
+  options?: { at?: number; matchesOwner?: (row: SessionInfo) => boolean; preview?: string }
 ): void {
   const id = sessionId?.trim()
 
@@ -799,7 +819,7 @@ export function touchSessionActivity(
     let changed = false
 
     const next = prev.map(session => {
-      if (!sessionMatchesStoredId(session, id)) {
+      if (!sessionMatchesStoredId(session, id) || options?.matchesOwner?.(session) === false) {
         return session
       }
 

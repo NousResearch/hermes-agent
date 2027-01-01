@@ -296,6 +296,25 @@ class SessionListingMixin:
             runtime_revision=tip.runtime_revision, runtime_generation=tip.runtime_generation,
         )
 
+    def _last_completed(self, scope: ProfileScope, record: SessionRecord) -> Optional[float]:
+        from session_rules.results import UNTYPED_FAILED_TURN_NOTICES
+        from session_rules.turns import is_compaction_summary_message
+        from .transcript_store import dedupe_display, resume_lineage, rows_of
+
+        ids = resume_lineage(self._backend, scope, record.session_id)
+        return max((
+            row.epoch for _, row in dedupe_display(rows_of(self._backend, scope, ids))
+            if (msg := row.message).role == "assistant"
+            and (record.turn_started_at is None or row.epoch < record.turn_started_at)
+            and not (msg.tool_calls or msg.tool_call_id or msg.tool_name)
+            and msg.display_kind in (None, "", "plain", "final")
+            and not (msg.display_metadata or {}).get("model_only") and not (msg.display_metadata or {}).get("interrupted")
+            and (msg.display_metadata or {}).get("presentation") != "notice"
+            and (msg.finish_reason or "").strip().lower() in ("", "stop", "end_turn", "stop_sequence", "completed")
+            and str(msg.content or "").strip() and not msg.compressed_summary and not is_compaction_summary_message(msg.content)
+            and (msg.display_kind or str(msg.content).strip() not in UNTYPED_FAILED_TURN_NOTICES)
+        ), default=None)
+
     def _entry(
         self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], *,
         project: bool = False, compact: bool = False, heads: Optional[Mapping[str, list[str]]] = None,
@@ -324,6 +343,7 @@ class SessionListingMixin:
             preview=self._preview(scope, surfaced["session_id"]) if include_preview else "",
             unread=_unread(record.last_read_at, last_message),
             last_active=last_active,
+            last_completed_at=self._last_completed(scope, record),
             lineage_root_id=SessionId(root_id) if root_id else None,
             lineage_ids=tuple(SessionId(sid) for sid in lineage_ids),
             continuation_kind="compression" if root_id else None,

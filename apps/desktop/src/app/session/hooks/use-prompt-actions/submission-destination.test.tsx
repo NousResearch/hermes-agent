@@ -11,6 +11,7 @@ import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $connection, $sessions, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 import { deleteRuntimeSessionOwner, recordRuntimeSessionEventScope } from '@/store/session-runtime-owners'
 import { $sessionStates } from '@/store/session-states'
+import { makeSessionInfo } from '@/test/session-info'
 
 import { clearAllButStoredJournal, storedJournal } from './prepared-submissions-test-utils'
 import { useSlashCommand } from './slash'
@@ -697,6 +698,32 @@ describe('submission intent destinations', () => {
     expect(ids.length).toBeGreaterThan(1)
     expect(ids[0]).toEqual(expect.any(String))
     expect(new Set(ids).size).toBe(1)
+  })
+
+  it.each([
+    { id: 'runtime-a' },
+    { id: 'tip', _lineage_root_id: 'stored-a' }
+  ])('only touches the destination owner for optimistic activity on $id', async identity => {
+    const { deps } = setup()
+    const owner = { connectionId: 'owner-a', profile: 'work', targetProfile: 'alice' }
+    const destination = captureSubmissionDestination('stored-a', deps.requestGateway, { owner })
+    const row = makeSessionInfo({
+      ...identity,
+      connection_id: 'owner-a',
+      profile: 'alice',
+      last_active: 10,
+      preview: 'old'
+    })
+    const twin = { ...row, connection_id: 'owner-b' }
+    const sibling = { ...row, profile: 'work' }
+    $sessions.set([twin, sibling, row])
+    const { result } = renderHook(() => useSubmitPrompt(deps))
+    await act(async () => {
+      expect(await result.current('private text', { destination })).toBe(true)
+    })
+    expect($sessions.get().slice(0, 2)).toEqual([twin, sibling])
+    expect($sessions.get()[2].preview).toBe('private text')
+    expect($sessions.get()[2].last_active).toBeGreaterThan(10)
   })
 
   it('pins the exact owner before attachment preprocessing changes connection and profile', async () => {

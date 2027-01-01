@@ -19,6 +19,9 @@ from hermes_constants import display_hermes_home
 from persistence.conversation.messages import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
 )
+from session_rules.results import (
+    AUTOMATION_INTERRUPTED_NOTICE, FAILED_TURN_NOTICE, LOST_CHAT_TURN_NOTICE, UNTYPED_FAILED_TURN_NOTICES,
+)
 from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
 
 # Failure codes minted by loop sites that are not provider verdicts (see module docstring).
@@ -52,39 +55,6 @@ def stamp_failure(result: dict[str, Any], reason: str, retryable: bool) -> dict[
     return result
 
 
-# ---- failed-turn transcript boundary ----------------------------------------------------------
-# The Hermes-authored assistant row that closes a durable turn which ended without one. A
-# transcript boundary, NOT the model's answer: no provider/model error or refusal detail is
-# ever interpolated (that rides ``final_response``). Owned here so the core closer
-# (``agent/conversation_loop.py::run_conversation``) and the gateway's own writer
-# (``gateway/run_turn.py::_hmwa_close_failed_turn``) say the same thing.
-
-FAILED_TURN_NOTICE = (
-    "Your request was not processed. Send it again if you still want me to carry it out."
-)
-# A turn no person sent (a cron run, a process completion, a webhook delivery) lost across a gateway
-# restart, or fenced inside the running owner (a lost managed worker): it settles interrupted and is
-# never re-run, so nobody is asked to resend it (#134889 GW-10). Neutral: not every path restarted.
-AUTOMATION_INTERRUPTED_NOTICE = (
-    "An automated delivery was interrupted and was not run again. Some "
-    "actions may already have run; verify their effects."
-)
-# A person's chat message (Telegram, Discord, Slack, ...) whose turn was lost, across an unclean restart
-# or inside the running owner (a lost managed worker): it settles interrupted, is never re-run, and the
-# chat is told so and keeps going (#164405). Names no cause: the settlement does not know which it was.
-LOST_CHAT_TURN_NOTICE = (
-    "An earlier request in this chat was interrupted before Hermes finished it. It will not be run "
-    "again. It may have partly run: check what it did before you send it again. The conversation is "
-    "not paused, so your next message runs normally."
-)
-# The wording stored before the notice stopped blaming a restart; matched on read, never written.
-_STORED_LOST_CHAT_TURN_NOTICE = (
-    "Hermes restarted before it finished your last message, so that request was stopped and will "
-    "not be run again. It may have partly run: check what it did before you send it again. The "
-    "conversation is not paused, so your next message runs normally."
-)
-
-
 # ---- safety-refused turn, retained for display only -------------------------------------------
 # A content-policy refusal is deterministic for the unchanged conversation (the filter judges the
 # whole thread), so the whole refused turn leaves the MODEL's context — otherwise every later
@@ -99,10 +69,7 @@ _STORED_LOST_CHAT_TURN_NOTICE = (
 def untyped_failed_turn_display_kind(role: Any, content: Any) -> Optional[str]:
     """``FAILED_TURN_DISPLAY_KIND`` for a boundary row persisted before the closers typed it
     (exact notice text, so a real reply quoting it stays a reply); read-side only."""
-    if role == "assistant" and isinstance(content, str) and content.strip() in (
-        FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE, AUTOMATION_INTERRUPTED_NOTICE, LOST_CHAT_TURN_NOTICE,
-        _STORED_LOST_CHAT_TURN_NOTICE,
-    ):
+    if role == "assistant" and isinstance(content, str) and content.strip() in UNTYPED_FAILED_TURN_NOTICES:
         return FAILED_TURN_DISPLAY_KIND
     return None
 

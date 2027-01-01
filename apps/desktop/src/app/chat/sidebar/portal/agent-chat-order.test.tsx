@@ -21,7 +21,7 @@ import { makeSessionInfo } from '@/test/session-info'
 import { sessionRowKey } from '../simplified-session-identity'
 import { SimplifiedSessionList } from '../simplified-session-list'
 
-import { arrangeAgentChats, orderAgentChats } from './agent-chat-order'
+import { arrangeAgentChats, byChatActivity, orderAgentChats } from './agent-chat-order'
 
 const noop = () => {}
 
@@ -85,6 +85,15 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('orderAgentChats', () => {
+  it('compares seconds, milliseconds and held ranks on one clock', () => {
+    const older = chat(0, 1_750_000_000_000)
+    const newer = chat(1, 1_750_000_100)
+    expect([older, newer].sort(byChatActivity())).toEqual([newer, older])
+    const held = new Map([[older, older.last_active]])
+    expect([older, newer].sort(byChatActivity(held))).toEqual([newer, older])
+    expect(arrangeAgentChats([older, newer], 0).at).toBe(1_750_000_100_000)
+  })
+
   it('leaves recency alone until the user arranges the chats', () => {
     expect(orderAgentChats(chats, undefined)).toBe(chats)
   })

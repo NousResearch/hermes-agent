@@ -174,9 +174,11 @@ async function readPageForBareResume(
   }
 
   // A watch window takes its transcript from the resume, which leaves out the oldest compacted rows
-  // past its byte budget. Show the paged history instead, so scrolling up reaches the first message;
+  // past its byte budget, or skips the archive entirely at the row limit. Read the paged history;
   // if that read fails, the cut snapshot still shows.
-  if (resumed.messages?.[0]?.archived_truncated) {
+  const first = resumed.messages?.[0]
+
+  if (first?.archived_truncated || first?.archive_unchecked) {
     return { page: (await readReplayGapPage(storedSessionId, scope, gap, owner)).page, owner }
   }
 

@@ -1,12 +1,16 @@
+import { randomUuid } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { translateNow } from '@/i18n'
+import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { persistBoolean, persistString, storedBoolean, storedString } from '@/lib/storage'
 import { capitalize } from '@/lib/text'
+import { windowMachineKey } from '@/store/focused-agent'
 import { $gateway } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { type PetInfo } from '@/store/pet'
-import { applyAdoptedPet, type GatewayRequest } from '@/store/pet-gallery'
+import { applyAdoptedPet, type GatewayRequest, machineLabel, petChangeRefusal } from '@/store/pet-gallery'
 /**
  * Feature store for the "generate a pet" flow (Cmd-K → Pets → Generate).
  *
@@ -157,6 +161,13 @@ export function openPetGenerate(): void {
   // clean slate when nothing is going on.
   if ($petGenStatus.get() === 'idle') {
     resetPetGen()
+  } else if (notice && $petGenError.get() === notice) {
+    // What refused the last step may no longer hold.
+    $petGenError.set(null)
+
+    if ($petGenStatus.get() === 'error') {
+      $petGenStatus.set($petGenDrafts.get().length > 0 ? 'ready' : 'idle')
+    }
   }
 
   $petGenerateOpen.set(true)
@@ -180,11 +191,47 @@ export const $petGenPreview = atom<PetInfo | null>(null)
 export const $petGenInput = atom('')
 export const $petGenRefImage = atom<string | null>(null)
 export const $petGenRefName = atom('')
+/** The name typed for the hatched pet. */
+export const $petGenName = atom('')
 
-function isMissingMethod(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
+// The machine that holds the current drafts and hatched pet. The window can move to another one while they wait.
+let madeOn = ''
+// The last refusal shown, so that reopening can tell it from a real failure.
+let notice: null | string = null
 
-  return /method not found|-32601|unknown method|no such method/i.test(message)
+const movedFrom = (machine: string): boolean => {
+  const here = windowMachineKey()
+
+  return Boolean(machine && here && machine !== here)
+}
+
+/** Why the drafts or the hatched pet cannot be worked on now, or null. */
+const petGenRefusal = (): null | string =>
+  petChangeRefusal() ??
+  (movedFrom(madeOn) ? translateNow('commandCenter.pets.madeElsewhere', machineLabel(madeOn)) : null)
+
+/** Show `refusal`, if any. Nothing is sent or thrown away: drafts, preview and a running draw stay. */
+function refused(refusal: null | string): boolean {
+  if (refusal) {
+    const status = $petGenStatus.get()
+
+    notice = refusal
+    $petGenError.set(refusal)
+
+    if (status !== 'preview' && status !== 'generating') {
+      $petGenStatus.set('error')
+    }
+  }
+
+  return refusal !== null
+}
+
+/** Delete a pet nobody adopted. After the window moved, its new machine is not asked: that one never had this
+ *  pet, only maybe another of the same name. */
+async function removeUnadopted(request: GatewayRequest, slug: string | undefined, machine: string): Promise<void> {
+  if (slug && !movedFrom(machine)) {
+    await request('pet.remove', { slug }).catch(() => {})
+  }
 }
 
 /** Clear all generation state (before a fresh run). */
@@ -200,19 +247,22 @@ export function resetPetGen(): void {
   $petGenInput.set('')
   $petGenRefImage.set(null)
   $petGenRefName.set('')
+  $petGenName.set('')
+  madeOn = ''
 }
 
 /**
  * Close-time cleanup: if a pet is already hatched but not adopted, discard it so
  * abandoned previews do not accumulate on disk. In-flight generate/hatch runs
- * are intentionally left alone (background-resumable).
+ * are intentionally left alone (background-resumable). While adopting is refused,
+ * closing is the only way to a chat where it works, so the pet waits.
  */
 export function cleanupPetGenOnClose(request: GatewayRequest): void {
   const status = $petGenStatus.get()
   const preview = $petGenPreview.get()
 
-  if ((status === 'preview' || status === 'adopting') && preview?.slug) {
-    void request('pet.remove', { slug: preview.slug }).catch(() => {})
+  if ((status === 'preview' || status === 'adopting') && preview?.slug && !petGenRefusal()) {
+    void removeUnadopted(request, preview.slug, madeOn)
     resetPetGen()
   }
 }
@@ -339,6 +389,11 @@ export async function generateDrafts(request: GatewayRequest, options: GenerateO
     return false
   }
 
+  // Before any image is paid for: the finished pet could not be adopted for this chat's agent.
+  if (refused(petChangeRefusal())) {
+    return false
+  }
+
   const runId = gen.begin()
   const controller = new AbortController()
   gen.arm(() => {
@@ -351,12 +406,9 @@ export async function generateDrafts(request: GatewayRequest, options: GenerateO
   })
 
   // Starting a fresh generation round supersedes any unadopted preview pet.
-  const preview = $petGenPreview.get()
+  await removeUnadopted(request, $petGenPreview.get()?.slug, madeOn)
 
-  if (preview?.slug) {
-    await request('pet.remove', { slug: preview.slug }).catch(() => {})
-  }
-
+  madeOn = windowMachineKey()
   $petGenStatus.set('generating')
   $petGenError.set(null)
   $petGenPreview.set(null)
@@ -366,8 +418,9 @@ export async function generateDrafts(request: GatewayRequest, options: GenerateO
   // Stream drafts in as the backend finishes each one (pet.generate.progress),
   // so the grid fills live instead of sitting on placeholders until all N land.
   const off =
-    $gateway.get()?.on<PetDraft & { token: string; count: number }>('pet.generate.progress', event => {
-      const draft = event.payload
+    $gateway.get()?.on('pet.generate.progress', event => {
+      // Shared map types this payload as an open record; the pet backend's draft shape is desktop-owned.
+      const draft = event.payload as (PetDraft & { count: number; token: string }) | undefined
 
       // Token-only init event (no draft yet): learn the token immediately so an
       // early Stop can still tell the backend to cancel this run.
@@ -439,7 +492,7 @@ export async function generateDrafts(request: GatewayRequest, options: GenerateO
       return false
     }
 
-    if (isMissingMethod(e)) {
+    if (isMissingRpcMethod(e)) {
       $petGenStatus.set('stale')
     } else {
       $petGenStatus.set('error')
@@ -477,10 +530,22 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
     return false
   }
 
+  // Hatching costs more than the drafts did, so it asks first too.
+  if (refused(petGenRefusal())) {
+    return false
+  }
+
+  // Picked before the rest streamed in: stop drawing those, keep what is there.
+  if ($petGenStatus.get() === 'generating') {
+    cancelGenerate()
+  }
+
+  const machine = madeOn
+
   // Hatch cancellation rides its own token (not the draft token): hatching
   // mid-generation leaves pet.generate releasing that token, which would race
   // the arm. The draft token still locates the staged image server-side.
-  const cancelToken = crypto.randomUUID()
+  const cancelToken = randomUuid()
   const hatchRunId = hatch.begin()
   const controller = new AbortController()
   hatch.arm(() => {
@@ -495,28 +560,26 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
   // Stream the hatch steps (which row is drawing, then compose/save) to the egg
   // screen so a multi-minute hatch shows live progress instead of a black box.
   const offProgress =
-    $gateway
-      .get()
-      ?.on<{ event: string; state?: string; done?: string; total?: string }>('pet.hatch.progress', event => {
-        const p = event.payload
+    $gateway.get()?.on('pet.hatch.progress', event => {
+      const p = event.payload as { done?: string; event: string; state?: string; total?: string } | undefined
 
-        if (!p || !hatch.isCurrent(hatchRunId) || $petGenStatus.get() !== 'hatching') {
-          return
-        }
+      if (!p || !hatch.isCurrent(hatchRunId) || $petGenStatus.get() !== 'hatching') {
+        return
+      }
 
-        if (p.event === 'row' && p.state) {
-          $petGenStage.set({
-            phase: 'row',
-            state: p.state,
-            done: Number(p.done) || undefined,
-            total: Number(p.total) || undefined
-          })
-        } else if (p.event === 'compose') {
-          $petGenStage.set({ phase: 'compose' })
-        } else if (p.event === 'save') {
-          $petGenStage.set({ phase: 'save' })
-        }
-      }) ?? (() => {})
+      if (p.event === 'row' && p.state) {
+        $petGenStage.set({
+          phase: 'row',
+          state: p.state,
+          done: Number(p.done) || undefined,
+          total: Number(p.total) || undefined
+        })
+      } else if (p.event === 'compose') {
+        $petGenStage.set({ phase: 'compose' })
+      } else if (p.event === 'save') {
+        $petGenStage.set({ phase: 'save' })
+      }
+    }) ?? (() => {})
 
   try {
     const result = await request<{ ok: boolean; slug: string; displayName: string; pet?: PetInfo }>(
@@ -537,9 +600,7 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
 
     // Stopped mid-hatch: the server created the pet anyway, so delete it.
     if (!hatch.isCurrent(hatchRunId)) {
-      if (result?.slug) {
-        void request('pet.remove', { slug: result.slug }).catch(() => {})
-      }
+      void removeUnadopted(request, result?.slug, machine)
 
       return false
     }
@@ -548,6 +609,7 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
       throw new Error('hatch produced no preview')
     }
 
+    $petGenName.set('')
     $petGenPreview.set({ ...result.pet, enabled: true })
     $petGenStatus.set('preview')
     notifyPetGenDone('Your pet hatched', 'Reopen to name and adopt it.', 'success')
@@ -588,6 +650,11 @@ export async function adoptHatched(request: GatewayRequest, name?: string): Prom
   const preview = $petGenPreview.get()
 
   if (!preview?.slug) {
+    return { ok: false }
+  }
+
+  // Same rule as the gallery: this write lands on the window's agent, not the focused peer's.
+  if (refused(petGenRefusal())) {
     return { ok: false }
   }
 
@@ -640,11 +707,7 @@ export async function adoptHatched(request: GatewayRequest, name?: string): Prom
  * the user can choose another base or regenerate. Best-effort on the delete.
  */
 export async function discardHatched(request: GatewayRequest): Promise<void> {
-  const preview = $petGenPreview.get()
-
-  if (preview?.slug) {
-    await request('pet.remove', { slug: preview.slug }).catch(() => {})
-  }
+  await removeUnadopted(request, $petGenPreview.get()?.slug, madeOn)
 
   $petGenPreview.set(null)
   $petGenError.set(null)

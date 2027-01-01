@@ -12,8 +12,8 @@ import { PRIMARY_SESSION_VIEW, type SessionView, SessionViewProvider } from '@/a
 import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
 import { en } from '@/i18n/en'
 import { setSessionCompacting } from '@/store/compaction'
-import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { endReplyPause, markReplyPaused } from '@/store/paused-replies'
+import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { $activeSessionId, $busy, $currentModel, $selectedStoredSessionId, $turnStartedAt } from '@/store/session'
 
 import { stubThreadEnvironment, stubThreadViewportSize, userMessage } from '../test-utils'
@@ -147,7 +147,9 @@ describe('TurnActivityIndicator tail gating (#68634)', () => {
     $busy.set(true)
     setApprovalRequest({ command: 'npm test', description: 'run tests', requestId: 'approval-1', sessionId })
 
-    render(<Harness messages={[userMessage('user-1', 'Keep going'), runningAssistantMessage('assistant-1', 'Working')]} />)
+    render(
+      <Harness messages={[userMessage('user-1', 'Keep going'), runningAssistantMessage('assistant-1', 'Working')]} />
+    )
     expect(screen.getAllByRole('status', { name: 'Summarizing thread' })).toHaveLength(1)
   })
 

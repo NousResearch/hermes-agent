@@ -31,7 +31,13 @@ import { sessionCompacting } from '@/store/compaction'
 import { $hudMode } from '@/store/hud'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { sessionAwaitingInput, sessionComputerUseApprovalPending } from '@/store/prompts'
-import { parseModelLoadWait, parseNetworkWait, sessionFinishing, sessionModelThinking, sessionProviderWait } from '@/store/provider-wait'
+import {
+  parseModelLoadWait,
+  parseNetworkWait,
+  sessionFinishing,
+  sessionModelThinking,
+  sessionProviderWait
+} from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'

@@ -263,21 +263,22 @@ def duplicate_entrypoints(
 ) -> dict[str, str]:
     """``{entry-point key: directory key}`` of the entry points that would load a package a nested user/project
     plugin also loads (``demo`` = ``demo_pkg:register`` beside ``demo/demo_pkg``). A shared name alone is not enough:
-    the entry point's top-level module must be the plugin's own directory, and both must pass the gate. The entry
-    point stays in *winners*, so its key keeps naming it in ``plugins.enabled`` / ``plugins.disabled``."""
-    from hermes_cli.plugins_manifest import requires_hermes_error
+    the entry point's top-level module must be the plugin's own directory, and both must fit this Hermes and pass
+    the gate. The entry point stays in *winners*, so its key keeps naming it in ``plugins.enabled`` /
+    ``plugins.disabled``."""
+    from hermes_cli.plugins_loader import hermes_fit_error
     keys = frozenset(winners)
 
     def _loads(manifest: PluginManifest) -> bool:
-        return requires_hermes_error(manifest) is None and gate_manifest(
+        return hermes_fit_error(manifest) is None and gate_manifest(
             manifest, disabled, enabled, keys).action == "load"
 
     duplicates: dict[str, str] = {}
     for key, folder in winners.items():
         entry = winners.get(folder.name) if isinstance(folder.name, str) else None
         if (
-            folder.source in {"user", "project"} and "/" in key
-            and entry is not None and entry.source == "entrypoint"
+            entry is not None and entry.source == "entrypoint"
+            and folder.source in {"user", "project"} and "/" in key
             and str(entry.path).partition(":")[0].partition(".")[0].strip() == Path(str(folder.path)).name
             and _loads(folder) and _loads(entry)
         ):

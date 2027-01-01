@@ -202,6 +202,26 @@ def test_nested_requires_hermes_mismatch_loads_pip(monkeypatch, tmp_path):
     _assert_log(log, ["pip"])
 
 
+def test_nested_hermes_agent_requirement_mismatch_loads_pip(monkeypatch, tmp_path):
+    monkeypatch.setattr("hermes_cli.plugins_manifest.running_hermes_version", lambda: "1.0.0")
+    nested = tmp_path / "hermes" / "plugins" / "demo" / "demo_pkg"
+    _write_plugin(nested, tmp_path / "hermes" / "register.log")
+    (nested / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.0.1"\ndependencies = ["hermes-agent>=99"]\n', encoding="utf-8")
+    _manager, log = _load(
+        monkeypatch, tmp_path, [("demo", "demo_pkg:register")],
+        enabled=["demo", "demo/demo_pkg"], nested=False)
+    _assert_log(log, ["pip"])
+
+
+@pytest.mark.parametrize("name", ["123", "null"])
+def test_manifest_name_that_is_not_text_does_not_stop_discovery(monkeypatch, tmp_path, name):
+    _write_plugin(tmp_path / "hermes" / "plugins" / "num", tmp_path / "hermes" / "register.log", name=name)
+    _manager, log = _load(
+        monkeypatch, tmp_path, [("demo", "demo_pkg:register")], enabled=["demo", "demo/demo_pkg"])
+    _assert_log(log, ["folder"])
+
+
 def test_different_name_entrypoint_stays_loaded(monkeypatch, tmp_path):
     manager, log = _load(monkeypatch, tmp_path, [("other", "other_pkg:register")], enabled=["other"])
     other = next(row for row in manager.list_plugins() if row["name"] == "other")

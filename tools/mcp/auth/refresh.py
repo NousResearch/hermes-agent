@@ -35,12 +35,16 @@ def is_refresh_exchange(task: asyncio.Task) -> bool:
     return task in _active
 
 
-async def settle_refreshes(token_files: set[Path | None]) -> None:
-    """Give the refreshes of servers being shut down a moment to end, then stop them: a server added again must
+def has_active_refreshes(loop: asyncio.AbstractEventLoop | None) -> bool:
+    return any(task.get_loop() is loop for task in list(_active))
+
+
+async def settle_refreshes(token_file: Path | None) -> None:
+    """Give the refreshes of a server being shut down a moment to end, then stop them: a server added again must
     not find its sign-in locked by a token endpoint that says nothing. Keyed by the token file, because another
     profile may have a server of the same name."""
     loop = asyncio.get_running_loop()
-    tasks = [task for task, path in list(_active.items()) if path in token_files and task.get_loop() is loop]
+    tasks = [task for task, path in list(_active.items()) if path == token_file and task.get_loop() is loop]
     if tasks:
         _, stalled = await asyncio.wait(tasks, timeout=_SHUTDOWN_GRACE_SECONDS)
         for task in stalled:

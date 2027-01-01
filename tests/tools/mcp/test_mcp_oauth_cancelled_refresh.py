@@ -13,7 +13,7 @@ from tools.mcp.auth import HermesTokenStorage, coordinator, login_device, refres
 from tools.mcp.connection import sdk_httpx
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.models import get_runtime_store
-from tools.mcp.runtime import _drain_mcp_loop_tasks, shutdown_mcp_servers
+from tools.mcp.runtime import _drain_mcp_loop_tasks, borrowed_mcp_loop, shutdown_mcp_servers
 from tools.mcp.transport import _build_mcp_http_client
 
 
@@ -89,7 +89,7 @@ def test_refresh_in_flight(hermes_home, monkeypatch, caplog, leave):
                 async with signed_in.provider.context.lock:
                     pass
         if leave == 'save_error':
-            await refresh.settle_refreshes({signed_in.storage._tokens_path()})  # the refresh outlives its caller and reports the failure itself
+            await refresh.settle_refreshes(signed_in.storage._tokens_path())  # the refresh outlives its caller and reports the failure itself
             assert 'OSError' in caplog.text and 'was not saved' in caplog.text
             assert 'private-test-detail' not in caplog.text
             return
@@ -170,8 +170,23 @@ def test_stopping_a_server_leaves_the_refresh_of_another_profiles_namesake(tmp_p
         tasks = [asyncio.create_task(asyncio.Event().wait()) for _ in files]
         for task, storage in zip(tasks, files):
             refresh.track_refresh(task, storage)
-        await refresh.settle_refreshes({files[0]._tokens_path(), None})
+        await refresh.settle_refreshes(files[0]._tokens_path())
         assert [task.cancelled() for task in tasks] == [True, False]
         tasks[1].cancel()
 
     asyncio.run(run())
+
+
+def test_an_idle_loop_stays_up_for_a_refresh_still_waiting_for_its_answer(tmp_path):
+    with reset_mcp_state():
+        with borrowed_mcp_loop():
+            loop = get_runtime_store().loop
+
+            async def start():
+                task = asyncio.create_task(asyncio.Event().wait())
+                refresh.track_refresh(task, HermesTokenStorage('srv', hermes_home=tmp_path))
+                return task
+
+            task = asyncio.run_coroutine_threadsafe(start(), loop).result(3)
+        assert loop.is_running() and not task.done()
+        loop.call_soon_threadsafe(task.cancel)

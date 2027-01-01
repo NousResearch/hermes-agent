@@ -1140,6 +1140,9 @@ class MCPServerTask:
                 task.cancel()
             await asyncio.gather(*self._pending_refresh_tasks, return_exceptions=True)
             self._pending_refresh_tasks.clear()
+        if self._oauth_token_file is not None:
+            from tools.mcp.auth.refresh import settle_refreshes  # health: allow PLC0415 -- only an OAuth server needs it
+            await settle_refreshes(self._oauth_token_file)
         self._parked_tool_names.clear()
         self._adopter_tool_names.clear()
         self._deregister_tools()

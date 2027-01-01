@@ -22,7 +22,7 @@ import psutil
 from hermes_cli.process_identity import release_process_groups
 from hermes_constants import get_hermes_home
 from tools.context import is_interrupted
-from tools.mcp.auth.refresh import is_refresh_exchange, settle_refreshes
+from tools.mcp.auth.refresh import has_active_refreshes, is_refresh_exchange
 from tools.mcp.models import ServerSpec
 from tools.mcp.models import (
     _key_name,
@@ -377,7 +377,8 @@ def _ensure_mcp_loop():
 def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
     
     with _store.lock:
-        if only_if_idle and (_store.servers or _store.connecting or _store.loop_borrowers):
+        if only_if_idle and (_store.servers or _store.connecting or _store.loop_borrowers
+                             or has_active_refreshes(_store.loop)):
             logger.debug("Leaving MCP event loop running; active servers are registered or connecting")
             return False
         loop, thread = _store.loop, _store.thread
@@ -621,7 +622,6 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
             for server, result in zip(servers_snapshot, results):
                 if isinstance(result, Exception):
                     logger.debug("Error closing MCP server '%s': %s", server.name, result)
-            await settle_refreshes({server._oauth_token_file for server in servers_snapshot})
             with _store.lock:
                 for key in selected:
                     _store.servers.pop(key, None)

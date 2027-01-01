@@ -522,8 +522,19 @@ export function playCompletionSound(dedupeKey?: string) {
     return
   }
 
-  // A user can mute this window while the ownership request is in flight.
-  void ownsAmbientCue(`sound:${dedupeKey}`).then(owns => owns && !$hapticsMuted.get() && play())
+  const doNotDisturb = window.hermesDesktop?.doNotDisturb
+
+  void ownsAmbientCue(`sound:${dedupeKey}`).then(async owns => {
+    // Asked after the claim, so a window kept quiet still stops its peers from playing instead.
+    if (!owns || (doNotDisturb && (await doNotDisturb().catch(() => false)))) {
+      return
+    }
+
+    // A user can mute this window while either request is in flight.
+    if (!$hapticsMuted.get()) {
+      play()
+    }
+  })
 }
 
 interface AirPuffSpec {

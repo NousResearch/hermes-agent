@@ -126,3 +126,28 @@ async def test_stored_responses_snapshot_keeps_no_inline_audio_and_chains_the_ma
     assert {"role": "user", "content": [{"type": "text", "text": "beeps?"}, AUDIO_OMITTED]} in [
         {"role": m["role"], "content": m["content"]} for m in replayed]
     assert WAV not in repr(replayed)
+
+
+def test_audio_admission_reads_the_runtime_endpoint():
+    """The runtime ``base_url`` the request runs on decides, not the saved ``model.base_url``."""
+    from gateway.platforms.api_server_media_parts import audio_input_native
+
+    url = "http://fallback.example.test:8000/v1"
+    cfg = {
+        "model": {"provider": "custom", "base_url": "http://saved.example.test:8000/v1"},
+        "custom_providers": [{
+            "name": "fallback", "base_url": url,
+            "models": {"sees-audio": {"supports_audio": True}},
+        }],
+    }
+
+    def _runtime(base_url):
+        return patch(
+            "gateway.platforms.api_server_request_options.resolve_agent_runtime",
+            return_value=("sees-audio", {"provider": "custom", "base_url": base_url, "api_mode": "chat_completions"}))
+
+    with patch("hermes_cli.config.load_config", return_value=cfg), _runtime(url):
+        assert audio_input_native(None, route=None, overrides={}, session_key=None) is True
+    with patch("hermes_cli.config.load_config", return_value=cfg), \
+            _runtime("http://text-only.example.test:8000/v1"):
+        assert audio_input_native(None, route=None, overrides={}, session_key=None) is False

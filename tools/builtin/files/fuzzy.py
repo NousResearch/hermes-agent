@@ -10,6 +10,7 @@ still land on the intended region::
 """
 
 import bisect
+import json
 import logging
 import re
 import unicodedata
@@ -813,6 +814,31 @@ def _detect_newline_literal_drift(content: str, matches: list[Span],
     return None
 
 
+# One or more \uXXXX codes in a row; an escaped backslash before the "u" makes it plain text.
+_UNICODE_CODES_RE = re.compile(r"(?<!\\)(?:\\\\)*((?:\\u[0-9a-fA-F]{4})+)")
+
+
+def _non_ascii_codes(text: str) -> dict[str, str]:
+    """``{codes as written: the text they stand for}`` for every run of codes naming non-ASCII text."""
+    found = {codes: json.loads(f'"{codes}"') for codes in _UNICODE_CODES_RE.findall(text)}
+    return {codes: plain for codes, plain in found.items() if not plain.isascii()}
+
+
+def _detect_unicode_code_drift(region: str, old_string: str, new_string: str) -> Optional[str]:
+    """Error when old_string spells the region's real text as ``\\uXXXX`` codes and new_string would write
+    such codes in its place. Codes the region really holds (JSON, source) are not drift."""
+    if not _non_ascii_codes(new_string):
+        return None
+    for codes, plain in _non_ascii_codes(old_string).items():
+        if (old_string.lower().count(codes.lower()) > region.lower().count(codes.lower())
+                and any(char in region for char in plain if not char.isascii())):
+            return (
+                f"Escape-drift detected: old_string has the codes {codes} where the file has the real "
+                f"text {plain}, so this edit would write codes from new_string into the file. Resend "
+                f"old_string and new_string with the characters themselves instead of \\uXXXX codes.")
+    return None
+
+
 def _detect_escape_drift(content: str, matches: list[Span],
                          old_string: str, new_string: str) -> Optional[str]:
     """Error string when new_string carries tool-call escape artifacts, else None:
@@ -835,6 +861,8 @@ def _detect_escape_drift(content: str, matches: list[Span],
                     f"prefixed with a spurious backslash. Re-read the file with "
                     f"read_file and pass old_string/new_string without "
                     f"backslash-escaping {plain!r} characters.")
+    if code_drift := _detect_unicode_code_drift(matched_regions, old_string, new_string):
+        return code_drift
     newline_drift = _detect_newline_literal_drift(content, matches, old_string, new_string)
     if newline_drift:
         return newline_drift

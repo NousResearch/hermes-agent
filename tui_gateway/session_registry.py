@@ -109,11 +109,14 @@ def _deferred_build_agent_kwargs(current: dict, session_db) -> dict:
           "platform_override": _session_source(current), "cwd_override": _session_cwd(current)}
     if resume_sid := current.get("resume_session_id"):
         kw["session_id"] = resume_sid
-    resume_overrides = current.get("resume_runtime_overrides")
+    resume_overrides, override = current.get("resume_runtime_overrides"), current.get("model_override")
+    if isinstance(resume_overrides, dict) and isinstance(override, dict) and override is not resume_overrides.get("model_override"):
+        # Picked after the resume and before this build: the pick replaces the stored route.
+        resume_overrides = {**resume_overrides, "model_override": override, "provider_override": override.get("provider")}
     if isinstance(resume_overrides, dict) and resume_overrides and _overrides_have_routable_provider(resume_overrides):
         kw.update(resume_overrides)
     else:
-        if override := current.get("model_override"):
+        if override:
             kw["model_override"] = override
         kw.update({k: v for k, v in (("reasoning_config_override", current.get("create_reasoning_override")),
                                      ("service_tier_override", current.get("create_service_tier_override")))

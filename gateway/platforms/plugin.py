@@ -20,8 +20,8 @@ from gateway.dead_targets import refused_for_good
 from gateway.platform_adapter import (
     AdapterFactory, ApprovalCard, Authorized, ButtonPress, ClarifyCard, DeleteTransport, Dispatch, EditTransport,
     Inbound, IntakeAllowed, Media, Outbound, PlatformAdapter, PolicyEnv, ProcessingTransport, Receipt, ReportFailure,
-    ReportStatus, ResumeTransport, RouteRequest, RouteResponse, TypingTransport, VoiceTransport, hold_transport,
-    release_transport,
+    ReportStatus, ResumeTransport, RouteRequest, RouteResponse, TypingTransport, VoiceTransport, WebhookTransport,
+    hold_transport, release_transport,
 )
 from gateway.platforms._shared import get_scoped_secret
 from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
@@ -31,6 +31,7 @@ from gateway.platforms.base import (
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import authorization_ready
 from gateway.platforms.plugin_send import send_opus, sender_facts
+from gateway.platforms.plugin_webhook import PluginWebhook, WebhookEndpoint, http_response
 from hermes_cli.plugin_host import let_go_of_object
 from hermes_cli.plugin_host_wire import restore
 from hermes_scope import current_scope, current_state
@@ -130,12 +131,19 @@ class PluginAdapter(BasePlatformAdapter):
         self.transport = transport
         self.policy_env = policy_env
         self._connection: object | None = None
+        self.webhook_endpoint: Callable[[], WebhookEndpoint | None] | None = None  # ``AdapterFactory.webhook``
+        self._webhook: PluginWebhook | None = None
         self._callbacks: tuple[Dispatch, ReportFailure, ReportStatus, Authorized, IntakeAllowed] | None = None
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Connect the transport and mark the platform connected."""
-        if self._shared_listener_profile:
-            # Only a ``listen_port`` platform is asked to share the default profile's listener, and its transport
+        try:
+            endpoint = self.webhook_endpoint() if self.webhook_endpoint is not None else None
+        except Exception as exc:  # health: allow BLE001 -- ``binds_port`` is plugin code; the user must see why
+            self._set_fatal_error("webhook_settings", f"The webhook settings are not usable: {exc}", retryable=False)
+            return False
+        if self._shared_listener_profile and endpoint is None:
+            # Only a ``listen_port`` platform is asked to share the default profile's listener, and this transport
             # binds its own socket: the port belongs to the profile that already serves it.
             self._set_fatal_error("multiplex_no_shared_listener", "This platform opens its own port, so only the "
                                   "default profile can run it when one gateway serves several profiles", retryable=False)
@@ -145,14 +153,39 @@ class PluginAdapter(BasePlatformAdapter):
             return False
         connected = False
         try:
-            connected = await self._connect_transport(is_reconnect)
+            connected = await self._connect_transport(is_reconnect, endpoint)
         finally:
             if not connected:
                 release_transport(self.transport)
                 self._release_platform_lock()
         return connected
 
-    async def _connect_transport(self, is_reconnect: bool) -> bool:
+    async def _open_webhook(self, endpoint: WebhookEndpoint, connection: object,
+                            scope: Callable[[], contextlib.AbstractContextManager[object]]) -> bool:
+        """Before the transport connects, so a taken port or path is found without signing in."""
+        if not isinstance(self.transport, WebhookTransport):  # ``build_adapter`` checked it
+            raise TypeError("Expected a transport with webhook")
+        self._webhook = PluginWebhook(self.name, self.transport, endpoint, scope,
+                                      lambda: self._connection is connection and self.is_connected)
+        try:
+            await self._webhook.open(self)
+        except ImportError:
+            self._set_fatal_error("missing_dep", "Webhooks need aiohttp, which is not installed", retryable=False)
+        except ValueError as exc:
+            self._set_fatal_error("webhook_path_in_use", str(exc), retryable=False)
+        except OSError as exc:
+            self._set_fatal_error("bind_failed", f"Could not listen on {endpoint.host}:{endpoint.port}: {exc}",
+                                  retryable=True)
+        else:
+            return True
+        return False
+
+    async def _close_webhook(self) -> None:
+        webhook, self._webhook = self._webhook, None
+        if webhook is not None:
+            await webhook.close()
+
+    async def _connect_transport(self, is_reconnect: bool, endpoint: WebhookEndpoint | None = None) -> bool:
         connection = self._connection = object()
         hold_transport(self.transport)
         owner_scope = _owner_scope()
@@ -196,6 +229,8 @@ class PluginAdapter(BasePlatformAdapter):
         optional = {fn.__name__: fn for fn in (report_status, authorized, intake_allowed) if fn.__name__ in accepted}
         connected = False
         try:
+            if endpoint is not None and not await self._open_webhook(endpoint, connection, owner_scope):
+                return False
             connected = await self.transport.connect(
                 dispatch, report_failure=report_failure, is_reconnect=is_reconnect, **optional)
             if not connected or self._connection is not connection:
@@ -203,6 +238,8 @@ class PluginAdapter(BasePlatformAdapter):
             self._mark_connected()
             return True
         finally:
+            if not connected:
+                await self._close_webhook()
             if not connected and self._connection is connection:
                 self._connection = None
                 self._mark_disconnected()
@@ -211,7 +248,10 @@ class PluginAdapter(BasePlatformAdapter):
         """Disconnect the transport and stop accepting its messages."""
         self._connection = None
         try:
-            await self.transport.disconnect()
+            try:
+                await self._close_webhook()
+            finally:
+                await self.transport.disconnect()
         finally:
             release_transport(self.transport)
             self._release_platform_lock()
@@ -608,6 +648,8 @@ def build_adapter(factory: AdapterFactory, config: PlatformConfig) -> PluginAdap
     """One adapter over a new transport. An optional protocol the transport implements selects its class: core
     asks whether an adapter overrides ``delete_message``, so a transport without it must not get the override."""
     transport = factory.create(config)
+    if factory.webhook is not None and not isinstance(transport, WebhookTransport):
+        raise TypeError("A platform that declares a webhook needs a transport with webhook")
     cls = adapter_class(factory.cards, factory.access_policy, factory.streaming_voice,
                         isinstance(transport, EditTransport), isinstance(transport, TypingTransport),
                         isinstance(transport, ProcessingTransport), isinstance(transport, DeleteTransport),
@@ -615,6 +657,8 @@ def build_adapter(factory: AdapterFactory, config: PlatformConfig) -> PluginAdap
     adapter = cls(config, Platform(factory.name), transport, factory.policy_env)
     for name, value in factory.traits.items():
         setattr(adapter, name, value)
+    if factory.webhook is not None:
+        adapter.webhook_endpoint = functools.partial(factory.webhook, config)
     if factory.credential_digest is not None:
         # ``_token`` is where a multiplexed gateway looks for the account it must not run twice.
         adapter._token = factory.credential_digest(config)
@@ -836,12 +880,6 @@ class ApiRoute:
         install_plugin_route_dispatcher(native, adapter).mount(self)
 
     async def serve(self, request: "web.Request", params: dict[str, str]) -> "web.Response":
-        from aiohttp import web
-
-        reply = await self.handle(RouteRequest(
+        return http_response(await self.handle(RouteRequest(
             request.method, request.path, params, dict(request.query), await request.read(), request.content_type,
-        ))
-        body = reply.body.encode() if isinstance(reply.body, str) else reply.body
-        # As a header: aiohttp's ``content_type`` argument refuses parameters such as ``; charset=utf-8``.
-        headers = {"Content-Type": reply.content_type} if reply.content_type else None
-        return web.Response(status=reply.status, body=body, headers=headers)
+        )))

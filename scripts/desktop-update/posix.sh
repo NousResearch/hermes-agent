@@ -51,7 +51,7 @@ ORIGINAL_ARGS=("$@")
 INSTALL_ROOT="" BRANCH="main" CHANNEL="" DESKTOP_PID=0 RELAUNCH_TARGET=""
 BRANCH_EXPLICIT=0
 RELAUNCH_CWD="" SANDBOX_FALLBACK=0 RELAUNCH_ARGS=()
-NO_GATEWAY=0
+NO_GATEWAY=0 FORCE_FLAG=""
 NO_UI=0 NO_MARKER_CLEANUP=0 SELF_TEST_UI=0 SELF_TEST_GATE=0 SELF_TEST_MARKER=0
 SELF_TEST_TCC_HEAL=0 SELF_TEST_SWAP=0
 HANDOFF_DAEMONIZED=0 HANDOFF_RUN="" MARKER_OP=""
@@ -73,6 +73,8 @@ while [ $# -gt 0 ]; do
     --relaunch-cwd) RELAUNCH_CWD="$2"; shift 2 ;;
     --sandbox-fallback) SANDBOX_FALLBACK=1; shift ;;
     --no-gateway) NO_GATEWAY=1; shift ;;
+    # Stop running work instead of waiting for it. The Desktop looks for this line before passing it.
+    --force) FORCE_FLAG="--force"; shift ;;
     --no-ui) NO_UI=1; shift ;;
     --no-marker-cleanup) NO_MARKER_CLEANUP=1; shift ;;
     --self-test-ui) SELF_TEST_UI=1; shift ;;
@@ -1280,7 +1282,7 @@ run_update() { # streams straight into the log (a killed run keeps its output);
   ( trap - TERM
     while [ ! -e "$go" ]; do kill -0 $$ 2>/dev/null || exit 70; sleep 0.05; done
     [ -z "$UPDATE_DEVELOPER_DIR" ] || export DEVELOPER_DIR="$UPDATE_DEVELOPER_DIR"
-    exec "${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $KEEP_STASH "${TARGET_ARGS[@]}" ) >> "$LOG" 2>&1 <&0 &
+    exec "${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $FORCE_FLAG $KEEP_STASH "${TARGET_ARGS[@]}" ) >> "$LOG" 2>&1 <&0 &
   pid=$!
   if marker_add_delegate "$pid"; then
     : > "$go"
@@ -1303,7 +1305,7 @@ run_update() { # streams straight into the log (a killed run keeps its output);
   [ -z "$PENDING_SIGNAL" ] || on_signal "$PENDING_SIGNAL"
 }
 
-log "running: ${UPDATE_INVOKE[*]} update --yes $GATEWAY_FLAG $KEEP_STASH ${TARGET_ARGS[*]}"
+log "running: ${UPDATE_INVOKE[*]} update --yes $GATEWAY_FLAG $FORCE_FLAG $KEEP_STASH ${TARGET_ARGS[*]}"
 publish_stage "Updating code and dependencies"
 run_update
 log "hermes update exit code: $CODE"

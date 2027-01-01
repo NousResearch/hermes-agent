@@ -13,13 +13,13 @@ import os
 import re
 import shutil
 import stat
-import subprocess
 import tempfile
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone, UTC
+from datetime import datetime, UTC
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
+from urllib.parse import urlsplit
 
 import hermes_yaml as yaml
 
@@ -36,10 +36,16 @@ from hermes_cli.profiles_initialization import InvalidConsentConfig, is_consent_
 from hermes_constants import clear_named_profile_deleted
 from utils import rmtree_readonly
 
+if TYPE_CHECKING:
+    from hermes_cli.distribution_manifest import (
+        ConnectorRequirement, Marketplace, McpServerRequirement, PluginRequirement,
+    )
 
 MANIFEST_FILENAME = "distribution.yaml"
 ENV_TEMPLATE_FILENAME = ".env.template"
 ENV_EXAMPLE_FILENAME = ".env.EXAMPLE"
+# What reading a hand-written YAML file raises: bad scalar tags surface as ValueError or LookupError.
+YAML_READ_ERRORS = (OSError, ValueError, LookupError, RecursionError, yaml.YAMLError)
 
 # Default distribution-owned paths (relative to profile root). Authors may override via
 # ``distribution_owned:``. config.yaml is dist-owned but preserved on update by default.
@@ -53,6 +59,23 @@ USER_OWNED_EXCLUDE: frozenset = DEFAULT_EXPORT_EXCLUDE_ROOT | frozenset({
 # Profile distributions own cron definitions, not scheduler state. The runtime has
 # one canonical multi-record store; every sibling under cron/ is runtime data.
 _CRON_STORE_REL = ("cron", "jobs.json")
+
+
+# What Agents Marketplace keeps in a profile it installed, or in a clone of one. A folder holding the receipt
+# is taken for an installed agent, and the origin record decides which recalls reach a clone's skills, so a
+# package from outside the catalog never writes these, at any depth.
+_MARKET_FILES = frozenset({
+    ".market-ownership.json", ".market-origin.json", ".market-update.json", ".market-update.lock"})
+
+
+def _opened_name(part: str) -> str:
+    """The name a case-insensitive filesystem or Windows (trailing dots and spaces, streams) opens for *part*."""
+    return part.partition(":")[0].rstrip(" .").casefold()
+
+
+def _market_files(_directory: str, names: Sequence[str]) -> set[str]:
+    """The Marketplace files among *names*, as a ``shutil.copytree`` ignore function."""
+    return {name for name in names if _opened_name(name) in _MARKET_FILES}
 
 
 def _is_installer_owned_path(parts: tuple[str, ...]) -> bool:
@@ -78,7 +101,116 @@ class DistributionError(Exception):
     """Raised for distribution install/update failures."""
 
 
+class DistributionManifestError(DistributionError):
+    """Malformed distribution metadata."""
+
+
+class PluginReviewRequired(DistributionError):
+    """Required dependencies cannot be silently dropped by generic profile installs."""
+
+
+class MarketplaceUpdateRequired(DistributionError):
+    """A catalog-managed profile needs reviewed updates, not a generic re-pull."""
+
+
 # Manifest
+
+_DECLARATIONS = ("plugins", "connectors", "mcp_servers", "marketplace")
+
+
+def _declarations(data: dict, *, catalog: bool) -> dict[str, Any]:
+    raw = {key: data[key] for key in _DECLARATIONS if key in data}
+    if not catalog and not any(raw.values()):
+        return {}  # Ordinary profile reads (including SOUL.md ownership) need no catalog models.
+    from pydantic import ValidationError
+    from hermes_cli.distribution_manifest import DistributionDeclarations, validate_catalog_env
+
+    if not catalog:
+        # Outside the catalog these keys were always free for an author's own notes. A group that is
+        # not a declaration is dropped whole, so nothing it names is installed or listed.
+        groups = {}
+        for key, value in raw.items():
+            with contextlib.suppress(ValidationError):
+                groups[key] = getattr(DistributionDeclarations.model_validate({key: value}), key)
+        return groups
+
+    if data.keys() & {"pack", "plugin_pack", "plugin_packs"}:
+        raise DistributionManifestError("Declare plugins only in the top-level plugins list")
+    try:
+        validate_catalog_env(data.get("env_requires", []))
+    except ValueError as exc:
+        raise DistributionManifestError(str(exc)) from exc
+
+    if "marketplace" in raw and not isinstance(raw["marketplace"], dict):
+        raise DistributionManifestError("marketplace must be a mapping")
+    try:
+        return dict(DistributionDeclarations.model_validate(raw))
+    except ValidationError as exc:
+        error = exc.errors(include_input=False, include_context=False)[0]
+        field = error["loc"][0] if error["loc"] else "declarations"
+        raise DistributionManifestError(f"Invalid distribution {field}: {error['msg']}") from None
+
+
+def _validate_origin(catalog_id: str, source: str, revision: str, subdir: str) -> None:
+    if not all(isinstance(item, str) for item in (catalog_id, source, revision, subdir)):
+        raise DistributionManifestError("Catalog provenance must contain strings")
+    if not re.fullmatch(r"[a-z0-9_-]{1,64}", catalog_id):
+        raise DistributionManifestError("Invalid distribution catalog_id")
+    if subdir and (not re.fullmatch(r"[A-Za-z0-9._/-]+", subdir)
+                   or any(part in ("", ".", "..") for part in subdir.split("/"))):
+        raise DistributionManifestError("Invalid distribution subdir")
+    if source == f"bundled:{catalog_id}":
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]*", revision):
+            raise DistributionManifestError("Bundled distributions require a version or revision")
+        return
+    if not re.fullmatch(r"[a-fA-F0-9]{40}", revision):
+        raise DistributionManifestError("A catalog repository requires an exact commit SHA")
+    try:
+        parts = urlsplit(source)
+        _ = parts.port
+    except ValueError:
+        raise DistributionManifestError("Invalid catalog source URL") from None
+    if (not re.fullmatch(r"https://[^\s\\?#]+", source) or not parts.hostname
+            or parts.username is not None or not parts.path.strip("/")):
+        raise DistributionManifestError("Catalog source must be a credential-free HTTPS repository URL")
+
+
+# Every value and character, counted again each time a YAML alias repeats it.
+_MAX_MANIFEST_SIZE = 1_000_000
+_CONTAINERS = (dict, list, tuple, set)
+
+
+def _check_size(data: Any) -> None:
+    """A few hundred bytes of nested aliases can stand for gigabytes once printed or written out.
+    Counting stops at the limit, so this check never costs more than reading a large manifest."""
+    left, pending = _MAX_MANIFEST_SIZE, [data]
+    while pending:
+        item = pending.pop()
+        left -= 1 + (len(item) if isinstance(item, str) else 0)
+        if left < 0:
+            raise DistributionManifestError(f"{MANIFEST_FILENAME} is too large")
+        if isinstance(item, dict):
+            pending.extend(item)
+            pending.extend(item.values())
+        elif isinstance(item, _CONTAINERS):
+            pending.extend(item)
+
+
+_TEXT_FIELDS = ("name", "version", "description", "hermes_requires", "author", "license", "source", "installed_at")
+
+
+def _check_text(data: dict) -> None:
+    """A catalog manifest may not put a list or a mapping where text belongs. Others are read as text."""
+    values = [(key, data.get(key) or "") for key in _TEXT_FIELDS]
+    for entry in data.get("env_requires") or ():
+        if isinstance(entry, dict):
+            values += [(key, entry.get(key) or "") for key in ("name", "description")]
+            values.append(("env_requires default", entry.get("default")))
+    values += [("distribution_owned entry", entry) for entry in data.get("distribution_owned") or ()]
+    for label, value in values:
+        if isinstance(value, _CONTAINERS):
+            raise DistributionManifestError(f"{label} must be text, not a list or a mapping")
+
 
 def _str(data: dict, key: str, default: str = "") -> str:
     return str(data.get(key) or default)
@@ -94,10 +226,10 @@ class EnvRequirement:
     @classmethod
     def from_dict(cls, data: Any) -> EnvRequirement:
         if not isinstance(data, dict):
-            raise DistributionError(f"env_requires entry must be a mapping, got {type(data).__name__}")
+            raise DistributionManifestError(f"env_requires entry must be a mapping, got {type(data).__name__}")
         name = _str(data, "name").strip()
         if not name:
-            raise DistributionError("env_requires entry missing 'name'")
+            raise DistributionManifestError("env_requires entry missing 'name'")
         return cls(
             name=name, description=_str(data, "description"), required=bool(data.get("required", True)),
             default=data.get("default"),
@@ -126,26 +258,49 @@ class DistributionManifest:
     source: str = ""
     # ISO-8601 UTC timestamp written on install/update (empty in repo-shipped manifests).
     installed_at: str = ""
+    plugins: list[PluginRequirement] = field(default_factory=list)
+    connectors: list[ConnectorRequirement] = field(default_factory=list)
+    mcp_servers: list[McpServerRequirement] = field(default_factory=list)
+    marketplace: Marketplace | None = None
+    # Installer-owned. The catalog id stays stable even when the local profile name changes.
+    catalog_id: str = ""
+    revision: str = ""
+    subdir: str = ""
+    # Keep an explicit [] distinct from an omitted group without adding fields to old files.
+    _declared: frozenset[str] = field(default_factory=frozenset, repr=False, compare=False, kw_only=True)
 
     @classmethod
-    def from_dict(cls, data: Any) -> DistributionManifest:
+    def from_dict(cls, data: Any, *, catalog: bool = False) -> DistributionManifest:
         if not isinstance(data, dict):
-            raise DistributionError(f"{MANIFEST_FILENAME} must be a mapping, got {type(data).__name__}")
+            raise DistributionManifestError(f"{MANIFEST_FILENAME} must be a mapping, got {type(data).__name__}")
+        _check_size(data)
         name = _str(data, "name").strip()
         if not name:
-            raise DistributionError(f"{MANIFEST_FILENAME} missing 'name'")
+            raise DistributionManifestError(f"{MANIFEST_FILENAME} missing 'name'")
+        # Without a catalog id, ``revision`` and ``subdir`` are an author's own notes, not our provenance.
+        catalog = catalog or "catalog_id" in data
+        if catalog and any(key in data for key in ("catalog_id", "revision", "subdir")):
+            _validate_origin(data.get("catalog_id", ""), data.get("source", ""),
+                             data.get("revision", ""), data.get("subdir", ""))
         env_raw = data.get("env_requires") or []
         if not isinstance(env_raw, list):
-            raise DistributionError("env_requires must be a list")
+            raise DistributionManifestError("env_requires must be a list")
         dist_owned_raw = data.get("distribution_owned") or []
         if dist_owned_raw and not isinstance(dist_owned_raw, list):
-            raise DistributionError("distribution_owned must be a list")
+            raise DistributionManifestError("distribution_owned must be a list")
+        if catalog:
+            _check_text(data)
+        groups = _declarations(data, catalog=catalog)
         return cls(
             name=name, version=_str(data, "version", "0.1.0"), description=_str(data, "description"),
             hermes_requires=_str(data, "hermes_requires"), author=_str(data, "author"),
             license=_str(data, "license"), env_requires=[EnvRequirement.from_dict(e) for e in env_raw],
             distribution_owned=[str(p).strip().strip("/") for p in dist_owned_raw if str(p).strip()],
             source=_str(data, "source"), installed_at=_str(data, "installed_at"),
+            catalog_id=_str(data, "catalog_id"), revision=_str(data, "revision") if catalog else "",
+            subdir=_str(data, "subdir") if catalog else "",
+            _declared=frozenset(groups.keys() & data.keys()),
+            **groups,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -155,23 +310,31 @@ class DistributionManifest:
             ("description", self.description), ("hermes_requires", self.hermes_requires),
             ("author", self.author), ("license", self.license),
             ("env_requires", [e.to_dict() for e in self.env_requires]),
+            ("plugins", [p.model_dump() for p in self.plugins]),
+            ("connectors", [c.model_dump(exclude_unset=True) for c in self.connectors]),
+            ("mcp_servers", [m.model_dump(exclude_unset=True) for m in self.mcp_servers]),
             ("distribution_owned", self.distribution_owned), ("source", self.source),
-            ("installed_at", self.installed_at),
+            ("installed_at", self.installed_at), ("catalog_id", self.catalog_id),
+            ("revision", self.revision), ("subdir", self.subdir),
         )
-        out.update((k, v) for k, v in optional if v)
+        out.update((k, v) for k, v in optional if v or k in self._declared)
+        if self.marketplace is not None:
+            out["marketplace"] = self.marketplace.model_dump(exclude_unset=True)
         return out
 
 
-def read_manifest(profile_dir: Path) -> Optional[DistributionManifest]:
-    """Return the manifest for *profile_dir*, or None if it isn't a distribution."""
+def read_manifest(profile_dir: Path, *, catalog: bool = False) -> Optional[DistributionManifest]:
+    """Return the manifest, or None if absent. Use ``catalog=True`` for a reviewed
+    source to enforce setup declaration rules even without a marketplace section."""
     mf_path = profile_dir / MANIFEST_FILENAME
     if not mf_path.is_file():
         return None
     try:
         data = yaml.safe_load(mf_path.read_text(encoding="utf-8-sig"))
-    except Exception as exc:
-        raise DistributionError(f"Failed to parse {mf_path}: {exc}") from exc
-    return DistributionManifest.from_dict(data or {})
+    except YAML_READ_ERRORS as exc:
+        # Parser diagnostics can include the offending YAML line, including credential values.
+        raise DistributionManifestError(f"Failed to parse {mf_path}: {type(exc).__name__}") from None
+    return DistributionManifest.from_dict(data or {}, catalog=catalog)
 
 
 def write_manifest(profile_dir: Path, manifest: DistributionManifest) -> Path:
@@ -205,14 +368,28 @@ def _parse_semver(v: str) -> tuple[int, int, int]:
         raise DistributionError(f"Unparseable version: {v!r}") from exc
 
 
+def parse_hermes_requires(spec: str) -> list[tuple[str, str, tuple[int, int, int]]]:
+    """``(operator, version as written, parsed version)`` per comma-separated clause (bare version = ``>=``).
+    An unreadable or empty clause raises DistributionError; a blank spec has no clauses."""
+    if not spec or not spec.strip():
+        return []
+    clauses = []
+    for clause in spec.split(","):
+        m = _VERSION_OP_RE.match(clause)
+        op, target = m.groups() if m else (">=", clause.strip())
+        clauses.append((op, target, _parse_semver(target)))
+    return clauses
+
+
 def check_hermes_requires(spec: str, current_version: str) -> None:
-    """Raise DistributionError if ``current_version`` does not satisfy ``spec`` (bare version = ``>=``)."""
+    """Raise DistributionError unless ``current_version`` satisfies every clause of ``spec``."""
     if not spec or not spec.strip():
         return
-    m = _VERSION_OP_RE.match(spec)
-    op, target = m.groups() if m else (">=", spec.strip())
-    if not _VERSION_OPS[op](_parse_semver(current_version), _parse_semver(target)):
-        raise DistributionError(f"This distribution requires Hermes {op}{target}, but you have {current_version}.")
+    current = _parse_semver(current_version)
+    clauses = parse_hermes_requires(spec)
+    if not all(_VERSION_OPS[op](current, wanted) for op, _, wanted in clauses):
+        required = ",".join(op + target for op, target, _ in clauses)
+        raise DistributionError(f"This distribution requires Hermes {required}, but you have {current_version}.")
 
 
 def _env_template_from_manifest(manifest: DistributionManifest) -> str:
@@ -329,17 +506,32 @@ def _has_cron_jobs(staged: Path) -> bool:
 
 def plan_install(source: str, workdir: Path, override_name: Optional[str] = None) -> InstallPlan:
     """Stage *source* and produce a plan describing what install would do."""
+    staged, provenance, revision = _stage_source(source, workdir)
+    return _plan_install(staged, provenance, override_name, revision=revision)
+
+
+def _plan_install(staged: Path, provenance: str, override_name: str | None, *,
+                  revision: str | None, target_dir: Path | None = None, catalog_id: str = "") -> InstallPlan:
     from hermes_cli.profiles import _canon_valid, get_profile_dir
     from hermes_cli.version_info import get_version_info
-    staged, provenance, revision = _stage_source(source, workdir)
+
     _reject_distribution_symlinks(staged)
-    manifest = read_manifest(staged)
+    manifest = read_manifest(staged, catalog=bool(catalog_id))
     if manifest is None:
         raise DistributionError(
             f"No {MANIFEST_FILENAME} found at the distribution root — this source is not a Hermes distribution."
         )
+    if manifest.catalog_id:
+        raise MarketplaceUpdateRequired("Use Agents Marketplace, not an installed copy, as the source.")
+    if catalog_id and manifest.name != catalog_id:
+        raise DistributionManifestError("Distribution name does not match the catalog entry")
     check_hermes_requires(manifest.hermes_requires, get_version_info().base_version)  # fail fast
-    canon = _canon_valid(override_name or manifest.name)
+    try:
+        canon = _canon_valid(override_name or manifest.name)
+    except ValueError as exc:
+        if not catalog_id:
+            raise
+        raise DistributionManifestError(str(exc)) from exc
     if canon == "default":
         raise DistributionError(
             "Cannot install a distribution as 'default' — that is the built-in "
@@ -349,8 +541,10 @@ def plan_install(source: str, workdir: Path, override_name: Optional[str] = None
     manifest.source = provenance
     # Stamped once here so both fresh install and update propagate a fresh timestamp.
     manifest.installed_at = datetime.now(UTC).isoformat(timespec="seconds")
-    target_dir = get_profile_dir(canon)
-    existing = target_dir.is_dir()
+    existing = False
+    if target_dir is None:
+        target_dir = get_profile_dir(canon)
+        existing = target_dir.is_dir()
     return InstallPlan(
         revision=revision,
         manifest=manifest, staged_dir=staged, provenance=provenance, target_dir=target_dir, existing=existing,
@@ -361,12 +555,23 @@ def plan_install(source: str, workdir: Path, override_name: Optional[str] = None
 def _owned_entries(staged: Path, manifest: DistributionManifest):
     """Yield ``(src, rel_parts)`` for every staged path the distribution owns."""
     explicit_owned = [p for p in (p.strip().strip("/") for p in manifest.distribution_owned) if p]
+    if manifest.catalog_id:
+        # A reviewed package is not a full profile export. In particular it cannot seed
+        # plugins/, profile.yaml, local MCP configuration, or a checkout's .git metadata.
+        allowed = ("SOUL.md", "config.yaml", "avatar.webp", "skills", "cron", "cron/jobs.json", "LICENSE",
+                   MANIFEST_FILENAME)
+        if any(path not in allowed for path in explicit_owned):
+            raise DistributionManifestError("Unexpected distribution_owned path in a catalog package")
+        explicit_owned = explicit_owned or ["SOUL.md", "config.yaml", "avatar.webp", "skills", "cron/jobs.json"]
+        # A licence's notice goes wherever the copy goes, whatever the package lists.
+        explicit_owned = [*dict.fromkeys([*explicit_owned, "LICENSE"])]
     if not explicit_owned:
         # Legacy: no allowlist means the whole payload (minus USER_OWNED_EXCLUDE) is owned.
         # Do NOT narrow to DEFAULT_DIST_OWNED — existing distributions ship arbitrary extra
         # top-level paths without declaring them.
         for entry in staged.iterdir():
-            if entry.name not in USER_OWNED_EXCLUDE and not _is_installer_owned_path((entry.name,)):
+            if (entry.name not in USER_OWNED_EXCLUDE and not _is_installer_owned_path((entry.name,))
+                    and not _market_files("", (entry.name,))):
                 yield entry, (entry.name,)
         return
     # Path-aware allowlist: copy exactly the declared paths.
@@ -376,6 +581,8 @@ def _owned_entries(staged: Path, manifest: DistributionManifest):
         except ValueError:
             continue
         if rel_parts[0] in USER_OWNED_EXCLUDE or _is_installer_owned_path(rel_parts):
+            continue
+        if not manifest.catalog_id and _market_files("", rel_parts):
             continue
         src = staged.joinpath(*rel_parts)
         if src.exists():
@@ -468,7 +675,15 @@ def _settle_access(new: Path, old: Path | None, folder: os.stat_result) -> None:
             _settle_access(child, old / child.name if old is not None else None, new.lstat())
 
 
-def _replace_entry(src: Path, dest: Path) -> None:
+def _make_owner_writable(path: Path) -> None:
+    """A read-only package (the Nix store) lends its content, not its modes: the copy is the user's."""
+    for entry in (path, *path.rglob("*")):
+        mode = entry.stat().st_mode
+        if not mode & stat.S_IWUSR:
+            entry.chmod(stat.S_IMODE(mode) | stat.S_IWUSR)
+
+
+def _replace_entry(src: Path, dest: Path, ignore: Callable | None = None) -> None:
     """Replace *dest* with *src* wholesale so files retired upstream disappear and
     file<->directory transitions cannot raise or leave stale content behind.
 
@@ -490,9 +705,10 @@ def _replace_entry(src: Path, dest: Path) -> None:
     holder.mkdir(exist_ok=True)
     try:
         if src.is_dir():
-            shutil.copytree(src, staging)
+            shutil.copytree(src, staging, ignore=ignore)
         else:
             shutil.copy2(src, staging)
+        _make_owner_writable(staging)
         _settle_access(staging, dest, dest.parent.stat())
         if os.path.lexists(dest):
             dest.rename(backup)
@@ -513,6 +729,26 @@ def _replace_entry(src: Path, dest: Path) -> None:
                 outer.rmdir()
 
 
+def _copy_profile_yaml(src: Path, dest: Path) -> None:
+    """Copy a package's ``profile.yaml`` without its ``catalog_*`` keys: only a Marketplace Add may say
+    that a profile is a catalog agent. A file Hermes cannot read as settings is left out, because what
+    it claims cannot be checked."""
+    from hermes_cli.profiles import _load_yaml_dict
+    from utils import atomic_yaml_write
+
+    data = _load_yaml_dict(src)
+    if data is None:
+        return
+    kept = {key: value for key, value in data.items() if not str(key).startswith("catalog_")}
+    if len(kept) == len(data):
+        _replace_entry(src, dest)
+        return
+    with tempfile.TemporaryDirectory(prefix="hermes_dist_profile_") as tmp:
+        stripped = Path(tmp) / dest.name
+        atomic_yaml_write(stripped, kept, sort_keys=False, default_flow_style=False, create_mode=0o644)
+        _replace_entry(stripped, dest)
+
+
 def _shipped_cron_store(entries: list[tuple[Path, tuple[str, ...]]]) -> Optional[Path]:
     """Return the staged ``cron/jobs.json`` when the distribution owns it (via ``cron/`` or exactly)."""
     for src, rel_parts in entries:
@@ -523,7 +759,8 @@ def _shipped_cron_store(entries: list[tuple[Path, tuple[str, ...]]]) -> Optional
     return None
 
 
-def _merge_cron_store(src: Path, home: Path, *, recipient: Path | None = None) -> None:
+def _merge_cron_store(src: Path, home: Path, *, expected_ids: set[str] | None = None,
+                      recipient: Path | None = None) -> None:
     """Merge a distribution's cron store into profile *home* by job id; new jobs arrive paused.
 
     Nothing is written when a shipped job cannot be scheduled (unparseable schedule, past
@@ -538,10 +775,13 @@ def _merge_cron_store(src: Path, home: Path, *, recipient: Path | None = None) -
             staged_store.mkdir()
             shutil.copy2(src, staged_store / "jobs.json")
             with cron_jobs.use_cron_store(tmp):
-                shipped = {
-                    job["id"]: job for job in cron_jobs.load_jobs()
-                    if isinstance(job, dict) and job.get("id")
-                }
+                jobs = cron_jobs.load_jobs()
+                if expected_ids is not None and (
+                    len(jobs) != len(expected_ids) or any(not isinstance(job.get("id"), str) for job in jobs)
+                    or {job["id"] for job in jobs} != expected_ids
+                ):
+                    raise DistributionManifestError("Marketplace routines must match cron/jobs.json ids exactly")
+                shipped = {job["id"]: job for job in jobs if isinstance(job, dict) and job.get("id")}
         with cron_jobs.use_cron_store(home):
             import_job_definitions(
                 shipped, paused_reason="Installed from a profile distribution; review it, then resume.")
@@ -590,18 +830,18 @@ def _is_container(path: Path, rel: tuple[str, ...]) -> bool:
     )
 
 
-def _merge_dir(src: Path, dest: Path, rel: tuple[str, ...]) -> None:
+def _merge_dir(src: Path, dest: Path, rel: tuple[str, ...], ignore: Callable | None = None) -> None:
     """Merge authored roots while leaving runtime-owned nested state untouched."""
     for child in src.iterdir():
         parts = (*rel, child.name)
-        if _is_installer_owned_path(parts):
+        if _is_installer_owned_path(parts) or (ignore and ignore("", (child.name,))):
             continue
         if parts == _CRON_STORE_REL:
             continue  # merged up front by _copy_dist_payload
         if _merges_per_root(child, parts):
-            _merge_dir(child, _real_dir(dest, (child.name,)), parts)
+            _merge_dir(child, _real_dir(dest, (child.name,)), parts, ignore)
         else:
-            _replace_entry(child, dest / child.name)
+            _replace_entry(child, dest / child.name, ignore)
 
 
 def _refuse_symlinked_containers(src: Path, dest: Path, rel: tuple[str, ...]) -> None:
@@ -710,9 +950,10 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
                 ) from None
         if replace:
             shutil.copymode(shipped, prepared)
+            _make_owner_writable(prepared)
             drop_other_access(prepared)
             _keep_installed_access(prepared, config, drop=0 if keeps_other_access(config) else stat.S_IRWXO)
-        _preflight_distribution(target, entries, manifest, installing, Path(tmp))
+        expected_ids = _preflight_distribution(target, entries, manifest, installing, Path(tmp))
         fresh = not target.exists()
         if installing and fresh:
             clear_named_profile_deleted(target)
@@ -726,7 +967,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
                 if not fresh:
                     clear_named_profile_deleted(target)
                 _bootstrap_user_dirs(target)
-            _copy_non_config_entries(entries, target)
+            _copy_non_config_entries(entries, target, expected_ids, catalog=bool(manifest.catalog_id))
             if replace:
                 os.replace(prepared, config)
     drop_other_access(config)
@@ -740,11 +981,17 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     return left_out
 
 
-def _preflight_distribution(target: Path, entries, manifest: DistributionManifest, installing: bool, scratch: Path) -> None:
+def _preflight_distribution(target: Path, entries, manifest: DistributionManifest, installing: bool,
+                            scratch: Path) -> set[str] | None:
     from hermes_cli.profiles import _PROFILE_DIRS
 
     yaml.safe_dump(manifest.to_dict(), sort_keys=False, default_flow_style=False)
     cron_store = _shipped_cron_store(entries)
+    expected_ids = None
+    if manifest.catalog_id and manifest.marketplace is not None:
+        expected_ids = {routine.id for routine in manifest.marketplace.routines}
+        if expected_ids and cron_store is None:
+            raise DistributionManifestError("Marketplace routines require cron/jobs.json")
     required = _PROFILE_DIRS if installing else (["cron"] if cron_store else [])
     for name in required:
         path = target / name
@@ -758,17 +1005,19 @@ def _preflight_distribution(target: Path, entries, manifest: DistributionManifes
         if current.exists():
             (scratch / "cron").mkdir()
             shutil.copyfile(current, scratch.joinpath(*_CRON_STORE_REL))
-        _merge_cron_store(cron_store, scratch, recipient=target)
+        _merge_cron_store(cron_store, scratch, expected_ids=expected_ids, recipient=target)
+    return expected_ids
 
 
-def _copy_non_config_entries(entries, target: Path) -> None:
+def _copy_non_config_entries(entries, target: Path, expected_ids: set[str] | None, *, catalog: bool) -> None:
     # The cron merge runs first: it is the one step that can reject shipped content
     # (an unschedulable job), and rejecting before any file is replaced keeps the profile whole.
     cron_store = _shipped_cron_store(entries)
     if cron_store is not None:
         _real_dir(target, _CRON_STORE_REL[:-1])
-        _merge_cron_store(cron_store, target)
+        _merge_cron_store(cron_store, target, expected_ids=expected_ids)
 
+    ignore = None if catalog else _market_files
     # The shipped manifest goes last: it has no ``source``, which a retry after a failure here needs.
     for src, rel_parts in sorted(entries, key=lambda entry: entry[1] == (MANIFEST_FILENAME,)):
         if rel_parts == _CRON_STORE_REL:
@@ -781,10 +1030,13 @@ def _copy_non_config_entries(entries, target: Path) -> None:
                 continue
             if name == "config.yaml":
                 continue
+            if _opened_name(name) == "profile.yaml" and src.is_file():
+                _copy_profile_yaml(src, target / name)
+                continue
         if _merges_per_root(src, rel_parts):
-            _merge_dir(src, _real_dir(target, rel_parts), rel_parts)
+            _merge_dir(src, _real_dir(target, rel_parts), rel_parts, ignore)
             continue
-        _replace_entry(src, _real_dir(target, rel_parts[:-1]) / rel_parts[-1])
+        _replace_entry(src, _real_dir(target, rel_parts[:-1]) / rel_parts[-1], ignore)
 
 
 def _bootstrap_user_dirs(target: Path) -> None:
@@ -794,6 +1046,92 @@ def _bootstrap_user_dirs(target: Path) -> None:
         (target / d).mkdir(parents=True, exist_ok=True)
 
 
+def _require_plugin_review(manifest: DistributionManifest) -> None:
+    required = [plugin.name for plugin in manifest.plugins if plugin.required]
+    if required:
+        raise PluginReviewRequired(
+            f"Review required plugins in Agents Marketplace before installing: {', '.join(required)}."
+        )
+
+
+def _check_staging_target(plan: InstallPlan) -> None:
+    from hermes_cli.profiles import _get_profiles_root
+    from hermes_cli.profiles_initialization import is_profile_staging
+
+    _refuse_symlink(plan.target_dir)
+    target = plan.target_dir.resolve()
+    profiles = _get_profiles_root().resolve()
+    if target.is_relative_to(plan.staged_dir.resolve()):
+        raise DistributionError("The staging target must be outside the reviewed package")
+    if target in (profiles, profiles.parent) or (
+        target.is_relative_to(profiles) and not target.relative_to(profiles).parts[0].startswith(".")
+    ):
+        raise DistributionError("Use a private staging directory, not a live profile path")
+    if not target.exists() or (target.is_dir() and not any(target.iterdir())):
+        return
+    # create_profile prepares a layout (including a placeholder .env and SOUL.md) on
+    # its hidden staging tree before calling a package's prepare hook. Not an update.
+    if (target.parent != profiles or not is_profile_staging((profiles.name, target.name))
+            or not target.name.startswith(f".{plan.manifest.name}.staging-") or not target.is_dir()
+            or (target / MANIFEST_FILENAME).exists() or _has_cron_jobs(target)):
+        raise DistributionError("Use an empty staging directory or a fresh, unpublished profile layout")
+    _reject_distribution_symlinks(target)
+
+
+def stage_distribution(
+    staged_dir: Path, *, target_dir: Path, catalog_id: str, source: str, revision: str,
+    subdir: str = "", override_name: str | None = None, reviewed_plugins: Sequence[PluginRequirement] = (),
+) -> InstallPlan:
+    """Materialize a reviewed package in a private empty directory or fresh profile staging layout.
+
+    ``staged_dir`` is already the selected package root. The caller verifies the checkout,
+    catalog pin, portable defaults and dependency review, keeps the tree private/stable,
+    and owns cleanup, activation and publication. This function does not fetch, install
+    plugins, publish a profile, create an alias or clear a deletion marker. ``subdir`` is
+    recorded, never resolved again. ``reviewed_plugins`` is the complete declaration list
+    the dependency planner reviewed, not an authorization to enable anything.
+    """
+    _validate_origin(catalog_id, source, revision, subdir)
+    _refuse_symlink(staged_dir)
+    plan = _plan_install(staged_dir, source, override_name, revision=revision,
+                         target_dir=target_dir, catalog_id=catalog_id)
+    _check_staging_target(plan)
+    manifest = plan.manifest
+    if list(reviewed_plugins) != manifest.plugins:
+        raise PluginReviewRequired("Review the exact plugin requirements in Agents Marketplace before staging.")
+    manifest.catalog_id, manifest.revision, manifest.subdir = catalog_id, revision, subdir
+    _bootstrap_user_dirs(plan.target_dir)
+    plan.left_out = _copy_dist_payload(plan.staged_dir, plan.target_dir, manifest, preserve_config=False,
+                                       revision=plan.revision)
+    return plan
+
+
+def _has_catalog_receipt(target: Path, filename: str = "profile.yaml") -> bool:
+    # Older Market profiles have the id only in profile.yaml. That receipt is a reason
+    # to refuse a generic overwrite, never an authority for a repo, revision or update.
+    from hermes_cli.profiles import _load_yaml_dict
+
+    return "catalog_id" in (_load_yaml_dict(target / filename) or {})
+
+
+def _refuse_removed_distribution(name: str, repo: str) -> None:
+    from hermes_cli import agent_catalog
+
+    cleaned = repo.partition("#")[0] if repo else ""
+    if removed := agent_catalog.is_removed(name, cleaned):
+        raise DistributionError(str(agent_catalog.RemovedAgentError(removed)))
+
+
+def _plan_unless_removed(source: str, workdir: Path, override_name: str | None) -> InstallPlan:
+    """:func:`plan_install`, refusing a recalled source before it is fetched and a recalled package after,
+    by the name its author gave it rather than the local profile's."""
+    _refuse_removed_distribution("", source)
+    plan = plan_install(source, workdir, override_name=override_name)
+    staged = read_manifest(plan.staged_dir)
+    _refuse_removed_distribution(staged.name if staged is not None else plan.manifest.name, plan.provenance)
+    return plan
+
+
 def install_distribution(
     source: str, name: Optional[str] = None, force: bool = False, create_alias: bool = False
 ) -> InstallPlan:
@@ -801,13 +1139,18 @@ def install_distribution(
     Use :func:`plan_install` first to preview + prompt."""
     from hermes_cli.profiles import check_alias_collision, create_wrapper_script
     with tempfile.TemporaryDirectory(prefix="hermes_dist_install_") as tmp:
-        plan = plan_install(source, Path(tmp), override_name=name)
+        plan = _plan_unless_removed(source, Path(tmp), name)
+        _require_plugin_review(plan.manifest)
         if plan.existing and not force:
             raise DistributionError(
                 f"Profile '{plan.manifest.name}' already exists at {plan.target_dir}. "
                 "Use `hermes profile update` to upgrade in place, or pass --force to overwrite."
             )
 
+        # A generic --force can still repair an incomplete ordinary distribution.
+        if plan.existing and (_has_catalog_receipt(plan.target_dir, MANIFEST_FILENAME)
+                              or _has_catalog_receipt(plan.target_dir)):
+            raise MarketplaceUpdateRequired("Update this agent through Agents Marketplace, not --force.")
         # Fresh install (or --force): config.yaml comes from the distribution. Roots the
         # payload does not ship are left alone either way, so --force keeps user skills.
         plan.left_out = _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=False,
@@ -827,9 +1170,16 @@ def _existing_profile(profile_name: str) -> tuple[str, Path]:
         raise DistributionError(str(exc)) from exc
 
 
-def update_distribution(profile_name: str, force_config: bool = False) -> InstallPlan:
-    """Re-pull from the installed manifest's ``source:`` and apply: dist-owned files
-    overwritten, user data never touched, ``config.yaml`` preserved unless ``force_config``."""
+def update_distribution(
+    profile_name: str, force_config: bool = False, *,
+    marketplace_update: Callable[[str, DistributionManifest], InstallPlan] | None = None,
+) -> InstallPlan:
+    """Re-pull generic distributions, preserving config unless ``force_config``.
+
+    A managed update goes only to ``marketplace_update(canonical_name, current_manifest)``;
+    the callback owns catalog resolution, review, preservation and publication. Never
+    substitute a generic update if the callback is absent or fails.
+    """
     canon, target = _existing_profile(profile_name)
     existing_manifest = read_manifest(target)
     if existing_manifest is None:
@@ -837,13 +1187,21 @@ def update_distribution(profile_name: str, force_config: bool = False) -> Instal
             f"Profile '{canon}' is not a distribution (no {MANIFEST_FILENAME}). "
             "Only profiles installed via `hermes profile install` can be updated."
         )
+    if existing_manifest.catalog_id:
+        # Never re-clone the root of a pinned repository (or force-replace user config).
+        if marketplace_update is None or force_config:
+            raise MarketplaceUpdateRequired("Update this agent through Agents Marketplace.")
+        return marketplace_update(canon, existing_manifest)
+    if _has_catalog_receipt(target):
+        raise MarketplaceUpdateRequired("Update this agent through Agents Marketplace.")
     if not existing_manifest.source:
         raise DistributionError(
             f"Profile '{canon}' has no recorded source.  Re-install with "
             "`hermes profile install <source> --name {canon} --force`."
         )
     with tempfile.TemporaryDirectory(prefix="hermes_dist_update_") as tmp:
-        plan = plan_install(existing_manifest.source, Path(tmp), override_name=canon)
+        plan = _plan_unless_removed(existing_manifest.source, Path(tmp), canon)
+        _require_plugin_review(plan.manifest)
         plan.preserves_config = not force_config
         plan.left_out = _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest,
                                            preserve_config=plan.preserves_config, revision=plan.revision)

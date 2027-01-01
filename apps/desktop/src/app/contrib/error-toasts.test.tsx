@@ -4,6 +4,8 @@ import { useState } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NotificationStack, ToastAskButton } from '@/components/notifications'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $hermesQuestions, $onlyAgent } from '@/store/ask-hermes'
 import { $billingBlocks, setBillingBlock } from '@/store/billing-block'
@@ -76,6 +78,32 @@ it('hands the error to a new chat as an unsent message, for the agent and page i
   expect(question).toMatchObject({ owner: here, unsent: true })
   expect(question.text).toMatch(/What failed: Could not save settings\nWhere I was: Settings › Voice/)
   expect(question.text).toContain('> EACCES: ~/x')
+})
+
+it('closes the dialog and the sheet it came up over before the chat opens', async () => {
+  notifyError(new Error('It broke'), 'Could not save')
+  show()
+  const page = render(
+    <Sheet defaultOpen>
+      <SheetContent aria-describedby={undefined}>
+        <SheetTitle>Agent</SheetTitle>
+        <Dialog defaultOpen>
+          <DialogContent aria-describedby={undefined}>
+            <DialogTitle>Name</DialogTitle>
+          </DialogContent>
+        </Dialog>
+      </SheetContent>
+    </Sheet>
+  )
+  const open = () => page.baseElement.querySelectorAll('[role=dialog]').length
+  expect(open()).toBe(2)
+  let left = -1
+  const stop = $hermesQuestions.listen(() => (left = open()))
+
+  fireEvent.click(button()!)
+  await waitFor(() => expect($hermesQuestions.get()).toHaveLength(1))
+  stop()
+  expect(left).toBe(0)
 })
 
 it('goes to the machine that reported the error when that is known', async () => {

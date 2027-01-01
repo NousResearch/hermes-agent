@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 
 import { SAVED_STATE_REFUSED } from './backend-start-failure'
-import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
+import { namesCatalogCopy, profileCollectionRoute, profileRouteSuffix } from './profile-routes'
 import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
@@ -39,7 +39,7 @@ export function runGatewayEnsure(
   return new Promise((resolve, reject) => {
     // The gateway this starts outlives a dev session and Desktop reaches it without an Origin
     // (main-process HTTP, Origin-stripped socket dials): it never trusts the dev renderer.
-    const { HERMES_DESKTOP_DEV_SERVER: _devServer, ...env } = mountFreeEnv({ ...parentEnv, HERMES_HOME: home, ...backend.env }, backend.command, execPath)
+    const { HERMES_DESKTOP_DEV_SERVER: _devServer, ...env } = mountFreeEnv({ ...parentEnv, HERMES_HOME: home, HERMES_GATEWAY_EARLY_ATTACH: '1', ...backend.env }, backend.command, execPath)
     // shell: true hands cmd.exe one command line it cuts at the first unquoted space,
     // so an install under `C:\Users\John Doe\...` must arrive quoted (#74064).
     const child = spawn(windowsShellCommand(backend.command, Boolean(backend.shell)), backend.args, hiddenWindowsChildOptions({ cwd, env, shell: backend.shell, stdio: ['ignore', 'pipe', 'pipe'] }))
@@ -247,6 +247,12 @@ function isRestartWait(payload: Record<string, any>): boolean {
   return payload.state === 'draining' && payload.reason_code === RESTART_WAIT_REASON && Boolean(payload.endpoint)
 }
 
+/** A gateway of this very Hermes that serves local clients while its chat platforms are still logging in
+ *  (gateway/early_attach.py). An older Hermes never answers this. */
+function isEarlyAttach(payload: Record<string, any>): boolean {
+  return payload.state === 'starting' && payload.reason_code === 'early_attach' && Boolean(payload.endpoint)
+}
+
 /** Re-ensure while a stale-owner restart runs, without waiting for it to finish (#139041): the first
  *  answer that is no longer the stale owner wins — its restart wait (attach to answer a parked
  *  prompt), or a replacement. Once the restart client exits, whatever answers next is final. */
@@ -263,7 +269,7 @@ async function reensureDuringRestart(
     const result = await run()
     const payload = parseGatewayEnsureOutput(result)
     const restartWait = isRestartWait(payload)
-    const replaced = payload.state === 'ready' && payload.endpoint?.instance_id !== staleInstance
+    const replaced = (payload.state === 'ready' || isEarlyAttach(payload)) && payload.endpoint?.instance_id !== staleInstance
     const refused = payload.reason_code === SAVED_STATE_REFUSED // another ensure only starts it again
 
     if (last || restartWait || replaced || refused) {return { result, payload }}
@@ -306,7 +312,7 @@ export async function ensureLocalGateway(
   // the owner exits reaches its replacement.
   const restartWait = isRestartWait(payload)
 
-  if (!restartWait && (result.code !== 0 || payload.state !== 'ready')) {
+  if (!restartWait && !isEarlyAttach(payload) && (result.code !== 0 || payload.state !== 'ready')) {
     // A refused replacement (another install's or a newer Hermes's gateway) names its remedy in
     // `detail`; a start that died carries its own output there. Either beats a pointer elsewhere.
     const detail = typeof payload.detail === 'string' && payload.detail.trim() ? ` ${payload.detail.trim().split(/\r?\n/)[0]}.` : ''
@@ -525,6 +531,8 @@ function shellQuote(file: string): string {
 function scopedProfileOf(url: URL, method?: string): null | string {
   const collection = profileCollectionRoute(url.pathname, method)
 
+  if (namesCatalogCopy(url, method)) {return url.searchParams.get('name')}
+
   if (collection === 'sessions/sidebar') {
     return url.searchParams.get('recents_profile')
   }
@@ -542,14 +550,23 @@ function scopedProfileOf(url: URL, method?: string): null | string {
   return url.searchParams.get('profile')
 }
 
+function ticketProfile(urlOrProfile: string, method?: string): null | string {
+  const url = /^[a-z]+:\/\//.test(urlOrProfile) ? new URL(urlOrProfile) : null
+  const name = (url ? scopedProfileOf(url, method) : urlOrProfile)?.trim()
+
+  if (!name || (name === 'current' && !(url && namesCatalogCopy(url, method)))) {return null}
+
+  return name
+}
+
 /** The endpoint a `?profile=<name>` request is scoped to on a shared host descriptor: the same
  *  daemon, ticket minted for the sibling profile's home (`profiles/<name>` under the launch root).
  *  The gateway refuses a ticket whose profile it does not serve, so a bad name fails closed. */
 export function routedGatewayEndpoint(endpoint: GatewayEndpoint, urlOrProfile: string, _launchHome: string, method?: string): GatewayEndpoint {
   assertLocalGatewayAction(endpoint, 'local profile routing')
-  const profile = (/^[a-z]+:\/\//.test(urlOrProfile) ? scopedProfileOf(new URL(urlOrProfile), method) : urlOrProfile)?.trim()
+  const profile = ticketProfile(urlOrProfile, method)
 
-  if (!profile || profile === 'current') {return endpoint}
+  if (!profile) {return endpoint}
   const own = path.basename(endpoint.profile_id)
   const ownName = path.basename(path.dirname(endpoint.profile_id)) === 'profiles' ? own : 'default'
 
@@ -595,7 +612,7 @@ export function nativeGrantPurpose(url: string, method = 'GET'): GatewayTicketPu
   const verb = method.toUpperCase()
   const pathname = new URL(url).pathname.replace(/\/+$/, '')
 
-  if (verb === 'POST' && (pathname === '/api/profiles' || pathname === '/api/profiles/import')) {return 'native-profile-create'}
+  if (verb === 'POST' && ['/api/profiles', '/api/profiles/import', '/api/profiles/catalog'].includes(pathname)) {return 'native-profile-create'}
   const suffix = profileRouteSuffix(pathname)
 
   // Method-aware: PATCH/DELETE of `/api/profiles/active|import|sessions` is the profile of that name.
@@ -610,7 +627,18 @@ export function nativeGrantPurpose(url: string, method = 'GET'): GatewayTicketPu
  *  JSON body's `profile`. The gateway checks both against the grant, and a session write such as
  *  `PATCH /api/sessions/<id>` names its owner in the body alone. */
 export function nativeGrantRoute(url: string, body?: unknown, method?: string): string {
-  if (scopedProfileOf(new URL(url), method)?.trim()) {return url}
+  const target = new URL(url)
+
+  if (namesCatalogCopy(target, method) && method?.toUpperCase() === 'POST') {
+    const name = body && typeof body === 'object' && 'name' in body ? body.name : null
+
+    // Only the ticket selector uses this URL. Never send a rewritten request or
+    // interpret a body value as an endpoint or as the implicit 'current' alias.
+    if (typeof name !== 'string' || !name.trim()) {throw new Error('Missing agent name')}
+    target.searchParams.set('name', name)
+    return target.href
+  }
+  if (scopedProfileOf(target, method)?.trim()) {return url}
   const profile = body && typeof body === 'object' && !Array.isArray(body) ? (body as { profile?: unknown }).profile : undefined
 
   return typeof profile === 'string' && profile.trim() ? profile : url
@@ -670,9 +698,9 @@ function remoteTicketsOf(descriptor: RemoteGatewayDescriptor): RemoteGatewayTick
  *  else the name, which the host's `tickets --serve` resolves (its own name included: a linked or
  *  custom-root home does not carry its name in its path) and the gateway checks. */
 export function remoteTicketProfile(urlOrProfile: string, method?: string): null | string {
-  const profile = (/^[a-z]+:\/\//.test(urlOrProfile) ? scopedProfileOf(new URL(urlOrProfile), method) : urlOrProfile)?.trim()
+  const profile = ticketProfile(urlOrProfile, method)
 
-  if (!profile || profile === 'current') {return null}
+  if (!profile) {return null}
 
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(profile)) {throw new Error('Invalid profile route')}
 
@@ -853,7 +881,9 @@ export async function mintLocalGatewayTicket(endpoint: GatewayEndpoint, purpose:
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(socketPath)
     let buffer = ''
-    const deadline = setTimeout(() => socket.destroy(new Error('Gateway ticket deadline')), 5000)
+    // A busy gateway (still starting, a loaded machine) answers late, and giving up on it runs its whole
+    // start again (#170866). The window's own limit allows for this wait: src/lib/with-timeout.ts.
+    const deadline = setTimeout(() => socket.destroy(new Error('Gateway ticket deadline')), 10_000)
     socket.on('error', () => reject(new Error('Gateway ticket bootstrap failed')))
     socket.on('close', () => { clearTimeout(deadline); reject(new Error('Gateway ticket connection closed')) })
     socket.on('connect', () => socket.write(JSON.stringify({ protocol: 1, id: 1, verb: 'session-ticket', params: { profile_id: home, instance_id: endpoint.instance_id, purpose, ...ticketScope(purpose) } }) + '\n'))

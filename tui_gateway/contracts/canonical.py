@@ -664,11 +664,16 @@ class InboxItem(Result):
     preview: str
     unread: bool
     running: bool
+    failed: bool | None = None  # true only for a failed run the user has not replied in
 
 
 class InboxListResult(Result):
+    """``archive``: a run archived by the user leaves this list, so a client may offer Archive on it. A
+    gateway that does not say so keeps listing archived runs."""
+
     items: list[InboxItem]
     unread_count: int
+    archive: bool = False
 
 
 canonical_method("inbox.list", params=InboxListParams, result=InboxListResult,

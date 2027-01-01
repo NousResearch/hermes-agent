@@ -54,6 +54,23 @@ class TestKimiEffortVocabulary:
         kw = _kimi_kwargs("kimi-k3", None)
         assert kw["reasoning_effort"] == "high"
 
+    def test_k32_flash_open_platform_passes_five_levels(self):
+        for level in ("low", "medium", "high", "xhigh", "max"):
+            kw = _kimi_kwargs("kimi-k3.2-flash", {"enabled": True, "effort": level})
+            assert kw["reasoning_effort"] == level, level
+        assert _kimi_kwargs("kimi-k3.2-flash", {"enabled": True, "effort": "ultra"})["reasoning_effort"] == "max"
+        assert _kimi_kwargs("kimi-k3.2-flash", {"enabled": True, "effort": "minimal"})["reasoning_effort"] == "low"
+
+    def test_k32_flash_default_is_max(self):
+        """Open-platform kimi-k3.2-flash defaults to max (platform.kimi.ai/docs/api/models-overview)."""
+        kw = _kimi_kwargs("kimi-k3.2-flash", None)
+        assert kw["reasoning_effort"] == "max"
+
+    def test_coding_plan_k32_flash_keeps_k3_vocabulary(self):
+        assert _kimi_kwargs("k3.2-flash", None)["reasoning_effort"] == "high"
+        assert _kimi_kwargs("k3.2-flash", {"enabled": True, "effort": "medium"})["reasoning_effort"] == "high"
+        assert _kimi_kwargs("k3.2-flash", {"enabled": True, "effort": "xhigh"})["reasoning_effort"] == "max"
+
     def test_k2_upper_ladder_caps_at_high_not_medium(self):
         """Pre-fix, ultra/max/xhigh on K2-era models silently dropped to the
         'medium' default — the strongest ask resolved weaker than an explicit

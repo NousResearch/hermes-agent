@@ -19,6 +19,8 @@ from typing import Any, Optional, Sequence
 #: Matches ``k3`` as a delimited token (``k3``, ``k3-256k``, ``kimi-k3-cot``), never K2-era names (``kimi-k2.6``).
 # From #76427 by @ruizanthony.
 _KIMI_K3_SLUG_RE = re.compile(r"(?:^|[^a-z0-9])k3(?:[^a-z0-9]|$)")
+#: Open-platform ``kimi-k3.2-flash`` (namespace already stripped), never the Coding Plan's bare ``k3.2-flash``.
+_KIMI_K32_FLASH_SLUG_RE = re.compile(r"^kimi-k3\.2-flash(?:$|[^a-z0-9.])")
 
 # Canonical low→high ordering for nearest-level clamping. Includes "none" so an explicit
 # disable can be clamped when a provider publishes it as a level. ``ultra`` (the Codex product
@@ -69,6 +71,9 @@ ACTUAL_RELAY_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "max")
 KIMI_K3_EFFORTS: tuple[str, ...] = ("low", "high", "max")
 KIMI_K2_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
 KIMI_K3_OVERRIDES: dict[str, str] = {"medium": "high", "xhigh": "max"}
+#: Open-platform ``kimi-k3.2-flash`` (server default max) accepts five levels; the Coding Plan's bare
+#: ``k3.2-flash`` stays on K3's low/high/max.
+KIMI_K32_FLASH_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
 #: OpenCode "Ox Alpha" (x-preview-f-free): thinking cannot be disabled and the wire accepts
 #: exactly low/high/max (medium/none/xhigh 400); xhigh rounds up.
@@ -246,13 +251,16 @@ def grok_chosen_efforts(model: Optional[str]) -> tuple[str, ...]:
 
 
 def kimi_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
-    """Supported effort set for a Moonshot/Kimi slug (bare ``k3``, ``k3-256k``, ``kimi-k3*`` → K3).
+    """Supported effort set for a Moonshot/Kimi slug (``kimi-k3.2-flash`` → K3.2 Flash; ``k3``, ``k3-256k``, ``kimi-k3*`` → K3).
 
-    K3 is served as the bare slug ``k3``, plan variants like ``k3-256k``, and the ``kimi-k3*`` aliases; its
-    documented set is low/high/max. Everything earlier speaks low/medium/high. Boundary-matched so K2-era
-    names (``kimi-k2.6``) never match (detection regex from #76427 by @ruizanthony).
+    Open-platform ``kimi-k3.2-flash`` speaks low/medium/high/xhigh/max (default max). K3 is served as the bare slug
+    ``k3``, plan variants like ``k3-256k`` and the Coding Plan's bare ``k3.2-flash``, and the ``kimi-k3*`` aliases; its
+    documented set is low/high/max (default high). Everything earlier speaks low/medium/high. Boundary-matched so
+    K2-era names (``kimi-k2.6``) never match (K3 detection regex from #76427 by @ruizanthony).
     """
     m = (model or "").strip().lower().split("/")[-1]
+    if _KIMI_K32_FLASH_SLUG_RE.search(m):
+        return KIMI_K32_FLASH_EFFORTS
     return KIMI_K3_EFFORTS if _KIMI_K3_SLUG_RE.search(m) else KIMI_K2_EFFORTS
 
 
@@ -650,6 +658,7 @@ def thinking_toggle_extras(
     overrides: Optional[dict[str, str]] = None,
     *,
     always_emit_toggle: bool = False,
+    model: Optional[str] = None,
 ) -> tuple[dict, dict]:
     """Translate a reasoning config onto the Moonshot/DeepSeek chat_completions wire:
     ``extra_body.thinking`` toggle and top-level ``reasoning_effort``.
@@ -658,10 +667,14 @@ def thinking_toggle_extras(
     ``efforts``) replaces the toggle. DeepSeek instead requires the toggle on every
     request (an omitted toggle defaults thinking on and then demands
     ``reasoning_content`` echoes), hence ``always_emit_toggle``. A requested effort of
-    ``none`` is not a level on these wires; it falls back to the plain toggle.
+    ``none`` is not a level on these wires; it falls back to the plain toggle. When a
+    Kimi caller passes ``KIMI_K3_EFFORTS`` with ``model``, open-platform
+    ``kimi-k3.2-flash`` switches to its five-level set with no rounding overrides.
     """
     if isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False:
         return {"thinking": {"type": "disabled"}}, {}
+    if efforts is KIMI_K3_EFFORTS and kimi_supported_efforts(model) is KIMI_K32_FLASH_EFFORTS:
+        efforts, overrides = KIMI_K32_FLASH_EFFORTS, None
     effort = requested_effort(reasoning_config)
     clamped = clamp_effort(None if effort == "none" else effort, efforts, overrides)
     if clamped in efforts:

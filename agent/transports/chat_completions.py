@@ -11,7 +11,7 @@ import string
 from typing import Any
 
 from agent.reasoning_effort import (
-    KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, clamp_chat_reasoning, clamp_effort,
+    KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, KIMI_K32_FLASH_EFFORTS, clamp_chat_reasoning, clamp_effort,
     kimi_supported_efforts, requested_effort, tokenhub_effort,
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
@@ -678,11 +678,13 @@ class ChatCompletionsTransport(ProviderTransport):
         thinking_off = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
         _e = requested_effort(reasoning_config)
         if is_kimi and not thinking_off:
+            # Open-platform K3.2 Flash = low/medium/high/xhigh/max (default max),
             # K3 = low/high/max (server default high), K2-era = low/medium/high (default medium).
             _supported = kimi_supported_efforts(model)
             is_k3 = _supported is KIMI_K3_EFFORTS
+            default_effort = "max" if _supported is KIMI_K32_FLASH_EFFORTS else ("high" if is_k3 else "medium")
             api_kwargs["reasoning_effort"] = (
-                ("high" if is_k3 else "medium") if _e is None
+                default_effort if _e is None
                 else clamp_effort(_e, _supported, KIMI_K3_OVERRIDES if is_k3 else None)
             )
         if params.get("is_tokenhub", False) and not thinking_off:

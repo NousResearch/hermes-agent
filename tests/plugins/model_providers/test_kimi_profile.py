@@ -63,6 +63,34 @@ class TestKimiReasoningWireShape:
         assert top_level == {"reasoning_effort": expected}
         assert "thinking" not in extra_body
 
+    @pytest.mark.parametrize(
+        "effort,expected",
+        [
+            ("minimal", "low"),
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "xhigh"),
+            ("max", "max"),
+            ("ultra", "max"),
+        ],
+    )
+    def test_k32_flash_open_platform_passes_five_levels(self, kimi_profile, effort, expected):
+        """Open-platform kimi-k3.2-flash takes medium and xhigh verbatim instead of rounding them."""
+        extra_body, top_level = kimi_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True, "effort": effort}, model="kimi-k3.2-flash"
+        )
+        assert top_level == {"reasoning_effort": expected}
+        assert "thinking" not in extra_body
+
+    @pytest.mark.parametrize("effort,expected", [("medium", "high"), ("xhigh", "max")])
+    def test_coding_plan_k32_flash_keeps_k3_rounding(self, kimi_profile, effort, expected):
+        """Bare k3.2-flash is the Coding Plan slug and keeps K3's low/high/max rounding."""
+        _, top_level = kimi_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True, "effort": effort}, model="k3.2-flash"
+        )
+        assert top_level == {"reasoning_effort": expected}
+
     def test_enabled_without_effort_falls_back_to_thinking(self, kimi_profile):
         extra_body, top_level = kimi_profile.build_api_kwargs_extras(
             reasoning_config={"enabled": True}

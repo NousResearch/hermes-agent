@@ -34,7 +34,8 @@ from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
-    _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, message_fingerprint, remember_message_tokens,
+    _MSG_TOKENS_CACHE, MemoPins, estimate_tool_message_tokens, lookup_message_tokens,
+    message_fingerprint, remember_message_tokens,
 )
 from agent.media_input import AUDIO_PART_TYPES, audio_context_tokens
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -2433,7 +2434,7 @@ def _strip_media_payloads(parts: list) -> list:
 
 def _estimate_message_tokens_without_images(msg: dict[str, Any]) -> int:
     """Token estimate for a message shadow with image payloads stripped; audio priced by duration."""
-    return estimate_tokens_rough(str(_wire_message_shadow(msg) if isinstance(msg, dict) else msg)) + audio_context_tokens(msg)
+    return estimate_tool_message_tokens(msg, _wire_message_shadow, estimate_tokens_rough, audio_context_tokens)
 
 
 def estimate_request_tokens_rough(

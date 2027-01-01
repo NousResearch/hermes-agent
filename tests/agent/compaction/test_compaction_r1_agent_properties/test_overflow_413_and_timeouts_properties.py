@@ -258,7 +258,9 @@ def test_provider_overflow_recovers_the_turn(_llm: FakeLLMServer, kind: str) -> 
             from agent.model_metadata import get_cached_context_length
 
             assert events == [("summary", "")], events
-            assert get_cached_context_length("fake-model", _llm.base_url) == 262_144
+            # A local endpoint's row belongs to the credential that probed it (the session's own key).
+            assert get_cached_context_length("fake-model", _llm.base_url, api_key=s.agent.api_key) == 262_144
+            assert get_cached_context_length("fake-model", _llm.base_url, api_key="other-route") is None
             assert s.agent.context_compressor.context_length == 262_144
             assert len(json.dumps(retried)) < len(json.dumps(rejected))
         stored = s.stored()

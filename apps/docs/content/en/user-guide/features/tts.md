@@ -421,6 +421,7 @@ Use `{{` and `}}` for literal braces.
 
 - **Built-in names always win.** A `tts.providers.openai` entry never shadows the native OpenAI provider, so no user config can silently replace a built-in.
 - **Default delivery is a document.** Command providers deliver as regular audio attachments on every platform. Opt in to voice-bubble delivery per-provider with `voice_compatible: true`.
+- **Browsers that cannot play Ogg get MP3.** Safari before iOS 18.4 and macOS 15.4 has no Ogg decoder. When the Webapp plays a reply as a whole file there, Hermes converts it to MP3 with `ffmpeg`. Without `ffmpeg`, a provider that writes Ogg shows an error that says so; set its `output_format` to `mp3`.
 - **Command failures surface to the agent.** Non-zero exit, empty output, or timeout all return an error with the command's stderr/stdout included so you can debug the provider from the conversation.
 - **`type: command` is the default when `command:` is set.** Writing `type: command` explicitly is good practice but not required; an entry with a non-empty `command` string is treated as a command provider.
 - **`{input_path}` / `{text_path}` are interchangeable.** Use whichever reads better in your command.

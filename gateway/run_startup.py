@@ -1604,6 +1604,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         "_delegation_auto_resume_watcher")
 
     _status_reporter: Optional[StatusReporter] = None
+    _app_triggers_wanted = False  # an agent of this gateway has a trigger on a connected app, or may have
 
     def _start_spawn_background_watchers(self) -> None:
         """Spawn the long-lived supervised background watchers."""
@@ -1644,6 +1645,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         except Exception:
             logger.debug("scale-to-zero: arm check failed at startup", exc_info=True)
         self._start_status_report_watcher()
+        from gateway.events_client import app_events_watcher
+        self._spawn_supervised(lambda: app_events_watcher(self), "app_events_watcher")
 
     def _start_status_report_watcher(self) -> None:
         """Only when the launch environment carries the stamp; ``reporter`` is imported only then."""

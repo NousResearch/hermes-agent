@@ -24,6 +24,7 @@ import {
 import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
 import { $machineVersions, machineVersionFrom } from '@/store/machine-versions'
+import { $mailAvailable } from '@/store/mail'
 import { $selectedStoredSessionId } from '@/store/session'
 import {
   $updateApply,
@@ -53,6 +54,7 @@ afterEach(() => {
   $cronJobs.set([])
   $inboxAvailable.set(false)
   $inboxUnreadCount.set(0)
+  $mailAvailable.set(false)
   selectRoutine(null)
   $updateStatus.set(null)
   resetUpdateApplyState()
@@ -122,6 +124,20 @@ it('opens the available Inbox and reflects its unread count', () => {
   expect(row.hasAttribute('aria-description')).toBe(false)
   act(() => $inboxAvailable.set(false))
   expect(screen.queryByRole('button', inbox)).toBeNull()
+})
+
+it('shows Mail in the rail only when enabled for the active account', () => {
+  const navigate = mount('/mail')
+  const mail = { name: 'Mail' }
+  expect(screen.queryByRole('button', mail)).toBeNull()
+
+  act(() => $mailAvailable.set(true))
+  const row = screen.getByRole('button', { ...mail, current: 'page' })
+  fireEvent.click(row)
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/mail' }))
+
+  act(() => $mailAvailable.set(false))
+  expect(screen.queryByRole('button', mail)).toBeNull()
 })
 
 it('keeps Hermes Market active on one of its tabs', () => {
@@ -304,22 +320,25 @@ describe('the open destination folds its own panel (Figma 1054:20985 / 1054:2166
     )
   }
 
-  it.each([en.simplifiedAgents.library, en.profiles.title])('keeps a hidden chat list hidden after a trip to %s and back', label => {
-    $widthClass.set('wide')
-    mountRouted('/')
-    const chats = screen.getByRole('button', { name: 'Chats' })
+  it.each([en.simplifiedAgents.library, en.profiles.title])(
+    'keeps a hidden chat list hidden after a trip to %s and back',
+    label => {
+      $widthClass.set('wide')
+      mountRouted('/')
+      const chats = screen.getByRole('button', { name: 'Chats' })
 
-    fireEvent.click(chats)
-    expect($sidebarOpen.get()).toBe(false)
+      fireEvent.click(chats)
+      expect($sidebarOpen.get()).toBe(false)
 
-    fireEvent.click(screen.getByRole('button', { name: label }))
-    expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page')
-    fireEvent.click(chats)
+      fireEvent.click(screen.getByRole('button', { name: label }))
+      expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page')
+      fireEvent.click(chats)
 
-    expect(chats.getAttribute('aria-current')).toBe('page')
-    expect($sidebarOpen.get()).toBe(false)
-    expect(chats.getAttribute('aria-expanded')).toBe('false')
-  })
+      expect(chats.getAttribute('aria-current')).toBe('page')
+      expect($sidebarOpen.get()).toBe(false)
+      expect(chats.getAttribute('aria-expanded')).toBe('false')
+    }
+  )
 
   it.each([
     ['hidden', false],

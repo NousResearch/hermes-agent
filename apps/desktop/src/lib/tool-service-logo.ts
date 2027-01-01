@@ -58,7 +58,8 @@ const NATIVE_TOOL_TITLE_KEY: Readonly<Record<string, string>> = {
   session_search_recall: 'session_search',
   skill_manage: 'skill_manage',
   skill_view: 'skill_view',
-  skills_list: 'skills_list'
+  skills_list: 'skills_list',
+  text_to_speech: 'text_to_speech'
 }
 
 export function hermesNativeToolLabels(name: string): ServiceToolLabels | null {

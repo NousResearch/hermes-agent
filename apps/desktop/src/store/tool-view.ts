@@ -53,9 +53,10 @@ export function toolDrawerMessageId(id: string): string | null {
 
 // Simple mode rests on product summaries, diffs folded, without touching either
 // preference.
-const $toolViewModePref = atom<ToolViewMode>(
+const storedToolViewMode = (): ToolViewMode =>
   storedBoolean(TOOL_VIEW_TECHNICAL_STORAGE_KEY, false) ? 'technical' : 'product'
-)
+
+const $toolViewModePref = atom<ToolViewMode>(storedToolViewMode())
 
 const $hideCodeDiffsPref = atom(storedBoolean(HIDE_CODE_DIFFS_STORAGE_KEY, false))
 
@@ -68,12 +69,14 @@ const anyDisclosureOpenCache = new Map<string, ReadableAtom<boolean>>()
 persistStore(
   $toolViewModePref,
   (mode, options) => persistBoolean(TOOL_VIEW_TECHNICAL_STORAGE_KEY, mode === 'technical', options),
-  'product'
+  'product',
+  { key: TOOL_VIEW_TECHNICAL_STORAGE_KEY, read: storedToolViewMode }
 )
 persistStore(
   $hideCodeDiffsPref,
   (hidden, options) => persistBoolean(HIDE_CODE_DIFFS_STORAGE_KEY, hidden, options),
-  false
+  false,
+  { key: HIDE_CODE_DIFFS_STORAGE_KEY, read: () => storedBoolean(HIDE_CODE_DIFFS_STORAGE_KEY, false) }
 )
 $toolDisclosureStates.subscribe(persistToolDisclosureStates)
 

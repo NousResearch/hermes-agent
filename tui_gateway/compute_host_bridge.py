@@ -307,7 +307,7 @@ def _apply_compute_host_metadata_mirror(session: dict, frame: dict | None) -> No
         session["_metadata_mirror_updated_at"] = time.time()
 
 
-def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -> None:
+def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict, sent_switch: dict | None = None) -> None:
     with session["history_lock"]:
         _compute_host_adopt_frame_meta(session, frame)
         session["running"] = False
@@ -316,9 +316,9 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -
         session.pop("_compute_host_open_request", None)
     # The isolated turn carried the queued model switch to the compute host, whose
     # turn thread applied it. Clear the server-side stash so it isn't re-forwarded
-    # (kept on error so the fail-open in-process path can still apply it).
+    # (kept on error so the fail-open in-process path can still apply it). A pick made meanwhile stays.
     if frame.get("type") != "turn.error":
-        session.pop("pending_model_switch", None)
+        _drop_replaced_pick(session, sent_switch)  # ty: ignore[unresolved-reference]  # server globals
     if frame.get("type") == "turn.error":
         message = str(frame.get("message") or "compute host turn failed")
         _emit("message.complete", sid, {"text": f"Error: {message}", "status": "error"})
@@ -359,7 +359,7 @@ def _submit_prompt_to_compute_host(
                     return
                 session.pop("_compute_host_turn_id", None)
                 session.pop("_compute_host_activity_ns", None)
-            _on_compute_host_turn_done(rid, sid, session, done)
+            _on_compute_host_turn_done(rid, sid, session, done, frame["pending_model_switch"])
     # The user's Stop takes the same lock (_interrupt_session_turn): a claim it cancelled is never sent, and a
     # Stop after the send reaches the child behind this frame, where it cancels the starting turn.
     with _compute_host_dispatch_lock(session):

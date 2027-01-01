@@ -428,8 +428,12 @@ gate off) records the full entry it targets, and `/memory pending` shows it.
 Approval applies to exactly that entry: if it changed after the write was staged,
 the write is refused and stays pending for you to reject. A `replace`/`patch`/`remove`
 staged before this pinning existed has no verifiable target and is refused too:
-reject it and recreate the change. `/memory approve` lists the full text of
-every entry it overwrote or removed.
+reject it and recreate the change.
+
+`/memory approve` starts with a summary: how many writes were applied, each
+store's size before and after against its limit, and how many writes still wait.
+Below it is the full old text of every entry it patched, overwrote or removed.
+Hermes does not save that text anywhere else.
 
 ## Background review notifications (`display.memory_notifications`)
 

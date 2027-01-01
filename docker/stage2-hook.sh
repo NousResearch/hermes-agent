@@ -347,6 +347,19 @@ repair_pm_tree_in_background() {
     )
 }
 
+# PM trees whose every file was already checked on this start; a second full walk finds nothing new.
+_pm_repaired=""
+
+# Check every file of a PM dependency tree and re-own it now, before something deletes from it.
+repair_pm_tree_now() {
+    case " $_pm_repaired " in *" $1 "*) return 0 ;; esac
+    _pm_repaired="$_pm_repaired $1"
+    [ -d "$HERMES_HOME/$1" ] || return 0
+    if tree_has_non_hermes_owner "$HERMES_HOME/$1"; then
+        chown_hermes_tree "$HERMES_HOME/$1"
+    fi
+}
+
 needs_chown=false
 if [ "$(stat -c %u "$HERMES_HOME" 2>/dev/null)" != "$actual_hermes_uid" ]; then
     needs_chown=true
@@ -410,6 +423,7 @@ for sub in installs cache/uv; do
     [ -d "$HERMES_HOME/$sub" ] || continue
     if pm_tree_has_non_hermes_owner "$HERMES_HOME/$sub"; then
         chown_hermes_tree "$HERMES_HOME/$sub"
+        _pm_repaired="$_pm_repaired $sub"
     fi
 done
 
@@ -791,43 +805,20 @@ elif [ -f "$HERMES_HOME/config.yaml" ]; then
         || echo "[stage2] Warning: docker_config_migrate.py failed; continuing"
 fi
 
-# Refresh can remove the uv cache and replace the current environment. Collection
-# can also delete a whole generation even on an unchanged image. A root-owned
-# subdirectory inside a package would stop either removal part way through.
-# Ask PM as hermes which trees need the full check *before* those operations.
-# Never accept a path from the data volume for the privileged ownership pass.
+# The refresh can remove the uv cache and replace the current environment, and the collection after
+# it deletes whole generations. A root-owned folder inside a package would stop either part way, so
+# every file of a tree they are about to change is checked first. PM says as hermes which trees
+# those are: a refresh that is only retried (offline, or no room on the volume) changes neither,
+# and must not hold every start for both full walks. Only the two fixed names are read from the
+# answer, never a path from the data volume.
 if [ -d "$HERMES_HOME/installs" ]; then
     _pm_cleanup=$(as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
-import json
 from pathlib import Path
-from pm.environments import install_state_dir, runtime_facts_path, selected_venv
-from pm.install import venv_is_current
-from pm.recovery import _baseline_gaps
-
-root = Path("'"$INSTALL_DIR"'")
-state = install_state_dir(root)
-if runtime_facts_path(root).is_file() and (_baseline_gaps(root) or not venv_is_current(project_root=root)):
-    print("refresh")
-else:
-    selected = selected_venv(root).parent
-    runtime = state / "pm-runtime"
-    pointer = runtime / "selected.json"
-    current = runtime / json.loads(pointer.read_text(encoding="utf-8-sig"))["generation"] if pointer.is_file() else None
-    obsolete = any(m.parent != selected for m in (state / "environments").glob("*/.lease-managed"))
-    abandoned = any(d != current and d.is_dir() and not d.is_symlink() and
-                    ((d / ".lease-managed").is_file() or not (d / "pm-runtime.json").is_file())
-                    for d in (runtime / "generations").glob("*"))
-    print("collect" if obsolete or abandoned else "current")
-') || _pm_cleanup=refresh
-    if [ "$_pm_cleanup" != current ]; then
-        if tree_has_non_hermes_owner "$HERMES_HOME/installs"; then
-            chown_hermes_tree "$HERMES_HOME/installs"
-        fi
-        if [ "$_pm_cleanup" != collect ] && [ -d "$HERMES_HOME/cache/uv" ] &&
-                tree_has_non_hermes_owner "$HERMES_HOME/cache/uv"; then
-            chown_hermes_tree "$HERMES_HOME/cache/uv"
-        fi
-    fi
+from pm.recovery import boot_cleanup_trees
+print(*boot_cleanup_trees(Path("'"$INSTALL_DIR"'")))
+') || _pm_cleanup="installs cache"
+    case " $_pm_cleanup " in *" installs "*) repair_pm_tree_now installs ;; esac
+    case " $_pm_cleanup " in *" cache "*) repair_pm_tree_now cache/uv ;; esac
 fi
 
 # --- Refresh the dependency generation for this image ---
@@ -845,17 +836,33 @@ fi
 # container has none; every service starts after this, and a lease still held (a `docker exec`
 # racing boot) keeps its generation as always. A volume that a day of rebuilds filled is reclaimed
 # by the next restart instead of a day later.
-as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+_pm_refresh_failed=""
+_pm_refresh=$(as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
 from pathlib import Path
 from hermes_cli.runtime_state import collect_generations
 from pm.environments import install_state_dir
-from pm.recovery import refresh_dependencies
+from pm.recovery import refresh_dependencies, uv_cache_removal_unfinished
 from pm.runtime import collect_runtime_generations
 root = Path("'"$INSTALL_DIR"'")
-print("[stage2] dependency environment:", refresh_dependencies(root))
+outcome = refresh_dependencies(root)
+print("[stage2] dependency environment:", outcome)
+if outcome == "fallback" and uv_cache_removal_unfinished():
+    print("[stage2] the data volume is still full; finishing the uv cache removal")
 removed = collect_generations(root, min_age_seconds=0) + collect_runtime_generations(install_state_dir(root) / "pm-runtime")
 print("[stage2] collected", len(removed), "unused dependency generations")
-' || echo "[stage2] Warning: dependency refresh failed; continuing"
+') || _pm_refresh_failed=1
+[ -z "$_pm_refresh" ] || printf '%s\n' "$_pm_refresh"
+[ -z "$_pm_refresh_failed" ] || echo "[stage2] Warning: dependency refresh failed; continuing"
+# A rebuild that filled the volume removes the uv cache only afterwards, which the check above
+# cannot know. That removal stopped at a folder hermes does not own: repair the cache and finish it.
+case "$_pm_refresh" in *"finishing the uv cache removal"*)
+    repair_pm_tree_now cache/uv
+    as_hermes "$INSTALL_DIR/.venv/bin/python" -c '
+from pathlib import Path
+from pm.recovery import finish_uv_cache_removal
+finish_uv_cache_removal(Path("'"$INSTALL_DIR"'"))
+' || echo "[stage2] Warning: could not finish removing the uv cache; continuing" ;;
+esac
 
 # --- Ensure default catalog plugins are installed before services start ---
 # Runs a bounded foreground pass as the hermes user so default plugins (and

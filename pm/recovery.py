@@ -250,3 +250,101 @@ def refresh_dependencies(project_root: Path) -> str:
         # the cause clears (a plain restart whose plugin check raised).
         facts.record_state("venv", "stale", recorded + [extra for extra in missing if extra not in recorded])
     return "fallback"
+
+
+def _refresh_outcome(root: Path) -> str:
+    """What ``refresh_dependencies`` does next, read without changing anything.
+
+    ``current``, ``image``, ``rebuild`` or ``fallback``: the same tests in the same order.
+    """
+    from pm.install import venv_is_current
+
+    try:
+        missing = _baseline_gaps(root)
+        if not missing and venv_is_current(project_root=root):
+            return "current"
+        if _image_covers_selection(root, missing):
+            return "image"
+        return "fallback" if _rebuild_shortfall() else "rebuild"
+    except Exception:  # health: allow BLE001 -- the refresh ends every failure of these tests in its fallback
+        return "fallback"
+
+
+def _unselected_generation(root: Path) -> bool:
+    """Whether the collectors that follow a refresh have a generation to remove already."""
+    import json
+
+    from pm.environments import install_state_dir, selected_venv
+
+    state = install_state_dir(root)
+    selected = selected_venv(root).parent.resolve()
+    if any(not marker.parent.is_symlink() and marker.parent.resolve() != selected
+           for marker in (state / "environments").glob("*/.lease-managed")):
+        return True
+    runtime = state / "pm-runtime"
+    try:
+        pointer = json.loads((runtime / "selected.json").read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        pointer = {}
+    current = runtime / pointer.get("generation", "")
+    return any(generation != current and generation.is_dir() and not generation.is_symlink()
+               and ((generation / ".lease-managed").is_file() or not (generation / "pm-runtime.json").is_file())
+               for generation in (runtime / "generations").glob("*"))
+
+
+def _volume_is_full() -> bool:
+    """Whether ``_free_a_full_volume`` removes the uv cache now; free space it cannot measure is not full."""
+    from pm.environments import dependency_home_root
+
+    try:
+        return shutil.disk_usage(dependency_home_root()).free < REBUILD_HEADROOM_BYTES
+    except OSError:
+        return False
+
+
+def boot_cleanup_trees(project_root: Path) -> list[str]:
+    """Which dependency trees the boot refresh and the collection after it change: ``installs``, ``cache``.
+
+    Named is a tree they delete from, or finish an interrupted write in. The container entrypoint
+    re-owns every file of a named tree before it runs them as the service user, because a folder
+    another user owns stops a removal part way. A tree not named is left to the entrypoint's
+    background repair, so a refresh that is only retried (offline, or no room on the volume) does
+    not hold every start for a walk of all its files.
+    """
+    from pm.environments import base_venv, runtime_facts_path, selected_venv
+    from pm.packages import uv_cache_seed_bytes
+
+    root = Path(project_root).resolve()
+    trees = {"installs"} if _unselected_generation(root) else set()
+    if not runtime_facts_path(root).is_file():
+        return sorted(trees)
+    outcome = _refresh_outcome(root)
+    if outcome == "current":
+        return sorted(trees)
+    if selected_venv(root) != base_venv(root):
+        # Every other outcome drops or replaces the selection, and the collection removes its generation.
+        trees.add("installs")
+    if (outcome == "image"  # the cache goes with the selection
+            or (outcome == "rebuild" and uv_cache_seed_bytes())  # the build first merges the image's cache
+            or (outcome == "fallback" and _volume_is_full())):  # the cache is what the fallback frees
+        trees.add("cache")
+    return sorted(trees)
+
+
+def uv_cache_removal_unfinished() -> bool:
+    """After a ``fallback``: the volume is still too full to boot on and the uv cache is still there.
+
+    A rebuild can fill the volume, which no check made before the refresh can know. The removal
+    that follows then meets files nobody repaired, and stops at a folder another user owns.
+    """
+    from pm.packages import uv_cache_path
+
+    return _volume_is_full() and uv_cache_path().exists()
+
+
+def finish_uv_cache_removal(project_root: Path) -> None:
+    """Remove the uv cache again, once the entrypoint has repaired its ownership."""
+    from hermes_cli.runtime_state import runtime_lock
+
+    with runtime_lock(Path(project_root).resolve(), timeout=None):
+        _free_a_full_volume()

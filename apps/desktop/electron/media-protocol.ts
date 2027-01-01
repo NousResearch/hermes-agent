@@ -27,6 +27,12 @@ const ABSOLUTE_PATH_RE = /^(?:[a-z][a-z\d+.-]*:|[\\/~])/i
 
 export const MEDIA_PROTOCOL = 'hermes-media'
 
+/** The most of a remote clip one gateway request carries. */
+export const REMOTE_MEDIA_CHUNK_BYTES = 2 * 1024 * 1024
+
+const OPEN_OR_CLOSED_RANGE_RE = /^bytes=(\d+)-(\d*)$/
+const CONTENT_RANGE_RE = /^bytes (\d+)-(\d+)\/(\d+)$/
+
 type MediaProtocolMode = 'remote' | 'stream'
 
 interface MediaProtocolTarget {
@@ -206,6 +212,100 @@ function isSandboxClip(target: MediaProtocolTarget, nativePath: null | string, e
   return Boolean(target.sessionId && nativePath && isRootedPosixPath(nativePath) && isMissingFileError(error))
 }
 
+/** What `response` serves of the range `from`..`last`, or null when it is not a part of that range:
+ *  another start, an end past `last` or before `from`, or no size to place it in. */
+function servedRange(response: Response, from: number, last: number): null | { end: number; size: number } {
+  const [start, end, size] = (CONTENT_RANGE_RE.exec(response.headers.get('content-range') ?? '') ?? [])
+    .slice(1)
+    .map(Number)
+
+  return response.status === 206 && start === from && end >= from && end <= last && end < size ? { end, size } : null
+}
+
+/**
+ * Answers a renderer's request for a remote clip from bounded gateway ranges.
+ *
+ * Chromium opens six HTTP/1.1 connections per host, and on a gateway signed in with cookies REST and
+ * WS-ticket minting share them with remote media. A `<video>` stops reading once it has buffered enough
+ * but keeps its request open, so a gateway stream piped straight through holds a connection until
+ * Chromium gives the idle request up. Six paused clips held every one of them for 15 seconds, and a
+ * ticket mint waits eight.
+ *
+ * The renderer still gets one response for the range it asked for: behind a custom scheme Chromium takes
+ * a short 206 for a truncated file. Each gateway range is read to its end, which frees its connection,
+ * and the next one is asked for only when the renderer reads on.
+ */
+async function remoteMediaInChunks(
+  requestedRange: null | string,
+  fetchRange: (range: null | string) => Promise<Response>
+): Promise<Response> {
+  const requested = OPEN_OR_CLOSED_RANGE_RE.exec(requestedRange ?? 'bytes=0-')
+
+  // A suffix or multi-range request cannot be split without the file's size.
+  if (!requested) {
+    return await fetchRange(requestedRange)
+  }
+
+  const start = Number(requested[1])
+  let last = requested[2] ? Number(requested[2]) : Infinity
+  const chunkEnd = (from: number) => Math.min(last, from + REMOTE_MEDIA_CHUNK_BYTES - 1)
+  const fetchChunk = (from: number) => fetchRange(`bytes=${from}-${chunkEnd(from)}`)
+
+  const first = await fetchChunk(start)
+  const served = servedRange(first, start, chunkEnd(start))
+
+  // A refusal, or a gateway that ignored the range and sent the whole file: hand it on as it came.
+  if (!served) {
+    return first
+  }
+
+  const { size } = served
+  const headers = new Headers(first.headers)
+  let next = start
+
+  last = Math.min(last, size - 1)
+  headers.set('content-length', String(last - start + 1))
+
+  if (requestedRange) {
+    headers.set('content-range', `bytes ${start}-${last}/${size}`)
+  } else {
+    headers.delete('content-range')
+  }
+
+  type Controller = ReadableStreamDefaultController<Uint8Array>
+
+  const deliver = async (controller: Controller, response: Response, end: number) => {
+    controller.enqueue(new Uint8Array(await response.arrayBuffer()))
+    next = end + 1
+
+    if (next > last) {
+      controller.close()
+    }
+  }
+
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start: controller => deliver(controller, first, served.end),
+      async pull(controller) {
+        const response = await fetchChunk(next)
+        const chunk = servedRange(response, next, chunkEnd(next))
+
+        // Bytes of another range, or of a file that changed size, would corrupt what was already sent.
+        if (chunk?.size !== size) {
+          await response.body?.cancel()
+          throw new Error('Remote media range unavailable')
+        }
+
+        await deliver(controller, response, chunk.end)
+      }
+    },
+    // Zero, so a chunk is fetched for a read and never ahead of one.
+    { highWaterMark: 0 }
+  )
+
+  return new Response(body, { headers, status: requestedRange ? 206 : 200 })
+}
+
 /** One clip request with the credentials its gateway takes. */
 async function fetchFromGateway(
   dependencies: MediaProtocolDependencies,
@@ -268,6 +368,42 @@ async function fetchFromGateway(
   headers.set('x-hermes-session-token', connection.token)
 
   return await dependencies.fetchRemote(endpoint, headers, method)
+}
+
+/** Fetches one clip, the whole of it or a range at a time. The first answer settles which of the clip's
+ *  endpoints has it, so the ranges of one response all come from the same file. */
+function clipFetcher(
+  dependencies: MediaProtocolDependencies,
+  connection: MediaRemoteConnection,
+  target: MediaProtocolTarget,
+  forwarded: Headers,
+  method: MediaRequestMethod
+) {
+  let endpoints = clipEndpoints(connection, target)
+
+  return async function fetchClip(range: null | string): Promise<Response> {
+    const [endpoint, ...others] = endpoints
+    // `fetchFromGateway` writes credentials into the headers it is given. A copy per request keeps one
+    // request's bearer or single-use ticket out of the next.
+    const headers = new Headers(forwarded)
+
+    if (range) {
+      headers.set('range', range)
+    }
+
+    const response = await fetchFromGateway(dependencies, connection, endpoint, headers, method)
+
+    if (response.status === 404 && others.length > 0) {
+      await response.body?.cancel()
+      endpoints = others
+
+      return await fetchClip(range)
+    }
+
+    endpoints = [endpoint]
+
+    return response
+  }
 }
 
 export function createMediaProtocolHandler(dependencies: MediaProtocolDependencies) {
@@ -334,19 +470,9 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
         }
       }
 
-      const [first, ...rest] = clipEndpoints(connection, target)
-      let response = await fetchFromGateway(dependencies, connection, first, headers, method)
+      const fetchClip = clipFetcher(dependencies, connection, target, headers, method)
 
-      for (const endpoint of rest) {
-        if (response.status !== 404) {
-          break
-        }
-
-        await response.body?.cancel()
-        response = await fetchFromGateway(dependencies, connection, endpoint, headers, method)
-      }
-
-      return response
+      return method === 'HEAD' ? await fetchClip(null) : await remoteMediaInChunks(headers.get('range'), fetchClip)
     } catch (error) {
       const status = readStatusCode(error)
 

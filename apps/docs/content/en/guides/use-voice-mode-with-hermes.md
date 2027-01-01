@@ -28,13 +28,14 @@ Voice mode is especially useful when:
 
 ## Choose your voice mode setup
 
-There are really three different voice experiences in Hermes.
+There are four different voice experiences in Hermes.
 
 | Mode | Best for | Platform |
 |---|---|---|
 | Interactive microphone loop | Personal hands-free use while coding or researching | CLI |
 | Voice replies in chat | Spoken responses alongside normal messaging | Telegram, Discord |
 | Live voice channel bot | Group or personal live conversation in a VC | Discord voice channels |
+| Dictation (voice typing) | Speaking a message into the composer instead of typing | Desktop |
 
 A good path is:
 1. get text working first
@@ -411,6 +412,69 @@ In a Discord text channel where the bot is present:
 - keep `DISCORD_ALLOWED_USERS` tight
 - use a dedicated bot/testing channel at first
 - verify STT and TTS work in ordinary text-chat voice mode before trying VC mode
+
+## Use case 4: Desktop dictation (voice typing)
+
+The Desktop app has two voice paths: voice conversations (a spoken turn to the agent) and dictation (your voice becomes the text in the composer). This section covers dictation, which is the fastest way to get long, mixed-language messages into a chat without typing.
+
+### What you need
+
+The local path needs **no API key**. The `faster-whisper` model (~150 MB for `base`, more for larger models) downloads automatically on first use, and dictation then works offline.
+
+```yaml
+stt:
+  provider: local
+  language: ""             # "" = auto-detect; recommended for mixed-language speech.
+                           # default "en" biases every provider toward English even if
+                           # a provider-specific hint is set, so single-language users
+                           # can keep "en" (or "zh", "fr", ...) instead.
+  local:
+    model: small           # tiny | base | small | medium | large-v3 | turbo
+    language: ""           # blank inherits stt.language (set above); then HERMES_LOCAL_STT_LANGUAGE; then auto-detect
+```
+
+Pick the model by trade-off:
+
+| Model | Feel | Good for |
+|---|---|---|
+| `tiny` / `base` | fastest, weakest | short commands, quiet rooms |
+| `small` | good balance on Apple Silicon | everyday bilingual dictation |
+| `medium` / `large-v3` | slower, most accurate | names, technical vocabulary, accents |
+| `turbo` | fast, near-`large-v3` | if download size and latency are acceptable |
+
+### Zero-cost cloud alternative: Groq Whisper
+
+Groq hosts `whisper-large-v3-turbo` (default) and `whisper-large-v3` on a free tier. Create a key at `console.groq.com`, put `GROQ_API_KEY=...` in `~/.hermes/.env`, then:
+
+```yaml
+stt:
+  provider: groq
+```
+
+This is the best free option when local transcription is not accurate enough for your accent or your mix of languages.
+
+### Real-time subtitles while you dictate (Desktop)
+
+This is the feature that makes Desktop dictation feel live: **while you speak, your words appear on screen as subtitles in muted italics above the voice controls, next to the mic waveform — free, offline, no API key, and on by default.** For local Whisper it is produced by re-transcribing what you have said so far about every 0.7 s (CPU only, roughly 4-8x the CPU of the final transcription). The live text is the same text the agent receives; it just appears early. The final transcript is submitted when you stop speaking, exactly as before.
+
+If the machine works too hard or the subtitles feel jumpy, turn the live preview off — the transcript that reaches the agent is unchanged:
+
+```yaml
+voice:
+  streaming_stt: off       # "auto" (default) | "on" | "off"
+```
+
+Providers with a live wire (`openai`, `xai`, `elevenlabs`, streaming plugins) can stream the subtitles instead of re-transcribing: set `stt.streaming: true` (or `voice.streaming_stt: on`). Local Whisper and Groq keep using the file path for the final transcript — a recorded clip is transcribed when you stop — which is fine for normal composer dictation.
+
+### Troubleshooting
+
+- **Config edits seem ignored.** Restart the Desktop app after changing `stt.*` or `voice.*`; the voice subsystem reads its config at session start.
+- **Mixed-language dictation comes out wrong.** If global `stt.language` is `"en"`, English is biased even when the provider-specific `language` is blank. Set global `stt.language: ""` for auto-detection, or set the provider-specific hint to the language you actually speak.
+- **Dictation is slow on `large-v3`.** Drop to `small` or `turbo`, or switch to Groq's free hosted models.
+- **Apple Silicon runs local Whisper on CPU (int8), not MPS.** The transcriber deliberately loads on CPU to avoid native device autodetection crashes, so a `device: mps` hint is not honored and GPU-class speed is not what local Whisper gives you. The Desktop's live-words preview re-transcribes on that same CPU path; if the fan spins up or text lags, set `voice.streaming_stt: off`.
+- **Nothing is recognized at all.** Check `hermes doctor` and the microphone permission for the Desktop app in macOS System Settings → Privacy & Security.
+
+Verified on macOS 27 (Apple Silicon), Hermes Desktop v1.1.2, cua-driver 0.87.0: local Whisper (`turbo`, then `small`) on CPU int8 transcribes mixed Chinese/English dictation responsively, and the Desktop's live-words preview keeps up, once the app has been restarted after the config change.
 
 ## Voice quality recommendations
 

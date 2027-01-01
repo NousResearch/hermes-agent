@@ -20,16 +20,18 @@ description: "在 CLI、Telegram、Discord 及 Discord 语音频道中设置和�
 - 希望在 Telegram 或 Discord 中获得语音回复
 - 希望 Hermes 加入 Discord 语音频道进行实时对话
 - 边走动边快速记录想法、调试问题或来回交流，而不是打字
+- 想把语音直接说进 Desktop 的 composer（听写），而不是打字
 
 ## 选择你的语音模式方案
 
-Hermes 中实际上有三种不同的语音体验。
+Hermes 中实际上有四种不同的语音体验。
 
 | 模式 | 最适合 | 平台 |
 |---|---|---|
 | 交互式麦克风循环 | 编码或研究时的个人免手持使用 | CLI |
 | 聊天中的语音回复 | 在正常消息旁附带语音回复 | Telegram、Discord |
 | 实时语音频道机器人 | 在语音频道中进行群组或个人实时对话 | Discord 语音频道 |
+| 听写（语音输入） | 把语音说进输入框，而不是打字 | Desktop |
 
 推荐路径：
 1. 先让文本模式正常工作
@@ -401,6 +403,68 @@ Hermes 加入 Discord 语音频道（VC），监听用户语音，转录后运�
 - 严格限制 `DISCORD_ALLOWED_USERS`
 - 先使用专用的机器人/测试频道
 - 在尝试语音频道模式之前，先确认 STT 和 TTS 在普通文本聊天语音模式下正常工作
+
+## 使用场景四：Desktop 听写（语音输入）
+
+Desktop 有两条语音路径：语音对话（把一句话说给 agent）和听写（把你的话变成 composer 里的文字）。本节讲听写——把长消息、中英混合的内容免打字输入到聊天框，是最舒服的方式。
+
+### 需要什么
+
+本地路径**不需要任何 API key**。`faster-whisper` 模型（`base` 约 150 MB，更大的模型更多）会在首次使用时自动下载，之后听写可以离线工作。
+
+```yaml
+stt:
+  provider: local
+  language: ""             # "" = 自动检测；中英混合语音推荐。默认 "en" 会让每个 provider 都偏向英文，
+                           # 即使 provider 专用 language 留空；单一语言用户可以保留 "en"（或 "zh"、"fr" 等）。
+  local:
+    model: small           # tiny | base | small | medium | large-v3 | turbo
+    language: ""           # 留空 = 继承 stt.language（上面设置）；然后是 HERMES_LOCAL_STT_LANGUAGE；再则自动检测
+```
+
+按取舍选模型：
+
+| 模型 | 体感 | 适合 |
+|---|---|---|
+| `tiny` / `base` | 最快，最弱 | 短口令、安静环境 |
+| `small` | Apple Silicon 上的不错平衡 | 日常中英混合听写 |
+| `medium` / `large-v3` | 更慢，最准 | 人名、技术词汇、口音 |
+| `turbo` | 快，接近 `large-v3` | 能接受下载体积和延迟时 |
+
+### 零成本云端方案：Groq Whisper
+
+Groq 在免费层托管 `whisper-large-v3-turbo`（默认）和 `whisper-large-v3`。去 `console.groq.com` 建一个 key，把 `GROQ_API_KEY=...` 写进 `~/.hermes/.env`，然后：
+
+```yaml
+stt:
+  provider: groq
+```
+
+当本地转录对你的口音或语言组合不够准时，这是最好的免费选项。
+
+### 听写时的实时字幕（Desktop）
+
+这是让 Desktop 听写有「实时感」的核心功能：**说话时，你说的每一个字都会作为字幕实时出现在语音控件上方（麦克风波形旁边的浅色斜体文字）——免费、离线、不需要 API key，默认开启。** 本地 Whisper 通过大约每 0.7 秒重新转录你已说的内容来实现（仅消耗 CPU，约为最终转录的 4–8 倍）。这些实时字幕和 agent 最终收到的文字是同一份内容，只是更早显示；停止说话后照常提交完整转录。
+
+如果机器负载太高或字幕跳动，可以关掉实时预览——到达 agent 的文字不变：
+
+```yaml
+voice:
+  streaming_stt: off       # "auto"（默认）| "on" | "off"
+```
+
+有实时通道的 provider（`openai`、`xai`、`elevenlabs`、streaming 插件）可以流式输出字幕，而不是反复重转录：设置 `stt.streaming: true`（或 `voice.streaming_stt: on`）。本地 Whisper 和 Groq 的最终转录仍走文件路径——录完一段停止说话后再转录——对普通输入框听写完全够用。
+
+
+### 常见问题
+
+- **配置改了像没生效。** 改完 `stt.*` / `voice.*` 后重启 Desktop 应用；语音子系统在会话启动时读取配置。
+- **中英混合听写识别错误。** 如果全局 `stt.language` 是 `"en"`，即使 provider 专用 `language` 留空，也会偏向英文。把全局 `stt.language: ""` 设为自动检测，或把 provider 专用 language 设为你实际说话的语言。
+- **Apple Silicon 上本地 Whisper 跑在 CPU（int8），不是 MPS。** 转录器为避免原生设备自动检测崩溃，刻意加载到 CPU；`device: mps` 不会被采用，不要期待 GPU 级速度。Desktop 的实时文字预览走同一条 CPU 路径；风扇狂转或文字卡顿时，设 `voice.streaming_stt: off`。
+- **`large-v3` 太慢。** 换 `small` 或 `turbo`，或改用 Groq 免费托管模型。
+- **完全识别不了。** 检查 `hermes doctor`，以及 macOS 系统设置 → 隐私与安全性里 Desktop 应用的麦克风权限。
+
+已在 macOS 27（Apple Silicon）、Hermes Desktop v1.1.2、cua-driver 0.87.0 上验证：本地 Whisper（先 `turbo` 后 `small`）在 CPU int8 上对中英混合听写响应灵敏，Desktop 实时文字预览跟得上（配置变更后重启应用即可）。
 
 ## 语音质量建议
 

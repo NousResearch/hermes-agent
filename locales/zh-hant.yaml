@@ -2576,6 +2576,7 @@ cli:
     unknown_argument: "✗ 未知參數：{argument}。使用 /exit --delete 可同時刪除工作階段歷史。"
   goal:
     barrier_lifted: "▶ 目標屏障已解除 — 正在恢復。"
+    checking: "⏳ 仍在檢查是否已完成…… 按 Ctrl+C 停止檢查並暫停。"
     paused_interrupted: "⏸ 目標已暫停 — 回合被中斷。使用 /goal resume 繼續，或 /goal clear 停止。"
   loop:
     wakeup_firing: "↻ /loop 第 {tick} 次喚醒觸發中…"

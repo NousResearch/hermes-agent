@@ -2576,6 +2576,7 @@ cli:
     unknown_argument: "✗ Onbekende argument: {argument}. Gebruik /exit --delete om ook die sessiegeskiedenis te verwyder."
   goal:
     barrier_lifted: "▶ Doelwit-versperring opgehef — hervat."
+    checking: "⏳ Kontroleer nog of dit klaar is… Ctrl+C stop die kontrole en pouseer."
     paused_interrupted: "⏸ Doelwit gepouseer — beurt is onderbreek. Gebruik /goal resume om voort te gaan, of /goal clear om te stop."
   loop:
     wakeup_firing: "↻ /loop wekroep #{tick} word afgevuur…"

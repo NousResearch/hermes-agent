@@ -2576,6 +2576,7 @@ cli:
     unknown_argument: "✗ وسيطة غير معروفة: {argument}. استخدم /exit --delete لحذف سجل الجلسة أيضًا."
   goal:
     barrier_lifted: "▶ رُفع حاجز الهدف — جارٍ الاستئناف."
+    checking: "⏳ ما زال التحقق من الاكتمال جاريًا… يوقف Ctrl+C التحقق ويوقف العمل مؤقتًا."
     paused_interrupted: "⏸ الهدف متوقّف مؤقتًا — قُطع الدور. استخدم /goal resume للمتابعة، أو /goal clear للإيقاف."
   loop:
     wakeup_firing: "↻ تنبيه /loop رقم #{tick} قيد التنفيذ…"

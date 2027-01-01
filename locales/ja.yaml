@@ -2576,6 +2576,7 @@ cli:
     unknown_argument: "✗ 不明な引数: {argument}。セッション履歴も削除するには /exit --delete を使用してください。"
   goal:
     barrier_lifted: "▶ 目標の待機が解除されました — 再開します。"
+    checking: "⏳ 完了したかどうかをまだ確認中です… Ctrl+C で確認を止めて一時停止します。"
     paused_interrupted: "⏸ 目標を一時停止しました — ターンが中断されました。続けるには /goal resume、停止するには /goal clear を使用してください。"
   loop:
     wakeup_firing: "↻ /loop ウェイクアップ #{tick} を実行中…"

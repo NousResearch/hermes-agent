@@ -2671,6 +2671,7 @@ cli:
     unknown_argument: "✗ Unknown argument: {argument}. Use /exit --delete to also remove session history."
   goal:
     barrier_lifted: "▶ Goal barrier lifted — resuming."
+    checking: "⏳ Still checking whether this is done… Ctrl+C stops the check and pauses."
     paused_interrupted: "⏸ Goal paused — turn was interrupted. Use /goal resume to continue, or /goal clear to stop."
   loop:
     wakeup_firing: "↻ /loop wakeup #{tick} firing…"

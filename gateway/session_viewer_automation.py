@@ -170,7 +170,10 @@ async def automation(connection, ref, params):
     target = physical_target(authority, ref)
     if not hasattr(authority, "viewer_automation"):
         authority.viewer_automation = {}
-    authority.viewer_automation[ref.session_id] = connection
+    # A long check comes on a socket of its own that follows no session (``_Remote._judged``): the CLI's
+    # connection stays the driver, or the gateway's own hooks would judge and tick beside it.
+    if connection.subscriptions.get(ref.session_id) or not viewer_driven(authority, ref.session_id):
+        authority.viewer_automation[ref.session_id] = connection
     runner = authority.runner
     home = Path(authority.profile_id)
     if kind == "loop" and call == "set":

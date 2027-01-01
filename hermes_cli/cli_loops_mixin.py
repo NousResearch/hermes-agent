@@ -15,6 +15,9 @@ from hermes_cli.gateway_client import GatewayClientError
 from rich.markup import escape as _escape
 from session_rules.automation import DEFAULT_MAX_TURNS
 
+# A goal or loop check still running after this long is announced (most judges answer sooner).
+_CHECK_NOTICE_SECONDS = 3.0
+
 
 class SubmittedPrompt(str):
     """Keep the human submission time through /queue and gateway adoption, not dequeue time."""
@@ -165,6 +168,24 @@ def _print_decision_message(decision: dict) -> bool:
     if msg:
         _cprint(f"  {msg}")
     return bool(msg)
+
+
+def _await_check(mgr, paused_key: str, check) -> dict:
+    """``check()``: a manager's verdict on the finished turn, which takes as long as its quality gates and judge.
+    One that is not instant says so. Ctrl+C stops it by pausing (the gateway then ends a running gate): ``{}``."""
+    from cli import _DIM, _RST, _cprint
+    from hermes_cli.gateway_connection import CallStopped
+    notice = threading.Timer(_CHECK_NOTICE_SECONDS, lambda: _cprint(f"  {_DIM}{t('cli.goal.checking')}{_RST}"))
+    notice.daemon = True
+    notice.start()
+    try:
+        return check()
+    except CallStopped:  # also when the CLI closes: no pause reaches the gateway then, so none is claimed
+        if mgr.pause(reason="user-interrupted (Ctrl+C)"):
+            _cprint(f"  {_DIM}{t(paused_key)}{_RST}")
+        return {}
+    finally:
+        notice.cancel()
 
 
 def _goal_blocks_loop_tick(mgr) -> bool:
@@ -747,7 +768,7 @@ class CLILoopsMixin:
 
         def remote(sid, connection):
             from hermes_cli.gateway_automation import GatewayGoalManager
-            return GatewayGoalManager(sid, connection)
+            return GatewayGoalManager(sid, connection, self)
         return self._automation_manager("_goal_manager", "goal manager", load, remote)
 
     def _get_heartbeat_manager(self):
@@ -769,7 +790,7 @@ class CLILoopsMixin:
 
         def remote(sid, connection):
             from hermes_cli.gateway_automation import GatewayLoopManager
-            return GatewayLoopManager(sid, connection)
+            return GatewayLoopManager(sid, connection, self)
         return self._automation_manager("_loop_manager", "loop manager", load, remote)
 
     def _start_heartbeat_watchdog(self):
@@ -940,8 +961,8 @@ class CLILoopsMixin:
                 pass
             _cprint(f"  {_DIM}{t('cli.loop.paused_interrupted')}{_RST}")
             return
-        decision = mgr.complete_tick("" if getattr(self, "_last_turn_failed", False)
-                                     else self._last_assistant_response_text())
+        decision = _await_check(mgr, "cli.loop.paused_interrupted", lambda: mgr.complete_tick(
+            "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()))
         # With the live-work dock up its loop row carries the countdown; the one-shot line would go stale.
         if (not _print_decision_message(decision) and decision.get("status") == "active"
                 and mgr.state is not None and getattr(self, "_subagent_monitor", None) is None):
@@ -1014,10 +1035,10 @@ class CLILoopsMixin:
         # The idle verify turns are this surface's automatic blocker checks, so a reply's miss is free.
         if mgr.awaiting_user() and not mgr.state.accepts_reply_at(getattr(user_message, "submitted_at", None)):
             user_message = ""
-        decision = mgr.evaluate_after_turn(
+        decision = _await_check(mgr, "cli.goal.paused_interrupted", lambda: mgr.evaluate_after_turn(
             last_response, user_initiated=bool(user_message), user_message=user_message, verify_at=verify_at,
             active_delegations=count_active_delegations(getattr(getattr(self, "agent", None), "session_id", None)),
-            count_reply_misses=False)
+            count_reply_misses=False))
         _print_decision_message(decision)
         if decision.get("should_continue"):
             prompt = decision.get("continuation_prompt")

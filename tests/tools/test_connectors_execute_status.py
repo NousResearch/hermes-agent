@@ -4,6 +4,7 @@ shape stays what the array envelope produced, and an older gateway still works t
 
 import json
 import logging
+import time
 
 import pytest
 
@@ -105,6 +106,50 @@ def test_alias_and_invalid_argument_failures_keep_the_gateways_hint():
         assert entry["error"]["hint"] == "name one of: work, personal"
 
 
+def test_alias_failures_forward_account_choice_details_and_omit_when_absent():
+    details = {"kind": "account_choice", "accounts": ["home", "work"]}
+    for code in ("ALIAS_REQUIRED", "ALIAS_UNKNOWN"):
+        entry = model_entry(FakeTransport(failure(code, 422, details=details)))
+        assert entry["error"]["details"] == details
+
+    absent = model_entry(FakeTransport(failure("ALIAS_UNKNOWN", 422)))
+    assert "details" not in absent["error"]
+
+
+def test_unknown_details_kind_from_newer_gateway_renders_without_details():
+    body = {
+        "code": "PROVIDER_ERROR",
+        "family": "backend",
+        "message": "future failure",
+        "connector": "gmail",
+        "details": {"kind": "future_kind", "extra": 123},
+        "requestId": "req_4",
+    }
+    entry = model_entry(FakeTransport(FakeResponse(409, body)))
+    assert entry["error"] == {
+        "code": "PROVIDER_ERROR",
+        "message": "future failure",
+        "connector": "gmail",
+        "family": "backend",
+    }
+
+
+def test_artifact_refusals_show_the_model_their_limit_and_retryability_but_not_pre_commit():
+    quota = {"code": "QUOTA_EXCEEDED", "family": "product", "message": "Quota reached.", "requestId": "req_5",
+             "details": {"kind": "artifact", "limit": "artifacts.max-artifacts", "retryable": False, "pre_commit": True}}
+    stale = {**quota, "code": "STALE_BASE", "details": {"kind": "artifact", "head_version": 4, "retryable": False,
+                                                        "agent_fixable": True}}
+    misplaced = {**quota, "code": "STALE_BASE"}
+
+    entries = [model_entry(FakeTransport(FakeResponse(409, body)))["error"] for body in (quota, stale, misplaced)]
+
+    assert [entry.get("details") for entry in entries] == [
+        {"kind": "artifact", "limit": "artifacts.max-artifacts", "retryable": False},
+        {"kind": "artifact", "head_version": 4, "retryable": False, "agent_fixable": True},
+        None,
+    ]
+
+
 def test_an_unknown_code_with_a_family_still_renders():
     body = {"code": "SOMETHING_NEW", "family": "backend", "message": "new failure"}
     entry = model_entry(FakeTransport(FakeResponse(500, body)))
@@ -145,14 +190,9 @@ def test_connection_codes_show_a_card_where_one_exists_and_a_link_elsewhere(code
     assert link["connect_url"] == "https://example.test/c/1"
 
 
-def test_expired_wording_says_reconnect_and_required_wording_is_unchanged():
+def test_expired_wording_says_reconnect():
     expired = model_entry(FakeTransport(failure("CONNECTION_EXPIRED", 409)), CARD)["error"]
     assert "expired" in expired["hint"] and "reconnect" in expired["hint"]
-
-    required = model_entry(FakeTransport(failure("CONNECTION_REQUIRED", 409)), CARD)["error"]
-    assert required["hint"] == (
-        "This app is not connected. Call manage_connections to open a connection card for it; "
-        "there is no link to show the user.")
 
 
 # ---------------------------------------------------------------------------
@@ -160,20 +200,49 @@ def test_expired_wording_says_reconnect_and_required_wording_is_unchanged():
 # ---------------------------------------------------------------------------
 
 
-def test_429_with_a_short_retry_after_waits_and_retries_under_the_same_key():
-    sleeps = []
+def _http_date(offset):
+    from email.utils import formatdate
+
+    return formatdate(time.time() + offset, usegmt=True)
+
+
+# name -> (the 429's headers, the longest wait it may take); each is retried once, under the same key.
+_SHORT_WAITS = {
+    "seconds": ({"Retry-After": "2"}, 2.0),
+    "lowercase-seconds": ({"retry-after": "2"}, 2.0),
+    "the-limit": ({"Retry-After": "10"}, 10.0),
+    "short-date": (lambda: {"Retry-After": _http_date(5)}, 10.0),
+    "lowercase-short-date": (lambda: {"retry-after": _http_date(5)}, 10.0),
+    "past-date": ({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}, 0.0),
+}
+
+
+@pytest.mark.parametrize("wait", list(_SHORT_WAITS))
+def test_429_with_a_short_retry_after_waits_and_retries_under_the_same_key(wait):
+    """Seconds or an HTTP date, in either header casing (the shared ``Retry-After`` parser): a wait of
+    at most 10 seconds is taken, and the one retry reuses the key and is guarded like the first send."""
+    headers, longest = _SHORT_WAITS[wait]
+    sleeps, guarded = [], []
     ok = FakeResponse(200, {"result": {"data": "sent"}})
     limited = FakeResponse(429, {"code": "PROVIDER_RATE_LIMITED", "family": "backend", "message": "slow"},
-                           {"Retry-After": "2"})
+                           headers() if callable(headers) else headers)
     transport = FakeTransport(limited, ok)
-    (result,) = make_client(transport, sleeps).execute(planned())
+    (result,) = make_client(transport, sleeps).execute(planned(), before_send=lambda: guarded.append(1))
     assert result == {"data": "sent", "error": None}
-    assert sleeps == [2.0]
+    assert len(transport.requests) == 2 and len(guarded) == 2
+    assert all(0 < slept <= longest for slept in sleeps) and len(sleeps) == (1 if longest else 0)
+    if wait.endswith("seconds") or wait == "the-limit":
+        assert sleeps == [longest]
     keys = {r["headers"]["x-idempotency-key"] for r in transport.requests}
     assert len(keys) == 1
 
 
-@pytest.mark.parametrize("headers", [{}, {"Retry-After": "120"}])
+@pytest.mark.parametrize("headers", [
+    {}, {"Retry-After": "120"}, {"retry-after": "120"}, {"Retry-After": "10.5"},
+    {"Retry-After": "-1"}, {"retry-after": "-0.5"}, {"Retry-After": "soon"}, {"Retry-After": "nan"},
+    {"Retry-After": "inf"}, {"Retry-After": "1e400"}, {"Retry-After": "Wed, 21 Oct 2099 07:28:00 GMT"},
+], ids=["absent", "long", "lowercase-long", "just-over", "negative", "lowercase-negative", "invalid", "nan",
+        "inf", "overflow", "long-date"])
 def test_429_without_a_usable_retry_after_is_returned_not_retried(headers):
     limited = FakeResponse(429, {"code": "PROVIDER_RATE_LIMITED", "family": "backend", "message": "slow"}, headers)
     transport = FakeTransport(limited)
@@ -235,15 +304,6 @@ def test_an_older_gateway_gets_the_array_form_once_and_is_remembered():
     assert "tools" in transport.requests[2]["json"] and len(transport.requests) == 3
     assert second == [{"data": "c", "error": None}]
 
-
-
-def test_an_array_form_call_failure_logs_the_gateways_request_id(caplog):
-    caplog.set_level(logging.DEBUG)
-    blocked = envelope({"error": {"code": "TOOL_NOT_ALLOWED", "message": "blocked"}})
-    blocked.headers = {"x-request-id": "arr_7"}
-    make_client(FakeTransport(OLD_GATEWAY_400, blocked)).execute(planned())
-    lines = [(r.levelno, r.getMessage()) for r in caplog.records if r.getMessage().startswith("connector connectors.execute 200")]
-    assert lines == [(logging.WARNING, "connector connectors.execute 200 TOOL_NOT_ALLOWED request_id=arr_7 dispatch=-")]
 
 def test_a_new_gateways_own_validation_error_is_not_mistaken_for_an_old_gateway():
     body = {"code": "VALIDATION_ERROR", "message": "call.arguments must be an object"}

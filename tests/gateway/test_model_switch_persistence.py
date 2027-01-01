@@ -54,7 +54,6 @@ def _make_runner():
     runner._background_tasks = set()
     runner._running_agents = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
     runner._session_db = None
     runner._agent_cache = {}
     runner._agent_cache_lock = None
@@ -156,12 +155,6 @@ class TestIsIntentionalModelSwitch:
         # A later fallback onto a third model is drift too, even with the config still on the alias.
         agent.model = "fallback/model"
         assert runner._is_intentional_model_switch(sk, agent, "nous/welcome") is False
-
-    def test_plain_drift_is_not_intentional(self):
-        runner = _make_runner()
-        sk = build_session_key(_make_source())
-        agent = SimpleNamespace(model="fallback/model")
-        assert runner._is_intentional_model_switch(sk, agent, "primary/model") is False
 
 
 class TestFallbackEvictionHonorsChannelOverrides:

@@ -189,7 +189,7 @@ def _patch_spawn(
     monkeypatch.setattr(
         photon_adapter.subprocess,
         "run",
-        lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})(),
+        lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "v24.0.0", "stderr": ""})(),
     )
     monkeypatch.setattr(
         photon_adapter.subprocess, "Popen", lambda *a, **k: _FakeProc()

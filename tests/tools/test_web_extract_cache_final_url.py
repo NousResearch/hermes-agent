@@ -58,7 +58,7 @@ def _extract(provider):
 def test_cached_redirect_is_regated_on_its_final_url(monkeypatch, gate):
     check, safe = _policy()
     monkeypatch.setattr("tools.website_policy.check_website_access", check)
-    monkeypatch.setattr("tools.url_safety.async_is_safe_url", safe)
+    monkeypatch.setattr("utils.url_safety.async_is_safe_url", safe)
     provider = _RedirectingProvider()
     assert _extract(provider)[0]["content"] == "TARGET PAGE"
     assert _extract(provider)[0].get("cached") is True  # control: an allowed target is served from cache
@@ -66,7 +66,7 @@ def test_cached_redirect_is_regated_on_its_final_url(monkeypatch, gate):
 
     check, safe = _policy(**({"blocked_host": "target.example"} if gate == "blocklist" else {"unsafe_host": "target.example"}))
     monkeypatch.setattr("tools.website_policy.check_website_access", check)
-    monkeypatch.setattr("tools.url_safety.async_is_safe_url", safe)
+    monkeypatch.setattr("utils.url_safety.async_is_safe_url", safe)
     result = _extract(provider)[0]
 
     assert provider.calls == 2, "a hit whose final URL is now refused must be a miss (live fetch re-checks)"
@@ -79,12 +79,12 @@ def test_an_uncached_refetch_never_retargets_the_old_entry(monkeypatch):
     entry keeps its own final URL, so its blocked content is never served under the new target."""
     check, safe = _policy()
     monkeypatch.setattr("tools.website_policy.check_website_access", check)
-    monkeypatch.setattr("tools.url_safety.async_is_safe_url", safe)
+    monkeypatch.setattr("utils.url_safety.async_is_safe_url", safe)
     _extract(_RedirectingProvider())
 
     check, safe = _policy(blocked_host="target.example")
     monkeypatch.setattr("tools.website_policy.check_website_access", check)
-    monkeypatch.setattr("tools.url_safety.async_is_safe_url", safe)
+    monkeypatch.setattr("utils.url_safety.async_is_safe_url", safe)
     from tools.web_tools_truncate import MAX_STORED_TEXT_CHARS
     huge = "x" * (MAX_STORED_TEXT_CHARS + 1)
 
@@ -105,7 +105,7 @@ def test_crlf_page_round_trips_through_the_cache(monkeypatch):
     call, not miss forever and re-buy the vendor fetch."""
     check, safe = _policy()
     monkeypatch.setattr("tools.website_policy.check_website_access", check)
-    monkeypatch.setattr("tools.url_safety.async_is_safe_url", safe)
+    monkeypatch.setattr("utils.url_safety.async_is_safe_url", safe)
 
     class _Crlf(_RedirectingProvider):
         async def extract(self, urls, format=None):
@@ -125,7 +125,7 @@ def test_interleaved_writers_never_pair_one_body_with_anothers_final_url(monkeyp
     makes the hit a miss instead of serving it under A's still-allowed destination."""
     check, safe = _policy()
     monkeypatch.setattr("tools.website_policy.check_website_access", check)
-    monkeypatch.setattr("tools.url_safety.async_is_safe_url", safe)
+    monkeypatch.setattr("utils.url_safety.async_is_safe_url", safe)
 
     def landing(host, body):
         class _Provider(_RedirectingProvider):

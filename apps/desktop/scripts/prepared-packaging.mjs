@@ -3,7 +3,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 
 /** @typedef {{ path: string, digest: string }} PreparedFile */
-/** @typedef {{ sevenZip: string, icons: string, winCodeSign?: string, appimage?: string, fpm?: string }} PackagingToolsets */
+/** @typedef {{ sevenZip?: string, icons?: string, winCodeSign?: string, appimage?: string, fpm?: string }} PackagingToolsets */
 /** @typedef {{ schema: number, source: string, out: string, identity: string, target: string, formats: string[], electron: string, toolsets: PackagingToolsets, windows: import('./windows-bundle-tools.mjs').WindowsBundleTools | null, dmgbuild: string | null, files: PreparedFile[] }} PreparedPackaging */
 
 /** @param {string} message @returns {Error} */
@@ -71,7 +71,7 @@ function assertOwned(root, file) {
 /**
  * Publish only after every selected supplier completed. The receipt is job-local,
  * not a cache attestation; trusted cache writers remain a prerequisite.
- * @param {{ source: string, out: string, target: string, formats: string[], electron: string, toolsets: PackagingToolsets, windows?: import('./windows-bundle-tools.mjs').WindowsBundleTools | null, dmgbuild?: string | null }} inputs
+ * @param {{ source: string, out: string, target: string, formats: string[], electron: string, toolsets: PackagingToolsets, windows?: import('./windows-bundle-tools.mjs').WindowsBundleTools | null, dmgbuild?: string | null, digests?: Map<string, string> }} inputs
  * @returns {Promise<string>}
  */
 export async function publishPackagingInputs(inputs) {
@@ -81,7 +81,7 @@ export async function publishPackagingInputs(inputs) {
   if (inputs.dmgbuild) paths.push(path.dirname(inputs.dmgbuild))
   const files = paths.map(file => {
     assertOwned(out, file)
-    return { path: file, digest: treeDigest(file) }
+    return { path: file, digest: inputs.digests?.get(file) ?? treeDigest(file) }
   })
   /** @type {PreparedPackaging} */
   const result = {
@@ -108,14 +108,19 @@ export function readPackagingInputs(manifest, source, target = `${process.platfo
     /** @type {PreparedPackaging} */
     const result = JSON.parse(fs.readFileSync(manifest, 'utf8'))
     if (result.schema !== 1 || result.source !== fs.realpathSync(source) || result.out !== fs.realpathSync(path.dirname(manifest)) ||
-        result.target !== target || result.identity !== packagingIdentity(source)) {
+        result.target !== target || result.identity !== packagingIdentity(source) ||
+        !Array.isArray(result.formats) || result.formats.length === 0) {
       throw preparationRequired('Stale or foreign packaging inputs')
     }
-    const required = [result.electron, result.toolsets.sevenZip, result.toolsets.icons, ...Object.values(result.toolsets)]
-    if (target.startsWith('win32-')) {
-      if (!result.windows || !result.toolsets.winCodeSign || !result.windows.dotnetRoot) throw preparationRequired('Missing Windows tool selection')
-      required.push(result.windows.dotnetRoot)
+    const packaged = result.formats.some(format => format !== 'dir')
+    if (packaged && (!result.toolsets.sevenZip || !result.toolsets.icons)) {
+      throw preparationRequired('Missing archive or icon tool selection')
     }
+    const required = [result.electron, ...Object.values(result.toolsets)]
+    if (target.startsWith('win32-') && (packaged || result.windows)) {
+      if (!result.windows || !result.toolsets.winCodeSign || !result.windows.dotnetRoot) throw preparationRequired('Missing Windows tool selection')
+    }
+    if (result.windows?.dotnetRoot) required.push(result.windows.dotnetRoot)
     if (result.formats.includes('dmg')) {
       if (!result.dmgbuild) throw preparationRequired('Missing prepared dmgbuild')
       required.push(path.dirname(result.dmgbuild))

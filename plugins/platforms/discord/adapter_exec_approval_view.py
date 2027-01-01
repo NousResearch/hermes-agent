@@ -8,6 +8,7 @@ import logging
 from typing import Optional
 
 from agent.i18n import t
+from gateway.platforms.base import ea_key
 from plugins.platforms.discord.adapter_config_readers import _read_discord_prompt_timeout
 
 logger = logging.getLogger(__name__)
@@ -36,8 +37,9 @@ def build_exec_approval_view(discord, base, *, unauthorized):
             # The platform block: its admins answer any approval even with require_admin off (approval_actor).
             self.approval_extra = approval_extra
             self._localize_buttons(
-                allow_once="gateway.exec_approval.action_once", allow_session="gateway.exec_approval.action_session",
-                allow_always="gateway.exec_approval.action_always", deny="gateway.exec_approval.action_deny")
+                allow_once=ea_key("gateway.exec_approval.action_once"),
+                allow_session=ea_key("gateway.exec_approval.action_session"),
+                allow_always=ea_key("gateway.exec_approval.action_always"), deny="gateway.exec_approval.action_deny")
             if smart_denied or not allow_session:
                 self.remove_item(self.allow_session)
                 self.remove_item(self.allow_always)
@@ -100,8 +102,10 @@ def build_exec_approval_view(discord, base, *, unauthorized):
             ):
                 return
             from gateway.approval_actor import approval_refusal, refusal_text
-            if requester := approval_refusal(self.session_key, getattr(interaction.user, "id", ""), admin_ids=self.admin_user_ids,
-                                             extra=self.approval_extra, request_id=self.request_id):
+            # Admins of the approval's own chat scope (``extra``), as ``/approve``: never the DM-only
+            # ``admin_user_ids``, which stays this view's own require_admin click gate.
+            if requester := approval_refusal(self.session_key, getattr(interaction.user, "id", ""),
+                                             extra=self.approval_extra or {}, request_id=self.request_id, choice=choice):
                 return await interaction.response.send_message(refusal_text(requester), ephemeral=True)
             label = t(label_key)
             self.resolved = True
@@ -109,13 +113,13 @@ def build_exec_approval_view(discord, base, *, unauthorized):
             # Unblock the waiting agent thread FIRST. A click after the approval
             # wait timed out (count == 0) must not claim "Approved".
             try:
-                from tools.approval import resolve_gateway_approval_card
+                from approval.gate import resolve_gateway_approval_card
                 count = resolve_gateway_approval_card(
                     self.session_key, choice, self.request_id, actor_id=getattr(interaction.user, "id", ""),
-                    admin_ids=self.admin_user_ids, extra=self.approval_extra)
+                    extra=self.approval_extra or {})
                 logger.info(
                     "Discord button resolved %d approval(s) for session %s (choice=%s, user=%s)",
-                    count, self.session_key, choice, interaction.user.display_name,
+                    count, self.session_key, choice, getattr(interaction.user, "id", "?"),
                 )
             except Exception as exc:
                 logger.error("Failed to resolve gateway approval from button: %s", exc, exc_info=True)

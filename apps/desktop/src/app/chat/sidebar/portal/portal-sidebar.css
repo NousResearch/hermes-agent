@@ -433,10 +433,6 @@
   min-height: calc(var(--portal-section-floor) + var(--portal-pinned-strip, 0px));
 }
 
-.portal-sidebar [data-slot='pinned-section'] ~ [data-slot='group-chats-section'][data-open='true'] {
-  min-height: var(--portal-section-floor);
-}
-
 /* Beside three pinned chats or more, or a Pinned sized by hand, Group chats keeps to a share: what
    Agents gives up is for Pinned. */
 .portal-sidebar
@@ -528,7 +524,11 @@
     --portal-pinned-strip: var(--portal-touch-target);
   }
 
-  .portal-sidebar [data-slot='pinned-section'][data-open='true'] ~ [data-slot='group-chats-section'] {
+  /* A collapsed Group chats keeps a full touch target for its own caption. An open one is the rule
+     below: this selector carried one attribute more than that rule, so it won and hid its rows. */
+  .portal-sidebar
+    [data-slot='pinned-section'][data-open='true']
+    ~ [data-slot='group-chats-section']:not([data-open='true']) {
     min-height: var(--portal-section-caption);
   }
 

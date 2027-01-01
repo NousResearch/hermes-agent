@@ -19,6 +19,8 @@ from hermes_constants import hermes_home_key
 from hermes_platform.host.facts import os_family
 
 _mcp_discovery_lock = threading.Lock()
+_missing_config_lock = threading.Lock()
+_missing_config_warned: set[str] = set()
 # Discovery slot per profile home (``hermes_home_key()`` follows the context-local HERMES_HOME
 # override): a shared Desktop/dashboard backend serving several profiles runs one discovery per
 # profile instead of the first profile to build an agent claiming the slot for everybody (#67605).
@@ -97,6 +99,29 @@ def _has_configured_mcp_servers() -> bool:
         return True  # conservative: still try discovery in the background; startup can't block
 
 
+def profile_mcp_configured(*, logger) -> bool:
+    """Explain a missing opt-in once per served home, without claiming a discovery slot."""
+    from agent.secret_scope import serves_routed_profile
+
+    configured = _has_configured_mcp_servers()
+    if not serves_routed_profile():
+        return configured
+    key = hermes_home_key()
+    with _missing_config_lock:
+        if configured:
+            _missing_config_warned.discard(key)
+            return True
+        if key in _missing_config_warned:
+            return False
+        _missing_config_warned.add(key)
+    logger.warning(
+        "No mcp_servers configured for profile %s. To use MCP tools here, configure "
+        "the matching servers in this profile; other profiles' settings are not inherited.",
+        Path(key).name,
+    )
+    return False
+
+
 def _discovery_registered_servers(status) -> bool:
     """True when a discovery run left servers usable: a live session OR a lazy registration.
 
@@ -153,8 +178,7 @@ def start_background_mcp_discovery(*, logger, thread_name: str) -> None:
             _mcp_discovery_started.discard(home_key)
             _mcp_discovery_thread.pop(home_key, None)
 
-        _mcp_discovery_started.add(home_key)
-        if not _has_configured_mcp_servers():
+        if not profile_mcp_configured(logger=logger):
             return
 
         # Bare threads start from an empty context: run discovery under a copy of the caller's, so

@@ -113,3 +113,35 @@ def test_mcp_discovery_slot_is_per_profile_home(two_homes, monkeypatch):
         finally:
             reset_hermes_home_override(token)
     assert seen == [root.name, "alpha"]
+
+
+def test_missing_mcp_config_warns_once_without_consuming_discovery(two_homes, monkeypatch, caplog):
+    from hermes_cli import mcp_startup as ms
+    from tui_gateway.entry import ensure_mcp_discovery_started
+
+    root, alpha = two_homes
+    monkeypatch.setattr(ms, "_mcp_discovery_started", set())
+    monkeypatch.setattr(ms, "_mcp_discovery_thread", {})
+    done = threading.Event()
+    monkeypatch.setattr(ms, "_discover_mcp_tools_without_interactive_oauth", done.set)
+    monkeypatch.setattr(ms, "_any_mcp_connected", lambda: True)
+    log = logging.getLogger("test.mcp")
+    caplog.set_level(logging.WARNING)
+    ensure_mcp_discovery_started()
+    assert not any("mcp_servers" in r.message for r in caplog.records)
+
+    ss.set_multiplex_active(True)
+    (root / "config.yaml").write_text("mcp_servers:\n  demo:\n    command: /bin/true\n", encoding="utf-8")
+    token = set_hermes_home_override(str(alpha))
+    try:
+        ensure_mcp_discovery_started()
+        assert sum("mcp_servers" in r.message for r in caplog.records) == 1
+        ms.start_background_mcp_discovery(logger=log, thread_name="missing-mcp")
+        assert not ms._mcp_discovery_started
+        assert sum("mcp_servers" in r.message for r in caplog.records) == 1
+        (alpha / "config.yaml").write_text((root / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+        ms.start_background_mcp_discovery(logger=log, thread_name="configured-mcp")
+        assert done.wait(5)
+        ms.wait_for_mcp_discovery(timeout=5)
+    finally:
+        reset_hermes_home_override(token)

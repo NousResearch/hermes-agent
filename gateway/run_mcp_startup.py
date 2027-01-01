@@ -37,6 +37,8 @@ def _discover(name: str, home: Optional[Path]) -> None:
             if home is not None:
                 from gateway.run_catalog_recovery import refresh_recalls_before_load
                 refresh_recalls_before_load(home)  # reading the servers loads the profile's plugins
+                # Boot still runs discovery for plugin and catalog reconciliation.
+                mcp_startup.profile_mcp_configured(logger=logger)
             mcp_startup._discover_mcp_tools_without_interactive_oauth()
     except (CancelledError, InterruptedError):  # shutdown, or the profile's removal, ended it
         logger.info("MCP tool discovery stopped for profile '%s'", name)

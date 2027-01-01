@@ -23,11 +23,11 @@ from speech.elevenlabs_error import elevenlabs_error_detail
 from speech.transcription.audio import _transcode_audio_for_stt
 from speech.transcription.languages import agreed_language, language_codes, single_language
 from speech.transcription.settings import (
-    ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL, GROQ_BASE_URL, OPENAI_BASE_URL, STTResponseError,
-    XAI_STT_BASE_URL,
+    ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL, GROQ_BASE_URL, OPENAI_BASE_URL, OPENAI_SUCCESSOR_MODEL,
+    RETIRING_OPENAI_MODELS, STTResponseError, XAI_STT_BASE_URL,
     _error_result, _get_stt_section, _lazy_ensure_quietly, _log_prompt_unsupported, _ok_result,
     elevenlabs_request_fields, env_base_url, normalize_xai_stt_model, openai_language_fields, served_stt_model,
-    stt_provider_label, xai_request_fields)
+    serves_openai_models, stt_provider_label, xai_request_fields)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -150,6 +150,16 @@ def _transcribe_groq(
     return _with_openai_client(api_key, base_url, file_path, stt_provider_label("groq"), _run)
 
 
+# (api_key, model) pairs OpenAI answered 404 for: later recordings skip the doomed upload.
+_refused_openai_models: set[tuple[str, str]] = set()
+
+
+def served_openai_model(api_key: str, model: str, base_url: Optional[str]) -> str:
+    """*model*, or OpenAI's replacement once OpenAI has refused it for this key."""
+    refused = (api_key, model) in _refused_openai_models and serves_openai_models(base_url)
+    return OPENAI_SUCCESSOR_MODEL if refused else model
+
+
 def _transcribe_openai(
     file_path: str, model_name: str, *, api_key: Optional[str] = None,
     base_url: Optional[str] = None, provider_label: str = "openai", language: Optional[str] = None,
@@ -170,7 +180,7 @@ def _transcribe_openai(
         return _error_result("openai package not installed")
     model_name = served_stt_model(provider_label, model_name, base_url)
 
-    def _run(client):
+    def _run(client, model_name=model_name):
         from openai import APIStatusError
 
         def _create_transcription(path: str):
@@ -212,7 +222,27 @@ def _transcribe_openai(
         heard = getattr(transcription, "languages", None)
         language_heard = agreed_language(getattr(item, "code", item) for item in heard) if isinstance(heard, list) else None
         return _ok_result(transcript_text, provider_label, language=language_heard)
-    return _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label), _run)
+
+    def _run_past_shutdown(client):
+        """``_run``, moved to OpenAI's named replacement once OpenAI has shut the model down (a 404)."""
+        if served_openai_model(api_key, model_name, base_url) == model_name:
+            try:
+                return _run(client)
+            except Exception as exc:
+                if getattr(exc, "status_code", None) != 404:
+                    raise
+                logger.warning("OpenAI no longer serves %s (%s); transcribing with %s instead. "
+                               "Set stt.openai.model: %s to silence this.",
+                               model_name, _status_error_detail(exc), OPENAI_SUCCESSOR_MODEL, OPENAI_SUCCESSOR_MODEL)
+        result = _run(client, OPENAI_SUCCESSOR_MODEL)
+        if result["success"]:  # only once the replacement really answered
+            _refused_openai_models.add((api_key, model_name))
+        return result
+
+    follows_openai = (provider_label == "openai" and model_name in RETIRING_OPENAI_MODELS
+                      and serves_openai_models(base_url))
+    return _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label),
+                               _run_past_shutdown if follows_openai else _run)
 
 
 _BIAS_TOKEN_SPLIT = re.compile(r"[,\s]+")

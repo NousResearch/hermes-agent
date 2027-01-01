@@ -51,7 +51,7 @@ interface AgentNameSource {
  *  on the next roster read, which is why its title and the roster's
  *  `profileMetadata.title` come next. Then the core display name, then the
  *  canonical name. Ignore only the specific name that was cleared. */
-function agentLabel(
+export function agentLabel(
   meta: BotMetaSnapshot,
   connectionId: null | string,
   profile: string,

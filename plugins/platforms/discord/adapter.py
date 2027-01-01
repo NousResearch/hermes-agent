@@ -20,7 +20,6 @@ import math
 import os
 import re
 import subprocess
-import tempfile
 import time
 import traceback
 from contextlib import nullcontext, suppress
@@ -663,9 +662,11 @@ from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
 from plugins.platforms.discord.voice.grok_voice import DiscordVoiceCallTransport
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
+from plugins.platforms.discord.adapter_stt_settings import _read_discord_stt_settings
+from plugins.platforms.discord.adapter_voice_stt import DiscordVoiceSttMixin
 
 
-class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceInfoMixin,
+class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceSttMixin, DiscordVoiceInfoMixin,
                      DiscordSlashAuthMixin, DiscordReactionsMixin, DiscordVaultCodeMixin, BasePlatformAdapter):
     """Discord bot adapter: guild/DM messages, threads, slash commands, button approvals, reactions."""
 
@@ -720,6 +721,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._playback_timeout_seconds = self._load_playback_timeout()
         self._voice_receivers: dict[int, VoiceReceiver] = {}  # guild_id -> VoiceReceiver
         self._voice_listen_tasks: dict[int, asyncio.Task] = {}  # guild_id -> listen loop
+        self._voice_stt_modes: dict[int, str] = {}
+        self._voice_live_transcribers: dict[int, Any] = {}
         self._voice_input_callback: Optional[Callable] = None  # set by run.py
         self._on_voice_disconnect: Optional[Callable] = None  # set by run.py
         # Voice-reply mode ("off"|"voice_only"|"all") per linked text-channel id (set by run.py) so
@@ -1019,6 +1022,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     and after.channel is not None
                     and before.channel != after.channel
                 )
+                if left or switched:
+                    await adapter_self._revoke_voice_stt_user(guild_id, member.id)
                 if joined or left or switched:
                     logger.info(
                         "Voice state: member %d %s (guild %d)",
@@ -2993,6 +2998,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         throughout: the mixer output loops back through the user's speakers as fresh input, so an
         ack or reply heard by the receiver would start another turn. Pauses nest (ack + reply)."""
         receiver = self._voice_receivers.get(guild_id)
+        controller = getattr(self, "_voice_live_transcribers", {}).get(guild_id)
         if receiver:
             receiver.pause()
         try:
@@ -3007,7 +3013,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 await asyncio.sleep(0.05)
         finally:
             if receiver:
-                receiver.resume()
+                try:
+                    # Pause discarded local PCM; retire the matching live turn before new input.
+                    if controller is not None:
+                        await controller.abort_pending()
+                finally:
+                    receiver.resume()
 
     async def play_ack_in_voice(self, guild_id: int, phrase: Optional[str] = None) -> bool:
         """Speak a short ack over the ambient bed (first tool call of a turn); no-op without mixer/acks."""
@@ -3058,6 +3069,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         calls = getattr(self, "_voice_live_calls", None)
         return calls.session(guild_id) if calls is not None else None
 
+    @staticmethod
+    def _transcribe_voice_wav(path: str, **kwargs):
+        from speech.transcription.transcriber import transcribe_audio
+        return transcribe_audio(path, hands_free=True, **kwargs)
+
+    @staticmethod
+    def _voice_hallucination(text: str, model: str | None = None) -> bool:
+        from speech.voice_mode_transcript import is_whisper_hallucination
+        return is_whisper_hallucination(text, model)
+
     async def join_voice_channel(self, channel, *, text_channel_id: int | None = None, source: dict | None = None) -> bool:
         """Join a voice channel; returns True on success. ``text_channel_id`` stores the
         transcription-routing binding so programmatic joins work without ``/voice join``.
@@ -3070,16 +3091,50 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             existing = self._voice_clients.get(guild_id)
             if existing and existing.is_connected():
                 if existing.channel.id != channel.id:
-                    await existing.move_to(channel)
+                    receiver = self._voice_receivers.get(guild_id)
+                    generations = getattr(self, "_voice_capture_generations", None)
+                    if generations is None:
+                        self._voice_capture_generations = generations = {}
+                    generations[guild_id] = generations.get(guild_id, 0) + 1
+                    prior_channel = receiver.invalidate_channel() if receiver is not None else None
+                    try:
+                        controller = getattr(self, "_voice_live_transcribers", {}).get(guild_id)
+                        if controller is not None:
+                            from plugins.platforms.discord.live_transcription import _bounded_teardown
+                            cleanup = getattr(self, "_voice_cleanup_tasks", None)
+                            if cleanup is None:
+                                self._voice_cleanup_tasks = cleanup = set()
+                            await _bounded_teardown({asyncio.create_task(controller.abort_pending())}, cleanup)
+                        await existing.move_to(channel)
+                    except BaseException:
+                        if receiver is not None and prior_channel is not None:
+                            receiver.restore_channel_move(prior_channel)
+                        raise
+                    else:
+                        if receiver is not None:
+                            # Restore the join-latched policy before reopening ingress.
+                            receiver.require_explicit_mapping = (
+                                self._voice_stt_modes.get(guild_id, "configured") != "configured"
+                            )
+                            receiver.complete_channel_move()
                 self._reset_voice_timeout(guild_id)
                 self._bind_voice_text_channel(guild_id, text_channel_id, source)
                 return True
-            vc = await channel.connect()
+            if existing is not None:
+                await self._discard_disconnected_voice_runtime(guild_id)
+            stt_mode, stt_config = _read_discord_stt_settings()
+            await self._activate_voice_stt_mode(guild_id, stt_mode, stt_config)
+            try:
+                vc = await channel.connect()
+            except BaseException:
+                await self._close_voice_stt_mode(guild_id)
+                raise
             self._voice_clients[guild_id] = vc
             self._reset_voice_timeout(guild_id)
             self._bind_voice_text_channel(guild_id, text_channel_id, source)
             receiver = VoiceReceiver(vc, allowed_user_ids=self._allowed_user_ids)
             try:
+                receiver.require_explicit_mapping = stt_mode != "configured"
                 receiver.start()
             except Exception as e:
                 logger.warning("Voice receiver failed to start (guild=%d): %s", guild_id, e)
@@ -3089,6 +3144,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 self._cancel_voice_timeout(guild_id)
                 self._voice_text_channels.pop(guild_id, None)
                 self._voice_sources.pop(guild_id, None)
+                await self._close_voice_stt_mode(guild_id)
                 await vc.disconnect(force=True)
                 raise
             self._voice_receivers[guild_id] = receiver
@@ -3097,7 +3153,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             # Grok Voice speaks through the mixer, so it forces a mixer install even with the
             # voice_fx extras off (the ambient bed stays fx-gated).
             calls = getattr(self, "_voice_live_calls", None)
-            rt_cfg = await asyncio.to_thread(calls.load_config) if calls is not None else None
+            # An explicit transcription mode owns the microphone for this join.
+            rt_cfg = (await asyncio.to_thread(calls.load_config)
+                      if stt_mode == "configured" and calls is not None else None)
 
             # Mixer is best-effort; failure falls back to one-shot FFmpegPCMAudio playback.
             if getattr(self, "_voice_fx_cfg", {}).get("enabled") or rt_cfg is not None:
@@ -3126,22 +3184,54 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             if calls is not None and calls.has_session(guild_id):
                 await asyncio.to_thread(calls.stop, guild_id)
 
-            receiver = self._voice_receivers.pop(guild_id, None)
-            pending_inputs = []
-            if receiver:
-                pending_inputs = receiver.flush_pending()
-                receiver.stop()
+            stt_mode = getattr(self, "_voice_stt_modes", {}).get(
+                guild_id,
+                "configured",
+            )
             listen_task = self._voice_listen_tasks.pop(guild_id, None)
-            if listen_task:
-                listen_task.cancel()
-            guild = self._client.get_guild(guild_id) if self._client is not None else None
-            captured_for = self._voice_text_channels.get(guild_id)
-            for user_id, pcm_data in pending_inputs:
-                if self._is_allowed_user(str(user_id), guild=guild, is_dm=False):
-                    await self._process_voice_input(guild_id, user_id, pcm_data, captured_for)
+            listener_retired = await self._retire_voice_listener(listen_task)
+            receiver = self._voice_receivers.get(guild_id)
+            controller = getattr(self, "_voice_live_transcribers", {}).get(guild_id)
+            receiver_stopped = False
+            try:
+                if receiver is not None:
+                    if not listener_retired:
+                        # A stubborn old listener cannot own a leave-time flush.
+                        receiver.discard_pending()
+                        receiver.stop()
+                        receiver_stopped = True
+                        if self._voice_receivers.get(guild_id) is receiver:
+                            self._voice_receivers.pop(guild_id, None)
+                    guild = self._client.get_guild(guild_id) if self._client is not None else None
+                    if listener_retired and stt_mode == "configured":
+                        pending_inputs = receiver.flush_pending()
+                        receiver.stop()
+                        receiver_stopped = True
+                        if self._voice_receivers.get(guild_id) is receiver:
+                            self._voice_receivers.pop(guild_id, None)
+                        captured_for = self._voice_text_channels.get(guild_id)
+                        for user_id, pcm_data in pending_inputs:
+                            if self._is_allowed_user(str(user_id), guild=guild, is_dm=False):
+                                await self._process_voice_input(guild_id, user_id, pcm_data, captured_for)
+                    elif listener_retired:
+                        await self._process_voice_listener_tick(
+                            guild_id=guild_id, receiver=receiver, stt_mode=stt_mode, guild=guild, flush=True)
+            finally:
+                if receiver is not None:
+                    if not receiver_stopped:
+                        receiver.stop()
+                    if self._voice_receivers.get(guild_id) is receiver:
+                        self._voice_receivers.pop(guild_id, None)
+                current = getattr(self, "_voice_live_transcribers", {}).get(guild_id)
+                if current is controller or current is None:
+                    await self._close_voice_stt_mode(guild_id)
+                elif controller is not None:
+                    await controller.close()
+
             # Tear down the mixer (stops the continuous outgoing stream).
             if getattr(self, "_voice_mixers", None) is not None:
                 self._voice_mixers.pop(guild_id, None)
+
             vc = self._voice_clients.pop(guild_id, None)
             if vc and vc.is_connected():
                 try:
@@ -3177,6 +3267,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 logger.warning("Mixer decode failed for %s; falling back to legacy playback", audio_path)
             # Legacy one-shot path: pause receiver while playing (echo prevention).
             receiver = self._voice_receivers.get(guild_id)
+            controller = getattr(self, "_voice_live_transcribers", {}).get(guild_id)
             if receiver:
                 receiver.pause()
             try:
@@ -3216,7 +3307,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 return True
             finally:
                 if receiver:
-                    receiver.resume()
+                    try:
+                        if controller is not None:
+                            await controller.abort_pending()
+                    finally:
+                        receiver.resume()
         finally:
             self._reset_voice_timeout(guild_id)
 
@@ -3286,107 +3381,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         """Check if the bot is connected to a voice channel in this guild."""
         vc = self._voice_clients.get(guild_id)
         return vc is not None and vc.is_connected()
-
-    # --- Voice listening (Phase 2) ---
-
-    # UDP keepalive interval; Discord drops the UDP route after ~60s of silence.
-    _KEEPALIVE_INTERVAL = 15
-
-    def discard_pending_voice_input(self, guild_id: int) -> None:
-        """Drop speech the receiver holds but has not emitted, before the text binding moves: audio
-        captured for the old conversation must never be stamped with the new one (#130311)."""
-        receiver = self._voice_receivers.get(guild_id)
-        if receiver is not None:
-            receiver.discard_pending()
-
-    async def _voice_listen_loop(self, guild_id: int):
-        """Periodically check for completed utterances and process them."""
-        receiver = self._voice_receivers.get(guild_id)
-        if not receiver:
-            return
-        last_keepalive = time.monotonic()
-        try:
-            while receiver._running:
-                calls = getattr(self, "_voice_live_calls", None)
-                rt = calls if calls is not None and calls.has_session(guild_id) else None
-                if rt is not None and rt.session(guild_id) is None:
-                    # Reconnects exhausted: reclaim threads and fall back to the classic
-                    # silence-detection + STT path.
-                    await asyncio.to_thread(rt.stop, guild_id)
-                    rt = None
-                # Grok Voice streams continuously into server-side VAD, so it polls fast; the
-                # classic path only needs silence granularity.
-                await asyncio.sleep(0.05 if rt is not None else 0.2)
-                now = time.monotonic()
-                if now - last_keepalive >= self._KEEPALIVE_INTERVAL:
-                    last_keepalive = now
-                    try:
-                        vc = self._voice_clients.get(guild_id)
-                        if vc and vc.is_connected():
-                            vc._connection.send_packet(b'\xf8\xff\xfe')
-                    except Exception:
-                        pass
-
-                if rt is not None:
-                    self.voice_call_transport.feed(guild_id, receiver)
-                    continue
-
-                completed = receiver.check_silence()
-                # Each utterance keeps the binding it was collected under, not one set during an earlier STT.
-                captured_for = self._voice_text_channels.get(guild_id)
-                # Pass guild so role checks stay guild-scoped.
-                _vc_guild = self._client.get_guild(guild_id) if self._client is not None else None
-                for user_id, pcm_data in completed:
-                    if not self._is_allowed_user(str(user_id), guild=_vc_guild, is_dm=False):
-                        continue
-                    # User speech is activity too; keeps active listeners connected.
-                    self._reset_voice_timeout(guild_id)
-                    await self._process_voice_input(guild_id, user_id, pcm_data, captured_for)
-        except asyncio.CancelledError:
-            pass
-        except Exception as e:
-            logger.error("Voice listen loop error: %s", e, exc_info=True)
-
-    async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None):
-        """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT."""
-        from speech.voice_mode_transcript import is_whisper_hallucination
-        tmp_f = tempfile.NamedTemporaryFile(suffix=".wav", prefix="vc_listen_", delete=False)
-        wav_path = tmp_f.name
-        tmp_f.close()
-        try:
-            await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
-            from speech.transcription.transcriber import transcribe_audio
-            result = await asyncio.to_thread(transcribe_audio, wav_path, hands_free=True)
-            if not result.get("success"):
-                return
-            transcript = result.get("transcript", "").strip()
-            if not transcript or is_whisper_hallucination(transcript, result.get("model")):
-                return
-            logger.info("Voice input from user %d (%d chars)", user_id, len(transcript))
-            if getattr(self, "_voice_text_channels", {}).get(guild_id) != captured_for:
-                logger.info("Dropping voice input from user %d: binding moved during transcription", user_id)
-                return
-            if self._voice_input_callback:
-                await self._voice_input_callback(
-                    guild_id=guild_id, user_id=user_id, transcript=transcript,
-                )
-        except Exception as e:
-            # Surface ffmpeg's captured stderr from CalledProcessError, else log just says "exit status N".
-            _ff_err = getattr(e, "stderr", None)
-            if _ff_err:
-                if isinstance(_ff_err, bytes):
-                    _ff_err = _ff_err.decode("utf-8", "replace")
-                logger.warning(
-                    "Voice input processing failed: %s (ffmpeg: %s)",
-                    e, _ff_err.strip(), exc_info=True,
-                )
-            else:
-                logger.warning("Voice input processing failed: %s", e, exc_info=True)
-        finally:
-            try:
-                os.unlink(wav_path)
-            except OSError:
-                pass
 
     def _discord_channel_ids_allowed(self, channel_ids: set[str]) -> bool:
         """True when *channel_ids* intersect ``DISCORD_ALLOWED_CHANNELS``."""

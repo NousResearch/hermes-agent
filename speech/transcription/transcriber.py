@@ -41,7 +41,7 @@ from speech.transcription.local import (
 from speech.transcription import speech_check, tinyasr, whisper_cpp
 # The ``_transcribe_<provider>`` handlers are looked up in this module's globals by _dispatch_stt_provider.
 from speech.transcription.cloud import (
-    _has_xai_stt_credentials, _resolve_openai_audio_client_config, _transcribe_deepinfra,
+    _has_xai_stt_credentials, _normalize_openai_model, _resolve_openai_audio_client_config, _transcribe_deepinfra,
     _transcribe_elevenlabs, _transcribe_gemini, _transcribe_groq, _transcribe_mistral, _transcribe_openai,
     _transcribe_xai)
 from speech.transcription.command import (
@@ -585,17 +585,19 @@ def _builtin_model_name(provider: str, stt_config: dict[str, Any], model: Option
 
 def _resolve_dispatch_hints(
     file_path: str, provider: str, stt_config: dict[str, Any], model: Optional[str], source: Optional[str],
-) -> tuple[Optional[str], Optional[str], Optional[str]]:
-    """``(model, language, prompt)`` for one recording: static ``stt.prompt`` plus ``pre_transcription`` hooks."""
+) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Model, language, generic prompt and explicit hook prompt for one recording."""
     # Static ``stt.prompt`` is the base; hook results mutate on top (last hook to set a field wins).
     prompt = stt_config.get("prompt")
     prompt = prompt if isinstance(prompt, str) and prompt.strip() else None
     # Fires after provider resolution and BEFORE any backend; ``language`` stays None unless a hook sets it.
+    hook_fields: dict[str, str] = {}
     model, language, prompt = _apply_pre_transcription_hook(
         file_path=file_path, provider=provider, model=model,
         language=_get_stt_section(stt_config, provider).get("language"), prompt=prompt, source=source,
+        field_overrides=hook_fields,
     )
-    return model, language, _enforce_prompt_length_limit(prompt, provider)
+    return model, language, prompt, hook_fields.get("prompt")
 
 
 def _dispatch_stt_provider(
@@ -619,7 +621,19 @@ def _dispatch_hands_free_local(
 
 def _route_stt_provider(
     file_path: str, provider: str, stt_config: dict[str, Any], model: Optional[str],
-    language: Optional[str], prompt: Optional[str]) -> dict[str, Any]:
+    language: Optional[str], prompt: Optional[str], hook_prompt: Optional[str] = None) -> dict[str, Any]:
+    if provider in ("openai", "deepinfra"):
+        model = _builtin_model_name(provider, stt_config, model)
+        if provider == "openai":
+            model = _normalize_openai_model(model)
+        if model == "gpt-transcribe" or provider == "deepinfra":
+            # The SDK client owns the actual endpoint. Defer defaults, validation and truncation
+            # until it exists; None means unset, whereas "" must suppress every prompt fallback.
+            # DeepInfra may also select its final model from the catalog inside its backend.
+            handler = globals()[f"_transcribe_{provider}"]
+            return handler(file_path, model, language=language,
+                           prompt=hook_prompt, stt_config=stt_config)
+    prompt = _enforce_prompt_length_limit(prompt, provider)
     if provider in BUILTIN_STT_PROVIDERS:
         # Looked up in this module at call time so tests may patch ``_transcribe_*``.
         handler = globals()[f"_transcribe_{provider}"]
@@ -673,11 +687,13 @@ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, A
 
 def transcribe_audio(
     file_path: str, model: Optional[str] = None, source: Optional[str] = None, *,
-    route: Optional[tuple[str, dict[str, Any]]] = None, hands_free: bool = False) -> dict[str, Any]:
+    route: Optional[tuple[str, dict[str, Any]]] = None, hands_free: bool = False,
+    provider: Optional[str] = None) -> dict[str, Any]:
     """Validate, preprocess supported inputs, and dispatch transcription. ``source`` is a caller-surface
     label (``"gateway"``, ``"voice_mode"``) forwarded to the ``pre_transcription`` hook only; ``route``
-    pins a checked ``(provider, stt config)`` pair (see :func:`_transcribe_prepared_audio`). ``hands_free``:
-    the clip came from an open microphone, so one with no speech in it answers ``no_speech`` untranscribed.
+    pins a checked ``(provider, stt config)`` pair. Alternatively, ``provider`` selects one backend
+    for this call using the current profile's STT config without changing its saved selection.
+    ``hands_free`` marks an open microphone clip: if nobody spoke, return ``no_speech`` without transcribing.
     Leave it off for audio somebody chose to send."""
     from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("transcription", "Transcription"):
@@ -696,8 +712,22 @@ def transcribe_audio(
     if prep_error or prepared_path is None:
         return prep_error or _error_result("Audio preprocessing did not produce a file for transcription.")
     try:
-        return (_validate_audio_file(prepared_path, enforce_size_limit=False)
-                or _transcribe_prepared_audio(prepared_path, model, source, route=route, hands_free=hands_free))
+        error = _validate_audio_file(prepared_path, enforce_size_limit=False)
+        if error:
+            return error
+        if provider is None:
+            return _transcribe_prepared_audio(prepared_path, model, source, route=route, hands_free=hands_free)
+        if route is not None:
+            return _error_result("Cannot override a checked transcription route.")
+        provider = provider.strip().lower()
+        if not provider:
+            return _error_result("An explicit transcription provider cannot be empty.")
+        try:
+            return _transcribe_prepared_audio(
+                prepared_path, model, source, route=(provider, _load_stt_config()), hands_free=hands_free)
+        except (ValueError, TypeError, RuntimeError, OSError) as exc:
+            logger.warning("Explicit transcription provider failed (%s)", type(exc).__name__)
+            return _error_result(f"Transcription failed: {exc}", provider=provider)
     finally:
         if cleanup_dir:
             shutil.rmtree(cleanup_dir, ignore_errors=True)

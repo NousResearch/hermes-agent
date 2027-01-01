@@ -196,6 +196,12 @@ async def restore(authority, ref, live):
         authority._publish_pending(ref)
 
 
+def waits(authority, ref, live, first):
+    """``holds_head``, or the chat waits for what the start owes it (``gateway.early_attach``)."""
+    from gateway.early_attach import holds
+    return holds_head(live, first) or holds(authority, ref)
+
+
 async def drain_holds_head(authority, ref, live, first):
     """``holds_head`` for the drain's claim. A view that has neither read nor lifted the stored hold (a
     new owner, a rebuilt ``LiveSession``) reads it first: the head's preflight (a deferred pick, the
@@ -203,7 +209,7 @@ async def drain_holds_head(authority, ref, live, first):
     would refuse ``queue_held``."""
     if first is not None and not live.hold_version:
         await restore(authority, ref, live)
-    return holds_head(live, first)
+    return waits(authority, ref, live, first)
 
 
 def reserve(authority, ref, old_admission_id, new_request_id, principal_id, old_request_id=None):

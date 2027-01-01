@@ -23,6 +23,7 @@ import {
 import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { useOpenAfterAppQuestion } from '@/store/app-question'
 
 interface SheetOpenContextValue {
   open: boolean
@@ -50,7 +51,7 @@ function Sheet({
 }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen)
   const isControlled = openProp !== undefined
-  const open = isControlled ? openProp : uncontrolledOpen
+  const open = useOpenAfterAppQuestion(isControlled ? openProp : uncontrolledOpen)
 
   const handleOpenChange = React.useCallback(
     (next: boolean) => {

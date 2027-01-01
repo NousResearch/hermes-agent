@@ -268,8 +268,11 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
 
 
 def _api_voice(live: dict[str, Any]) -> str:
-    """The configured API/Nous voice, trimmed: what status reports and the session request sends."""
-    return str(live.get("voice") or "").strip() or DEFAULT_LIVE_VOICE
+    """The configured API/Nous voice, trimmed: what status reports and the session request sends. A
+    voice only the ChatGPT sign-in has gives way to the default, also when a call falls back; the
+    saved setting is left alone, and any other name (a custom voice) is sent as it is."""
+    voice = str(live.get("voice") or "").strip()
+    return DEFAULT_LIVE_VOICE if not voice or voice.lower() in CHATGPT_LIVE_VOICES else voice
 
 
 def _voice_param(live: dict[str, Any]) -> Any:

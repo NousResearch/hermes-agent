@@ -501,3 +501,24 @@ def test_a_quote_too_long_for_the_room_left_does_not_starve_a_shorter_correction
     quotes = _section(_build_verbatim_user_section([], carried=carried), _LEAN_USER_MESSAGES_HEADING)
     assert "> Cancel it." in quotes and _OPENING in quotes and "z" * 200 not in quotes
 
+
+def test_a_recovering_model_summary_is_handed_the_fallback_quotes():
+    # A fallback leaves the correction only in its quote section, and the model prompt drops every code-built section,
+    # so the summarizer that replaces the fallback must be handed those quotes once. Its own narrative then carries
+    # the correction, and the section it rebuilds goes back to the opening brief alone (#178935).
+    c = _compressor()
+    _fallback_window(c, [*_exchange(_OPENING), *_exchange(_CANCELLATION),
+                         *(row for i in range(5) for row in _exchange(f"Check sample {i}."))])
+    _fallback_window(c, _exchange("Compare the two headings."))
+    recovered = c._generate_summary(_exchange("Now draft the summary."))
+    handed = _previous_block(c.sources[-1])
+    assert _CANCELLATION in handed and _LEAN_USER_MESSAGES_HEADING in handed
+    assert "Recovered from a deterministic fallback" not in handed  # the marker itself never reaches the model
+    quotes = _section(recovered, _LEAN_USER_MESSAGES_HEADING)
+    assert _OPENING in quotes and _CANCELLATION not in quotes
+    # Recovered, the handoff is a model summary again: the next prompt strips code-built sections as usual.
+    c._generate_summary(_exchange("Ship it."))
+    assert _LEAN_USER_MESSAGES_HEADING not in _previous_block(c.sources[-1])
+    rebuilt = c._previous_summary or ""
+    assert [_heading_count(rebuilt, h) for h in (_LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING)] == [1, 1]
+

@@ -305,6 +305,28 @@ def carried_sections(summary: str) -> CarriedSections:
     return CarriedSections(tuple(quotes.values()), tuple(anchors.values()))
 
 
+# The Goal line only a deterministic fallback writes. A model-written summary must not keep it: the claim is the
+# fallback's, and its presence in a previous summary is how the recovery pass recognizes one to hand over its quotes.
+_STATIC_FALLBACK_MARKER = "Recovered from a deterministic fallback because the LLM context summarizer was unavailable."
+_FALLBACK_QUOTE_RECOVERY_NOTE = (
+    "The handoff above is a deterministic fallback, and a fallback writes no narrative: a change the user made after "
+    "the opening request survives only in the quotes below. Carry every instruction still current, and the latest "
+    "change where they disagree, into the updated summary; code re-attaches the section itself."
+)
+
+
+def static_fallback_quote_section(text: str) -> str:
+    """*text*'s user quotes when *text* is a deterministic fallback handoff, else "".
+
+    A fallback writes no narrative, so its quotes hold the only record of a change made after the opening request;
+    the model summary that replaces it has to read them or the change is gone (#181216). They travel under the
+    code-built heading, so a copy the summarizer writes anyway is dropped like every other copy."""
+    if _STATIC_FALLBACK_MARKER not in text:
+        return ""
+    quotes = carried_sections(text).quotes
+    return f"\n\n{_FALLBACK_QUOTE_RECOVERY_NOTE}{_build_verbatim_user_section([], carried=quotes)}" if quotes else ""
+
+
 def _build_recovery_footer(session_id: str, region_len: int, *, searchable: bool = True) -> str:
     """Deterministic pointer to the compacted region in session history.
     state.db keeps every pre-compaction message; naming the session_search re-access path lets the model

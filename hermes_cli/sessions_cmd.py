@@ -1392,11 +1392,11 @@ def _cmd_repair_prompts(args, *, persistence=None):
 def _print_refresh_summary(args, summary) -> int:
     if getattr(args, "json", False):
         from dataclasses import asdict
-        print(json.dumps(asdict(summary)))
+        print(json.dumps({**asdict(summary), "pending": summary.pending}))
     else:
         print(f"Profile refresh epoch: {summary.profile_epoch}")
-        print(f"Stored prompts: {summary.pending} pending, {summary.applied} applied, "
-              f"{summary.not_requested} without a request.")
+        print(f"Stored prompts: {summary.pending} pending ({summary.pending_open} open, "
+              f"{summary.pending_ended} ended), {summary.applied} applied, {summary.not_requested} without a request.")
     return 0
 
 

@@ -791,8 +791,12 @@ hermes sessions refresh-prompts --status --session SESSION_ID --json
 
 For one session, `requested_epoch` is the newer of the profile and session
 requests. `applied_epoch` is the request number saved with the prompt. Zero
-means no request or stamp, respectively. If the conversation was compressed,
-the original ID resolves to its current continuation.
+means no request or stamp, respectively.
+
+For a compressed chat, `--session` follows the same continuation as a
+refresh request. For a delegated run, use the latest session ID: an older
+ID can report `pending` for an earlier segment even when the profile
+summary counts its replacement as `applied`.
 
 - `pending`: the stored prompt predates the request. Check again after the
   next turn. Repeating the request would advance the number.
@@ -805,7 +809,13 @@ Without `--session`, the command counts nonempty prompts in the active
 profile by status, including archived sessions. After compression it counts
 the continuation instead of the parent. A profile-wide **request** still
 counts all stored prompts, including empty ones and superseded parents.
-`--json` returns `pending`, `applied`, `not_requested` and
+
+`3 pending (1 open, 2 ended)` means one session has no recorded end time
+and two have ended. Open sessions may be idle. Ended sessions can pick up
+the refresh if you resume them. Archiving does not determine either count.
+
+In `--json` output, `pending` is the sum of `pending_open` and
+`pending_ended`. The other fields are `applied`, `not_requested` and
 `profile_epoch` (the last profile-wide request, not a per-session request).
 
 ### Repair Stranded Gateway Sessions

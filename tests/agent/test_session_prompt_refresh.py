@@ -301,8 +301,26 @@ def test_status_on_a_fresh_profile_does_not_create_the_store(monkeypatch, tmp_pa
     home = tmp_path / "empty"
     home.mkdir()
     _refresh_prompts(monkeypatch, home, "--status", "--json")
-    assert json.loads(capsys.readouterr().out) == {"profile_epoch": 0, "not_requested": 0, "pending": 0, "applied": 0}
+    assert json.loads(capsys.readouterr().out) == {
+        "profile_epoch": 0, "not_requested": 0, "pending": 0, "pending_open": 0, "pending_ended": 0, "applied": 0,
+    }
     assert not (home / "state.db").exists()
+
+
+def test_status_splits_pending_by_session_end_not_archive(monkeypatch, capsys):
+    home = Path(os.environ["HERMES_HOME"])
+    store = storage_handle(home)
+    seed_session(store, "open", "cli", system_prompt="one", archived=True)
+    seed_session(store, "ended", "cli", system_prompt="two", end_reason="done")
+    seed_session(store, "also-ended", "cli", system_prompt="three", end_reason="done")
+    store.sessions.request_prompt_refresh()
+
+    _refresh_prompts(monkeypatch, home, "--status", "--json")
+    assert json.loads(capsys.readouterr().out) == {
+        "profile_epoch": 1, "not_requested": 0, "pending": 3, "pending_open": 1, "pending_ended": 2, "applied": 0,
+    }
+    _refresh_prompts(monkeypatch, home, "--status")
+    assert "3 pending (1 open, 2 ended)" in capsys.readouterr().out
 
 
 def test_status_follows_a_compressed_session_and_distinguishes_a_missing_prompt(monkeypatch, capsys):
@@ -347,9 +365,14 @@ def test_status_tracks_a_request_across_the_next_turn(profile, monkeypatch, caps
     _, refreshed = _turn(srv, home, "chat-status", "next", history)
     _assert_updated(refreshed)
     assert status("--session", "chat-status") == {**pending, "applied_epoch": 1, "status": "applied"}
-    assert status() == {"profile_epoch": 1, "not_requested": 0, "pending": 0, "applied": 1}
+    assert status() == {
+        "profile_epoch": 1, "not_requested": 0, "pending": 0, "pending_open": 0, "pending_ended": 0, "applied": 1,
+    }
+    storage_handle(home).sessions.end("chat-status", "done")
     _refresh_prompts(monkeypatch, home, "--session", "chat-status")
-    assert status() == {"profile_epoch": 1, "not_requested": 0, "pending": 1, "applied": 0}
+    assert status() == {
+        "profile_epoch": 1, "not_requested": 0, "pending": 1, "pending_open": 0, "pending_ended": 1, "applied": 0,
+    }
 
 
 @pytest.mark.parametrize("extra", [(), ("--status",)])

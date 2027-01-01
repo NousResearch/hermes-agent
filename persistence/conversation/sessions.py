@@ -422,8 +422,13 @@ class PromptRefreshSummary:
 
     profile_epoch: int = 0
     not_requested: int = 0
-    pending: int = 0
+    pending_open: int = 0
+    pending_ended: int = 0
     applied: int = 0
+
+    @property
+    def pending(self) -> int:
+        return self.pending_open + self.pending_ended
 
 
 @dataclass(frozen=True, slots=True)

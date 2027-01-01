@@ -52,7 +52,7 @@ def _add_refresh_prompts(sessions_subparsers) -> None:
             "and across restarts. Use -p/--profile to target another profile.")
     refresh.add_argument("--session", default=None, metavar="SESSION_ID",
         help="Limit the request or status check to this session (id or unique prefix)")
-    _flag(refresh, "--status", help="Show refresh counts or one session's requested and applied epochs "
+    _flag(refresh, "--status", help="Show pending counts for open and ended sessions, or check one session, "
           "without requesting a refresh")
     _flag(refresh, "--json", help="Machine-readable output")
 

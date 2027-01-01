@@ -90,6 +90,19 @@ describe('acceptsTriggerCompletion', () => {
   it('keeps Tab as the explicit accept even over free text', () => {
     expect(press('Tab', { freeTextArgStage: true, query: 'goal stat' })).toBe(true)
   })
+
+  // Shift+Enter is the composer's newline, whether or not a row is highlighted.
+  it('does not take Shift+Enter for a completion pick', () => {
+    expect(press('Enter', { shiftKey: true })).toBe(false)
+    expect(press('Enter', { shiftKey: true, activeExplicit: true, query: 'compress' })).toBe(false)
+    expect(
+      press('Enter', { shiftKey: true, activeExplicit: true, freeTextArgStage: true, query: 'goal stat' })
+    ).toBe(false)
+  })
+
+  it('does not take Shift+Space for a slash-command pick', () => {
+    expect(press(' ', { shiftKey: true })).toBe(false)
+  })
 })
 
 describe('implicitSlashAcceptIndex', () => {

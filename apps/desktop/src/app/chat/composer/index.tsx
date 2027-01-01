@@ -25,6 +25,7 @@ import { chatMessageText } from '@/lib/chat-messages'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
+import { isWebKitEngine } from '@/lib/platform'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
@@ -125,9 +126,11 @@ import { ComposerReplyBar } from './reply-bar'
 import { RestoredDraftNotice } from './restored-draft-notice'
 import {
   beginComposerComposition,
+  composerPlainText,
   deleteChipBeforeCaret,
   deleteSelectionInEditor,
   insertComposerContentsAtCaret,
+  insertLineBreakAtCaret,
   RICH_INPUT_SLOT
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
@@ -1226,7 +1229,8 @@ export const ChatBar = memo(function ChatBar({
         freeTextArgStage: slashFreeTextArgStage,
         key: event.key,
         kind: trigger.kind,
-        query: trigger.query
+        query: trigger.query,
+        shiftKey: event.shiftKey
       })
 
       if (accept) {
@@ -1386,6 +1390,23 @@ export const ChatBar = memo(function ChatBar({
 
         queueDraft()
       }
+
+      return
+    }
+
+    // WebKit stores Shift+Enter as a block, which the editor's model and cleanup read as
+    // junk (#152086): there the break is put in by the editor itself, in the model's shape.
+    // An empty composer keeps the native path — its block is cleaned up and nothing sticks.
+    if (
+      event.key === 'Enter' &&
+      event.shiftKey &&
+      isWebKitEngine() &&
+      composerPlainText(event.currentTarget) !== ''
+    ) {
+      event.preventDefault()
+      recordUndoPoint()
+      insertLineBreakAtCaret(event.currentTarget)
+      flushEditorToDraft(event.currentTarget)
 
       return
     }

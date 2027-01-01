@@ -465,6 +465,69 @@ export function insertComposerContentsAtCaret(editor: HTMLElement, text: string,
   revealCaret(editor)
 }
 
+/**
+ * The editor's own line break at the caret, for engines whose native one is a block
+ * (see `isWebKitEngine`). Mid-text it lands in the shape Chromium's native
+ * break does, so every reader of the editor — serialization, caret offsets, the cleanup
+ * rules — sees what it was written for.
+ *
+ * At the very end of the draft it takes two `<br>`s with the caret between them, the
+ * shape WebKit's own editing leaves: WebKit paints nothing for a lone trailing `<br>`
+ * and pulls the caret back in front of it, so a single one would leave the caret on
+ * the old line and the next keystroke would land there. The second break draws no
+ * line — the Portal composer's grown-row model reads such a draft as one break.
+ */
+export function insertLineBreakAtCaret(editor: HTMLElement): void {
+  const hit = composerSelectionRange(editor)
+
+  if (!hit) {
+    return
+  }
+
+  const tailBreak = lastContentNode(editor)
+  const endsWithBreak = tailBreak?.nodeName === 'BR'
+  // What stands between the selection's end and the end of the draft — a lone trailing
+  // `<br>` (the scaffold, or a break whose line is still empty) does not count as content.
+  const rest = document.createRange()
+
+  rest.setStart(hit.range.endContainer, hit.range.endOffset)
+
+  if (endsWithBreak && tailBreak) {
+    rest.setEndBefore(tailBreak)
+  } else {
+    rest.setEnd(editor, editor.childNodes.length)
+  }
+
+  const atEnd = !rest.toString() && !rest.cloneContents().querySelector('*')
+
+  // One break in front of a lone trailing one gives the pair; anywhere else at the end
+  // the pair is inserted whole.
+  insertComposerContentsAtCaret(editor, atEnd ? (endsWithBreak ? '\n' : '\n\n') : '\n')
+
+  const last = lastContentNode(editor)
+  const beforeLast = last?.previousSibling
+
+  if (atEnd && last?.nodeName === 'BR' && beforeLast?.nodeName === 'BR') {
+    const caret = document.createRange()
+
+    caret.setStartAfter(beforeLast)
+    caret.collapse(true)
+    hit.selection.removeAllRanges()
+    hit.selection.addRange(caret)
+  }
+}
+
+/** The editor's last node, past the empty text nodes an edit can leave behind. */
+function lastContentNode(editor: HTMLElement): ChildNode | null {
+  let node = editor.lastChild
+
+  while (node?.nodeType === Node.TEXT_NODE && !(node as Text).data) {
+    node = node.previousSibling
+  }
+
+  return node
+}
+
 /** Range covering exactly `length` serialized characters immediately before a
  *  collapsed caret, spanning Chromium's split text nodes. Null when the caret
  *  isn't a collapsed selection in `editor`, or when a chip/<br>/block boundary

@@ -156,6 +156,13 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
     profile_install.add_argument(
         "-y", "--yes", action="store_true", help="Skip manifest preview confirmation")
 
+    register = profile_subparsers.add_parser(
+        "register-bot", help="Register an existing profile in native Bot Mode")
+    register.add_argument("profile_name", help="Existing profile on the local gateway")
+    register.add_argument("--title", help="Bot display title (defaults to the profile name)")
+    register.add_argument("-y", "--yes", action="store_true", help="Confirm this specific registration")
+    register.add_argument("--json", action="store_true", help="Print a JSON registration receipt")
+
     profile_update = profile_subparsers.add_parser(
         "update", help="Re-pull a distribution and apply updates (user data preserved)",
         description="Fetch the distribution from its recorded source and overwrite "

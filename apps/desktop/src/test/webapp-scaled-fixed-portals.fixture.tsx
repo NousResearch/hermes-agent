@@ -311,6 +311,7 @@ function Fixture() {
                         activeIndex={0}
                         items={TRIGGER_ITEMS}
                         kind="/"
+                        listId="completions"
                         loading={false}
                         onHover={() => {}}
                         onPick={() => {}}

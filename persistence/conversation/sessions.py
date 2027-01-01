@@ -93,11 +93,14 @@ __all__ = [
     "TitleConflict",
     "TitleSource",
     "bound_activity_description",
+    "continues_by_compression",
     "is_automatic_end_reason",
     "is_corrupt_model_config",
     "is_explicit_close_reason",
     "normalize_activity_provenance",
     "parse_model_config",
+    "path_text",
+    "repo_root_text",
     "sanitize_title",
     "session_yolo_enabled",
     "workspace_key",
@@ -237,6 +240,22 @@ def normalize_activity_provenance(provenance: Optional[str]) -> str:
 def workspace_key(row: Mapping[str, Any]) -> Optional[str]:
     """Workspace grouping key of a session row: the git repo root, else the cwd, else ``None``."""
     return (row.get("git_repo_root") or "").strip() or (row.get("cwd") or "").strip() or None
+
+
+def path_text(path: Any) -> Any:
+    """A folder path as a ``sessions`` row stores it. A name that is not valid UTF-8 reaches Python as lone
+    surrogates, which SQLite cannot bind: each becomes U+FFFD plus its code (``caf\\udce9`` -> ``caf\ufffdDCE9``), so
+    two such folders never share one text (``-c`` and ``prune --cwd`` select by it). Any other path is unchanged."""
+    if not isinstance(path, str) or path.isascii():
+        return path
+    return re.sub("[\ud800-\udfff]", lambda m: f"\ufffd{ord(m[0]):04X}", path)
+
+
+def repo_root_text(cwd: str, root: Optional[str]) -> str:
+    """The git root to record for *cwd*, or ``""``. Git probes decode with ``errors="replace"``, which merges
+    folder names that are not valid UTF-8, so such a root identifies no single repo."""
+    root = (root or "").strip()
+    return "" if "\ufffd" in root and path_text(cwd) != cwd else root
 
 
 def parse_model_config(raw: Any) -> dict[str, Any]:
@@ -522,12 +541,24 @@ class SessionRecord:
         return markers
 
 
+def continues_by_compression(child: SessionRecord, parent: SessionRecord) -> bool:
+    """Whether ``child`` is the next segment of ``parent``'s conversation, as ``LineageRepository.lineage`` walks it: the parent ended by compression and the child is no tool session and no branch, subagent or /new child of it (a marker copied from an earlier segment names another parent). Start and end times say nothing: rotation writes the child before it ends the parent."""
+    config, origin = child.model_config or {}, parent.model_config or {}
+    if (child.created_source == "subagent" and not {"_reset_from", "_chat_adopted"} & config.keys()
+            and ("_chat_adopted" in origin or not ("subagent" in (parent.created_source, parent.source) or origin.get("_delegate_from")))):
+        return False  # a chat's subagent from before the marker existed; a subagent's own segments do continue each other
+    return (parent.end_reason == END_REASON_COMPRESSION and child.source != "tool"
+            and all(config.get(marker) != parent.session_id for marker in ("_branched_from", "_delegate_from", "_reset_from")))
+
+
 @dataclass(frozen=True, slots=True)
 class SessionQuery:
     """Filters of ``list_sessions`` with the listing's defaults: children (except branch and reset children) excluded, archived and hidden excluded, compression roots projected to their tips. ``id_query`` and ``search_text`` apply in ``LAST_ACTIVE`` order only; ``local_created_sources`` restricts ``source='local'`` rows to those creating surfaces."""
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
+    #: Leave out one-shot runs the runtime started one turn for, unless a person pinned, titled or branched them.
+    exclude_oneshot_runs: bool = False
     cwd_prefix: Optional[str] = None
     include_children: bool = False
     min_message_count: int = 0
@@ -552,6 +583,8 @@ class SessionCountQuery:
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
+    #: Leave out one-shot runs the runtime started one turn for, unless a person pinned, titled or branched them.
+    exclude_oneshot_runs: bool = False
     cwd_prefix: Optional[str] = None
     min_message_count: int = 0
     include_archived: bool = False
@@ -728,7 +761,7 @@ class BotChatHead:
 
 @dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, and for the Bot Chat every other id it was stored under, oldest first."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, for the Bot Chat every other id it was stored under, oldest first, and the tip's read state: its ``last_read_at`` watermark and ``unread`` by the listing's rule, which every client of the profile shares."""
 
     id: SessionId
     resolved_id: SessionId
@@ -739,6 +772,8 @@ class RosterSession:
     last_active: float
     message_count: int
     earlier_ids: tuple[SessionId, ...] = ()
+    unread: bool = False
+    last_read_at: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1243,7 +1278,8 @@ class SessionRepository(Protocol):
         """The newest *limit* LIVE sessions whose ``model_config`` carries ``key``, newest first.
 
         Live excludes a compressed root: its continuation child holds the conversation (and carries the
-        key forward), so a listing built on this cannot return the same item twice. The bounded form
+        key forward), so a listing built on this cannot return the same item twice. A session the user
+        archived is excluded too and takes none of *limit*; the idle sweep's ``auto_archived`` is not. The bounded form
         keeps a marker-backed listing from growing with history.
         """
         ...
@@ -1411,6 +1447,10 @@ class SessionRepository(Protocol):
 
     def picker_session_facts(self, root_ids: Sequence[SessionId], segment_ids: Sequence[SessionId], reply_ids: Sequence[SessionId]) -> PickerFacts:
         """The picker's facts in one read: the ``roots`` of ``root_ids``, the picker columns of ``segment_ids`` and the last reply of each of ``reply_ids``."""
+        ...
+
+    def latest_outcomes(self, session_ids: Sequence[SessionId]) -> Mapping[SessionId, str]:
+        """How each session's newest settled turn reads, shaped as a preview, in one read: its finished reply (never a row that calls tools, which ``PickerFacts.last_replies`` does show), or, when a failed or safety-refused turn is newer, the notice the transcript shows for it (never its error detail). Until the session's own segment has either, its nearest compression ancestor's stands. Ids with neither are absent."""
         ...
 
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:

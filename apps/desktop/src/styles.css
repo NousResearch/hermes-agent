@@ -130,11 +130,21 @@
    every host. THAI_SANS_FALLBACK (themes/font-stacks.ts) already names it first, but a stock Linux
    has none of the faces it lists and fontconfig drew Thai in a looped TLWG face (Loma, Norasi).
    The unicode-range keeps it off Latin text and unloaded until a Thai character renders. Its licence
-   text ships as public/licenses/fonts/NotoSansThai-OFL.txt (Vite copies public/ into dist/). */
+   text ships as public/licenses/fonts/NotoSansThai-OFL.txt (Vite copies public/ into dist/).
+   Two ranges with a gap at 599, so the label weight draws at 600 (redesign/tokens/type.css). */
 @font-face {
   font-family: 'Noto Sans Thai';
   font-style: normal;
-  font-weight: 100 900;
+  font-weight: 100 598;
+  font-stretch: 62.5% 100%;
+  font-display: swap;
+  src: url('./fonts/NotoSansThai.ttf') format('truetype');
+  unicode-range: U+0E01-0E5B, U+200C-200D, U+25CC;
+}
+@font-face {
+  font-family: 'Noto Sans Thai';
+  font-style: normal;
+  font-weight: 600 900;
   font-stretch: 62.5% 100%;
   font-display: swap;
   src: url('./fonts/NotoSansThai.ttf') format('truetype');
@@ -324,6 +334,8 @@
     --z-onboarding-popover: 1310;
     --z-setup: 1400;
     --z-crash: 1500;
+    /* Whether to quit: an answer hidden by any surface above would leave the app impossible to quit. */
+    --z-app-question: 1550;
     --ui-bg-chrome: color-mix(
       in srgb,
       var(--theme-background-seed) var(--theme-mix-chrome),
@@ -1554,7 +1566,10 @@ body[data-scroll-locked] .portal-nav-header,
 body[data-scroll-locked] .portal-session-tab-cluster,
 body[data-scroll-locked] .portal-simple-panel-toggle-wrap,
 body[data-scroll-locked] .portal-overview[data-top-drag]::before,
-body[data-scroll-locked] [data-overlay-surface][data-page-surface]:not([data-in-tile]) > div > [data-glass-raised]::before,
+body[data-scroll-locked]
+  [data-overlay-surface][data-page-surface]:not([data-in-tile])
+  > div
+  > [data-glass-raised]::before,
 body[data-scroll-locked] [data-tree-group][data-zone-page][data-window-top]:not([data-zone-header])::before,
 body[data-scroll-locked] [data-contrib-shell]::before,
 body[data-scroll-locked] .portal-global-nav::before {
@@ -1652,6 +1667,29 @@ textarea,
 [data-slot='aui_system-message-root'],
 [data-selectable-text='true'],
 [data-selectable-text='true'] * {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* What a person quotes back to an agent or a teammate: the name of the thing a page is about (its
+   h1, or the last step of its trail), ids, paths and commands (code), and a detail list's values
+   (dd). Not inside a control: a drag there belongs to the control, and releasing it would press the
+   control anyway. */
+:is(h1, code, dd, .portal-page-breadcrumb-current):not(
+  :is(
+      a,
+      button,
+      label,
+      summary,
+      [role='button'],
+      [role='link'],
+      [role='option'],
+      [role='tab'],
+      [role^='menuitem'],
+      [draggable='true']
+    )
+    *
+) {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -2983,6 +3021,55 @@ button[data-slot='aui_msg-reactions'] svg {
 
 @media (prefers-reduced-motion: reduce) {
   .tool-ticker__reel {
+    transition: none;
+  }
+}
+
+/* 2-row faded trail for a live chat tool run: previous settled call softly
+   faded at the top via alpha mask (zero blur) + crisp active call below.
+   One shared row-height variable (>= 20px) ensures UserDeviceBadge (18px) and
+   target hints never clip at 90%–175% text scales and keeps scroll aligned. */
+.tool-trail {
+  --tool-trail-row-height: max(var(--conversation-line-height), 1.25rem);
+  height: calc(var(--tool-trail-row-height) * 2 + var(--tool-row-gap));
+  overflow: hidden;
+  overflow: clip;
+  isolation: isolate;
+}
+
+.tool-trail[data-tool-trail-faded] {
+  -webkit-mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.52) 0%, #000 54%, #000 100%);
+  mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.52) 0%, #000 54%, #000 100%);
+}
+
+.tool-trail__reel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--tool-row-gap);
+  transform: translateY(calc(var(--tool-trail-offset, 0) * (var(--tool-trail-row-height) + var(--tool-row-gap)) * -1));
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tool-trail__row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--tool-trail-row-height);
+  overflow: hidden;
+}
+
+.tool-trail__row > * {
+  width: 100%;
+  min-width: 0;
+}
+
+.tool-trail[data-tool-trail-instant] .tool-trail__reel,
+:root[data-renderer-animations-paused] .tool-trail__reel {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-trail__reel {
     transition: none;
   }
 }

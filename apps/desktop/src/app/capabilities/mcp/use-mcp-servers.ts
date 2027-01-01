@@ -155,7 +155,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     try {
       await signOutMcpServer(serverName, scope)
     } catch (err) {
-      notifyError(err, t.settings.gateway.signOutFailed)
+      notifyError(err, t.settings.gateway.signOutFailed, { durationMs: 0 })
 
       return
     }

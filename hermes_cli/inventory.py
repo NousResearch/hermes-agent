@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from threading import Lock, Thread, current_thread
@@ -153,7 +154,7 @@ def build_models_payload(
         probe_current_custom_provider=probe_current_custom_provider, for_picker=for_picker,
         excluded_providers=ctx.excluded_providers or [],
         non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
-        **({"incomplete_catalogs": incomplete_catalogs} if incomplete_catalogs is not None else {}),
+        **({"incomplete_catalogs": incomplete_catalogs} if incomplete_catalogs is not None else {}),  # ty: ignore[invalid-argument-type]
     )
 
     rows, local_row = inject_local_runtime_row(rows, ctx)
@@ -303,15 +304,18 @@ def build_model_options_payload(
         return on_demand_usage_payload(
             skip=lambda slug: route is not None and _row_follows_session_route(slug, route, ctx.current_provider, 1))
     refresh = bool(refresh)
-    payload = build_models_payload(
-        ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
-        picker_hints=True, canonical_order=True, pricing=True, pricing_cache_only=not refresh,
-        capabilities=True, featured=True, for_picker=True, fast_custom_probe=False,
-        refresh=refresh, probe_custom_providers=refresh, probe_current_custom_provider=not refresh,
-        non_blocking_catalogs=not refresh,
-    )
-    _apply_limits(payload["providers"])
-    _apply_usage(payload["providers"], context=ctx)
+    from hermes_cli.auth_zai_kimi import deferred_zai_probe
+    # Resolving a provider's credentials can probe its endpoint; a normal open never waits on that.
+    with nullcontext() if refresh else deferred_zai_probe():
+        payload = build_models_payload(
+            ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
+            picker_hints=True, canonical_order=True, pricing=True, pricing_cache_only=not refresh,
+            capabilities=True, featured=True, for_picker=True, fast_custom_probe=False,
+            refresh=refresh, probe_custom_providers=refresh, probe_current_custom_provider=not refresh,
+            non_blocking_catalogs=not refresh,
+        )
+        _apply_limits(payload["providers"])
+        _apply_usage(payload["providers"], context=ctx)
     if ctx.serving_fallback:
         model, provider = ctx.serving_fallback
         payload["serving_fallback"] = {"model": model, "provider": provider}
@@ -752,12 +756,14 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work. ``reasoning_efforts`` is the
-    model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then."""
+    model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then.
+    ``configured_effort`` is the user's ``agent.reasoning_overrides`` level for the model, present only then."""
     from agent.codex_service_tiers import (
         daybreak_offered, extended_context_window, persistent_offered, ultrafast_offered,
     )
     from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, normalize_provider, resolve_fast_mode_overrides
+    from hermes_constants import resolve_per_model_reasoning_effort
 
     effort_entries_for = _effort_entries_reader(metadata_config)
 
@@ -778,6 +784,9 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     _model_cfg = (metadata_config or {}).get("model")
     _app_server = isinstance(_model_cfg, dict) and str(
         _model_cfg.get("openai_runtime") or "").strip().lower() == "codex_app_server"
+
+    _agent_cfg = (metadata_config or {}).get("agent")
+    _effort_overrides = _agent_cfg.get("reasoning_overrides") if isinstance(_agent_cfg, dict) else None
 
     for row in rows:
         slug = row.get("slug") or ""
@@ -829,6 +838,11 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                     entry["reasoning"] = False
                 elif detail:
                     entry["can_disable_reasoning"] = not detail.get("mandatory")
+
+            # After the serving catalog's verdict: a route without reasoning controls has no level to show.
+            if entry["reasoning"] and (override := resolve_per_model_reasoning_effort(model, _effort_overrides)):
+                # What a chat that picks no level runs at (hermes_constants.resolve_reasoning_config).
+                entry["configured_effort"] = override["effort"] if override.get("enabled") else "none"
 
             caps[model] = entry
 
@@ -970,7 +984,11 @@ def _append_unconfigured_rows(
         if current_only and entry.slug.lower() != cur:
             continue
         if entry.slug.lower() == cur:
-            saved_model = "" if _model_requires_account_discovery(entry.slug, cur_model) else cur_model
+            from hermes_cli.model_switch_providers import _entry_base_url
+
+            named = (ctx.user_providers or {}).get(entry.slug)
+            route = ctx.current_base_url or (_entry_base_url(named) if isinstance(named, dict) else "")
+            saved_model = "" if _model_requires_account_discovery(entry.slug, cur_model, route) else cur_model
             auth_type, key_env = _provider_auth_hint(entry.slug)
             tail = (
                 "Astra requires successful account-scoped model discovery."

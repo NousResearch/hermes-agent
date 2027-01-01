@@ -8,7 +8,10 @@ import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
 import { CornerDownLeft, iconSize, Pencil, SteeringWheel } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { isSteerableEntry, type QueuedPromptEntry } from '@/store/composer-queue'
+import { isSteerableEntry, MAX_AUTO_DRAIN_ATTEMPTS, type QueuedPromptEntry } from '@/store/composer-queue'
+import { sentCardAttachments } from '@/store/pending-submissions'
+
+import { QueuedThumbs } from './queue-thumbs'
 
 interface QueuePanelProps {
   busy: boolean
@@ -19,6 +22,8 @@ interface QueuePanelProps {
    *  the queued turns behind it flow again. Absent on non-canonical hosts. */
   onDiscardLost?: (id: string) => void
   onEdit: (entry: QueuedPromptEntry) => void
+  /** The chat's machine has no connection: entries this app holds wait for it. */
+  offline?: boolean
   /** Lift a park (explicit Stop/Esc halt) and let the queue flow again. */
   onResume: () => void
   onSendNow: (id: string) => void
@@ -27,28 +32,79 @@ interface QueuePanelProps {
   onSteerNow?: (id: string) => void
   /** True after an explicit halt: entries wait until resumed / sent / edited. */
   parked: boolean
+  /** The chat this queue belongs to: a sent picture is read from that chat's machine. */
+  sessionKey?: string
 }
 
-const entryPreview = (entry: QueuedPromptEntry, c: Translations['composer']) =>
+const entryPreview = (entry: QueuedPromptEntry, attachmentsCount: number, c: Translations['composer']) =>
   entry.displayKind === 'hidden'
     ? c.hiddenQueued
-    : (entry.displayText ?? entry.text).trim() || (entry.attachments.length > 0 ? c.attachmentOnly : c.emptyTurn)
+    : (entry.displayText ?? entry.text).trim() || (attachmentsCount > 0 ? c.attachmentOnly : c.emptyTurn)
+
+/** The files a card shows: its own, still on this computer, or the ones already sent to the chat's machine. */
+const cardFiles = (entry: QueuedPromptEntry, sessionKey?: string) =>
+  entry.attachments.length > 0
+    ? { attachments: entry.attachments }
+    : { attachments: sentCardAttachments(entry), sentTo: sessionKey }
 
 /** A preview long enough (or multiline enough) that two lines may still hide
  *  part of it — the entry gets an in-place expand/collapse toggle (#45664). */
 const shouldOfferExpandedPreview = (preview: string) => preview.length > 140 || preview.includes('\n')
 
+/** Why a message this app holds will not go by itself. */
+const heldReason = (entry: QueuedPromptEntry, offline: boolean, c: Translations['composer']): null | string => {
+  if (entry.deliveryUnknown) {
+    return c.queueUnconfirmedNote
+  }
+
+  return !offline && (entry.drainFailures ?? 0) >= MAX_AUTO_DRAIN_ATTEMPTS ? c.queueNotSentNote : null
+}
+
+interface RowNotesProps {
+  entry: QueuedPromptEntry
+  files: ReturnType<typeof cardFiles>
+  isEditing: boolean
+  note: null | string
+}
+
+function RowNotes({ entry, files, isEditing, note }: RowNotesProps) {
+  const c = useI18n().t.composer
+  const lost = entry.serverStatus === 'unknown'
+  const count = files.attachments.length
+
+  if (!(entry.automatic || count > 0 || isEditing || lost || note)) {
+    return null
+  }
+
+  return (
+    <div className="mt-0.5 flex items-center gap-1.5 text-[0.64rem] text-muted-foreground/75">
+      {entry.automatic && <span>{c.queueAutomaticNote}</span>}
+      {lost && <span data-slot="queue-lost-note">{c.queueLostNote}</span>}
+      {note && <span data-slot="queue-held-note">{note}</span>}
+      <QueuedThumbs {...files} />
+      {count > 0 && <span>{c.attachments(count)}</span>}
+      {isEditing && (
+        <span className="text-[color-mix(in_srgb,var(--dt-composer-ring)_78%,var(--muted-foreground))]">
+          {c.editingInComposer}
+        </span>
+      )}
+    </div>
+  )
+}
+
 export function QueuePanel({
   busy,
   editingId,
   entries,
+  offline = false,
   onDelete,
   onDiscardLost,
   onEdit,
   onResume,
   onSendNow,
   onSteerNow,
-  parked
+  parked,
+  sessionKey
 }: QueuePanelProps) {
   const { t } = useI18n()
   const c = t.composer
@@ -74,7 +130,7 @@ export function QueuePanel({
 
   const renderRow = (entry: QueuedPromptEntry) => {
     const isEditing = editingId === entry.id
-    const attachmentsCount = entry.attachments.length
+    const files = cardFiles(entry, sessionKey)
     const [icon, tone] = entry.automatic ? ['robot', 'text-muted-foreground/75'] : ['comment', 'text-foreground/92']
 
     // Steer only surfaces where it can actually deliver: a live turn to
@@ -88,7 +144,9 @@ export function QueuePanel({
     // The owner died mid-turn and recovered this row as `unknown`: the
     // FIFO behind it is paused until someone acknowledges the loss.
     const lost = entry.serverStatus === 'unknown'
-    const preview = entryPreview(entry, c)
+
+    const heldNote = heldReason(entry, offline, c)
+    const preview = entryPreview(entry, files.attachments.length, c)
     const canExpand = shouldOfferExpandedPreview(preview)
     const isExpanded = expandedIds.has(entry.id)
 
@@ -137,7 +195,7 @@ export function QueuePanel({
             })}
           </>
         }
-        trailingVisible={isEditing || lost}
+        trailingVisible={isEditing || lost || heldNote !== null}
       >
         <div className="min-w-0 flex-1">
           <p
@@ -149,18 +207,7 @@ export function QueuePanel({
           >
             {preview}
           </p>
-          {(entry.automatic || attachmentsCount > 0 || isEditing || lost) && (
-            <div className="mt-0.5 flex items-center gap-1.5 text-[0.64rem] text-muted-foreground/75">
-              {entry.automatic && <span>{c.queueAutomaticNote}</span>}
-              {lost && <span data-slot="queue-lost-note">{c.queueLostNote}</span>}
-              {attachmentsCount > 0 && <span>{c.attachments(attachmentsCount)}</span>}
-              {isEditing && (
-                <span className="text-[color-mix(in_srgb,var(--dt-composer-ring)_78%,var(--muted-foreground))]">
-                  {c.editingInComposer}
-                </span>
-              )}
-            </div>
-          )}
+          <RowNotes entry={entry} files={files} isEditing={isEditing} note={heldNote} />
         </div>
       </StatusRow>
     )
@@ -169,9 +216,18 @@ export function QueuePanel({
   // A lost (`unknown`) turn pauses the FIFO until someone acknowledges it: its card and Discard
   // must be on screen without expanding the section, and the header names the pause (#134889 NF2).
   const lostEntries = entries.filter(entry => entry.serverStatus === 'unknown')
+  // So must a message that will not go by itself.
+  const heldEntries = entries.filter(entry => entry.serverStatus === 'unknown' || entry.deliveryUnknown)
   const paused = parked || lostEntries.length > 0
   const automaticCount = entries.filter(entry => entry.automatic).length
-  const label = paused ? c.queuedPaused(entries.length) : c.queued(entries.length)
+  // Rows the gateway holds run there without this app; only the ones held here wait for the connection.
+  const waiting = offline && entries.some(entry => !entry.serverStatus && !entry.deliveryUnknown)
+
+  const label = paused
+    ? c.queuedPaused(entries.length)
+    : waiting
+      ? c.queuedOffline(entries.length)
+      : c.queued(entries.length)
 
   return (
     <StatusSection
@@ -192,7 +248,7 @@ export function QueuePanel({
       }
       icon={<Codicon className="text-muted-foreground/70" name={paused ? 'debug-pause' : 'layers'} size="0.8rem" />}
       label={automaticCount > 0 ? `${label} · ${c.queuedAutomatic(automaticCount)}` : label}
-      preview={lostEntries.length > 0 ? lostEntries.map(renderRow) : undefined}
+      preview={heldEntries.length > 0 ? heldEntries.map(renderRow) : undefined}
     >
       {entries.map(renderRow)}
     </StatusSection>

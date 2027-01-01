@@ -127,6 +127,20 @@ describe('Pinned ↔ Agents divider', () => {
     expect(saved()).toBe(PINNED_PX + 40)
   })
 
+  it('holds the edge where it is at the press, while the rules for a hand-sized Pinned take over', () => {
+    renderColumn()
+    press(100)
+
+    // The stock split may hold Pinned under its cap; without its height held, the edge jumps down.
+    expect(section().hasAttribute('data-resizing')).toBe(true)
+    expect(section().style.maxHeight).toBe(`${PINNED_PX}px`)
+
+    // Pressed and let go without moving: nothing is sized by hand.
+    release()
+    expect(section().style.maxHeight).toBe('')
+    expect(saved()).toBeNull()
+  })
+
   it('stops where Agents reaches its CSS floor, and the edge turns back at once', () => {
     renderColumn()
     press(100)

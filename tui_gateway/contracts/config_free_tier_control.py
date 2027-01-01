@@ -43,9 +43,12 @@ class ConfigGetResult(Result):
     """Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,
     ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,
     ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.
-    ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``)."""
+    ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).
+    ``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when a write
+    here would be refused (an administrator pin, or a package-managed install)."""
 
     value: str | bool | None = None
+    managed: bool | None = None
     display: str | None = None
     tool_progress: str | None = None
     model: str | None = None
@@ -144,6 +147,10 @@ class SetupRuntimeCheckResult(Result):
     error: str | None = None
     #: ``local_runtime_unavailable``: the selected model is the managed local server and it is down.
     error_code: str | None = None
+    #: On failure: another provider this profile holds a key or login for, so a client can offer a
+    #: model switch instead of first-time setup. Absent when there is none or one provider was named.
+    other_provider: str | None = None
+    other_provider_label: str | None = None
     free_tier_route: bool | None = None
     profile: str | None = None
 
@@ -606,6 +613,9 @@ class ModelCapabilities(Result):
     # The model's explicitly declared effort levels (config ``reasoning_efforts`` or the managed
     # catalog, ``agent.reasoning_effort.explicit_route_efforts``); absent = the full ladder.
     reasoning_efforts: list[str] | None = None
+    # The level ``agent.reasoning_overrides`` sets for the model (``none`` = thinking off); absent = the
+    # profile's ``agent.reasoning_effort`` applies.
+    configured_effort: str | None = None
 
 
 class ProviderLimit(Result):
@@ -733,6 +743,8 @@ class ModelOptionProvider(OpenModel):
     usage_basis: str | None = None
     usage_basis_name: str | None = None
     usage_free_models: list[str] | None = None
+    # A server of the user's own (custom endpoint, LM Studio) that was just asked for its models and could not be reached.
+    unreachable: bool | None = None
     limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
     # Listed model -> the text a client confirms before it stores that model for a NEW chat (a data-training

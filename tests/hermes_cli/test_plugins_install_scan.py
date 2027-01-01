@@ -249,8 +249,11 @@ class TestMaliciousPlugin:
         else:
             (plugin / "loop").symlink_to("loop")
         result = scan_plugin(plugin)
-        assert any(f.pattern_id == "broken_symlink" for f in result.findings)
-        assert result.verdict != "dangerous"
+        broken = [f for f in result.findings if f.pattern_id == "broken_symlink"]
+        assert broken and broken[0].severity == "medium"
+        # medium findings are informational (`_determine_verdict`): only critical → dangerous,
+        # high → caution; pin the exact verdict so a new high finding cannot slip in silently.
+        assert result.verdict == "safe"
 
 
 class TestLegitimatePluginPayload:

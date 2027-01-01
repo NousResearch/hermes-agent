@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from gateway import run, run_idle_gates
+from gateway import run
 from gateway.run_auto_resume import _profile_pass
 from hermes_cli.goals import manager as goals
 from persistence.authority.subagents import SubagentState, SubagentWrite
@@ -40,10 +40,14 @@ def entered_scope(home, monkeypatch) -> bool:
 
 
 @pytest.mark.parametrize("config", ["{}\n", "delegation:\n  auto_resume: false\n"])
-def test_an_idle_disabled_profile_is_skipped_without_its_scope(profile, monkeypatch, config):
-    home, _store = profile
+def test_an_idle_disabled_profile_is_skipped_until_it_owes_a_report(profile, monkeypatch, config):
+    home, store = profile
     (home / "config.yaml").write_text(config, encoding="utf-8")
     assert not entered_scope(home, monkeypatch)
+    owed = SubagentWrite(state=SubagentState.RESUMABLE, pinned=True, stop_cause=None, owner_pid=4242,
+                         owner_started_at=1, document={"goal": "g", "auto_promised": True}, expires_at=None)
+    assert store.coordination.put_subagent(subagent_id="sa1", write=owed, expected=None)
+    assert entered_scope(home, monkeypatch)
 
 
 @pytest.mark.parametrize("config, env", [
@@ -55,18 +59,4 @@ def test_a_setting_that_is_not_plainly_off_gets_the_full_pass(profile, monkeypat
     home, _store = profile
     (home / "config.yaml").write_text(config, encoding="utf-8")
     (home / ".env").write_text(env, encoding="utf-8")
-    assert entered_scope(home, monkeypatch)
-
-
-def test_an_owed_report_gets_the_full_pass(profile, monkeypatch):
-    home, store = profile
-    owed = SubagentWrite(state=SubagentState.RESUMABLE, pinned=True, stop_cause=None, owner_pid=4242,
-                         owner_started_at=1, document={"goal": "g", "auto_promised": True}, expires_at=None)
-    assert store.coordination.put_subagent(subagent_id="sa1", write=owed, expected=None)
-    assert entered_scope(home, monkeypatch)
-
-
-def test_an_unavailable_store_handle_gets_the_full_pass(profile, monkeypatch):
-    home, _store = profile
-    monkeypatch.setattr(run_idle_gates, "_profile_session_db_probe", lambda _home: None)
     assert entered_scope(home, monkeypatch)

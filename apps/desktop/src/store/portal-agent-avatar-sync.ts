@@ -203,7 +203,11 @@ interface BackgroundRead {
   photoClock: number
   failed: boolean
   onFailure: () => void
+  heldColors: Array<() => void>
+  joined: boolean
 }
+
+const backgroundReads = new Map<string, BackgroundRead>()
 
 function startBackgroundRead(): BackgroundRead {
   const read: BackgroundRead = {
@@ -213,10 +217,57 @@ function startBackgroundRead(): BackgroundRead {
     failed: false,
     onFailure: () => {
       read.failed = true
-    }
+    },
+    heldColors: [],
+    joined: false
   }
 
   return read
+}
+
+function joinBackgroundRead(read: BackgroundRead | undefined): void {
+  if (read) {
+    read.joined = true
+    read.heldColors.splice(0).forEach(write => write())
+  }
+}
+
+// Profile colors are shared across browsers, so a background read writes them only once a foreground caller joins.
+function writeProfileColor(
+  profile: string,
+  connectionId: null | string,
+  color: null | string,
+  startEpoch: number,
+  initial?: BackgroundRead
+): void {
+  if (connectionId && connectionId !== 'local') {
+    return
+  }
+
+  if (!initial) {
+    setProfileColor(profile, color)
+
+    return
+  }
+
+  const key = portalAgentAvatarKey(profile, connectionId)
+  const before = initial.avatars[key]?.color
+  const write = () => {
+    const current = $portalAgentAvatars.get()[key]?.color
+
+    if (
+      (appearanceWriteEpoch.get(key) ?? 0) === startEpoch &&
+      (current === before || current === (color ?? undefined))
+    ) {
+      setProfileColor(profile, color)
+    }
+  }
+
+  initial.heldColors.push(write)
+
+  if (initial.joined) {
+    joinBackgroundRead(initial)
+  }
 }
 
 // Bot Mode bypasses the settings write epoch, so drop each field edited while the read was in flight.
@@ -268,11 +319,7 @@ async function applyServerRowToLocal(
   if ('color' in meta) {
     const nextColor = typeof meta.color === 'string' && meta.color.trim() ? meta.color.trim() : null
     patch.color = nextColor
-
-    // Profile colors are shared across browsers, so only the foreground sync writes them.
-    if (!initial && (!connectionId || connectionId === 'local')) {
-      setProfileColor(profile, nextColor)
-    }
+    writeProfileColor(profile, connectionId, nextColor, startEpoch, initial)
   }
 
   const orb = parseOrbShape(typeof meta.shape === 'string' ? meta.shape : null)
@@ -333,6 +380,10 @@ export function syncAllProfileAvatarsFromGateway(options?: {
   const existing = allAvatarsSyncInFlight.get(flightKey)
 
   if (existing) {
+    if (!options?.background) {
+      joinBackgroundRead(backgroundReads.get(flightKey))
+    }
+
     return existing
   }
 
@@ -341,13 +392,18 @@ export function syncAllProfileAvatarsFromGateway(options?: {
     profile: options?.profile?.trim() || 'default'
   }
 
+  const initial = options?.background ? startBackgroundRead() : undefined
+
+  if (initial) {
+    backgroundReads.set(flightKey, initial)
+  }
+
   const flight = (async () => {
     let result: ProfilesListResult
 
     // Snapshot before the read: a profile edited while this list is in flight
     // must not be overwritten by the row that read started with (#167888).
     const startEpochs = new Map(appearanceWriteEpoch)
-    const initial = options?.background ? startBackgroundRead() : undefined
 
     try {
       result = await requestOnOwner<ProfilesListResult>(owner, 'profiles.list', {
@@ -383,6 +439,7 @@ export function syncAllProfileAvatarsFromGateway(options?: {
   })().finally(() => {
     if (allAvatarsSyncInFlight.get(flightKey) === flight) {
       allAvatarsSyncInFlight.delete(flightKey)
+      backgroundReads.delete(flightKey)
     }
   })
 

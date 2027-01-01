@@ -1,0 +1,34 @@
+name: agent-parking
+repo: https://github.com/hi4c0ck/agent-parking
+sha: 5bac22d983e163026d60cc43ed17d4e30aac9bb9
+description: >-
+  Visual Hermes Desktop control panel for profile served/parked state, last activity,
+  adapter and cron visibility, verified park/wake controls, bulk idle parking and an
+  optional 8-bit Drive mode.
+  Disclosure — Local-only: reads the Hermes SDK profile roster, profile configuration
+  and gateway state, read-only session databases, cron metadata and avatar assets via
+  the supported profiles.get_asset RPC; may inspect local gateway process identity
+  and memory; writes fleet-control.json and audit.jsonl under the Agent Parking plugin
+  data directory; explicit park/wake requests invoke the local Hermes CLI with a
+  target-scoped HERMES_HOME, fixed arguments, shell=False and a 45-second timeout;
+  cron previews expose only the first line of prompts or scripts, truncated to 60
+  characters; no third-party network calls, telemetry or stored credentials; parking
+  a multiplexed profile unserves its adapters and suppresses future cron dispatch,
+  while already-dispatched work may continue. A standalone profile's own gateway
+  process is stopped when parked.
+maintainer: hi4c0ck
+title: Agent Parking
+tier: community
+category: desktop
+version: "0.3.0"
+requires_hermes: ">=1.1.2"
+image: https://raw.githubusercontent.com/hi4c0ck/agent-parking/5bac22d983e163026d60cc43ed17d4e30aac9bb9/docs/media/catalogue-banner.jpg
+screenshots:
+  - https://raw.githubusercontent.com/hi4c0ck/agent-parking/5bac22d983e163026d60cc43ed17d4e30aac9bb9/docs/media/parking-lot-overview.jpg
+  - https://raw.githubusercontent.com/hi4c0ck/agent-parking/5bac22d983e163026d60cc43ed17d4e30aac9bb9/docs/media/profile-bays-detail.jpg
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

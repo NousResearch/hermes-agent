@@ -12,6 +12,9 @@ _PASSTHROUGH_PARAMS = (
     "enabled_toolsets", "disabled_toolsets",
     # Model response configuration (None = provider/model default)
     "max_tokens", "reasoning_config", "service_tier",
+    # Where the route's key came from (``resolve_runtime_provider``'s ``source``): "explicit" is a key
+    # supplied for this launch, which resolution sends without attaching a pool (#180741).
+    "credential_source",
     "side_agent", "memory_agent_context",
 )
 # Gateway identity params stored as ``agent._<name>``. gateway_session_key is the stable

@@ -1184,7 +1184,8 @@ def _commit_tool_result(
         except Exception as callback_error:
             logging.debug("Tool result metadata callback error: %s", callback_error)
     stamp_data_use(tool_message, sorted(facts.data_use))
-    if not blocked and effect_disposition is None:  # a call that ran to its end; any other result is synthetic
+    # A call that ran to its end; any other result is synthetic. ``video_read`` ships as a typed object, not as text.
+    if not blocked and effect_disposition is None and function_name != "video_read":
         tool_message[WALL_TIME_KEY] = max(round(tool_duration * 1000), 0)
     if land is None:
         messages.append(tag_turn_row(tool_message))

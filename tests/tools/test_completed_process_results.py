@@ -128,7 +128,9 @@ def test_headless_terminal_result_survives_cli_exit(tmp_path, request):
                     key = json.dumps(m, sort_keys=True)
                     if key not in seen_tool:
                         seen_tool.add(key)
-                        observed.append(json.loads(m["content"]))
+                        timing, _, receipt = m["content"].partition("\n")
+                        assert timing.startswith("Wall time: ")
+                        observed.append(json.loads(receipt))
             response = {
                 "id": "chatcmpl-local", "object": "chat.completion", "created": 1,
                 "model": "test-model", "choices": [{

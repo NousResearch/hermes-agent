@@ -12,12 +12,13 @@ from agent.message_metadata import append_message
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.tool_dispatch_helpers import make_tool_result_message
 from agent.tool_executor import _ToolCallRef, _commit_tool_result
+from agent.transports.video_read import VIDEO_READ_TOOL
 from agent.turn_context import build_api_messages
 from tools.results import BudgetConfig
 
 
-def _commit(agent, messages, result, *, blocked, duration):
-    ref = _ToolCallRef("terminal", {"command": "ls"}, "task-1", f"call-{len(messages)}", [])
+def _commit(agent, messages, result, *, blocked, duration, name="terminal"):
+    ref = _ToolCallRef(name, {"command": "ls"}, "task-1", f"call-{len(messages)}", [])
     return _commit_tool_result(
         agent, messages, ref, result, budget=BudgetConfig(), tool_duration=duration,
         is_error=False, blocked=blocked, effect_disposition="none" if blocked else None, observed=True,
@@ -41,6 +42,9 @@ def test_executor_records_duration_ms_but_not_for_blocked_calls():
     assert real["display_metadata"] == {"inline_diff": "x"}  # display sidecar untouched
 
     _commit(agent, messages, '{"error": "blocked by policy"}', blocked=True, duration=0.5)
+    assert "duration_ms" not in messages[-1]
+    # The Responses adapter parses this result into a typed item, so no text line may precede it.
+    _commit(agent, messages, '{"duration_seconds": 12.0}', blocked=False, duration=0.5, name=VIDEO_READ_TOOL)
     assert "duration_ms" not in messages[-1]
 
 

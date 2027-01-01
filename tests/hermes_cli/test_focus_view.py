@@ -305,6 +305,8 @@ class TestModelFacingMessagesUnchanged:
             # Focus OFF == the default noisy display mode.
             focus_off = _run_fake_turn("all", dispatch_mode)
 
+        for message in [*focus_on, *focus_off]:
+            message.pop("duration_ms", None)  # each run's own measured time
         assert focus_on == focus_off, (
             "focus view altered the model-facing messages — display-only "
             "invariant violated (prompt cache would break)"

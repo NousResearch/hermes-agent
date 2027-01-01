@@ -438,10 +438,6 @@ load_config = functools.partial(_config_from_loader, "load_config")
 load_config_readonly = functools.partial(_config_from_loader, "load_config_readonly")  # no copy
 
 
-def _eager_tool_names() -> frozenset[str]:
-    return load_config_readonly().eager_tools
-
-
 def _core_tool_names() -> frozenset[str]:
     """Names that never defer by default."""
     return frozenset(_HERMES_CORE_TOOLS)
@@ -459,14 +455,12 @@ _DEFAULT_DEFERRED_TOOLS: frozenset[str] = frozenset(DEFAULT_CONFIG["tools"]["too
 def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None) -> bool:
     """True if a tool is *eligible* for deferral: named in ``defer_tools`` (curated set or
     user override), OR an MCP tool, OR neither core nor a session-gated GUI surface (i.e. a
-    plugin tool). Bridge names never defer; neither does a tool pinned eager by name or by its
-    whole toolset (``tools.tool_search.eager`` / ``mcp_servers.<name>.defer: false``)."""
+    plugin tool). Bridge names never defer. A tool pinned eager stays eligible: pins shape the
+    tool list a chat starts with (``classify_tools``), and a chat opened before the pin reaches it
+    only through the bridge."""
     if name in BRIDGE_TOOL_NAMES:
         return False
     toolset = _registry_toolset(name)  # None (unregistered/malformed) never defers
-    eager = _eager_tool_names()
-    if name in eager or (toolset is not None and toolset in eager):
-        return False
     if defer_tools is not None and name in defer_tools:
         return True
     if name in _core_tool_names():
@@ -488,14 +482,15 @@ def session_tool_names(tool_defs: Iterable[dict[str, Any]]) -> frozenset[str]:
 
 
 def classify_tools(tool_defs: list[dict[str, Any]], defer_tools: Optional[frozenset] = None,
-                   ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                   eager: frozenset[str] = frozenset()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Split a tool-defs list into (visible, deferrable); bridge tools are dropped (re-added
-    after classification)."""
+    after classification). ``eager`` tool names and toolsets stay visible."""
     visible: list[dict[str, Any]] = []
     deferrable: list[dict[str, Any]] = []
     for td, name in zip(tool_defs, _tool_def_names(tool_defs)):
         if name not in BRIDGE_TOOL_NAMES:
-            (deferrable if is_deferrable_tool_name(name, defer_tools) else visible).append(td)
+            pinned = bool(eager) and (name in eager or _registry_toolset(name) in eager)
+            (deferrable if not pinned and is_deferrable_tool_name(name, defer_tools) else visible).append(td)
     return visible, deferrable
 
 
@@ -661,7 +656,7 @@ def assemble_tool_defs(tool_defs: list[dict[str, Any]], *, context_length: Optio
     config = config or load_config()
     incoming = [td for td, name in zip(tool_defs, _tool_def_names(tool_defs))
                 if name not in BRIDGE_TOOL_NAMES]
-    visible, deferrable = classify_tools(incoming, config.effective_defer_tools)
+    visible, deferrable = classify_tools(incoming, config.effective_defer_tools, config.eager_tools)
     connections_granted = connections_in_scope(incoming)
     if not deferrable:
         if should_activate(config, 0, context_length, connections_granted=connections_granted):

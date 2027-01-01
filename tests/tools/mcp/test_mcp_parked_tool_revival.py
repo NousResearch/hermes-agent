@@ -360,8 +360,7 @@ def test_parked_tool_explicitly_in_defer_tools_is_not_rejected_early_as_out_of_s
 
         orig_cfg = deferral_mod.load_config_readonly()
         patched_cfg = SimpleNamespace(
-            effective_defer_tools=orig_cfg.effective_defer_tools | {"mcp__defer_parked__read_item"},
-            eager_tools=orig_cfg.eager_tools,
+            effective_defer_tools=orig_cfg.effective_defer_tools | {"mcp__defer_parked__read_item"}
         )
         monkeypatch.setattr(deferral_mod, "load_config_readonly", lambda: patched_cfg)
 

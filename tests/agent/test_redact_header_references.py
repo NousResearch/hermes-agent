@@ -20,6 +20,8 @@ _REFERENCES = "\n".join((
     'curl -H "Authorization: Bearer $(gh auth token)" https://api.example.com',
     "x-api-key: $(vault kv get -field=token secret/svc)",
     'req.Header.Set("Authorization: Bearer %s", tok)',
+    r'Authorization: Bearer {session.value}\r\nContent-Length: 0',
+    r'Authorization: Bearer {session.value}\r\n1_X.Trace: ok',
     r'rf"((?:Proxy-)?Authorization:\s*)([^\s\"\']+)"',
 ))
 
@@ -37,6 +39,9 @@ def test_reference_header_values_survive_terminal_and_file_reads():
 
 def test_literal_and_composite_header_values_stay_masked():
     literal = "opaqueLiteral0123456789abcdef"
+    suffix = r"\r\nContent-Type: text/plain"
+    masked = redact_sensitive_text(f"Proxy-Authorization: Bearer {literal}{suffix}", force=True)
+    assert literal[:20] not in masked and masked.endswith(suffix)
     for text in (
         f"Authorization: Bearer {literal}",
         f"Authorization: `Bearer {literal}`",

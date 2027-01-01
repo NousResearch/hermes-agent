@@ -90,7 +90,9 @@ def _reference_at(text: str, pos: int) -> bool:
 # regex whitespace class right after the colon is this pattern's own source, not a header.
 _AUTH_SCHEME_WORD = r"(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)(?=[`)\],.;:!?]*(?:[\s\"']|$))"
 _AUTH_HEADER_RE = re.compile(
-    rf"((?:Proxy-)?Authorization:\s*)(?!\\s[*+?])(`?[A-Za-z][\w.+-]*\s+)?(?!{_AUTH_SCHEME_WORD})([^\s\"']+)",
+    rf"((?:Proxy-)?Authorization:\s*)(?!\\s[*+?])(`?[A-Za-z][\w.+-]*\s+)?(?!{_AUTH_SCHEME_WORD})"
+    # In source strings, stop at a literal \r\n before the next header, not at arbitrary backslashes.
+    r"((?:[^\s\"'\\]++|\\(?!(?-i:r\\n[!#$%&'*+\-.^_`|~0-9A-Za-z]++:[ \t])))++)",
     re.IGNORECASE)
 
 # Gate for _AUTH_HEADER_RE: the header-name substring in ANY casing. A mixed-case

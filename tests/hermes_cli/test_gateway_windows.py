@@ -3,11 +3,11 @@
 import logging
 import os
 import subprocess
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from defusedxml import ElementTree as SafeET
 
 from hermes_cli import gateway
 from hermes_cli import gateway_windows
@@ -749,7 +749,7 @@ def test_install_scheduled_task_registers_normal_priority_and_interactive_princi
     assert "<RunLevel>LeastPrivilege</RunLevel>" in xml_seen["text"]
     # Task Scheduler priority 4 keeps CPU, I/O and memory priorities normal;
     # 5/6 lower memory priority, while 7 also lowers CPU and I/O priority.
-    task = ET.fromstring(xml_seen["text"])
+    task = SafeET.fromstring(xml_seen["text"])
     assert task.findtext("{*}Settings/{*}Priority") == "4"
 
 
@@ -804,7 +804,7 @@ def test_reconcile_scheduled_task_restores_normal_resource_priority(monkeypatch,
     """Existing background tasks, including an omitted Priority (Windows defaults to 7),
     reach normal CPU/I/O/memory priority through the same refresh used by start/update."""
     script_path = tmp_path / "gateway.cmd"
-    task = ET.fromstring(gateway_windows._build_scheduled_task_xml(
+    task = SafeET.fromstring(gateway_windows._build_scheduled_task_xml(
         "Hermes_Gateway", script_path.with_suffix(".vbs"), r"PC\me"))
     settings = task.find("{*}Settings")
     priority = settings.find("{*}Priority")
@@ -812,7 +812,7 @@ def test_reconcile_scheduled_task_restores_normal_resource_priority(monkeypatch,
         settings.remove(priority)
     else:
         priority.text = registered_priority
-    registered = {"xml": ET.tostring(task, encoding="unicode")}
+    registered = {"xml": SafeET.tostring(task, encoding="unicode")}
     calls = []
 
     def fake_schtasks(args):
@@ -830,7 +830,7 @@ def test_reconcile_scheduled_task_restores_normal_resource_priority(monkeypatch,
 
     assert gateway_windows.reconcile_scheduled_task("Hermes_Gateway") is True
     assert [call[0] for call in calls if call[0] in ("/Delete", "/Create")] == ["/Delete", "/Create"]
-    assert ET.fromstring(registered["xml"]).findtext("{*}Settings/{*}Priority") == "4"
+    assert SafeET.fromstring(registered["xml"]).findtext("{*}Settings/{*}Priority") == "4"
 
     calls.clear()
     assert gateway_windows.reconcile_scheduled_task("Hermes_Gateway") is False

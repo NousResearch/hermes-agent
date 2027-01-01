@@ -683,9 +683,10 @@ def _offer_reasoning_after_pick(model_before: str, saves_before: int) -> None:
 
 def _prompt_main_reasoning_effort(model: str, provider: str) -> None:
     """The effort step every ``hermes model`` flow shares: after a main-model pick, offer the
-    model's supported levels (a profile may declare a per-model set via ``setup_reasoning_efforts``;
-    everything else gets the full ladder) and persist ``agent.reasoning_effort``. Skipped when the catalog says the route has
-    no reasoning control; "Skip" leaves the current value alone."""
+    model's supported levels (an explicit per-model ``reasoning_efforts`` list, a profile's
+    ``setup_reasoning_efforts``, or the full ladder) and persist ``agent.reasoning_effort``.
+    Skipped when the catalog says the route has no reasoning control; "Skip" leaves the current
+    value alone."""
     from hermes_cli.config import load_config, save_config
     from hermes_cli.setup import _current_reasoning_effort, _set_reasoning_effort
     efforts = _main_model_reasoning_efforts(model, provider)
@@ -702,7 +703,12 @@ def _prompt_main_reasoning_effort(model: str, provider: str) -> None:
 
 def _main_model_reasoning_efforts(model: str, provider: str) -> Optional[list[str]]:
     """Levels to offer for *model* on *provider*: None when the route has no reasoning control."""
+    from agent.reasoning_effort import explicit_route_efforts
+    from hermes_cli.reasoning_persistent import filter_persistent
     from hermes_constants import VALID_REASONING_EFFORTS
+    if explicit := explicit_route_efforts(provider, model):
+        levels = (lv for lv in VALID_REASONING_EFFORTS if lv in explicit)
+        return list(filter_persistent(levels, provider, model)) or None
     slug = (provider or "").strip().lower()
     from providers import get_provider_profile
     profile = get_provider_profile(slug) if slug else None
@@ -716,7 +722,6 @@ def _main_model_reasoning_efforts(model: str, provider: str) -> Optional[list[st
         meta = None
     if meta is not None and meta.supports_reasoning is False:
         return None
-    from hermes_cli.reasoning_persistent import filter_persistent
     return list(filter_persistent(VALID_REASONING_EFFORTS, provider, model))
 
 

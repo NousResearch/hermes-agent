@@ -126,18 +126,31 @@ describe('ResponseLoadingIndicator timer', () => {
     $turnStartedAt.set(Date.now())
 
     const { container } = renderIndicator()
-    expect(screen.getByText('Waiting for Opus 4.6')).toBeTruthy()
+    expect(screen.getByText('Processing request · Opus 4.6')).toBeTruthy()
     expect(container.querySelector('[data-slot="aui_wait-glyph"]')).not.toBeNull()
     expect(container.querySelector('.dither')).toBeNull()
 
     void act(() => vi.advanceTimersByTime(10_000))
-    expect(screen.getByText('Waiting for Opus 4.6')).toBeTruthy()
+    expect(screen.getByText('Processing request · Opus 4.6')).toBeTruthy()
 
     void act(() => vi.advanceTimersByTime(35_000))
-    expect(screen.getByText('Waiting for Opus 4.6 · taking longer than usual')).toBeTruthy()
+    expect(screen.getByText('Still processing · Opus 4.6')).toBeTruthy()
     expect(container.querySelector('[data-slot="aui_response-loading"]')?.getAttribute('data-prolonged')).toBe('true')
     $currentModel.set('')
     $shellChoice.set(null)
+  })
+
+  it('keeps the wait truthful across the 45-second boundary when the model name is unknown', () => {
+    $activeSessionId.set('session-a')
+    $currentModel.set('')
+    $turnStartedAt.set(Date.now())
+    renderIndicator()
+
+    void act(() => vi.advanceTimersByTime(44_000))
+    expect(screen.getByRole('status', { name: 'Processing request' })).toBeTruthy()
+
+    void act(() => vi.advanceTimersByTime(1_000))
+    expect(screen.getByRole('status', { name: 'Still processing' }).getAttribute('data-prolonged')).toBe('true')
   })
 
   it('says Thinking once the model opens a thinking block, before any of its text exists', () => {
@@ -147,10 +160,10 @@ describe('ResponseLoadingIndicator timer', () => {
     renderIndicator()
 
     void act(() => vi.advanceTimersByTime(11_000))
-    expect(screen.getByRole('status', { name: 'Waiting for Opus 4.6' })).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Processing request · Opus 4.6' })).toBeTruthy()
 
     act(() => setSessionModelThinking('session-b', true))
-    expect(screen.getByRole('status', { name: 'Waiting for Opus 4.6' })).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Processing request · Opus 4.6' })).toBeTruthy()
 
     act(() => setSessionModelThinking('session-a', true))
     expect(screen.getByRole('status', { name: 'Thinking' })).toBeTruthy()
@@ -168,10 +181,10 @@ describe('ResponseLoadingIndicator timer', () => {
     expect(screen.queryByRole('status')).toBeNull()
 
     act(() => clearAllPrompts('session-a'))
-    expect(screen.getByRole('status', { name: 'Waiting for Opus 4.6' }).textContent).toContain('0s')
+    expect(screen.getByRole('status', { name: 'Processing request · Opus 4.6' }).textContent).toContain('0s')
 
     void act(() => vi.advanceTimersByTime(10_000))
-    expect(screen.getByRole('status', { name: 'Waiting for Opus 4.6' })).toBeTruthy()
+    expect(screen.getByRole('status', { name: 'Processing request · Opus 4.6' })).toBeTruthy()
   })
 
   it.each([
@@ -189,7 +202,7 @@ describe('ResponseLoadingIndicator timer', () => {
     void act(() => setApprovalRequest({ ...card, sessionId: 'session-a' } as ApprovalRequest))
     void act(() => vi.advanceTimersByTime(12_000))
     act(() => clearAllPrompts('session-a'))
-    expect(screen.getByRole('status', { name: 'Waiting for Opus 4.6' }).textContent).toContain('12s')
+    expect(screen.getByRole('status', { name: 'Processing request · Opus 4.6' }).textContent).toContain('12s')
   })
 
   it('starts hidden-thinking copy from when thinking began, not earlier TTFT wait', () => {

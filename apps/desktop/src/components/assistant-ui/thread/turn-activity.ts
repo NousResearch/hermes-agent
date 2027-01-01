@@ -140,7 +140,7 @@ export function toolsAbove(messages: readonly ActivityMessage[]): 'running' | nu
 
 /** Seconds before hidden thinking or post-tool pause shifts to a sustained-wait message. */
 export const SUSTAINED_WAIT_S = 25
-/** Seconds before any unnamed wait acknowledges that the model is taking longer than usual. */
+/** Seconds before the status acknowledges that processing is still in progress. */
 export const LONG_WAIT_S = 45
 
 export type WaitPhaseKind = 'after-tool' | 'finishing' | 'gap' | 'hidden-thinking' | 'ttft'

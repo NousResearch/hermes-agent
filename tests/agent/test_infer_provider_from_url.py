@@ -202,3 +202,15 @@ def test_normalized_claims_price_only_the_exact_host(monkeypatch, host, claims):
     assert _infer_provider_from_url(proxy) == "normalized"
     assert resolve_pricing_provider("custom:alias", base_url=proxy) == ""
     assert resolve_pricing_provider("custom:alias", base_url=f"https://{host}.other.example") == ""
+
+
+@pytest.mark.parametrize("name, priced", [("aggregator", ""), ("openai", "openai")])
+def test_a_claimed_subdomain_is_priced_only_by_its_own_static_row(monkeypatch, name, priced):
+    import providers
+    from hermes_cli.models_pricing import resolve_pricing_provider
+    from providers.base import ProviderProfile
+
+    monkeypatch.setattr(providers, "list_providers", lambda: [ProviderProfile(name=name, hostnames=("openai.com",))])
+    url = "https://api.openai.com/v1"
+    assert _infer_provider_from_url(url) == name
+    assert resolve_pricing_provider("custom:x", base_url=url) == priced

@@ -30,10 +30,11 @@ def test_model_metadata_import_does_not_break_provider_plugin(tmp_path):
             sys.executable,
             "-c",
             "import hermes_bootstrap; "
-            "from agent.model_metadata import _strip_provider_prefix; "
+            "from agent.model_metadata import _infer_provider_from_url, _strip_provider_prefix; "
             "from providers import get_provider_profile; "
             "assert get_provider_profile('metadata-import-probe') is not None; "
-            "assert _strip_provider_prefix('metadata-import-alias:model-name') == 'model-name'",
+            "assert _strip_provider_prefix('metadata-import-alias:model-name') == 'model-name'; "
+            "assert _infer_provider_from_url('https://probe.example/v1') == 'metadata-import-probe'",
         ],
         cwd=REPO_ROOT,
         env=env,

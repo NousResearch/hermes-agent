@@ -14,7 +14,10 @@ OpenRouter catalog, and its answer used to be applied blindly. Two guards close 
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from agent.credential_pool import PooledCredential
 
 # Providers where the ladder's own OpenRouter step is the answer, or where there is no catalog to
 # consult; ``custom`` endpoints are never auto-switched away from (handled upstream).
@@ -125,12 +128,15 @@ def provider_has_credentials(provider: str) -> bool:
         return False
 
 
-def _live_pool_rows(provider: str) -> list[dict]:
-    """*provider*'s stored credential rows, without those its service refused for good (``STATUS_DEAD``)."""
-    from agent.credential_pool import STATUS_DEAD
+def _live_pool_rows(provider: str) -> list[PooledCredential]:
+    """*provider*'s stored credential rows, without those its service refused for good (``STATUS_DEAD``) and those
+    another plugin package saved."""
+    from agent.credential_pool import STATUS_DEAD, PooledCredential
+    from agent.credential_pool_selection import rows_for_publisher
     from hermes_cli.auth import read_credential_pool
 
-    return [row for row in read_credential_pool(provider) if isinstance(row, dict) and row.get("last_status") != STATUS_DEAD]
+    rows = [PooledCredential.from_dict(provider, row) for row in read_credential_pool(provider) if isinstance(row, dict)]
+    return [row for row in rows_for_publisher(provider, rows) if row.last_status != STATUS_DEAD]
 
 
 def has_stored_login(provider: str) -> bool:
@@ -138,8 +144,8 @@ def has_stored_login(provider: str) -> bool:
     from hermes_cli.auth import get_provider_auth_state
 
     state = get_provider_auth_state(provider) or {}
-    logins = [state, state.get("tokens"), *_live_pool_rows(provider)]
-    return any(isinstance(login, dict) and login.get("refresh_token") for login in logins)
+    return any(isinstance(login, dict) and login.get("refresh_token") for login in (state, state.get("tokens"))) or any(
+        row.refresh_token for row in _live_pool_rows(provider))
 
 
 def stored_login_status(provider: str) -> dict:
@@ -205,7 +211,7 @@ def saved_provider_is_gone(provider: str, base_url: Optional[str] = None) -> boo
         return False  # a configured endpoint, or a login only its own tool can judge
     if has_stored_login(pid):
         return False
-    if pid in ("anthropic", "minimax-oauth", "qwen-oauth") and any(row.get("access_token") for row in _live_pool_rows(pid)):
+    if pid in ("anthropic", "minimax-oauth", "qwen-oauth") and any(row.access_token for row in _live_pool_rows(pid)):
         return False  # a long-lived token or a pasted key
     if pid == "anthropic":
         from agent.anthropic_credentials import read_claude_code_credentials, read_hermes_oauth_credentials

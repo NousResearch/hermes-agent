@@ -1681,6 +1681,12 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             }
           }
         },
+        // The composer runs a typed /restart. One with words or files beside it, dictated, queued or
+        // sent by a plugin restarts nothing.
+        restart: async ctx => {
+          const resolved = await withSlashOutput(ctx)
+          resolved?.render(translateNow('promptNotices.desktopCommands.restartNotTyped'))
+        },
         // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
         hatch: async ({ arg }) => openPetGenerator(arg),
         pet: async ctx => {

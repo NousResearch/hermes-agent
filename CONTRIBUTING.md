@@ -110,6 +110,12 @@ The rules that most often send a submission back: the plugin must extend Hermes 
 
 ---
 
+## Submitting an Agent to the Catalog
+
+Anyone can submit a community agent: a PR to this repo adding one `agent-catalog/<name>.yaml` file that pins your repo at an exact commit. Read **[Submitting an agent](https://hermesagent.com/docs/developer-guide/agent-catalog-submission)** first and run `hermes profile validate`, the same check CI runs. Only Nous sets the `official` and `verified` tiers. The canonical rules live in [`agent-catalog/README.md`](agent-catalog/README.md); if you change them, change the mirrored block in the docs page in the same PR (a test keeps the two identical).
+
+---
+
 ## Development Setup
 
 ### Prerequisites
@@ -180,8 +186,8 @@ script or tool in this repository, so the commands below also work without
 | `just docs-generate`, `just docs-check` | regenerate the skill docs pages; then every docs check CI runs (committed pages match, links, diagrams) |
 | `just lock` | `scripts/relock.sh`: refreshes `uv.lock` after a `pyproject.toml` change, then re-syncs |
 | `just check-repo-guards`, `just check-uv-lock` | the repo-guards history, contributor and supply-chain steps, and the `uv.lock` check, through `scripts/ci/local_step.sh` against the merge base with `origin/main` |
-| `just check-icons`, `just lint-docker`, `just check-plugin-catalog`, `just check-nix` | the committed-icons check, hadolint and shellcheck on the container inputs, the catalog validator, `nix flake check` |
-| `just test-catalog`, `just test-whatsapp-bridge`, `just test-rust` | the plugin-catalog tests, the WhatsApp bridge's node tests (after `just js-install-whatsapp-bridge`), the bootstrap installer's `cargo test --lib` |
+| `just check-icons`, `just lint-docker`, `just check-plugin-catalog`, `just check-agent-catalog`, `just check-nix` | the committed-icons check, hadolint and shellcheck on the container inputs, the catalog validators, `nix flake check` |
+| `just test-catalog`, `just test-whatsapp-bridge`, `just test-rust` | the plugin and agent catalog tests, the WhatsApp bridge's node tests (after `just js-install-whatsapp-bridge`), the bootstrap installer's `cargo test --lib` |
 
 Recipes that run Python go through `scripts/run-in-hermes-env`, so they work in
 a shell that was never activated. A new developer command is a script under

@@ -889,12 +889,11 @@ def _snapshot_compressor_attempt_state(compressor: Any) -> dict[str, Any]:
 # one is a no-op. The generation guards compressor-ATTRIBUTE writes; the commit fence still owns COMMIT admission.
 _COMPRESSOR_ATTEMPT_LOCK = threading.Lock()
 
-# The calling attempt's generation rides a ContextVar (not a compressor attribute) so compressor code
-# deep in the call stack can tell ITS OWN attempt apart from whichever attempt currently owns the
-# compressor. A shared attribute can only answer "who owns now", never "am I stale". Set/reset inside
-# _run_summary_dispatch around compress_fn, which always runs in the calling attempt's own thread, so
-# worker and fallback threads each see their own generation. Callers outside the dispatch machinery
-# (manual compress, legacy paths) read None and keep unguarded historical behavior.
+# The calling attempt's generation rides a ContextVar (not a compressor attribute) so compressor code deep in the call
+# stack can tell ITS OWN attempt apart from whichever attempt currently owns the compressor. A shared attribute can only
+# answer "who owns now", never "am I stale". Set/reset inside _run_summary_dispatch around compress_fn, which always runs
+# in the calling attempt's own thread, so worker and fallback threads each see their own generation. Callers outside the
+# dispatch machinery (manual compress, legacy paths) read None and keep unguarded historical behavior.
 _COMPRESSOR_ATTEMPT_GENERATION: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "hermes_compressor_attempt_generation", default=None
 )
@@ -909,6 +908,7 @@ class _AttemptSlots:
     _compression_working_attempt_generation: Optional[int] = None
     _compression_cancelled_check: Any = None
     _compression_cancelled_check_owner: Optional[int] = None
+    _compression_stall_timeout_record: Optional[tuple[int, str, str]] = None
 
 
 # Keyed weakly: the record lives exactly as long as the engine it tracks. Guarded by ``_COMPRESSOR_ATTEMPT_LOCK``.
@@ -978,13 +978,11 @@ def _entry_generation(compressor: Any) -> int:
 def _mark_compressor_working_attempt(compressor: Any, generation: int) -> None:
     """Publish the generation of the attempt that is ACTUALLY running summary work.
 
-    The entry claim is taken before the breaker gates and the per-session lock, so no-op
-    entries (lock sit-outs, transient gates) bump ``_compression_attempt_generation``
-    without doing any work. Candidate supersession must key on this separate marker,
-    published only when the summary dispatch begins, or those no-op claims discard a
-    completed candidate and compression livelocks. Slotted/frozen compressors that
-    cannot hold the attribute keep the entry-generation check as a conservative fallback.
-    """
+    The entry claim is taken before the breaker gates and the per-session lock, so no-op entries (lock sit-outs,
+    transient gates) bump ``_compression_attempt_generation`` without doing any work. Candidate supersession must key
+    on this separate marker, published only when the summary dispatch begins, or those no-op claims discard a
+    completed candidate and compression livelocks. Slotted/frozen compressors that cannot hold the attribute keep the
+    entry-generation check as a conservative fallback."""
     with _COMPRESSOR_ATTEMPT_LOCK:
         slots = _attempt_slots(compressor)
         if slots is not None:
@@ -1010,9 +1008,8 @@ def _caller_attempt_is_current(compressor: Any) -> bool:
 def _working_attempt_is_current(compressor: Any, generation: Any) -> bool:
     """True when *generation* is still the last attempt that began summary work.
 
-    Without a published marker (attribute-less compressor, or the attempt never reached
-    dispatch) supersession falls back to the entry-generation ownership check; a compressor
-    that no attempt has ever claimed cannot have been superseded."""
+    Without a published marker (attribute-less compressor, or the attempt never reached dispatch) supersession falls
+    back to the entry-generation check; a compressor no attempt has ever claimed cannot have been superseded."""
     if not generation:
         return True
     with _COMPRESSOR_ATTEMPT_LOCK:
@@ -1087,7 +1084,10 @@ def _restore_compressor_attempt_state(
             _rollback_durable_cooldown(compressor, snapshot, durable_cooldown_authoritative, durable_cooldown_state)
         # The snapshot was read from the instance dict (``_snapshot_compressor_attempt_state``); write it back there.
         if restored:
+            from agent.compaction._stall_record import _replay_stall_timeout_record
+
             vars(compressor).update(restored)
+            _replay_stall_timeout_record(compressor, attempt_generation, restored)
 
 
 # =========================================================================== Window

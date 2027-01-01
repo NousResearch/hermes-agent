@@ -548,7 +548,7 @@ class TestPairingEndpoints:
         self._revoke("444", profile)
         assert launch_secret_scope(root).get("TELEGRAM_ALLOWED_USERS", "") == others
         self._approve("555", profile)
-        assert self._allowed(root) == (f"{others},555" if others else None)
+        assert self._allowed(root) == (f"{others},555" if others else "")
         assert self._allowed(work) == "222,333"
 
     def test_overlapping_changes_of_a_named_profile_keep_the_revoke(self, monkeypatch):

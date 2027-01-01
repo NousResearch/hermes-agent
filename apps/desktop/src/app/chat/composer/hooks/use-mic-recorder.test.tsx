@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createSharedMic } from '@/lib/voice-shared-mic'
 import { $voiceInputDevice } from '@/store/voice-prefs'
+import { fakeSharedMic } from '@/test/fake-shared-mic'
 
 import { type MicRecorderErrorCopy, type MicRecording, useMicRecorder } from './use-mic-recorder'
 
@@ -110,7 +111,10 @@ class FakeMediaRecorder {
   onstop: (() => void) | null = null
   onerror: ((event: Event) => void) | null = null
 
-  constructor() {
+  constructor(
+    _stream?: MediaStream,
+    readonly options?: MediaRecorderOptions
+  ) {
     FakeMediaRecorder.instances.push(this)
   }
 
@@ -222,6 +226,23 @@ describe('useMicRecorder voice.input_device hint', () => {
     await startOnce()
     expect(gUM).toHaveBeenCalledTimes(1)
     expect(gUM.mock.calls[0]?.[0]).toEqual({ audio: { echoCancellation: true, noiseSuppression: true } })
+  })
+})
+
+describe('useMicRecorder recording size', () => {
+  const optionsWith = async (supported: string) => {
+    vi.spyOn(FakeMediaRecorder, 'isTypeSupported').mockImplementation(((type: string) => type === supported) as () => boolean)
+    const { result } = renderHook(() => useMicRecorder(copy))
+    await act(async () => result.current.handle.start())
+
+    return FakeMediaRecorder.instances.at(-1)?.options
+  }
+
+  it('an hour of Opus speech fits the 25 MB upload limit, and other codecs keep their own bitrate', async () => {
+    const opus = await optionsWith('audio/webm;codecs=opus')
+
+    expect(((opus?.audioBitsPerSecond ?? Infinity) / 8) * 3_600).toBeLessThan(25 * 1024 * 1024)
+    expect(await optionsWith('audio/mp4')).toEqual({ mimeType: 'audio/mp4' })
   })
 })
 
@@ -576,5 +597,33 @@ describe('a capture the OS ends under a take', () => {
     end()
     expect(mic.failed).toBe(true)
     mic.release()
+  })
+
+  it('a conversation that moves to another microphone keeps what the running take recorded', async () => {
+    let switched: () => void = () => undefined
+    const { mic } = fakeSharedMic({
+      onSwitch: listener => {
+        switched = listener
+
+        return () => undefined
+      },
+      stream: endableStream().stream
+    })
+    const onCaptureEnded = vi.fn()
+    const { result } = renderHook(() => useMicRecorder(copy))
+
+    await act(async () => {
+      await result.current.handle.start({ mic, onCaptureEnded, onSilence: vi.fn(), silenceLevel: 0.075 })
+    })
+    act(() => switched())
+    await flush()
+    expect(onCaptureEnded).toHaveBeenCalledOnce()
+
+    let recording: MicRecording | null = null
+
+    await act(async () => {
+      recording = await result.current.handle.stop()
+    })
+    expect(recording).toMatchObject({ audio: expect.any(Blob) })
   })
 })

@@ -26,6 +26,7 @@ from agent.compaction.media import (
 )
 from agent.compaction.guard import GuardDecision
 from agent.compaction.turn import deferral
+from agent.compaction.turn.overflow_holds import note_overflow_undercount
 from agent.error_classifier import FailoverReason
 from agent.message_sanitization import serialized_messages_bytes
 from agent.model_metadata import (
@@ -203,7 +204,7 @@ class _Recovery(OverflowVerdict):
         return self.done("break") if stopped is None else self.done("return", stopped)
 
     def restart(self, _retry: TurnRetryState) -> OverflowVerdict:
-        """Pause briefly and resend the shrunk request, unless a Stop lands in the pause."""
+        """Resend the shrunk request at once, unless a Stop is pending."""
         stopped = restart_after_compression(
             self.agent, _retry, messages=self.messages, conversation_history=self.conversation_history,
             api_call_count=self.api_call_count,
@@ -521,7 +522,9 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
     provider stated. Returns the provider-reported limit or None, and records the recovery verdict on
     ``st.recovery_verdict`` for the caller to act on. Guessed probe tiers can turn a configured 1M window into
     256K/128K/64K, so the window shrinks only when the provider reports the real limit."""
+    from agent.compaction.host_views import agent_api_mode
     from agent.compaction.policy import stated_window
+    from agent.compaction.protocols import live_main_credential
     from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, save_provider_context_length
 
     agent = st.agent
@@ -545,7 +548,8 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
     usable = new_ctx >= MINIMUM_CONTEXT_LENGTH
     _shrink_engine_window(agent, new_ctx, persistable=usable)
     if usable:
-        save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider)
+        save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider,
+                                     api_key=live_main_credential(agent, agent_api_mode(agent)))
     agent._buffer_vprint(f"⚠️  Context length exceeded — using provider limit: {old_ctx:,} → {new_ctx:,} tokens")
     return new_ctx
 
@@ -597,12 +601,14 @@ def _refused_recovery(st: _Recovery, decision: GuardDecision) -> Optional[Overfl
 
 # The prompt size a provider's overflow error quotes, where it quotes one (never the maximum it names):
 # Anthropic/Bedrock "prompt is too long: N tokens > M maximum" and "input length and `max_tokens` exceed context
-# limit: N + K > M", OpenAI "your messages resulted in N tokens" and "(N in the messages, K in the completion)".
+# limit: N + K > M", OpenAI "your messages resulted in N tokens" and "(N in the messages, K in the completion)",
+# llama.cpp "request (N tokens) exceeds the available context size (M tokens)".
 _QUOTED_PROMPT_TOKENS = tuple(re.compile(p) for p in (
     r"\bprompt\s+(?:is\s+)?too\s+long\s*:\s*(\d[\d,]*)\s+tokens?\s*>",
     r"\binput\s+length\s+and\s+`?max_tokens`?\s+exceed\s+context\s+limit\s*:\s*(\d[\d,]*)\s*\+",
     r"\bmessages\s+resulted\s+in\s+(\d[\d,]*)\s+tokens?\b",
     r"\((\d[\d,]*)\s+in\s+the\s+messages\b",
+    r"\brequest\s+\((\d[\d,]*)\s+tokens?\)\s+exceeds\b",
 ))
 
 
@@ -611,6 +617,19 @@ def _quoted_prompt_tokens(error_msg: str) -> int:
     matches = filter(None, (pattern.search(error_msg.lower()) for pattern in _QUOTED_PROMPT_TOKENS))
     sizes = (int(match.group(1).replace(",", "")) for match in matches)
     return next((size for size in sizes if 0 < size <= 100_000_000), 0)
+
+
+def _overflow_undercount(st: _Recovery, error_msg: str) -> Optional[int]:
+    """How many tokens the local estimate missed on the rejected request, by the size the provider quoted (0 when it
+    quoted none). None when the rejection disproves the known window: it refused a prompt smaller than that window,
+    or stated a smaller one Hermes did not adopt."""
+    from agent.compaction.policy import stated_window
+
+    window, estimated = int(st.agent.context_compressor.context_length or 0), st.request_tokens()
+    rejected, stated = _quoted_prompt_tokens(error_msg) or estimated, stated_window(error_msg)
+    if not 0 < window <= rejected or (stated is not None and stated < window):
+        return None
+    return max(0, rejected - estimated)
 
 
 def _prune_before_summary(st: _Recovery, error_msg: str) -> bool:
@@ -741,6 +760,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
         return _unparsed_output_cap(st, error_msg)
 
     new_ctx = _adopt_provider_context_limit(st, error_msg, old_ctx)
+    note_overflow_undercount(agent, _overflow_undercount(st, error_msg))
     # Rejected again after a resend on a local fit estimate during a summary cooldown, with no smaller
     # window stated: wait out the cooldown rather than buy summaries through it or exhaust the turn.
     if deferred := cooldown_resend_deferral(agent, st.messages, st.conversation_history, st.api_call_count):
@@ -850,6 +870,7 @@ def _cap_long_context_tier(agent: Any, error_msg: str, request_tokens: int) -> t
     """Route the long-context tier 429 through ``_overflow_decision`` with the tier limit as the stated window; the
     engine then adopts the clamped window. Returns ``(previous context_length, recovery verdict)``."""
     old_ctx = agent.context_compressor.context_length
+    note_overflow_undercount(agent, None)  # a tier refusal measures nothing; drop an earlier rejection's figure
     policy, verdict = _overflow_decision(agent, error_msg, request_tokens, stated_window=_LONG_CONTEXT_TIER_CAP)
     if policy.context_length < old_ctx:
         # Not persisted — a tier limit, not a model capability; 1M should return if extra usage is enabled.

@@ -197,14 +197,16 @@ class CLIVoiceMixin:
         For the local provider, prefer stt.local.model so the CLI passes a real model name
         into the local STT backend.
         """
-        stt_config = _config_section("stt")
+        from hermes_cli.config_version_stamp import legacy_stt_model
+        from speech.transcription.transcriber import runtime_stt_config
+        stt_config = runtime_stt_config(_config_section("stt"))
         if str(stt_config.get("provider") or "").strip().lower() == "local":
             local_config = stt_config.get("local") or {}
             if not isinstance(local_config, dict):
                 local_config = {}
             from speech.transcription.settings import DEFAULT_LOCAL_MODEL
             return local_config.get("model") or DEFAULT_LOCAL_MODEL
-        return stt_config.get("model")
+        return legacy_stt_model(stt_config)
 
     def _voice_stt_provider(self) -> str:
         """Configured STT provider name (lowercased), or empty string."""

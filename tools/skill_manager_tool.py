@@ -39,7 +39,7 @@ from agent.skill_utils import (
     may_declare_name,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
-from tools import skill_ledger, skill_provenance, skill_usage
+from tools import skill_ledger, skill_provenance, skill_revocation, skill_usage
 from tools.builtin.files.lint import LINTERS_INPROC
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
@@ -713,6 +713,23 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
         return {"success": True,
                 "message": f"Skill '{name}' archived ({archive_msg}).{absorbed_note}",
                 "_archived": True}
+    if (owner := skill_revocation.market_owner(skill_dir)) is None:
+        return _hard_delete(name, skill_dir, skills_root, absorbed_note)
+    from hermes_cli.marketplace import ownership  # health: allow PLC0415 -- only Marketplace profiles have a receipt
+    try:
+        with ownership.writer_lock(owner):
+            result = _hard_delete(name, skill_dir, skills_root, absorbed_note)
+            if result["success"]:
+                try:
+                    ownership.release_skill(owner, skill_dir)
+                except (OSError, ValueError):  # the skill is gone either way; a damaged receipt stays as it is
+                    logger.warning("Could not record that shipped skill %s was deleted", name, exc_info=True)
+            return result
+    except (OSError, ownership.LifecycleError) as exc:
+        return _err(f"Could not delete '{name}': {exc}")
+
+
+def _hard_delete(name: str, skill_dir: Path, skills_root: Path, absorbed_note: str) -> dict[str, Any]:
     try:
         with skill_file_lock(provenance.lock_path()):
             provenance.refuse(skill_dir)

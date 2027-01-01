@@ -55,12 +55,13 @@ DEFAULT = {
     "remote_backends": True,
     "catalog": True,
     "plugin_catalog": True,
+    "agent_catalog": True,
 }
 
 SLOW_LANES = {"docker", "nix", "e2e", "e2e_upgrade", "e2e_desktop_core", "e2e_desktop_update"}
 
 
-def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, windows_arm64=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e=False, e2e_upgrade=False, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, catalog=False, plugin_catalog=False) -> dict[str, bool]:
+def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, windows_arm64=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e=False, e2e_upgrade=False, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, catalog=False, plugin_catalog=False, agent_catalog=False) -> dict[str, bool]:
     # python_prod tracks python except for tests-only diffs; default it to
     # python so the majority of cases don't need to spell it out.
     #
@@ -92,6 +93,7 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
         "remote_backends": remote_backends,
         "catalog": catalog,
         "plugin_catalog": plugin_catalog,
+        "agent_catalog": agent_catalog,
     }
 
 
@@ -465,22 +467,33 @@ CASES = {
         _lanes(python=True, python_prod=False, scan=True, docker=True),
     ),
     # Catalog entry data runs the catalog tests and the admission checks INSTEAD of the Python suite.
-    "catalog entry → catalog only": (["plugin-catalog/foo.yaml"], _lanes(catalog=True, plugin_catalog=True)),
+    "catalog entry → catalog only": (["plugin-catalog/foo.yaml"], _lanes(catalog=True, plugin_catalog=True, agent_catalog=True)),
+    "plugin catalog removed.yaml → agent catalog too": (
+        ["plugin-catalog/removed.yaml"],
+        _lanes(catalog=True, plugin_catalog=True, agent_catalog=True),
+    ),
     "catalog entry + email map → catalog only": (
         ["plugin-catalog/foo.yaml", "contributors/emails/a@example.com"],
-        _lanes(catalog=True, plugin_catalog=True),
+        _lanes(catalog=True, plugin_catalog=True, agent_catalog=True),
     ),
     # An email map is not a catalog file: its tests run, the admission checks do not.
     "email map alone → catalog tests, no admission checks": (
         ["contributors/emails/a@example.com"], _lanes(catalog=True)),
     # The rules README is mirrored by a docs-page test, so it keeps the suite.
-    "catalog README → python": (["plugin-catalog/README.md"], _lanes(python=True, plugin_catalog=True)),
+    "catalog README → python": (["plugin-catalog/README.md"], _lanes(python=True, plugin_catalog=True, agent_catalog=True)),
+    "agent catalog entry → catalog only": (["agent-catalog/foo.yaml"], _lanes(catalog=True, agent_catalog=True)),
+    "agent catalog README → python": (["agent-catalog/README.md"], _lanes(python=True, agent_catalog=True)),
+    "bundled agent text → catalog only": (
+        ["agent-catalog/bundled/foo/SOUL.md"], _lanes(catalog=True, agent_catalog=True)),
+    # An official agent's package can ship scripts; those get the full suite.
+    "bundled agent script → python": (
+        ["agent-catalog/bundled/foo/skills/bar/scripts/run.py"], _lanes(python=True, scan=True, agent_catalog=True)),
     # Its code examples are held to the plugin API by a Python test.
     "plugins AGENTS.md → python": (["plugins/AGENTS.md"], _lanes(python=True)),
     # Any code next to the entry brings the full suite back.
     "catalog entry + code → python and catalog": (
         ["plugin-catalog/foo.yaml", "agent/display.py"],
-        _lanes(python=True, scan=True, catalog=True, plugin_catalog=True),
+        _lanes(python=True, scan=True, catalog=True, plugin_catalog=True, agent_catalog=True),
     ),
     # Fail open: CI-config / empty / blank diffs run everything.
     ".github change → all": ([".github/workflows/tests.yml"], DEFAULT),
@@ -700,6 +713,7 @@ _REAL_UPDATE_LANES = (
     ("ci.yaml", "catalog-tests", "catalog-tests.yml", "catalog"),
     # The admission checks for catalog entries: schema and pinned source.
     ("ci.yaml", "plugin-catalog-ci", "plugin-catalog-ci.yml", "plugin_catalog"),
+    ("ci.yaml", "agent-catalog-ci", "agent-catalog-ci.yml", "agent_catalog"),
 )
 
 
@@ -866,6 +880,7 @@ def test_catalog_lane_runs_every_test_that_reads_the_shipped_catalog():
     for must in (
         "tests/hermes_cli/test_plugin_catalog.py",
         "tests/scripts/test_validate_plugin_catalog.py",
+        "tests/hermes_cli/test_validate_agent_catalog.py",
         "tests/scripts/test_contributor_map.py",
         "tests/docs_site/test_extract_plugins.py",
     ):

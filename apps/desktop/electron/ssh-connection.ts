@@ -391,6 +391,81 @@ function buildControlArgs(conn, op, extra: string[] = [], connectTimeoutMs?) {
   ]
 }
 
+// Opens in flight per ControlPath. Opening is check-then-dial: two connections
+// that hash to one ControlPath and open together each find no live master and
+// each run `ssh -M -N -f`. OpenSSH gives the socket to one; the other prints
+// "ControlSocket already exists, disabling multiplexing" and stays connected as
+// a plain `-N` session — no socket to attach to, no ControlPersist timer to
+// expire it, so it holds an sshd session on the remote until this machine
+// reboots. Enough of them hit the remote's connection limit and every login
+// fails with "Connection closed" (#181416). Queued behind the first dial, the
+// second opener's liveness check finds that master and attaches to it.
+const controlPathOpens = new Map<string, Promise<void>>()
+
+function cancelledOpen(): Error & { kind: string } {
+  return Object.assign(new Error('SSH operation was cancelled.'), { kind: 'superseded' })
+}
+
+// Wait for `turn`, but stop waiting the moment the caller is cancelled instead
+// of holding it behind another dial's connect timeout.
+function untilTurn<T>(turn: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) {
+    return turn
+  }
+
+  if (signal.aborted) {
+    return Promise.reject(cancelledOpen())
+  }
+
+  const wait = Promise.withResolvers<T>()
+  const onAbort = () => wait.reject(cancelledOpen())
+  const settle = (fn: (value: T) => void) => (value: T) => {
+    signal.removeEventListener('abort', onAbort)
+    fn(value)
+  }
+
+  signal.addEventListener('abort', onAbort, { once: true })
+  turn.then(settle(wait.resolve), settle(wait.reject))
+
+  return wait.promise
+}
+
+// One open at a time per ControlPath. A waiter that was cancelled never dials,
+// and a failed turn releases the path, so the next opener dials cleanly.
+async function serializeOpenPerControlPath<T>(
+  controlPath: string,
+  { signal }: { signal?: AbortSignal },
+  open: () => Promise<T>
+): Promise<T> {
+  if (signal?.aborted) {
+    throw cancelledOpen()
+  }
+
+  const ahead = controlPathOpens.get(controlPath) || Promise.resolve()
+  const turn = ahead.then(() => {
+    if (signal?.aborted) {
+      throw cancelledOpen()
+    }
+
+    return open()
+  })
+  const settled = turn.then(
+    () => undefined,
+    () => undefined
+  )
+  controlPathOpens.set(controlPath, settled)
+  // Release the path when this *turn* settles, not when a cancelled caller
+  // stops waiting: openers queued behind a cancelled waiter must still wait for
+  // the dial it was queued behind, or they would race it for the socket.
+  void settled.then(() => {
+    if (controlPathOpens.get(controlPath) === settled) {
+      controlPathOpens.delete(controlPath)
+    }
+  })
+
+  return untilTurn(turn, signal)
+}
+
 // Open the master explicitly: `-M -N -f` backgrounds ssh once the master is up,
 // so the spawn resolves when the connection is established (or fails fast under
 // BatchMode if auth is non-interactive-only).
@@ -937,7 +1012,7 @@ class SshConnection {
     this._controlMasters.acquire(this.controlPath, this)
 
     try {
-      await this._open({ signal })
+      await serializeOpenPerControlPath(this.controlPath, { signal }, () => this._open({ signal }))
     } catch (error) {
       this._controlMasters.release(this.controlPath, this)
       throw error

@@ -1,5 +1,5 @@
 import type { SessionInfo } from '@/hermes'
-import { isMessagingSource } from '@/lib/session-source'
+import { filedSource, isMessagingSource } from '@/lib/session-source'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import type { SidebarOrdering } from '@/store/layout'
 import { type SessionDotState, sessionStatusBucket, type SessionStatusBucket, sessionStatusRank } from '@/store/session-dot-state'
@@ -66,7 +66,7 @@ export function filterPortalSessions(
   }
 
   return rows.filter(row => {
-    if (hideMessaging && isMessagingSource(row.source)) {
+    if (hideMessaging && isMessagingSource(filedSource(row))) {
       return false
     }
 

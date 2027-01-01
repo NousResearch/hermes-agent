@@ -122,7 +122,6 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
         "--no-gateway-restart", action="store_true", default=False,
         help="Update code and dependencies but defer the fleet restart. Use for updates "
              "running inside a gateway cgroup, then restart gateways separately. "
-             "On Windows, gateway recovery can still resume paused gateways or start ones "
-             "that were already stopped.",
+             "On Windows, recovery can still restart gateways paused for the update.",
     )
     update_parser.set_defaults(func=cmd_update)

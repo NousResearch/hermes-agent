@@ -517,10 +517,11 @@ pending-restart marker is kept, so the next CLI start warns and the next normal 
 example a timer 10–15 minutes after the update job. The receipt records the deferral; a stale
 fleet caused only by the deferral does not make the update `partial`.
 
-On Windows, `--no-gateway-restart` defers the fleet restart but leaves gateway recovery enabled.
-Hermes can pause gateways to release file locks and resume them during cleanup, even if a stash
-conflict leaves your changes unapplied and the command exits with status 1. Recovery can also
-start an installed gateway that was already stopped before the update.
+On Windows, `--no-gateway-restart` leaves gateway recovery enabled. Hermes can pause gateways
+to release file locks and resume them during cleanup. A stash conflict can therefore leave a
+gateway running the updated code without your local changes, even when the command exits with
+status 1. If recovery also plans to start a previously stopped gateway, the update says so
+in the deferral notice.
 
 ### Interrupted gateway restarts
 

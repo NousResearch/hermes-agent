@@ -14,7 +14,10 @@ from hermes_cli import update_completion
 
 
 @pytest.fixture
-def transition(tmp_path):
+def transition(tmp_path, monkeypatch):
+    # A worktree can borrow another checkout's test venv. Keep cmd_update on the synthetic
+    # transition instead of re-executing the test arguments as that install's CLI command.
+    monkeypatch.setattr("hermes_cli.update_owning_install.retarget_to_owning_install", lambda root: None)
     root = tmp_path / "checkout"
     root.mkdir()
     home = tmp_path / "home"

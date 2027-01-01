@@ -1274,6 +1274,30 @@ def _deregister_mcp_tool_all_scopes(server, tool_name: str) -> None:
         scopes = set(_store.tool_scopes.get(key, ()))
         if not scopes:
             scopes = {_models._server_registry_scope(key)}
+        # Teardown-race guard: ``registry.deregister`` is name-based for ``mcp-*`` toolsets
+        # (discovery re-paves its own tools per refresh), and ``sanitize_mcp_name_component``
+        # maps e.g. 'browser-cdp' and 'browser_cdp' to identical wire names. A config rename
+        # inside one reconcile tick registers the new server while the old one's teardown is
+        # still in flight; without this guard the late ``_deregister_tools`` wipes the new
+        # owner's entries by name (and drops the toolset alias with the last entry), leaving
+        # a connected server invisible to every session build. Provenance records who owns
+        # the name NOW: a different owner means the entry is no longer ours to remove.
+        current_owner = _store.tool_server_names.get(tool_name)
+        # Identity layer: the provenance map keys on server NAME, so it cannot tell two
+        # same-named tasks apart (remove->re-add of one server, or a replace-in-store). A
+        # task object that is no longer the store's live owner for its name has been
+        # superseded by a successor; its teardown wave must not deregister by name either.
+        replaced = False
+        if not isinstance(server, (str, tuple)):
+            replaced = not any(live is server for live in _store.servers.values())
+    if replaced and current_owner is not None:
+        logger.debug("MCP tool '%s': teardown by replaced task '%s' skipped — name still owned",
+                     tool_name, _key_name(key))
+        return
+    if current_owner is not None and _key_name(key) != current_owner:
+        logger.debug("MCP tool '%s': teardown by '%s' skipped — name re-adopted by '%s'",
+                     tool_name, _key_name(key), current_owner)
+        return
     for scope in scopes:
         registry.deregister(tool_name, scope=scope)
     _forget_mcp_tool_server(tool_name)

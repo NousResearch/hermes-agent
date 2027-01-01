@@ -38,10 +38,24 @@ export const zhHantCommon = {
     send: '傳送',
     set: '設定',
     skip: '略過',
+    suggestions: '建議',
     update: '更新',
     tryHint: term => `試試「${term}」`,
     on: '開啟',
     off: '關閉'
+  },
+
+  freePlanLimit: {
+    title: '您的免費額度已用盡',
+    body: time =>
+      (time ? `您的免費額度將於 ${time} 重設。` : '') +
+      '付費方案每月 20 美元起，內含適用於所有模型的使用額度，也能讓 Hermes 在雲端執行。即使您關閉電腦，Hermes 也會繼續工作。',
+    status: time => (time ? `免費額度已用盡 · ${time} 重設` : '免費額度已用盡'),
+    viewPlans: '查看方案',
+    sendWhenResets: '額度重設後傳送',
+    sendsAt: time => `將於 ${time} 傳送`,
+    welcomeBack: '歡迎回來！要我傳送您上一則訊息嗎？',
+    sendPrompt: '傳送上一則訊息'
   },
 
   billingBlock: {
@@ -75,4 +89,4 @@ export const zhHantCommon = {
       toggle: open => `${open ? '顯示' : '隱藏'}側邊欄`
     }
   }
-} satisfies Pick<TranslationOverrides, 'common' | 'billingBlock' | 'ui'>
+} satisfies Pick<TranslationOverrides, 'common' | 'billingBlock' | 'freePlanLimit' | 'ui'>

@@ -13,7 +13,8 @@ RESOURCE_ENV = {
     "optional-skills": "HERMES_OPTIONAL_SKILLS",
     "plugins": "HERMES_BUNDLED_PLUGINS",
     "locales": "HERMES_BUNDLED_LOCALES",
-    "optional-mcps": "HERMES_OPTIONAL_MCPS",
+    "agent-catalog": "HERMES_BUNDLED_AGENT_CATALOG",
+    "plugin-catalog": "HERMES_BUNDLED_PLUGIN_CATALOG",
 }
 
 

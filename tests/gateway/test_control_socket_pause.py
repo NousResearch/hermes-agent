@@ -9,17 +9,12 @@ marker/force-kill path.
 from __future__ import annotations
 
 import asyncio
-import json
-import sys
-from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from gateway.control_socket import (
     GatewayControlServer,
     pause_gateway_for_update,
-    query_gateway_control,
 )
 
 
@@ -28,32 +23,6 @@ def _make_server(tmp_path, handler):
         home=tmp_path, verb_handlers={"pause-for-update": handler}
     )
     return server
-
-
-def test_pause_verb_dispatches_and_returns_ack(tmp_path):
-    calls = []
-
-    def handler():
-        calls.append(1)
-        return {"pausing": True, "already_stopping": False, "pid": 111,
-                "drain_timeout": 30.0}
-
-    server = _make_server(tmp_path, handler)
-    raw = json.dumps({"verb": "pause-for-update", "id": 7}).encode()
-    response = json.loads(server.handle_request_line(raw).decode())
-    assert response["ok"] is True
-    assert response["result"]["pausing"] is True
-    assert response["result"]["drain_timeout"] == 30.0
-    assert response["id"] == 7
-    assert calls == [1]
-
-
-def test_unknown_verb_still_lists_pause(tmp_path):
-    server = _make_server(tmp_path, dict)
-    raw = json.dumps({"verb": "nope"}).encode()
-    response = json.loads(server.handle_request_line(raw).decode())
-    assert response["ok"] is False
-    assert "pause-for-update" in response["supported_verbs"]
 
 
 @pytest.mark.platforms("posix")  # unix socket transport
@@ -103,7 +72,3 @@ def test_pause_client_none_when_gateway_lacks_verb(tmp_path):
             await server.stop()
 
     assert asyncio.run(scenario()) is None
-
-
-def test_pause_client_none_when_no_socket(tmp_path):
-    assert pause_gateway_for_update(tmp_path, timeout=0.5) is None

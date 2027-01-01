@@ -1,5 +1,5 @@
 import { setCurrentBranch, setCurrentUsage, setSessionStartedAt } from '@/store/session'
-import type { UsageStats } from '@/types/hermes'
+import type { SessionRuntimeInfo, UsageStats } from '@/types/hermes'
 
 import type { ClientSessionState } from '../../../types'
 
@@ -31,4 +31,36 @@ export function publishWarmSessionRuntime(state: ClientSessionState, stored?: St
   setCurrentBranch(state.branch)
   setSessionStartedAt(state.runtimeStartedAt)
   publishSessionUsage(state.usage ?? storedTotals(stored))
+}
+
+// Reflect a stored row's persisted token counts into the live usage atom
+// (total is derived, so callers can't drift it out of sync with input/output).
+export function applyStoredUsage(stored: { input_tokens?: number | null; output_tokens?: number | null }) {
+  const input = stored.input_tokens || 0
+  const output = stored.output_tokens || 0
+
+  setCurrentUsage(current => ({ ...current, input, output, total: input + output }))
+}
+
+/** Usage a session with no agent reports from its stored row: no API-call count, so no runtime readings. */
+export function storedRowUsage(info: SessionRuntimeInfo): boolean {
+  return info.lazy === true && info.usage !== undefined && info.usage.calls === undefined
+}
+
+/** A runtime info snapshot's usage. A complete one is authoritative: an omitted compression count clears a stale
+ *  tile value, and a full zero snapshot clears everything. A lazy session's stored-row usage (counts only) overlays
+ *  that session's own usage (`own`: context, rates) instead of zeroing it; another session's never enters. */
+export function runtimeInfoUsage(info: SessionRuntimeInfo, own: null | Partial<UsageStats> | undefined): UsageStats {
+  const usage = info.usage ?? {}
+  const base: Partial<UsageStats> = storedRowUsage(info) ? { ...own } : {}
+
+  return {
+    ...base,
+    ...usage,
+    calls: usage.calls ?? base.calls ?? 0,
+    compressions: usage.compressions,
+    input: usage.input ?? base.input ?? 0,
+    output: usage.output ?? base.output ?? 0,
+    total: usage.total ?? base.total ?? 0
+  }
 }

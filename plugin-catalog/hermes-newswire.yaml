@@ -1,14 +1,13 @@
 name: hermes-newswire
 repo: https://github.com/tony-simons-aiowa/hermes-newswire
-sha: e6b438ee617f9b3c1ef9fe008cce2b7291abd949
-description: 'Breaking-news ticker for Hermes Desktop: a scrolling RSS/Atom/JSON-Feed strip above the
-  statusbar with per-source favicons, feed search + discovery, grouping modes, offline cache, and
-  in-app reading. Zero API keys, zero model tokens.'
+sha: 97ae98bdfab5d11cd95bfefea4a00033ea9351fa
+description: "Breaking-news ticker for Hermes Desktop: a scrolling RSS/Atom/JSON-Feed strip above the statusbar with per-source favicons, feed search + discovery, grouping modes, offline cache, and in-app reading. Zero API keys, zero model tokens for routine operation. Disclosure — Feed list, history, settings and local-feed exceptions are shared across your Hermes profiles. Contacts the feeds you add and public Telegram preview pages. If you save a wallet address, sends it to api.hyperliquid.xyz while the Trades tab or trades ticker is active. Ask Hermes sends the selected headline or position to your current chat and uses model tokens."
 maintainer: tony-simons-aiowa
 tier: community
 category: desktop
 requires_hermes: '>=0.19'
 docs_url: https://github.com/tony-simons-aiowa/hermes-newswire
+image: https://raw.githubusercontent.com/tony-simons-aiowa/hermes-newswire/e41d7bdcf7af91be82a37b31b6ca9d44626b083e/docs/banner.png
 platforms: []
 capabilities:
   provides_tools: []

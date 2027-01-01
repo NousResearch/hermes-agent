@@ -2,6 +2,8 @@
 
 import shutil
 
+import pytest
+
 from pm import cli, environments, install, lock as pm_lock, paths
 from pm._uv import _toolchain
 from pm.build_operations import verified_tools
@@ -80,6 +82,28 @@ def test_two_installs_keep_independent_tool_pins_and_gc_roots(tmp_path, monkeypa
     # With the selected entry broken, the outdated read finds nothing, never B's 2.0 pin.
     binaries[("1.0", "uv")].unlink()
     assert install._installed_location(get_package("uv"), repinned, target, allow_outdated=True) is None
+
+
+@pytest.mark.platforms("linux", "windows")
+def test_static_and_shared_ffmpeg_of_one_version_stay_installed_side_by_side(tmp_path, monkeypatch):
+    """A checkout from before the shared builds keeps its pin when a newer one installs the same version."""
+    root = tmp_path / "tools"
+    root.mkdir()
+    monkeypatch.setattr(paths, "store_root", lambda: root)
+    monkeypatch.setattr(paths, "writable_store_root", lambda: root)
+    package, target = get_package("ffmpeg"), current_target()
+    pins = {}
+    for owner, sha in (("static", "1" * 64), ("shared", "2" * 64)):
+        monkeypatch.setattr(pm_lock, "install_owner", lambda owner=owner: owner)
+        with monkeypatch.context() as patch:
+            if owner == "static":
+                patch.setattr(type(package), "store_entry", lambda self, version, target: f"ffmpeg-{version}-{target}")
+            entry, _ = _publish(root, "ffmpeg", "9.0.1", sha, target)
+        pins[owner] = (entry.name, _pin(tmp_path / f"{owner}.json", "ffmpeg", "9.0.1", sha, target))
+
+    for entry, lock in pins.values():
+        found = install._installed_location(package, lock, target)
+        assert found is not None and found[0].get("ffmpeg")["entry"] == entry
 
 
 def test_gc_reclaims_pins_no_live_checkout_holds(tmp_path, monkeypatch):

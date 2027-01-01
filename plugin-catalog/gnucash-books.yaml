@@ -1,0 +1,24 @@
+name: gnucash-books
+title: GnuCash Books
+repo: https://github.com/nftpoetrist/hermes-gnucash-books
+sha: 88ead7065b0ee74f7bdb0df821750af19c3d726a
+description: "Lets the agent read your GnuCash books, offline and read-only: XML, compressed XML or SQLite files listed in plugins.entries.gnucash-books.settings.books; GnuCash need not be installed or running. gnucash_list describes each book; gnucash_accounts gives the account tree with balances computed as GnuCash computes them (cleared and reconciled balances, stock splits, totals with subaccounts converted at the latest prices like the Accounts page's Total column, signs as GnuCash's Reverse Balanced Accounts preference shows them, as of any date); gnucash_transactions lists an account's register in GnuCash's order with running balances, or searches transactions by date and by words in descriptions, numbers, notes and memos. Totals match the GnuCash manual's own screenshots. Standard library only. Not affiliated with GnuCash. Disclosure — reads only the books you configure (folders are listed to find .gnucash files); SQLite books are opened read-only (mode=ro, query_only, immutable for WAL books, and not at all while GnuCash's journal holds changes), XML with a DTD or entities is refused, a book over 512 MB is not read. Writes nothing, never locks a book, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands. Balances and transactions are your financial data and are returned to the model you use."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-gnucash-books#readme
+readme: true
+known_issues:
+  - "Read-only: it cannot enter or change transactions, and it computes no reports (an income statement over a period comes from two as_of balances)."
+  - "Business features (invoices, customers, vendors), budgets, scheduled transactions and lots are not read; MySQL and PostgreSQL books are not supported."
+  - "Nothing is cached: each call reads the book again (about 0.85 s for a SQLite book of 50,000 transactions, 1.8 s for compressed XML)."
+capabilities:
+  provides_tools:
+    - gnucash_list
+    - gnucash_accounts
+    - gnucash_transactions
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

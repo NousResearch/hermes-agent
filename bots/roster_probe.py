@@ -17,7 +17,7 @@ import os
 import re
 import threading
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
 
 from hermes_constants import profile_layout_name, profile_layout_root
@@ -212,21 +212,17 @@ def _charset_forms(name: str) -> tuple[str, ...]:
     return tuple(f for f in forms if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", f) and f not in _RESERVED_ALIASES)
 
 
-def alias_form_groups(value: str) -> tuple[set[str], set[str]]:
-    """``(unfolded, folded)`` mention forms of a friendly name, mirroring the Desktop's
-    ``mentionNameFormGroups``. ``unfolded`` is how mentions were built before accents were folded
-    (``g-zc`` for "Gözcü"), so saved ones keep resolving, and it decides who owns a form: "José"
-    never takes ``jose`` from "Jose"."""
-    name = str(value or "").strip().lower()
-    return set(_charset_forms(name)), set(_charset_forms(_fold_mention_name(name)))
-
-
 def alias_forms(value: str) -> set[str]:
     """Lower-cased mention forms of a friendly name, mirroring the Desktop's
-    ``mentionNameForms``: slugified (``"Dr. Foo"`` → ``dr-foo``, what autocomplete inserts)
-    and collapsed (``drfoo``). Reserved tokens and empty forms are dropped."""
-    unfolded, folded = alias_form_groups(value)
-    return unfolded | folded
+    ``mentionNameForms``: slugified (``"Dr. Foo"`` → ``dr-foo``) and collapsed (``drfoo``). Accented
+    letters drop out (``g-zc`` for "Gözcü"). Reserved tokens and empty forms are dropped."""
+    return set(_charset_forms(str(value or "").strip().lower()))
+
+
+def folded_alias_forms(value: str) -> set[str]:
+    """The same forms with accents read as their base letters (``gozcu``). Resolvers try these only after
+    everything ``alias_forms`` and the relay roster can name: "José" never takes ``jose`` from "Jose"."""
+    return set(_charset_forms(_fold_mention_name(str(value or "").strip().lower())))
 
 
 def mention_tag(value: str) -> str:
@@ -238,24 +234,17 @@ def mention_tag(value: str) -> str:
     return next(iter(_charset_forms(name)), "")
 
 
-def local_alias_map(root: Path) -> dict[str, set[str]]:
+def local_alias_map(root: Path, forms_of: Callable[[str], set[str]] = alias_forms) -> dict[str, set[str]]:
     """``alias form → {folder ids}`` for every local profile's friendly names (profile.yaml
     ``display_name`` and the Bot Mode title). Folder ids themselves are not aliases: the
     caller matches those first, so a target that is an exact folder id always addresses that
     folder — a friendly name colliding with ANOTHER folder id never steals it. Ambiguity
     (one alias form shared by several profiles) surfaces as a multi-id set. Never raises."""
     def _build() -> dict[str, set[str]]:
-        groups = [(name, [alias_form_groups(f) for f in _friendly_names(profile_dir)])
-                  for name, profile_dir in _roster(root)]
-        owned: dict[str, set[str]] = {}
-        folded: dict[str, set[str]] = {}
-        for name, forms in groups:
-            for unfolded_forms, folded_forms in forms:
-                for form in unfolded_forms:
-                    owned.setdefault(form, set()).add(name)
-                for form in folded_forms:
-                    folded.setdefault(form, set()).add(name)
-        aliases = folded | owned  # a form someone owns unfolded is never shared with a folded claimant
+        aliases: dict[str, set[str]] = {}
+        for name, profile_dir in _roster(root):
+            for form in set().union(*(forms_of(f) for f in _friendly_names(profile_dir))):
+                aliases.setdefault(form, set()).add(name)
         return aliases
 
     return _swallow(_build, {})
@@ -284,13 +273,14 @@ def _remote_roster(root: Path) -> list[dict]:
 
 
 def local_taken_forms(home: Path) -> set[str]:
-    """Bare forms this install's own profiles answer to: folder ids, @handles and friendly-name
-    slugs. A remote row must not be offered under any of them, since local resolution wins
+    """Bare forms this install answers to itself: its profiles' folder ids, @handles and friendly-name
+    slugs, and its registered peers. A remote row must not be offered under any of them, since local resolution wins
     (``_resolve_local_name`` accepts the folder id ``default`` even while the default shows as
     @hermes). Read from the install root, so a named profile's home sees its siblings too."""
     root = _hermes_root(home)
     names = [name for name, _d in _roster(root)]
-    return set(names) | {_handle(name, names) for name in names} | set(local_alias_map(root))
+    return (set(names) | {_handle(name, names) for name in names} | set(_peers(root))
+            | set(local_alias_map(root)) | set(local_alias_map(root, folded_alias_forms)))
 
 
 def _remote_paragraph(root: Path) -> str:

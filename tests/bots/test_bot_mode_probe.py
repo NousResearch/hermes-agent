@@ -433,7 +433,7 @@ def test_roster_resolves_default_to_root_home_over_stray_directory(tmp_path):
 def test_a_name_with_accents_reaches_its_own_bot(tmp_path):
     """Folding never hands one bot another's name, and mentions saved before it keep resolving."""
     from bots import relay
-    from bots.dm_delivery import _resolve_local_name
+    from bots.dm_delivery import Sender, _local_claims, _resolve_teammate
 
     home = tmp_path / ".hermes"
     home.mkdir()
@@ -442,7 +442,12 @@ def test_a_name_with_accents_reaches_its_own_bot(tmp_path):
         d = _make_bot_profile(home, folder, managed=True)
         (d / "profile.yaml").write_text(f"ui_meta:\n  hermes-bots:\n    title: {title}\n", encoding="utf-8")
     expected = {"jose": "alpha", "José": "beta", "jos": "beta", "gozcu": "gamma", "g-zc": "gamma", "herm-s": "zeta"}
-    assert {t: _resolve_local_name(t, list(titles), home) for t in expected} == expected
+    sender = Sender(str(home), home, "default", {name: home for name in titles}, [], [], None, None)
+    assert {t: _resolve_teammate(t, sender) for t in expected} == expected
+    # A name another machine's bot or a registered peer has as spelled still goes there.
+    assert _local_claims("gozcu", list(titles), home) == set()
+    relay.write_remote_roster(home, [{"handle": "g", "profile": "g", "connection_id": "mac", "title": "Gozcu"}])
+    assert _resolve_teammate("gozcu", sender) is None and _resolve_teammate("g-zc", sender) == "gamma"
 
     rows = [{"handle": name, "profile": name, "connection_id": "mac", "title": title}
             for name, title in {**titles, "default": "Şirket", "ivan": "Иван Bot"}.items()]

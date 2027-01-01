@@ -9,10 +9,11 @@
  * tagging alike must be pinned to their connection.
  */
 
-import { botFriendlyNames, botHandle, botMentionTag, mentionNameForms } from './data'
-import type { RosterRow } from './types'
+import { botFriendlyNames, botHandle, mentionNameForms } from './data'
+import { foldedMentionNameForms, foldedMentionOwner, mentionNameTag } from './mention-names'
+import type { GroupMember, RosterRow } from './types'
 
-export function findQualifiedMentionBot(
+function findQualifiedMentionBot(
   formsByBot: Map<RosterRow, Set<string>>,
   connection: string,
   token: string,
@@ -35,6 +36,47 @@ export function findQualifiedMentionBot(
   }
 
   return fallback
+}
+
+/** The row a token names only with accents folded (`@gozcu` for "Gözcü"), asked once no saved form
+ *  answers. A name of the chat's own agent means that agent, never a row that merely folds to it. */
+function foldedMentionBot(
+  rows: Iterable<RosterRow>,
+  connection: string,
+  token: string,
+  own: RosterRow | undefined
+): RosterRow | undefined {
+  const inScope = (row: RosterRow) => !connection || String(row.connectionId || '').toLowerCase() === connection
+
+  return own && inScope(own) && savedMentionForms(own).includes(token)
+    ? undefined
+    : foldedMentionOwner(token, [...rows].filter(inScope), botFriendlyNames)
+}
+
+/** The row `@token` or `@token@connection` names. Forms a saved mention may use settle first, and an
+ *  ambiguous one stays ambiguous; a folded form is only ever a name nobody else answers to. */
+export function mentionedBot(
+  byForm: Map<string, RosterRow | null>,
+  formsByBot: Map<RosterRow, Set<string>>,
+  own: RosterRow | undefined,
+  connection: string,
+  token: string
+): RosterRow | null | undefined {
+  const saved = connection
+    ? findQualifiedMentionBot(formsByBot, connection, token, row => botHandle(row.name, row))
+    : byForm.get(token)
+
+  return saved === undefined ? foldedMentionBot(formsByBot.keys(), connection, token, own) : saved
+}
+
+/** Every form a saved mention may name this row by. */
+function savedMentionForms(row: RosterRow): string[] {
+  return [...ownMentionForms(row), ...botFriendlyNames(row).flatMap(mentionNameForms)]
+}
+
+/** The tag a picker shows for a row: its friendly name with accents folded, else its handle. */
+export function pickerMentionTag(bot: GroupMember | RosterRow): string {
+  return botFriendlyNames(bot).map(mentionNameTag).find(Boolean) || botHandle(bot.name, bot)
 }
 
 /** Whether `bot` lives on another machine than the chat on `connectionId`. A cached row's
@@ -76,8 +118,12 @@ export function keepOwnMentionForms(
 /** The tags a picker may offer, and the tag each row shows. Two rows tagging alike on one
  *  connection (two remote defaults both titled "CoS Bot") cannot share a bare tag — it would
  *  resolve to neither — so the ambiguous ones fall back to their profile handle, and the
- *  caller pins the rest to `@tag@connection`. */
-export function buildOfferMentionTags(offered: RosterRow[]): {
+ *  caller pins the rest to `@tag@connection`. A tag that only accent folding gives a row also
+ *  yields to the chat's `own` agent and to another row's earlier name: both answer to it first. */
+export function buildOfferMentionTags(
+  offered: RosterRow[],
+  own?: RosterRow
+): {
   tagCounts: Map<string, number>
   tagFor: (profile: RosterRow) => string
 } {
@@ -93,7 +139,7 @@ export function buildOfferMentionTags(offered: RosterRow[]): {
     const forms = new Set([
       String(profile.name || '').toLowerCase(),
       botHandle(profile.name, profile).toLowerCase(),
-      ...botFriendlyNames(profile).flatMap(mentionNameForms)
+      ...botFriendlyNames(profile).flatMap(name => [...mentionNameForms(name), ...foldedMentionNameForms(name)])
     ])
 
     for (const form of forms) {
@@ -102,10 +148,19 @@ export function buildOfferMentionTags(offered: RosterRow[]): {
     }
   }
 
-  const tagFor = (profile: RosterRow): string => {
-    const tag = botMentionTag(profile)
+  const answeredFirst = new Set([
+    ...(own ? savedMentionForms(own) : []),
+    ...offered.flatMap(row => (Array.isArray(row.previous_names) ? row.previous_names : []).flatMap(mentionNameForms))
+  ])
 
-    return (perConnection.get(scoped(profile, tag)) || 0) > 1 ? botHandle(profile.name, profile) : tag
+  const tagFor = (profile: RosterRow): string => {
+    const tag = pickerMentionTag(profile)
+
+    const taken =
+      (perConnection.get(scoped(profile, tag)) || 0) > 1 ||
+      (answeredFirst.has(tag.toLowerCase()) && !savedMentionForms(profile).includes(tag.toLowerCase()))
+
+    return taken ? botHandle(profile.name, profile) : tag
   }
 
   return { tagCounts, tagFor }

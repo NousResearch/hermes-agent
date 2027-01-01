@@ -73,22 +73,30 @@ def _resolve_local_name(target: str, roster: list[str], root: Path | None = None
     exact = next((name for name in roster if name.lower() == want), None)
     if exact is not None or root is None:
         return exact
-    hits = _alias_hits(want, root)
+    from bots.roster_probe import alias_forms, local_alias_map
+
+    aliases = local_alias_map(root)
+    hits = set().union(*(aliases.get(form, set()) for form in alias_forms(want) | {want}))
     return next(iter(hits)) if len(hits) == 1 else None
 
 
-def _alias_hits(want: str, root: Path) -> set[str]:
-    """Folder ids a friendly name or @-slug names. Its unfolded forms come first: "José" is the bot
-    titled that, not the one titled "Jose"."""
+def _resolve_teammate(target: str, sender: Any) -> Optional[str]:
+    """``_resolve_local_name``, then a local bot whose name only matches with accents folded ("gozcu" for
+    "Gözcü"). That last step yields to every name a local bot or a relay row answers to as spelled."""
     # health: allow PLC0415 -- this module also runs as a script and stays stdlib-only at import
-    from bots.roster_probe import alias_form_groups, local_alias_map
+    from bots.relay import read_remote_roster, remote_target_matches
+    # health: allow PLC0415 -- as above
+    from bots.roster_probe import folded_alias_forms, local_alias_map
 
-    aliases = local_alias_map(root)
-    unfolded, folded = alias_form_groups(want)
-    for forms in (unfolded | {want}, folded):
-        if hits := set().union(*(aliases.get(form, set()) for form in forms)):
-            return hits
-    return set()
+    roster = list(sender.roster_homes)
+    local = _resolve_local_name(target, roster, sender.root)
+    if local is not None or _local_claims(target, roster, sender.root):
+        return local
+    aliases = local_alias_map(sender.root, folded_alias_forms)
+    hits = set().union(*(aliases.get(form, set()) for form in folded_alias_forms(target)))
+    if len(hits) != 1 or remote_target_matches(target, read_remote_roster(Path(sender.home)), folded=False):
+        return None
+    return next(iter(hits))
 
 
 def _local_claims(target: str, roster: list[str], root: Path) -> set[str]:
@@ -98,7 +106,11 @@ def _local_claims(target: str, roster: list[str], root: Path) -> set[str]:
     exact = _resolve_local_name(target, roster)  # no root: folder ids only, so aliases are read once
     if exact is not None:
         return {exact}
-    return _alias_hits(target.strip().lower(), root)
+    from bots.roster_probe import alias_forms, local_alias_map
+
+    want = target.strip().lower()
+    aliases = local_alias_map(root)
+    return set().union(*(aliases.get(form, set()) for form in alias_forms(want) | {want}))
 
 
 def _err(message: str, *, roster: list[str] | None = None, peers: list[str] | None = None) -> str:
@@ -188,7 +200,7 @@ def _dispatch(raw_target: str, content: str, sender: Sender, *, wake: Any) -> st
         if relayed is not None:
             return relayed
     # Local teammate — folder id, or a friendly name / Desktop @-slug ('Scribe', 'Dr. Foo').
-    resolved = _resolve_local_name(raw_target, roster, root)
+    resolved = _resolve_teammate(raw_target, sender)
     is_local_shape = bool(_LOCAL_TARGET_RE.match(raw_target))
     if resolved is None and not is_local_shape and "@" not in raw_target:
         return sender.roster_err(f"Invalid target: {raw_target!r}.")

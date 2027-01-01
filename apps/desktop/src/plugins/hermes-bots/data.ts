@@ -13,8 +13,8 @@ import type { QueryFunctionContext } from '@tanstack/react-query'
 import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
 import { defaultBotMachineName, displayName, reconcileTitle, titleSource } from './labels'
-import { findQualifiedMentionBot, keepOwnMentionForms } from './mention-match'
-import { claimFoldedForms, mentionNameFormGroups, mentionNameForms, mentionNameTag } from './mention-names'
+import { keepOwnMentionForms, mentionedBot } from './mention-match'
+import { mentionNameForms } from './mention-names'
 import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
 import { ROSTER_POLL_VISIBLE_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterRefetchInterval } from './roster-poll-config'
 import { aliasIdentityFor, beginAliasRouteIndex, botConnectionRoute, botRosterMeta, botRouteKey, botWorkspaceOwnerKey, indexAliasRoutes, requestForBot, resolveBotConnectionRoute, setBotsWorkspaceOwner } from './routing'
@@ -1529,10 +1529,10 @@ export function botFriendlyNames(bot: Partial<RosterRow> | null | undefined): Ar
  *  resolvers accept both, so older muscle memory keeps working. */
 export function botMentionTag(bot: GroupMember | RosterRow): string {
   for (const friendly of botFriendlyNames(bot)) {
-    const tag = mentionNameTag(friendly)
+    const forms = mentionNameForms(friendly)
 
-    if (tag) {
-      return tag
+    if (forms.length) {
+      return forms[0]
     }
   }
 
@@ -1661,9 +1661,13 @@ export function resolveRosterMentions(
     // Renamed bots are taggable by their friendly names too — the core
     // profile display_name and the Bot Mode title (issue: renaming a bot
     // didn't change what you @-tag it with).
-    const friendly = botFriendlyNames(bot)
-    friendly.flatMap(value => mentionNameFormGroups(value).unfolded).forEach(form => forms.add(form))
-    formsByBot.set(bot, new Set([...forms, ...friendly.flatMap(mentionNameForms)]))
+    for (const friendly of botFriendlyNames(bot)) {
+      for (const form of mentionNameForms(friendly)) {
+        forms.add(form)
+      }
+    }
+
+    formsByBot.set(bot, forms)
 
     for (const form of forms) {
       if (!form) {
@@ -1683,8 +1687,6 @@ export function resolveRosterMentions(
       }
     }
   }
-
-  claimFoldedForms(byForm, formsByBot)
 
   // Previous profile names fill gaps only: a bot renamed after a handle was
   // typed (or remembered) still resolves, but a live name always wins over
@@ -1722,9 +1724,7 @@ export function resolveRosterMentions(
       token = byForm.has('hermes') ? 'hermes' : token
     }
 
-    const bot = connection
-      ? findQualifiedMentionBot(formsByBot, connection, token, row => botHandle(row.name, row))
-      : byForm.get(token)
+    const bot = mentionedBot(byForm, formsByBot, own, connection, token)
 
     if (!bot) {
       continue

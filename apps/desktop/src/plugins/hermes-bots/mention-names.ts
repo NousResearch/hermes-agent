@@ -35,25 +35,39 @@ function charsetForms(name: string): string[] {
 /** Taggable @-forms derived from a bot's friendly names — the core profile
  *  display name (`hermes profile rename`) and the Bot Mode title. Free text
  *  reduces to the mention charset two ways: slugified ("Research Buddy" →
- *  research-buddy, the form autocomplete inserts) and collapsed
- *  (researchbuddy). Reserved tokens are dropped so a bot renamed "Hermes"
- *  can never hijack the primary profile's @hermes alias.
- *
- *  `folded` reads accents as their base letters; `unfolded` is how mentions were
- *  built before that ("@g-zc" for "Gözcü"), so saved ones keep resolving. Resolvers
- *  give a form to the row that owns it unfolded: "José" never takes @jose from "Jose". */
-export function mentionNameFormGroups(value: null | string | undefined): { folded: string[]; unfolded: string[] } {
-  const name = String(value || '')
-    .trim()
-    .toLowerCase()
-
-  return { folded: charsetForms(foldMentionName(name)), unfolded: charsetForms(name) }
+ *  research-buddy) and collapsed (researchbuddy). Accented letters drop out
+ *  ("@g-zc" for "Gözcü"): saved mentions are written in these forms, so
+ *  resolvers settle them first. Reserved tokens are dropped so a bot renamed
+ *  "Hermes" can never hijack the primary profile's @hermes alias. */
+export function mentionNameForms(value: null | string | undefined): string[] {
+  return charsetForms(
+    String(value || '')
+      .trim()
+      .toLowerCase()
+  )
 }
 
-export function mentionNameForms(value: null | string | undefined): string[] {
-  const { folded, unfolded } = mentionNameFormGroups(value)
+/** The same forms with accents read as their base letters ("@gozcu"). */
+export function foldedMentionNameForms(value: null | string | undefined): string[] {
+  return charsetForms(
+    foldMentionName(
+      String(value || '')
+        .trim()
+        .toLowerCase()
+    )
+  )
+}
 
-  return [...new Set([...folded, ...unfolded])]
+/** The one row a token names only with accents folded; undefined for none or several. Ask it
+ *  after every saved form has failed: "José" answers to @jose only while nobody is called "Jose". */
+export function foldedMentionOwner<T>(
+  token: string,
+  rows: Iterable<T>,
+  namesOf: (row: T) => Array<null | string | undefined>
+): T | undefined {
+  const owners = [...rows].filter(row => namesOf(row).some(name => foldedMentionNameForms(name).includes(token)))
+
+  return owners.length === 1 ? owners[0] : undefined
 }
 
 /** The form a picker inserts for one friendly name. '' when letters would be lost
@@ -66,20 +80,4 @@ export function mentionNameTag(value: null | string | undefined): string {
   )
 
   return /(?!\p{ASCII})[\p{L}\p{M}\p{N}]/u.test(name) ? '' : (charsetForms(name)[0] ?? '')
-}
-
-/** Give each form no row owns outright to the one row whose folded name spells it; null when
- *  several do. "José" answers to @jose only while nobody is called "Jose". */
-export function claimFoldedForms<T>(byForm: Map<string, T | null>, formsByBot: Map<T, Set<string>>): void {
-  const claims = new Map<string, T | null>()
-
-  for (const [bot, forms] of formsByBot) {
-    for (const form of forms) {
-      if (!byForm.has(form)) {
-        claims.set(form, claims.has(form) ? null : bot)
-      }
-    }
-  }
-
-  claims.forEach((bot, form) => byForm.set(form, bot))
 }

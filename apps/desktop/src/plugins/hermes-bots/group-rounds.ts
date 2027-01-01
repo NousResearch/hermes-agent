@@ -31,7 +31,8 @@ import { type GroupRoundMemberContext, runGroupContinuationMembers, runGroupRoun
 import { rejectGroupSlashCommand } from './group-slash'
 import { GROUP_TURN_HARD_CAP_MS, harvestStrandedGroupReply } from './group-turns'
 import { botsText } from './i18n'
-import { mentionNameFormGroups } from './mention-names'
+import { pickerMentionTag } from './mention-match'
+import { foldedMentionOwner } from './mention-names'
 import { requestForBot } from './routing'
 import type { Attachment, GroupMember, GroupMessage } from './types'
 
@@ -47,6 +48,19 @@ import type { Attachment, GroupMember, GroupMessage } from './types'
 // which everyone passed means the conversation settled. Each member runs its
 // turn in its OWN persistent per-group Hermes session and is fed only the
 // room messages that are NEW since it last saw the room.
+
+/** The member `@handle` names: as spelled, without separators, and last with accents folded. */
+function mentionedMemberKey(handle: string, handles: Map<string, string>, members: GroupMember[]): string | undefined {
+  const spelled = handles.get(handle) || handles.get(handle.replace(/[._-]+/g, ''))
+
+  if (spelled) {
+    return spelled
+  }
+
+  const member = foldedMentionOwner(handle, members, row => [row.title, ...botFriendlyNames(row)])
+
+  return member && groupMemberKey(member)
+}
 
 /** Deterministic @mention parse. Handles @name, @"two words" via display
  *  titles, and @everyone/@all. Names match case-insensitively against member
@@ -74,12 +88,9 @@ export function parseGroupChatMentions(text: unknown, members: GroupMember[]) {
 
     // Renamed members answer to their friendly names too (profile
     // display_name and Bot Mode title), in slugged and collapsed forms —
-    // the same tags the roster autocomplete inserts. Only unfolded forms
-    // claim here: with members titled "Jose" and "José", `jose` is Jose's
-    // own form; José's folded `jose` arrives via the gap-fill loop below
-    // and can never overwrite it, whatever the member order.
+    // the same tags the roster autocomplete inserts.
     for (const friendly of botFriendlyNames(member)) {
-      for (const form of mentionNameFormGroups(friendly).unfolded) {
+      for (const form of mentionNameForms(friendly)) {
         forms.add(form)
       }
     }
@@ -135,7 +146,7 @@ export function parseGroupChatMentions(text: unknown, members: GroupMember[]) {
       continue
     }
 
-    const resolved = handles.get(handle) || handles.get(handle.replace(/[._-]+/g, ''))
+    const resolved = mentionedMemberKey(handle, handles, members)
 
     if (resolved) {
       mentioned.add(resolved)
@@ -156,7 +167,7 @@ export function parseGroupChatMentions(text: unknown, members: GroupMember[]) {
 export function groupReplyMentionTag(member: GroupMember, members: GroupMember[]): string {
   const key = groupMemberKey(member)
 
-  const candidates = [botMentionTag(member), botHandle(member.name, member), `${member.name}-local`]
+  const candidates = [pickerMentionTag(member), botMentionTag(member), botHandle(member.name, member), `${member.name}-local`]
     .map(tag => String(tag || '').trim())
     .filter(Boolean)
 
@@ -166,8 +177,7 @@ export function groupReplyMentionTag(member: GroupMember, members: GroupMember[]
 
       return mentioned.size === 1 && mentioned.has(key)
     }) ||
-    candidates[0] ||
-    ''
+    botMentionTag(member)
   )
 }
 

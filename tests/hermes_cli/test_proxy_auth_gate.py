@@ -103,6 +103,39 @@ async def test_only_the_proxy_token_spends_the_attached_credential():
 
 
 @pytest.mark.asyncio
+async def test_anthropic_style_x_api_key_is_accepted_and_never_forwarded():
+    """Anthropic-SDK clients (and Chatbox's Claude provider) send the key as ``x-api-key``.
+    The proxy accepts it as the caller token, still refuses a wrong value before resolving the
+    credential, and strips the caller's x-api-key on the way upstream."""
+    captured: dict[str, Any] = {"auth": [], "x_api_key": []}
+
+    async def echo(request):
+        captured["auth"].append(request.headers.get("Authorization"))
+        captured["x_api_key"].append(request.headers.get("x-api-key"))
+        return web.json_response({"reached": True})
+
+    upstream = web.Application()
+    upstream.router.add_post("/v1/chat/completions", echo)
+    up_runner, up_base = await _start_runner(upstream)
+    adapter = FakeAdapter(f"{up_base}/v1")
+    px_runner, px_base = await _start_runner(create_app(adapter, proxy_token="sekrit"))
+    url = f"{px_base}/v1/chat/completions"
+    try:
+        async with aiohttp.ClientSession() as session:
+            for headers in ({"x-api-key": "wrong"}, {"x-api-key": "sekrit-é"}, {"x-api-key": ""}):
+                async with session.post(url, json={"model": "m"}, headers=headers) as resp:
+                    assert resp.status == 401, headers
+            assert adapter.calls == 0
+            async with session.post(url, json={"model": "m"}, headers={"x-api-key": "sekrit"}) as resp:
+                assert resp.status == 200
+    finally:
+        await px_runner.cleanup()
+        await up_runner.cleanup()
+    assert captured["auth"] == ["Bearer real-upstream-bearer"]
+    assert captured["x_api_key"] == [None]
+
+
+@pytest.mark.asyncio
 async def test_health_needs_the_token_before_it_reads_credential_state():
     """/health asks the adapter whether it is logged in (xAI may rewrite its pool doing so), so a
     caller without the token is refused before the adapter is touched; GET and HEAD alike."""

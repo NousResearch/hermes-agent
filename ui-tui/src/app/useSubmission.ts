@@ -610,19 +610,24 @@ export function useSubmission(opts: UseSubmissionOptions) {
         const doubleTap = now - lastEmptyAt.current < DOUBLE_ENTER_MS
         lastEmptyAt.current = now
 
-        if (doubleTap && live.busy && live.sid) {
-          // Force-send: keep busy when a message is queued so the settle edge
-          // drains it once (no race). Empty queue = plain Stop → 'ready'.
+        if (doubleTap && live.sid) {
           const hasQueued = composerRefs.queueRef.current.length > 0
-          // A confirmed admission has already left the local queue. Double Enter still
-          // advances the owner's FIFO in that case, rather than stopping automation.
-          const userStop = !hasQueued && !live.info?.pending_submissions?.some(row => row.status === 'queued')
 
-          return turnController.interruptTurn({ appendMessage, gw, sid: live.sid, sys }, { keepBusy: hasQueued, userStop })
-        }
+          if (live.busy) {
+            // Force-send: keep busy when a message is queued so the settle edge
+            // drains it once (no race). Empty queue = plain Stop → 'ready'.
+            // A confirmed admission has already left the local queue. Double Enter still
+            // advances the owner's FIFO in that case, rather than stopping automation.
+            const userStop = !hasQueued && !live.info?.pending_submissions?.some(row => row.status === 'queued')
 
-        if (doubleTap && live.sid && composerRefs.queueRef.current.length) {
-          const next = composerActions.dequeue(true)
+            if (!userStop) {
+              scrollRef?.current?.scrollToBottom()
+            }
+
+            return turnController.interruptTurn({ appendMessage, gw, sid: live.sid, sys }, { keepBusy: hasQueued, userStop })
+          }
+
+          const next = hasQueued ? composerActions.dequeue(true) : undefined
 
           if (next) {
             composerActions.setQueueEdit(null)
@@ -652,7 +657,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
       dispatchSubmission(full)
     },
-    [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, sys]
+    [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, scrollRef, sys]
   )
 
   submitRef.current = submit

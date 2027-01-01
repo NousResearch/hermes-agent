@@ -1,15 +1,27 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 
 import { renderSync, Text } from '@hermes/ink'
 import React from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { useComposerState } from '../app/useComposerState.js'
 import { useSubmission } from '../app/useSubmission.js'
 import { queueItem } from '../hooks/useQueue.js'
 
-afterEach(resetUiState)
+// The composer saves its queue and its history under HERMES_HOME.
+const home = mkdtempSync(join(tmpdir(), 'ink-submit-scroll-'))
+
+beforeEach(() => void vi.stubEnv('HERMES_HOME', home))
+
+afterEach(() => {
+  resetUiState()
+  vi.unstubAllEnvs()
+  rmSync(home, { force: true, recursive: true })
+})
 
 it('returns to the newest message for what the user sends, not for a queue that drains by itself', () => {
   resetUiState()
@@ -54,12 +66,22 @@ it('returns to the newest message for what the user sends, not for a queue that 
     return scrollToBottom.mock.calls.length
   }
 
+  // Enter twice on the empty composer while a reply runs: it only stops, or pushes a queued message out.
+  const enterTwice = () => ['', ''].forEach(submission.submit)
+
   try {
+    patchUiState({ busy: true })
+    expect(jumps(enterTwice)).toBe(0)
+    patchUiState({ busy: false })
+
     expect(jumps(() => submission.submit('/status'))).toBe(1)
     expect(jumps(() => submission.submit('hello'))).toBe(1)
     expect(jumps(() => submission.submit('!ls'))).toBe(1)
     expect(jumps(() => submission.submit('/queue later'))).toBe(1)
     expect(jumps(() => submission.dispatchSubmission(queueItem('forced')))).toBe(1)
+
+    patchUiState({ busy: true })
+    expect(jumps(enterTwice)).toBe(1)
 
     expect(jumps(() => submission.sendQueued(queueItem('drained')))).toBe(0)
     expect(jumps(() => submission.submit('/rewind'))).toBe(0)

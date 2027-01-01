@@ -432,7 +432,7 @@ def _recheck(repo_root: str, d: Decision) -> tuple[Optional[str], Optional[str]]
     return None, lock_state
 
 
-def execute_plan(repo_root: str, plan: list[Decision], settings: dict
+def execute_plan(repo_root: str, plan: list[Decision], settings: dict, *, keep_branches: bool = False
                  ) -> tuple[list[str], set, list[tuple[str, bool, Optional[str]]]]:
     """Apply a frozen plan -> ``(preserved_stale, kept_branches, [(archive_ref, removed, why_kept)])``.
     Each tree is re-gated (lock, live process, fresh activity) right before it is archived or
@@ -455,14 +455,15 @@ def execute_plan(repo_root: str, plan: list[Decision], settings: dict
             logger.info("Sweep: keeping %s (%s)", d.name, why_keep)
             continue
         if d.action != "archive-remove":
+            verdict = "reap-keep-branch" if keep_branches else d.verdict
             _, kept = ops._reap_prune_verdicts(
-                repo_root, [(Path(d.path), d.mtime, d.force, d.verdict, lock_state)], 0.0)
+                repo_root, [(Path(d.path), d.mtime, d.force, verdict, lock_state)], 0.0)
             kept_branches |= kept
             continue
         try:
             ref, kept, removed, why = archive_then_remove(
                 repo_root, d.path, reason=f"sweep: {d.reason}", max_untracked_mb=settings["archive_max_file_mb"],
-                unlock=lock_state == "dead", remote_heads_fn=remote_heads, unattended=True)
+                unlock=lock_state == "dead", remote_heads_fn=remote_heads, keep_branch=keep_branches, unattended=True)
         except (ArchiveError, OSError, subprocess.SubprocessError) as exc:
             logger.warning("Keeping worktree %s: archive failed (%s)", d.name, exc)
             preserved.append(f"{d.name} (archive failed)")

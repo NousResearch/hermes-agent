@@ -90,3 +90,86 @@ def test_an_unchanged_list_answers_304_and_a_file_gone_from_this_disk_stays_list
     changed, items = listed(**{"If-None-Match": first.headers["ETag"]})
     assert changed.status_code == 200
     assert ("document", f"{tmp}/summary.md", "first") in items and len(items) == 3
+
+
+def test_deleting_a_chat_removes_its_items(library, monkeypatch):
+    from hermes_cli import library_items
+    from hermes_constants import get_hermes_home
+    from persistence_assembly import open_persistence, profile_scope
+    from session_retention import after_sessions_removed
+
+    chat, listed, tmp = library
+    chat("gone", {"role": "assistant", "content": f"MEDIA:{tmp}/private-plan.pdf"})
+    chat("stays", {"role": "assistant", "content": f"MEDIA:{tmp}/handbook.pdf"})
+    listed()
+    home = get_hermes_home()
+    kept = home / "cache" / "library_items.json"
+    assert "private-plan.pdf" in kept.read_text(encoding="utf-8")
+    transcripts = home / "sessions"
+    transcripts.mkdir(exist_ok=True)
+
+    def delete(session_id):
+        (transcripts / f"session_{session_id}.json").write_text("{}", encoding="utf-8")
+        with open_persistence(profile_scope(home=home)) as store:
+            after_sessions_removed(store, home, [session_id], reason="delete", sessions_dir=transcripts)
+        return (transcripts / f"session_{session_id}.json").exists()
+
+    # The chat's file names leave the disk with it, before anyone opens the Library again.
+    assert delete("gone") is False
+    assert "private-plan.pdf" not in kept.read_text(encoding="utf-8")
+    assert "handbook.pdf" in kept.read_text(encoding="utf-8")
+
+    # A list that will not be written again is removed whole, and the delete's other clean-up still runs.
+    monkeypatch.setattr(library_items, "atomic_json_write", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("disk full")))
+    assert delete("stays") is False
+    assert not kept.exists()
+
+
+def test_the_single_chat_delete_route_clears_the_entry(tmp_path, monkeypatch):
+    """The desktop's ``DELETE /api/sessions/{id}`` bypasses ``after_sessions_removed``: it must still forget the
+    chat's Library items, or the kept list names the deleted chat's files until the Library is next opened."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+    from fastapi import FastAPI
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from hermes_cli import web_server
+    from hermes_cli.web_routers.sessions import manage_router
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    monkeypatch.setattr(web_server, "_SESSION_TOKEN", "fixture-token")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    app = FastAPI()
+    app.state.auth_required = False
+    app.include_router(manage_router)
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        seed_session(store, "chat", "desktop")
+        epoch = store.runtime.begin_epoch(instance_id="owner")
+        authority = SessionAuthority(
+            SimpleNamespace(_draining=False), profile_id=str(tmp_path), instance_id="owner",
+            epoch=epoch, persistence=storage_handle(tmp_path))
+        authority.sessions["chat"] = LiveSession(None, "route")
+        app.state.session_authority = authority
+        kept = tmp_path / "cache" / "library_items.json"
+        kept.parent.mkdir(exist_ok=True)
+        item = {"kind": "document", "value": "/work/private-plan.pdf", "message_id": 1, "timestamp": 5.0, "local": True}
+        kept.write_text(json.dumps({"version": 1, "chats": {
+            "chat": {"revision": [["chat"], 1, 5.0], "items": [item]},
+            "other": {"revision": [["other"], 1, 5.0], "items": [{**item, "value": "/work/handbook.pdf"}]}}}), encoding="utf-8")
+
+        async def delete():
+            async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://localhost",
+                    headers={"Authorization": "Bearer fixture-token"}) as client:
+                return await client.delete(
+                    "/api/sessions/chat",
+                    params={"request_id": "delete", "expected_revision": 0, "expected_generation": 0})
+
+        deleted = asyncio.run(delete())
+
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted_ids"] == ["chat"]
+        assert list(json.loads(kept.read_text(encoding="utf-8"))["chats"]) == ["other"]

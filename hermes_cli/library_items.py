@@ -236,3 +236,34 @@ def _keep(path: Path, chats: dict[str, Any]) -> None:
         shutil.rmtree(path.with_suffix(""), ignore_errors=True)
     except OSError:
         _log.warning("could not keep the Library list; the next read builds it again", exc_info=True)
+
+
+def forget_chats(profile_dir: Path, session_ids: Iterable[str]) -> None:
+    """Drop deleted chats from the kept list, so their file names leave the disk with them and not at the next
+    Library read. A chat that counts one of them among its segments is dropped too, to be read again.
+
+    Never raises: a list that will not be written must not block the delete's other clean-up. Such a list is
+    removed whole, which costs one full read."""
+    gone = {str(session_id) for session_id in session_ids}
+    path = Path(profile_dir) / "cache" / "library_items.json"
+    try:
+        kept = read_json_or_empty(path) or {}
+        chats = kept.get("chats")
+        if not gone or not isinstance(chats, dict):
+            return
+        left = {chat: entry for chat, entry in chats.items() if chat not in gone and not gone.intersection(_segments_of(entry))}
+        if len(left) != len(chats):
+            atomic_json_write(path, {**kept, "chats": left}, indent=None, mode=0o600)
+    except (OSError, ValueError):
+        _log.warning("could not drop deleted chats from the Library list; removing the list", exc_info=True)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            _log.warning("could not remove the Library list", exc_info=True)
+
+
+def _segments_of(entry: Any) -> list[str]:
+    """The segment ids a kept chat was read from (the first part of its revision)."""
+    revision = entry.get("revision") if isinstance(entry, dict) else None
+    segments = revision[0] if isinstance(revision, list) and revision else None
+    return [str(segment) for segment in segments] if isinstance(segments, list) else []

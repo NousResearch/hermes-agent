@@ -568,6 +568,11 @@ export const KEYBIND_READONLY: readonly KeybindReadonly[] = [
   { id: 'view.terminalPaste', category: 'view', keys: isMacPlatform() ? ['mod+v'] : ['mod+shift+v'] },
   // Global OS chord registered in main while HUD mode is up.
   { id: 'hud.snapToPointer', category: 'view', keys: ['mod+shift+g'] },
+  // Answered while a Browser page has the keyboard; right-rail/preview-page-commands.ts reads its keys here.
+  { id: 'browser.reload', category: 'view', keys: ['mod+r', 'f5'] },
+  { id: 'browser.hardReload', category: 'view', keys: ['mod+shift+r'] },
+  { id: 'browser.address', category: 'view', keys: ['mod+l'] },
+  { id: 'browser.print', category: 'view', keys: ['mod+p'] },
   // The file editor's own keymap (components/chat/code-editor.tsx), so these keys can be found.
   { id: 'editor.save', category: 'editor', keys: ['mod+s', 'mod+enter'] },
   { id: 'editor.comment', category: 'editor', keys: ['mod+/'] },

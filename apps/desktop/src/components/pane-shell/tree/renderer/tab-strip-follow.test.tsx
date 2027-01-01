@@ -82,15 +82,16 @@ it('leaves the strip where the user scrolled it', () => {
   expect(strip.scrollLeft).toBe(0)
 })
 
-it('keeps following at a fractional zoom, where the offset reads back rounded', () => {
+// At 125% the browser stores 300 as 300.2; a right-to-left strip stops a pixel short of its rounded width.
+it.each([0.2, -1])('keeps following where the offset reads back %d off', off => {
   const strip = mountStrip()
-  // At 125% the browser stores 300 as 300.2 and fires its own scroll event for the write.
-  let stored = strip.scrollLeft + 0.2
+  // The browser fires its own scroll event for the write.
+  let stored = strip.scrollLeft + off
   Object.defineProperty(strip, 'scrollLeft', {
     configurable: true,
     get: () => stored,
     set: (value: number) => {
-      stored = value + 0.2
+      stored = value + off
     }
   })
   strip.dispatchEvent(new Event('scroll'))
@@ -99,7 +100,7 @@ it('keeps following at a fractional zoom, where the offset reads back rounded', 
   contentWidth = 640
   act(() => resize())
 
-  expect(strip.scrollLeft).toBeCloseTo(340.2)
+  expect(strip.scrollLeft).toBeCloseTo(340 + off)
 })
 
 it('keeps following across a direction switch, whose reset of the offset is not a user scroll', () => {

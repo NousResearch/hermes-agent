@@ -597,7 +597,7 @@ describe('gateway mirror', () => {
   it('an explicit final-room disband may clear the mirror', async () => {
     const room = await loadRoom()
 
-    room.chat.scheduleGroupChatServerSync({}, { allowEmpty: true, deletedRooms: ['Research'] })
+    room.chat.scheduleGroupChatServerSync({}, { allowEmpty: true, deletedRooms: ['name:Research'] })
     await drain(() => room.gateway.rpcFor('profiles.configure').length < 1, 50)
 
     const envelope = published(room)
@@ -1037,7 +1037,7 @@ describe('room identity', () => {
     const { chat } = await loadRoom()
 
     // Disband Core, recreate Core with a fresh roomId before the disband's
-    // job flushes. The read-back merge still carries deletedRooms:['Core']:
+    // job flushes. The read-back merge still carries deletedRooms:['id:old-room']:
     // it must hide the remote copy of the OLD room without dropping the
     // live recreate, while a runtime-only tombstone under that name is gone.
     const remote = {
@@ -1065,7 +1065,7 @@ describe('room identity', () => {
     const merged = chat.mergeRemoteGroupChatSnapshotIntoRooms(
       remote as never,
       { Core: recreate } as unknown as Record<string, GroupChat>,
-      { deletedRooms: ['Core'] }
+      { deletedRooms: ['id:old-room'] }
     )
 
     expect(merged.Core).toEqual(recreate)
@@ -1075,12 +1075,12 @@ describe('room identity', () => {
       {
         Core: { epoch: 2, log: [], running: false, sessions: {}, tombstone: true, watermarks: {} }
       } as unknown as Record<string, GroupChat>,
-      { deletedRooms: ['Core'] }
+      { deletedRooms: ['id:old-room'] }
     )
 
     expect(swept.Core).toBeUndefined()
     expect(
-      chat.mergeRemoteGroupChatSnapshotIntoRooms(remote as never, {}, { deletedRooms: ['Core'] }).Core
+      chat.mergeRemoteGroupChatSnapshotIntoRooms(remote as never, {}, { deletedRooms: ['id:old-room'] }).Core
     ).toBeUndefined()
   })
 })
@@ -1113,7 +1113,7 @@ describe('sync worker', () => {
         members: [{ name: 'beta' }],
         sessions: {},
         syncRevision: 0,
-        watermarks: {}
+        watermarks: { 't::beta': 1 }
       }
     } as unknown as Record<string, GroupChat>)
 
@@ -1216,8 +1216,9 @@ describe('sync worker', () => {
     // Seated the way durableGroupChatMembers stores members from older
     // builds: this Desktop's connection ids, no install_id, all remoteSource.
     const seat = (name: string, connectionId = 'mine') => ({ name, connectionId, remoteSource: true, sourceScoped: true })
-    const driven = (roomId: string, members: object[]) => ({ roomId, members, sessions: {}, syncRevision: 0,
-      log: [{ at: 3, from: { kind: 'user', name: 'You' }, id: `${roomId}:1`, text: 'budget' }], watermarks: { [roomId]: 1 } })
+    const driven = (roomId: string, members: ReturnType<typeof seat>[]) => ({ roomId, members, sessions: {}, syncRevision: 0,
+      log: [{ at: 3, from: { kind: 'user', name: 'You' }, id: `${roomId}:1`, text: 'budget' }],
+      watermarks: Object.fromEntries(members.map(member => [`${roomId}::${member.connectionId}::${member.name}`, 1])) })
 
     // Used here too, but a newer copy from another Desktop then replaced its
     // seats: that Desktop's `team` is not this Desktop's.
@@ -1299,11 +1300,13 @@ describe('sync worker', () => {
 
     host.profileRoutes = routes
     expect(await room.chat.dropForeignGroupChats()).toBe(true)
-    // The cleanup itself rewrites the shared machine's mirror without the leak.
+    // The cleanup itself rewrites the shared machine's mirror without the leak, and without a
+    // copy of `Support`: an agent of that name there is no proof that it is the member.
     await drain(() => gateways.team.revision < 2, 80)
-    expect(roomKeys(gateways.team.meta)).toEqual(['id:team-room', 'name:Support'])
-    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Mine', 'Support', 'Unprovable'])
-    expect(Object.keys(durable(room)).sort()).toEqual(['Mine', 'Support', 'Unprovable'])
+    expect(roomKeys(gateways.team.meta)).toEqual(['id:team-room'])
+    // The machine's own `Support` has an id and no message of the one adopted here: another room.
+    expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Mine', 'Support', 'Support 2', 'Unprovable'])
+    expect(Object.keys(durable(room)).sort()).toEqual(['Mine', 'Support', 'Support 2', 'Unprovable'])
   })
 
   it('a relayed Webapp pop-out asks only its pinned gateway, never the hub it is served from', async () => {

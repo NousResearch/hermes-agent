@@ -17,6 +17,7 @@ from __future__ import annotations
 import queue
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -171,7 +172,6 @@ def _resume_event() -> MessageEvent:
 @pytest.mark.asyncio
 @pytest.mark.parametrize('button,action', [(True, 'edit'), (False, 'edit'), (True, 'pause'), (False, 'clear')])
 async def test_resume_resolves_at_claim_without_rewriting_user_text(tmp_path, monkeypatch, button, action):
-    from types import SimpleNamespace
     from gateway.session_contract import SessionRef
     from gateway.session_controls import AuthorityConnection
     from persistence_assembly import close_stores_under

@@ -1753,12 +1753,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return self._model_routes.get(model_alias) if isinstance(model_alias, str) else None
 
     def _stored_session_model(self, session: Any) -> Optional[str]:
-        """The model persisted on a session row, minus the virtual alias (replaying
-        "hermes-agent" upstream as a provider model id 400s)."""
-        stored = session.get("model") if isinstance(session, dict) else None
-        if not stored or stored == self._model_name:
-            return None
-        return stored
+        """The model persisted on a session row (``api_server_request_options.stored_session_model``)."""
+        from gateway.platforms.api_server_request_options import stored_session_model
+        return stored_session_model(self, session)
 
     @staticmethod
     def _clean_runtime_id(value: Any, *, max_len: int = 200) -> str:
@@ -2162,7 +2159,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "max_iterations": max_iterations, "quiet_mode": True, "verbose_logging": False,
             "ephemeral_system_prompt": ephemeral_system_prompt or None,
             "enabled_toolsets": enabled_toolsets, "session_id": session_id,
-            "platform": "api_server",
+            "platform": "api_server", "openrouter_min_coding_score": (user_config.get("openrouter") or {}).get("min_coding_score"),
             "stream_delta_callback": stream_delta_callback,
             "tool_progress_callback": tool_progress_callback,
             "tool_start_callback": tool_start_callback,
@@ -2456,16 +2453,16 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # Exact-title lookup (`hermes peer dm` -> canonical "Bot Chat"). include_hidden is honored
         # ONLY with a title filter: a blanket hidden listing stays off this client surface.
         title_filter = (request.query.get("title") or "").strip() or None
-        include_hidden = bool(title_filter) and _coerce_request_bool(
-            request.query.get("include_hidden"), default=False)
+        include_hidden = bool(title_filter) and _coerce_request_bool(request.query.get("include_hidden"), default=False)
+        hide_runs = not (source or title_filter or _coerce_request_bool(request.query.get("include_internal"), default=False))
 
         async def _list() -> list:
             # include_pinned back-fills pins past the recency window; search_query pushes the
             # title needle into SQL (substring) so a hidden/old row is found, exact match below.
             entries = await store.aio.sessions.list_sessions(SessionQuery(
-                sources=(source,) if source else None, include_children=include_children,
-                order=SessionOrder.LAST_ACTIVE, include_pinned=True, search_text=title_filter,
-                include_hidden=include_hidden), SessionWindow(limit=limit, offset=offset))
+                sources=(source,) if source else None, include_children=include_children, order=SessionOrder.LAST_ACTIVE,
+                exclude_sources=("kanban", "tool") if hide_runs else (), exclude_oneshot_runs=hide_runs,
+                include_pinned=True, search_text=title_filter, include_hidden=include_hidden), SessionWindow(limit=limit, offset=offset))
             if title_filter:
                 entries = [e for e in entries if (e.session.title or "").strip() == title_filter]
             return [_session_row(e.session, e) for e in entries]

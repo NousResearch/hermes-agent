@@ -128,9 +128,9 @@ def _desktop_build_needed(desktop_dir: Path, project_root: Path, *, source_mode:
         print("  ⚠ The packaged desktop app has no node-pty native binary; rebuilding it")
         return True
 
-    from hermes_cli.source_build import source_product_current
+    from hermes_cli.desktop_build_reuse import desktop_product_current
 
-    return dist_dir is None or not source_product_current(project_root, "desktop", dist_dir)
+    return dist_dir is None or not desktop_product_current(project_root, dist_dir)
 
 
 def _packaged_desktop_current_for_head(desktop_dir: Path, project_root: Path) -> bool:
@@ -1597,8 +1597,9 @@ def _desktop_launch_env(args: argparse.Namespace) -> tuple[dict, list[str]]:
         _desktop_launch_options())
     if config_disable_gpu != "auto" and "HERMES_DESKTOP_DISABLE_GPU" not in os.environ:
         env["HERMES_DESKTOP_DISABLE_GPU"] = config_disable_gpu
-    if config_ozone_hint != "auto" and "ELECTRON_OZONE_PLATFORM_HINT" not in os.environ:
-        env["ELECTRON_OZONE_PLATFORM_HINT"] = config_ozone_hint
+    # health: allow HX002 -- not a setting: marks the hint as config's, so an app restart reads config again
+    if "ELECTRON_OZONE_PLATFORM_HINT" not in os.environ or "HERMES_DESKTOP_OZONE_HINT" in os.environ:
+        env["HERMES_DESKTOP_OZONE_HINT"] = env["ELECTRON_OZONE_PLATFORM_HINT"] = config_ozone_hint
 
     # Renderer accessibility tree (composer exposure to OS dictation/IME
     # tools, #118271/#92607) defaults to ON inside the app; bridge only the

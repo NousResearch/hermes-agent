@@ -297,7 +297,12 @@ function ProjectMenu({ chat, disabled, filingUnknown = false, folder, projectId 
   const shortPath = segments.length > 4 ? [segments[0], '…', ...segments.slice(-2)].join('/') : path
 
   const projectRows = shown.map(project => (
-    <CommandItem key={project.id} onSelect={() => choose(project)} value={projectValue(project.id)}>
+    <CommandItem
+      checked={project.id === current?.id}
+      key={project.id}
+      onSelect={() => choose(project)}
+      value={projectValue(project.id)}
+    >
       <Codicon aria-hidden className="shrink-0 opacity-70" name="folder" size="0.875rem" />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate">{project.name}</span>
@@ -312,7 +317,7 @@ function ProjectMenu({ chat, disabled, filingUnknown = false, folder, projectId 
   ))
 
   const noneRow = (
-    <CommandItem onSelect={() => choose(null)} value={NONE}>
+    <CommandItem checked={!current} onSelect={() => choose(null)} value={NONE}>
       <Codicon aria-hidden className="shrink-0 opacity-70" name="circle-slash" size="0.875rem" />
       <span className="min-w-0 flex-1 truncate">{copy.none}</span>
       <CommandItemCheck checked={!current} />

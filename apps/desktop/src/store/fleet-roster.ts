@@ -42,6 +42,49 @@ let forcedRefresh: null | Promise<void> = null
 
 type DesktopRosterSource = DesktopAgentRoster['sources'][number]
 
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) {
+    return true
+  }
+
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') {
+    return false
+  }
+
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => sameJsonValue(item, b[i]))
+    )
+  }
+
+  const aObj = a as Record<string, unknown>
+  const bObj = b as Record<string, unknown>
+  const aKeys = Object.keys(aObj).filter(key => aObj[key] !== undefined)
+  const bKeys = Object.keys(bObj).filter(key => bObj[key] !== undefined)
+
+  return (
+    aKeys.length === bKeys.length &&
+    aKeys.every(key => Object.prototype.hasOwnProperty.call(bObj, key) && sameJsonValue(aObj[key], bObj[key]))
+  )
+}
+
+function sameProfileMetadata(
+  a: DesktopRosterAgent['profileMetadata'],
+  b: DesktopRosterAgent['profileMetadata']
+): boolean {
+  if (a === b) {
+    return true
+  }
+
+  return (
+    a?.display_name === b?.display_name &&
+    a?.title === b?.title &&
+    a?.description === b?.description &&
+    a?.has_avatar === b?.has_avatar &&
+    sameJsonValue(a?.ui_meta, b?.ui_meta)
+  )
+}
+
 function sameAgent(a: DesktopRosterAgent, b: DesktopRosterAgent): boolean {
   if (a === b) {
     return true
@@ -55,8 +98,7 @@ function sameAgent(a: DesktopRosterAgent, b: DesktopRosterAgent): boolean {
     a.targetProfile === b.targetProfile &&
     a.handle === b.handle &&
     a.reachable === b.reachable &&
-    a.profileMetadata?.display_name === b.profileMetadata?.display_name &&
-    a.profileMetadata?.title === b.profileMetadata?.title
+    sameProfileMetadata(a.profileMetadata, b.profileMetadata)
   )
 }
 

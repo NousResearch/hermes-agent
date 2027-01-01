@@ -335,13 +335,11 @@ def _append_skipped_tool_results(
     flush_stage: Optional[str] = None,
     stop_on_flush_failure: bool = True,
 ) -> bool:
-    """Append one ``tool`` result per unstarted call so the assistant tool-call turn never
-    lacks matching results (role alternation). ``{name}`` in ``content`` is substituted with
-    ``str.replace``, never ``str.format`` (a recorded reason may contain braces);
-    ``emit_cancelled_hook`` also emits the terminal ``post_tool_call`` (status=cancelled, phase
-    ``not_started``) per call under its ``_pairing_tool_call_id``, the same id its result row carries;
-    ``flush_stage`` flushes after each append and returns False on the first failed flush when
-    ``stop_on_flush_failure``."""
+    """Add one ``tool`` result per unstarted call, so the tool-call turn keeps matching results.
+    ``{name}`` in ``content`` is replaced literally, never by ``str.format`` (a recorded reason may hold
+    braces); ``emit_cancelled_hook`` also emits each call's terminal ``post_tool_call`` (status=cancelled,
+    phase ``not_started``) under its ``_pairing_tool_call_id`` — the id its row carries; ``flush_stage``
+    flushes per append and returns False on the first failed flush when ``stop_on_flush_failure``."""
     from agent.terminal_approval_batch import claim_skipped_post
     for tc in tool_calls:
         name = tool_call_name(tc) or "tool"
@@ -1802,8 +1800,7 @@ def _run_sequential_call(
     tool_start_time: float,
 ) -> tuple[_ManagedToolResult, float]:
     """Run one sequential call with its spinner/error policy; returns ``(managed, duration)``.
-    KeyboardInterrupt (registry tools only) emits results for THIS and every remaining call
-    before re-raising so the tool-call turn keeps matching results (alternation)."""
+    KeyboardInterrupt (registry tools only) emits THIS and every later call's result, then re-raises."""
     _spinner_result = None
     try:
         managed = _run_sequential_tool_execution_middleware(
@@ -1823,8 +1820,7 @@ def _run_sequential_call(
         with contextlib.suppress(Exception):
             agent.interrupt("keyboard interrupt", tool_reason=_REASON_USER_INTERRUPT)
         _spinner_result = ref.emit_cancelled(agent, tool_start_time)
-        # This call may have acted (unknown effects); every call after it — in any block — never started.
-        messages.append(tag_turn_row(make_tool_result_message(
+        messages.append(tag_turn_row(make_tool_result_message(  # may have acted: unknown, never "skipped"
             ref.name, _interrupted_active_result(agent, ref.name), ref.call_id, effect_disposition="unknown")))
         _append_skipped_tool_results(
             agent, messages, unstarted_calls, ref.task_id,
@@ -1911,9 +1907,8 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
 
 
 def _execute_tool_calls_sequential(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *, finalize: bool = True, run: Optional[tuple] = None) -> None:
-    """Execute tool calls sequentially (single calls or interactive tools). ``finalize=False``
-    skips end-of-batch budget enforcement and /steer injection (the segmented dispatcher
-    owns turn-end work). ``run`` = ``(offset, calls)``: the calls to run and where they start."""
+    """Execute tool calls sequentially (single calls or interactive tools). ``finalize=False`` skips end-of-batch
+    budget enforcement and /steer injection; ``run`` = ``(offset, calls)``: the calls to run and where they start."""
     _tool_budget = _budget_for_agent(agent)  # once per turn, not per result
     offset, tool_calls = run if run is not None else (0, assistant_message.tool_calls)
 
@@ -1975,11 +1970,9 @@ def plan_tool_execution(agent, tool_calls, effective_task_id: str) -> list[tuple
 
 
 def execute_tool_calls_segmented(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, segments=None) -> None:
-    """Execute a mixed batch as ordered parallel/sequential segments (the ``(kind, calls)``
-    plan from ``_plan_tool_batch_segments``), preserving per-call result order and barrier
-    boundaries exactly as fully-sequential execution. Turn-end work (budget + /steer) runs
-    once here (segments run with ``finalize=False``); each segment executor checks the
-    interrupt flag up front, so an interrupt drains later segments with one result per call."""
+    """Execute a mixed batch as ordered parallel/sequential segments (the ``(kind, calls)`` plan from
+    ``_plan_tool_batch_segments``), in call order with the barriers full sequential execution has.
+    Segments run with ``finalize=False``; each executor checks the interrupt itself, so no call is left rowless."""
     if segments is None:
         segments = plan_tool_execution(agent, assistant_message.tool_calls, effective_task_id)
 

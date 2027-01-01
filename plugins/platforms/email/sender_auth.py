@@ -88,6 +88,7 @@ _RECEIVER_NAME = rf'(?:{_QUOTED}|[^\s",;()*\\]+)'
 _RECEIVER = re.compile(rf'{_RECEIVER_NAME}(?: [0-9]+)?')
 _VERSIONED_RECEIVER = re.compile(rf'({_RECEIVER_NAME})[ \t]+([0-9]+)')
 _SEPARATOR = re.compile(rf'{_QUOTED}|,')
+_POOL = re.compile(r"([a-zA-Z][a-zA-Z0-9._-]*)\{([0-9]{1,6})\.\.([0-9]{1,6})\}([a-zA-Z0-9._-]*)")
 _MAX_PINS = 1024
 _MAX_PIN_LENGTH = 1024
 _MAX_FIELDS = 8
@@ -111,9 +112,29 @@ def parse_receiver_ids(value: object) -> frozenset[str]:
     else:
         return frozenset()
     pins: set[str] = set()
-    if len(names) > _MAX_PINS:
-        return frozenset()
+    remaining = _MAX_PINS
     for item in names:
+        # Only a structured YAML entry requests expansion. Braces in an
+        # existing receiver ID must continue to identify exactly one receiver.
+        if isinstance(item, dict) and item.keys() == {"range"}:
+            pattern = item["range"]
+            if not isinstance(pattern, str) or len(pattern) > _MAX_PIN_LENGTH:
+                return frozenset()
+            match = _POOL.fullmatch(pattern)
+            if not match:
+                return frozenset()
+            prefix, first, last, suffix = match.groups()
+            start, end = int(first), int(last)
+            padded = first != str(start) or last != str(end)
+            if padded and len(first) != len(last):
+                return frozenset()
+            width = len(first) if padded else 0
+            remaining -= end - start + 1
+            if end < start or remaining < 0:
+                return frozenset()
+            prefix, suffix = prefix.lower(), suffix.lower()
+            pins.update(f"{prefix}{i:0{width}d}{suffix}" for i in range(start, end + 1))
+            continue
         if not isinstance(item, str):
             return frozenset()
         name = item.strip()
@@ -123,7 +144,8 @@ def parse_receiver_ids(value: object) -> frozenset[str]:
             name = f"{versioned[1]} {versioned[2]}"
         if not name.isascii() or not name.isprintable() or name == '""':
             return frozenset()
-        if not _RECEIVER.fullmatch(name):
+        remaining -= 1
+        if remaining < 0 or not _RECEIVER.fullmatch(name):
             return frozenset()
         pins.add(name.lower())
     return frozenset(pins)

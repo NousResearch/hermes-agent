@@ -379,6 +379,32 @@ def test_receiver_preflight(mode, expected_fetches, accepted, consumed, pins):
         adapter._mark_uid_consumed.assert_not_called()
 
 
+@pytest.mark.parametrize(("host", "accepted"), [
+    ("relay-1.mail.test", True), ("RELAY-230.mail.test", True), ("relay-256.mail.test", True),
+    ("relay-257.mail.test", False), ("relay-02.mail.test", False), ("relay-x.mail.test", False),
+])
+def test_bounded_relay_pool(deliver, host, accepted):
+    assert deliver(f"{host}; dmarc=pass", authserv_id=[{"range": "relay-{1..256}.mail.test"}])[0] is accepted
+
+
+@pytest.mark.parametrize("pool", ["mx{1..50000}", "mx{3..1}", "*", "mx{01..6}", "mx{1..06}", "mx{000..01}", "relay-{n}", "{1..4}"])
+def test_invalid_pool_does_not_enable_partial_configuration(deliver, pool):
+    assert not deliver("mx.test; dmarc=pass", authserv_id=["mx.test", {"range": pool}])[0]
+
+
+@pytest.mark.parametrize("host", ["stl-mx-02", "stl-mx-03", "stl-mx-10"])
+def test_rotating_zero_padded_receivers(deliver, host):
+    pool = [{"range": "stl-mx-{02..10}.example.net"}]
+    fields = tuple(f"{host}.example.net; {v}" for v in (
+        "x-csa=none", "x-me-sender=none", "spf=none", "dkim=pass header.d=example.com",
+    ))
+    ok, reason = deliver(*fields, authserv_id=pool)
+    assert not ok and "split_authserv_ids" in reason and host not in reason
+    assert deliver(*fields, authserv_id=pool, split_authserv_ids=pool)[0]
+    for unexpected in ("2", "002", "01", "11"):
+        assert not deliver(f"stl-mx-{unexpected}.example.net; dmarc=pass", authserv_id=pool)[0]
+
+
 @pytest.mark.parametrize("language", ["en", "zh-Hans"])
 def test_documented_receiver_policy_loads(language):
     from pathlib import Path
@@ -391,3 +417,8 @@ def test_documented_receiver_policy_loads(language):
     adapter = EmailAdapter(PlatformConfig.from_dict(config))
     assert adapter._authserv_id == frozenset(config["authserv_id"])
     assert adapter._receiver_policy.split == frozenset(config["split_authserv_ids"])
+
+
+@pytest.mark.parametrize("entry", [{"range": 42}, {"range": "mx{1..2}", "typo": 1}, {}])
+def test_invalid_range_objects_reject_the_list(deliver, entry):
+    assert not deliver("mx.test; dmarc=pass", authserv_id=["mx.test", entry])[0]

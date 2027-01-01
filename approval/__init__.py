@@ -4,6 +4,7 @@
 - ``context``: who is asking, from where, under which ``approvals.*`` policy.
 - ``floors``: pre-gate floors, decisions that never reach a prompt.
 - ``smart``: the auxiliary-LLM risk verdict.
+- ``gate_cards``: payload helpers for the cards the gate draws.
 - ``prompt``: the CLI prompt and the plugin approval transport.
 - ``gateway_wait``: the blocking gateway approval wait.
 - ``human_wait``: per-session accounting of time spent waiting on a person.

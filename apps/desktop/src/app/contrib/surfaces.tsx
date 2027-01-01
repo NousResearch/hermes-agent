@@ -13,6 +13,7 @@ import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { $hermesStarting } from '@/store/boot'
 import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -33,6 +34,7 @@ import {
   ConnectionsView,
   DesignSystemView,
   InboxView,
+  MailView,
   MessagingView
 } from '../page-views'
 import { PortalStatusBarItems, PortalSystemStatus } from '../redesign/portal-status-bar'
@@ -172,6 +174,7 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   const activeConnectionId = useStore($activeConnectionId)
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
+  const starting = useStore($hermesStarting)
   const setupGuide = useStore($setupGuideOnboarding)
   // The classic first run's demo layout hides the bar: behaviour, so it follows the preference.
   const demoLayout = useStore($chatOnboardingSolo) && !setupGuide
@@ -192,7 +195,8 @@ export const StatusbarSurface = memo(function StatusbarSurface({
     extraLeftItems,
     extraRightItems,
     freshDraftReady,
-    gatewayState,
+    // Not dialled yet, and not offline either.
+    gatewayState: starting && gatewayState === 'idle' ? 'connecting' : gatewayState,
     inferenceStatus,
     openAgents: actions.openAgents,
     openCommandCenterSection: actions.openCommandCenterSection,
@@ -322,6 +326,7 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({ actions }: { 
         path="artifacts"
       />
       <Route element={page(<InboxView />, 'page')} path="inbox" />
+      <Route element={page(<MailView />, 'page')} path="mail" />
       <Route element={page(<DesignSystemView />, 'page')} path="design-system" />
       <Route element={null} path="agents" />
       <Route element={null} path="command-center" />

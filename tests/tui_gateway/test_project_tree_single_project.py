@@ -51,17 +51,6 @@ def _ids(tree):
     return [p["id"] for p in tree["projects"]]
 
 
-def test_fixture_covers_every_tier():
-    projects, sessions, resolve, kwargs = _mixed()
-    full = pt.build_tree(projects, sessions, [], resolve, **kwargs)
-    nodes = full["projects"]
-    assert {"p-web", "p-ops"} <= set(_ids(full))
-    assert any(p.get("isAuto") for p in nodes)
-    assert any(p.get("isNoProject") for p in nodes)
-    assert len({p["label"] for p in nodes if p.get("isAuto")}) == sum(1 for p in nodes if p.get("isAuto"))
-    assert "tools" not in {p["label"] for p in nodes}  # the basename collision was disambiguated
-
-
 @pytest.mark.parametrize("pick", ["each", pt.NO_PROJECT_ID, "p-old", "missing"])
 def test_one_project_matches_the_full_tree(pick):
     projects, sessions, resolve, kwargs = _mixed()

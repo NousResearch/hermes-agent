@@ -36,7 +36,7 @@ async def collect_image_uploads(
                     continue
                 file_uploads.append({"file": local_path, "filename": os.path.basename(local_path)})
                 continue
-            if not is_safe_url_fn(image_url):
+            if not await asyncio.to_thread(is_safe_url_fn, image_url):
                 logger.warning("[Slack] Blocked unsafe image URL in batch")
                 refused.append((image_url, alt_text))
                 continue

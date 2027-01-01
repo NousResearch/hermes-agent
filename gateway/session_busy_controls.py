@@ -1,30 +1,86 @@
 """Session-scoped busy preferences and controls of the existing execution only."""
 import asyncio
+import logging
 import time
+import uuid
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 
+from gateway.session_operator import is_viewer_input
 from persistence.core.errors import AuthorityRefusal
 
+logger = logging.getLogger(__name__)
 
-async def accept_person_input(authority, actor, request, *, stops, kept):
+
+def dismiss_job_suggestions(authority, ref, cause=None) -> int:
+    """New input from the person while this session's running turn shows a job suggestion card (a local
+    viewer's turn-end card, which cannot outlive its turn): withdraw it so the turn ends now and the input
+    runs next. Nothing is saved, nothing typed is lost; required approvals, and a messaging chat's card
+    kept across turns (never a viewer prompt), stay open. A managed worker's card waits in the worker's
+    own gate, so the withdrawal is sent there. *cause* is what a local card's waiter hears."""
+    from agent.managed_worker import DISMISS_SUGGESTION
+    from approval.schedule_card import DISMISSED_BY_INPUT, dismiss_optional_cards
+    controls = getattr(authority.sessions.get(ref.session_id), 'controls', None)
+    remote = getattr(controls, 'remote_responders', {})
+    shown: dict = {}
+    sent = 0
+    for prompt_id, entry in list(getattr(controls, 'pending', {}).items()):
+        if not (isinstance(entry, tuple) and entry and entry[0]):
+            continue
+        if entry[1].get('kind') == 'clarify':  # a question holds its (unhashable) entry, not an approval route
+            continue
+        if (respond := remote.get(prompt_id)) is None:
+            shown.setdefault(entry[0], set()).add(prompt_id)
+        elif entry[1].get('optional'):
+            try:
+                respond('approval', prompt_id, DISMISS_SUGGESTION)
+                sent += 1
+            except AuthorityRefusal as exc:  # the worker is going or handed off: the input is committed either way
+                logger.info('job suggestion %s was not withdrawn from its worker: %s', prompt_id, exc.reason)
+    return sent + sum(dismiss_optional_cards(route, ids, cause or DISMISSED_BY_INPUT) for route, ids in shown.items())
+
+
+def dismiss_if_input_waits(authority, ref) -> int:
+    """A job suggestion just opened: withdraw it when the person's message is already queued behind this
+    turn. That message's own commit found no card to dismiss. Called once the card is registered, so input
+    committed after this read finds it there. The queue is only read. Reads storage: never on the loop or
+    under the stream lock."""
+    if any(row['status'] == 'queued' and is_viewer_input(row) for row in authority._pending_rows(ref)):
+        from approval.schedule_card import INPUT_CAME_FIRST
+        return dismiss_job_suggestions(authority, ref, INPUT_CAME_FIRST)
+    return 0
+
+
+async def accept_person_input(authority, actor, request, row, *, stops, kept, resumed=True):
     """Only a new commit can lift a Stop or interrupt. Never cancel a successor after upload. The
     view follows the commit's own decision: ``kept`` when the store kept its hold (an ``unknown`` turn
     or worker fences the FIFO, ``resumes_hold``). ``stops`` is the view's Stop count when the write
     was enqueued: a Stop since then is newer than this input, so its hold stands (its own write
-    stores it after this commit)."""
-    from gateway.session_queue_hold import lift
+    stores it after this commit). A viewer's own input also dismisses a waiting job suggestion, by the
+    rule ``dismiss_if_input_waits`` reads: a hosted room's task shares this path but waits its turn.
+    Only ``resumed`` input (``resumes_hold``) touches the hold."""
     ref = request.ref
+    if is_viewer_input(row):
+        dismiss_job_suggestions(authority, ref)
+    if resumed:
+        await resume_and_interrupt(authority, actor, ref, request.interrupt_admission_id, stops=stops, kept=kept)
+
+
+async def resume_and_interrupt(authority, actor, ref, interrupt_admission_id, *, stops, kept):
+    """A write that resumed the queue committed: lift the view's hold by the rules of
+    ``accept_person_input``, then interrupt *interrupt_admission_id* only while it still runs."""
+    from gateway.session_queue_hold import lift
     live = authority.sessions[ref.session_id]
     # A kept hold stays in the view too: an unread view still reads it before the head's preflight.
     # Otherwise even an empty view counts the lift, so a read in flight is discarded.
     if not kept and live.hold_stops == stops:
         lift(live)
-    if not request.interrupt_admission_id or authority.runner._draining:
+    if not interrupt_admission_id or authority.runner._draining:
         return
     from gateway.session_managed_worker import interrupt_managed
     execution = live.event_stream.execution
-    if execution.get('admission_id') != request.interrupt_admission_id:
+    if execution.get('admission_id') != interrupt_admission_id:
         return
     generation = execution['execution_generation']
     try:
@@ -174,24 +230,23 @@ async def yolo_config(connection, ref, params, write):
     if write and value is not None and str(value).strip().lower() not in _YOLO_WORDS:
         raise AuthorityRefusal('invalid_params')
     authorize(connection, ref, params, 'session:control' if write else 'session:read')
+    from gateway.session_approval_mode import publish_session_yolo
     from gateway.session_policy import policy_for_source
-    from approval.gate import is_session_yolo_enabled
-    from approval.yolo import restore_gateway_yolo, toggle_session_yolo
+    from approval.yolo import gateway_yolo_enabled, restore_gateway_yolo, toggle_session_yolo
     live = connection.authority.sessions[ref.session_id]
     runner = connection.authority.runner
     policy = policy_for_source(runner, live.source)
     store = getattr(runner, 'session_store', None)
     entry = await runner.async_session_store.lookup_by_session_key(live.route) if store is not None else None
-    restore_gateway_yolo(live.route, getattr(entry, 'yolo', None), launch=bool(policy is not None and policy.yolo))
-    # After a restart only the persisted copy is set until the next turn re-arms it: still ON.
-    persisted = getattr(entry, 'yolo', False) is True
-    enabled = is_session_yolo_enabled(live.route) or persisted
+    stored, launch = getattr(entry, 'yolo', None), bool(policy is not None and policy.yolo)
+    enabled = gateway_yolo_enabled(live.route, stored, launch=launch)
     if write:
+        restore_gateway_yolo(live.route, stored, launch=launch)
+        enabled = not enabled if value is None else _YOLO_WORDS[str(value).strip().lower()]
         persist = (lambda on: store.set_session_yolo(live.route, on)) if store is not None else None
         # Off the loop: the persist is a routing-store write (thread-safe), as in the messaging /yolo.
-        enabled = await asyncio.to_thread(
-            toggle_session_yolo, live.route, None if value is None else _YOLO_WORDS[str(value).strip().lower()],
-            persisted=persisted, persist=persist)
+        await asyncio.to_thread(toggle_session_yolo, live.route, enabled, persist=persist)
+        await asyncio.to_thread(publish_session_yolo, runner, live.route)
     return {'key': 'yolo', 'value': '1' if enabled else '0', 'scope': 'session'}
 
 
@@ -270,8 +325,11 @@ async def steer_attachments(authority, attachments):
     No admission row ever holds these copies, and their agent reads them after this returns (a
     background reviewer, a side agent, a steered turn), so they are held against every release for
     main's media age before the capture lease ends; the sweep's orphan pass collects them after."""
+    from gateway.run import _profile_runtime_scope
     from gateway.session_ingress_media import admit_attachments, capture_lease, hold_unadmitted_media
-    with capture_lease(authority):
+    # The upload was staged in the chat's own profile, which need not be the one this gateway started in.
+    scope = _profile_runtime_scope(Path(authority.profile_id)) if authority is not None else nullcontext()
+    with scope, capture_lease(authority):
         committed = (await asyncio.to_thread(admit_attachments, attachments))['attachments_v1']
         hold_unadmitted_media(reference['path'] for reference in committed['media'])
     return [reference['path'] for reference in committed['media']], list(committed['media_types'])
@@ -308,6 +366,11 @@ async def correct(connection, ref, params, *, verb):
         # Captured before delivery: the agent reads bytes no later staging-file change can alter.
         delivered_text = steer_media_text(params['text'], *await steer_attachments(authority, attachments))
     def apply():
+        # A viewer's optional card waits after the last steer drain. No agent took
+        # this text: let the client submit it as the next prompt, exactly once.
+        if dismiss_job_suggestions(authority, ref):
+            return {'status': 'rejected', 'text': params['text'], 'execution_generation': generation,
+                    'authority_epoch': authority.epoch, 'delivered': False}
         # Managed workers have a separate control channel, not a cached owner
         # agent. Refuse explicitly instead of acknowledging undeliverable text.
         if ref.session_id in getattr(authority, '_managed_workers', {}):
@@ -338,12 +401,17 @@ async def correct(connection, ref, params, *, verb):
         # During a request, discard the unfinished draft. Between requests redirect refuses;
         # preserve steer delivery in that gap. During tools redirect already steers and yields.
         redirect = getattr(agent, 'redirect', None) if yield_goal else None
-        accepted = (callable(redirect) and redirect(delivered_text)) or method(delivered_text, **spoken)
+        # The row this becomes carries the id, so the client knows its own bubble by it, never by the words.
+        from agent.interrupt_control import InterruptControlMixin
+        named = {'submission': uuid.uuid4().hex} if isinstance(agent, InterruptControlMixin) else {}
+        accepted = (callable(redirect) and redirect(delivered_text, **named)) or method(
+            delivered_text, **spoken, **named)
         if accepted:
             notify_person_joined(authority, ref, connection)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
                 'text': params['text'], 'execution_generation': generation,
-                'authority_epoch': authority.epoch}
+                'authority_epoch': authority.epoch,
+                **({'submission_id': named['submission']} if accepted and named else {})}
 
     result = await authority.with_running_generation_async(ref.session_id, generation, apply)
     if result['status'] in ('queued', 'redirected') and not voice:

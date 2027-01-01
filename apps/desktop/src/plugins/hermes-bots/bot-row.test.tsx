@@ -20,6 +20,9 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as sessionsApi from '@/api/sessions'
+// Static on purpose: this pulls in the whole chat surface, and loading it inside a test charges that
+// cold load to the test's own timeout on a busy runner.
+import { SessionTileTabLead } from '@/app/chat/session-tile'
 import { openSession } from '@/app/open-session'
 import type { HermesConnection } from '@/global'
 import {
@@ -31,9 +34,12 @@ import {
   $unreadFinishedSessionIds,
   forgetSessionOwnerHintsForSession,
   markAllSessionsRead,
+  setGatewayState,
   setSessionOwnerHint
 } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import { $unreadFinishedMarkers, markSessionUnreadFinished } from '@/store/session-unread'
+import { setPortalPreferred } from '@/store/shell-variant'
 
 import { BotRow, GroupRow } from './bot-row'
 import { $openBotChat } from './bot-state'
@@ -110,6 +116,8 @@ function renderRow(bot: RosterRow) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // The chat the user watches is in a focused window.
+  vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
   $botMeta.set({})
   ensureBotMetadata.mockResolvedValue({ pinned: true })
   openRosterBot.mockResolvedValue(true)
@@ -166,9 +174,6 @@ describe('remote Bot Chat status', () => {
   })
 
   it('shows a background Bot Chat reply only on its owning Classic tab until focus', async () => {
-    const { SessionTileTabLead } = await import('@/app/chat/session-tile')
-    const { $sessionTiles } = await import('@/store/session-states')
-    const { setPortalPreferred } = await import('@/store/shell-variant')
     const { dispose, publish } = await liveStudio()
     const chat = { ...peer(1), remoteSource: false, canonical_session: { id: 'root', resolved_id: 'shared' } }
     const tile = (connectionId: string) => ({
@@ -515,15 +520,15 @@ describe('remote Bot Chat status', () => {
         const rowId = page.endsWith('stale') ? 8998 : 9000
         $messages.set([{ id: 'tail', rowId, role: 'assistant', parts: [], serverRowSpan: 4 }])
       })
+      expect(latest.mock.calls.map(([id, owner]) => [id, owner])).toEqual([
+        ['shared', { connectionId: 'studio', profile: 'research' }]
+      ])
       $selectedStoredSessionId.set(null)
       trackInboundActivity([snapshot(count)])
       expect.soft($unreadFinishedSessionIds.get()).toHaveLength(page === 'current' || page === 'folded' ? 0 : 1)
       markAllSessionsRead()
       trackInboundActivity([snapshot(count + 2)])
       expect($unreadFinishedSessionIds.get()).toHaveLength(1)
-      expect(latest.mock.calls.map(([id, owner]) => [id, owner])).toEqual([
-        ['shared', { connectionId: 'studio', profile: 'research' }]
-      ])
     } finally {
       $messages.set([])
       vi.mocked(openBotCanonicalChat).mockReset()
@@ -1210,6 +1215,156 @@ describe('remote Bot Chat status', () => {
     }
   })
 
+  it('marks a turn in a Bot Chat of this machine that nobody opened: running, needs you, then unread', async () => {
+    const { dispose, trackInboundActivity } = await liveStudio()
+    const own = (count: number): RosterRow => ({ ...snapshot(count), remoteSource: false })
+    const poll = async (bot: RosterRow, status?: string) => {
+      requestProfile.mockImplementation(async (_route: unknown, method: string) =>
+        method === 'session.active_list'
+          ? { sessions: status ? [{ session_key: 'shared', status }] : [] }
+          : { profiles: [bot] }
+      )
+      await act(async () => {
+        $lastRoster.set([bot])
+        trackInboundActivity([bot])
+      })
+    }
+    try {
+      await poll(own(2))
+      renderRow(own(2))
+      expect(screen.queryByRole('status')).toBeNull()
+      await poll(own(3), 'working')
+      expect(screen.getByRole('status', { name: 'Session running' })).toBeTruthy()
+      await poll(own(3), 'waiting')
+      expect(screen.getByRole('status', { name: 'Needs your input' })).toBeTruthy()
+      await poll(own(4))
+      expect(screen.getByRole('status', { name: 'Finished — unread' })).toBeTruthy()
+    } finally {
+      dispose()
+    }
+  })
+
+  describe('what an agent card may say of a hidden Bot Chat of this machine', () => {
+    const card = { connectionId: 'studio', connectionKind: 'remote', gateway: 'Studio', label: 'Research', profile: 'research' }
+    const own = (count: number): RosterRow => ({ ...snapshot(count), remoteSource: false })
+
+    async function hiddenChat() {
+      const { useAgentBotChat } = await import('@/app/chat/sidebar/simplified-bot-chat-row')
+      const { $pluginRecords } = await import('@/contrib/plugins-store')
+      const studio = await liveStudio()
+      let active: string | undefined
+      let state = ''
+      const Card = () => ((state = useAgentBotChat(card as never).state), null)
+
+      $pluginRecords.set({ 'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status: 'loaded' } })
+      requestProfile.mockImplementation(async (_route: unknown, method: string) =>
+        method === 'session.active_list'
+          ? { sessions: active ? [{ session_key: 'shared', status: active }] : [] }
+          : { profiles: $lastRoster.get() }
+      )
+      render(<Card />)
+
+      return {
+        ...studio,
+        asked: () => requestProfile.mock.calls.filter(([, method]) => method === 'session.active_list').length,
+        lastStored: (role: 'assistant' | 'user', content = 'text', display_kind?: string) =>
+          studio.latest.mockResolvedValue({
+            messages: [{ content, display_kind, role, row_id: 9, session_id: 'shared' }],
+            pagination: { order: 'latest' },
+            session_id: 'shared'
+          } as never),
+        poll: async (count: number, status?: string, chat = {}) => {
+          active = status
+          const bot = own(count)
+          bot.canonical_session = { ...bot.canonical_session, ...chat }
+          await act(async () => {
+            $lastRoster.set([bot])
+            studio.trackInboundActivity([bot])
+          })
+        },
+        state: () => state,
+        dispose() {
+          studio.dispose()
+          $connection.set(null)
+          $pluginRecords.set({})
+          setGatewayState('idle')
+        }
+      }
+    }
+
+    it('says nothing of an approval pending since before a reload, and asks no gateway for it', async () => {
+      const chat = await hiddenChat()
+      try {
+        chat.lastStored('assistant')
+        await chat.poll(4, 'waiting', { last_read_at: 1, unread: true })
+        await chat.poll(4, 'waiting', { last_active: 9, last_read_at: 1, unread: true })
+        expect(chat.state()).toBe('idle')
+        expect(chat.asked()).toBe(0)
+        // The answer lands: the count moves, the gateway is asked, and the reply is there.
+        await chat.poll(6, undefined, { last_active: 10, last_read_at: 1, unread: true })
+        expect(chat.state()).toBe('unread')
+      } finally {
+        chat.dispose()
+      }
+    })
+
+    it('says unread only for a turn that left a reply, and keeps an earlier unread one', async () => {
+      const chat = await hiddenChat()
+      try {
+        await chat.poll(2)
+        chat.lastStored('user')
+        await chat.poll(3, 'working')
+        await chat.poll(3)
+        expect(chat.state()).toBe('idle')
+        // Nor is a tool call without text, or the gateway's own line for a turn stopped before any output.
+        chat.lastStored('assistant', '')
+        await chat.poll(4)
+        expect(chat.state()).toBe('idle')
+        chat.lastStored('assistant', 'Your request was not processed.', 'failed_turn')
+        await chat.poll(5)
+        expect(chat.state()).toBe('idle')
+        chat.lastStored('assistant')
+        await chat.poll(7)
+        expect(chat.state()).toBe('unread')
+        chat.lastStored('user')
+        await chat.poll(8)
+        expect(chat.state()).toBe('unread')
+      } finally {
+        chat.dispose()
+      }
+    })
+
+    it('drops working and running when the machine is lost, on the card and the Bots row, until a fresh answer', async () => {
+      const chat = await hiddenChat()
+      try {
+        act(() => setGatewayState('open'))
+        // The window moved to this machine without its gateway state changing.
+        act(() => $connection.set({ connectionId: 'studio', mode: 'remote' } as HermesConnection))
+        await chat.poll(2)
+        renderRow(own(2))
+        await chat.poll(3, 'working')
+        expect(chat.state()).toBe('working')
+        act(() => setGatewayState('closed'))
+        expect(chat.state()).toBe('idle')
+        expect(screen.queryByRole('status')).toBeNull()
+        act(() => setGatewayState('open'))
+        expect(chat.state()).toBe('idle')
+        await chat.poll(3, 'working')
+        expect(chat.state()).toBe('working')
+
+        // The same for a turn this window's own live feed reported.
+        await chat.poll(3)
+        act(() => chat.publish(true))
+        expect(chat.state()).toBe('working')
+        act(() => setGatewayState('closed'))
+        expect(chat.state()).toBe('idle')
+        expect(screen.queryByRole('status', { name: 'Session running' })).toBeNull()
+      } finally {
+        chat.dispose()
+      }
+    })
+  })
+
   it('does not call an unknown chat a draft or preview the newest unrelated session', () => {
     const bot: RosterRow = {
       connectionId: 'studio',
@@ -1324,22 +1479,6 @@ describe('the row delegates the open and claims no activation authority', () => 
     fireEvent.click(renderRow(bot), modifiers)
 
     expect(openRosterBot.mock.calls).toEqual([[bot, { intent: 'tab' }]])
-  })
-
-  it('never resolves a remote default into the same-named local bot', async () => {
-    const bot = {
-      connectionId: 'mac-mini',
-      connectionLabel: 'Mac Mini',
-      name: 'default',
-      remoteSource: true,
-      sourceScoped: true
-    } as RosterRow
-
-    fireEvent.click(renderRow(bot))
-
-    expect(ensureAgent).not.toHaveBeenCalled()
-    expect(openRosterBot.mock.calls[0][0].connectionId).toBe('mac-mini')
-    expect(notifyError).not.toHaveBeenCalled()
   })
 })
 

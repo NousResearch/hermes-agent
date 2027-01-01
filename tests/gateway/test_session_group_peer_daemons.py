@@ -15,7 +15,7 @@ import urllib.request
 
 import pytest
 
-from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, rpc, websocket
+from tests.gateway.fixtures.local_recovery_probe import child_env, control, daemon, rpc, websocket
 from tests.loopback_ports import listen_port
 
 
@@ -217,7 +217,10 @@ def test_peer_member_on_another_gateway_joins_replies_stops_recovers_and_is_revo
             assert catalog['text'] and not catalog['attachments'], catalog
             capabilities = (await rpc(home_ws, 'groups.capabilities'))['result']
             assert capabilities['driver'], capabilities
-            assert capabilities['room_link'] == {'enabled': False, 'reason': 'api_server_required'}
+            # The home has no API server or address: it can lend over a saved machine only. The member's
+            # own api_server is reused, never doubled by the internal listener.
+            assert capabilities['room_link']['catalog']['link_modes'] == ['relay'], capabilities
+            assert control(g.target, 'room-link-target', {}) == {'base': routes[0]}
             assert {'groups.peer.register', 'groups.peer.invite', 'groups.peer.revoke'} <= set(capabilities['methods'])
 
             room = await _create(home_ws, catalog)

@@ -33,8 +33,14 @@
 //   the user talking over the reply SILENCES it at once (muted, not stopped);
 //   TALK_CONFIRM_FRAMES more of talking within TALK_OVER_CONFIRM_MS trip the
 //   barge-in, and a cough or a door lets the reply be heard again.
+// - Over speakers the canceller slips now and then, and half a second of the
+//   reply's own sound reads as an interruption. There a trip only SILENCES the
+//   reply first: its echo stops with it, a user who is talking goes on and trips
+//   the barge-in. A sound that stopped too is handed over as a doubt (`onDoubt`)
+//   and the reply is heard again.
 
 import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
+import { openVoiceMicrophone } from '@/lib/voice-input-device'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
 import type { MicLevelListener, SharedMic } from '@/lib/voice-shared-mic'
 import type { TalkFrame } from '@/lib/voice-talk-over'
@@ -66,6 +72,15 @@ const UTTERANCE_MAX_MS = 30_000
 // the reply is half a second of speech, longer than a cough.
 const TALK_CONFIRM_FRAMES = 3
 const TALK_OVER_CONFIRM_MS = 1_500
+/** The silenced reply's echo is gone after this (output latency plus the room). */
+const ECHO_TAIL_MS = 300
+/** Speech heard after that tail which makes a doubted trip a barge-in. */
+const DOUBT_SPEECH_MS = 120
+/** Quiet that ends a doubted trip, and the longest one can stay undecided. */
+const DOUBT_QUIET_MS = 400
+const DOUBT_MAX_MS = 1_500
+/** The longest sound a doubt can be: longer talk is a barge-in. */
+export const DOUBT_SOUND_MS = 800
 
 export interface BargeMonitorCallbacks {
   /** Cut playback / interrupt now; the flag describes capture, not delivery time. */
@@ -76,6 +91,14 @@ export interface BargeMonitorCallbacks {
    * unavailable — fall back to normal listening.
    */
   onUtterance?: (audio: Blob | null) => void
+  /**
+   * A short sound over a reply on speakers: its own echo, or one short word
+   * ("stop"). The monitor is done; the caller arms a new one and may transcribe
+   * it. Omitted: every trip is a barge-in at once.
+   */
+  onDoubt?: (audio: Blob | null) => void
+  /** Such a sound has begun: `onDoubt` or `onSpeech` follows, unless the monitor is stopped. */
+  onDoubtOpen?: () => void
   /**
    * Is TTS audio flowing RIGHT NOW? Drives the phase-aware trigger. Omitted
    * (legacy playback-only callers) means "always playing", which preserves
@@ -127,9 +150,16 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
   let chunks: Blob[] = []
   let mimeType = ''
   let talkTimer: number | null = null
+  // A trip whose sound may be the reply's own echo, since when (audio clock).
+  let doubt: null | { at: number; heardAt: number; quietSince: null | number; speechMs: number } = null
 
   const cleanup = () => {
     disposed = true
+
+    if (doubt) {
+      doubt = null
+      callbacks.silencePlayback?.(false)
+    }
 
     if (talkTimer !== null) {
       window.clearTimeout(talkTimer)
@@ -215,7 +245,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
     startSegment()
   }
 
-  const finishCapture = () => {
+  const finishCapture = (deliver = callbacks.onUtterance) => {
     stopMeter?.()
     stopMeter = null
     const active = recorder
@@ -225,7 +255,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
       const audio = chunks.length ? new Blob(chunks, { type }) : null
 
       cleanup()
-      callbacks.onUtterance?.(audio)
+      deliver?.(audio)
 
       return
     }
@@ -234,7 +264,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
       const audio = chunks.length ? new Blob(chunks, { type }) : null
 
       cleanup()
-      callbacks.onUtterance?.(audio)
+      deliver?.(audio)
     }
 
     active.stop()
@@ -255,9 +285,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
       return null
     }
 
-    const opened = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true }
-    })
+    const opened = await openVoiceMicrophone({ echoCancellation: true, noiseSuppression: true })
 
     if (disposed) {
       opened.getTracks().forEach(track => track.stop())
@@ -308,9 +336,12 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
           return
         }
 
+        const undecided = doubt !== null
         cleanup()
 
-        if (tripped) {
+        if (undecided) {
+          callbacks.onDoubt?.(null)
+        } else if (tripped) {
           // Release the conversation's pending capture without transcribing a
           // potentially truncated command. Explicit cancellation stays silent.
           callbacks.onUtterance?.(null)
@@ -423,11 +454,47 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
       }
 
       let talkFrames = 0
+      // Until the shared mic's uncancelled capture shows there is no echo path (it may have none).
+      let echoPossible = true
+
+      const settleDoubt = (open: NonNullable<typeof doubt>, level: number, now: number, isCurrent: boolean) => {
+        if (level < MIN_TRIGGER_LEVEL) {
+          open.quietSince ??= now
+        } else {
+          open.quietSince = null
+          open.speechMs += now - open.at > ECHO_TAIL_MS ? now - open.heardAt : 0
+        }
+
+        open.heardAt = now
+
+        if (open.speechMs >= DOUBT_SPEECH_MS) {
+          doubt = null
+          trip(now, true)
+        } else if (
+          isCurrent &&
+          ((open.quietSince !== null && now - open.quietSince >= DOUBT_QUIET_MS) || now - open.at >= DOUBT_MAX_MS)
+        ) {
+          doubt = null
+          callbacks.silencePlayback?.(false)
+          finishCapture(callbacks.onDoubt)
+        }
+      }
+
+      const doubtOrTrip = (now: number, playing: boolean) => {
+        if (playing && echoPossible && callbacks.onDoubt && callbacks.silencePlayback) {
+          doubt = { at: now, heardAt: now, quietSince: null, speechMs: 0 }
+          callbacks.silencePlayback(true)
+          callbacks.onDoubtOpen?.()
+        } else {
+          trip(now, playing || now <= playbackStoppedAt)
+        }
+      }
 
       const onTalk = (talk: TalkFrame) => {
         const silencePlayback = callbacks.silencePlayback
+        echoPossible = !talk.uncancelled
 
-        if (disposed || tripped || !silencePlayback) {
+        if (disposed || tripped || doubt || !silencePlayback) {
           return
         }
 
@@ -462,6 +529,12 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
           return
         }
 
+        if (doubt) {
+          settleDoubt(doubt, level, now, isCurrent)
+
+          return
+        }
+
         const playing = callbacks.isPlaying ? callbacks.isPlaying() : true
         const trigger = updateTrigger(level, now, playing)
         const above = floorLocked && level >= trigger && now >= graceUntil
@@ -479,7 +552,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
           spanMs >= sustainedMs * SUSTAINED_MAJORITY &&
           aboveCount >= recentAbove.length * SUSTAINED_MAJORITY
         ) {
-          trip(now, playing || now <= playbackStoppedAt)
+          doubtOrTrip(now, playing)
         } else if (isCurrent && !above && now - segmentStartedAt >= PRE_ROLL_RESTART_MS) {
           // Bound quiet pre-roll only after queued speech has been considered.
           rotateSegment()
@@ -491,11 +564,37 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
         const offLevel = shared.onLevel(onLevel as MicLevelListener)
         const offFailure = shared.onFailure(failMeter)
         const offTalk = shared.onTalk(onTalk)
+
+        // Words already being captured end with the old microphone; otherwise record the new one.
+        const offSwitch = shared.onSwitch(() => {
+          stream = shared.stream
+
+          if (tripped || doubt) {
+            return
+          }
+
+          // What the old microphone taught does not hold for this one. Mid-reply nothing can be learned
+          // (the reply would count as quiet): judge as when armed mid-reply, by the playback minimum
+          // after the grace, and take the sound for echo until this one shows otherwise.
+          floorSamples.length = recentAbove.length = quietFloor = 0
+          calibratedSince = null
+          floorLocked = false
+          echoPossible = true
+          graceUntil = wasPlaying ? audioNowMs() + PLAYBACK_GRACE_MS : graceUntil
+
+          if (recorder?.state === 'recording') {
+            rotateSegment()
+          } else {
+            startSegment()
+          }
+        })
+
         stopMeter = offLevel
         stopShared = () => {
           offLevel()
           offFailure()
           offTalk()
+          offSwitch()
         }
 
         if (shared.failed) {

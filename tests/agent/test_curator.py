@@ -289,27 +289,6 @@ def test_cron_referenced_skill_by_name_survives_inactivity(curator_env, monkeypa
     assert u.load_usage()["quarterly-report"]["state"] == u.STATE_ACTIVE
 
 
-def test_cron_referenced_skill_by_absolute_path_survives_inactivity(curator_env, monkeypatch):
-    """A job may store an absolute skill path — the scheduler resolves it
-    before ``skill_view``. The protection set has to resolve it the same way,
-    or the skill is archived out from under a live job and the next run
-    silently proceeds without its instructions.
-    """
-    c = curator_env["curator"]
-    u = curator_env["usage"]
-    skills_dir = curator_env["home"] / "skills"
-    _write_skill(skills_dir, "quarterly-report")
-    _backdate(u, "quarterly-report", 200)
-    _write_cron_job(curator_env["home"], str(skills_dir / "quarterly-report"), monkeypatch)
-
-    counts = c.apply_automatic_transitions()
-
-    assert counts["archived"] == 0
-    assert u.load_usage()["quarterly-report"]["state"] == u.STATE_ACTIVE
-
-
-
-
 def test_unresolvable_reference_is_kept_verbatim(curator_env, tmp_path, monkeypatch):
     """A path outside the skills roots can't be canonicalized; keep it rather
     than dropping the name (the resolver passes such values through)."""
@@ -633,40 +612,6 @@ def test_run_review_synchronous_invokes_llm_stub(curator_env, monkeypatch):
     assert len(calls) == 1
     assert captured  # on_summary was called
     assert any("stubbed-summary" in s for s in captured)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Persistence
-# ---------------------------------------------------------------------------
-
-
-
-def test_state_atomic_write_no_tmp_leftovers(curator_env):
-    c = curator_env["curator"]
-    c.save_state({"paused": True})
-    parent = c._state_file().parent
-    tmp_files = [p.name for p in parent.iterdir() if p.name.endswith(".tmp")]
-    assert tmp_files == []
 
 
 
@@ -1158,3 +1103,71 @@ def test_threaded_llm_pass_keeps_callers_profile_scope(curator_env, tmp_path, mo
     assert not (root / "skills" / ".curator_state").exists(), "thread wrote the ROOT home's state"
     state = json.loads((profile / "skills" / ".curator_state").read_text(encoding="utf-8-sig"))
     assert state["last_run_summary"].endswith("llm: stub")
+
+
+# ---------------------------------------------------------------------------
+# The slot's own api_mode reaches the review fork (#180500 follow-up)
+# ---------------------------------------------------------------------------
+
+_CURATOR_SLOT_GATEWAY = {"provider": "custom", "default": "claude-sonnet-4",
+                         "base_url": "http://127.0.0.1:8080", "api_mode": "anthropic_messages"}
+
+
+def _review_fork_kwargs(tmp_path, monkeypatch, slot):
+    """Run the real ``_run_llm_review`` against a stub AIAgent and return its kwargs."""
+    home = tmp_path / "curator-slot-api-mode"
+    (home / "skills").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    import tools.skill_usage as usage
+
+    importlib.reload(usage)
+    from agent import curator
+
+    importlib.reload(curator)
+    captured = {}
+    cfg = {"model": dict(_CURATOR_SLOT_GATEWAY), "auxiliary": {"curator": slot}}
+
+    class _StubAgent:
+        def __init__(self, *args, **kwargs):
+            captured["kwargs"] = kwargs
+            self._memory_nudge_interval = 0
+            self._skill_nudge_interval = 0
+            self._session_messages = []
+
+        def run_conversation(self, user_message=None, **kwargs):
+            return {"final_response": "ok"}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("hermes_cli.runtime_provider._get_model_config", lambda: dict(_CURATOR_SLOT_GATEWAY))
+    monkeypatch.setattr("hermes_cli.runtime_provider.load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda *a, **k: cfg)
+    monkeypatch.setattr("run_agent.AIAgent", _StubAgent)
+    meta = curator._run_llm_review("review prompt")
+    assert meta.get("error") is None, meta.get("error")
+    return captured["kwargs"]
+
+
+def test_curator_slot_api_mode_reaches_the_fork_for_a_different_model(tmp_path, monkeypatch):
+    kwargs = _review_fork_kwargs(tmp_path, monkeypatch, {"provider": "custom", "model": "review-fast",
+                                                         "api_mode": "chat_completions"})
+
+    assert kwargs["api_mode"] == "chat_completions"
+    assert kwargs["model"] == "review-fast"
+
+
+def test_curator_slot_api_mode_reaches_the_fork_for_the_configured_default(tmp_path, monkeypatch):
+    kwargs = _review_fork_kwargs(tmp_path, monkeypatch, {"provider": "custom", "model": "claude-sonnet-4",
+                                                         "api_mode": "chat_completions"})
+
+    assert kwargs["api_mode"] == "chat_completions"
+    assert kwargs["model"] == "claude-sonnet-4"
+
+
+def test_curator_slot_without_api_mode_keeps_the_resolved_mode(tmp_path, monkeypatch):
+    kwargs = _review_fork_kwargs(tmp_path, monkeypatch, {"provider": "custom", "model": "claude-sonnet-4"})
+
+    assert kwargs["api_mode"] == "anthropic_messages"

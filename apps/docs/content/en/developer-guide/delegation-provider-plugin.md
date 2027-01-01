@@ -5,6 +5,11 @@ sidebar_label: Delegation provider plugins
 
 # Delegation Provider Plugins
 
+:::caution[Legacy native API]
+`ctx.register_delegation_provider` is deprecated for Python plugins. Use `plugin.provider(...)` with [`DelegationProvider`](./plugins/sdk/providers.md#delegation-provider); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
+
 A delegation provider decides **how each `delegate_task` task becomes a child run**: which model,
 provider, endpoint and reasoning effort the subagent uses, or which Hermes agent it runs as. It can
 also add per-task parameters to the `delegate_task` schema, such as an enum of agent names or of
@@ -120,8 +125,11 @@ A route is a dict with any of:
   construction, its credential lease and every conversation turn, the same binding a multiplexed
   gateway applies to a routed turn, so a secret missing from the target agent is never read from
   the launching agent's environment. The child's transcript stays in the launching agent's
-  session database (it is the parent's work) and it keeps the parent's toolset. Other route keys are
-  ignored on an agent route.
+  session database (it is the parent's work). It gets only the tools **both** the parent and that agent
+  have: the agent's saved tool list for the session's platform (else its `cli` list) caps the parent's
+  toolsets, MCP servers and `delegate_task` included, and its `agent.disabled_toolsets` are removed. An
+  agent that never saved a tool list adds no cap. A route never gives the child a tool its parent lacks.
+  Other route keys are ignored on an agent route.
 - `label`: short text identifying the route (an option title, an agent name).
 - `instructions`: the route's standing instructions, added to the child's system prompt for every task
   on that route (what to focus on, what to produce, how to report back). The task's goal and context
@@ -197,6 +205,9 @@ session with /new.
 ```
 
 A parameter no installed backend declares is refused the same way, with "Resend it without ..." first.
+
+`model` and `provider` are reserved, so no backend can declare them. A call naming one that differs from what a task's
+resolved route runs on is refused as a whole, before any subagent starts; restating the resolved value is accepted.
 
 ## Prompt caching
 

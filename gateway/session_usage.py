@@ -4,7 +4,8 @@ Main's HermesCLI read its status bar (context, ``◷`` latency, ``t/s``, the spi
 ``/usage`` and the exit summary straight off the in-process agent's ``session_*`` counters,
 ``context_compressor`` and ``get_rate_limit_state()``. On the session authority the agent lives in
 the gateway, so the same numbers are projected here: published as ``session.usage`` after every API
-call and at turn end of a local-viewer turn, and returned by the ``session.stats`` verb.
+call and at turn end of every turn a session owns (a messaging chat open in Desktop has viewers
+too), and returned by the ``session.stats`` verb.
 """
 from __future__ import annotations
 
@@ -28,27 +29,30 @@ def _finite(value):
 
 
 def _context(agent, compressor) -> dict:
-    """Main's status-bar context figures (``_get_status_bar_snapshot``), clamped the same way."""
-    if compressor is None:
+    """Main's status-bar context figures (``_get_status_bar_snapshot``), read off the engine's
+    ``ContextSnapshot`` (no prompt figure while it awaits the first reading after a compaction)."""
+    from agent.compaction.ui.display import context_snapshot
+    snapshot = context_snapshot(agent, compressor=compressor) if compressor is not None else None
+    if snapshot is None:
         return {"last_prompt_tokens": 0, "context_tokens": 0, "context_length": None,
                 "config_context_length": None, "context_source": None, "compression_count": 0}
-    from agent.context_breakdown import context_display_source, display_prompt_tokens
-    last = display_prompt_tokens(compressor)
+    from agent.compaction.host_views import compaction_config_of
+    last = snapshot.prompt_tokens
     tokens = last
     with contextlib.suppress(Exception):
-        from agent.usage_anchor import anchored_context_tokens
+        from agent.compaction.context_accounting import anchored_context_tokens
         messages = getattr(agent, "_session_messages", None)
         anchored = anchored_context_tokens(messages if isinstance(messages, list) else [],
                                            getattr(agent, "_turn_base_usage_anchor", None),
                                            charge_stale_thinking=False)
         if anchored is not None and anchored > 0:
             tokens = anchored
-    length = max(0, getattr(compressor, "context_length", 0) or 0)
+    length = max(0, snapshot.context_window)
     return {"last_prompt_tokens": last, "context_tokens": min(tokens, length) if length else tokens,
             "context_length": length or None,
-            "config_context_length": getattr(compressor, "_config_context_length", None),
-            "context_source": context_display_source(compressor),
-            "compression_count": getattr(compressor, "compression_count", 0) or 0}
+            "config_context_length": compaction_config_of(agent).config_context_length,
+            "context_source": snapshot.source,
+            "compression_count": snapshot.compression_count}
 
 
 def _rate_limit(agent):
@@ -128,7 +132,29 @@ def usage_stats(agent) -> dict:
         stats["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         stats["prompt_cache_warm_until"] = warm_until
+    if (miss := safe_cache_miss(agent)) is not None:
+        stats["prompt_cache_miss"] = miss
     return stats
+
+
+def safe_cache_miss(agent) -> dict | None:
+    """Why the latest prompt-cache miss happened (``prompt_cache_miss``); None before a reply, never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_lifecycle.miss import miss_payload
+        return miss_payload(agent)
+    return None
+
+
+def held_cache_miss(authority, ref, tip: str | None = None) -> dict | None:
+    """:func:`safe_cache_miss` for a session no agent holds: the ledger this owner holds for the transcript the
+    session's context lives in now (its compression tip; *tip* when the caller already resolved it for the same
+    read). Never the logical id's: after /new that still names the ended conversation's ledger, so the fresh chat
+    shows nothing until its first reply. Never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_lifecycle.miss import held_payload
+        from gateway.session_tui_reads import _context_id
+        return held_payload(authority.profile_id, tip or _context_id(authority, ref))
+    return None
 
 
 def safe_warm_until(agent) -> float | None:
@@ -165,6 +191,8 @@ def status_bar_extras(agent) -> dict:
         extras["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         extras["cache_warm_until"] = warm_until
+    if (miss := safe_cache_miss(agent)) is not None:
+        extras["cache_miss"] = miss
     return extras
 
 
@@ -172,18 +200,57 @@ def carried_compression_count(live, agent=None) -> int:
     """Compactions of this conversation: main's agent counted them on its compressor for the
     session's life. A canonical compress evicts the gateway's agent (a session boundary), so the
     count rides the live session and seeds the successor (``seed_compression_count``)."""
-    own = getattr(getattr(agent, "context_compressor", None), "compression_count", 0)
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.ui.display import engine_outcome
+    own = engine_outcome(agent_engine(agent)).compression_count
     carried = getattr(live, "compression_count", 0)
     return max(carried if isinstance(carried, int) else 0, own if isinstance(own, int) else 0)
 
 
-def note_compression(authority, ref, live, agent=None) -> None:
+def note_compression(authority, ref, live, agent=None, *, committed_target=None) -> None:
     """A committed (never an exact-retried) compress: one more compaction than the evicted agent saw
     (``agent``: the session's agent when the caller already holds it, e.g. one an eviction released)."""
     if agent is None:
         with contextlib.suppress(AttributeError, KeyError):  # a runner without an agent cache has none
             agent = authority.agent(ref)
     live.compression_count = carried_compression_count(live, agent) + 1
+    _store_compression_count(authority, ref, live, committed_target)
+
+
+def _compression_count_target(authority, ref) -> str:
+    """The row holding the conversation's stored compaction count: the active transcript (compression tip)."""
+    from gateway.session_tui_reads import _context_id
+    return _context_id(authority, ref)
+
+
+def stored_compression_count(authority, ref) -> int:
+    """The compactions the active transcript's row recorded (``_store_compression_count`` writes it): what a
+    snapshot read with no agent since a restart, whose live count is gone, reports. 0 when unreadable, never raises:
+    a display read never fails the resume it rides on."""
+    from gateway.session_persistence import authority_persistence
+    with contextlib.suppress(Exception):
+        return authority_persistence(authority).lineage.compression_count(_compression_count_target(authority, ref))
+    return 0
+
+
+def _store_compression_count(authority, ref, live, committed_target) -> None:
+    """Keep the active transcript's row at least at the live count (#146153): a compaction no local agent committed
+    (the gateway's own compress, whose compressor was never bound to the row) would otherwise be lost on restart,
+    when the live count is gone and the next agent restores the row's. ``committed_target`` is the transcript a
+    canonical compress receipt names (after a reset it is not the logical id's tip); that commit counts from the
+    stored value when it leads a live count a restart left cold. Best-effort: the live count stands."""
+    from gateway.session_persistence import authority_persistence
+
+    with contextlib.suppress(Exception):  # health: allow BLE001 -- display bookkeeping never fails the commit
+        lineage = authority_persistence(authority).lineage
+        target = committed_target or _compression_count_target(authority, ref)
+        stored = lineage.compression_count(target)
+        # Only a new canonical receipt uses an unbound compressor. A background agent
+        # may already have counted its own commit before publishing the live frame.
+        if committed_target:
+            live.compression_count = max(live.compression_count, stored + 1)
+        if live.compression_count > stored:
+            lineage.set_compression_count(target, live.compression_count)
 
 
 def _transcript_mark(authority, ref) -> tuple:
@@ -217,7 +284,8 @@ def compacted_context(authority, ref, live, agent) -> dict:
 
 
 def seed_compression_count(live, agent) -> None:
-    compressor = getattr(agent, "context_compressor", None)
+    from agent.compaction.host_views import agent_engine
+    compressor = agent_engine(agent)
     if live is not None and compressor is not None:
         with contextlib.suppress(Exception):
             compressor.compression_count = carried_compression_count(live, agent)
@@ -234,12 +302,13 @@ def tui_usage(stats: dict) -> dict:
              "calls": stats.get("api_calls") or 0}
     used, maximum = stats.get("last_prompt_tokens") or 0, stats.get("context_length") or 0
     if used and maximum:
-        # ``agent/context_breakdown.py::context_usage_fields``: current occupancy, clamped.
-        used = min(used, maximum)
+        # The same ``ContextSnapshot.usage_fields`` every meter shows: current occupancy, clamped.
+        from agent.compaction.facts import CONTEXT_SOURCES, ContextSnapshot
         source = stats.get("context_source") or "provider_usage"
-        usage.update(context_used=used, context_max=maximum,
-                     context_percent=max(0, min(100, round(used / maximum * 100))),
-                     context_source=source, context_estimated=source != "provider_usage")
+        usage.update(ContextSnapshot(
+            prompt_tokens=used, context_window=maximum, threshold_tokens=0, usage_ratio=used / maximum,
+            compression_count=stats.get("compression_count") or 0, strategy="",
+            source=source if source in CONTEXT_SOURCES else "local_estimate").usage_fields())
     if stats.get("context_source") is not None:  # a compressor, sized or not (``_get_usage``'s ``if comp``)
         usage["compressions"] = stats.get("compression_count") or 0
     prompt_total, cache_read = stats.get("prompt_tokens") or 0, stats.get("cache_read_tokens") or 0
@@ -254,6 +323,8 @@ def tui_usage(stats: dict) -> dict:
         usage["plan_gauge"] = stats["plan_gauge"]
     if isinstance(stats.get("prompt_cache_warm_until"), (int, float)):
         usage["cache_warm_until"] = stats["prompt_cache_warm_until"]
+    if isinstance(stats.get("prompt_cache_miss"), dict):
+        usage["cache_miss"] = stats["prompt_cache_miss"]
     return usage
 
 
@@ -284,6 +355,15 @@ def usage_frame(stats: dict) -> dict:
     return {"usage": tui_usage(stats), **stats}
 
 
+def _live_stats(owner, agent) -> dict:
+    """``usage_stats`` with the session's own compaction count: a messaging turn's agent is never seeded
+    with it (``seed_compression_count``), and its frames must agree with the snapshot a viewer opened on."""
+    stats = usage_stats(agent)
+    if owner is not None:
+        stats["compression_count"] = carried_compression_count(owner[0].sessions.get(owner[1]), agent)
+    return stats
+
+
 def publish_usage(turn, agent, *, record: bool = False) -> None:
     """One ``session.usage`` frame on the viewer's stream; never breaks the turn. At turn end
     (``record``) the same dict rides the captured execution result, so the turn's
@@ -291,7 +371,7 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
     if agent is None:
         return
     with contextlib.suppress(Exception):
-        stats = usage_stats(agent)
+        stats = _live_stats(turn._approval_owner, agent)
         turn._publish_execution("session.usage", usage_frame(stats))
         if record:
             from gateway.session_results import execution_result
@@ -301,7 +381,7 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
 
 
 def idle_usage_publisher(owner, agent):
-    """The agent's ``prompt_cache_callback`` for a local viewer's session: one ``session.usage`` frame on the
+    """The agent's ``prompt_cache_callback`` for a session's viewers: one ``session.usage`` frame on the
     session's own stream, which outlives the turn's execution, so a keep-alive between turns moves every
     viewer's live/cold indicator (and the totals it billed) instead of leaving it to go cold at the old end.
     An agent the session no longer runs (``/model``, ``/new`` evicted it mid-refresh) publishes nothing."""
@@ -313,7 +393,7 @@ def idle_usage_publisher(owner, agent):
         from gateway.session_contract import SessionRef
         live = authority.sessions.get(session_id)
         if live is not None and authority.agent(SessionRef(authority.profile_id, session_id)) is agent:
-            live.event_stream.publish(session_id, usage_frame(usage_stats(agent)), event_type="session.usage")
+            live.event_stream.publish(session_id, usage_frame(_live_stats(owner, agent)), event_type="session.usage")
     return publish
 
 
@@ -333,7 +413,7 @@ def publish_compacted_context(runner, session_key, compacted_id, compacting_agen
     evicted, so a snapshot read when the frame lands agrees with it. None without a live session (a
     messaging-only chat); never raises into the compaction."""
     with contextlib.suppress(Exception):
-        from agent.conversation_compression_manual import estimate_request_tokens
+        from agent.compaction.modes.manual import estimate_request_tokens
         from gateway.session_contract import SessionRef
         from gateway.session_detached import _route_authority
         # The conversation that compacted (its id from before the commit), never the key's current
@@ -353,7 +433,8 @@ def publish_compacted_context(runner, session_key, compacted_id, compacting_agen
         note_compression(authority, ref, live, own)
         frame: dict = {"prompt_cache_warm_until": 0.0, "compression_count": live.compression_count}
         tokens = estimate_request_tokens(priced_by, messages)
-        length = max(0, getattr(priced_by.context_compressor, "context_length", 0) or 0)
+        from agent.compaction.route_plan import route_plan_for_agent
+        length = max(0, route_plan_for_agent(priced_by).context_window)
         if tokens > 0:
             shown = min(tokens, length) if length else tokens
             frame.update(last_prompt_tokens=shown, context_tokens=shown, context_source="local_estimate")
@@ -393,8 +474,10 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     if row is None:
         return None
     live = authority.sessions.get(ref.session_id)
+    # The live count leads while this process holds one; after a restart only the row remembers the compactions.
+    count = max(carried_compression_count(live, agent), stored_compression_count(authority, ref))
     stats = {**_stored_stats(row.as_session_row()), **compacted_context(authority, ref, live, agent),
-             "compression_count": carried_compression_count(live, agent)}
+             "compression_count": count}
     # The stored row has no allowance, but this process may already know one: the session's own reply
     # headers on a still-built agent, else the account snapshot the pickers cached. A reopened window-plan
     # chat therefore paints its gauge (and keeps its show/hide row) before the first turn runs.
@@ -402,10 +485,15 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     if gauge is not None:
         stats["plan_gauge"] = gauge
     usage = tui_usage(stats)
+    # A stored row is a known count even with no compressor bound (``tui_usage`` keys it on one): reported beside the
+    # row's totals, never alone, so a client never paints the count over zeroed totals.
+    usage["compressions"] = count
     # An agent built but not used yet restores the saved clock itself; with none, the store answers.
     warm_until = safe_warm_until(agent) if agent is not None else stored_warm_until(authority, ref)
     if warm_until is not None:
         usage["cache_warm_until"] = warm_until
+    if agent is None and (miss := held_cache_miss(authority, ref)) is not None:
+        usage["cache_miss"] = miss
     return usage
 
 
@@ -423,6 +511,8 @@ async def account_usage(connection, ref, params):
     from gateway.session_authorities import owner_scope
     from gateway.session_llm_oneshot import _session_runtime
     from hermes_cli.auth import AuthError
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     await connection.authority.resolve(connection.actor, ref)
     authority = connection.authority
     runtime = _session_runtime(authority, ref)
@@ -448,6 +538,8 @@ async def stats(connection, ref, params):
     from persistence.core.errors import AuthorityRefusal
     if set(params) - {"session_id", "profile"}:
         raise AuthorityRefusal("invalid_params")
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     await connection.authority.resolve(connection.actor, ref)
     agent = connection.authority.agent(ref)
     live = connection.authority.sessions.get(ref.session_id)
@@ -457,4 +549,6 @@ async def stats(connection, ref, params):
         warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)
         if warm_until is not None:
             result["prompt_cache_warm_until"] = warm_until
+        if (miss := await asyncio.to_thread(held_cache_miss, connection.authority, ref)) is not None:
+            result["prompt_cache_miss"] = miss
     return result

@@ -23,17 +23,19 @@ import time
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from home_retirement import per_home
 from hermes_cli._subprocess_compat import noninteractive_git_env
-from hermes_cli.goals.progress import PROGRESS_RULES, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
+from hermes_cli.goals import rotation
+from hermes_cli.goals.liveness import _pid_alive
+from hermes_cli.goals.no_reply import NO_REPLY_PAUSE, failed_turn_pause
+from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
 logger = logging.getLogger(__name__)
 
-
-# ── Constants & defaults ──────────────────────────────────────────────
 
 DEFAULT_JUDGE_TIMEOUT = 30.0
 # Judge output budget. Reasoning models burn hidden-reasoning tokens before the visible one-line
@@ -632,8 +634,8 @@ def _meta_key(session_id: str) -> str:
     return f"goal:{session_id}"
 
 
-_DB_CACHE: dict[str, Any] = {}
 _DB_BOOTSTRAP_LOCK = threading.Lock()
+_DB_CACHE: dict[str, Any] = per_home({}, _DB_BOOTSTRAP_LOCK, lambda db: _release_session_db(db))
 _DB_BOOTSTRAP_INFLIGHT: dict[str, threading.Event] = {}
 
 # How long a loop-thread caller waits for an ALREADY-RUNNING bootstrap before degrading to None.
@@ -836,46 +838,24 @@ def migrate_goal_to_session(old_session_id: str, new_session_id: str, *, reason:
 
 # ── Judge ─────────────────────────────────────────────────────────────
 
-def _truncate(text: str, limit: int) -> str:
-    if not text:
-        return ""
-    return text if len(text) <= limit else text[:limit] + "… [truncated]"
-
-
-def _pid_alive(pid: int) -> bool:
-    """Liveness via ``gateway.status._pid_exists`` (psutil + ctypes/POSIX fallback). Never uses
-    ``os.kill(pid, 0)``: on Windows that routes to CTRL_C_EVENT and hard-kills the target's console
-    group (bpo-14484)."""
-    if not pid or pid <= 0:
-        return False
-    try:
-        from gateway.status import _pid_exists
-
-        return bool(_pid_exists(int(pid)))
-    except Exception:
-        pass
-    try:
-        import psutil  # type: ignore
-
-        return bool(psutil.pid_exists(int(pid)))
-    except Exception:
-        return False
-
-
 def _session_waiting(session_id: str) -> bool:
-    """True while the process_registry session is running and its trigger hasn't fired. Fail-safe:
-    any import/registry error yields False so a stale barrier can never wedge the loop."""
+    """True while the registry's session, or the checkpoint's process (a worker's job), is live and its
+    trigger hasn't fired. Fail-safe: any error yields False, so a stale barrier never wedges the loop."""
     if not session_id:
         return False
     try:
         from terminal_backends.process_registry import process_registry
 
-        return bool(process_registry.is_session_waiting(session_id))
-    except Exception:
+        if session_id in getattr(process_registry, "_running", {}) or session_id in getattr(process_registry, "_finished", {}):
+            return bool(process_registry.is_session_waiting(session_id))
+    except Exception:  # health: allow BLE001 -- a registry that cannot answer proves no live wait
         return False
+    try:
+        from hermes_cli.goals.liveness import checkpoint_session_waiting
 
-
-_JSON_OBJECT_RE = re.compile(r"\{.*?\}", re.DOTALL)
+        return checkpoint_session_waiting(session_id)
+    except Exception:  # health: allow BLE001 -- an unreadable checkpoint proves no live process
+        return False
 
 
 def _goal_judge_setting(key: str, default, cast):
@@ -913,13 +893,9 @@ def _extract_json_object(raw: str) -> Optional[dict[str, Any]]:
     try:
         data = json.loads(text)
     except Exception:
-        match = _JSON_OBJECT_RE.search(text)
-        if not match:
-            return None
-        try:
-            data = json.loads(match.group(0))
-        except Exception:
-            return None
+        from agent.subagents.output_schema import first_json_object
+
+        return first_json_object(text)
     return data if isinstance(data, dict) else None
 
 
@@ -1060,13 +1036,23 @@ def judge_goal(
 def count_active_delegations(session_id: Optional[str]) -> int:
     """Async delegation units of this session whose result is still owed (fail-safe 0). A unit stops
     counting the moment its completion is handed to the parent's delivery queue, so the turn that
-    delivers the LAST result always sees 0 here and the goal resumes (no lost wake)."""
+    delivers the LAST result always sees 0 here and the goal resumes (no lost wake).
+
+    With no in-process record (a restart), the durable ledger's running rows for the session stand in."""
     if not session_id:
         return 0
     try:
         from agent.subagents.background import owed_result_count
-        return owed_result_count(parent_session_id=str(session_id))
-    except Exception:
+        live = int(owed_result_count(parent_session_id=str(session_id)))
+    except Exception:  # health: allow BLE001 -- an unreadable live count is 0, as it always was
+        live = 0
+    if live:
+        return live
+    try:
+        from hermes_cli.goals.liveness import durable_delegation_count
+
+        return durable_delegation_count(str(session_id))
+    except Exception:  # health: allow BLE001 -- an unreadable ledger owes nothing it can prove
         return 0
 
 
@@ -1204,9 +1190,7 @@ _JUDGE_CONFIG_HINT = (
 )
 
 
-def _identity(state: GoalState) -> dict[str, Any]:
-    """Snapshot the complete row, including concurrent gate and progress edits."""
-    return asdict(state)
+_identity = asdict  # Snapshot every field, including concurrent gate and progress edits.
 
 
 class GoalManager:
@@ -1230,7 +1214,8 @@ class GoalManager:
             self._judged = None
 
     def refresh(self) -> None:
-        """Re-read state from the DB (another writer, e.g. a tool, moved it)."""
+        """Re-read state from the DB (another writer, e.g. a tool, moved it; a compression moved it on)."""
+        self.session_id = rotation.live_session(_get_session_db(), self.session_id, _meta_key)
         self._state = load_goal(self.session_id)
 
     # --- introspection ------------------------------------------------
@@ -1301,23 +1286,22 @@ class GoalManager:
         state = self._state
         assert state is not None
         if self._judged is not None:
-            # One compare-and-set over the row as read: a replacement committed after this read wins.
-            db, key = _get_session_db(), _meta_key(self.session_id)
-            raw = db.state_meta.get(key) if db is not None else None
-            current = GoalState.from_json(raw) if raw else None
-            if db is None or current is None or _identity(current) != self._judged:
-                self.superseded = True
-                return state
-            self.superseded = not _write_goal(db, key, state, new_blocker, expected=raw)
-            if not self.superseded:
-                self._judged = _identity(state)  # a barrier may clear before the verdict is saved
+            db = _get_session_db()
+            landed = rotation.claimed_write(db, self.session_id, _meta_key,
+                rotation.matches_snapshot(GoalState.from_json, self._judged),
+                lambda sid, raw: _write_goal(db, _meta_key(sid), state, new_blocker, expected=raw))
+            self.superseded = landed is None
+            if landed:
+                self.session_id, self._judged = landed, _identity(state)  # a barrier may clear before the verdict is saved
             return state
         save_goal(self.session_id, state, new_blocker=new_blocker)
         return state
 
-    def _require_goal(self) -> GoalState:
+    def _require_goal(self, expected_title: str | None = None, expected_created_at: float | None = None) -> GoalState:
         if self._state is None or not self.has_goal():
             raise RuntimeError("no active goal")
+        if expected_title not in (None, self._state.goal) or expected_created_at not in (None, self._state.created_at):
+            raise ValueError("Goal changed. Reopen the editor to see the current goal.")  # same text set again: created_at differs
         return self._state
 
     def _require_active(self) -> GoalState:
@@ -1347,16 +1331,20 @@ class GoalManager:
         )
         return self._save()
 
-    def edit(self, text: str, *, expected_title: str) -> GoalState:
+    def edit(self, text: str, *, expected_title: str, expected_created_at: float | None = None) -> GoalState:
         """Edit the current objective without restarting the round or replacing a concurrent update."""
-        state = self._require_goal()
-        if state.goal != expected_title:
-            raise ValueError("Goal changed. Reopen the editor to see the current goal.")
+        state = self._require_goal(expected_title, expected_created_at)
         if not text.strip():
             raise ValueError("goal text is empty")
-        with self.unless_replaced():
-            state.edited_round_key = goal_round_key(state)
-            state.goal = text.strip()
+        def apply(goal: GoalState) -> None:
+            goal.edited_round_key, goal.goal = goal_round_key(goal), text.strip()
+        return self._mutate(state, apply)
+
+    def _mutate(self, state: GoalState, apply: Callable[[GoalState], None], *, guarded: bool = True) -> GoalState:
+        """Apply and save; guarded, a goal another writer replaced meanwhile is refused, never overwritten."""
+        self.superseded = False  # this write's own verdict, not an earlier refusal's
+        with self.unless_replaced() if guarded else contextlib.nullcontext():
+            apply(state)
             self._save()
         if self.superseded:
             self.refresh()
@@ -1365,6 +1353,7 @@ class GoalManager:
 
     def continue_after_edit(self, decision: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Discard a late verdict about the old objective, but still account for the turn."""
+        self.session_id = rotation.live_session(_get_session_db(), self.session_id, _meta_key)  # edited after a compression
         previous, current = self._judged, load_goal(self.session_id)
         if not self._state or not previous or not current or not objective_changed_only(previous, _identity(current)):
             return None  # another change (including pause/resume or a replacement) wins
@@ -1437,14 +1426,14 @@ class GoalManager:
 
     # --- /goal add|remove|subgoals user controls ---------------------------------------
 
-    def add_subgoal(self, text: str) -> str:
-        """Append a user-added criterion; raises ``RuntimeError`` without ``has_goal()``."""
-        state = self._require_goal()
+    def add_subgoal(self, text: str, *, expected_title: str | None = None, expected_created_at: float | None = None) -> str:
+        """Append a user-added criterion; ``expected_*`` refuse it for a goal replaced meanwhile."""
+        state = self._require_goal(expected_title, expected_created_at)
         text = (text or "").strip()
         if not text:
             raise ValueError("subgoal text is empty")
-        state.subgoals.append(text)
-        self._save()
+        guarded = expected_title is not None or expected_created_at is not None
+        self._mutate(state, lambda goal: goal.subgoals.append(text), guarded=guarded)
         return text
 
     def _pop_item(self, attr: str, index_1based: int):
@@ -1659,35 +1648,18 @@ class GoalManager:
 
     def is_waiting(self, *, resuming: bool = False) -> bool:
         """True iff a barrier is set AND not yet satisfied. A satisfied barrier is cleared here
-        (lazy auto-clear) so the next evaluation resumes normal judging. A pid/session barrier
-        also expires after ``_MAX_BARRIER_WAIT_S``: a watcher or poller that never exits would
-        otherwise park the goal indefinitely (one run sat 3 h 22 min on a poller that outlived
-        the work it was polling)."""
-        s = self._state
-        if s is None:
-            return False
-        if resuming and count_active_delegations(self.session_id):
-            return True  # a CLI reminder must not run ahead of the results
-        if s.waiting_on_session is not None:
-            still = _session_waiting(s.waiting_on_session)
-        elif s.waiting_on_pid is not None:
-            still = _pid_alive(s.waiting_on_pid)
-        elif s.waiting_until:
-            still = time.time() < s.waiting_until
-            if still and s.waiting_on_delegations > 0:
-                # Set because of live delegations: lift the moment one of them returned.
-                live = count_active_delegations(self.session_id)
-                if live < s.waiting_on_delegations:
-                    still = False
-        else:
-            return False
-        if still and s.waiting_since and s.waiting_until == 0.0 and time.time() - s.waiting_since > _MAX_BARRIER_WAIT_S:
-            logger.info("goal %s: wait barrier on %s exceeded %ds; resuming judging",
-                        self.session_id, s.waiting_on_session or s.waiting_on_pid, _MAX_BARRIER_WAIT_S)
-            still = False
+        (lazy auto-clear) so the next evaluation resumes normal judging.
+
+        A pid/session barrier also expires after ``_MAX_BARRIER_WAIT_S``: a watcher or poller that never
+        exits would otherwise park the goal indefinitely (one run sat 3 h 22 min on a poller that outlived
+        the work it was polling). Those rules live in ``wait_wake.barrier_still``, which an idle owner reads
+        WITHOUT clearing: it settles the barrier only once the wake it decided on actually ran."""
+        from hermes_cli.goals.wait_wake import barrier_still
+
+        still = barrier_still(self.session_id, self._state, resuming=resuming)
         if not still:
             self.stop_waiting()
-        return still
+        return bool(still)
 
     # --- the main entry point called after every turn -----------------
 
@@ -1803,11 +1775,14 @@ class GoalManager:
             f"Evaluate ONLY this prerequisite: {criterion}: {blocker}\n"
             "Return done if the prerequisite alone is satisfied, even if the underlying work is unfinished. "
             "Otherwise return needs_user. Do not assess the whole project.", evidence)
-        current = load_goal(self.session_id)
-        if current is None or _identity(current) != snapshot:
-            self._state, self.superseded = current, True
-            return _decision(current.status if current else None, False, None, "superseded",
+        found = rotation.locate(_get_session_db(), self.session_id, _meta_key,
+                                rotation.matches_snapshot(GoalState.from_json, snapshot))
+        if found is None:
+            self.refresh()
+            self.superseded = True
+            return _decision(self._state.status if self._state else None, False, None, "superseded",
                              "the goal changed while its blocker was checked", "")
+        self.session_id = found[0]
         with self.unless_replaced():
             return self._apply_blocker_verdict(state, blocker, verdict, reason, verify=verify, count_miss=count_miss)
 
@@ -1837,7 +1812,7 @@ class GoalManager:
         self, last_response: str, *, user_initiated: bool = True,
         background_processes: Optional[list[dict[str, Any]]] = None,
         active_delegations: int = 0, count_reply_misses: bool = True,
-        user_message: str = "", verify_at: float = 0.0,
+        user_message: str = "", verify_at: float = 0.0, failure: str = "",
     ) -> dict[str, Any]:
         """Run gates + judge and update state. Return a decision dict (``status``, ``should_continue``,
         ``continuation_prompt``, ``verdict``, ``reason``, ``message``). Both real user prompts and our
@@ -1847,7 +1822,8 @@ class GoalManager:
         judge call, no turn counted, no continuation; the turn delivering the last result re-runs
         this and resumes. ``active_delegations`` is the caller's count (max'd with the manager's own).
         ``background_processes`` is accepted for old callers and ignored: background terminal
-        processes never hold or wake the goal; an explicit ``/goal wait`` is the only process wait."""
+        processes never hold or wake the goal; an explicit ``/goal wait`` is the only process wait.
+        ``failure`` is ``no_reply.failed_turn_reason``: an active goal pauses, unjudged and with no turn counted."""
         state = self._state
         if verify_at and not self.awaiting_user():
             return _decision(state.status if state else None, False, None, "superseded",
@@ -1867,9 +1843,14 @@ class GoalManager:
         live = max(int(active_delegations or 0), count_active_delegations(self.session_id))
         if live > 0:
             return self._subagents_decision(live)
+        if failure:
+            paused_reason, notice = failed_turn_pause(failure)
+            return self._pause_decision(paused_reason, "turn_failed", failure, notice)
 
         state.turns_used += 1
         state.last_turn_at = time.time()
+        if not last_response.strip():  # the model ended the turn with no reply: nothing to judge
+            return self._pause_decision("the model gave no reply", "no_reply", "empty response", NO_REPLY_PAUSE)
 
         # Gates run BEFORE the judge: a failing gate is deterministic evidence the goal is not done,
         # so the judge is skipped and the gate's output drives the next turn (same turn budget).
@@ -1892,6 +1873,10 @@ class GoalManager:
         state.consecutive_transport_failures = state.consecutive_transport_failures + 1 if transport_failed else 0
 
         if verdict == "wait" and wait_directive:
+            if state.turns_used >= state.max_turns:
+                # The turn went to the judge and it asked for a wait: parking would leave no turn to
+                # continue on, so the budget pause wins over setting the barrier.
+                return self._budget_pause(state, "wait", reason)
             parked = self._apply_wait_directive(wait_directive, reason)
             if parked is not None:
                 return parked

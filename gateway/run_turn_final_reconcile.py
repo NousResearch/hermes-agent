@@ -12,6 +12,7 @@ import inspect
 import logging
 from typing import Any, Callable, Optional
 
+from gateway.dead_targets import refused_for_good
 from gateway.delivery_ledger import flood_wait_seconds, is_flood_error
 from gateway.platforms.base import _SEND_RETRY_INLINE_WAIT_CAP_SECS
 
@@ -26,11 +27,17 @@ _MAX_FLOOD_WAITS = 2
 TURN_REPLACED = object()
 
 
-def _flood_wait(result: Any) -> Optional[float]:
-    """Seconds a flood-refused edit asked to wait, or ``None`` for any other failure."""
-    if not is_flood_error(getattr(result, "error", None)):
+def _flood_wait(adapter: Any, result: Any) -> Optional[float]:
+    """Seconds a flood-refused edit asked to wait, or ``None`` for any other failure. A plugin adapter's typed
+    verdict (refused for good, or partly shown with a token to resume from) beats its error text."""
+    if refused_for_good(result):
         return None
     retry_after = getattr(result, "retry_after", None)
+    can_resume = getattr(adapter, "_can_resume", None)
+    if isinstance(retry_after, (int, float)) and callable(can_resume) and can_resume(result) is True:
+        return max(float(retry_after), 0.0)
+    if not is_flood_error(getattr(result, "error", None)):
+        return None
     if isinstance(retry_after, (int, float)) and retry_after > 0:
         return float(retry_after)
     return flood_wait_seconds(getattr(result, "error", None))
@@ -53,6 +60,18 @@ def _edit_carries_whole(adapter: Any, chat_id: str, content: str) -> bool:
     return isinstance(limit, int) and all(len_fn(text) <= limit for text in sent)
 
 
+def stream_showed_final(consumer: Any, final: str) -> bool:
+    """The consumer split ``final`` itself over several messages (a transform plugin holds the stream,
+    so the consumer delivers the TRANSFORMED reply) and its recorded delivery is exactly ``final``.
+    Its ``message_id`` is only the last chunk, so editing that with the whole reply posts it twice
+    (the stale-finalize branch skips split deliveries for the same reason, #78541). A part whose send
+    timed out leaves the delivery uncertain instead of split; the ledger's marked redelivery owns it."""
+    if not getattr(consumer, "_turn_split_delivery", False) and getattr(consumer, "delivery_uncertain", False) is not True:
+        return False
+    matcher = getattr(consumer, "delivered_final_matches", None)
+    return callable(matcher) and matcher(final) is True
+
+
 def owns_reconcilable_preview(consumer: Any, chat_id: str = "", content: Optional[str] = None) -> bool:
     """The consumer still holds ONE real preview of this answer, with nothing that may already
     show the answer elsewhere (a timed-out send that may have landed, a split whose id is only the
@@ -66,7 +85,7 @@ def owns_reconcilable_preview(consumer: Any, chat_id: str = "", content: Optiona
         return False
     if any(getattr(consumer, flag, False) is True for flag in (
             "_use_native_streaming", "_delivery_ambiguous", "delivery_uncertain", "_preview_uncertain",
-            "_egress_declined")):
+            "_delivery_refused", "_egress_declined")):
         return False
     if content is None:
         return True
@@ -106,7 +125,7 @@ async def edit_preview_to_final(adapter: Any, chat_id: str, message_id: str, con
     for _ in range(_MAX_FLOOD_WAITS):
         if getattr(result, "success", True):
             return result
-        wait = _flood_wait(result)
+        wait = _flood_wait(adapter, result)
         if wait is None or wait > _SEND_RETRY_INLINE_WAIT_CAP_SECS:
             return result
         logger.info("Streamed preview %s: final edit flood-refused, retrying in %.0fs", message_id, wait)
@@ -125,6 +144,13 @@ async def edit_preview_to_final(adapter: Any, chat_id: str, message_id: str, con
     return result
 
 
+def may_show_whole(result: Any, content: str) -> bool:
+    """A split edit that sent all of *content*, one part of it unconfirmed: sending the reply again
+    would repeat the parts on screen, so the delivery ledger's marked redelivery owns it."""
+    raw = getattr(result, "raw_response", None)
+    return isinstance(raw, dict) and bool(raw.get("delivery_uncertain")) and raw.get("delivered_prefix") == content
+
+
 async def edit_streamed_message(consumer: Any, source: Any, response: dict, content: str, *, sk: str,
                                 ok: tuple, fail_result: str, fail_exc: str) -> None:
     """Edit the consumer's message in place with ``content``; on success mark
@@ -140,8 +166,16 @@ async def edit_streamed_message(consumer: Any, source: Any, response: dict, cont
         return
     if result is TURN_REPLACED:
         return  # its stale-run discard owns what happens next
+    if may_show_whole(result, content):
+        response["already_sent"] = response["delivery_uncertain"] = True
+        return
     if not getattr(result, "success", True):
         logger.warning(fail_result, sk, getattr(result, "error", None))
         return
     response["already_sent"] = True
     logger.info(*ok)
+
+
+def shown_by_grow_only_stream(sc: Any, final: str) -> bool:
+    """The bubble of a ``NATIVE_STREAM_PREFIX_STABLE`` platform already shows ``final`` as a plugin transformed it."""
+    return getattr(sc, "grow_only_final_shown", lambda _final: False)(final) is True

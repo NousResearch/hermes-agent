@@ -7,23 +7,27 @@ import logging
 from dataclasses import replace
 from typing import Any, Callable, Optional
 
+from agent.compaction.stubs import elide
+from agent.shell_hooks.consent import _unapproved_change, allowlist_entry_for
 from agent.shell_hooks.rewake import WAKE_EXIT_CODE, start, wake_output
 from agent.shell_hooks.spawn import spawn_hook
 from agent.shell_hooks.spec import _BLOCKING_EVENTS, _TOOL_EVENTS, MAX_TIMEOUT_SECONDS, ShellHookSpec
-from agent.shell_hooks.wire import _DEFAULT_BLOCK_MESSAGE, _is_json_object, _parse_response, _serialize_payload
+from agent.shell_hooks.wire import _DEFAULT_BLOCK_MESSAGE, _is_json_object, _is_unfinished_object, _parse_response, _serialize_payload
 
 logger = logging.getLogger(__name__)
 
 # Exit code that signals "block this action" independent of stdout (Claude Code / Cursor).
 BLOCK_EXIT_CODE = 2
 
-_STDERR_MESSAGE_LIMIT = 400
+_STDERR_LOG_LIMIT = 400  # log lines only; the agent reads a block reason up to the tool-result limit
 
 
 def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]]]:
     """Build the closure that ``invoke_hook()`` will call per firing."""
+    approved = allowlist_entry_for(spec.event, spec.command)
 
     def _callback(**kwargs: Any) -> Optional[dict[str, Any]]:
+        nonlocal approved
         from agent.safe_worker_policy import safe_worker_enabled
         from tools.context import host_feature_enabled
 
@@ -32,6 +36,13 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
             return None
         if spec.event in _TOOL_EVENTS and not spec.matches_tool(kwargs.get("tool_name")):
             return None
+        # The approval covers the script bytes it saw (sha256 pinned in the allowlist): bytes changed
+        # since, by an update, a pull or an edit, run only once approved again. Revoking is not approving:
+        # while this process still has the hook wired, the last entry it had keeps refusing them.
+        current = allowlist_entry_for(spec.event, spec.command)
+        approved = current or approved
+        if changed := _unapproved_change(spec, approved, saved=current is not None):
+            return _fail_closed_block(spec, changed) if spec.fail_closed and spec.event in _BLOCKING_EVENTS else None
         if spec.async_rewake:  # never waits, never directs: the event goes on at once
             start(spec, getattr(_callback, "shell_hook_key", None), kwargs, _serialize_payload(spec.event, kwargs))
             return None
@@ -77,20 +88,25 @@ def _evaluate_result(
         return _fail_closed_block(spec, r["error"] or f"timed out after {spec.timeout}s") if fail_closed else None
     stderr = r["stderr"].strip()
     if stderr:
-        logger.debug("shell hook stderr (event=%s command=%s): %s", spec.event, spec.command, stderr[:_STDERR_MESSAGE_LIMIT])
+        logger.debug("shell hook stderr (event=%s command=%s): %s", spec.event, spec.command, stderr[:_STDERR_LOG_LIMIT])
     if r["returncode"] == BLOCK_EXIT_CODE and blocking_event:
         parsed = _parse_response(spec.event, r["stdout"])
         if isinstance(parsed, dict) and parsed.get("action") == "block":
             return parsed
-        message = stderr[:_STDERR_MESSAGE_LIMIT] or _DEFAULT_BLOCK_MESSAGE
-        logger.info("shell hook exited %d — blocking (event=%s command=%s): %s", BLOCK_EXIT_CODE, spec.event, spec.command, message)
+        # health: allow PLC0415 -- 140 modules (the model-metadata stack) every hook registration would load
+        from tools.results import DEFAULT_RESULT_SIZE_CHARS
+        message = elide(stderr, DEFAULT_RESULT_SIZE_CHARS) or _DEFAULT_BLOCK_MESSAGE
+        logger.info("shell hook exited %d — blocking (event=%s command=%s): %s", BLOCK_EXIT_CODE, spec.event, spec.command, message[:_STDERR_LOG_LIMIT])
         return {"action": "block", "message": message}
     # Other non-zero exits: still parse stdout so exit-code failures can carry a block directive.
     if r["returncode"] != 0:
         logger.warning("shell hook exited %d (event=%s command=%s); stderr=%s",
-                       r["returncode"], spec.event, spec.command, stderr[:_STDERR_MESSAGE_LIMIT])
+                       r["returncode"], spec.event, spec.command, stderr[:_STDERR_LOG_LIMIT])
     stdout = (r["stdout"] or "").strip()
     parsed = _parse_response(spec.event, stdout)
+    if r.get("stdout_cut") and (blocking_event or spec.event == "pre_llm_call") and _is_unfinished_object(stdout):
+        # The answer goes on past what is kept, so it may be a veto: never let it pass as "no directive".
+        return {"action": "block", "message": f"hook {spec.command} answered with more JSON than Hermes keeps"}
     if parsed is None and fail_closed and r["returncode"] != 0:
         return _fail_closed_block(
             spec, f"hook exited {r['returncode']} with no directive",
@@ -104,14 +120,30 @@ def _evaluate_result(
     return parsed
 
 
+def _run_failure(spec: ShellHookSpec, kwargs: dict[str, Any], r: dict[str, Any]) -> Optional[str]:
+    """Why a finished :func:`run_once` counts as failed, or None. A nonzero exit is a failure unless it is an
+    answer: exit 2 that blocks or wakes, or a directive on stdout, which :func:`_evaluate_result` still obeys.
+    A tool call the matcher leaves out proves nothing: the hook never gets it."""
+    code = r["returncode"]
+    if not code or ("tool_name" in kwargs and not spec.matches_tool(kwargs["tool_name"])):
+        return None
+    if spec.async_rewake:
+        answered = code == WAKE_EXIT_CODE
+    else:
+        answered = (code == BLOCK_EXIT_CODE and spec.event in _BLOCKING_EVENTS) or _parse_response(spec.event, r["stdout"] or "")
+    return None if answered else f"was killed by signal {-code}" if code < 0 else f"exited with code {code}"
+
+
 def run_once(spec: ShellHookSpec, kwargs: dict[str, Any]) -> dict[str, Any]:
     """Fire one hook with a synthetic payload (``hermes hooks test`` / doctor) through the production path.
     An ``async_rewake`` hook runs in the foreground here, capped at the synchronous maximum, and reports
-    the wake it would deliver."""
+    the wake it would deliver. ``failure`` says why the run counts as failed, or is None."""
     if spec.async_rewake:
         result = spawn_hook(replace(spec, timeout=min(spec.timeout, MAX_TIMEOUT_SECONDS)), _serialize_payload(spec.event, kwargs))
         result["parsed"] = {"wake": wake_output(result) if result["returncode"] == WAKE_EXIT_CODE else None}
+        result["failure"] = _run_failure(spec, kwargs, result)
         return result
     result = spawn_hook(spec, _serialize_payload(spec.event, kwargs))
     result["parsed"] = _evaluate_result(spec, result)
+    result["failure"] = _run_failure(spec, kwargs, result)
     return result

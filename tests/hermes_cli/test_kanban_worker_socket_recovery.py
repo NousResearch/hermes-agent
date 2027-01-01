@@ -256,3 +256,20 @@ async def test_a_refused_ticket_reads_like_a_refusing_owner(monkeypatch, _worker
         async with gateway_client.connect_gateway():
             pass
     assert (raised.value.state, raised.value.reason_code) == ("inaccessible", "invalid_control_response")
+
+
+def test_only_a_gateway_that_never_answered_exits_as_a_host_stall(monkeypatch, _worker_env, clock):
+    from hermes_cli.kanban_owner_recovery import HOST_STALL_EXIT_CODE
+
+    for name, value in {"BOARD": "default", "TASK": "t1", "RUN_ID": "1", "CLAIM_LOCK": "h:1", "DB": "kanban.db"}.items():
+        monkeypatch.setenv(f"HERMES_KANBAN_{name}", value)
+    monkeypatch.setattr(kanban_worker_client, "_register_worker", lambda *_: True)
+    silent = GUE("Gateway starting: deadline", "starting", "deadline")
+    codes = []
+    for owner in (_Owner(after=silent), _Owner(connects=[None], receipts=["pending", _disconnect()], after=silent)):
+        clock.now = 0.0
+        monkeypatch.setattr(gateway_client, "connect_gateway", owner.connect())
+        codes.append(kanban_worker_client._submit())
+        for name, value in {"BOARD": "default", "TASK": "t1", "RUN_ID": "1", "CLAIM_LOCK": "h:1", "DB": "kanban.db"}.items():
+            monkeypatch.setenv(f"HERMES_KANBAN_{name}", value)
+    assert codes == [HOST_STALL_EXIT_CODE, 1]

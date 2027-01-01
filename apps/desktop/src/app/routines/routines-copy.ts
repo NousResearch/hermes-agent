@@ -14,7 +14,7 @@ export interface RunDayWords {
 }
 
 export interface RoutinesCopy {
-  groups: { attention: string; scheduled: string; paused: string; finished: string }
+  groups: { attention: string; scheduled: string; external: string; paused: string; finished: string }
   search: string
   status: {
     failed: string
@@ -52,7 +52,15 @@ export interface RoutinesCopy {
     runNowHint: string
     viewError: string
     undo: string
+    /** Hides one failed run's alert; `dismissHint` is its tooltip. */
+    dismiss: string
+    dismissHint: string
+    /** Opens a new chat with the routine's own agent, its composer holding an unsent edit request. */
+    askToEdit: string
+    askToEditHint: string
   }
+  /** The unsent edit request: names the routine and its exact job id so the agent changes this one. */
+  editInChatPrompt: (name: string, id: string) => string
   sendResultsTo: string
   keptInRuns: string
   scriptRoutine: string
@@ -116,6 +124,8 @@ export interface RoutinesCopy {
   lastRan: string
   nextRunLabel: string
   notScheduled: string
+  /** Under Next run, for a routine configured to use an external scheduler. */
+  externalSchedulerHint: string
   missedRunsHint: string
   /** The accessible name of a field's info button, whose tooltip holds its description. */
   aboutField: (label: string) => string
@@ -128,6 +138,15 @@ export interface RoutinesCopy {
   deleted: (name: string) => string
   deleteFailed: (name: string) => string
   undoFailed: (name: string) => string
+  /** Routines the list cannot show: one agent’s, or a whole machine’s. */
+  missing: {
+    agent: (agent: string) => string
+    failed: (machine: string) => string
+    loading: (machine: string) => string
+    notConnected: (machine: string) => string
+    outdated: (machine: string) => string
+    signedOut: (machine: string) => string
+  }
   createTitle: string
   editTitle: (name: string) => string
   startFrom: string
@@ -161,7 +180,7 @@ export interface RoutinesCopy {
 const plural = (count: number, one: string, other: string) => (count === 1 ? one : other)
 
 const en: RoutinesCopy = {
-  groups: { attention: 'Needs attention', scheduled: 'Scheduled', paused: 'Paused', finished: 'Finished' },
+  groups: { attention: 'Needs attention', scheduled: 'Scheduled', external: 'External scheduler', paused: 'Paused', finished: 'Finished' },
   search: 'Search routines',
   status: {
     failed: 'Failed',
@@ -205,8 +224,14 @@ const en: RoutinesCopy = {
     runRoutine: 'Run routine',
     runNowHint: 'Run once now. Your schedule stays the same.',
     viewError: 'View error',
-    undo: 'Undo'
+    undo: 'Undo',
+    dismiss: 'Dismiss',
+    dismissHint: 'Hide this failure. The routine and its schedule stay as they are, and a new failure shows here again.',
+    askToEdit: 'Ask agent to edit',
+    askToEditHint: 'Opens a chat with this routine’s agent and a draft to finish. Nothing is sent until you send it.'
   },
+  editInChatPrompt: (name, id) =>
+    `Edit my routine "${name}" (job ${id}). If it no longer exists, tell me instead of creating a new one. Change: `,
   sendResultsTo: 'Send results to',
   keptInRuns: 'Kept in Runs only',
   scriptRoutine: 'Runs a script on its own, without the agent.',
@@ -263,13 +288,14 @@ const en: RoutinesCopy = {
     everyDays: count => `Every ${count} ${plural(count, 'day', 'days')}`,
     custom: 'On a custom schedule'
   },
-  askInChatPrompt: 'Set up a routine that ',
+  askInChatPrompt: 'Set up a routine: ',
   railAttention: count => `${count} ${plural(count, 'routine needs', 'routines need')} attention`,
   frequency: 'Frequency',
   selectFrequency: 'Select frequency',
   lastRan: 'Last ran',
   nextRunLabel: 'Next run',
   notScheduled: 'Not scheduled',
+  externalSchedulerHint: 'Configured to use an external scheduler. Hermes can’t verify this run’s status from here.',
   missedRunsHint: 'What to do with runs missed while Hermes was not running.',
   aboutField: label => `About ${label}`,
   runColumns: { when: 'When', duration: 'Duration', outcome: 'Outcome' },
@@ -281,6 +307,14 @@ const en: RoutinesCopy = {
   deleted: name => `${name} deleted.`,
   deleteFailed: name => `Couldn’t delete ${name}. It’s paused and still listed.`,
   undoFailed: name => `${name} is back, but couldn’t be resumed. It’s paused.`,
+  missing: {
+    agent: agent => `Couldn’t load the routines of ${agent}.`,
+    failed: machine => `Couldn’t load routines from ${machine}.`,
+    loading: machine => `Loading routines from ${machine}…`,
+    notConnected: machine => `${machine} isn’t connected, so its routines aren’t listed.`,
+    outdated: machine => `Couldn’t reach ${machine}. Its routines may be out of date.`,
+    signedOut: machine => `You’re signed out of ${machine}, so its routines aren’t listed.`
+  },
   createTitle: 'Create a new routine',
   editTitle: name => `Edit “${name}”`,
   startFrom: 'Start from',
@@ -309,7 +343,7 @@ const en: RoutinesCopy = {
 }
 
 const fr: RoutinesCopy = {
-  groups: { attention: 'À vérifier', scheduled: 'Planifiées', paused: 'En pause', finished: 'Terminées' },
+  groups: { attention: 'À vérifier', scheduled: 'Planifiées', external: 'Planificateur externe', paused: 'En pause', finished: 'Terminées' },
   search: 'Rechercher des routines',
   status: {
     failed: 'Échec',
@@ -353,8 +387,14 @@ const fr: RoutinesCopy = {
     runRoutine: 'Exécuter la routine',
     runNowHint: 'Exécuter une fois maintenant. L’horaire ne change pas.',
     viewError: 'Voir l’erreur',
-    undo: 'Annuler'
+    undo: 'Annuler',
+    dismiss: 'Ignorer',
+    dismissHint: 'Masquer cet échec. La routine et son horaire ne changent pas, et un nouvel échec s’affichera ici.',
+    askToEdit: 'Demander à l’agent de modifier',
+    askToEditHint: 'Ouvre une discussion avec l’agent de cette routine et un brouillon à compléter. Rien n’est envoyé avant que vous l’envoyiez.'
   },
+  editInChatPrompt: (name, id) =>
+    `Modifie ma routine « ${name} » (tâche ${id}). Si elle n’existe plus, dis-le-moi au lieu d’en créer une nouvelle. Changement : `,
   sendResultsTo: 'Envoyer les résultats à',
   keptInRuns: 'Conservés dans les exécutions uniquement',
   scriptRoutine: 'Exécute un script seul, sans l’agent.',
@@ -418,6 +458,7 @@ const fr: RoutinesCopy = {
   lastRan: 'Dernière exécution',
   nextRunLabel: 'Prochaine exécution',
   notScheduled: 'Non planifiée',
+  externalSchedulerHint: 'Configurée pour utiliser un planificateur externe. Hermes ne peut pas vérifier l’état de cette exécution d’ici.',
   missedRunsHint: 'Que faire des exécutions manquées pendant que Hermes ne tournait pas.',
   aboutField: label => `À propos : ${label}`,
   runColumns: { when: 'Quand', duration: 'Durée', outcome: 'Résultat' },
@@ -429,6 +470,14 @@ const fr: RoutinesCopy = {
   deleted: name => `${name} supprimée.`,
   deleteFailed: name => `Impossible de supprimer ${name}. Elle est en pause et reste dans la liste.`,
   undoFailed: name => `${name} est revenue, mais n’a pas pu reprendre. Elle est en pause.`,
+  missing: {
+    agent: agent => `Impossible de charger les routines de ${agent}.`,
+    failed: machine => `Impossible de charger les routines de ${machine}.`,
+    loading: machine => `Chargement des routines de ${machine}…`,
+    notConnected: machine => `${machine} n’est pas connecté, ses routines ne sont donc pas affichées.`,
+    outdated: machine => `${machine} est injoignable. Ses routines ne sont peut-être pas à jour.`,
+    signedOut: machine => `Vous êtes déconnecté de ${machine}, ses routines ne sont donc pas affichées.`
+  },
   createTitle: 'Créer une routine',
   editTitle: name => `Modifier « ${name} »`,
   startFrom: 'Partir de',
@@ -457,7 +506,7 @@ const fr: RoutinesCopy = {
 }
 
 const de: RoutinesCopy = {
-  groups: { attention: 'Braucht Aufmerksamkeit', scheduled: 'Geplant', paused: 'Pausiert', finished: 'Beendet' },
+  groups: { attention: 'Braucht Aufmerksamkeit', scheduled: 'Geplant', external: 'Externer Planer', paused: 'Pausiert', finished: 'Beendet' },
   search: 'Routinen suchen',
   status: {
     failed: 'Fehlgeschlagen',
@@ -501,8 +550,14 @@ const de: RoutinesCopy = {
     runRoutine: 'Routine ausführen',
     runNowHint: 'Jetzt einmal ausführen. Der Zeitplan bleibt gleich.',
     viewError: 'Fehler ansehen',
-    undo: 'Rückgängig'
+    undo: 'Rückgängig',
+    dismiss: 'Verwerfen',
+    dismissHint: 'Diesen Fehler ausblenden. Routine und Zeitplan bleiben gleich, ein neuer Fehler erscheint wieder hier.',
+    askToEdit: 'Agent bearbeiten lassen',
+    askToEditHint: 'Öffnet einen Chat mit dem Agenten dieser Routine und einem Entwurf zum Ergänzen. Nichts wird gesendet, bevor du es sendest.'
   },
+  editInChatPrompt: (name, id) =>
+    `Ändere meine Routine „${name}“ (Job ${id}). Wenn sie nicht mehr existiert, sag es mir, statt eine neue anzulegen. Änderung: `,
   sendResultsTo: 'Ergebnisse senden an',
   keptInRuns: 'Nur in den Läufen gespeichert',
   scriptRoutine: 'Führt ein Skript allein aus, ohne den Agenten.',
@@ -566,6 +621,7 @@ const de: RoutinesCopy = {
   lastRan: 'Zuletzt gelaufen',
   nextRunLabel: 'Nächster Lauf',
   notScheduled: 'Nicht geplant',
+  externalSchedulerHint: 'Für die Verwendung eines externen Planers konfiguriert. Hermes kann den Status dieser Ausführung von hier aus nicht prüfen.',
   missedRunsHint: 'Was mit Läufen geschieht, die verpasst wurden, während Hermes nicht lief.',
   aboutField: label => `Über „${label}“`,
   runColumns: { when: 'Wann', duration: 'Dauer', outcome: 'Ergebnis' },
@@ -577,6 +633,14 @@ const de: RoutinesCopy = {
   deleted: name => `${name} gelöscht.`,
   deleteFailed: name => `${name} konnte nicht gelöscht werden. Sie ist pausiert und bleibt in der Liste.`,
   undoFailed: name => `${name} ist zurück, konnte aber nicht fortgesetzt werden. Sie ist pausiert.`,
+  missing: {
+    agent: agent => `Die Routinen von ${agent} konnten nicht geladen werden.`,
+    failed: machine => `Die Routinen von ${machine} konnten nicht geladen werden.`,
+    loading: machine => `Routinen von ${machine} werden geladen …`,
+    notConnected: machine => `${machine} ist nicht verbunden, daher fehlen die Routinen von dort.`,
+    outdated: machine => `${machine} ist nicht erreichbar. Die Routinen von dort sind möglicherweise veraltet.`,
+    signedOut: machine => `Du bist bei ${machine} abgemeldet, daher fehlen die Routinen von dort.`
+  },
   createTitle: 'Neue Routine erstellen',
   editTitle: name => `„${name}“ bearbeiten`,
   startFrom: 'Beginnen mit',
@@ -605,7 +669,7 @@ const de: RoutinesCopy = {
 }
 
 const es: RoutinesCopy = {
-  groups: { attention: 'Requieren atención', scheduled: 'Programadas', paused: 'En pausa', finished: 'Terminadas' },
+  groups: { attention: 'Requieren atención', scheduled: 'Programadas', external: 'Programador externo', paused: 'En pausa', finished: 'Terminadas' },
   search: 'Buscar rutinas',
   status: {
     failed: 'Falló',
@@ -649,8 +713,14 @@ const es: RoutinesCopy = {
     runRoutine: 'Ejecutar rutina',
     runNowHint: 'Ejecutar una vez ahora. Tu horario no cambia.',
     viewError: 'Ver error',
-    undo: 'Deshacer'
+    undo: 'Deshacer',
+    dismiss: 'Descartar',
+    dismissHint: 'Ocultar este fallo. La rutina y su horario no cambian, y un nuevo fallo volverá a aparecer aquí.',
+    askToEdit: 'Pedir al agente que la edite',
+    askToEditHint: 'Abre un chat con el agente de esta rutina y un borrador para completar. No se envía nada hasta que lo envíes.'
   },
+  editInChatPrompt: (name, id) =>
+    `Edita mi rutina «${name}» (tarea ${id}). Si ya no existe, dímelo en lugar de crear una nueva. Cambio: `,
   sendResultsTo: 'Enviar resultados a',
   keptInRuns: 'Solo se guardan en Ejecuciones',
   scriptRoutine: 'Ejecuta un script por su cuenta, sin el agente.',
@@ -714,6 +784,7 @@ const es: RoutinesCopy = {
   lastRan: 'Última ejecución',
   nextRunLabel: 'Próxima ejecución',
   notScheduled: 'Sin programar',
+  externalSchedulerHint: 'Configurada para usar un programador externo. Hermes no puede comprobar el estado de esta ejecución desde aquí.',
   missedRunsHint: 'Qué hacer con las ejecuciones perdidas mientras Hermes no estaba en marcha.',
   aboutField: label => `Acerca de «${label}»`,
   runColumns: { when: 'Cuándo', duration: 'Duración', outcome: 'Resultado' },
@@ -725,6 +796,14 @@ const es: RoutinesCopy = {
   deleted: name => `${name} eliminada.`,
   deleteFailed: name => `No se pudo eliminar ${name}. Está en pausa y sigue en la lista.`,
   undoFailed: name => `${name} ha vuelto, pero no se pudo reanudar. Está en pausa.`,
+  missing: {
+    agent: agent => `No se pudieron cargar las rutinas de ${agent}.`,
+    failed: machine => `No se pudieron cargar las rutinas de ${machine}.`,
+    loading: machine => `Cargando las rutinas de ${machine}…`,
+    notConnected: machine => `${machine} no está conectado, por eso no aparecen sus rutinas.`,
+    outdated: machine => `No se pudo contactar con ${machine}. Sus rutinas pueden estar desactualizadas.`,
+    signedOut: machine => `Has cerrado sesión en ${machine}, por eso no aparecen sus rutinas.`
+  },
   createTitle: 'Crear una rutina',
   editTitle: name => `Editar «${name}»`,
   startFrom: 'Empezar desde',
@@ -753,7 +832,7 @@ const es: RoutinesCopy = {
 }
 
 const ja: RoutinesCopy = {
-  groups: { attention: '要確認', scheduled: 'スケジュール済み', paused: '一時停止中', finished: '終了' },
+  groups: { attention: '要確認', scheduled: 'スケジュール済み', external: '外部スケジューラー', paused: '一時停止中', finished: '終了' },
   search: 'ルーティンを検索',
   status: {
     failed: '失敗',
@@ -797,8 +876,14 @@ const ja: RoutinesCopy = {
     runRoutine: 'ルーティンを実行',
     runNowHint: '今すぐ1回実行します。スケジュールは変わりません。',
     viewError: 'エラーを表示',
-    undo: '元に戻す'
+    undo: '元に戻す',
+    dismiss: '閉じる',
+    dismissHint: 'この失敗を非表示にします。ルーティンとスケジュールはそのままで、次に失敗すると再びここに表示されます。',
+    askToEdit: 'エージェントに編集を頼む',
+    askToEditHint: 'このルーティンのエージェントとのチャットを開き、下書きを用意します。送信するまで何も送られません。'
   },
+  editInChatPrompt: (name, id) =>
+    `ルーティン「${name}」（ジョブ ${id}）を編集して。もう存在しない場合は、新しく作らずにそう教えて。変更内容：`,
   sendResultsTo: '結果の送信先',
   keptInRuns: '実行履歴にのみ保存',
   scriptRoutine: 'エージェントを使わずにスクリプトだけを実行します。',
@@ -862,6 +947,7 @@ const ja: RoutinesCopy = {
   lastRan: '前回の実行',
   nextRunLabel: '次回の実行',
   notScheduled: '予定なし',
+  externalSchedulerHint: '外部スケジューラーを使用する設定です。ここからはこの実行の状態を確認できません。',
   missedRunsHint: 'Hermes が起動していなかった間に実行できなかった分の扱いです。',
   aboutField: label => `${label} について`,
   runColumns: { when: '日時', duration: '所要時間', outcome: '結果' },
@@ -873,6 +959,14 @@ const ja: RoutinesCopy = {
   deleted: name => `${name} を削除しました。`,
   deleteFailed: name => `${name} を削除できませんでした。一時停止したままリストに残っています。`,
   undoFailed: name => `${name} を元に戻しましたが、再開できませんでした。一時停止中です。`,
+  missing: {
+    agent: agent => `${agent} のルーティンを読み込めませんでした。`,
+    failed: machine => `${machine} のルーティンを読み込めませんでした。`,
+    loading: machine => `${machine} のルーティンを読み込んでいます…`,
+    notConnected: machine => `${machine} は接続されていないため、ルーティンは表示されていません。`,
+    outdated: machine => `${machine} に接続できません。ルーティンの情報が古い可能性があります。`,
+    signedOut: machine => `${machine} からサインアウトしているため、ルーティンは表示されていません。`
+  },
   createTitle: '新しいルーティンを作成',
   editTitle: name => `「${name}」を編集`,
   startFrom: '作成方法',
@@ -901,7 +995,7 @@ const ja: RoutinesCopy = {
 }
 
 const zh: RoutinesCopy = {
-  groups: { attention: '需要处理', scheduled: '已计划', paused: '已暂停', finished: '已结束' },
+  groups: { attention: '需要处理', scheduled: '已计划', external: '外部调度器', paused: '已暂停', finished: '已结束' },
   search: '搜索例行任务',
   status: {
     failed: '失败',
@@ -945,8 +1039,14 @@ const zh: RoutinesCopy = {
     runRoutine: '运行例行任务',
     runNowHint: '立即运行一次。时间安排保持不变。',
     viewError: '查看错误',
-    undo: '撤销'
+    undo: '撤销',
+    dismiss: '忽略',
+    dismissHint: '隐藏这次失败。例行任务及其时间安排保持不变，再次失败时会重新显示在这里。',
+    askToEdit: '让智能体编辑',
+    askToEditHint: '打开与此例行任务所属智能体的对话，并准备好草稿。在你发送之前不会发送任何内容。'
   },
+  editInChatPrompt: (name, id) =>
+    `编辑我的例行任务“${name}”（任务 ${id}）。如果它已不存在，请告诉我，不要新建一个。修改内容：`,
   sendResultsTo: '结果发送至',
   keptInRuns: '仅保存在运行记录中',
   scriptRoutine: '单独运行一个脚本，不调用智能体。',
@@ -1010,6 +1110,7 @@ const zh: RoutinesCopy = {
   lastRan: '上次运行',
   nextRunLabel: '下次运行',
   notScheduled: '未安排',
+  externalSchedulerHint: '已配置为使用外部调度器。Hermes 无法在此核实这次运行的状态。',
   missedRunsHint: 'Hermes 未运行期间错过的运行如何处理。',
   aboutField: label => `关于“${label}”`,
   runColumns: { when: '时间', duration: '耗时', outcome: '结果' },
@@ -1021,6 +1122,14 @@ const zh: RoutinesCopy = {
   deleted: name => `已删除 ${name}。`,
   deleteFailed: name => `无法删除 ${name}。它已暂停，仍在列表中。`,
   undoFailed: name => `${name} 已恢复，但无法继续运行。它处于暂停状态。`,
+  missing: {
+    agent: agent => `无法加载 ${agent} 的例行任务。`,
+    failed: machine => `无法加载 ${machine} 上的例行任务。`,
+    loading: machine => `正在加载 ${machine} 上的例行任务…`,
+    notConnected: machine => `${machine} 未连接，因此未列出它的例行任务。`,
+    outdated: machine => `无法连接 ${machine}。它的例行任务可能不是最新的。`,
+    signedOut: machine => `你已退出 ${machine}，因此未列出它的例行任务。`
+  },
   createTitle: '新建例行任务',
   editTitle: name => `编辑“${name}”`,
   startFrom: '起点',
@@ -1049,7 +1158,7 @@ const zh: RoutinesCopy = {
 }
 
 const zhHant: RoutinesCopy = {
-  groups: { attention: '需要處理', scheduled: '已排程', paused: '已暫停', finished: '已結束' },
+  groups: { attention: '需要處理', scheduled: '已排程', external: '外部排程器', paused: '已暫停', finished: '已結束' },
   search: '搜尋例行任務',
   status: {
     failed: '失敗',
@@ -1093,8 +1202,14 @@ const zhHant: RoutinesCopy = {
     runRoutine: '執行例行任務',
     runNowHint: '立即執行一次。時間安排維持不變。',
     viewError: '查看錯誤',
-    undo: '復原'
+    undo: '復原',
+    dismiss: '忽略',
+    dismissHint: '隱藏這次失敗。例行任務及其時間安排維持不變，再次失敗時會重新顯示在這裡。',
+    askToEdit: '請智慧體編輯',
+    askToEditHint: '開啟與此例行任務所屬智慧體的對話，並備好草稿。在你送出之前不會送出任何內容。'
   },
+  editInChatPrompt: (name, id) =>
+    `編輯我的例行任務「${name}」（任務 ${id}）。如果它已不存在，請告訴我，不要新建一個。修改內容：`,
   sendResultsTo: '結果傳送至',
   keptInRuns: '僅保存在執行紀錄中',
   scriptRoutine: '單獨執行一個腳本，不呼叫智慧體。',
@@ -1158,6 +1273,7 @@ const zhHant: RoutinesCopy = {
   lastRan: '上次執行',
   nextRunLabel: '下次執行',
   notScheduled: '未安排',
+  externalSchedulerHint: '已設定為使用外部排程器。Hermes 無法在此核實這次執行的狀態。',
   missedRunsHint: 'Hermes 未執行期間錯過的執行如何處理。',
   aboutField: label => `關於「${label}」`,
   runColumns: { when: '時間', duration: '耗時', outcome: '結果' },
@@ -1169,6 +1285,14 @@ const zhHant: RoutinesCopy = {
   deleted: name => `已刪除 ${name}。`,
   deleteFailed: name => `無法刪除 ${name}。它已暫停，仍在清單中。`,
   undoFailed: name => `${name} 已復原，但無法繼續執行。它處於暫停狀態。`,
+  missing: {
+    agent: agent => `無法載入 ${agent} 的例行任務。`,
+    failed: machine => `無法載入 ${machine} 上的例行任務。`,
+    loading: machine => `正在載入 ${machine} 上的例行任務…`,
+    notConnected: machine => `${machine} 未連線，因此未列出它的例行任務。`,
+    outdated: machine => `無法連線至 ${machine}。它的例行任務可能不是最新的。`,
+    signedOut: machine => `你已登出 ${machine}，因此未列出它的例行任務。`
+  },
   createTitle: '建立例行任務',
   editTitle: name => `編輯「${name}」`,
   startFrom: '起點',
@@ -1211,6 +1335,7 @@ const ru: RoutinesCopy = {
   groups: {
     attention: 'Требуют внимания',
     scheduled: 'По расписанию',
+    external: 'Внешний планировщик',
     paused: 'Приостановлены',
     finished: 'Завершены'
   },
@@ -1257,8 +1382,14 @@ const ru: RoutinesCopy = {
     runRoutine: 'Запустить задачу',
     runNowHint: 'Запустить один раз сейчас. Расписание не изменится.',
     viewError: 'Открыть ошибку',
-    undo: 'Отменить'
+    undo: 'Отменить',
+    dismiss: 'Скрыть',
+    dismissHint: 'Скрыть эту ошибку. Задача и её расписание не изменятся, а новая ошибка снова появится здесь.',
+    askToEdit: 'Попросить агента изменить',
+    askToEditHint: 'Открывает чат с агентом этой задачи и черновик для дописывания. Ничего не отправится, пока вы не отправите.'
   },
+  editInChatPrompt: (name, id) =>
+    `Измени мою регулярную задачу «${name}» (задание ${id}). Если её больше нет, скажи мне, а не создавай новую. Изменение: `,
   sendResultsTo: 'Куда отправлять результаты',
   keptInRuns: 'Только в истории запусков',
   scriptRoutine: 'Выполняет скрипт сам по себе, без агента.',
@@ -1323,6 +1454,7 @@ const ru: RoutinesCopy = {
   lastRan: 'Последний запуск',
   nextRunLabel: 'Следующий запуск',
   notScheduled: 'Не запланирован',
+  externalSchedulerHint: 'Настроено использование внешнего планировщика. Hermes не может проверить состояние этого запуска отсюда.',
   missedRunsHint: 'Что делать с запусками, пропущенными, пока Hermes не работал.',
   aboutField: label => `Подробнее: ${label}`,
   runColumns: { when: 'Когда', duration: 'Длительность', outcome: 'Результат' },
@@ -1334,6 +1466,14 @@ const ru: RoutinesCopy = {
   deleted: name => `${name}: удалено.`,
   deleteFailed: name => `Не удалось удалить ${name}. Задача приостановлена и осталась в списке.`,
   undoFailed: name => `${name}: задача восстановлена, но не возобновлена. Она приостановлена.`,
+  missing: {
+    agent: agent => `Не удалось загрузить задачи агента ${agent}.`,
+    failed: machine => `Не удалось загрузить задачи с ${machine}.`,
+    loading: machine => `Загрузка задач с ${machine}…`,
+    notConnected: machine => `${machine}: нет подключения, поэтому задачи не показаны.`,
+    outdated: machine => `${machine}: нет связи. Задачи могут быть устаревшими.`,
+    signedOut: machine => `${machine}: вы вышли из аккаунта, поэтому задачи не показаны.`
+  },
   createTitle: 'Новая регулярная задача',
   editTitle: name => `Изменить «${name}»`,
   startFrom: 'Начать с',
@@ -1362,7 +1502,7 @@ const ru: RoutinesCopy = {
 }
 
 const ar: RoutinesCopy = {
-  groups: { attention: 'تحتاج إلى انتباه', scheduled: 'مجدولة', paused: 'متوقفة مؤقتًا', finished: 'منتهية' },
+  groups: { attention: 'تحتاج إلى انتباه', scheduled: 'مجدولة', external: 'مُجدوِل خارجي', paused: 'متوقفة مؤقتًا', finished: 'منتهية' },
   search: 'البحث في المهام الروتينية',
   status: {
     failed: 'فشلت',
@@ -1406,8 +1546,14 @@ const ar: RoutinesCopy = {
     runRoutine: 'تشغيل المهمة الروتينية',
     runNowHint: 'تشغيل مرة واحدة الآن. يبقى جدولك كما هو.',
     viewError: 'عرض الخطأ',
-    undo: 'تراجع'
+    undo: 'تراجع',
+    dismiss: 'تجاهل',
+    dismissHint: 'إخفاء هذا الفشل. تبقى المهمة الروتينية وجدولها كما هما، وسيظهر أي فشل جديد هنا مجددًا.',
+    askToEdit: 'اطلب من الوكيل تعديلها',
+    askToEditHint: 'يفتح محادثة مع وكيل هذه المهمة ومسودة لإكمالها. لا يُرسل شيء حتى ترسله.'
   },
+  editInChatPrompt: (name, id) =>
+    `عدّل مهمتي الروتينية «${name}» (المهمة ${id}). إن لم تعد موجودة فأخبرني بدلًا من إنشاء واحدة جديدة. التعديل: `,
   sendResultsTo: 'إرسال النتائج إلى',
   keptInRuns: 'تُحفظ في سجل التشغيل فقط',
   scriptRoutine: 'تشغّل نصًا برمجيًا وحده، دون الوكيل.',
@@ -1471,6 +1617,7 @@ const ar: RoutinesCopy = {
   lastRan: 'آخر تشغيل',
   nextRunLabel: 'التشغيل التالي',
   notScheduled: 'غير مجدول',
+  externalSchedulerHint: 'تم الإعداد لاستخدام مُجدوِل خارجي. لا يستطيع Hermes التحقق من حالة هذا التشغيل من هنا.',
   missedRunsHint: 'ما يحدث لمرات التشغيل الفائتة أثناء توقف Hermes.',
   aboutField: label => `حول ${label}`,
   runColumns: { when: 'الوقت', duration: 'المدة', outcome: 'النتيجة' },
@@ -1482,6 +1629,14 @@ const ar: RoutinesCopy = {
   deleted: name => `حُذفت ${name}.`,
   deleteFailed: name => `تعذّر حذف ${name}. إنها متوقفة مؤقتًا وما زالت في القائمة.`,
   undoFailed: name => `عادت ${name}، لكن تعذّر استئنافها. إنها متوقفة مؤقتًا.`,
+  missing: {
+    agent: agent => `تعذّر تحميل مهام ${agent}.`,
+    failed: machine => `تعذّر تحميل المهام من ${machine}.`,
+    loading: machine => `جارٍ تحميل المهام من ${machine}…`,
+    notConnected: machine => `${machine} غير متصل، لذلك لا تظهر مهامه.`,
+    outdated: machine => `تعذّر الوصول إلى ${machine}. قد لا تكون مهامه محدّثة.`,
+    signedOut: machine => `سجّلت الخروج من ${machine}، لذلك لا تظهر مهامه.`
+  },
   createTitle: 'إنشاء مهمة روتينية',
   editTitle: name => `تعديل «${name}»`,
   startFrom: 'البدء من',

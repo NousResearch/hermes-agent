@@ -41,6 +41,111 @@ def kanban_home(tmp_path, monkeypatch):
 
 
 
+@pytest.mark.parametrize("form", [
+    "create t --body-file {path}",
+    "create t --body-f {path}",
+    "create t --body-file -",
+    "create t --workspace dir:{path}",
+    "create t --workspace worktree:{path}",
+    "create t --workspace ' dir:{path}'",
+    "attach {task} {path}",
+    "boards export -o {path}",
+    "boards export",
+    "boards import {path}",
+    "boards create side --default-workdir {path}",
+    "boards new side --default-workdir {path}",
+    "boards set-default-workdir default {path}",
+    "daemon --force --pidfile {path}",
+    "dispatch",
+    "dispatch --dry-run",
+    "dispatch --max 3",
+    "reclaim {task}",
+    "reassign {task} other --reclaim",
+    "gc --log-retention-days 1",
+    "boards rm side --delete",
+    "boards remove side --del",
+    "boards delete side",
+])
+def test_run_slash_without_host_paths_refuses_each_form_that_acts_on_the_host(kanban_home, tmp_path, monkeypatch, form):
+    monkeypatch.chdir(tmp_path)
+    # A regression fails here at once instead of starting the real dispatcher or a worker.
+    for verb in ("daemon", "dispatch"):
+        monkeypatch.setitem(kc._HANDLERS, verb, lambda args: pytest.fail("the dispatcher ran"))
+    kb.create_board("side")
+    target = tmp_path / "host-file.txt"
+    target.write_text("HOST-FILE-CONTENT", encoding="utf-8")
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="existing")
+    before = kc.run_slash("list --json"), kc.run_slash("boards list --json"), sorted(tmp_path.iterdir())
+
+    out = kc.run_slash(form.format(path=target, task=task), host_paths=False)
+
+    assert "admin-only" in out
+    assert target.read_text(encoding="utf-8") == "HOST-FILE-CONTENT"
+    assert (kc.run_slash("list --json"), kc.run_slash("boards list --json"), sorted(tmp_path.iterdir())) == before
+    assert "host-file" not in kc.run_slash(f"attachments {task}")
+
+
+@pytest.mark.parametrize("form", [
+    "create t --body typed",
+    "create t --workspace scratch",
+    "create t --workspace worktree",
+    "boards create side",
+    "boards rm spare",
+    "reassign {task} other",
+    "boards set-default-workdir default",
+    "list",
+    "show {task}",
+    "comment {task} hello",
+])
+def test_run_slash_without_host_paths_keeps_the_board_verbs(kanban_home, form):
+    kb.create_board("spare")
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="existing")
+    out = kc.run_slash(form.format(task=task), host_paths=False)
+    assert "admin-only" not in out and "usage error" not in out
+
+
+@pytest.mark.parametrize("form", [
+    "edit {task} --title renamed",
+    "request-review {task} --summary ready",
+    "complete {task} --result done",
+])
+def test_handoffs_run_on_a_board_module_loaded_before_an_update(kanban_home, monkeypatch, form):
+    """A gateway that was not restarted holds the older ``kanban_db``, which has no ``deliver_files``."""
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="existing")
+    for name in ("edit_task", "request_review", "complete_task"):
+        def older(*args, _current=getattr(kb, name), **kwargs):
+            if "deliver_files" in kwargs:
+                raise TypeError("got an unexpected keyword argument 'deliver_files'")
+            return _current(*args, **kwargs)
+
+        monkeypatch.setattr(kb, name, older)
+
+    # A member's handoff cannot be marked there, so it fails rather than being written unmarked.
+    assert "unexpected keyword" in kc.run_slash(form.format(task=task), host_paths=False)
+    assert "unexpected keyword" not in kc.run_slash(form.format(task=task))
+
+
+@pytest.mark.parametrize("spelling", ["{outside}/app", "../../../outside/app", "{task}"])
+def test_log_reads_only_a_worker_log_of_the_board(kanban_home, tmp_path, spelling):
+    """``log`` takes a task id: a path in its place selects no file outside the board's logs dir."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "app.log").write_text("OUTSIDE-LOG-CONTENT", encoding="utf-8")
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="existing")
+    own = kb.worker_log_path(task)
+    own.parent.mkdir(parents=True, exist_ok=True)
+    own.write_text("WORKER-LOG-CONTENT", encoding="utf-8")
+
+    out = kc.run_slash("log " + spelling.format(outside=outside, task=task))
+
+    assert "OUTSIDE-LOG-CONTENT" not in out
+    assert ("WORKER-LOG-CONTENT" in out) is (spelling == "{task}")
+
+
 def test_kanban_list_json_includes_session_id(kanban_home):
     """JSON output exposes `session_id` so external clients (Scarf, web
     dashboards) don't need a side query to filter by chat session."""

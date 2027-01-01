@@ -369,9 +369,25 @@ one of two things:
   delivery would have judged it: a bare silence marker (`[SILENT]`, `NO_REPLY`, ...) on an
   internal turn, or the reply to a diagnostic wake the chat's policy mutes, is owed nothing
   (the marker is cleared, nothing is sent or resumed). A human turn's bare silence marker
-  becomes the same "returned only a silence marker" notice the live path sends.
+  becomes the same "returned only a silence marker" notice the live path sends. With
+  `gateway.delivery_ledger: false` there is no ledger to hand the reply to, and the marker
+  cannot show whether the send landed before the crash, so the stored reply is never resent:
+  a presentable reply stays marked and is handled as below. The resume is a new model turn
+  over a history that already holds the stored reply, so the chat may get an unlabelled
+  second answer, or none if the model judges the request already answered.
 - **No reply was persisted.** `recover_interrupted_turns()` sets `resume_pending=True`,
-  `resume_reason="restart_interrupted"`, and the turn auto-resumes once.
+  `resume_reason="restart_interrupted"`, and the turn is eligible for one auto-resume attempt.
+
+Resume is best effort, never a guaranteed answer. A marker older than `crash_turn_max_age()`
+(the larger of 1 hour and twice `HERMES_AGENT_TIMEOUT`) is cleared with nothing resumed or
+sent. `_schedule_resume_pending_sessions()` claims each interruption at most once per process
+(`_resume_interruption_claims`), and skips it while the platform adapter is not connected
+(the reconnect watcher retries within the auto-continue freshness window, 1 hour from
+discovery by default), when the owner is no longer authorized, when a canonical admission or
+a queued human message supersedes it, or when the restart-loop breaker
+(`gateway.restart_loop_guard`) has tripped. A failed attempt, or one skipped for an offline
+adapter, an unauthorized owner or a tripped breaker, leaves `resume_pending` set, so a later
+start inside the freshness window may try again.
 
 The marker's start time is stored as aware UTC and compared as epoch seconds, so a restart
 in a different local zone (DST change, container vs. unit `TZ`) neither drops a fresh marker

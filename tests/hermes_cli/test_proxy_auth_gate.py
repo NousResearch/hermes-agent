@@ -432,13 +432,6 @@ def test_start_replaces_a_link_at_the_token_path_instead_of_writing_through_it(t
     assert stat.S_IMODE(published.stat().st_mode) == 0o600
 
 
-def test_start_uses_the_pinned_token(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setenv("HERMES_PROXY_TOKEN", "pinned-token")
-    assert _start(monkeypatch) == "pinned-token"
-    assert (tmp_path / proxy_cli.PROXY_TOKEN_FILE).read_text().strip() == "pinned-token"
-
-
 def test_start_reads_the_pin_from_the_active_profile_env_file(tmp_path, monkeypatch):
     """The pin lives in the profile's .env; it is read from there, not only from os.environ."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

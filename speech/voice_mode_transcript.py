@@ -3,6 +3,7 @@ stop phrases, and the TTS self-echo guard. No audio dependencies."""
 
 import difflib
 import re
+import unicodedata
 from contextlib import suppress
 from typing import Optional
 
@@ -28,15 +29,28 @@ WHISPER_HALLUCINATIONS = {
     "amara.org", "www.mooji.org", "ご視聴ありがとうございました",
 }
 
-# Repetitive hallucinations (e.g. "Thank you. Thank you. Thank you.")
-_HALLUCINATION_REPEAT_RE = re.compile(r'^(?:thank you|thanks|bye|you|ok|okay|the end|\.|\s|,|!)+$',
-                                      flags=re.IGNORECASE)
+# Nothing but fillers ("Thank you. Thank you.", but one "Okay." is an answer), the sign-off chats received for silence ("All right,
+# thank you so much. Bye. Bye."), or nothing but a sound caption ("**BEEP**", "[music]",
+# "==== Transcribed by ... ===="): marks nobody can say. "All right, thank you." and "Thank you very
+# much." are answers.
+# Shipped to the Desktop as a JS regex (speech/voice/client_config.py): keep the syntax common. A run
+# of marks is taken whole (the lookaheads), so a text has one reading and a mismatch is found in one pass.
+_HALLUCINATION_REPEAT_RE = re.compile(
+    r'^(?!ok(?:ay)?[.,!\s]*$)(?:thank you|thanks|bye|you|ok|okay|beep|the end|[.,!\s])+$'
+    r'|^(?:all ?right[\s.,!]+)?thank you so much(?:[\s.,!]+bye)+[\s.,!]*$'
+    r'|^(?:\*{1,3}(?!\*)[^*]+\*{1,3}(?!\*)|\[[^\[\]]+\]|\([^()]+\)|={2,}(?!=)[^=]+={2,}(?!=)|\u266a[^\u266a]*|\s)+$',
+    flags=re.IGNORECASE)
+# What may trail a known phrase without making it a different one (an emoji: "Thanks for watching 👍").
+_TRAILING_MARKS_RE = re.compile("[.!\\s\u2600-\u27bf\ufe0f\U0001f300-\U0001faff]+$")
 
 
-def is_whisper_hallucination(transcript: str) -> bool:
-    """Check if a transcript is a known Whisper hallucination on silence."""
+def is_whisper_hallucination(transcript: str, model: Optional[str] = None) -> bool:
+    """Check if a transcript is empty or a known Whisper hallucination on silence. *model*: the result's
+    ``model``. TinyASR writes nothing for a clip without speech, so its "Okay." and "Thank you." were said."""
     cleaned = transcript.strip().lower()
-    return (not cleaned or cleaned.rstrip('.!') in WHISPER_HALLUCINATIONS
+    if cleaned and model == "tinyasr":
+        return False
+    return (not cleaned or _TRAILING_MARKS_RE.sub("", cleaned) in WHISPER_HALLUCINATIONS
             or bool(_HALLUCINATION_REPEAT_RE.match(cleaned)))
 
 
@@ -56,12 +70,46 @@ def _load_voice_stop_phrases() -> tuple:
     return DEFAULT_VOICE_STOP_PHRASES
 
 
+# How people address Hermes before a stop phrase ("hey Hermes, stop"); longest first.
+_ADDRESS_PREFIXES = ("hey hermes ", "hermes ", "okay ", "ok ", "hey ")
+
+
+def _spoken_words(text: str) -> str:
+    """Composed, lowercased, punctuation of any script as spaces: "«Отбой», стоп!" -> "отбой стоп"."""
+    folded = unicodedata.normalize("NFKC", text).lower()
+    return " ".join("".join(" " if unicodedata.category(ch)[0] == "P" else ch for ch in folded).split())
+
+
+def _after_phrase(words: str, phrase: str) -> Optional[str]:
+    """What follows *phrase* at the start of *words*; None when it is not there as words of its own
+    ("bonbon" is not "bon"). Scripts without capital letters may write no space ("停止停止")."""
+    rest = words.removeprefix(phrase)
+    if rest == words or (rest and rest[0] != " " and phrase != phrase.upper()):
+        return None
+    return rest.removeprefix(" ")
+
+
+def _only_repeats(words: str, phrase: str) -> bool:
+    """True when *words* is *phrase* one or more times, each time optionally addressed to Hermes."""
+    rest: Optional[str] = words
+    while rest:
+        address = next((a for a in _ADDRESS_PREFIXES if rest.startswith(a)), "")
+        bare = _after_phrase(rest, phrase)
+        rest = _after_phrase(rest[len(address):], phrase) if bare is None else bare
+    return rest == ""
+
+
 def is_voice_stop_phrase(transcript: str, stop_phrases: Optional[tuple] = None) -> bool:
-    """True when *transcript* is EXACTLY a configured stop phrase. Deliberately strict: the whole
-    utterance — lowercased, surrounding punctuation stripped — must equal a phrase, so "stop doing
-    that and try again" still reaches the agent. ``voice.stop_phrases: []`` disables."""
-    cleaned = transcript.strip().lower().strip(".,!?;: \t\n\"'") if transcript else ""
-    return bool(cleaned) and cleaned in (_load_voice_stop_phrases() if stop_phrases is None else stop_phrases)
+    """True when *transcript* is nothing but a configured stop phrase, said once or repeated ("Stop.
+    Stop."). Deliberately strict: one other word and it reaches the agent ("stop doing that and try
+    again"). ``voice.stop_phrases: []`` disables. The Desktop twin is ``isVoiceStopCommand``
+    (apps/desktop/src/lib/voice-stop-word.ts); tests/fixtures/voice_stop_phrases.json holds both to
+    the same answers."""
+    words = _spoken_words(transcript) if transcript else ""
+    if not words or transcript.lstrip().startswith("/"):  # a typed "/stop" is the command, not the phrase
+        return False
+    phrases = map(_spoken_words, _load_voice_stop_phrases() if stop_phrases is None else stop_phrases)
+    return any(phrase and _only_repeats(words, phrase) for phrase in phrases)
 
 
 # Similarity ratio (difflib.SequenceMatcher) above which a playback-phase barge transcript

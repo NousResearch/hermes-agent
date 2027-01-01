@@ -216,12 +216,49 @@ def _get_proxy_for_base_url(base_url: Optional[str]) -> Optional[str]:
     return None if should_bypass_proxy(raw if "://" in raw else f"//{raw}") else proxy
 
 
+class _PooledReply:
+    """The pool's side of one reply: its stream and the iterator suspended inside it."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+        self.chunks: Any = None
+
+    def close(self) -> None:
+        self._stream.close()
+
+
 def _shared_transport_cls():
     """Lazily define the per-client transport view (httpx import is deferred)."""
     global _SharedTransport
     if _SharedTransport is not None:
         return _SharedTransport
     import httpx
+
+    class _SharedStream(httpx.SyncByteStream):
+        """One reply on a shared pool, closed by its reader or by the reaper, never by the collector.
+
+        Closing a half-read reply takes the pool's lock. httpcore allocates while it holds that lock, so a
+        collection can start inside it; freeing a half-read reply there made the thread wait for itself and every
+        later model request of the process wait behind it (#181644). ``_PooledReply`` keeps the pool's side
+        alive until the reaper closes it on a thread that holds no lock.
+        """
+
+        def __init__(self, stream: Any) -> None:
+            from persistence_assembly import close_when_collected
+            self._stream = stream  # the socket walkers follow this name
+            self._reply = _PooledReply(stream)
+            self._when_collected = close_when_collected(self, self._reply)
+
+        def __iter__(self) -> Any:
+            self._reply.chunks = iter(self._stream)
+            return self
+
+        def __next__(self) -> bytes:
+            return next(self._reply.chunks)
+
+        def close(self) -> None:
+            self._when_collected.detach()
+            self._reply.close()
 
     class _SharedTransportImpl(httpx.BaseTransport):
         """Per-client view of a process-shared ``httpx.HTTPTransport``.
@@ -249,7 +286,9 @@ def _shared_transport_cls():
             if self._closed:
                 raise RuntimeError("Cannot send a request, as the client has been closed.")
             request.extensions[HERMES_TRANSPORT_OWNER_EXT] = id(self)
-            return self._inner.handle_request(request)
+            response = self._inner.handle_request(request)
+            response.stream = _SharedStream(response.stream)
+            return response
 
         def close(self) -> None:
             # Never closes the shared ``_inner``; idle connections are reaped by keepalive_expiry

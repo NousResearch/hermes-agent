@@ -263,6 +263,23 @@ def resolve_delivery_incidents(job_id: str) -> int:
     return _resolve_open(job_id, "failure_type = ?")
 
 
+def resolve_incidents_for_removed_job(job_id: str) -> int:
+    """Mark every open incident for a REMOVED job ``resolved``; returns how many.
+
+    Unlike ``close_incidents_for_recovered_job`` (which leaves delivery-lane incidents open so a
+    lane that refuses every run can re-notify until a clean send happens), a removed job can never
+    run again and can never make a clean send — so its delivery-lane incidents would stay open
+    forever. Removal therefore resolves *all* open incident types, including delivery failures."""
+    now = _hermes_now().isoformat()
+    with _transaction() as conn:
+        cursor = conn.execute(
+            "UPDATE cron_incidents SET state='resolved', closed_at=?"
+            " WHERE job_id=? AND state IN ('detected', 'alerted')",
+            (now, str(job_id or "")),
+        )
+        return int(cursor.rowcount or 0)
+
+
 def _resolve_open(job_id: str, type_clause: str) -> int:
     now = _hermes_now().isoformat()
     with _transaction() as conn:

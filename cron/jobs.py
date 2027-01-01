@@ -2355,6 +2355,16 @@ def remove_job(job_id: str) -> bool:
             clear_notepad(canonical_id)
         except Exception:
             logger.warning("Job %s was removed, but clearing its notes in cron/notepad.db failed", canonical_id, exc_info=True)
+        # A removed job never runs again, so its open incidents can never resolve on their own
+        # (including delivery-lane ones: no later clean send is possible). Close AFTER save_jobs
+        # so we never mark incidents resolved for a job that is still live in the registry; the
+        # ledger and registry are separate stores, and this close is best-effort like the notepad
+        # cleanup above (a DB hiccup must not make a successful removal report failure).
+        try:
+            from cron.incidents import resolve_incidents_for_removed_job
+            resolve_incidents_for_removed_job(canonical_id)
+        except Exception:
+            logger.debug("Failed to close incidents for removed job %s", canonical_id, exc_info=True)
         # Prune the fire-fence lock entry so the registry doesn't grow monotonically.
         _fence_key = f"{_current_cron_store().cron_dir.resolve()}::{canonical_id}"
         with _fire_fence_locks_guard:

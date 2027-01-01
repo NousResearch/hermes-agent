@@ -18,7 +18,7 @@ the line first. An SSH host's login shell may be fish or PowerShell, and ``!cmd`
 import os
 import re
 
-from approval.detection.patterns import detect_dangerous_command, hardline_scan_incomplete
+from approval.detection.patterns import detect_dangerous_command, disk_wipe, hardline_scan_incomplete
 from approval.detection.variation_selectors import _HIDDEN_VARIATION_SELECTOR_RE
 
 # Commands that print or search their arguments and have no option that runs one. ``printf`` is not here:
@@ -87,8 +87,9 @@ def mask_inert_text(command: str) -> str:
 
 
 def only_names_command(command: str, env_type: str) -> bool:
-    """Whether a *command* flagged as dangerous only names the dangerous part, in text nothing runs."""
-    if env_type != "local" or os.name == "nt" or hardline_scan_incomplete(command):
+    """Whether a *command* flagged as dangerous only names the dangerous part, in text nothing runs. Never for a
+    command read as erasing a disk: a person answers for each of those."""
+    if env_type != "local" or os.name == "nt" or hardline_scan_incomplete(command) or disk_wipe(command):
         return False
     masked = mask_inert_text(command)
     return masked != command and not detect_dangerous_command(masked)[0]

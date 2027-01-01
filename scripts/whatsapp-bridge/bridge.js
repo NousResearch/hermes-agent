@@ -49,6 +49,7 @@ import {
   buildLocationPayload,
   buildTextSendPayload,
   createBoundedMessageStore,
+  createMentionNameResolver,
   createQuotedMediaCache,
   deliveryStatusEvent,
   duplicateMediaParentId,
@@ -316,6 +317,9 @@ const quotedMediaCache = createQuotedMediaCache(512);
 // photo can arrive while the normal copy is still downloading.
 const inboundExtractions = createBoundedMessageStore(512); // by chat and message id
 
+// Mention id -> display label, learned from inbound pushNames (see createMentionNameResolver).
+const mentionNames = createMentionNameResolver({ fetchGroupMetadata: (chatId) => sock.groupMetadata(chatId) });
+
 function normalizePollUpdateOptions(aggregation, pollUpdateMessage, meId) {
   const selected = [];
   for (const option of aggregation || []) {
@@ -401,6 +405,7 @@ function enqueuePollUpdateEvent({ key, update, selectedOptions, aggregation }) {
     },
     mediaUrls: [],
     mentionedIds: [],
+    mentionedNames: {},
     quotedMessageId: pollId,
     quotedParticipant: '',
     quotedRemoteJid: chatId,
@@ -680,6 +685,8 @@ async function startSocket() {
     for (const msg of messages) {
       decryptHealth.observe(msg);
       if (!msg.message) continue;
+      // Before any filtering: a sender's name is needed whenever someone else mentions them later.
+      mentionNames.learnMessage(msg);
 
       const chatId = msg.key.remoteJid;
       const senderId = msg.key.participant || chatId;
@@ -898,6 +905,7 @@ async function startSocket() {
           audio: AUDIO_CACHE_DIR,
         },
         lookupQuotedMedia: (quotedChatId, quotedMessageId) => quotedMediaCache.get(quotedChatId, quotedMessageId),
+        resolveMentionNames: mentionNames.resolve,
       });
       inboundExtractions.remember({ key: { id: `${chatId}:${msg.key.id}` }, extraction });
       const event = await extraction;

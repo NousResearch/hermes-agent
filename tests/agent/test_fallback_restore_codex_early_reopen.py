@@ -36,7 +36,7 @@ def _write_exhausted_codex_pool(home, reset_in_seconds, *other_rows):
     (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openai-codex": [entry, *other_rows]}}))
 
 
-def _fallback_agent():
+def _fallback_agent(**kwargs):
     tool_defs = [{"type": "function", "function": {
         "name": "web_search", "description": "x", "parameters": {"type": "object", "properties": {}}}}]
     with (
@@ -46,7 +46,7 @@ def _fallback_agent():
     ):
         agent = AIAgent(
             api_key="test-key-12345678", base_url="https://my-llm.example.com/v1", provider="custom",
-            quiet_mode=True, skip_context_files=True, skip_memory=True, fallback_model=FALLBACK,
+            quiet_mode=True, skip_context_files=True, skip_memory=True, fallback_model=FALLBACK, **kwargs,
         )
     agent.client = MagicMock()
     agent._primary_runtime = {**agent._primary_runtime, "provider": "openai-codex", "base_url": CODEX_URL}
@@ -124,6 +124,16 @@ def test_a_wrong_restored_verdict_does_not_flip_back_every_turn(tmp_path, monkey
     # The primary 429s again: the pool re-benches the entry and the session falls back.
     _write_exhausted_codex_pool(tmp_path, reset_in_seconds=3 * 86400)
     _pin_to_fallback(agent)
+
+    assert _restore(agent, quota_restored=True) is False
+    assert agent._fallback_activated is True
+
+
+def test_a_reopened_shared_login_does_not_end_the_cooldown_of_a_routes_own_key(tmp_path, monkeypatch):
+    """The pool's login says nothing about the quota of a delegated child's own key."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _write_exhausted_codex_pool(tmp_path, reset_in_seconds=3 * 86400)
+    agent = _fallback_agent(credential_source="explicit")
 
     assert _restore(agent, quota_restored=True) is False
     assert agent._fallback_activated is True

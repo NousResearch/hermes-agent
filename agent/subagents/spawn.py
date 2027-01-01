@@ -365,6 +365,8 @@ def _build_child_agent(
             )
         if override_service_tier:
             rt["service_tier"] = override_service_tier
+        if override_own_key:  # no pool speaks for it: a fallback neither swaps it nor waits on the shared account
+            rt["credential_source"] = "explicit"
         if override_request_overrides is not None:
             # honored whenever set, incl. the inherit branch where
             # _resolve_delegation_credentials already merged OVER the parent's

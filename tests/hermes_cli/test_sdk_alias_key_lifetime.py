@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 import hermes_yaml as yaml
+from agent.credential_pool import load_pool
 from agent.subagents import registry
 from agent.subagents.spawn import delegate_task
 from hermes_cli import auth, plugins, runtime_provider
@@ -189,4 +190,36 @@ def test_an_alias_key_returns_after_a_fallback_on_the_shared_account(
         child._rate_limited_until = 0
         before = len(_sent(server))
         assert child.run_conversation("again")["completed"]
+        assert not child._fallback_activated and set(_sent(server)[before:]) == {_ALIAS}
+
+
+def test_schema_retry_ignores_a_different_accounts_pool_cooldown(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _server("deepseek", chat.Error(401, "invalid api key"), chat.Text("{}"), chat.Text('{"ok":true}')) as server:
+        monkeypatch.setenv("OPENROUTER_API_KEY", "fixture-backup-00000000")
+        monkeypatch.setenv("OPENROUTER_BASE_URL", server.base_url)
+        backup = {"provider": "openrouter", "model": "backup", "base_url": server.base_url}
+        parent = _serve(home, monkeypatch, "deepseek", server, fallback_providers=[backup])
+        pool = load_pool("deepseek")
+        pool.mark_exhausted_and_rotate(status_code=429, api_key_hint=_SHARED)
+        assert pool.next_available_at(endpoint_url=server.base_url) is not None
+        schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
+        task = {"goal": "say ok", "route": {"model_alias": "own"}, "output_schema": schema}
+        result = json.loads(delegate_task(tasks=[task], parent_agent=parent))["results"][0]
+        assert result["schema_retries"] == 1 and result["schema_valid"]
+        assert [key == _ALIAS for key in _sent(server)] == [True, False, True]
+
+
+def test_an_alias_waits_out_its_own_rate_limit_on_the_backup(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _server("deepseek", chat.Error(429, "rate limited")) as server:
+        parent = _serve(home, monkeypatch, "deepseek", server,
+                        fallback_providers=[{"provider": "deepseek", "model": "deepseek-reasoner"}])
+        child = _built(parent, "own")
+        assert child.run_conversation("say ok")["completed"] and child._fallback_activated
+        before = len(_sent(server))
+        assert child.run_conversation("again")["completed"]
+        assert child._fallback_activated and _ALIAS not in _sent(server)[before:]
+
+        child._rate_limited_until = 0  # its own timer was all that held it: the shared account is not limited
+        before = len(_sent(server))
+        assert child.run_conversation("once more")["completed"]
         assert not child._fallback_activated and set(_sent(server)[before:]) == {_ALIAS}

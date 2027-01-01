@@ -1,0 +1,16 @@
+name: opencode-importer
+repo: https://github.com/Kayyleb/hermes-opencode-importer
+sha: e8af8c12f137c5363006b7cba43a71072bc37d8c
+description: "`hermes import-opencode`: preview, then import, OpenCode skills, custom commands, global instructions and memory notes into the active Hermes profile, with backup, restore and sync. Disclosure — Reads OpenCode settings, skills, commands, agents and memory notes, plus those of projects you name, and two memory limits from the profile config. Settings files can contain API keys; only named fields are used and key values are never shown. Never opens OpenCode logins, its database or chat history. Imported skills and memories become instructions future agents see, so import only sources you trust. Skills and commands are copied as written, including any secrets inside them; redaction of memories is best effort. `--yes` applies without a prompt. Sync reuses the saved overwrite and skill choices; review its preview before confirming."
+maintainer: Kayyleb
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+version: "0.1.0"
+docs_url: https://github.com/Kayyleb/hermes-opencode-importer#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -91,24 +91,12 @@ def _poll_runtime_files() -> None:
     for home in _watched_lease_homes():
         key = hermes_home_key(home)
         sd = home / "bot-desktop"
-        sd_mtime = _mtime(sd)
-        if sd_mtime is None:
-            mark = (None, None, False)
-            first = key not in _runtime_marks
-            if _runtime_marks.get(key) == mark:
-                continue
-            _runtime_marks[key] = mark
-            if first:
-                continue
-            from agent.runtime_scope import bind_profile_scope
-            with bind_profile_scope(home):
-                payload = _display_snapshot()
-            _broadcast_global_event("display.status", payload)
-            _notify_agents_of_screen_change(key, payload)
+        exists = _mtime(sd) is not None
+        found_dir |= exists
+        env_mtime = _mtime(sd / "env") if exists else None
+        pid_mtime = _mtime(sd / "launcher.pid") if exists else None
+        if not exists and _runtime_marks.get(key) == (None, None, False):
             continue
-        found_dir = True
-        env_mtime = _mtime(sd / "env")
-        pid_mtime = _mtime(sd / "launcher.pid")
         token = set_hermes_home_override(home)
         try:
             alive = (_bd_runtime._launcher_pid() is not None) if pid_mtime is not None else False
@@ -190,8 +178,7 @@ def _ensure_lease_watcher() -> None:
         while True:
             try:
                 _poll_runtime_files()
-                if _any_bot_desktop_dir or _lease_mtimes:
-                    _poll_lease_files()
+                _poll_lease_files()
                 if _any_bot_desktop_dir:
                     _poll_idle_screens()
             except Exception:

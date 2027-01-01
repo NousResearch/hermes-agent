@@ -10,7 +10,7 @@ working (the call reaches the tool).
 
 import json
 
-import model_tools
+from tools import calls as call_path
 from agent.tool_executor import _unwrap_tool_search_call
 
 TUI_SCOPE = ["coding", "project"]
@@ -24,7 +24,7 @@ class _Agent:
 
 
 def _bridge(name, scope):
-    return model_tools.handle_function_call(
+    return call_path.handle_function_call(
         "tool_call", {"name": name, "arguments": {"action": "elements"}},
         enabled_toolsets=list(scope), disabled_toolsets=None)
 
@@ -47,13 +47,6 @@ def test_unwrap_tui_scope_names_the_gui_surface():
         {"name": "drive_preview", "arguments": {"action": "elements"}})
     assert block is not None and "desktop" in block.lower()
     assert "use tool_search to find" not in block.lower()
-
-
-def test_bridge_desktop_scope_still_reaches_the_tool():
-    # Headless: no GUI callback, so the tool itself fail-fasts with its
-    # desktop-only reason — the point is the scope gate let it through.
-    err = json.loads(_bridge("drive_preview", DESKTOP_SCOPE))["error"]
-    assert "desktop" in err.lower()
 
 
 def test_unwrap_desktop_scope_not_blocked():

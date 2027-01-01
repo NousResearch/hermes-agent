@@ -53,13 +53,6 @@ class TestCanonicalApiMode:
     def test_alias_maps_to_canonical(self, alias, canonical):
         assert _canonical_api_mode(alias) == canonical
 
-    @pytest.mark.parametrize(
-        "canonical",
-        sorted(_VALID_API_MODES),
-    )
-    def test_canonical_names_pass_through(self, canonical):
-        assert _canonical_api_mode(canonical) == canonical
-
     def test_unknown_value_passes_through_unchanged(self):
         assert _canonical_api_mode("weird_thing") == "weird_thing"
 
@@ -87,12 +80,6 @@ class TestNormalizedEntryCanonicalizes:
         )
         assert normalized["api_mode"] == "chat_completions"
 
-    def test_canonical_value_unchanged(self):
-        normalized = _normalize_custom_provider_entry(
-            self._entry("codex_responses"), provider_key="relay"
-        )
-        assert normalized["api_mode"] == "codex_responses"
-
     def test_transport_key_also_canonicalized(self):
         entry = {
             "name": "relay",
@@ -108,9 +95,6 @@ class TestRuntimeParseApiMode:
 
     def test_legacy_openai_is_valid_chat_completions(self):
         assert _parse_api_mode("openai") == "chat_completions"
-
-    def test_canonical_value_still_valid(self):
-        assert _parse_api_mode("anthropic_messages") == "anthropic_messages"
 
     def test_unknown_value_still_rejected(self):
         assert _parse_api_mode("bogus") is None

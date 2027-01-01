@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
+from speech.elevenlabs_error import elevenlabs_api_failure
 from speech.synthesis.delivery import _origin, _section, _wrap_pcm_as_wav, _write_wav_bytes_as
 from hermes_cli.version_info import hermes_user_agent
 
@@ -49,7 +50,7 @@ DEFAULT_XAI_SPEED_MAX = 1.5
 DEFAULT_XAI_SPEED_DEFAULT = 1.0
 DEFAULT_XAI_OPTIMIZE_STREAMING_LATENCY_DEFAULT = 0
 DEFAULT_XAI_TEXT_NORMALIZATION_DEFAULT = False
-DEFAULT_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
 DEFAULT_GEMINI_TTS_VOICE = "Kore"
 DEFAULT_GEMINI_TTS_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_GEMINI_AUDIO_TAGS = False
@@ -216,16 +217,29 @@ def _elevenlabs_environment_kwargs(el_config: dict[str, Any]) -> dict[str, Any]:
     return {"environment": ElevenLabsEnvironment(base=base_url, wss=wss_url)}
 
 
-def _generate_elevenlabs(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
+def elevenlabs_context(model_id: object, previous_text: Optional[str]) -> dict[str, str]:
+    """The ``previous_text`` request field. Eleven v3 refuses a request that carries it (400 unsupported_model)."""
+    if not previous_text or str(model_id).strip().startswith("eleven_v3"):
+        return {}
+    return {"previous_text": previous_text}
+
+
+def _generate_elevenlabs(
+    text: str, output_path: str, tts_config: dict[str, Any], *, previous_text: Optional[str] = None,
+) -> str:
     api_key = _require_key("ELEVENLABS_API_KEY", "elevenlabs", "Get one at https://elevenlabs.io/")
     el_config = tts_config.get("elevenlabs") or {}
     client = _origin()._import_elevenlabs()(api_key=api_key, **_elevenlabs_environment_kwargs(el_config))
-    audio_generator = client.text_to_speech.convert(
-        text=text, voice_id=el_config.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),
-        model_id=el_config.get("model_id", DEFAULT_ELEVENLABS_MODEL_ID),
-        output_format="opus_48000_64" if output_path.endswith(".ogg") else "mp3_44100_128")
-    with open(output_path, "wb") as f:
-        f.writelines(audio_generator)
+    model_id = el_config.get("model_id", DEFAULT_ELEVENLABS_MODEL_ID)
+    try:
+        audio_generator = client.text_to_speech.convert(
+            text=text, voice_id=el_config.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),
+            model_id=model_id, **elevenlabs_context(model_id, previous_text),
+            output_format="opus_48000_64" if output_path.endswith(".ogg") else "mp3_44100_128")
+        with open(output_path, "wb") as f:
+            f.writelines(audio_generator)  # the SDK raises its ApiError on the first chunk
+    except Exception as exc:
+        raise elevenlabs_api_failure("ElevenLabs TTS", exc) from exc
     return output_path
 
 
@@ -314,8 +328,8 @@ def _generate_xai_tts(text: str, output_path: str, tts_config: dict[str, Any]) -
     if creds.get("provider") == "xai-oauth":
         base_url = creds.get("base_url")
     else:
-        from hermes_cli.config import get_env_value
-        base_url = xai_config.get("base_url") or creds.get("base_url") or get_env_value("XAI_BASE_URL")
+        # creds["base_url"] is already origin-pinned by the resolver; never re-read XAI_BASE_URL raw.
+        base_url = xai_config.get("base_url") or creds.get("base_url")
     base_url = str(base_url or DEFAULT_XAI_BASE_URL).strip().rstrip("/")
 
     # Documented minimal POST /v1/tts shape; optional fields only when they differ from defaults.
@@ -489,7 +503,7 @@ def _read_gemini_persona_prompt(gemini_config: dict[str, Any]) -> str:
 
 
 def _gemini_audio_tags_enabled(gemini_config: dict[str, Any], model: str) -> bool:
-    """Audio tags are opt-in and only Gemini 3.1 TTS models are known to honor them."""
+    """Square-bracket rewrite is opt-in and only for Gemini 3.1 TTS."""
     raw = gemini_config.get("audio_tags")
     if isinstance(raw, dict):
         raw = raw.get("enabled")
@@ -501,6 +515,9 @@ def _gemini_audio_tags_enabled(gemini_config: dict[str, Any], model: str) -> boo
     logger.warning("Gemini TTS audio_tags enabled, but model %s is not known to support "
                    "Gemini audio tags; skipping hidden tag rewrite", model)
     return False
+
+def _is_gemini_38_tts(model: str) -> bool:
+    return model.lower().rsplit("/", 1)[-1] in {"gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"}
 
 
 def _rewrite_gemini_tts_audio_tags(text: str, persona_prompt: str = "") -> str:
@@ -527,6 +544,40 @@ def _rewrite_gemini_tts_audio_tags(text: str, persona_prompt: str = "") -> str:
                                          fallback_label="untagged text", level=logging.WARNING)
 
 
+# The vocal-burst / pause tags Google documents for Gemini 3.8 TTS (speech-generation guide,
+# "Vocal bursts and non-speech sounds"). Anything else the auxiliary model emits is rejected.
+_GEMINI_38_EVENT_TAGS = (
+    "argh", "breath", "heavy breath", "exhales", "cackle", "cheer", "chuckle", "chuckles", "cough",
+    "cry", "gasp", "giggle", "groan", "growl", "grunt", "grr", "hiss", "laugh", "laughter", "moan",
+    "pant", "pff", "phew", "scream", "shout", "shriek", "sigh", "sighs", "sneeze", "snicker", "snort",
+    "sob", "throat-clearing", "tsk", "whimper", "whispers", "whispering", "yawn", "short pause",
+    "long pause",
+)
+_GEMINI_38_EVENTS = re.compile(
+    "<(?:" + "|".join(re.escape(tag) for tag in _GEMINI_38_EVENT_TAGS) + ")>", re.IGNORECASE)
+
+
+def _rewrite_gemini_38_events(text: str, style: str) -> str:
+    """Insert only momentary vocal events, never rewrite spoken words or delivery style."""
+    prompt = (
+        "For Gemini 3.8 TTS, optionally insert point-in-time vocal events into the transcript. "
+        "The only permitted additions are these angle-bracket tags: "
+        + ", ".join(f"<{tag}>" for tag in _GEMINI_38_EVENT_TAGS) + ". "
+        "Do not change any existing character, spoken word, punctuation, or whitespace. "
+        "Do not add sustained delivery directions; those are supplied as style metadata. "
+        "Return only the transcript, possibly with event tags."
+    )
+    result = _rewrite_with_auxiliary_model(
+        prompt, f"STYLE:\n{style or '(none)'}\n\nTRANSCRIPT:\n{text}", text,
+        label="Gemini 3.8 TTS", fallback_label="untagged text", level=logging.WARNING,
+    )
+    # Reject unknown markup and every textual edit: auxiliary output must be insertion-only.
+    if re.sub(r"<[^>]*>", "", result) != text or re.sub(_GEMINI_38_EVENTS, "", result) != text:
+        logger.warning("Gemini 3.8 event rewrite changed transcript or added unsupported tags; using original")
+        return text
+    return result
+
+
 def _compose_gemini_tts_prompt(text: str, gemini_config: dict[str, Any], persona_prompt: Optional[str] = None) -> str:
     """Gemini prompt = persona direction + transcript; a ``{transcript}`` / ``{{transcript}}``
     placeholder is substituted in place, otherwise the transcript is appended under a heading."""
@@ -542,7 +593,7 @@ def _compose_gemini_tts_prompt(text: str, gemini_config: dict[str, Any], persona
     for pattern in (r"\{\{\s*transcript\s*\}\}", r"\{\s*transcript\s*\}"):
         compiled = re.compile(pattern, flags=re.IGNORECASE)
         if compiled.search(persona_prompt):
-            return f"{preamble}\n\n{compiled.sub(transcript, persona_prompt)}".strip()
+            return f"{preamble}\n\n{compiled.sub(lambda _m: transcript, persona_prompt)}".strip()
     return f"{preamble}\n\n{persona_prompt}\n\n#### TRANSCRIPT\n{transcript}".strip()
 
 
@@ -556,9 +607,9 @@ def _gemini_error_detail(response: Any) -> str:
     return message or raw_body.decode("utf-8", errors="replace")[:300]
 
 
-def _generate_gemini_tts(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
-    """Generate audio via Gemini ``generateContent`` (``responseModalities=["AUDIO"]``). The reply is
-    base64 24kHz mono 16-bit PCM, wrapped as WAV and ffmpeg-converted to the requested container."""
+def _generate_gemini_tts(text: str, output_path: str, tts_config: dict[str, Any],
+                         instructions: Optional[str] = None) -> str:
+    """Generate audio via Gemini ``generateContent``; decode WAV or PCM by response MIME."""
     origin = _origin()
     api_key = origin._resolve_provider_key("GEMINI_API_KEY", "gemini") or origin._resolve_provider_key(
         "GOOGLE_API_KEY", "gemini")
@@ -574,22 +625,44 @@ def _generate_gemini_tts(text: str, output_path: str, tts_config: dict[str, Any]
     )
     persona_prompt = _read_gemini_persona_prompt(gemini_config)
     tts_script = text
-    if _gemini_audio_tags_enabled(gemini_config, model):
+    style = ""
+    is_38 = _is_gemini_38_tts(model)
+    if not is_38 and _gemini_audio_tags_enabled(gemini_config, model):
         tts_script = _rewrite_gemini_tts_audio_tags(text, persona_prompt=persona_prompt)
-    prompt_text = _compose_gemini_tts_prompt(
-        tts_script, gemini_config, persona_prompt=persona_prompt)
+    if is_38:
+        configured_style = str(gemini_config.get("style") or "").strip()
+        call_style = instructions.strip() if isinstance(instructions, str) else ""
+        # A persona file written for 2.5/3.1 may place the text itself with ``{transcript}`` (and a heading
+        # above it). 3.8 takes the text separately, so only the direction around the placeholder is style.
+        style = call_style or configured_style or re.sub(
+            r"(?:^[#*\s]*transcript[*:\s]*\n)?[ \t]*\{\{?\s*transcript\s*\}?\}", "", persona_prompt,
+            flags=re.IGNORECASE | re.MULTILINE).strip()
+        audio_tags = gemini_config.get("audio_tags")
+        if isinstance(audio_tags, dict):
+            audio_tags = audio_tags.get("enabled")
+        if _config_bool(audio_tags, default=DEFAULT_GEMINI_AUDIO_TAGS):
+            tts_script = _rewrite_gemini_38_events(text, style)
+        prompt_text = tts_script  # 3.8 text is the verbatim transcript.
+    else:
+        prompt_text = _compose_gemini_tts_prompt(
+            tts_script, gemini_config, persona_prompt=persona_prompt)
     max_len = origin._resolve_max_text_length("gemini", tts_config)
-    if len(prompt_text) > max_len:
+    request_len = len(prompt_text) + (len(style) if is_38 else 0)
+    if request_len > max_len:
         raise ValueError(
             "Gemini TTS composed prompt exceeds the provider request limit "
-            f"({len(prompt_text)} > {max_len} chars). Reduce the persona/audio-tag "
+            f"({request_len} > {max_len} chars). Reduce the persona/audio-tag "
             "prompt or lower tts.gemini.max_text_length so long-form text is "
             "split with enough prompt headroom.")
+    part: dict[str, Any] = {"text": prompt_text}
+    if is_38:
+        part["speech_metadata"] = {"style": style}
     payload: dict[str, Any] = {
-        "contents": [{"parts": [{"text": prompt_text}]}],
+        "contents": [{"role": "user", "parts": [part]}] if is_38 else [{"parts": [part]}],
         "generationConfig": {
             "responseModalities": ["AUDIO"],
-            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
+            "speechConfig": {"voiceConfig": {"voice": voice} if is_38 else
+                             {"prebuiltVoiceConfig": {"voiceName": voice}}},
         },
     }
     # HTTP errors include request URLs, so credentials must stay in headers.
@@ -609,9 +682,22 @@ def _generate_gemini_tts(text: str, output_path: str, tts_config: dict[str, Any]
         audio_part = next((p for p in parts if "inlineData" in p or "inline_data" in p), None)
         if audio_part is None:
             raise RuntimeError("Gemini TTS response contained no audio data")
-        audio_b64 = (audio_part.get("inlineData") or audio_part.get("inline_data") or {}).get("data", "")
+        inline_data = audio_part.get("inlineData") or audio_part.get("inline_data") or {}
+        audio_b64 = inline_data.get("data", "")
+        mime_type = str(inline_data.get("mimeType") or inline_data.get("mime_type") or "").lower()
     except (KeyError, IndexError, TypeError) as e:
         raise RuntimeError(f"Gemini TTS response was malformed: {e}") from e
     if not audio_b64:
         raise RuntimeError("Gemini TTS returned empty audio data")
-    return _write_wav_bytes_as(_wrap_pcm_as_wav(base64.b64decode(audio_b64)), output_path)
+    audio = base64.b64decode(audio_b64)
+    if mime_type.startswith(("audio/wav", "audio/x-wav")):
+        if not audio.startswith(b"RIFF") or audio[8:12] != b"WAVE":
+            raise RuntimeError("Gemini TTS returned invalid WAV audio")
+        wav = audio
+    elif mime_type.startswith(("audio/l16", "audio/pcm")):
+        rate_match = re.search(r"(?:^|;)\s*rate=(\d+)", mime_type)
+        rate = int(rate_match.group(1)) if rate_match else 24000
+        wav = _wrap_pcm_as_wav(audio, sample_rate=rate)
+    else:
+        raise RuntimeError(f"Gemini TTS returned unsupported audio MIME type: {mime_type or '(missing)'}")
+    return _write_wav_bytes_as(wav, output_path)

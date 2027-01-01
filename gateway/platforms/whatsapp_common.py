@@ -23,11 +23,15 @@ from gateway.platforms._shared import (
     get_scoped_secret as _get_wsecret
 )
 from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
+from gateway.platforms.helpers import MD_LINK_LABEL, link_label_and_url
 
 
 logger = logging.getLogger(__name__)
 
 _TRUTHY = {"true", "1", "yes", "on"}
+# A typed ``@<digits>`` / ``@+<digits>`` mention, not part of an email (``order@1555…``) or a longer handle.
+# ASCII only, so italics (``_@1555…_``) and scripts written without spaces still count as boundaries.
+_MENTION_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])@\+?([0-9]+)(?![A-Za-z0-9])")
 
 
 def _stash(pattern: str, text: str, tag: str) -> tuple[str, list[str]]:
@@ -232,11 +236,11 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         mentioned = {nid for c in (data.get("mentionedIds") or []) if (nid := self._normalize_whatsapp_id(c))}
         if mentioned & bot_ids:
             return True
-        lower_body = str(data.get("body") or "").lower()
-        return any(
-            bare and (f"@{bare}" in lower_body or bare in lower_body)
-            for bare in (bot_id.split("@", 1)[0].lower() for bot_id in bot_ids)
-        )
+        # Text fallback: only a delimited ``@<number>`` / ``@+<number>`` token naming the bot's full
+        # id. A bare substring match woke the bot on order numbers, invoices and emails that happen
+        # to contain its phone digits.
+        tokens = {m.group(1) for m in _MENTION_TOKEN_RE.finditer(str(data.get("body") or ""))}
+        return any(bot_id.split("@", 1)[0] in tokens for bot_id in bot_ids)
 
     def _message_matches_mention_patterns(self, data: dict[str, Any]) -> bool:
         body = str(data.get("body") or "")
@@ -289,7 +293,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         result = re.sub(r"__(.+?)__", r"*\1*", result)
         result = re.sub(r"~~(.+?)~~", r"~\1~", result)
         result = re.sub(r"^#{1,6}\s+(.+)$", _header_to_bold, result, flags=re.MULTILINE)
-        result = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", result)  # [text](url) → text (url)
+        result = re.sub(r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)", link_label_and_url, result)  # [text](url) → text (url)
         for tag, saved in (("FENCE", fences), ("CODE", codes)):
             for i, original in enumerate(saved):
                 result = result.replace(f"\x00{tag}{i}\x00", original)
@@ -312,6 +316,58 @@ def locate_whatsapp_bridge_dir(project_root: Optional[Path] = None) -> Path:
     if os.access(install_bridge, os.W_OK) or not hermes_home_bridge.exists():
         return install_bridge
     return hermes_home_bridge
+
+
+# config.yaml ``whatsapp.web_version``: an operator pin for the WhatsApp Web build the Baileys bridge
+# presents, for when automatic resolution keeps getting 405. bridge.js reads it from this env var.
+WEB_VERSION_ENV = "WHATSAPP_WEB_VERSION"
+_WEB_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+_WEB_VERSION_PART_MAX = 2**32 - 1  # the login encoder writes each part as uint32 (larger wraps on the wire)
+
+
+def whatsapp_web_version(value: Any) -> str:
+    """Normalized ``whatsapp.web_version`` (``"2.3000.1023456789"``; ``""`` = unset, automatic resolution).
+
+    Accepts the dotted string or Baileys' ``[major, minor, revision]`` list of integers, each part
+    ASCII digits within uint32: the same rule bridge.js enforces, so nothing Python accepts is refused
+    there after pairing already cleared a session. Anything else raises a ``ValueError`` that names the
+    fix: connecting with a guessed build would only loop on 405.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        ints = all(isinstance(part, int) and not isinstance(part, bool) for part in value)
+        text = ".".join(str(part) for part in value) if ints else repr(value)
+    else:
+        text = str(value).strip()
+    if text and (not _WEB_VERSION_RE.fullmatch(text)
+                 or any(int(part) > _WEB_VERSION_PART_MAX for part in text.split("."))):
+        raise ValueError(
+            f"whatsapp.web_version must be three dot-separated numbers such as 2.3000.1023456789; got {text!r}. "
+            "Fix it in config.yaml, or remove it to use automatic version resolution.")
+    return text
+
+
+def web_version_from_config(home: Path) -> Any:
+    """The raw pin for the profile at *home*, from the saved WhatsApp block exactly as the gateway
+    builds the adapter's config (``platform_blocks``: gateway.json, every config.yaml layout, managed
+    overlay, case-blind names), so pairing and the gateway bridge agree."""
+    from gateway.config import PlatformConfig
+    from gateway.config_loader import platform_blocks
+
+    block = platform_blocks(home).get("whatsapp")
+    return PlatformConfig.from_dict(block).extra.get("web_version") if block else None
+
+
+def apply_web_version_env(env: dict, value: Any) -> dict:
+    """Set (or clear) ``WEB_VERSION_ENV`` in a bridge spawn env from a raw pin; ``ValueError`` when malformed.
+    Cleared when unset so a value in the launching process's env never pins another profile's bridge."""
+    pin = whatsapp_web_version(value)
+    if pin:
+        env[WEB_VERSION_ENV] = pin
+    else:
+        env.pop(WEB_VERSION_ENV, None)
+    return env
 
 
 class WhatsAppBridgeUnavailable(RuntimeError):

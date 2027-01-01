@@ -80,7 +80,9 @@ async def test_an_announced_connection_stamps_its_turn_and_an_unannounced_one_co
     authority = await _authority(tmp_path / 'home', monkeypatch, _recorder(seen))
     plain, desktop = _Client(authority), _Client(authority)
     try:
-        assert (await desktop.call('client.capabilities', client=DESKTOP))['result']['client_activity'] is True
+        capabilities = (await desktop.call('client.capabilities', client=DESKTOP))['result']
+        assert capabilities['client_activity'] is True
+        assert capabilities['client_activity_connection'] is True
         for client, request_id in ((plain, 'typed'), (desktop, 'stamped')):
             await client.call('session.resume', session_id='s')
             reply = await client.call('prompt.submit', session_id='s', submission_id=request_id, text='same words')
@@ -96,6 +98,26 @@ async def test_an_announced_connection_stamps_its_turn_and_an_unannounced_one_co
     assert {key: value for key, value in rows['stamped'].items() if key != 'surface_v1'} == rows['typed']
     # The running turn reads the stamp; the model-bound note stays empty, as for a plain window turn.
     assert seen == [('same words', None, ''), ('same words', DESKTOP, '')]
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_the_client_sent_by_itself_names_nobody_and_is_no_input(tmp_path, monkeypatch):
+    seen = []
+    authority = await _authority(tmp_path / 'home', monkeypatch, _recorder(seen))
+    client = _Client(authority)
+    cli = {'name': 'hermes-cli', 'kind': 'cli'}
+    try:
+        await client.call('client.capabilities', client=cli)
+        await client.call('session.resume', session_id='s')
+        for request_id, fields in (('loop', {'automatic': True}), ('typed', {})):
+            reply = await client.call('prompt.submit', session_id='s', submission_id=request_id, text=request_id, **fields)
+            assert reply['result']['status'] == 'queued', reply
+            await authority.sessions['s'].task
+            seen[-1] += (client.transport.client_presence.read_client(0.0) is not None,)
+    finally:
+        await client.connection.close()
+    assert [(text, label, present) for text, label, _note, present in seen] == [('loop', None, False), ('typed', cli, True)]
+    assert 'automatic' not in _rows(authority)['loop']
 
 
 @pytest.mark.asyncio
@@ -136,3 +158,19 @@ async def test_a_sibling_profile_turn_on_the_same_socket_carries_the_same_stamp(
     assert _rows(beta)['routed']['surface_v1'] == {'client': DESKTOP}
     assert 'routed' not in _rows(launch)
     assert seen == [('hi', DESKTOP, '')]
+
+
+def test_hud_note_counts_desktop_tools_deferred_behind_tool_call():
+    """Real toolset resolution and defer list: a default Desktop turn on the gateway path gets the note."""
+    from gateway import session_surface
+    from tools.registry import discover_builtin_tools
+    from tui_gateway import server
+
+    discover_builtin_tools()
+    agent = SimpleNamespace(enabled_toolsets=server._load_enabled_toolsets("desktop"), disabled_toolsets=None,
+                            valid_tool_names={"tool_search", "tool_describe", "tool_call"})
+
+    with session_surface.surface_turn_scope({"surface": "hud"}):
+        note = session_surface.surface_turn_note(agent)
+
+    assert "read_window_below" in note and "through the tool_call bridge" in note

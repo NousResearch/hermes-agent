@@ -120,6 +120,31 @@ def _track(adapter, task):
     return task
 
 
+def send_beside_reader(adapter, session_key, send):
+    """Send a busy-path notice (coroutine *send*) without holding a serial reader: WeCom and SimpleX
+    confirm a send on the socket that reader reads, so waiting for it there stops every chat until the
+    send times out, and repeats the notice (#167762). Notices of a chat keep their order, and its next
+    turn starts only after them (``busy_notices_sent``), so an answer never overtakes one."""
+    notices = _state(adapter, '_busy_notices')
+    previous = notices.get(session_key)
+
+    async def run():
+        if previous is not None:
+            await asyncio.wait({previous})
+        try:
+            await send
+        except Exception:
+            logger.warning('[%s] Busy notice for %s was not sent', adapter.name, session_key, exc_info=True)
+    task = notices[session_key] = _track(adapter, asyncio.create_task(run()))
+    task.add_done_callback(lambda done: notices.get(session_key) is done and notices.pop(session_key))
+
+
+async def busy_notices_sent(adapter, session_key):
+    notice = getattr(adapter, '__dict__', {}).get('_busy_notices', {}).get(session_key)
+    if notice is not None:
+        await asyncio.wait({notice})
+
+
 def _arm(adapter, session_key, burst):
     if burst.timer is not None:
         burst.timer.cancel()
@@ -207,6 +232,15 @@ async def when_returned_inputs_durable(adapter, persist):
             latest = adapter.__dict__.pop('_durable_persist', None)
         await latest()
     _track(adapter, asyncio.create_task(later()))
+
+
+def fence_held_burst(adapter, session_key, epoch):
+    """A reset may still be awaiting confirmation when the timer starts admission.
+    Keep the old epoch on that input; Cancel leaves the epoch unchanged.
+    """
+    burst = adapter.__dict__.get('_shared_bursts', {}).get(session_key)
+    if burst is not None:
+        burst.head._burst_stop_epoch = epoch
 
 
 def discard_busy_burst(adapter, session_key):

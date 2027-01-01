@@ -8,9 +8,11 @@ OpenRouter/bare-custom, Bedrock and external-process builders in
 from __future__ import annotations
 
 import copy
+import functools
+import json
 import logging
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional
@@ -23,6 +25,7 @@ from agent.credential_pool import (  # custom_provider_pool_key_candidates is re
     custom_provider_pool_key_candidates, load_pool,
 )
 from agent.secret_scope import get_secret_str
+from hermes_cli.runtime_readiness import runtime_has_credentials
 from hermes_cli.auth import (  # resolve_external_process_provider_credentials is read via origin by runtime_provider_backends
     ACTUAL_LOCAL_NOAUTH_PLACEHOLDER, AuthError, DEFAULT_CODEX_BASE_URL, MODEL_RATE_LIMITED_CODE, DEFAULT_QWEN_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL,
     PROVIDER_REGISTRY, _agent_key_is_usable, _nous_inference_env_override, _qwen_base_url, format_auth_error, resolve_provider,
@@ -34,8 +37,11 @@ from hermes_cli.auth import (  # resolve_external_process_provider_credentials i
 from hermes_cli.auth_declared_providers import provider_env_base_url
 from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
-from hermes_constants import OPENROUTER_BASE_URL
+from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
+from providers import list_providers
+from hermes_cli.nous_auth.stored_url import usable_inference_url
 from hermes_cli.providers import determine_api_mode, get_provider, is_actual_route, is_official_openai_host, nous_api_mode
+from hermes_cli.route_identity import provider_owns_route
 from utils import base_url_host_matches, base_url_hostname, base_url_path, env_int, same_base_url_origin
 
 
@@ -74,12 +80,28 @@ def deferred_token_mint():
         _DEFER_TOKEN_MINT.reset(token)
 
 
+_STORED_LOGINS_ONLY: ContextVar[bool] = ContextVar("_STORED_LOGINS_ONLY", default=False)
+
+
+@contextmanager
+def stored_logins_only():
+    """Answer "would a turn on this provider start now?" from the stored credentials alone: the pool is
+    built and chosen from in memory (nothing is counted, rotated, renewed or saved), and a provider with no
+    login ready to send raises where the ladder would renew, exchange or borrow one. No network. For the listed
+    providers with a pool of their own, not for the user's named endpoints."""
+    token = _STORED_LOGINS_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _STORED_LOGINS_ONLY.reset(token)
+
+
 # Late-bound delegates, deliberately NOT module-level from-imports: this module is often imported
 # lazily, so its first import can happen while a test has ``hermes_cli.config.load_config`` patched
 # — a from-import would bind the MagicMock permanently and poison every later caller.
 def load_config():
     frozen = _FROZEN_RUNTIME_CONFIG.get()
-    return copy.deepcopy(frozen) if frozen is not None else _config_mod.load_config()
+    return _config_mod.copy_config(frozen) if frozen is not None else _config_mod.load_config()
 
 
 def get_compatible_custom_providers(config=None):
@@ -127,8 +149,8 @@ def _config_base_url_trustworthy_for_bare_custom(cfg_base_url: str, cfg_provider
 # so the runtime resolver stays in lockstep: api.meta.ai — prompt caching only on Responses;
 # api.router.com — /v1/chat/completions is a minimal shim; api.anthropic.com — native Messages.
 _HOST_MANDATED_API_MODES = {
-    "api.x.ai": "codex_responses", "api.meta.ai": "codex_responses", "api.actual.inc": "chat_completions",
-    "api.router.com": "codex_responses", "api.anthropic.com": "anthropic_messages",
+    "api.x.ai": "codex_responses", "cli-chat-proxy.grok.com": "codex_responses", "api.meta.ai": "codex_responses",
+    "api.actual.inc": "chat_completions", "api.router.com": "codex_responses", "api.anthropic.com": "anthropic_messages",
 }
 
 # codex_app_server is opt-in: hand the whole turn to a `codex app-server` subprocess (Codex's own
@@ -381,10 +403,29 @@ def _config_base_url_for_provider(model_cfg: dict[str, Any], provider: str) -> s
 
 def pool_row_route_override(provider: str, row_url: Any) -> str:
     """The endpoint a ``provider`` pool row is called at when the profile overrides its canonical URL, else "".
-    openai-codex: ``HERMES_CODEX_BASE_URL``. openrouter: while the row keeps the canonical URL, an https
-    ``model.base_url`` on OpenRouter's own domain (eu.openrouter.ai): the pool authenticates, config routes (#91591)."""
+    openai-codex: ``HERMES_CODEX_BASE_URL``. xai-oauth: explicit ``HERMES_XAI_BASE_URL``/``XAI_BASE_URL``,
+    else migrate empty/legacy ``api.x.ai`` rows onto ``model.base_url`` or the Grok proxy default while
+    keeping explicit per-credential routes intact. openrouter: while the row keeps the canonical URL, an
+    https ``model.base_url`` on OpenRouter's own domain (eu.openrouter.ai): the pool authenticates, config
+    routes (#91591)."""
     if provider == "openai-codex":
         return get_secret_str("HERMES_CODEX_BASE_URL", "").strip().rstrip("/")
+    if provider == "xai-oauth":
+        from hermes_cli.auth_constants import DEFAULT_XAI_API_BASE_URL
+        from hermes_cli.auth_xai import _xai_validate_inference_base_url
+        override = (
+            get_secret_str("HERMES_XAI_BASE_URL", "").strip().rstrip("/")
+            or get_secret_str("XAI_BASE_URL", "").strip().rstrip("/")
+        )
+        if override:
+            return _xai_validate_inference_base_url(override, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+        row = str(row_url or "").strip().rstrip("/")
+        if row in ("", DEFAULT_XAI_API_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL):
+            cfg_url = _config_base_url_for_provider(_get_model_config(), "xai-oauth")
+            if cfg_url and cfg_url != DEFAULT_XAI_API_BASE_URL:
+                return _xai_validate_inference_base_url(cfg_url, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+            return DEFAULT_XAI_OAUTH_BASE_URL if row != DEFAULT_XAI_OAUTH_BASE_URL else ""
+        return ""
     if str(row_url or "").rstrip("/") not in ("", OPENROUTER_BASE_URL.rstrip("/")):
         return ""
     cfg_url = _config_base_url_for_provider(_get_model_config(), "openrouter")
@@ -397,12 +438,67 @@ def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str
     A persisted session route that pairs one provider with another's endpoint is left over from a
     switch that kept the old URL (openai-codex + the Nous Portal URL sent the Codex slug to the Portal).
     Only registered providers are judged: a custom or proxy URL is never another provider's canonical one.
+    openai-codex also drops any URL on another provider's inference host (the same rule its
+    ``model.base_url`` override follows), so a saved route cannot pair the Codex bearer with that vendor.
+    nous drops a URL its own sign-in may not use: a chat saved before that check copied it from the pool
+    row. A local relay stays.
     """
-    pconfig = PROVIDER_REGISTRY.get(str(provider or "").strip().lower())
+    key = str(provider or "").strip().lower()
+    pconfig = PROVIDER_REGISTRY.get(key)
     url = str(base_url or "").strip().rstrip("/")
-    if pconfig is None or not url or url == (pconfig.inference_base_url or "").rstrip("/"):
+    if pconfig is None or not url:
         return False
-    return any(url == (other.inference_base_url or "").rstrip("/") for other in PROVIDER_REGISTRY.values())
+    if url == (pconfig.inference_base_url or "").rstrip("/"):
+        # Under NOUS_INFERENCE_BASE_URL the production URL was left by a key rotation that moved the chat there.
+        return key == "nous" and usable_inference_url({"inference_base_url": url}) != url
+    if any(url == (other.inference_base_url or "").rstrip("/") for other in PROVIDER_REGISTRY.values()):
+        return True
+    if key == "nous":
+        try:
+            relay = _loopback_hostname(base_url_hostname(url))
+        except ValueError:  # ``https://[``: no endpoint at all
+            return True
+        return not relay and usable_inference_url({"inference_base_url": url}) != url
+    return key == "openai-codex" and _is_other_provider_inference_host(key, url)
+
+
+def _is_other_provider_inference_host(provider: str, base_url: str) -> bool:
+    """True when ``base_url``'s host is the inference host of a registered provider other than
+    ``provider``: an exact host from the auth registry or the provider profiles, or a host the URL ->
+    provider recognizer assigns to another provider (regional routes such as eu.openrouter.ai).
+    Loopback never counts, nor does a host a profile claims only for metadata (catalog, pricing).
+
+    Such a URL is a leftover from a provider switch (the installer's OpenRouter ``model.base_url``
+    kept after moving to openai-codex), not a proxy: honouring it sends ``provider``'s credential to
+    that other vendor. Any other host (a proxy, a gateway, a local relay) is not judged here.
+    """
+    host = (base_url_hostname(base_url) or "").lower()
+    if not host or _loopback_hostname(host):
+        return False
+    # By row id, not key: a user copy of a profile mirrors its aliases onto the provider's own row.
+    hosts = {base_url_hostname(pc.inference_base_url or "").lower() for pc in PROVIDER_REGISTRY.values() if pc.id != provider}
+    hosts.update(h.lower() for p in list_providers() if p.name != provider
+                 for h in (p.get_hostname(), base_url_hostname(p.base_url or "")))
+    if host in hosts:
+        return True
+    return provider_owns_route(provider, base_url, {}, metadata=False) is False
+
+
+@functools.lru_cache(maxsize=64)
+def _warn_ignored_codex_base_url(hermes_home: str, host: str, setting: str = "model.base_url") -> None:
+    """Once per profile and host: the leftover URL is re-read on every credential resolution."""
+    logger.warning("Ignoring %s on %s for provider 'openai-codex': it is another provider's endpoint "
+                   "(left over from a provider switch?). Set HERMES_CODEX_BASE_URL to route Codex through a proxy.", setting, host)
+
+
+def _codex_config_base_url(model_cfg: dict[str, Any]) -> str:
+    """``model.base_url`` as the openai-codex proxy override, or "" when it names another provider's
+    inference host: the Codex OAuth bearer then stays on its own endpoint instead of that vendor."""
+    cfg_url = _config_base_url_for_provider(model_cfg, "openai-codex")
+    if cfg_url and _is_other_provider_inference_host("openai-codex", cfg_url):
+        _warn_ignored_codex_base_url(str(get_hermes_home()), (base_url_hostname(cfg_url) or "").lower())
+        return ""
+    return cfg_url
 
 
 def _anthropic_base_url_override_ok(base_url: str) -> bool:
@@ -423,19 +519,53 @@ def _anthropic_cfg_base_url(model_cfg: dict[str, Any]) -> str:
 
 
 def _anthropic_token_or_raise(*, model: str | None = None) -> str:
-    from agent.anthropic_credentials import resolve_anthropic_token
-    token = resolve_anthropic_token(model=model)
+    from agent.anthropic_credentials import capture_claude_code_refusal, resolve_anthropic_token
+    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE
+    with capture_claude_code_refusal() as refused:
+        token = resolve_anthropic_token(model=model)
+        blocked = refused()
     if not token:
+        # A sign-in whose refresh just hit a token-endpoint outage is intact: say so, retryably.
+        from agent.credential_pool_refresh_failure import refresh_unavailable_error
+        if (outage := refresh_unavailable_error("anthropic")) is not None:
+            raise outage
         # A benched key is not a missing credential; telling the user to re-authenticate
         # would send them chasing a cooldown that lifts on its own.
         from agent.auxiliary_unavailable import pool_cooldown_message
         if cooldown := pool_cooldown_message("anthropic", rate_limited_only=True):
             raise AuthError(cooldown, provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
-        if model and (unscoped := resolve_anthropic_token()):
+        if model and not blocked and (unscoped := resolve_anthropic_token()):
             raise AuthError(_anthropic_model_refusal(unscoped, model), provider="anthropic",
                             code=MODEL_RATE_LIMITED_CODE)
-        raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG)
+        # Every stored login cooling for this model: the model-less lookup above is refused by the same
+        # windows, so it cannot tell a cooldown from an empty store (#128510).
+        if model and (reset := _anthropic_model_reset(model)):
+            from agent.auxiliary_unavailable import format_local_reset
+            raise AuthError(f"Every Anthropic credential is rate-limited for {model} until {format_local_reset(reset)}; "
+                            "other Claude models remain available (see `hermes auth list`).",
+                            provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
+        if blocked:
+            raise AuthError(CLAUDE_CODE_RENEWAL_MESSAGE, provider="anthropic", code=CLAUDE_CODE_REFRESH_BLOCKED,
+                            retryable=False)
+        raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG, provider="anthropic")
     return token
+
+
+def _anthropic_model_reset(model: str) -> Optional[float]:
+    """When the first stored Anthropic login can serve *model* again, if only cooldowns on *model* hold every
+    login back; ``None`` otherwise (empty pool, or an auth/billing bench keeps its own diagnostic)."""
+    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, load_pool
+    from agent.credential_pool_model_cooldowns import model_cooldown_until
+
+    try:
+        entries = load_pool("anthropic").entries()
+    except Exception:
+        logger.debug("Failed to read the Anthropic pool cooldowns for %s", model, exc_info=True)
+        return None
+    if any(e.last_status in (STATUS_DEAD, STATUS_EXHAUSTED) for e in entries):
+        return None
+    waits = [model_cooldown_until(e, model) for e in entries]
+    return min(w for w in waits if w) if waits and all(waits) else None
 
 
 def _anthropic_model_refusal(token: str, model: str) -> str:
@@ -520,7 +650,8 @@ def _finalize_base_url(provider: str, api_mode: str, base_url: str) -> str:
     if _models.opencode_provider_family(provider) is not None:
         base_url = _models.normalize_opencode_base_url(provider, api_mode, base_url)
     if provider == "lmstudio":
-        base_url = auth_mod._normalize_lmstudio_runtime_base_url(base_url)
+        from hermes_cli.auth_declared_providers import resolve_provider_base_url
+        base_url = resolve_provider_base_url("lmstudio", "", base_url, base_url, bundled_only=True)
     if provider == "actual":
         base_url = normalize_actual_base_url(base_url)
     return base_url
@@ -549,8 +680,9 @@ def _auto_detect_local_model(base_url: str) -> str:
 def _get_model_config() -> dict[str, Any]:
     """``model`` config section with ``model`` accepted as an alias for ``default``, a dict
     ``default`` split into model/provider, and a local single-model server auto-detected."""
-    config = load_config()
-    model_cfg = config.get("model")
+    frozen = _FROZEN_RUNTIME_CONFIG.get()
+    # A frozen route reads this several times per resolve: copy its model section, not the whole config.
+    model_cfg = copy.deepcopy(frozen.get("model")) if frozen is not None else load_config().get("model")
     if isinstance(model_cfg, str) and model_cfg.strip():
         return {"default": model_cfg.strip()}
     if not isinstance(model_cfg, dict):
@@ -567,7 +699,8 @@ def _get_model_config() -> dict[str, Any]:
             cfg["provider"] = cfg_provider
         _default = cfg_model
     base_url = (cfg.get("base_url") or "").strip()
-    if not str(_default or "").strip() and base_url and base_url_hostname(base_url) in ("localhost", "127.0.0.1"):
+    if (not str(_default or "").strip() and base_url_hostname(base_url) in ("localhost", "127.0.0.1")
+            and not _STORED_LOGINS_ONLY.get()):
         detected = _auto_detect_local_model(base_url)
         if detected:
             cfg["default"] = detected
@@ -596,12 +729,13 @@ from hermes_cli.runtime_provider_custom import (
     _get_named_custom_provider, _lift_common_custom_fields, _lift_extra_headers,
     _lift_model_capabilities, _normalize_base_url_for_match, _normalize_custom_provider_name, _resolve_named_custom_runtime,
     _try_resolve_from_custom_pool, canonical_custom_identity, codex_model_provider_id, expand_direct_api_alias,
+    mark_launch_key, runtime_credential_source,
     find_custom_provider_identity,
     find_custom_provider_identity_by_model, has_named_custom_provider, is_routable_provider,
 )
 from hermes_cli.runtime_provider_backends import (
     _is_external_process_provider, _resolve_azure_foundry_runtime, _resolve_bedrock_runtime,
-    _resolve_external_process_runtime, _resolve_openrouter_runtime,
+    _resolve_external_process_runtime, _resolve_openrouter_runtime, stored_pool,
 )
 
 
@@ -635,7 +769,7 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
             # model.base_url is the secondary proxy override (same rule as the generic tail below:
             # only when the pool row still carries the canonical URL).
             if base_url in ("", default_url):
-                base_url = _config_base_url_for_provider(model_cfg, provider) or base_url
+                base_url = _codex_config_base_url(model_cfg) or base_url
         if provider == "xai":
             # Env-seeded rows keep the registry host. model.base_url is the relay
             # override, and only while the row is still that host — an explicit
@@ -743,6 +877,7 @@ def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Opt
     ``peek`` reads the entry the pool is already on. None when no entry qualifies."""
     if pool is None or not pool.has_credentials():
         return None
+    mode = "choose" if _STORED_LOGINS_ONLY.get() else mode
     model = model or None
     where = {"endpoint_url": endpoint_url} if endpoint_url else {}  # a direct pick calls the pool exactly as before
     if mode == "select":
@@ -780,14 +915,13 @@ class PoolChoice:
 
     def choose(self, pool_name: str, provider: str, model: Optional[str], endpoint_url: str) -> Optional[PoolKey]:
         """The pool entry for ``endpoint_url`` a direct pick would send. ``pool_name`` is the provider as
-        the caller named it (an alias keeps its own pool, which recovery after a 429 matches against).
-        Providers whose endpoint follows from the key, or whose profile resolves its own secret, keep
-        the resolver's key: a pool row's key would go to the endpoint derived from another key."""
+        the caller named it (an alias keeps its own pool, which recovery after a 429 matches against)."""
         from agent.auxiliary_client import _normalize_resolved_model, _to_openai_base_url
-        from hermes_cli.auth import _API_KEY_BASE_URL_RESOLVERS
         from providers import get_provider_profile
         profile = get_provider_profile(provider)
-        if provider in _API_KEY_BASE_URL_RESOLVERS or (profile is not None and profile.resolve_api_key_secret() is not None):
+        resolver_key_providers = frozenset({"kimi-coding", "kimi-coding-cn", "zai", "lmstudio", "actual"})
+        if (provider in resolver_key_providers
+                or (profile is not None and profile.resolve_api_key_secret() is not None)):
             return None
         try:
             pool = load_pool(pool_name)
@@ -810,6 +944,14 @@ class PoolChoice:
             logger.info("Credential pool entry %s left the pool before its first request", self.picked.entry.id)
 
 
+def _optional_runtime_pool(provider: str) -> Optional[CredentialPool]:
+    """Preview and execution both continue to the singleton if the pool cannot be loaded."""
+    try:
+        return stored_pool(provider) if _STORED_LOGINS_ONLY.get() else load_pool(provider)
+    except Exception:  # health: allow BLE001 -- preserve the runtime's optional pool fallback
+        return None
+
+
 def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[str, Any], explicit_api_key, explicit_base_url,
                        target_model) -> Optional[dict[str, Any]]:
     """Runtime from the provider's credential pool, or None to continue down the ladder."""
@@ -822,10 +964,7 @@ def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[s
     cfg_url = _anthropic_cfg_base_url(model_cfg) if provider == "anthropic" else ""
     should_use_pool = provider != "openrouter" or _openrouter_should_use_pool(requested_provider, model_cfg, explicit_api_key,
                                                                              explicit_base_url)
-    try:
-        pool = load_pool(provider) if should_use_pool else None
-    except Exception:
-        pool = None
+    pool = _optional_runtime_pool(provider) if should_use_pool else None
     if base_url_host_matches(cfg_url, "azure.com"):
         pool = anthropic_foundry_pool(pool, cfg_url)
     picked = choose_pool_key(pool, provider, model=target_model)
@@ -877,7 +1016,7 @@ def _explicit_qwen(requested_provider, model_cfg, api_key, explicit_base_url, ta
 def _explicit_nous(requested_provider, model_cfg, api_key, explicit_base_url, target_model):
     state = auth_mod.get_provider_auth_state("nous") or {}
     base_url = (explicit_base_url or _nous_inference_env_override()
-                or str(state.get("inference_base_url") or auth_mod.DEFAULT_NOUS_INFERENCE_URL).strip().rstrip("/"))
+                or (usable_inference_url(state) or auth_mod.DEFAULT_NOUS_INFERENCE_URL).strip().rstrip("/"))
     # The agent_key compatibility field is used for inference only when it holds a NAS invoke JWT;
     # raw OAuth access_token fallback is handled by resolve_nous_runtime_credentials().
     api_key = api_key or (str(state.get("agent_key") or "").strip() if _agent_key_is_usable(state, _nous_min_key_ttl()) else "")
@@ -933,6 +1072,11 @@ def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_c
                               target_model: Optional[str] = None) -> Optional[dict[str, Any]]:
     explicit_api_key = str(explicit_api_key or "").strip()
     explicit_base_url = str(explicit_base_url or "").strip().rstrip("/")
+    if provider == "openai-codex" and not explicit_api_key and _is_other_provider_inference_host(provider, explicit_base_url):
+        # A keyless route (a fallback row, a saved session) naming another provider's endpoint would send
+        # the stored Codex login there: resolve the ordinary Codex route, as for a leftover model.base_url.
+        _warn_ignored_codex_base_url(str(get_hermes_home()), (base_url_hostname(explicit_base_url) or "").lower(), "base_url")
+        return None
     if not explicit_api_key and not explicit_base_url:
         return None
     resolver = _EXPLICIT_RESOLVERS.get(provider)
@@ -977,7 +1121,15 @@ def _resolve_oauth_runtime(provider, requested_provider, model_cfg, target_model
     """Runtime from an ``_OAUTH_RUNTIME_PROVIDERS`` spec; raises AuthError when the credential is
     stale/revoked/benched (``_ladder_rungs`` decides whether an "auto" request falls through)."""
     spec = _OAUTH_RUNTIME_PROVIDERS[provider]
-    creds = spec.resolve()
+    try:
+        creds = spec.resolve()
+    except AuthError as exc:
+        # A login held only in the pool is benched while its token endpoint is down, so the resolver found
+        # no row and asked for a new sign-in. The sign-in is intact.
+        from agent.credential_pool_refresh_failure import refresh_unavailable_error
+        if exc.relogin_required and (outage := refresh_unavailable_error(provider)) is not None:
+            raise outage from exc
+        raise
     api_mode = spec.api_mode(_effective_model(model_cfg, target_model)) if callable(spec.api_mode) else spec.api_mode
     return _runtime(provider, api_mode, (creds.get("base_url") or "").rstrip("/") or spec.default_base_url,
                     creds.get("api_key", ""), source=creds.get("source", spec.default_source),
@@ -1068,6 +1220,25 @@ def anthropic_discovery_token(api_key: Optional[str], base_url: Optional[str]) -
     return anthropic_foundry_key(_get_model_config(), str(base_url)) or None
 
 
+def anthropic_catalog_route(model_cfg: dict[str, Any]) -> dict[str, Optional[str]]:
+    """``base_url``/``api_key`` kwargs the Anthropic picker discovers with: ``model.*`` only when the
+    configured provider is anthropic, so another provider's endpoint never reaches the probe."""
+    if _models.normalize_provider(str(model_cfg.get("provider", "") or "")) != "anthropic":
+        return {"base_url": None, "api_key": None}
+    return {key: str(model_cfg.get(key, "") or "").strip() or None for key in ("base_url", "api_key")}
+
+
+def anthropic_catalog_headers_identity(model_cfg: dict[str, Any]) -> str:
+    """Catalog-cache identity part: every endpoint discovery may probe (the configured one, and the
+    read-only pool key's own endpoint it falls back to) with the route ``extra_headers`` sent there
+    (``anthropic-workspace-id`` picks the workspace). Read-only: deciding which endpoint wins would
+    resolve OAuth tokens, which may refresh. The caller hashes it; never log it."""
+    pool_key, pool_base = _models._resolve_anthropic_pool_catalog_credentials()
+    endpoints = [anthropic_catalog_route(model_cfg)["base_url"]] + ([pool_base] if pool_key else [])
+    routes = [(url, _config_mod.get_custom_provider_extra_headers(url or _ANTHROPIC_DEFAULT_BASE_URL)) for url in endpoints]
+    return "anthropic_catalog_routes=" + json.dumps([pool_key, routes], sort_keys=True)
+
+
 def _anthropic_env_runtime(requested_provider: str, model_cfg: dict[str, Any], target_model: str | None = None) -> dict[str, Any]:
     """Native Anthropic (Messages API) from env/auth store; ``model.base_url`` honoured only when
     the configured provider is anthropic (else a Codex endpoint would leak into Anthropic requests)."""
@@ -1119,6 +1290,8 @@ def _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, 
 # ── the resolution ladder ──────────────────────────────────────────────────────────────────
 
 _VERTEX_NAMES = ("vertex", "google-vertex", "vertex-ai", "gcp-vertex", "vertexai")
+# Names ``_resolve_requested_shortcuts`` answers itself, so a same-named ``providers:`` entry never gets them.
+_ENTRY_BYPASSING_NAMES = frozenset({"moa", "azure-foundry", *_VERTEX_NAMES})
 _LOCAL_BYPASS_CLOUD_HOSTS = ("openrouter.ai", "anthropic.com", "openai.com")
 
 
@@ -1208,15 +1381,37 @@ def _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_
     return None
 
 
+def nous_welcome_selected(model: str, *, auto: bool = False) -> bool:
+    """Preview the Nous endpoint without selecting, consuming or refreshing a pool key."""
+    from hermes_cli.anon_auth import free_tier_route, has_free_tier_account, route_is_welcome_host
+
+    if auto and not free_tier_route():
+        return False
+    override = _nous_inference_env_override()
+    if override:
+        return route_is_welcome_host(override)
+    try:
+        picked = choose_pool_key(_optional_runtime_pool("nous"), "nous", model=model, mode="choose")
+    except (OSError, ValueError):
+        return False
+    if picked is not None:
+        return route_is_welcome_host(_pool_entry_base_url(picked.entry))
+    return auto or has_free_tier_account()
+
+
+def uses_local_endpoint(model_cfg: dict[str, Any]) -> bool:
+    """Whether this profile bypasses auto provider selection for a non-cloud endpoint."""
+    url = str(model_cfg.get("base_url") or "").strip()
+    return bool(url and _cfg_provider(model_cfg) in ("auto", "")
+                and not any(base_url_host_matches(url, host) for host in _LOCAL_BYPASS_CLOUD_HOSTS))
+
+
 def _local_endpoint_bypass(requested_provider: str, explicit_api_key, explicit_base_url) -> Optional[dict[str, Any]]:
     """provider "auto"/unset with a config base_url at a custom/local endpoint routes through the
     OpenAI-compatible resolver, so resolve_provider() cannot pick up an env ANTHROPIC/OPENAI key
     and send the request to a cloud API. Only non-cloud roots take the bypass; match on HOST, not
     substring, so a look-alike (api.anthropic.com.attacker.test) cannot leak a cloud credential."""
-    model_cfg = _get_model_config()
-    cfg_base_url = str(model_cfg.get("base_url") or "").strip()
-    if (not cfg_base_url or _cfg_provider(model_cfg) not in ("auto", "")
-            or any(base_url_host_matches(cfg_base_url, host) for host in _LOCAL_BYPASS_CLOUD_HOSTS)):
+    if not uses_local_endpoint(_get_model_config()):
         return None
     return _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url)
 
@@ -1231,8 +1426,10 @@ def _tag(runtime: Optional[dict[str, Any]], requested_provider: str) -> Optional
 def _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, target_model) -> Optional[dict[str, Any]]:
     """Rung 3: a configured named custom provider. Honours the ``model.openai_runtime`` opt-in like the
     pool path does for openai/openai-codex (codex resolves the provider from its own config by id)."""
-    runtime = _tag(_resolve_named_custom_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
-                                                explicit_base_url=explicit_base_url, target_model=target_model), requested_provider)
+    runtime = _resolve_named_custom_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
+                                            explicit_base_url=explicit_base_url, target_model=target_model)
+    if runtime:
+        runtime.setdefault("requested_provider", requested_provider)
     if runtime and runtime.get("provider") == "custom":
         runtime["api_mode"] = _maybe_apply_codex_app_server_runtime(
             provider="custom", api_mode=runtime.get("api_mode") or "chat_completions", model_cfg=_get_model_config(),
@@ -1241,8 +1438,8 @@ def _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, 
 
 
 def _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url) -> dict[str, Any]:
-    return _tag(_resolve_openrouter_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
-                                            explicit_base_url=explicit_base_url), requested_provider)
+    rt = _resolve_openrouter_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url)
+    return _tag(rt, requested_provider) or rt
 
 
 def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_key: Optional[str] = None,
@@ -1264,8 +1461,9 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
     OpenCode Zen/Go where different models route through different API surfaces)."""
     requested_provider = resolve_requested_provider(requested)
-    from hermes_cli.left_core_migration import recover_for_provider
-    recover_for_provider(requested_provider)  # a provider whose plugin left core: install it before resolving
+    if not _STORED_LOGINS_ONLY.get():
+        from hermes_cli.left_core_migration import recover_for_provider
+        recover_for_provider(requested_provider)  # a provider whose plugin left core: install it before resolving
     _raise_if_provider_disabled(requested_provider)
     # Same alias expansion the auxiliary client applies, so ``provider: openai`` means one thing on
     # every path (background review, curator, MoA slots, delegation) instead of "Unknown provider".
@@ -1289,7 +1487,7 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     from hermes_cli.runtime_provider_missing_key import raise_if_declared_key_missing
     raise_if_declared_key_missing(requested_provider, runtime, _get_model_config(), _FROZEN_RUNTIME_CONFIG.get(),
                                   explicit_api_key=explicit_api_key)
-    return runtime
+    return mark_launch_key(runtime, explicit_api_key)
 
 
 def _raise_for_credentialless_bare_custom(requested_provider: str, runtime: dict[str, Any]) -> None:
@@ -1312,16 +1510,34 @@ def _raise_for_credentialless_bare_custom(requested_provider: str, runtime: dict
     )
 
 
+def _require_selected_provider(provider, pconfig, explicit_api_key, explicit_base_url) -> None:
+    """No rung resolved the named provider. Only a separately specified endpoint can still serve it."""
+    from agent.auxiliary_unavailable import pool_billing_message, pool_cooldown_message
+    from hermes_cli.route_identity import normalize_route_base_url
+    from hermes_cli.runtime_readiness import missing_credentials_suffix
+
+    url = normalize_route_base_url(explicit_base_url)
+    # /model persists the provider's own endpoint; that alone is not a custom route.
+    if url and (str(explicit_api_key or "").strip() or url != normalize_route_base_url(pconfig.inference_base_url)):
+        return
+    if cooldown := pool_cooldown_message(provider, rate_limited_only=True):
+        raise AuthError(cooldown, provider=provider, code=MODEL_RATE_LIMITED_CODE)
+    message = pool_billing_message(provider) or (
+        f"No usable credentials for provider '{provider}'. Run `hermes auth add {provider}` to sign in."
+        f"{missing_credentials_suffix(provider)}")
+    raise AuthError(message, provider=provider, code="missing_credentials")
+
+
 def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model):
     """Ladder rungs 2-8, yielded lazily so each is evaluated only when the previous one returned
-    nothing; the last rung (OpenRouter / bare-custom fallback) always yields a runtime."""
+    nothing. Unresolved named providers raise before the OpenRouter / bare-custom default."""
     yield _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_base_url, target_model)
     yield _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, target_model)
     # If provider is "auto" (or unset) but config.yaml has an explicit base_url pointing at a custom/local
     # endpoint (e.g. Ollama at localhost:11434), route through the OpenAI-compatible resolver instead of
     # letting resolve_provider() pick up an ANTHROPIC_API_KEY or OPENAI_API_KEY from the environment and
     # send the request to a cloud API. Fixes #3846.
-    if not explicit_base_url and not explicit_api_key:
+    if requested_provider == "auto" and not explicit_base_url and not explicit_api_key:
         yield _local_endpoint_bypass(requested_provider, explicit_api_key, explicit_base_url)
     provider = resolve_provider(requested_provider, explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url)
     model_cfg = _get_model_config()
@@ -1329,6 +1545,8 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
                                     explicit_api_key=explicit_api_key, explicit_base_url=explicit_base_url,
                                     target_model=target_model)
     yield _resolve_from_pool(provider, requested_provider, model_cfg, explicit_api_key, explicit_base_url, target_model)
+    if _STORED_LOGINS_ONLY.get():
+        raise AuthError(f"No stored login for '{provider}' is ready to use.", provider=provider, code="missing_credentials")
     swallowed_auth_error = None
     if provider in _OAUTH_RUNTIME_PROVIDERS:
         try:
@@ -1351,10 +1569,72 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
     pconfig = PROVIDER_REGISTRY.get(provider)
     if pconfig and pconfig.auth_type == "api_key":
         yield _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model)
+    # An auto lookup can itself have selected the explicit model.provider from config.
+    selected = requested_provider != "auto" or _cfg_provider(model_cfg) not in ("", "auto")
+    if pconfig and selected and provider not in ("openrouter", "custom"):
+        if swallowed_auth_error is not None:
+            raise swallowed_auth_error
+        _require_selected_provider(provider, pconfig, explicit_api_key, explicit_base_url)
     fallback = _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url)
     if swallowed_auth_error is not None and not fallback.get("api_key"):
         fallback["auth_error"] = swallowed_auth_error
     yield fallback
+
+
+def _key_stored_for(provider: str, base_url: str, model: Optional[str]) -> tuple[str, list[PooledCredential]]:
+    """``(key, rows)``: the API key stored for *provider* at *base_url*, and the rows entered for exactly that address.
+    Without such rows, the first usable key entered for another path of its origin. The whole pool makes the pick, so
+    its order, counters and removals stay the store's."""
+    from hermes_cli.route_identity import normalize_route_base_url
+    pool = _optional_runtime_pool(provider)
+    rows = [row for row in pool.entries() if row.auth_type == "api_key" and row.base_url] if pool is not None else []
+    exact = [row for row in rows if normalize_route_base_url(row.base_url) == normalize_route_base_url(base_url)]
+    near = exact[:1] or [row for row in rows if same_base_url_origin(str(row.base_url), base_url)]
+    picks = (choose_pool_key(pool, provider, model=model, endpoint_url=str(row.base_url)) for row in near)
+    return next((pick.api_key for pick in picks if pick), ""), exact
+
+
+def _openrouter_own_key(model: Optional[str]) -> str:
+    """The key OpenRouter is used with at openrouter.ai: a stored login, else its environment key. No ``*_BASE_URL``
+    is read: a mirror named there says nothing about whose key this is, and lets another vendor's OPENAI_API_KEY in."""
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    if picked := choose_pool_key(_optional_runtime_pool("openrouter"), "openrouter", model=model):
+        return picked.api_key
+    legacy = str(get_env_value_prefer_dotenv("OPENAI_API_KEY") or "").strip()
+    keys = (str(get_env_value_prefer_dotenv("OPENROUTER_API_KEY") or "").strip(), legacy if looks_like_openrouter_key(legacy) else "")
+    return next((key for key in keys if has_usable_secret(key)), "")
+
+
+def resolve_named_at_url(*, requested: Optional[str] = None, explicit_base_url: Optional[str] = None,
+                         explicit_api_key: Optional[str] = None, target_model: Optional[str] = None) -> dict[str, Any]:
+    """:func:`resolve_runtime_provider` for ``--provider X --base-url URL``: X's own key goes to URL, a key stored for
+    that very address first. OpenRouter's and a sign-in's rungs take the endpoint from the login, so they dropped a
+    typed one and the chat went to the official address. xAI's sign-in still does, on purpose: it never leaves x.ai
+    (#28952). A key typed with it is resolved as before: the two sign-ins drop both (``--provider custom`` takes them).
+    Without a usable key this raises, so the caller's fallback chain runs."""
+    from agent.auxiliary_unavailable import pool_cooldown_message
+    from hermes_cli.auth import _plugin_aliases
+    name = resolve_requested_provider(requested)
+    provider = _plugin_aliases().get(name, name)  # the ladder's own table: ``or``, ``minimax-oauth-io``
+    for off in (name, provider):  # before any answer that is not the ladder's, which knows only the typed name
+        _raise_if_provider_disabled(off)
+    url, key, stored = str(explicit_base_url or "").rstrip("/"), explicit_api_key, []
+    if not key:
+        key, stored = _key_stored_for(provider, url, target_model)
+        if not key and not stored and provider == "openrouter":
+            key = _openrouter_own_key(target_model)
+        elif not key and not stored and provider == "minimax-oauth":  # no pool: a rotated row goes back to its own address
+            return {**resolve_runtime_provider(requested=requested, target_model=target_model), "base_url": url, "credential_pool": None}
+    if not key and (stored or provider == "openrouter"):
+        cooldown = pool_cooldown_message(provider, rate_limited_only=True, entries=stored or None)
+        raise AuthError(cooldown or (
+            f"No usable credentials for provider '{provider}' at the --base-url address. Run `hermes auth add {provider}` "
+            "or pass --api-key."), provider=provider, code=MODEL_RATE_LIMITED_CODE if cooldown else "missing_credentials")
+    runtime = resolve_runtime_provider(requested=requested, explicit_api_key=key or None, explicit_base_url=url,
+                                       target_model=target_model)
+    if not explicit_api_key:
+        runtime["explicit_credential"] = False  # the endpoint's stored credential, not a launch key
+    return runtime
 
 
 def format_runtime_provider_error(error: Exception) -> str:
@@ -1363,7 +1643,8 @@ def format_runtime_provider_error(error: Exception) -> str:
 
 def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested: Optional[str] = None,
                                   target_model: Optional[str] = None, explicit_base_url: Optional[str] = None,
-                                  explicit_api_key: Optional[str] = None,
+                                  explicit_api_key: Optional[str] = None, resolve: Optional[Callable[..., dict[str, Any]]] = None,
+                                  backups: Optional[Callable[[], Optional[dict[str, Any]]]] = None,
                                   ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
     """``resolve_runtime_provider`` plus resolution-time fallback: ``(runtime, fallback_entry_or_None)``.
 
@@ -1373,27 +1654,41 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
     misconfiguration (unknown ``--provider`` ...) and propagate unchanged, so a typo is never silently
     rerouted onto a provider the operator did not ask for. When every entry fails, the *primary* error is
     re-raised: a fallback entry's failure is not what the operator configured first (#81209). The entry's
-    ``model`` is the model the caller must send.
+    ``model`` is the model the caller must send. *resolve* resolves the primary only (:func:`resolve_named_at_url`).
+    *backups*, asked only once the primary failed and *config* has no chain, returns another config whose chain is
+    walked instead, each entry resolved in that config (its providers and keys): never the primary.
     """
     from hermes_cli.auth import AuthError, primary_failure_wording
+    from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
     try:
-        return resolve_runtime_provider(requested=requested, target_model=target_model,
-                                        explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key), None
+        primary = (resolve or resolve_runtime_provider)(requested=requested, target_model=target_model,
+                                           explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key)
+        # Explicit URLs and OpenRouter can resolve to a URL without a usable key. With no
+        # chain, leave the caller's endpoint-specific missing-key diagnostic intact.
+        if not runtime_has_credentials(primary) and (get_fallback_chain(config) or (backups and backups())):
+            provider = str(primary.get("provider") or requested or "auto")
+            raise AuthError(f"No usable credentials for provider '{provider}'.", provider=provider, code="missing_credentials")
+        return primary, None
     except AuthError as primary_exc:
-        from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
-        for entry in get_fallback_chain(config):
+        chain = get_fallback_chain(config)
+        live = backups() if backups and not chain else None
+        for entry in get_fallback_chain(live) if live else chain:
             provider = (entry.get("provider") or "").strip().lower()
             model = (entry.get("model") or "").strip()
             if not provider or not model:
                 continue
             try:
-                runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
+                with frozen_runtime_config(live) if live else nullcontext():
+                    runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
             except AuthError as fb_exc:
                 logger.debug("Fallback entry %s/%s failed: %s", provider, model, fb_exc)
                 continue
             except Exception as fb_exc:
                 # Not a credential problem: a mistyped provider/base_url must be visible, not silently skipped.
                 logger.warning("Fallback entry %s/%s is misconfigured and was skipped: %s", provider, model, fb_exc)
+                continue
+            if not runtime_has_credentials(runtime):
+                logger.debug("Skipping fallback %s/%s without usable credentials", provider, model)
                 continue
             # Named custom entries resolve to the bare "custom" class; persist the configured identity (#98739).
             runtime["provider"] = effective_runtime_provider(entry, runtime)

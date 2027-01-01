@@ -1,0 +1,19 @@
+name: beatapi
+repo: https://github.com/BeatAPI/beatapi-hermes
+sha: 7dbc3490495e14ade438ae7225598429cb51d6bc
+title: "BeatAPI Studio"
+description: "Generate images and videos, manage Creative Kits, and plan visual briefs across BeatAPI's 135+ AI models (58 chat LLMs + 77 image/video/audio models, with 69 visual models hosted on Studio including Muse Video 2, Seedance 2.6, Kling 4.5, Muse Image 2, Nano Banana 3, and FLUX 3.1) via BeatAPI's hosted OAuth 2.1 MCP server and skill. Configuration-only Agent Plugins v1 package (plugin.json + mcp.json + skills/), zero Python code. Disclosure: submitted by the BeatAPI team (paid third-party service, not affiliated with Nous Research); prompts, kit metadata, and submitted reference URLs go to studio.beatapi.io and BeatAPI upstream providers; Creative Kit reference images are stored as public-URL objects in BeatAPI Studio R2; generation spends prepaid BeatAPI balance; marked untrusted so Hermes asks before each call and blocks unattended runs. Remote tools can change independently of the pin. No Python code, file access, shell commands, or telemetry."
+maintainer: BeatAPI
+tier: community
+category: tools
+requires_hermes: ">=1.0.6"
+docs_url: https://docs.beatapi.io
+version: "1.0.0"
+image: https://raw.githubusercontent.com/BeatAPI/beatapi-hermes/7dbc3490495e14ade438ae7225598429cb51d6bc/assets/catalog.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

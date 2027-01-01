@@ -207,15 +207,25 @@ KANBAN_SCHEDULE_SCHEMA = _schema(
     "kanban_schedule",
     (
         "Park your task as 'scheduled' while it waits for a time or external event. This ends the current run and makes the "
-        "task non-dispatchable until an orchestrator unblocks it; it does not "
-        "create a timer. Put any wake-up marker such as "
-        "``SCHEDULED_UNTIL=<ISO8601>`` in ``reason``."
+        "task non-dispatchable. With an ``until`` deadline (or a "
+        "``SCHEDULED_UNTIL=<ISO8601>`` marker in ``reason``) the dispatcher "
+        "wakes it automatically once the deadline passes; without one "
+        "(an event-park) an orchestrator must unblock it. At least one of "
+        "``until`` and ``reason`` is required: a park with neither would "
+        "neither wake nor explain itself. A marker or ``until`` that cannot "
+        "be read is refused instead of parked."
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
         "reason": _prop("string", (
-            "Optional reason or machine-readable wake-up marker recorded on "
-            "the completed run and scheduled event."
+            "Why or on what external marker the task waits, recorded on the "
+            "completed run and scheduled event; at least one of "
+            "``reason``/``until`` is required."
+        )),
+        "until": _prop("string", (
+            "ISO8601 wake deadline, e.g. 2026-10-14T09:30:00+03:00; a stamp "
+            "without an offset is in the configured Hermes timezone. Required "
+            "unless ``reason`` is given."
         )),
     },
     [],
@@ -505,7 +515,7 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "Turn budget for goal_mode workers. Caps how many "
                 "continuation turns the worker may take before the task "
                 "is blocked for review. Ignored unless goal_mode is "
-                "true. Defaults to the goal-engine default (20)."
+                "true. Defaults to the goal-engine default (250)."
         )),
         "model": _prop("string", (
                 "Pin the dispatched worker to this model instead of "

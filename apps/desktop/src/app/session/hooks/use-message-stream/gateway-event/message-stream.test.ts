@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { refreshSupportedSessionControlAfterTurn } = vi.hoisted(() => ({
@@ -10,9 +11,12 @@ import type { GatewayEventName } from '@hermes/shared'
 
 import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $billingBlocks, clearBillingBlock } from '@/store/billing-block'
+import { $notifications } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
 import {
+  $activeSessionId,
   $lastReadAtBySessionId,
   $messagingSessions,
   $selectedStoredSessionId,
@@ -63,6 +67,10 @@ function context(type: GatewayEventName): GatewayEventContext {
 }
 
 describe('handleMessageStreamEvent session-control integration', () => {
+  beforeEach(() => {
+    refreshSupportedSessionControlAfterTurn.mockClear()
+  })
+
   it('refreshes only after message.complete, through the store seam', () => {
     expect(handleMessageStreamEvent(context('message.delta'))).toBe(true)
     expect(refreshSupportedSessionControlAfterTurn).not.toHaveBeenCalled()
@@ -243,5 +251,93 @@ describe('message.complete and open approvals', () => {
     ).toEqual(['folder', 'site'])
 
     clearAllPrompts()
+  })
+})
+
+describe('message.complete auth error surface enrichment', () => {
+  it('enriches a bare older-backend auth surface for a signed-out Nous turn from its error text', () => {
+    const ctx = context('message.complete')
+    ctx.payload = {
+      error: '⚠️ Hermes is not logged into Nous Portal.',
+      error_surface: { code: 'auth_permanent', layer: 'auth', retryable: false },
+      status: 'error',
+      text: '⚠️ Hermes is not logged into Nous Portal.'
+    }
+
+    expect(handleMessageStreamEvent(ctx)).toBe(true)
+    const failureArg = vi.mocked(ctx.deps.completeAssistantMessage).mock.calls[0]?.[3]
+    expect(failureArg?.surface).toMatchObject({
+      authKind: 'oauth',
+      code: 'auth_permanent',
+      layer: 'auth',
+      provider: 'nous',
+      providerLabel: 'Nous Portal'
+    })
+  })
+})
+
+describe('billing wall', () => {
+  const event = (type: GatewayEventName, extra: Partial<GatewayEventContext['event']>, sessionId = 's1') => {
+    const ctx = context(type)
+    ctx.sessionId = sessionId
+    ctx.event = { ...extra, type }
+    ctx.payload = (
+      type === 'message.complete'
+        ? {
+            billing: { is_nous: false, message: 'Out of credits', provider: 'openrouter', provider_label: 'OpenRouter' },
+            text: 'completed'
+          }
+        : {}
+    ) as GatewayEventContext['payload']
+    handleMessageStreamEvent(ctx)
+  }
+
+  beforeEach(() => {
+    $billingBlocks.set({})
+    window.localStorage.clear()
+    $notifications.set([])
+  })
+
+  it.each([
+    ['the owner names the turn', { admission_id: 'a1' }, { admission_id: 'a2' }],
+    ['only the frame is stamped', { replay_epoch: 'e1', seq: 7 }, { replay_epoch: 'e1', seq: 9 }]
+  ])('stays dismissed for its failure and comes back for a new one: %s', (_name, failed, failedAgain) => {
+    event('message.complete', failed)
+    expect(Object.keys($billingBlocks.get())).toEqual(['s1'])
+
+    clearBillingBlock('s1')
+    event('message.complete', failed)
+    expect($billingBlocks.get()).toEqual({})
+    expect($notifications.get()).toEqual([])
+
+    event('message.complete', failedAgain)
+    expect(Object.keys($billingBlocks.get())).toEqual(['s1'])
+  })
+
+  it('ends when the next turn starts, not when the failed turn is sent again from its start', () => {
+    event('message.complete', { admission_id: 'a1' })
+    event('message.start', { admission_id: 'a1' })
+    expect(Object.keys($billingBlocks.get())).toEqual(['s1'])
+
+    event('message.start', { admission_id: 'a2' })
+    expect($billingBlocks.get()).toEqual({})
+  })
+
+  it('raises no toast over the banner of a chat in front that is not the main one', () => {
+    $activeSessionId.set('s2')
+    event('message.complete', { admission_id: 'b1' }, 's2')
+    expect(Object.keys($billingBlocks.get())).toEqual(['s2'])
+    expect($notifications.get()).toEqual([])
+    $activeSessionId.set(null)
+  })
+
+  it("keeps another machine's wall and toast when this one ends", () => {
+    event('message.complete', { admission_id: 'a1', connectionId: 'studio', profile: 'default' }, 's1')
+    event('message.complete', { admission_id: 'b1', connectionId: 'laptop', profile: 'default' }, 's2')
+    expect($notifications.get()).toHaveLength(2)
+
+    clearBillingBlock('s1')
+    expect(Object.keys($billingBlocks.get())).toEqual(['s2'])
+    expect($notifications.get()).toHaveLength(1)
   })
 })

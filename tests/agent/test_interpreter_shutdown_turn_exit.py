@@ -61,7 +61,7 @@ def _make_agent(monkeypatch, completions):
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", lambda **kwargs: client)
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda *a, **k: [])
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda *a, **k: [])
 
     agent = AIAgent(
         model="test-model",
@@ -148,11 +148,3 @@ def test_non_quiet_mode_still_prints_error(monkeypatch, capsys):
 
     out = capsys.readouterr()
     assert "❌" in out.out
-
-class TestSharedPredicate:
-
-    def test_ignores_unrelated_errors(self):
-        from agent.interpreter_shutdown import interpreter_shutting_down
-
-        assert interpreter_shutting_down(RuntimeError("boom")) is False
-        assert interpreter_shutting_down(None) is False

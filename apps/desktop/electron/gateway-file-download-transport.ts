@@ -3,6 +3,7 @@ import https from 'node:https'
 
 import { downloadAgentFor } from './api-transport'
 import type {
+  GatewayDownloadRequest,
   GatewayDownloadResponse,
   GatewayFileSaveContext,
   GatewayFileSaveDeps,
@@ -11,9 +12,10 @@ import type {
 import { destroyStalledBody, finalizeGatewayDownload, type StallWatchableBody } from './gateway-file-download'
 import { DEFAULT_FETCH_TIMEOUT_MS, resolveTimeoutMs } from './hardening'
 
-export interface GatewayDownloadOptions {
+export interface GatewayDownloadOptions extends GatewayDownloadRequest {
   bearer?: string
-  timeoutMs?: number
+  /** The remote connection's own headers (an access-proxy service token, say); the credential wins a clash. */
+  remoteHeaders?: Record<string, string>
   /** Idle deadline for a body being read (reset per chunk); defaults to the fetch timeout. */
   bodyIdleTimeoutMs?: number
 }
@@ -54,15 +56,28 @@ export function downloadViaTokenToFile(
       parsed,
       {
         agent: downloadAgentFor(parsed.protocol),
-        method: 'GET',
-        headers: options.bearer
-          ? { Authorization: `Bearer ${options.bearer}` }
-          : { 'X-Hermes-Session-Token': token ?? '' }
+        method: options.method ?? 'GET',
+        headers: {
+          ...options.remoteHeaders,
+          ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...(options.bearer
+            ? { Authorization: `Bearer ${options.bearer}` }
+            : { 'X-Hermes-Session-Token': token ?? '' })
+        }
       },
       (response: http.IncomingMessage): void => {
         // Headers end the connection deadline, not the user's save-dialog time;
         // a body that then stops arriving mid-read is bounded by the idle deadline.
         request.setTimeout(0)
+
+        // Node does not follow redirects, so a 3xx body is an access proxy's page, never the file.
+        if (response.statusCode && response.statusCode >= 300 && response.statusCode < 400) {
+          request.destroy()
+          reject(new Error(`Unexpected download redirect (${response.statusCode})`))
+
+          return
+        }
+
         destroyStalledBody(response, bodyIdleMs(options))
         void finalizeGatewayDownload(
           response,
@@ -79,23 +94,25 @@ export function downloadViaTokenToFile(
     request.setTimeout(timeoutMs, (): void => {
       request.destroy(new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`))
     })
-    request.end()
+    request.end(options.body)
   })
 }
 
 export interface GatewayOauthDownloadRequest {
   on(event: 'response', listener: (response: GatewayDownloadResponse) => void): void
   on(event: 'error', listener: (error: Error) => void): void
+  on(event: 'redirect', listener: (statusCode: number, method: string, redirectUrl: string) => void): void
   abort(): void
-  end(): void
+  end(body?: string): void
+  setHeader?(name: string, value: string): void
 }
 
 export interface GatewayOauthRequestOptions<S> {
-  method: 'GET'
+  method: 'GET' | 'POST'
   url: string
   session: S
   useSessionCookies: true
-  redirect: 'follow'
+  redirect: 'manual'
 }
 
 export interface GatewayOauthDownloadDeps<S> extends GatewayFileSaveDeps {
@@ -120,11 +137,11 @@ export function downloadViaOauthSessionToFile<S>(
     const timeoutMs: number = resolveTimeoutMs(options.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
     const request: GatewayOauthDownloadRequest = deps.request({
-      method: 'GET',
+      method: options.method ?? 'GET',
       url,
       session,
       useSessionCookies: true,
-      redirect: 'follow'
+      redirect: 'manual'
     })
 
     let settled: boolean = false
@@ -161,6 +178,18 @@ export function downloadViaOauthSessionToFile<S>(
         deps
       ).then(resolve, reject)
     })
+    // Like the token transport: a proxy that answers expired cookies with a sign-in redirect would
+    // otherwise end on its HTML login page, which the save dialog would write as the file.
+    request.on('redirect', (statusCode: number): void => {
+      if (settled) {
+        return
+      }
+
+      settled = true
+      clearTimeout(timer)
+      request.abort()
+      reject(new Error(`Unexpected download redirect (${statusCode})`))
+    })
     request.on('error', (error: Error): void => {
       if (settled) {
         return
@@ -170,6 +199,11 @@ export function downloadViaOauthSessionToFile<S>(
       clearTimeout(timer)
       reject(error)
     })
-    request.end()
+
+    if (options.body !== undefined) {
+      request.setHeader?.('Content-Type', 'application/json')
+    }
+
+    request.end(options.body)
   })
 }

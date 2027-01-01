@@ -9,7 +9,7 @@ from urllib.parse import quote, urljoin, urlparse, urlunparse
 
 from tools.skills_hub_models import (
     GuardedFetchMixin, SkillBundle, SkillMeta, SkillSource, _first_matching, _get_json, _get_text,
-    _hermes_tags, _memo_json, _parse_frontmatter, _referenced_support_paths,
+    _hermes_tags, _memo_json, _normalize_bundle_path, _parse_frontmatter, _referenced_support_paths,
     _validate_bundle_rel_path, _validate_skill_name, hub,
 )
 
@@ -49,8 +49,12 @@ class WellKnownSkillSource(GuardedFetchMixin, SkillSource):
 
     def inspect(self, identifier: str) -> Optional[SkillMeta]:
         parsed = self._parse_identifier(identifier)
-        entry = self._index_entry(parsed["index_url"], parsed["skill_name"]) if parsed else None
-        skill_md = self._fetch_text(f"{parsed['skill_url']}/SKILL.md") if entry else None
+        if parsed is None:
+            return None
+        entry = self._index_entry(parsed["index_url"], parsed["skill_name"])
+        if entry is None:
+            return None
+        skill_md = self._fetch_text(f"{parsed['skill_url']}/SKILL.md")
         if skill_md is None:
             return None
         fm = _parse_frontmatter(skill_md)
@@ -63,7 +67,7 @@ class WellKnownSkillSource(GuardedFetchMixin, SkillSource):
         if not parsed:
             return None
         try:
-            skill_name = _validate_skill_name(parsed["skill_name"])
+            skill_name = _normalize_bundle_path(parsed["skill_name"], field_name="skill name", allow_nested=False)
         except ValueError:
             logger.warning("Well-known skill identifier contained unsafe skill name: %s", identifier)
             return None
@@ -73,7 +77,7 @@ class WellKnownSkillSource(GuardedFetchMixin, SkillSource):
         files = entry.get("files", ["SKILL.md"])
         if not isinstance(files, list) or not files:
             files = ["SKILL.md"]
-        downloaded: dict[str, str] = {}
+        downloaded: dict[str, str | bytes] = {}
         for rel_path in files:
             if not isinstance(rel_path, str) or not rel_path:
                 continue
@@ -141,7 +145,7 @@ class WellKnownSkillSource(GuardedFetchMixin, SkillSource):
                 return None
             return {"index_url": index_url, "base_url": index_url[:-len("/index.json")], "skills": skills}
 
-        return _memo_json(f"well_known_index_{hashlib.md5(index_url.encode()).hexdigest()}", compute,
+        return _memo_json(f"well_known_index_{hashlib.md5(index_url.encode(), usedforsecurity=False).hexdigest()}", compute,
                           valid=lambda c: isinstance(c, dict) and isinstance(c.get("skills"), list))
 
     def _index_entry(self, index_url: str, skill_name: str) -> Optional[dict]:
@@ -195,7 +199,13 @@ class UrlSource(GuardedFetchMixin, SkillSource):
         if text is None:
             return None
         fm = _parse_frontmatter(text)
-        return url, text, fm, self._resolve_skill_name(fm, url)
+        name = self._resolve_skill_name(fm, url)
+        if name is not None:
+            try:
+                name = _validate_skill_name(name)
+            except ValueError:
+                name = None
+        return url, text, fm, name
 
     def inspect(self, identifier: str) -> Optional[SkillMeta]:
         loaded = self._load(identifier)
@@ -232,13 +242,7 @@ class UrlSource(GuardedFetchMixin, SkillSource):
             files[rel_path] = content
         # When no name resolves, return the bundle with an empty name and ``awaiting_name=True``: ``do_install``
         # prompts on a TTY or refuses non-interactively, without re-downloading after the user picks a name.
-        skill_name = ""
-        if name is not None:
-            try:
-                skill_name = _validate_skill_name(name)
-            except ValueError:
-                logger.warning("URL skill %s produced unsafe skill name: %r", url, name)
-                return None
+        skill_name = name or ""
         return SkillBundle(name=skill_name, files=files, source="url", identifier=url, trust_level="community",
                            metadata={"url": url, "source_url": url, "awaiting_name": not skill_name})
 

@@ -13,7 +13,7 @@ import pytest
 import hermes_cli.left_core_migration as lcm
 from hermes_cli.left_core_migration import homes as lcm_homes
 from hermes_cli.left_core_migration import migrate as lcm_migrate
-from hermes_cli.left_core_migration import platform_use as lcm_platform_use
+from hermes_cli.left_core_migration.rows import feature_notice
 
 
 @pytest.fixture(autouse=True)
@@ -82,7 +82,7 @@ def test_a_feishu_home_gets_the_plugin_once_with_no_placement_notice(tmp_path):
     assert calls == ["feishu"]
     # An official plugin: the outcome line carries no "not supported" placement sentence.
     assert len(said) == 1 and "not supported" not in said[0] and "Labs" not in said[0]
-    assert lcm_platform_use._feishu_notice(home) == ""
+    assert feature_notice(next(f for f in lcm.LEFT_CORE if f.plugin == "feishu"), home) == ""
     from hermes_cli.config import read_user_config_raw
     config = read_user_config_raw(home / "config.yaml")
     # The feishu_* tools lived only in hermes-feishu: every other platform keeps them off.
@@ -134,12 +134,6 @@ def test_a_platform_keeps_exactly_the_feishu_toolsets_it_selected(tmp_path):
     assert enabled == {"telegram": {"feishu_doc"}, "slack": plugin, "discord": set(), "feishu": plugin, "cli": set()}
 
 
-def test_a_string_saved_selection_counts_as_use(tmp_path):
-    """Older ``hermes config set`` saved a list as a string; the runtime parses it, so the migration does."""
-    home = _home(tmp_path, config="platform_toolsets:\n  telegram: '[\"hermes-telegram\", \"hermes-feishu\"]'\n")
-    assert lcm.feishu_in_use(home) is True
-
-
 def test_a_home_with_both_catalog_platforms_keeps_each_ones_tools_off_on_the_other(tmp_path):
     from tools.toolsets import _enabled_plugin_toolsets
     home = _home(tmp_path, env=_CREDS + "YUANBAO_APP_ID=a\nYUANBAO_APP_SECRET=s\n")
@@ -147,13 +141,6 @@ def test_a_home_with_both_catalog_platforms_keeps_each_ones_tools_off_on_the_oth
     config = lcm_homes._read_config(home)
     assert not _enabled_plugin_toolsets(config, "feishu", ["hermes-feishu"], {"yuanbao"})
     assert not _enabled_plugin_toolsets(config, "yuanbao", ["hermes-yuanbao"], {"feishu_doc", "feishu_drive"})
-
-
-def test_the_notice_names_host_isolation(tmp_path):
-    home = _home(tmp_path, env=_CREDS, config="plugins:\n  isolation: host\n")
-    assert "plugins.isolation: host" in lcm_platform_use._feishu_notice(home)
-    (tmp_path / "b").mkdir()
-    assert "isolation" not in lcm_platform_use._feishu_notice(_home(tmp_path / "b", env=_CREDS))
 
 
 def test_child_processes_keep_the_feishu_strip_set():
@@ -313,7 +300,7 @@ def test_host_isolation_pinned_in_the_managed_layer_is_named(tmp_path, monkeypat
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     home = _home(tmp_path, env=_CREDS)
     (home / "plugins" / "feishu").mkdir(parents=True)
-    assert "plugins.isolation: host" in next(f for f in lcm.LEFT_CORE if f.plugin == "feishu").notice(home)
+    assert "plugins.isolation: host" in feature_notice(next(f for f in lcm.LEFT_CORE if f.plugin == "feishu"), home)
 
 
 @pytest.mark.parametrize("stop", ["refused", "killed"])

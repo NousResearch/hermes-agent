@@ -1,4 +1,4 @@
-import { clearBotAttention, noteBotAttention } from './data'
+import { $botMeta, $lastRoster, botRosterKey, botSourceStatus, clearBotAttention, noteBotAttention } from './data'
 import { groupFailureReason, recordGroupActivity } from './group-activity'
 import {
   $groupChats,
@@ -11,7 +11,7 @@ import {
   updateGroupChat
 } from './group-chat'
 import type { GroupChatRoom } from './group-chat'
-import { groupMemberAuthor, groupMemberKey } from './group-membership'
+import { groupChatMemberBots, groupMemberAuthor, groupMemberKey } from './group-membership'
 import {
   buildGroupChatTurnPrompt,
   formatGroupDeltaLines,
@@ -19,6 +19,7 @@ import {
   isGroupChatSelf
 } from './group-round-prompt'
 import { isGroupPassText, runGroupChatMemberTurn } from './group-turns'
+import { requestForBot } from './routing'
 import type { Attachment, GroupMember, GroupMessage } from './types'
 
 export interface GroupRoundMemberContext {
@@ -204,13 +205,44 @@ async function runVisibleMemberTurn(
   }
 }
 
+/** Asked right before a turn, because machines can change while a run waits. When the roster has no id to
+ *  compare with the saved one, the machine itself is asked. */
+async function seatRefused(context: GroupRoundMemberContext, member: GroupMember): Promise<boolean> {
+  const key = botRosterKey(member)
+  const roster = $lastRoster.get()
+
+  // Not certain when the message was sent, so it was sent without this member: nothing learned since changes that.
+  const seat = member.unproven ? member : groupChatMemberBots(context.group, roster, $botMeta.get()).find(bot => botRosterKey(bot) === key) ?? member
+
+  const unavailable = () => {
+    recordGroupActivity(context.group, { kind: 'failed', member: groupMemberKey(member), reason: 'member_unavailable', thread: context.thread })
+    context.failedMembers?.add(groupMemberKey(member))
+
+    return true
+  }
+
+  if (context.failedMembers?.has(groupMemberKey(member))) {return true}
+
+  // While its machine is off there was no question to answer, so the Activity list says why it is silent.
+  if (seat.unproven) {return botSourceStatus(seat).available || unavailable()}
+
+  if (!seat.installId || roster.some(bot => bot.installId && botRosterKey(bot) === key)) {return false}
+  const answer = await requestForBot<{ install_id?: string } | null>(member, 'profiles.list', { include_sessions: false }).catch(() => null)
+
+  // Stop can be pressed while the machine answers.
+  if (!context.isCurrent()) {return true}
+
+  // No answer, or one without the id, is no proof either.
+  return answer?.install_id !== seat.installId && unavailable()
+}
+
 export async function runGroupRoundMember(
   context: GroupRoundMemberContext,
   member: GroupMember
 ): Promise<boolean | null> {
   const { thread, startEpoch, binding } = context
 
-  if (context.failedMembers?.has(groupMemberKey(member))) {
+  if (await seatRefused(context, member)) {
     return false
   }
 

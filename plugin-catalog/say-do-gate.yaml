@@ -1,14 +1,14 @@
 name: say-do-gate
 repo: https://github.com/jpaulupshaw/hermes-say-do-gate
-sha: 03402ba924f9db0dbdcfd807df7cd7f3cd131664
+sha: a819b8cca523a0357e6aa27a72389f33eb7aea34
 subdir: ""
-description: Checks agent claims against what actually ran this turn. Deterministic, zero tokens.
+description: "Checks agent claims against what actually ran this turn. Deterministic, zero tokens. Disclosure — Reads your messages, every tool call's arguments and results, and the agent's final replies, and keeps recent turns in memory only. It makes no network or model calls and writes no files. In the default observe mode, a reply that claims something the tool record does not support adds a short correction note to the agent's next turn. Annotate mode holds every reply until it is finished, so live streaming is lost, and adds a footer to flagged replies."
 maintainer: jpaulupshaw
 tier: community
 category: general
 requires_hermes: ">=0.22.6"
 docs_url: https://github.com/jpaulupshaw/hermes-say-do-gate#readme
-version: "0.1.0"
+version: "0.2.0"
 capabilities:
   provides_tools: []
   provides_hooks:

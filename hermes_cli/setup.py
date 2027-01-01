@@ -24,6 +24,7 @@ from hermes_cli.config import (
     cfg_get, DEFAULT_CONFIG, get_hermes_home, get_config_path, get_env_path, load_config, save_config,
     save_env_value, remove_env_value, get_env_value, ensure_hermes_home,
 )
+from hermes_cli.config_version_stamp import working_config
 from hermes_cli.colors import Colors, color
 from hermes_cli.cli_output import print_error, print_info, print_success, print_warning
 from hermes_cli.secret_prompt import masked_secret_prompt
@@ -268,11 +269,10 @@ def _curses_prompt_choice(question: str, choices: list, default: int = 0, descri
 def prompt_choice(question: str, choices: list, default: int = 0, description: str | None = None) -> int:
     """Prompt for a choice from a list with arrow key navigation. Escape cancels an active setup
     wizard; outside setup it keeps the default (the curses component owns its own numbered
-    fallback, so a cancel result must never open another prompt). Ctrl+C exits the wizard."""
+    fallback, so a cancel result must never open another prompt). Ctrl+C exits the wizard.
+    Only a cancel reports a skip: Enter on the highlighted default row is a deliberate choice."""
     idx = _curses_prompt_choice(question, choices, default, description=description)
     if idx < 0:
-        return default
-    if idx == default:
         _info("  Skipped (keeping current)", None)
         return default
     print()
@@ -403,7 +403,7 @@ def setup_model_provider(config: dict, *, quick: bool = False):
     # final save_config(config) must not clobber it with stale values. Rotation, vision and TTS
     # keep safe defaults (configure via `hermes auth add` / `hermes setup tts`).
     config.clear()
-    config.update(load_config())
+    config.update(working_config(load_config()))
     save_config(config)
 
 
@@ -413,25 +413,23 @@ def setup_model_provider(config: dict, *, quick: bool = False):
 
 
 def _apply_default_agent_settings(config: dict):
-    """Apply recommended defaults for all agent settings without prompting."""
-    config.setdefault("agent", {})["max_turns"] = 150
-    # config.yaml is authoritative for max_turns (the gateway bridges it into HERMES_MAX_ITERATIONS);
-    # a stale .env entry silently shadowing it caused the 60-vs-500 bug, so drop it.
-    remove_env_value("HERMES_MAX_ITERATIONS")
-    config.setdefault("compression", {})["enabled"] = True
-    config["compression"]["threshold"] = 0.50
+    """A first install runs on the built-in defaults: nothing is written over them, so a later release
+    can improve a default and a value someone already chose stays."""
     save_config(config)
-    print_success("Applied recommended defaults:")
-    _info("  Max iterations: 150", "  Compression threshold: 0.50",
-          "  Run `hermes setup agent` later to customize.")
+    print_success("Using the recommended defaults for everything else.")
+    _info("  Run `hermes setup agent` later to customize.")
+
+
+def _parse_number(answer: str, cast=int):
+    try:
+        return cast(answer)
+    except ValueError:
+        return None
 
 
 def _prompt_number(label: str, current, cast=int):
     """Prompt for a number; ``None`` when the answer does not parse."""
-    try:
-        return cast(prompt(label, str(current)))
-    except ValueError:
-        return None
+    return _parse_number(prompt(label, str(current)), cast)
 
 
 def _prompt_int_setting(section: dict, key: str, label: str, current, accept) -> None:
@@ -457,12 +455,17 @@ def setup_agent_settings(config: dict):
     # ── Max Iterations ── (config.yaml is authoritative; never surface a stale legacy .env value)
     # If a legacy .env entry is still around (from pre-PR#18413 setups), prefer the config value so we don't
     # surface a stale number to the user.
-    current_max = str(cfg_get(config, "agent", "max_turns", default=90))
+    current_max = cfg_get(config, "agent", "max_turns")
+    unset = current_max is None  # the built-in default: no limit
     _info("Maximum tool-calling iterations per conversation.",
           "Higher = more complex tasks, but costs more tokens.",
-          f"Press Enter to keep {current_max}. Use 90 for most tasks or 150+ for open exploration.")
-    max_iter = _prompt_number("Max iterations", current_max)
-    if max_iter is None:
+          f"Press Enter to keep {'no limit' if unset else current_max}. Type a number to cap each turn.")
+    answer = prompt("Max iterations", "no limit" if unset else str(current_max))
+    keep_unset = unset and answer == "no limit"
+    max_iter = None if keep_unset else _parse_number(answer)
+    if keep_unset:
+        print_info("Keeping no limit")
+    elif max_iter is None:
         print_warning("Invalid number, keeping current value")
     elif max_iter > 0:
         # config.yaml only; gateway/run.py derives HERMES_MAX_ITERATIONS from agent.max_turns.
@@ -533,17 +536,27 @@ def setup_telemetry(config: dict):
     print_header("Shared Metrics")
     _info("Shared metrics contain only bounded counters: activity, session length,",
           "outcomes, error classes (with a fixed-list reason when a memory write or",
-          "context compression is refused, fails or is skipped), model routes and",
+          "context compression is refused, fails or is skipped), task interruptions,",
+          "install triggers, metrics delivery status, model routes (including Welcome",
+          "or Portal), retries, fallbacks and",
           "token totals, built-in tool, command and catalog names, bucketed setup",
           "counts, update and install results and timing (with a fixed-list reason",
           "and the stage when one fails; a fresh install is noted on this machine and",
           "counted only once you opt in), crashes,",
-          "startup and reply speed, messaging-platform health, how Hermes gets used",
+          "startup and reply speed, messaging-platform health, Desktop machine",
+          "connections by type, how they sign in and start up, and whether",
+          "connecting works, daily Desktop layout (classic or redesigned interface,",
+          "saved sidebar style, interface density and session list density, including",
+          "defaults), how Hermes gets used",
           "(agent accuracy and efficiency, active time per surface, which features and",
-          "settings are used or switched off, provider setup outcomes), and coarse",
+          "settings are used or switched off, provider setup outcomes), which half of a",
+          "feature test this machine is in (a new install that shares may get a new",
+          "feature later than others), and coarse",
           "machine facts (RAM range, GPU type, version age and channel, updates behind,",
-          "local model server yes/no). Never prompts, files, paths, setting values or",
-          "error text.")
+          "local model server yes/no), and which settings differ from their defaults, by",
+          "name (for an on/off setting the name shows which way it is set, and a setting",
+          "left at a value an older Hermes shipped is marked as such). Never prompts,",
+          "files, paths, error text or any other setting value.")
     _info(*_SEND_CONSENT_EXPLAINER)
     # The answer is written to config.yaml here, not by the caller's later save: that save strips
     # values equal to the defaults, so a "no" would vanish and every surface would ask again.
@@ -688,7 +701,8 @@ def _run_setup_wizard_impl(args):
             _info(f"Previous config backed up to: {_backup_path}")
     reconfigure_requested = bool(getattr(args, "reconfigure", False))
     quick_requested = bool(getattr(args, "quick", False))
-    config = load_config()
+    # Sections can save the same dict twice, after the first save stamped an old config.
+    config = working_config(load_config())
     hermes_home = get_hermes_home()
 
     # Non-interactive environments (headless SSH, Docker, CI/CD)
@@ -706,7 +720,10 @@ def _run_setup_wizard_impl(args):
     # Existing installation == a provider is configured (a claimed welcome trial counts)
     from hermes_cli import anon_auth
     from hermes_cli.auth import get_active_provider
-    is_existing = bool(get_env_value("OPENROUTER_API_KEY") or get_env_value("OPENAI_BASE_URL")
+    from hermes_cli.key_only_route import model_route_configured
+    # Any provider counts once a model was chosen (#13024). A key alone does not: someone who
+    # exported one before their first `hermes setup` is new, and gets the one-question first run.
+    is_existing = bool(model_route_configured(config) or get_env_value("OPENAI_BASE_URL")
                        or get_active_provider() is not None or anon_auth.free_inference_active())
     _print_banner("│             ☤ Hermes Agent Setup Wizard                │",
                   "├─────────────────────────────────────────────────────────┤",
@@ -735,7 +752,7 @@ def _run_setup_wizard_impl(args):
         # Before configuration begins. The plugin install and the import write config.yaml from
         # outside this dict (the import from another process), so reload it.
         imported_from = offer_agent_import(hermes_home)
-        config = load_config()
+        config = working_config(load_config())
         from hermes_cli import setup_quick
         power = setup_quick.first_run_power_rows(config, imported_from)
         labels = [label for _key, label in power] + [label for label, _ in _FIRST_TIME_MODES]

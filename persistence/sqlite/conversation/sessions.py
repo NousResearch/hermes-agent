@@ -7,20 +7,21 @@ import json
 import re
 import time
 from contextlib import contextmanager
-from types import SimpleNamespace
-from typing import Any, Iterator, Mapping, Optional, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Generator, Mapping, Optional, Sequence
 
 from persistence import AuthorityRefusal, RetiredSessionError, SessionId
 from persistence.authority.vocabulary import OwnerRule
 from persistence.core.conventions import UNTRUSTED_INSTANT, stored_instant
 from persistence.conversation.sessions import (
-    END_REASON_SESSION_RESET, ArchiveChange, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
+    END_REASON_SESSION_RESET, ArchiveChange, BotChatHead, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
     ONBOARDING_RUN_KEY, LiveListingFacts, LiveListingRow, NewSession, OnboardingAdvance, PendingAdmissionRef, PickerFacts,
     PickerRoot, PickerSegment, RecentBrowseQuery, RecentBrowseTimeout,
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
     SessionCountQuery, SessionCwdUsage, SessionEdge, SessionExists, SessionFacetEntry, SessionLifecycleStatus,
     SessionLineageKind, SessionListEntry, SessionListRow, SessionOrder, SessionQuery, SessionRecencyEntry,
-    SessionRecord, SessionWindow, SkillScaffoldedSession, TitleConflict, TitleSource, is_corrupt_model_config,
+    SessionRecord, SessionTitleRef, SessionWindow, SkillScaffoldedSession, TitleConflict, TitleSource, is_corrupt_model_config,
 )
 from session_rules import onboarding_flow
 from session_rules.legacy_local import same_owner
@@ -34,18 +35,20 @@ from ._store import stored_reads
 from ._store.compression import _compression_tip_on, reopen_if_explicitly_closed
 from ._store.core import is_kanban_owned_session, retag_kanban_worker_sessions
 from ._store.gateway import list_gateway_sessions
-from ._store.local import POLICY_PREFIX
+from ._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_lineage_owner, local_policy_target_expr
+from ._store.local_lineage import earlier_chat_segments
 from ._store.local_migration import LEGACY_PREFIX
 from ._store.model_config import recent_model_config_key_ids, session_ids_with_model_config_key, update_conversation_model_config_value
 from ._store.portability import (
-    cron_run_identity, distinct_session_cwds, get_session_rich_row, list_cron_job_runs, list_skill_scaffolded_sessions,
+    _get_session_rich_rows_batch, cron_run_identity, distinct_session_cwds, get_session_rich_row, list_cron_job_runs,
+    list_skill_scaffolded_sessions, session_last_active,
 )
 from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh
 from ._store.search import search_sessions_by_id
-from ._store.sql_common import _sql_session_last_active
+from ._store.sql_common import _sql_last_message_at, absent_optional_columns
 from ._store.sessions import (
     INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
-    backfill_acp_session_cwd, backfill_null_session_profiles, backfill_repo_roots,
+    backfill_null_session_profiles, backfill_repo_roots,
     clear_session_activity_labels, count_empty_sessions, create_session, declared_scope_identity, delete_empty_sessions,
     delete_session, delete_session_if_empty, delete_sessions, discard_unadmitted_session, end_session, get_session,
     get_session_delete_targets, get_session_list_row, get_session_model_config_value, list_recent_sessions_bounded,
@@ -166,8 +169,8 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         system_prompt_hash=row.get("system_prompt_hash"),
         parent_session_id=row.get("parent_session_id"),
         lineage_kind=kind,
-        reset_from=_stripped(config.get("_reset_from")),
-        branched_from=_stripped(config.get("_branched_from")),
+        reset_from=SessionId(rf) if (rf := _stripped(config.get("_reset_from"))) else None,
+        branched_from=SessionId(bf) if (bf := _stripped(config.get("_branched_from"))) else None,
         started_at=(started or UNTRUSTED_INSTANT).timestamp(),
         ended_at=None if ended is None else ended.timestamp(),
         end_reason=row.get("end_reason"),
@@ -196,6 +199,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         last_activity_at=row.get("last_activity_at"),
         last_activity_description=row.get("last_activity_description"),
         last_activity_provenance=row.get("last_activity_provenance"),
+        turn_started_at=row.get("turn_started_at"),
         handoff_state=row.get("handoff_state"),
         handoff_platform=row.get("handoff_platform"),
         handoff_error=row.get("handoff_error"),
@@ -205,6 +209,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         compression_ineffective_count=int(row.get("compression_ineffective_count") or 0),
         compression_recovery_deadline=row.get("compression_recovery_deadline"),
         compression_overload_streak=int(row.get("compression_overload_streak") or 0),
+        compression_count=int(row.get("compression_count") or 0),
         profile_name=row.get("profile_name"),
         transport_profile=row.get("transport_profile"),
         rewind_count=int(row.get("rewind_count") or 0),
@@ -223,11 +228,22 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         origin_json=row.get("origin_json"),
         tool_names=row.get("tool_names"),
         prompt_cache_clock=row.get("prompt_cache_clock"),
+        project_id=row.get("project_id"),
+        fork_after_row_id=(
+            fid
+            if isinstance(
+                fid := (config.get("_fork_after_row_id") if "_fork_after_row_id" in config else row.get("fork_after_row_id")),
+                int,
+            )
+            and not isinstance(fid, bool)
+            and fid >= 0
+            else None
+        ),
     )
 
 
 @contextmanager
-def _title_refusals(session_id: SessionId) -> Iterator[None]:
+def _title_refusals(session_id: SessionId) -> Generator[None, None, None]:
     """The store's title ``ValueError`` refusals as :class:`TitleConflict` and :class:`CanonicalTitleLocked`, with the
     store's text; any other ``ValueError`` (a title too long) stays as raised."""
     try:
@@ -266,6 +282,7 @@ def _list_entry(holder: StoreHolder, row: Mapping[str, Any], *, compact: bool = 
         lineage_ids=_ids(row.get("_lineage_ids") or ()),
         continuation_kind=row.get("continuation_kind"),
         compact=compact,
+        first_branch_message=row.get("first_branch_message") or None,
     )
 
 
@@ -280,27 +297,38 @@ def _read_bot_sessions(holder, subject, operator, rule):
     # One read connection for the whole row. A store closed meanwhile (its profile unserved
     # mid-poll) refuses rather than reopening a writer into a home that is being deleted.
     with holder._read_ctx(reopen=False) as conn:
-        def summary(root):
-            tip = _compression_tip_on(holder, conn, root['id'])
+        def summary(root, tip=None):
+            tip = tip or _compression_tip_on(holder, conn, root['id'])
             target = conn.execute('SELECT * FROM sessions WHERE id=?', (tip,)).fetchone() or root
             message = conn.execute(
                 "SELECT content FROM messages WHERE session_id=? AND active=1 "
                 "AND role IN ('user','assistant') AND TRIM(COALESCE(content,''))!='' "
                 "ORDER BY id DESC LIMIT 1", (tip,)).fetchone()
             text = ' '.join(str(message[0] or '').split()) if message else ''
+            # Read state by the listing's rule: a newer message, not a heartbeat, makes a read chat unread.
+            read = conn.execute(f'SELECT s.last_read_at, {_sql_last_message_at()} AS _last_message_at '
+                                'FROM sessions s WHERE s.id=?', (tip,)).fetchone()
             return {'id': root['id'], 'resolved_id': tip, 'title': target['title'] or '',
                     'root_title': root['title'] or '',
                     'preview': text[:80] + '...' if len(text) > 80 else text,
                     'started_at': target['started_at'] or 0,
                     'last_active': target['last_activity_at'] or target['started_at'] or 0,
-                    'message_count': target['message_count'] or 0}
+                    'message_count': target['message_count'] or 0,
+                    'unread': session_unread(dict(read)) if read else False,
+                    'last_read_at': read['last_read_at'] if read else None}
 
         fields: dict = {'last_session': None, 'worker_session': None, 'canonical_session': None}
         # The named registry is not a recency window and canonical chats are hidden.
         canonical = conn.execute(f'SELECT * FROM sessions WHERE title=? AND {_LOCAL_CHAT}',
                                  ('Bot Chat', LEGACY_PREFIX)).fetchone()
         if canonical and (same_owner(canonical['user_id'], subject, rule) or operator) and not canonical['archived']:
-            fields['canonical_session'] = summary(canonical)
+            head = BotChatHead.resolve(canonical['id'], lambda sid: local_lineage_owner(conn, sid),
+                                       lambda ids: stored_reads.current_segments_on(holder, conn, ids))
+            root = conn.execute('SELECT * FROM sessions WHERE id=?', (head.owner,)).fetchone() or canonical
+            chat = summary(root, head.tip)
+            chat['title'] = head.display_title(root['title'], root['end_reason'], chat['title'])
+            chat['earlier_ids'] = earlier_chat_segments(conn, chat['id'], head.tip)
+            fields['canonical_session'] = chat
         # The newest conversation a picker shows: a hidden row (a Bot Chat, group member plumbing)
         # never wins.
         latest = conn.execute(
@@ -323,10 +351,27 @@ def _read_bot_sessions(holder, subject, operator, rule):
     return fields
 
 
+@dataclass(frozen=True, slots=True)
+class _DbPathRef:
+    db_path: Path
+
+
 def _roster_session(fields: Optional[Mapping[str, Any]]) -> Optional[RosterSession]:
     if fields is None:
         return None
-    return RosterSession(**{**fields, "id": SessionId(fields["id"]), "resolved_id": SessionId(fields["resolved_id"])})
+    return RosterSession(
+        id=SessionId(fields["id"]),
+        resolved_id=SessionId(fields["resolved_id"]),
+        title=fields["title"],
+        root_title=fields["root_title"],
+        preview=fields["preview"],
+        started_at=fields["started_at"],
+        last_active=fields["last_active"],
+        message_count=fields["message_count"],
+        earlier_ids=tuple(SessionId(sid) for sid in fields.get("earlier_ids", ())),
+        unread=bool(fields.get("unread", False)),
+        last_read_at=fields.get("last_read_at"),
+    )
 
 
 class SQLiteSessionRepository:
@@ -660,11 +705,6 @@ class SQLiteSessionRepository:
         with refusals(holder):
             return int(backfill_null_session_profiles(holder, owner) or 0)
 
-    def backfill_acp_session_cwds(self) -> int:
-        holder = self._store.holder()
-        with refusals(holder):
-            return int(backfill_acp_session_cwd(holder) or 0)
-
     def retag_worker_sessions(self, workspaces_root: str) -> int:
         holder = self._store.holder()
         with refusals(holder):
@@ -677,10 +717,12 @@ class SQLiteSessionRepository:
         *,
         description: Optional[str] = None,
         provenance: Optional[str] = None,
+        turn_started_at: Optional[float] = None,
     ) -> None:
         holder = self._store.holder()
         with refusals(holder, session_id):
-            touch_session_activity(holder, session_id, at, description=description, provenance=provenance)
+            touch_session_activity(holder, session_id, at, description=description, provenance=provenance,
+                                   turn_started_at=turn_started_at)
 
     def clear_activity_labels(self, session_id: SessionId) -> None:
         holder = self._store.holder()
@@ -704,7 +746,7 @@ class SQLiteSessionRepository:
 
     def store_owner(self) -> Optional[str]:
         # The copy reads only the holder's db_path, so the bound path answers without opening the store.
-        return _own_profile_name(SimpleNamespace(db_path=self._store.store_path))
+        return _own_profile_name(_DbPathRef(db_path=self._store.store_path))
 
     def resolve_id(self, id_or_prefix: str) -> Optional[SessionId]:
         holder = self._store.holder()
@@ -757,6 +799,23 @@ class SQLiteSessionRepository:
         with refusals(holder), holder._read_ctx() as conn:
             row = conn.execute("SELECT id FROM sessions WHERE title = ? AND id != ?", (title, excluding)).fetchone()
         return SessionId(row[0]) if row else None
+
+    def title_by_id_or_key(self, *, session_id: Optional[SessionId] = None,
+                           session_key: Optional[str] = None) -> Optional[SessionTitleRef]:
+        holder = self._store.holder()
+        if not session_id and not session_key:
+            return None
+        with refusals(holder), holder._read_ctx() as conn:
+            row = None
+            if session_id:
+                row = conn.execute("SELECT id, title FROM sessions WHERE id = ? LIMIT 1", (session_id,)).fetchone()
+            if row is None and session_key:
+                row = conn.execute(
+                    "SELECT id, title FROM sessions WHERE session_key = ? "
+                    "ORDER BY COALESCE(last_activity_at, started_at) DESC LIMIT 1",
+                    (session_key,),
+                ).fetchone()
+        return SessionTitleRef(session_id=SessionId(row[0]), title=row[1]) if row else None
 
     def get_model_config_value(self, session_id: SessionId, key: str, default: Any = None) -> Any:
         holder = self._store.holder()
@@ -844,9 +903,15 @@ class SQLiteSessionRepository:
         return PickerFacts(
             roots={SessionId(sid): PickerRoot(cwd=row["cwd"], git_repo_root=row["git_repo_root"]) for sid, row in roots.items()},
             segments={SessionId(sid): PickerSegment(preview=_shape_preview(row["_preview_raw"]), git_branch=row["git_branch"],
-                                                    pinned=bool(row["pinned"]), last_active=row["last_active"])
+                                                    pinned=bool(row["pinned"]), last_active=row["last_active"],
+                                                    unread=session_unread(row), last_read_at=row["last_read_at"])
                       for sid, row in segments.items()},
             last_replies={SessionId(sid): reply for sid, reply in replies.items()})
+
+    def latest_outcomes(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        holder = self._store.holder()
+        with refusals(holder):
+            return {SessionId(sid): text for sid, text in stored_reads.latest_outcomes(holder, session_ids).items()}
 
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:
         holder = self._store.holder()
@@ -861,10 +926,8 @@ class SQLiteSessionRepository:
 
     def last_active(self, session_id: SessionId) -> Optional[float]:
         holder = self._store.holder()
-        with refusals(holder, session_id), holder._read_ctx() as conn:
-            row = conn.execute(
-                f"SELECT {_sql_session_last_active('s')} FROM sessions s WHERE s.id = ?", (session_id,)).fetchone()
-        return row[0] if row else None
+        with refusals(holder, session_id):
+            return session_last_active(holder, session_id)
 
     def list_sessions(
         self,
@@ -872,6 +935,7 @@ class SQLiteSessionRepository:
         window: SessionWindow = SessionWindow(limit=20),
         *,
         compact_rows: bool = False,
+        include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
         holder = self._store.holder()
         with refusals(holder):
@@ -885,8 +949,17 @@ class SQLiteSessionRepository:
                 compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
+                include_preview=include_preview, exclude_oneshot_runs=query.exclude_oneshot_runs,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
+
+    def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        from persistence.sqlite.conversation._store.sessions import session_previews_batch
+
+        holder = self._store.holder()
+        with refusals(holder):
+            raw = session_previews_batch(holder, [str(sid) for sid in session_ids])
+        return {SessionId(sid): preview for sid, preview in raw.items()}
 
     def search_sessions(
         self,
@@ -913,7 +986,8 @@ class SQLiteSessionRepository:
             return None
         return SessionListRow(
             session_id=SessionId(row["id"]), source=row["source"] or "", title=row["title"],
-            started_at=float(row["started_at"] or 0.0), ended_at=row["ended_at"],
+            started_at=float(row["started_at"] or 0.0), ended_at=row["ended_at"], end_reason=row["end_reason"],
+            parent_session_id=SessionId(row["parent_session_id"]) if row["parent_session_id"] else None,
             message_count=row["message_count"], model=row["model"], hidden=bool(row["hidden"]),
             archived=bool(row["archived"]),
         )
@@ -923,6 +997,23 @@ class SQLiteSessionRepository:
         with refusals(holder, session_id):
             row = get_session_rich_row(holder, session_id, compact_rows=compact_rows)
         return _list_entry(holder, row, compact=compact_rows) if row else None
+
+    def summaries_by_ids(
+        self,
+        session_ids: Sequence[SessionId],
+        *,
+        compact_rows: bool = False,
+        include_preview: bool = True,
+    ) -> dict[SessionId, SessionListEntry]:
+        ids = [str(sid) for sid in session_ids if sid]
+        if not ids:
+            return {}
+        holder = self._store.holder()
+        with refusals(holder):
+            rows = _get_session_rich_rows_batch(
+                holder, ids, compact_rows=compact_rows, include_preview=include_preview,
+            )
+        return {SessionId(sid): _list_entry(holder, row, compact=compact_rows) for sid, row in rows.items()}
 
     def search_by_id(
         self,
@@ -949,6 +1040,7 @@ class SQLiteSessionRepository:
                 include_archived=query.include_archived, archived_only=query.archived_only,
                 exclude_children=query.exclude_children, exclude_sources=_listed(query.exclude_sources),
                 include_subagents=query.include_subagents, local_created_sources=_optional_list(query.local_created_sources),
+                include_hidden=query.include_hidden, exclude_oneshot_runs=query.exclude_oneshot_runs,
             ))
 
     def count_at_least(self, minimum: int = 1) -> bool:
@@ -980,7 +1072,7 @@ class SQLiteSessionRepository:
                 rows = list_recent_sessions_bounded(holder,
                     limit=query.limit, exclude_sources=_listed(query.exclude_sources),
                     timeout_seconds=query.timeout_seconds, candidate_limit=query.candidate_limit,
-                    lineage_limit=query.lineage_limit,
+                    lineage_limit=query.lineage_limit, sender_scope=query.sender_scope,
                 )
             except TimeoutError as exc:
                 raise RecentBrowseTimeout(str(exc)) from exc
@@ -1060,21 +1152,27 @@ class SQLiteSessionRepository:
     def live_listing_facts(self, session_ids: Sequence[SessionId]) -> LiveListingFacts:
         holder = self._store.holder()
         ids = json.dumps(list(session_ids))
+        with refusals(holder):  # its own read: a reader's store lends one connection at a time
+            started_at = "NULL AS started_at" if absent_optional_columns(holder, "session_admissions") else "started_at"
         with refusals(holder), holder._read_ctx() as conn:
+            target_expr = local_policy_target_expr('m.value')
             rows = conn.execute(
                 "SELECT s.id, s.source, s.title, s.started_at, s.ended_at, s.message_count, s.model, s.hidden, "
                 "s.archived, s.runtime_revision, s.runtime_generation, "
-                "(SELECT t.ended_at FROM state_meta m JOIN sessions t ON t.id = CASE WHEN json_valid(m.value) "
-                "THEN json_extract(m.value, '$.entry.session_id') END WHERE m.key = ? || s.id) AS target_ended_at "
-                "FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))", (POLICY_PREFIX, ids)).fetchall()
+                f"(SELECT t.ended_at FROM state_meta m JOIN sessions t ON t.id = {target_expr} "
+                f"WHERE m.key GLOB {LOCAL_POLICY_GLOB_LITERAL} "
+                "AND m.key >= ? || s.id AND m.key <= ? || s.id) AS target_ended_at "
+                "FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))",
+                (POLICY_PREFIX, POLICY_PREFIX, ids)).fetchall()
             pending = conn.execute(
-                "SELECT target_session_id, admission_id, seq, status FROM session_admissions "
+                f"SELECT target_session_id, admission_id, seq, status, {started_at} FROM session_admissions "
                 "WHERE target_session_id IN (SELECT value FROM json_each(?)) "
                 "AND status IN ('queued','started','unknown') ORDER BY seq", (ids,)).fetchall()
         by_session: dict[SessionId, list[PendingAdmissionRef]] = {}
         for row in pending:
             by_session.setdefault(SessionId(row['target_session_id']), []).append(
-                PendingAdmissionRef(admission_id=row['admission_id'], seq=int(row['seq']), status=row['status']))
+                PendingAdmissionRef(admission_id=row['admission_id'], seq=int(row['seq']), status=row['status'],
+                                    started_at=row['started_at']))
         return LiveListingFacts(
             rows={
                 SessionId(row['id']): LiveListingRow(

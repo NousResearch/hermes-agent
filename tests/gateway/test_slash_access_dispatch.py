@@ -19,6 +19,7 @@ Coverage targets:
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +31,8 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionEntry, SessionSource, build_session_key
 from gateway.session_identity import RoutingIdentity
+from gateway.slash_access import policy_for_source
+from approval.gate import disable_session_yolo, is_session_yolo_enabled
 
 
 def _make_source(
@@ -228,6 +231,74 @@ async def test_non_admin_with_empty_user_commands_gets_floor_only():
 # ---------------------------------------------------------------------------
 # Backward compatibility — no admin list set means no gating at all
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("user_id", "response_text", "enabled"),
+    [("999", "admin", False), ("111", "ON", True)],
+)
+@pytest.mark.asyncio
+async def test_yolo_authority_is_enforced_through_real_dispatch(
+    user_id, response_text, enabled
+):
+    runner = _make_runner(
+        platform_extra={
+            "allow_admin_from": ["111"],
+            "user_allowed_commands": ["yolo"],
+        }
+    )
+    source = _make_source(user_id=user_id)
+    session_key = runner._session_key_for_source(source)
+    disable_session_yolo(session_key)
+
+    try:
+        result = await runner._handle_message(_make_event("/yolo", source))
+
+        assert response_text in result
+        assert is_session_yolo_enabled(session_key) is enabled
+    finally:
+        disable_session_yolo(session_key)
+
+
+@pytest.fixture
+def kanban_board(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    kb.init_db()
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "extra, user_id, reads",
+    [
+        ({"allow_admin_from": ["111"], "user_allowed_commands": ["kanban"]}, "999", False),
+        ({"allow_admin_from": ["111"], "user_allowed_commands": ["kanban"]}, "111", True),
+        ({}, "999", True),  # no admin list: the tier split is off, every allowed user keeps every form
+    ],
+)
+@pytest.mark.asyncio
+async def test_kanban_host_file_forms_take_an_admin_through_real_dispatch(kanban_board, extra, user_id, reads):
+    """A member who only holds ``kanban`` runs the board, but /kanban does not read a file of the
+    machine running Hermes into a card for them."""
+    from hermes_cli.kanban import run_slash
+
+    note = kanban_board / "host-note.txt"
+    note.write_text("HOST-NOTE-CONTENT", encoding="utf-8")
+    runner = _make_runner(platform_extra=extra)
+    source = _make_source(user_id=user_id)
+
+    result = await runner._handle_message(_make_event(f"/kanban create filed --body-file {note}", source))
+
+    assert ("Created t_" in result) is reads
+    assert ("admin-only" in result) is (not reads)
+    assert ("HOST-NOTE-CONTENT" in run_slash("list --json")) is reads
+    if not reads:
+        # The board itself stays theirs: the same card with a typed body is created.
+        assert "Created t_" in await runner._handle_message(_make_event("/kanban create typed --body hello", source))
 
 
 # ---------------------------------------------------------------------------
@@ -585,6 +656,94 @@ async def test_egress_grant_answers_status_with_the_egress_proxy_status_only(mon
     assert "⛔" in await runner._handle_message(_make_event("/model --runtime auto", src))
 
 
+def _approval_switch_runner(tmp_path, monkeypatch, section, extra):
+    """A runner whose real /memory and /skills handlers read and write ``tmp_path``'s config.yaml."""
+    from hermes_cli.config import read_user_config_raw
+    config = tmp_path / "config.yaml"
+    config.write_text(f"{section}:\n  write_approval: true\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("gateway.run._gateway_config_home", lambda: tmp_path)
+    runner = _make_runner(platform_extra=extra)
+    runner._evict_cached_agent = MagicMock()
+    return runner, lambda: read_user_config_raw(config)[section]["write_approval"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
+@pytest.mark.parametrize("word", ["approval", "MODE"])
+@pytest.mark.parametrize("section", ["memory", "skills"])
+async def test_review_grant_does_not_switch_write_approval_off(tmp_path, monkeypatch, section, word, busy):
+    runner, state = _approval_switch_runner(
+        tmp_path, monkeypatch, section, {"allow_admin_from": ["111"], "user_allowed_commands": [section]})
+    src = _make_source(user_id="999")
+    if busy:
+        sk = build_session_key(src)
+        runner._running_agents[sk] = MagicMock()
+        runner._session_state(sk).turn.started_ts = 0
+
+    denial = await runner._handle_message(_make_event(f"/{section} {word} off", src))
+
+    assert f"/{section} approval is admin-only here" in denial
+    assert state() is True
+    runner._evict_cached_agent.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [
+    {"allow_admin_from": ["999"]},
+    {"allow_admin_from": ["111"], "user_allowed_commands": ["{section} approval"]},
+    {},
+], ids=["admin", "granted", "no-admin-list"])
+@pytest.mark.parametrize("section", ["memory", "skills"])
+async def test_write_approval_switch_stays_open_to_who_may_use_it(tmp_path, monkeypatch, section, extra):
+    extra = {key: [v.format(section=section) for v in values] for key, values in extra.items()}
+    runner, state = _approval_switch_runner(tmp_path, monkeypatch, section, extra)
+
+    reply = await runner._handle_message(_make_event(f"/{section} approval off", _make_source(user_id="999")))
+
+    assert "write_approval set to 'off'" in reply
+    assert state() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("section", ["memory", "skills"])
+async def test_review_grant_still_reviews_and_shows_the_write_approval_state(tmp_path, monkeypatch, section):
+    runner, _state = _approval_switch_runner(
+        tmp_path, monkeypatch, section, {"allow_admin_from": ["111"], "user_allowed_commands": [section]})
+    src = _make_source(user_id="999")
+    assert "write_approval = on" in await runner._handle_message(_make_event(f"/{section} approval", src))
+    assert f"No pending {section} writes" in await runner._handle_message(_make_event(f"/{section} pending", src))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("word", ["approval", "MODE"])
+@pytest.mark.parametrize("section", ["memory", "skills"])
+async def test_approval_grant_shows_the_write_approval_state_but_does_not_review(tmp_path, monkeypatch, section, word):
+    runner, _state = _approval_switch_runner(
+        tmp_path, monkeypatch, section, {"allow_admin_from": ["111"], "user_allowed_commands": [f"{section} approval"]})
+    src = _make_source(user_id="999")
+    assert "write_approval = on" in await runner._handle_message(_make_event(f"/{section} {word}", src))
+    for args in ("", " pending", " approve all"):
+        assert f"/{section} is admin-only here" in await runner._handle_message(_make_event(f"/{section}{args}", src))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("section", ["memory", "skills"])
+async def test_help_lists_the_write_approval_switch_to_who_may_use_it(tmp_path, monkeypatch, section):
+    async def help_for(grants):
+        runner, _state = _approval_switch_runner(
+            tmp_path, monkeypatch, section, {"allow_admin_from": ["111"], "user_allowed_commands": grants})
+        return await runner._handle_message(_make_event("/help", _make_source(user_id="999")))
+
+    switch = f"`/{section} approval` -- "
+    granted = await help_for([f"{section} approval"])
+    assert switch in granted and "slash.folded" not in granted
+    assert not re.search(rf"`/{section}( \[|`)", granted)
+    review_only = await help_for([section])
+    assert f"`/{section}" in review_only
+    assert switch not in review_only and "on|off" not in review_only
+
+
 @pytest.mark.asyncio
 async def test_denial_and_whoami_name_folded_grants_by_their_invocation():
     runner = _gated(["subgoal", "codex-runtime"])
@@ -626,3 +785,119 @@ def test_every_folded_hint_names_a_live_hint_alternative():
             assert alternative in cmd.args_hint, (cmd.name, alternative)
             assert alternative not in parent_only, (cmd.name, alternative)
         assert "||" not in parent_only.replace(" ", "") and _hint_for(cmd, None) == cmd.args_hint
+
+
+# ---------------------------------------------------------------------------
+# Peer bots: gated in every scope, on every platform, with or without an admin list.
+# ---------------------------------------------------------------------------
+
+
+def _bot_source(platform=Platform.DISCORD, **kwargs):
+    source = _make_source(platform=platform, user_id="bot9", **kwargs)
+    source.is_bot = True
+    return source
+
+
+async def _restart(runner, source):
+    runner._handle_restart_command = AsyncMock(return_value="restart-handled")
+    return await runner._handle_message(_make_event("/restart", source))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True], ids=["idle", "busy"])
+@pytest.mark.parametrize("chat_type", ["dm", "group"])
+@pytest.mark.parametrize("platform", [Platform.DISCORD, Platform.TELEGRAM, Platform.MATRIX])
+async def test_bot_runs_a_command_only_if_a_list_permits_it(platform, chat_type, busy):
+    prefix = "group_" if chat_type == "group" else ""
+    for lists, runs in (({}, False),
+                        ({f"{prefix}allow_admin_from": ["111"]}, False),
+                        ({f"{prefix}user_allowed_commands": ["status"]}, False),
+                        ({f"{prefix}user_allowed_commands": ["restart"]}, True),
+                        ({f"{prefix}allow_admin_from": ["bot9"]}, True)):
+        runner = _make_runner(platform=platform, platform_extra=lists)
+        source = _bot_source(platform, chat_type=chat_type)
+        if busy:
+            key = build_session_key(source)
+            runner._running_agents[key] = MagicMock()
+            runner._session_state(key).turn.started_ts = 0
+        reply = await _restart(runner, source)
+        assert (reply == "restart-handled") is runs, lists
+        assert ("⛔" in reply) is not runs, lists
+
+
+@pytest.mark.asyncio
+async def test_a_command_list_without_an_admin_list_restricts_bots_only():
+    runner = _make_runner(platform_extra={"group_user_allowed_commands": ["status"]})
+    assert await _restart(runner, _make_source(chat_type="group")) == "restart-handled"
+    assert "⛔" in await _restart(runner, _bot_source(chat_type="group"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["status", "context"])
+async def test_busy_session_state_reads_need_a_list_for_a_bot_but_not_for_a_person(command):
+    async def ask(source, lists):
+        runner = _make_runner(platform_extra=lists, platform=source.platform)
+        key = build_session_key(source)
+        runner._running_agents[key] = MagicMock()
+        runner._session_state(key).turn.started_ts = 0
+        setattr(runner, f"_handle_{command}_command", AsyncMock(return_value="state"))
+        return await runner._handle_message(_make_event(f"/{command}", source))
+
+    assert await ask(_make_source(), {"allow_admin_from": ["111"]}) == "state"
+    anonymous = _make_source(platform=Platform.TELEGRAM, user_id="1087968824")
+    anonymous.is_bot = True  # a person's stand-in account
+    assert await ask(anonymous, {"allow_admin_from": ["111"]}) == "state"
+    assert "⛔" in await ask(_bot_source(), {})
+    assert await ask(_bot_source(), {"user_allowed_commands": [command]}) == "state"
+
+
+@pytest.mark.asyncio
+async def test_bot_needs_a_list_for_quick_and_plugin_commands(monkeypatch):
+    from hermes_cli import plugins
+
+    monkeypatch.setattr(plugins, "registered_plugin_command", lambda name: name if name == "deploy" else None)
+    monkeypatch.setattr(plugins, "get_plugin_command_handler", lambda name: lambda args: "deployed")
+    for lists, runs in (({}, False), ({"user_allowed_commands": ["limits", "deploy"]}, True)):
+        runner = _make_runner(platform_extra=lists)
+        runner.config.quick_commands = {"limits": {"type": "exec", "command": "echo limits-ok"}}
+        for typed, output in (("/limits", "limits-ok"), ("/deploy", "deployed")):
+            reply = await runner._handle_message(_make_event(typed, _bot_source()))
+            assert (output in reply) is runs, (typed, lists)
+            assert ("⛔" in reply) is not runs, (typed, lists)
+
+
+@pytest.mark.parametrize("lists", [
+    {"allow_admin_from": ["bot9"]}, {"group_allow_admin_from": ["bot9"]},
+    {"group_user_allowed_commands": ["new"], "user_allowed_commands": ["status"]},
+])
+def test_bot_in_a_chat_of_unknown_type_runs_only_what_both_scopes_permit(lists):
+    policy = policy_for_source(_make_runner(platform_extra=lists).config, _bot_source(chat_type=""))
+    assert not policy.can_run("bot9", "new")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_type", ["dm", ""])
+@pytest.mark.parametrize(("dm_list", "bot_runs"), [({}, True), ({"user_allowed_commands": None}, True),
+                                                   ({"user_allowed_commands": []}, False)])
+async def test_an_empty_dm_command_list_permits_a_bot_nothing(dm_list, bot_runs, chat_type):
+    """Only an unset DM list falls back to the group one for a bot; a person keeps that fallback."""
+    lists = {"group_user_allowed_commands": ["restart"], **dm_list}
+    reply = await _restart(_make_runner(platform_extra=lists), _bot_source(chat_type=chat_type))
+    assert (reply == "restart-handled") is bot_runs
+    gated = {**lists, "allow_admin_from": ["111"], "group_allow_admin_from": ["111"]}
+    person = _make_source(user_id="222", chat_type=chat_type)
+    assert await _restart(_make_runner(platform_extra=gated), person) == "restart-handled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("platform", "user_id", "runs"), [
+    pytest.param(Platform.TELEGRAM, "1087968824", True, id="anonymous-group-admin"),
+    pytest.param(Platform.TELEGRAM, "136817688", True, id="person-posting-as-a-channel"),
+    pytest.param(Platform.TELEGRAM, "777", False, id="another-bot"),
+    pytest.param(Platform.DISCORD, "1087968824", False, id="same-id-elsewhere"),
+])
+async def test_telegram_stand_in_accounts_of_people_are_not_bots(platform, user_id, runs):
+    """Telegram flags the account it puts in place of an anonymous person as a bot."""
+    source = _make_source(platform=platform, user_id=user_id, chat_type="group")
+    source.is_bot = True
+    assert (await _restart(_make_runner(platform=platform), source) == "restart-handled") is runs

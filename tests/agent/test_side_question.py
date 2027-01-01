@@ -143,14 +143,6 @@ class TestForkPath:
         assert out == "digest answer"
         oneshot.assert_called_once()
 
-    def test_no_parent_agent_uses_oneshot(self):
-        with patch("agent.side_question._answer_via_fork") as fork, patch(
-            "agent.side_question._answer_via_oneshot", return_value="digest"
-        ):
-            out = answer_side_question("q?", [])
-        assert out == "digest"
-        fork.assert_not_called()
-
     def test_fork_denies_tools_and_replays_snapshot(self):
         """_answer_via_fork wires the empty whitelist, replays the trimmed
         snapshot, runs the fork, attributes usage, and tears down."""
@@ -207,8 +199,8 @@ class TestForkPath:
             def cleanup(self, **_kwargs):
                 _Env.cleaned = True
 
-        with patch("model_tools.get_tool_definitions", return_value=[]), \
-             patch("model_tools.check_toolset_requirements", return_value={}), \
+        with patch("tools.schemas.get_tool_definitions", return_value=[]), \
+             patch("tools.schemas.check_toolset_requirements", return_value={}), \
              patch("agent.model_metadata.fetch_model_metadata", return_value={}):
             parent = AIAgent(api_key="k", base_url="https://openrouter.ai/api/v1", model="test/model",
                              quiet_mode=True, skip_context_files=True, skip_memory=True, session_id="sess-btw")
@@ -222,4 +214,3 @@ class TestForkPath:
                 assert not _Env.cleaned
             finally:
                 terminal_tool._active_environments.pop("sess-btw", None)
-

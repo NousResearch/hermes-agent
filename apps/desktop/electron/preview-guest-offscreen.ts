@@ -16,9 +16,11 @@
 
 import type { WebContents } from 'electron'
 
-type GuestCommand = 'back' | 'forward' | 'reload'
+import { isAskingIn } from './app-question'
+import { type GuestCommand, noteGuestCommand } from './preview-guest-leave-question'
 
 const hiddenGuests = new Set<number>()
+const shownGuests = new WeakSet<WebContents>()
 const watchedGuests = new WeakSet<WebContents>()
 
 /** Record what the host renderer `sender` reports for one of ITS guests. A
@@ -30,11 +32,13 @@ export function notePreviewGuestHidden(sender: WebContents, guest: null | undefi
 
   if (!hidden) {
     hiddenGuests.delete(guest.id)
+    shownGuests.add(guest)
 
     return
   }
 
   hiddenGuests.add(guest.id)
+  shownGuests.delete(guest)
 
   if (!watchedGuests.has(guest)) {
     watchedGuests.add(guest)
@@ -44,6 +48,12 @@ export function notePreviewGuestHidden(sender: WebContents, guest: null | undefi
 
 export function isPreviewGuestHidden(guest: WebContents): boolean {
   return hiddenGuests.has(guest.id)
+}
+
+/** Stricter than "not hidden": its window said this guest is on screen. A popup and a page nobody
+ *  has reported yet are not. */
+export function isPreviewGuestShown(guest: WebContents): boolean {
+  return shownGuests.has(guest)
 }
 
 /**
@@ -64,7 +74,13 @@ export function commandFocusedGuest(command: GuestCommand, focused: null | undef
     return false
   }
 
+  // Claimed, and nothing done: the page is what its window is asking about.
+  if (isAskingIn(focused.hostWebContents)) {
+    return true
+  }
+
   const history = focused.navigationHistory
+  noteGuestCommand(focused, command)
 
   if (command === 'reload') {
     focused.reload()

@@ -101,10 +101,27 @@ def deliver_leftover_steer(cli, turn) -> None:
     leftover_steer = turn.result.pop("pending_steer", None) if turn.result else None
     if leftover_steer:
         from agent.i18n import t
-        from cli import _cprint
+        from cli import _LeftoverSteerMessage, _cprint
         preview = leftover_steer[:60] + ("..." if len(leftover_steer) > 60 else "")
         _cprint(f"\n{t('cli.chat.delivering_leftover_steer', preview=preview)}")
-        cli._pending_input.put(leftover_steer)
+        # Literal: a steer of "/x" or "!x" is text for the model, never a command or shell escape.
+        cli._pending_input.put(_LeftoverSteerMessage(leftover_steer))
+
+
+def take_leftover_steers(cli) -> list:
+    """Remove and return the queued leftover /steer texts, oldest first (one-shot runs have no input loop)."""
+    from cli import _LeftoverSteerMessage
+    pending = getattr(cli, "_pending_input", None)
+    if pending is None:
+        return []
+    taken: list = []
+
+    def _split(items):
+        taken.extend(item.text for item in items if isinstance(item, _LeftoverSteerMessage))
+        return [item for item in items if not isinstance(item, _LeftoverSteerMessage)]
+
+    cli._mutate_pending_input(_split)
+    return taken
 
 
 def defer_message(cli, message, images, voice_input) -> None:

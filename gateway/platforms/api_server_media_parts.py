@@ -12,6 +12,8 @@ import binascii
 import logging
 from typing import Any, Optional
 
+from gateway.platforms.api_server_attachments import validate_base64_size
+
 logger = logging.getLogger(__name__)
 AUDIO_PART_TYPE = "input_audio"
 # Formats the core ``input_audio`` part carries (Chat ``format`` / Responses data-URL MIME).
@@ -38,6 +40,10 @@ def normalize_image_part(part: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 "unsupported_content_type:Only image data URLs are supported. "
                 "Non-image data payloads are not supported.")
+        header, _, data = url_value.partition(",")
+        if "base64" not in header.lower().split(";")[1:]:
+            raise ValueError("unsupported_content_type:Image data URLs must be base64-encoded.")
+        validate_base64_size(data, "image")
     elif not (lowered.startswith("http://") or lowered.startswith("https://")):
         raise ValueError(
             "invalid_image_url:Image inputs must use http(s) URLs or data:image/... URLs.")
@@ -66,6 +72,7 @@ def normalize_audio_part(part: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("unsupported_content_type:Audio must be wav or mp3.")
     if not isinstance(data, str) or not data.strip():
         raise ValueError("invalid_content_part:Audio parts must include non-empty base64 data.")
+    validate_base64_size(data.strip(), "audio")
     try:
         base64.b64decode(data.strip(), validate=True)
     except (binascii.Error, ValueError):
@@ -79,19 +86,22 @@ def messages_carry_audio(messages: list[dict[str, Any]]) -> bool:
 
 
 async def audio_refusal(adapter: Any, messages: list[dict[str, Any]], refusal: Any, *, route, overrides,
-                        session_key: Optional[str], to_thread: Any = None) -> Any:
+                        session_key: Optional[str], to_thread: Any = None,
+                        session_model: Optional[str] = None, confirmed_runtime_lock: bool = False) -> Any:
     """``refusal()`` (today's 400) when *messages* carry audio the request's model cannot take, else None."""
     import asyncio
 
     if not messages_carry_audio(messages):
         return None
     native = await (to_thread or asyncio.to_thread)(
-        audio_input_native, adapter, route=route, overrides=overrides, session_key=session_key)
+        audio_input_native, adapter, route=route, overrides=overrides, session_key=session_key,
+        session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock)
     return None if native else refusal()
 
 
 def audio_input_native(adapter: Any, *, route: Optional[dict[str, Any]], overrides: dict[str, Any],
-                       session_key: Optional[str]) -> bool:
+                       session_key: Optional[str], session_model: Optional[str] = None,
+                       confirmed_runtime_lock: bool = False) -> bool:
     """Whether the model this request runs on takes audio natively, judged on the runtime the agent
     will be built with (``api_server_request_options.resolve_agent_runtime``: provider, model AND api_mode). Blocking
     (credential resolution, catalog lookup): call it off the event loop."""
@@ -102,6 +112,7 @@ def audio_input_native(adapter: Any, *, route: Optional[dict[str, Any]], overrid
     try:
         model, rk, *_ = resolve_agent_runtime(
             adapter, session_id=session_key, gateway_session_key=session_key, route=route,
+            session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock,
             requested_model=overrides.get("requested_model"), requested_provider=overrides.get("requested_provider"))
     except Exception:  # provider auth failure: admit, so the run reports the real error, not an audio refusal
         logger.debug("audio admission: runtime resolution failed; deferring to the run", exc_info=True)

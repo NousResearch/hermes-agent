@@ -69,8 +69,6 @@ import {
   setSidebarPinsOpen,
   setSidebarProjectOrderIds,
   setSidebarRecentsOpen,
-  setSidebarSessionOrderIds,
-  setSidebarSessionOrderManual,
   setSidebarWorkspaceOrderIds,
   setSidebarWorkspaceParentOrderIds,
   SIDEBAR_SESSIONS_PAGE_SIZE,
@@ -151,7 +149,7 @@ import { SidebarFilterMenu } from './filter-menu'
 import { buildGatewaySessionGroups, scopeGatewaySessionGroups, useGatewaySessionGroups } from './gateway-group-model'
 import { SidebarLoadMoreRow } from './load-more-row'
 import { navItemActive, NavItemTrailing, useSidebarNavItems } from './nav-items'
-import { orderByIds, reconcileOrderIds, resolveManualSessionOrderIds, sameIds } from './order'
+import { orderByIds, reconcileOrderIds, sameIds } from './order'
 import { filterSessionsByProfileScope } from './profile-scope'
 import { ProfileRail } from './profile-switcher'
 import { ProjectDialog } from './project-dialog'
@@ -191,6 +189,7 @@ import { SidebarSessionsSection, VIRTUALIZE_THRESHOLD } from './sessions-section
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
 import { useResolvedPins } from './use-resolved-pins'
+import { useSavedSessionOrder } from './use-saved-session-order'
 import { useServerSessionSearch } from './use-server-session-search'
 import { mergeWithProjectShelf, useClassicMessagingFilter } from './use-sidebar-messaging'
 
@@ -666,27 +665,7 @@ export function ChatSidebar({
     [sortedSessions, isPinnedSession]
   )
 
-  useEffect(() => {
-    const next = resolveManualSessionOrderIds(
-      unpinnedAgentSessions.map(s => s.id),
-      agentOrderIds,
-      agentOrderManual
-    )
-
-    if (!next.length && agentOrderManual) {
-      setSidebarSessionOrderManual(false)
-    }
-
-    if (!next.length && agentOrderIds.length) {
-      setSidebarSessionOrderIds([])
-
-      return
-    }
-
-    if (next.length && !sameIds(next, agentOrderIds)) {
-      setSidebarSessionOrderIds(next)
-    }
-  }, [agentOrderIds, agentOrderManual, unpinnedAgentSessions])
+  const reorderSessions = useSavedSessionOrder(unpinnedAgentSessions, filtersNarrow, showAllProfiles)
 
   // Recents render in recency order. The hand-picked order is layered on per date group inside the
   // section (orderRowsWithinGroups) rather than baked into the list here, so a drag ranks a row
@@ -1437,11 +1416,6 @@ export function ChatSidebar({
 
   // Each reorderable list reports its OWN new id order; persisting is a direct,
   // typed write — no id-prefix sniffing to figure out which level moved.
-  const reorderSessions = (ids: string[]) => {
-    setSidebarSessionOrderManual(true)
-    setSidebarSessionOrderIds(ids)
-  }
-
   // Persist the new project overview order (drag-to-reorder); orderByIds applies
   // it over the default sort, so stale/new ids reconcile on the next render.
   const reorderProjects = (ids: string[]) => setSidebarProjectOrderIds(ids)

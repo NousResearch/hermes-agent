@@ -633,6 +633,7 @@ function ToolEntry({ part }: ToolEntryProps) {
     innerToolName,
     interrupted,
     isError,
+    labelPreview,
     result,
     resultBytes,
     resultChars,
@@ -663,6 +664,7 @@ function ToolEntry({ part }: ToolEntryProps) {
       innerToolName,
       interrupted,
       isError,
+      labelPreview,
       result: effectiveResult,
       resultBytes,
       resultChars,
@@ -682,6 +684,7 @@ function ToolEntry({ part }: ToolEntryProps) {
       interrupted,
       isError,
       isTruncatedPreview,
+      labelPreview,
       resultBytes,
       resultChars,
       resultRowId,
@@ -1913,6 +1916,7 @@ type TimelineToolCallProps = ToolCallMessagePartProps &
     | 'completedAt'
     | 'innerToolName'
     | 'interrupted'
+    | 'labelPreview'
     | 'resultBytes'
     | 'resultChars'
     | 'resultRowId'
@@ -1929,6 +1933,7 @@ export const ToolFallback = ({
   innerToolName,
   interrupted,
   isError,
+  labelPreview,
   result,
   resultBytes,
   resultChars,
@@ -1943,6 +1948,7 @@ export const ToolFallback = ({
     innerToolName,
     interrupted,
     isError,
+    labelPreview,
     result,
     resultBytes,
     resultChars,

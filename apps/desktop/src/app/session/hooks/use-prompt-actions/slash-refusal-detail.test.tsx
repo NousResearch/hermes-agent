@@ -45,3 +45,35 @@ it.each(['/debug', '/review it', '/probe-skill go', '/btw hi', '/bg hi'])(
     expect(shown).not.toContain('unsupported_command')
   }
 )
+
+it('a refused /model says why, not the reason code of the command.dispatch fallback', async () => {
+  const detail = 'The local model server is turned off. Start it from the Hermes desktop app'
+  const seeds: Record<string, unknown>[] = []
+
+  const requestGateway = vi.fn(async (method: string) => {
+    if (method === 'slash.exec') {
+      throw new JsonRpcGatewayError('model_resolution_failed', { data: { detail, reason: 'model_resolution_failed' } })
+    }
+
+    if (method === 'command.dispatch') {
+      throw new JsonRpcGatewayError('unsupported_command', { data: { reason: 'unsupported_command' } })
+    }
+
+    return {} as never
+  })
+
+  let handle: HarnessHandle | null = null
+  await actRender(
+    <Harness
+      onReady={h => (handle = h)}
+      onSeedState={state => seeds.push(state)}
+      refreshSessions={async () => undefined}
+      requestGateway={requestGateway}
+    />
+  )
+  await handle!.submitText('/model second-local-model')
+
+  const shown = JSON.stringify(seeds)
+  expect(shown).toContain(detail)
+  expect(shown).not.toContain('unsupported_command')
+})

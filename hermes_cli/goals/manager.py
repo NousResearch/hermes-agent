@@ -858,15 +858,22 @@ def _pid_alive(pid: int) -> bool:
 
 
 def _session_waiting(session_id: str) -> bool:
-    """True while the process_registry session is running and its trigger hasn't fired. Fail-safe:
-    any import/registry error yields False so a stale barrier can never wedge the loop."""
+    """True while the registry's session, or the checkpoint's process (a worker's job), is live and its
+    trigger hasn't fired. Fail-safe: any error yields False, so a stale barrier never wedges the loop."""
     if not session_id:
         return False
     try:
         from terminal_backends.process_registry import process_registry
 
-        return bool(process_registry.is_session_waiting(session_id))
-    except Exception:
+        if session_id in getattr(process_registry, "_running", {}) or session_id in getattr(process_registry, "_finished", {}):
+            return bool(process_registry.is_session_waiting(session_id))
+    except Exception:  # health: allow BLE001 -- a registry that cannot answer proves no live wait
+        return False
+    try:
+        from hermes_cli.goals.liveness import checkpoint_session_waiting
+
+        return checkpoint_session_waiting(session_id)
+    except Exception:  # health: allow BLE001 -- an unreadable checkpoint proves no live process
         return False
 
 
@@ -1048,13 +1055,23 @@ def judge_goal(
 def count_active_delegations(session_id: Optional[str]) -> int:
     """Async delegation units of this session whose result is still owed (fail-safe 0). A unit stops
     counting the moment its completion is handed to the parent's delivery queue, so the turn that
-    delivers the LAST result always sees 0 here and the goal resumes (no lost wake)."""
+    delivers the LAST result always sees 0 here and the goal resumes (no lost wake).
+
+    With no in-process record (a restart), the durable ledger's running rows for the session stand in."""
     if not session_id:
         return 0
     try:
         from agent.subagents.background import owed_result_count
-        return owed_result_count(parent_session_id=str(session_id))
-    except Exception:
+        live = int(owed_result_count(parent_session_id=str(session_id)))
+    except Exception:  # health: allow BLE001 -- an unreadable live count is 0, as it always was
+        live = 0
+    if live:
+        return live
+    try:
+        from hermes_cli.goals.liveness import durable_delegation_count
+
+        return durable_delegation_count(str(session_id))
+    except Exception:  # health: allow BLE001 -- an unreadable ledger owes nothing it can prove
         return 0
 
 
@@ -1650,35 +1667,18 @@ class GoalManager:
 
     def is_waiting(self, *, resuming: bool = False) -> bool:
         """True iff a barrier is set AND not yet satisfied. A satisfied barrier is cleared here
-        (lazy auto-clear) so the next evaluation resumes normal judging. A pid/session barrier
-        also expires after ``_MAX_BARRIER_WAIT_S``: a watcher or poller that never exits would
-        otherwise park the goal indefinitely (one run sat 3 h 22 min on a poller that outlived
-        the work it was polling)."""
-        s = self._state
-        if s is None:
-            return False
-        if resuming and count_active_delegations(self.session_id):
-            return True  # a CLI reminder must not run ahead of the results
-        if s.waiting_on_session is not None:
-            still = _session_waiting(s.waiting_on_session)
-        elif s.waiting_on_pid is not None:
-            still = _pid_alive(s.waiting_on_pid)
-        elif s.waiting_until:
-            still = time.time() < s.waiting_until
-            if still and s.waiting_on_delegations > 0:
-                # Set because of live delegations: lift the moment one of them returned.
-                live = count_active_delegations(self.session_id)
-                if live < s.waiting_on_delegations:
-                    still = False
-        else:
-            return False
-        if still and s.waiting_since and s.waiting_until == 0.0 and time.time() - s.waiting_since > _MAX_BARRIER_WAIT_S:
-            logger.info("goal %s: wait barrier on %s exceeded %ds; resuming judging",
-                        self.session_id, s.waiting_on_session or s.waiting_on_pid, _MAX_BARRIER_WAIT_S)
-            still = False
+        (lazy auto-clear) so the next evaluation resumes normal judging.
+
+        A pid/session barrier also expires after ``_MAX_BARRIER_WAIT_S``: a watcher or poller that never
+        exits would otherwise park the goal indefinitely (one run sat 3 h 22 min on a poller that outlived
+        the work it was polling). Those rules live in ``wait_wake.barrier_still``, which an idle owner reads
+        WITHOUT clearing: it settles the barrier only once the wake it decided on actually ran."""
+        from hermes_cli.goals.wait_wake import barrier_still
+
+        still = barrier_still(self.session_id, self._state, resuming=resuming)
         if not still:
             self.stop_waiting()
-        return still
+        return bool(still)
 
     # --- the main entry point called after every turn -----------------
 
@@ -1888,6 +1888,10 @@ class GoalManager:
         state.consecutive_transport_failures = state.consecutive_transport_failures + 1 if transport_failed else 0
 
         if verdict == "wait" and wait_directive:
+            if state.turns_used >= state.max_turns:
+                # The turn went to the judge and it asked for a wait: parking would leave no turn to
+                # continue on, so the budget pause wins over setting the barrier.
+                return self._budget_pause(state, "wait", reason)
             parked = self._apply_wait_directive(wait_directive, reason)
             if parked is not None:
                 return parked

@@ -12,6 +12,7 @@ import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { MAIN_TAB_PANE, tabShowsOtherCopy } from '@/store/open-tab-chat'
 import { readPinIntents, withoutPinIntent } from '@/store/pinned-sessions'
 import { $profiles } from '@/store/profile'
+import { forgetRemovedChat } from '@/store/removed-chat-copies'
 import { sessionPinId } from '@/store/session'
 import { TILE_PANE_PREFIX } from '@/store/session-focus'
 import { capturePinEdits, forgetPinSyncState } from '@/store/session-pin-sync'
@@ -236,6 +237,7 @@ export function useArchiveActions({
       const archivedPinId = archived ? sessionPinId(archived) : storedSessionId
       const archivedIds = [storedSessionId, archived?.id, archived?._lineage_root_id]
 
+      const owner = archived ?? profile
       const archiveRoute = sessionOwnerRouteFromRow(archived)
       const archivePinEdits = capturePinEdits({
         ...archived,
@@ -246,7 +248,7 @@ export function useArchiveActions({
 
       // Soft-hide: drop from every sidebar slice immediately, keep the data.
       dropListedSession(storedSessionId, archived)
-      tombstoneSessions(archivedIds, archived ?? profile)
+      tombstoneSessions(archivedIds, owner)
       const mutationLease = beginSessionMutation(archivedIds)
       withoutPinIntent(() =>
         $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
@@ -258,6 +260,7 @@ export function useArchiveActions({
 
       try {
         await setSessionArchived(storedSessionId, true, archiveRoute ?? profile)
+        forgetRemovedChat(owner, archivedIds)
 
         // A gateway switch during the RPC already wiped every binding to the
         // outgoing backend; this archive's continuation stays silent on the
@@ -311,7 +314,7 @@ export function useArchiveActions({
           // new one. The removal markers this request armed are still its own:
           // leaving them hides a chat the backend never archived once the user
           // returns to that gateway.
-          releaseOwnedTombstones(archivedIds, mutationLease, archived ?? profile)
+          releaseOwnedTombstones(archivedIds, mutationLease, owner)
 
           return
         }

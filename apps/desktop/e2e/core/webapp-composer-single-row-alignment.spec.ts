@@ -268,3 +268,164 @@ test('project tab: the label is cut only once the folder path has given up its r
     await page.close()
   }
 })
+
+// What a cover paints beside the card can only be seen in a real browser's pixels.
+test('docked composer: hides the text behind it and never shows a block of its own on the page', async () => {
+  test.setTimeout(180_000)
+
+  const page = await browser.newPage({ viewport: { width: 1280, height: 840 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await expect(page.locator('.portal-project-tab-trigger')).toBeVisible({ timeout: 120_000 })
+    await page.evaluate(() => {
+      const surface = document.querySelector<HTMLElement>('[data-chat-surface]')!
+      // Not cssText: the composer publishes its measured heights on this element's style.
+      Object.assign(surface.style, { height: '100%', paddingTop: '0', position: 'relative' })
+      // The page: a flat canvas under the stage's veil, as the shell paints it (portal-shell.css).
+      const stage = document.getElementById('root')!
+      stage.style.background = 'var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), var(--portal-surface-canvas)'
+
+      // A transcript scrolled so that lines run behind the composer, laid out as ThreadMessageList does.
+      const clip = document.createElement('div')
+      clip.style.cssText = 'position: absolute; inset: 0 0 auto; overflow: hidden; height: var(--thread-viewport-height)'
+      clip.innerHTML = '<div data-slot="aui_thread-viewport" style="height: 100%; overflow: hidden; padding: 0 340px"></div>'
+      clip.firstElementChild!.textContent = 'words '.repeat(4000)
+      surface.prepend(clip)
+    })
+
+    /** A shot's average colour: the light page's grain differs per pixel, never on the whole. */
+    const colour = (png: string) =>
+      page.evaluate(async data => {
+        const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob())
+        const context = new OffscreenCanvas(image.width, image.height).getContext('2d')!
+        context.drawImage(image, 0, 0)
+        const { data: pixels } = context.getImageData(0, 0, image.width, image.height)
+
+        return [0, 1, 2].map(channel => {
+          let sum = 0
+
+          for (let i = channel; i < pixels.length; i += 4) {
+            sum += pixels[i]
+          }
+
+          return sum / (pixels.length / 4)
+        })
+      }, png)
+
+    for (const dark of [false, true]) {
+      for (const [name, picture, empty] of [
+        ['plain page', false, false],
+        ['page with a picture', true, false],
+        ['empty chat', true, true]
+      ] as const) {
+        const label = `${dark ? 'dark' : 'light'}, ${name}`
+
+        await page.evaluate(
+          ([isDark, hasPicture, isEmpty]) => {
+            const root = document.documentElement
+            root.classList.toggle('dark', isDark)
+            root.dataset.artworkDark = root.dataset.artworkLight = 'none'
+            const surface = document.querySelector<HTMLElement>('[data-chat-surface]')!
+            surface.toggleAttribute('data-chat-empty', isEmpty)
+            surface.toggleAttribute('data-chat-backdrop', hasPicture)
+            surface.querySelector('.test-picture')?.remove()
+
+            if (hasPicture) {
+              const backdrop = document.createElement('div')
+              backdrop.className = 'test-picture'
+              backdrop.style.cssText =
+                'position: absolute; inset: 0; z-index: 2; pointer-events: none; background: repeating-linear-gradient(45deg, #8884 0 3px, transparent 3px 9px)'
+              surface.prepend(backdrop)
+            }
+          },
+          [dark, picture, empty] as const
+        )
+
+        const dock = (await page.locator('[data-slot="composer-dock"]').boundingBox())!
+        const card = (await page.locator('[data-portal-composer] [data-slot="composer-surface"]').boundingBox())!
+        const tab = (await page.locator('.portal-project-tab-trigger').boundingBox())!
+
+        const shot = async (clip: { x: number; y: number; width: number; height: number }, text: boolean, box: boolean) => {
+          await page.evaluate(
+            ([showText, showBox]) => {
+              const set = (selector: string, shown: boolean) =>
+                document.querySelector<HTMLElement>(selector)!.style.setProperty('opacity', shown ? '1' : '0')
+              set('[data-slot="composer-dock"]', showBox)
+              document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!.style.color = showText
+                ? ''
+                : 'transparent'
+            },
+            [text, box] as const
+          )
+
+          return (await page.screenshot({ clip })).toString('base64')
+        }
+
+        // The strip left of the card, over the dock's whole height, looks the same without the dock.
+        const beside = { x: dock.x, y: dock.y, width: 3, height: dock.height }
+        const [shown, gone] = [await colour(await shot(beside, false, true)), await colour(await shot(beside, false, false))]
+
+        for (const channel of [0, 1, 2]) {
+          expect(Math.abs(shown[channel] - gone[channel]), `${label}: no block on the page`).toBeLessThan(0.75)
+        }
+
+        if (!empty) {
+          // Beside the tab, below the fade: words run there, and none of them show.
+          const top = dock.y + 17
+          const behind = { x: tab.x + tab.width + 20, y: top, width: 200, height: card.y - top - 2 }
+          expect(await shot(behind, true, true), `${label}: the words are hidden`).toBe(await shot(behind, false, true))
+        }
+      }
+    }
+  } finally {
+    await page.close()
+  }
+})
+
+test('project tab: one outline with the card, at rest and while the composer has focus', async () => {
+  test.setTimeout(180_000)
+
+  const page = await browser.newPage({ viewport: { width: 1280, height: 840 }, reducedMotion: 'reduce' })
+
+  const read = () =>
+    page.evaluate(() => {
+      const tab = document.querySelector<HTMLElement>('.portal-project-tab-trigger')!
+      const card = document.querySelector<HTMLElement>('[data-portal-composer] [data-slot="composer-surface"]')!
+      const tabStyle = getComputedStyle(tab)
+      const cardStyle = getComputedStyle(card)
+
+      return {
+        cardFill: getComputedStyle(card.querySelector(':scope > div[aria-hidden]')!).backgroundColor,
+        cardLine: cardStyle.borderTopColor,
+        // The tab ends on the card's own top line, which its fill then covers.
+        join: tab.getBoundingClientRect().bottom - card.getBoundingClientRect().top,
+        tabFill: tabStyle.backgroundColor,
+        tabLine: tabStyle.borderTopColor
+      }
+    })
+
+  try {
+    await page.goto(url)
+    await expect(page.locator('.portal-project-tab-trigger')).toBeVisible({ timeout: 120_000 })
+
+    for (const dark of [false, true]) {
+      await page.evaluate(isDark => document.documentElement.classList.toggle('dark', isDark), dark)
+
+      for (const focused of [false, true]) {
+        const editor = page.locator('[data-slot="composer-rich-input"]').first()
+        await (focused ? editor.focus() : editor.blur())
+        const label = `${dark ? 'dark' : 'light'}, ${focused ? 'focused' : 'at rest'}`
+
+        await expect(async () => {
+          const m = await read()
+          expect(m.tabFill, `${label}: fill`).toBe(m.cardFill)
+          expect(m.tabLine, `${label}: line`).toBe(m.cardLine)
+          expect(m.join, `${label}: join`).toBeCloseTo(1, 1)
+        }).toPass({ timeout: 10_000 })
+      }
+    }
+  } finally {
+    await page.close()
+  }
+})

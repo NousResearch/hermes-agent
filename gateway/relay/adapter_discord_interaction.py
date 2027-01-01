@@ -14,6 +14,7 @@ import re
 
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.relay.admitted_authors import note_delivered
 from gateway.session import SessionSource
 
 logger = logging.getLogger(__name__)
@@ -103,6 +104,15 @@ class RelayDiscordInteractionMixin:
             if platform == "discord":
                 event = self._discord_interaction_to_event(forward)
                 if event is not None:
+                    # The connector's own answer for this interaction outranks the record kept here.
+                    # Before the prompt is consumed, so a refused press leaves it pending for someone
+                    # who may answer, and without a reply: every gateway of the tenant gets the forward.
+                    admitted = getattr(forward, "author_admitted", None)
+                    if admitted is False:
+                        logger.info("relay: Discord interaction from a sender the connector does not admit dropped")
+                        return
+                    if admitted:
+                        note_delivered(event.source)
                     self._capture_ingress_scope(event)
                     # A prompt-token component press is consumed (same gate as _on_inbound).
                     if await self._consume_prompt_response(event):

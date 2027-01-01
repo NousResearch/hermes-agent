@@ -329,6 +329,9 @@ class PassthroughForward:
     # Team-Gateway interaction; absent for a single-profile gateway, where it stays None and session keys
     # keep the legacy ``agent:main`` namespace.
     profile: Optional[str] = None
+    # Whether the connector admits the interaction's author to THIS gateway as of this forward; None
+    # from a connector that does not say (``admitted_authors`` then decides).
+    author_admitted: Optional[bool] = None
 
 
 def _passthrough_from_wire(raw: dict[str, Any]) -> PassthroughForward:
@@ -345,10 +348,12 @@ def _passthrough_from_wire(raw: dict[str, Any]) -> PassthroughForward:
         for pair in (raw.get("headers", []) or [])
         if isinstance(pair, (list, tuple)) and len(pair) == 2
     ]
+    admitted = raw.get("authorAdmitted")
     return PassthroughForward(
         platform=str(raw.get("platform", "")), bot_id=str(raw.get("botId", "")),
         method=str(raw.get("method", "")), path=str(raw.get("path", "")), headers=headers,
         body=body, profile=raw.get("profile"),
+        author_admitted=None if admitted is None else admitted is True,  # any other value admits nobody
     )
 
 

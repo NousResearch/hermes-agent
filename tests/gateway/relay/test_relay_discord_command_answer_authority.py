@@ -318,3 +318,25 @@ async def test_an_unadmitted_discord_prompt_answer_still_reaches_the_runner(gate
     await transport._handle_frame(json.dumps(_frame(2, "mallory", data)))
 
     assert dispatched == [f"/{data['name']}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["status", "approve"])
+@pytest.mark.parametrize(("admitted", "delivered_before"), [(False, True), (True, False)])
+async def test_the_connectors_admission_decides_a_command_over_the_delivered_messages(gateway, monkeypatch, name,
+                                                                                      admitted, delivered_before):
+    from gateway.config import Platform
+    from gateway.relay.admitted_authors import note_delivered
+    from gateway.session import SessionSource
+
+    _runner, transport, adapter = gateway
+    if delivered_before:
+        note_delivered(SessionSource(platform=Platform.DISCORD, chat_id=THREAD, user_id="bob",
+                                     delivered_via_upstream_relay=True))
+    dispatched = _spy_dispatch(adapter, monkeypatch)
+    frame = _frame(2, "bob", {"name": name})
+    frame["forward"]["authorAdmitted"] = admitted
+
+    await transport._handle_frame(json.dumps(frame))
+
+    assert dispatched == ([f"/{name}"] if admitted else [])

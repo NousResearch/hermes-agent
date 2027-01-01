@@ -208,15 +208,21 @@ class _FakeSupervisor:
         self._state_lock = threading.Lock()
         self._frames: dict = {}
         self._response = response
+        self._page_sessions = {"page-sid": "PAGE"}
+        self.resolve_target_session = {"PAGE": "page-sid", "oopif-1": "child-sid"}.get
         self.has_driven_page = False
+        self.driven: list = []
 
     def set_driven_target(self, target_id, *, by_exec: bool = True):
         self.has_driven_page = True
+        self.driven.append((target_id, by_exec))
 
     def snapshot(self):
         return type("Snap", (), {"frame_tree": {"top": {"frame_id": "oopif-1", "session_id": "child-sid"}}})()
 
     async def _cdp(self, method, params, session_id=None, timeout=None):
+        if isinstance(self._response, Exception):
+            raise self._response
         return {"result": self._response}
 
 
@@ -826,6 +832,7 @@ def test_target_id_route_via_supervisor_redacts_secret_result(monkeypatch):
     sup._active = True
     sup._page_target_id = "TARGET-PAGE"
     sup._page_session_id = "sess-page"
+    sup._page_sessions = {}
     sup._frames = {}
 
     loop = _asyncio.new_event_loop()
@@ -846,7 +853,7 @@ def test_target_id_route_via_supervisor_redacts_secret_result(monkeypatch):
     sup._loop = loop
 
     class _Registry:
-        def get(self, task_id):
+        def get(self, task_id, *, touch=False):
             return sup
 
     monkeypatch.setattr(
@@ -874,6 +881,38 @@ def test_target_id_route_via_supervisor_redacts_secret_result(monkeypatch):
     assert result["result"]["result"]["value"].startswith("sk-")
 
 
+@pytest.mark.parametrize("target_id, driven", [("PAGE", [("PAGE", False)]), ("oopif-1", [])])
+def test_target_id_route_records_an_inspected_page(fake_supervisor, monkeypatch, target_id, driven):
+    """A call answered on the supervisor's socket keeps the same books as the stateless route: the
+    supervisor is in use (idle clock refreshed) and a page, never an iframe, becomes the task's own."""
+    from browser.supervisor import SUPERVISOR_REGISTRY
+
+    fake_supervisor({"result": {"value": 1}})
+    sup, touched = SUPERVISOR_REGISTRY.get("default"), []
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "get",
+                        lambda task_id, *, touch=False: touched.append(touch) or sup)
+
+    result = json.loads(browser_cdp_tool._browser_cdp_target_via_supervisor(
+        task_id="default", target_id=target_id, method="Runtime.evaluate", params={}, timeout=5))
+
+    assert result["connection"] == "supervisor"
+    assert touched == [True]
+    assert sup.driven == driven
+
+
+def test_target_id_route_error_masks_the_endpoint_token(fake_supervisor, caplog):
+    token = "CDPPATHTOKEN1234567890abcdefghijklmnop"
+    fake_supervisor(RuntimeError(f"lost wss://gw.example/cdp/{token}/devtools/browser/x"))
+
+    with caplog.at_level("DEBUG"):
+        result = browser_cdp_tool._browser_cdp_target_via_supervisor(
+            task_id="default", target_id="PAGE", method="Runtime.evaluate", params={}, timeout=5)
+
+    assert "CDP call via supervisor failed" in result
+    assert token not in result
+    assert token not in caplog.text
+
+
 def test_discovery_without_target_id_routes_via_supervisor(monkeypatch):
     """Browser-level calls (no target_id — e.g. Target.getTargets
     discovery) must ride the supervisor's WebSocket too. A stateless
@@ -891,6 +930,7 @@ def test_discovery_without_target_id_routes_via_supervisor(monkeypatch):
     sup._active = True
     sup._page_target_id = "TARGET-PAGE"
     sup._page_session_id = "sess-page"
+    sup._page_sessions = {}
     sup._frames = {}
 
     loop = _asyncio.new_event_loop()
@@ -916,7 +956,7 @@ def test_discovery_without_target_id_routes_via_supervisor(monkeypatch):
     sup._loop = loop
 
     class _Registry:
-        def get(self, task_id):
+        def get(self, task_id, *, touch=False):
             return sup
 
     monkeypatch.setattr(

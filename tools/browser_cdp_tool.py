@@ -383,7 +383,7 @@ def _browser_cdp_target_via_supervisor(task_id: str, target_id: Optional[str], m
     """
     # Read off the module on each call, as the frame_id route's own import does, so both routes
     # see the same registry when it is swapped.
-    supervisor = browser_supervisor.SUPERVISOR_REGISTRY.get(task_id)
+    supervisor = browser_supervisor.SUPERVISOR_REGISTRY.get(task_id, touch=True)  # the tool is using it: not idle
     if supervisor is None:
         return None
 
@@ -405,9 +405,10 @@ def _browser_cdp_target_via_supervisor(task_id: str, target_id: Optional[str], m
         # _cdp enforces `timeout` itself; the +2 only covers loop dispatch, so its more specific
         # CDP timeout error surfaces instead of a generic future timeout.
         result_msg = fut.result(timeout=timeout + 2)
-    except Exception as exc:
-        logger.debug("browser_cdp: supervisor-routed %s failed", method, exc_info=True)
-        return tool_error(f"CDP call via supervisor failed: {type(exc).__name__}: {exc}", cdp_docs=CDP_DOCS_URL)
+    except Exception as exc:  # health: allow BLE001 -- traceback logged below, redacted; exc_info would leak CDP path tokens
+        logger.debug("browser_cdp: supervisor-routed %s failed:\n%s", method,
+                     redact_cdp_url("".join(traceback.format_exception(exc))).rstrip())
+        return tool_error(f"CDP call via supervisor failed: {type(exc).__name__}: {redact_cdp_url(exc)}", cdp_docs=CDP_DOCS_URL)
 
     payload: dict[str, Any] = {
         "success": True, "method": method,
@@ -423,6 +424,10 @@ def _browser_cdp_target_via_supervisor(task_id: str, target_id: Optional[str], m
     if target_id:
         payload["target_id"] = target_id
         payload["session_id"] = session_id
+        if session_id in supervisor._page_sessions:  # type: ignore[attr-defined]
+            # Same record as the stateless route's ``_record_driven_target``: a page (not an iframe or
+            # worker) the task inspected, known from the supervisor's own browser without a second probe.
+            supervisor.set_driven_target(target_id, by_exec=False)
     return json.dumps(payload, ensure_ascii=False)
 
 

@@ -26,6 +26,7 @@ from session_rules.legacy_local import same_owner
 from ..authority._runtime import _admission, _epoch, _execution_rows, _secret_digest, _session
 from ..authority.coordination import _claim_pending_delivery, reserve_report_slot
 from ..conversation._store.turn_clock import sync_turn_clock
+from ..conversation._store.list_journal import journal_listing_change
 from ._receipt import apply_worker_receipt
 from ._runtime_workers import (
     compact_terminal_receipts, declare_detached_worker, descendant_range, hold_unverified_loss,
@@ -78,6 +79,9 @@ def reserve_admission_worker(holder, *, epoch, admission_id, principal_id, profi
             raise AuthorityRefusal('stale_generation')
         # The private worker fence follows its physical assignment; admission/FIFO
         # generation and identity remain on the logical owner.
+        if sid != owner and conn.execute("SELECT 1 FROM sessions WHERE id=? AND source='oneshot' AND "
+                                         "(runtime_generation > 1) != (? > 1)", (sid, generation)).fetchone():
+            journal_listing_change(conn, sid)
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation, sid))
         if sid != owner:
             # Every member of a grouped execution follows the worker, so any member's settle,

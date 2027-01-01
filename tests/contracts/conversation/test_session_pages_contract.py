@@ -1,0 +1,259 @@
+"""Contract cases for keyset pages of the session listing and the changes since a mark."""
+
+from __future__ import annotations
+
+import random
+import time
+
+import pytest
+
+from persistence import SessionId
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import (
+    NewSession, ReplaceSessionConfig, SessionChangeMark, SessionLineageKind, SessionListKey, SessionOrder, SessionQuery, SessionWindow,
+)
+from tests.contracts._scopes import MEDIA_ROOT
+from tests.fixtures.storage_seed import seed_admission, seed_session
+
+RECENT = SessionQuery(order=SessionOrder.LAST_ACTIVE, include_pinned=True)
+T = time.time() + 1000
+
+
+def _chat(store, sid, at, source="cli", **kw):
+    seed_session(store, sid, source, **kw)
+    store.messages.append(sid, NewMessage(role="user", content=f"hi {sid}", timestamp=T + at))
+    return sid
+
+
+def _say(store, sid, at):
+    store.messages.append(sid, NewMessage(role="user", content="more", timestamp=T + at))
+
+
+def _compress(store, parent, child, at):
+    store.lineage.publish_compression_child(
+        parent, NewSession(session_id=SessionId(child), source="cli", parent_session_id=parent),
+        [NewMessage(role="user", content="summary", timestamp=T + at)], require_compression_lease=False)
+
+
+def _ids(entries):
+    return [str(e.session.session_id) for e in entries]
+
+
+def _walk(store, query, limit):
+    page = store.sessions.list_sessions_page(query, limit=limit, count=True)
+    first, seen = page, _ids(page.entries)
+    while page.has_more:
+        page = store.sessions.list_sessions_page(query, limit=limit, after=page.keys[-1])
+        assert page.pinned == () and page.total is None
+        seen += _ids(page.entries)
+    return first, seen
+
+
+def _whole(store, query):
+    return _ids(store.sessions.list_sessions(query, SessionWindow(limit=None)))
+
+
+@pytest.mark.parametrize("query", [
+    RECENT,
+    SessionQuery(order=SessionOrder.STARTED_AT),
+    SessionQuery(order=SessionOrder.LAST_ACTIVE, sources=("cli",)),
+    SessionQuery(order=SessionOrder.LAST_ACTIVE, exclude_sources=("cron",), min_message_count=1),
+    SessionQuery(order=SessionOrder.LAST_ACTIVE, archived_only=True, include_pinned=True),
+    SessionQuery(order=SessionOrder.LAST_ACTIVE, include_archived=True, cwd_prefix="/w"),
+    SessionQuery(order=SessionOrder.LAST_ACTIVE, include_subagents=True, exclude_oneshot_runs=True),
+])
+def test_pages_walk_the_listing_once(backend, scope_a, query):
+    store = backend.open(scope_a)
+    for n in range(14):
+        _chat(store, f"c{n:02}", n // 3, "cron" if n % 4 == 0 else "cli", cwd="/w/a" if n % 2 else "/x",
+              archived=n % 5 == 0 or None, pinned=n in (1, 2) or None)
+    seed_session(store, "empty", "cli")
+    _chat(store, "local-run", 3, "oneshot")
+    seed_admission(store, "local-run", "r1", "terminal", "completed")
+    _chat(store, "sub", 9, "subagent", parent_session_id="c03", lineage_kind=SessionLineageKind.DELEGATE)
+    _compress(store, "c06", "c06b", 20)
+    first, seen = _walk(store, query, 3)
+    whole = _whole(store, query)
+    # CONTRACT: pages concatenate to the whole listing; each chat once, pins only on the first page.
+    assert len(seen) == len(set(seen))
+    assert set(seen) | set(_ids(first.pinned)) == set(whole)
+    if query.order is SessionOrder.LAST_ACTIVE:
+        pinned = {str(e.session.session_id) for e in store.sessions.list_sessions(query, SessionWindow(limit=None))
+                  if e.session.pinned} if query.include_pinned else set()
+        head = _ids(first.entries)
+        assert head == whole[:len(head)]
+        assert seen[len(head):] == [s for s in whole[len(head):] if s not in pinned]
+
+
+def test_equal_times_page_without_loss(backend, scope_a):
+    store = backend.open(scope_a)
+    store.maintenance.import_sessions([
+        {"id": f"t{n}", "source": "cli", "started_at": 1_780_000_000.0,
+         "messages": [{"role": "user", "content": "x", "timestamp": 1_780_000_100.0}]} for n in range(7)])
+    for order in SessionOrder:
+        _, seen = _walk(store, SessionQuery(order=order), 2)
+        assert seen == [f"t{n}" for n in reversed(range(7))]
+    page = store.sessions.list_sessions_page(RECENT, limit=7, count=True)
+    assert (page.has_more, page.total) == (False, 7)
+    assert store.sessions.list_sessions_page(RECENT, limit=6).has_more
+    assert store.sessions.list_sessions_page(RECENT, limit=2, after=SessionListKey(0.0, 0.0, "")).entries == ()
+
+
+def test_paged_query_refusals(backend, scope_a):
+    sessions = backend.open(scope_a).sessions
+    with pytest.raises(ValueError):
+        sessions.list_sessions_page(RECENT, limit=0)
+    with pytest.raises(ValueError):
+        sessions.list_sessions_page(SessionQuery(include_children=True), limit=5)
+    with pytest.raises(ValueError):
+        sessions.session_list_changes(RECENT, sessions.session_change_mark(), limit=0)
+
+
+def _apply(held, changes):
+    for sid in changes.removed:
+        held.pop(str(sid), None)
+    for entry in changes.entries:
+        for sid in entry.lineage_ids:
+            held.pop(str(sid), None)
+        held[str(entry.session.session_id)] = entry
+
+
+def _catch_up(store, query, held, mark, limit=3):
+    while True:
+        changes = store.sessions.session_list_changes(query, mark, limit=limit)
+        assert changes is not None
+        _apply(held, changes)
+        mark = changes.mark
+        if not changes.has_more:
+            return mark
+
+
+def _truth(store, query):
+    return {str(e.session.session_id): e for e in store.sessions.list_sessions(query, SessionWindow(limit=None))}
+
+
+def _shape(held):
+    return {sid: (e.session.title, e.session.archived, e.session.pinned, e.session.message_count, e.unread)
+            for sid, e in held.items()}
+
+
+@pytest.mark.parametrize("query", [RECENT, SessionQuery(order=SessionOrder.LAST_ACTIVE, archived_only=True,
+                                                        include_pinned=True, min_message_count=1)])
+def test_changes_report_every_kind(backend, scope_a, query):
+    store = backend.open(scope_a)
+    for n in range(8):
+        _chat(store, f"c{n}", n, archived=(n >= 5) or None)
+    _compress(store, "c4", "c4b", 10)
+    held, mark = _truth(store, query), store.sessions.session_change_mark()
+    idle = store.sessions.session_list_changes(query, mark, limit=5)
+    assert (idle.entries, idle.removed, idle.mark, idle.has_more) == ((), (), mark, False)
+    s = store.sessions
+    for step in (
+        lambda: _chat(store, "new", 20),
+        lambda: s.set_title("c0", "renamed"),
+        lambda: s.set_archived("c1", True),
+        lambda: s.set_archived("c5", False),
+        lambda: s.set_pinned("c6", True),
+        lambda: s.set_pinned("c2", True),
+        lambda: s.set_read("c3", False),
+        lambda: s.set_hidden("c0", True),
+        lambda: _compress(store, "c3", "c3b", 30),
+        lambda: _say(store, "c4b", 40),
+        lambda: s.set_title("c4b", "tip"),
+        lambda: s.delete("c4b", media_root=MEDIA_ROOT),
+        lambda: s.delete("c2", media_root=MEDIA_ROOT),
+        lambda: s.delete("c3b", include_compression_chain=True, media_root=MEDIA_ROOT),
+        lambda: s.set_archived("c7", False),
+    ):
+        step()
+        mark = _catch_up(store, query, held, mark)
+        assert _shape(held) == _shape(_truth(store, query))
+
+
+def test_changes_see_a_continued_one_shot(backend, scope_a):
+    store = backend.open(scope_a)
+    query = SessionQuery(order=SessionOrder.LAST_ACTIVE, exclude_oneshot_runs=True)
+    _chat(store, "local-run", 1, "oneshot")
+    seed_admission(store, "local-run", "r1", "terminal", "completed")
+    mark = store.sessions.session_change_mark()
+    seed_admission(store, "local-run", "r2", "terminal", "completed")
+    assert _ids(store.sessions.session_list_changes(query, mark, limit=5).entries) == ["local-run"]
+
+
+def test_changes_see_a_listing_marker(backend, scope_a):
+    store = backend.open(scope_a)
+    query = SessionQuery(order=SessionOrder.LAST_ACTIVE, exclude_oneshot_runs=True)
+    marker = {"_branched_from": "origin"}
+    for sid, write in (("local-a", lambda s: store.sessions.patch_model_config(s, marker)),
+                       ("local-b", lambda s: store.sessions.patch_model_config_at_tip(s, marker)),
+                       ("local-c", lambda s: store.sessions.replace_session_config(
+                           s, ReplaceSessionConfig(model_config=marker)))):
+        _chat(store, sid, 1, "oneshot")
+        seed_admission(store, sid, f"r-{sid}", "terminal", "completed")
+        mark = store.sessions.session_change_mark()
+        write(sid)
+        assert _ids(store.sessions.session_list_changes(query, mark, limit=5).entries) == [sid]
+
+
+def test_changes_are_bounded_and_marks_checked(backend, scope_a, scope_b):
+    store, other = backend.open(scope_a), backend.open(scope_b)
+    mark = store.sessions.session_change_mark()
+    for n in range(5):
+        seed_session(store, f"c{n}", "cli")
+    _chat(store, "sub", 1, "subagent", parent_session_id="c0", lineage_kind=SessionLineageKind.DELEGATE)
+    part = store.sessions.session_list_changes(RECENT, mark, limit=2)
+    assert part.has_more and len(part.entries) == 2
+    rest = store.sessions.session_list_changes(RECENT, part.mark, limit=50)
+    assert not rest.has_more and len(set(_ids(part.entries)) | set(_ids(rest.entries))) == 5
+    assert "sub" not in rest.removed
+    assert other.sessions.session_list_changes(RECENT, mark, limit=5) is None
+    now = rest.mark
+    for bad in (SessionChangeMark(now.store, now.revision + 1, now.anchor),
+                SessionChangeMark(now.store, now.revision, "forged"),
+                SessionChangeMark("other", now.revision, now.anchor)):
+        assert store.sessions.session_list_changes(RECENT, bad, limit=5) is None
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_paging_while_rows_move(backend, scope_a, seed):
+    rng = random.Random(seed)
+    store = backend.open(scope_a)
+    query = SessionQuery(order=SessionOrder.LAST_ACTIVE)
+    live = {f"c{n:02}": f"c{n:02}" for n in range(24)}
+    for n, sid in enumerate(live):
+        _chat(store, sid, n // 2)
+    clock = 100
+    mark = store.sessions.session_change_mark()
+    page = store.sessions.list_sessions_page(query, limit=4)
+    served = [k.root_id for k in page.keys]
+    held = {}
+    _apply(held, type("C", (), {"removed": (), "entries": page.entries}))
+    touched = set()
+    while page.has_more:
+        for _ in range(3):
+            clock += 1
+            root = rng.choice(sorted(live))
+            op = rng.choice(["move", "new", "archive", "delete", "compress"])
+            if op == "new":
+                live[f"n{clock}"] = _chat(store, f"n{clock}", clock)
+                touched.add(f"n{clock}")
+                continue
+            touched.add(root)
+            if op == "move":
+                _say(store, live[root], clock)
+            elif op == "archive":
+                store.sessions.set_archived(live.pop(root), True)
+            elif op == "delete":
+                store.sessions.delete(live.pop(root), include_compression_chain=True, media_root=MEDIA_ROOT)
+            else:
+                _compress(store, live[root], f"{root}x{clock}", clock)
+                live[root] = f"{root}x{clock}"
+        page = store.sessions.list_sessions_page(query, limit=4, after=page.keys[-1])
+        served += [k.root_id for k in page.keys]
+        for entry in page.entries:
+            held[str(entry.session.session_id)] = entry
+    # CONTRACT: no chat is served twice and every untouched chat is served.
+    assert len(served) == len(set(served))
+    assert {f"c{n:02}" for n in range(24)} - touched <= set(served)
+    _catch_up(store, query, held, mark, limit=7)
+    assert _shape(held) == _shape(_truth(store, query))

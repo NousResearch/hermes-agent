@@ -33,6 +33,7 @@ from persistence.sqlite.conversation._store.messages import _bump_conversation_g
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
 from persistence.sqlite.conversation._store.turn_clock import clear_activity, restore_turn_clock, stamp_activity
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
+from persistence.sqlite.conversation._store.list_journal import LISTING_MARKERS, journal_marker_patch
 
 
 logger = logging.getLogger("hermes_state")
@@ -702,10 +703,14 @@ def update_session_meta(
 ) -> None:
     """Update model_config and (COALESCE) optionally model."""
     holder.flush_token_counts()  # barrier against queued token deltas — see update_session_model
-    holder._write_sql(
-        "UPDATE sessions SET model_config = ?, model = COALESCE(?, model) WHERE id = ?",
-        (model_config_json, model, session_id),
-    )
+    def _do(conn):
+        row = conn.execute("SELECT model_config FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if row is not None:
+            after = _parse_model_config(model_config_json)
+            journal_marker_patch(conn, session_id, _parse_model_config(row[0]), {k: after.get(k) for k in LISTING_MARKERS})
+        conn.execute("UPDATE sessions SET model_config = ?, model = COALESCE(?, model) WHERE id = ?",
+                     (model_config_json, model, session_id))
+    holder._execute_write(_do)
 
 
 def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Optional[str]) -> None:
@@ -790,6 +795,7 @@ def _merge_model_config_json(
             raise ValueError(f"Session not found: {session_id}")
         return _MODEL_CONFIG_ROW_MISSING
     config = _parse_model_config(row[0])
+    journal_marker_patch(conn, session_id, config, patch)
     for key, value in patch.items():
         if value is None:
             config.pop(key, None)

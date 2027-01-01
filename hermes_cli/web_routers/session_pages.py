@@ -1,0 +1,692 @@
+"""Cursor pages and change reads across profiles, for ``/api/profiles/sessions`` and its ``/sidebar``."""
+
+from __future__ import annotations
+
+import copy
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+
+from fastapi import HTTPException
+
+from hermes_cli import session_list_cursor as codec
+from hermes_cli.session_list_cursor import BadToken, ListFilters, as_dict, as_digest, as_int, as_list, as_text
+from hermes_cli.session_listing import subagent_listing_scope
+from hermes_cli.web_server_gateway import _strip_session_list_rows
+from hermes_cli.web_server_sessions import _session_count
+from persistence.conversation.sessions import SessionChangeMark, SessionCountQuery, SessionListKey, SessionQuery
+
+_DONE, _TOP, _SHARED = 0, 1, 2
+_SLICES = ("recents", "cron", "messaging")
+
+
+def _routes():
+    from hermes_cli.web_routers import profiles
+    return profiles
+
+
+# ── cursors ──
+
+@dataclass
+class _Place:
+    """Where one profile stands in a walk."""
+
+    after: Optional[SessionListKey] = None
+    done: bool = False
+    total: Optional[int] = None
+    #: Pins were never sent for this profile: its first read failed.
+    fresh: bool = False
+
+
+@dataclass
+class _Walk:
+    scope: str
+    shared: Optional[SessionListKey]
+    places: dict[str, _Place]
+    part: str = ""
+
+
+def _place_in(value: Any, shared: Optional[SessionListKey]) -> _Place:
+    pos, total = as_list(value, 2)
+    count = None if total is None else as_int(total)
+    if isinstance(pos, list):
+        return _Place(codec.key_in(pos), False, count)
+    if type(pos) is not int or pos not in (_DONE, _TOP, _SHARED) or (pos == _SHARED and shared is None):
+        raise BadToken
+    return _Place(shared if pos == _SHARED else None, pos == _DONE, count, pos == _TOP)
+
+
+def _walk_in(payload: dict) -> _Walk:
+    shared = None if payload["g"] is None else codec.key_in(payload["g"])
+    places = {as_text(name): _place_in(v, shared) for name, v in as_dict(payload["p"]).items()}
+    return _Walk(as_digest(payload["f"]), shared, places, as_text(payload.get("s", "-")))
+
+
+def _walk_out(scope: str, shared: Optional[SessionListKey], places: dict[str, _Place], part: str = "") -> str:
+    def pos(place: _Place):
+        if place.done:
+            return _DONE
+        if place.after is None:
+            return _TOP
+        return _SHARED if place.after == shared else codec.key_out(place.after)
+    body = {"f": scope, "g": None if shared is None else codec.key_out(shared),
+            "p": {name: [pos(p), p.total] for name, p in places.items()}}
+    return codec.encode("cn", {**body, "s": part} if part else body)
+
+
+def _read_walk(token: str, scope: str, narrow: bool = False) -> _Walk:
+    walk = codec.decode("cn", token, _walk_in, "before_cursor")
+    if narrow:
+        return _Walk(scope, walk.shared, {n: _Place(p.after, p.done) for n, p in walk.places.items()}, walk.part)
+    if walk.scope != scope:
+        raise codec.other_list()
+    return walk
+
+
+# ── tokens ──
+
+@dataclass(frozen=True)
+class _Seen:
+    mark: Optional[SessionChangeMark]
+    subagents: bool = False
+    unread: bool = False  # the profile failed before any mark was taken
+
+
+def _seen_out(seen: _Seen) -> Any:
+    if seen.unread:
+        return 1
+    return 0 if seen.mark is None else [*codec.mark_out(seen.mark), int(seen.subagents)]
+
+
+def _seen_in(value: Any) -> _Seen:
+    if type(value) is int and value in (0, 1):
+        return _Seen(None, unread=value == 1)
+    *mark, subagents = as_list(value, 4)
+    return _Seen(codec.mark_in(mark), bool(as_int(subagents)))
+
+
+def _token_out(scope: str, seen: dict[str, _Seen]) -> str:
+    return codec.encode("tn", {"f": scope, "p": {n: _seen_out(s) for n, s in seen.items()}})
+
+
+def _token_in(token: str) -> tuple[str, dict[str, _Seen]]:
+    return codec.decode("tn", token, lambda p: (
+        as_digest(p["f"]), {as_text(n): _seen_in(v) for n, v in as_dict(p["p"]).items()}), "since")
+
+
+def _mark(store, subagents: bool) -> Optional[_Seen]:
+    mark = store.sessions.session_change_mark()
+    return None if mark is None else _Seen(mark, subagents)
+
+
+# ── one merged page ──
+
+@dataclass
+class _Read:
+    rows: list[tuple[SessionListKey, dict]]
+    pins: list[tuple[SessionListKey, dict]]
+    more: bool
+    total: Optional[int]
+
+
+def _read(store, query: SessionQuery, limit: int, place: _Place, *, first: bool, count: bool, full: bool,
+          keep: Optional[Callable[[dict], bool]] = None) -> _Read:
+    pins_too = first or place.fresh
+    if keep is None:
+        page = store.sessions.list_sessions_page(query, limit=limit, after=place.after, count=count,
+                                                 compact_rows=not full)
+        rows = list(zip(page.keys, codec.rows_of(page.entries)))
+        return _Read(rows, list(zip(page.pinned_keys, codec.rows_of(page.pinned))), page.has_more, page.total)
+    # Row filters match in Python over the whole list, as the offset read does.
+    whole = count or place.after is None
+    page = store.sessions.list_sessions_page(query, limit=None, after=None if whole else place.after,
+                                             compact_rows=not full)
+    rows = [r for r in zip(page.keys, codec.rows_of(page.entries)) if keep(r[1])]
+    total = len(rows) if count else None
+    if whole and place.after is not None:
+        rows = [r for r in rows if r[0] < place.after and not r[1].get("pinned")]
+    pins = []
+    if pins_too:
+        pins = [r for r in rows[limit:] if r[1].get("pinned")]
+        pins += [r for r in zip(page.pinned_keys, codec.rows_of(page.pinned)) if keep(r[1])]
+    return _Read(rows[:limit], pins, len(rows) > limit, total)
+
+
+_COUNT_FIELDS = ("sources", "exclude_sources", "cwd_prefix", "min_message_count", "include_archived",
+                 "archived_only", "include_subagents", "include_hidden", "exclude_oneshot_runs")
+
+
+def _count(store, query, keep) -> int:
+    if keep is None:
+        return store.sessions.count_sessions(SessionCountQuery(
+            exclude_children=True, **{f: getattr(query, f) for f in _COUNT_FIELDS}))
+    page = store.sessions.list_sessions_page(query, limit=None, compact_rows=True)
+    return sum(1 for row in codec.rows_of(page.entries) if keep(row))
+
+
+def _merge(reads: dict[str, _Read], places: dict[str, _Place], limit: int):
+    """``(rows, pins, shared key)`` of the merged page; advances *places*."""
+    merged = sorted(((key, name, row) for name, read in reads.items() for key, row in read.rows),
+                    key=lambda item: item[:2], reverse=True)
+    window = merged[:limit]
+    shared = window[-1][0] if window else None
+    taken: dict[str, list[SessionListKey]] = {}
+    for key, name, _ in window:
+        taken.setdefault(name, []).append(key)
+    pins = [row for read in reads.values() for _, row in read.pins]
+    pins += [row for _, _, row in merged[limit:] if row.get("pinned")]
+    for name, read in reads.items():
+        mine = taken.get(name, [])
+        place = places[name]
+        if shared is not None and (len(mine) < len(read.rows) or read.more):
+            # Every row above the shared key was served, so a profile that gave none resumes there too.
+            place.after = mine[-1] if mine else min(shared, place.after or shared)
+        else:
+            place.done = True
+        place.fresh = False
+        if read.total is not None:
+            place.total = read.total
+    return [row for _, _, row in window], pins, shared
+
+
+def _next(scope: str, shared, places: dict[str, _Place], served: bool, failed: set[str], part: str = "") -> Optional[str]:
+    left = [name for name, place in places.items() if not place.done]
+    if not left or (not served and all(name in failed for name in left)):
+        return None
+    return _walk_out(scope, shared, places, part)
+
+
+def _start(walk: Optional[_Walk], name: str, narrow: bool) -> _Place:
+    if walk is None:
+        return _Place()
+    if name in walk.places:
+        return walk.places[name]
+    return _Place(walk.shared) if narrow else _Place(fresh=True)
+
+
+# ── /api/profiles/sessions ──
+
+@dataclass(frozen=True)
+class _ListAsk:
+    limit: int
+    profile: str
+    filters: ListFilters
+    full: bool
+    row_filter: Any
+
+    def _extra(self):
+        f = self.row_filter
+        return (self.profile, f.search, f.active_before, f.max_messages, f.exclude_pinned)
+
+    @property
+    def scope(self) -> str:
+        return self.filters.fingerprint("list", *self._extra())
+
+    @property
+    def changes_scope(self) -> str:
+        return self.filters.changes_fingerprint("list", *self._extra())
+
+    def targets(self):
+        r = _routes()
+        return ([r._cron_profile_home(self.profile)] if self.profile and self.profile != "all"
+                else r._profile_targets("GET /api/profiles/sessions"))
+
+    def query(self, home) -> SessionQuery:
+        return self.filters.query(home, searching=bool(self.row_filter.search))
+
+    def keep(self, store):
+        f = self.row_filter
+        if not f.active:
+            return None
+        pinned = _routes()._PinnedReach(store, f.owner) if f.exclude_pinned else None
+        return lambda row: f.matches(row, pinned)
+
+
+def _list_ask(limit, profile, full, search, active_before, max_messages, exclude_pinned, **filters) -> _ListAsk:
+    r = _routes()
+    parsed = ListFilters.of(**filters)
+    row_filter = r._ListRowFilter(archived=parsed.archived, search=search, active_before=active_before,
+                                  max_messages=max_messages, exclude_pinned=exclude_pinned,
+                                  owner=r.owner_rule() if exclude_pinned else None)
+    return _ListAsk(limit, profile, parsed, full, row_filter)
+
+
+def _carried(held: Optional[_Seen], subagents: bool) -> _Seen:
+    """Another list's mark, for a list narrowed from it: its rows were read then."""
+    return _Seen(None, unread=True) if held is None or held.mark is None else _Seen(held.mark, subagents)
+
+
+def _list_page(ask: _ListAsk, walk: Optional[_Walk], narrow: bool,
+               carried: Optional[dict[str, _Seen]] = None) -> dict[str, Any]:
+    r = _routes()
+    targets = ask.targets()
+    errors: list[dict[str, str]] = []
+    places: dict[str, _Place] = {}
+    reads: dict[str, _Read] = {}
+    seen: dict[str, Optional[_Seen]] = {}
+    first, marks = walk is None, walk is None or narrow
+    now = time.time()
+
+    def read(store, name, home):
+        query, place = ask.query(home), places[name]
+        if marks:
+            seen[name] = (_mark(store, query.include_subagents) if carried is None
+                          else _carried(carried.get(name), query.include_subagents))
+        if place.done:
+            if place.total is None:
+                place.total = _count(store, query, ask.keep(store))
+            return True
+        got = _read(store, query, ask.limit, place, first=first, count=place.total is None, full=ask.full,
+                    keep=ask.keep(store))
+        r._tag_rows([row for _, row in (*got.rows, *got.pins)], name, now)
+        reads[name] = got
+        return True
+
+    for name, home in targets:
+        places[name] = _start(walk, name, narrow)
+        if places[name].done and not marks:
+            continue
+        if not r._read_profile_db(name, home, errors, lambda store, n=name, h=home: read(store, n, h)):
+            seen.pop(name, None)
+            reads.pop(name, None)
+            if any(e["profile"] == name for e in errors):
+                seen[name] = _Seen(None, unread=True)
+            else:
+                del places[name]
+    rows, pins, shared = _merge(reads, places, ask.limit)
+    window = rows + pins
+    if not ask.full:
+        _strip_session_list_rows(window)
+    totals = {n: p.total for n, p in places.items() if p.total is not None}
+    failed = {e["profile"] for e in errors}
+    body = {"sessions": window, "total": sum(totals.values()), "profile_totals": totals, "limit": ask.limit,
+            "offset": 0, "errors": errors, "storage": r._corrupt_profile_stores(targets),
+            **({"search": ask.row_filter.search} if ask.row_filter.search else {}),
+            "next_cursor": _next(ask.scope, shared or (walk.shared if walk else None), places, bool(rows), failed)}
+    if marks:
+        body["changes_token"] = _issued(ask.changes_scope, seen, targets, not ask.row_filter.exclude_pinned)
+    return body
+
+
+def _issued(scope: str, seen: dict, targets, allowed: bool = True) -> Optional[str]:
+    if not allowed or any(s is None for s in seen.values()):
+        return None
+    return _token_out(scope, {name: seen.get(name, _Seen(None)) for name, _ in targets})
+
+
+@dataclass
+class _Delta:
+    rows: list = field(default_factory=list)
+    pairs: list = field(default_factory=list)
+
+    def add(self, name, changes, keep=None):
+        for key, row in zip(changes.keys, codec.rows_of(changes.entries)):
+            if keep is None or keep(row):
+                self.rows.append((key, name, row))
+            else:
+                self.pairs.append((name, row["id"]))
+        self.pairs += [(name, s) for s in changes.removed]
+
+    def body(self, now: float, full: bool = False) -> dict[str, Any]:
+        r = _routes()
+        rows = []
+        for _, name, row in sorted(self.rows, key=lambda item: item[:2], reverse=True):
+            rows += r._tag_rows([row], name, now)
+        if not full:
+            _strip_session_list_rows(rows)
+        return {"sessions": rows, "deleted_ids": list(dict.fromkeys(str(s) for _, s in self.pairs)),
+                "deleted": [{"profile": p, "id": str(s)} for p, s in self.pairs]}
+
+
+class _Reset:
+    pass
+
+
+class _Later:
+    pass
+
+
+def _follow(targets, seen: dict[str, _Seen], limit: int, queries: Callable, take: Callable, full: bool = False):
+    """Run ``take(name, store, [changes per query])`` per profile. Returns ``(next seen, has_more, errors)`` or
+    None for a reset. A failed profile keeps its mark."""
+    r = _routes()
+    if set(seen) != {name for name, _ in targets}:
+        return None
+    after, errors, more, budget = dict(seen), [], False, limit
+    for name, home in targets:
+        held = seen[name]
+        if held.unread:
+            return None
+
+        def read(store, name=name, home=home, held=held, budget=budget):
+            if held.mark is None:
+                return _Reset
+            if budget <= 0:
+                return [] if store.sessions.session_change_mark() == held.mark else _Later
+            wanted, subagents = queries(home)
+            if held.subagents != subagents:
+                return _Reset
+            found = []
+            for query in wanted:
+                changes = store.sessions.session_list_changes(query, held.mark, limit=budget, compact_rows=not full)
+                if changes is None:
+                    return _Reset
+                found.append(changes)
+            take(name, store, found, wanted)
+            return found
+
+        found = r._read_profile_db(name, home, errors, read)
+        if found is _Reset or (found is None and held.mark is not None and not any(e["profile"] == name for e in errors)):
+            return None
+        if found is _Later:
+            more = True
+            continue
+        if not found:
+            continue
+        stop = min((c.mark for c in found), key=lambda m: m.revision)
+        after[name] = _Seen(stop, held.subagents)
+        more = more or any(c.has_more for c in found)
+        budget -= max(len(c.entries) + len(c.removed) for c in found)
+    return after, more, errors
+
+
+def _rebound(targets, seen: dict[str, _Seen], ask: _ListAsk) -> dict[str, _Seen]:
+    return {name: _carried(seen.get(name), ask.query(home).include_subagents) for name, home in targets}
+
+
+def _list_changes(ask: _ListAsk, since, narrow: bool = False, totals: bool = False) -> dict[str, Any]:
+    scope, seen = since
+    reset = {**codec.reset_body(), "deleted": [], "errors": []}
+    if (scope != ask.changes_scope and not narrow) or ask.row_filter.exclude_pinned:
+        return reset
+    targets = ask.targets()
+    if narrow:
+        scope, seen = ask.changes_scope, _rebound(targets, seen, ask)
+    delta = _Delta()
+    counts: dict[str, int] = {}
+
+    def queries(home):
+        query = ask.query(home)
+        return [query], query.include_subagents
+
+    def take(name, store, found, wanted):
+        keep = ask.keep(store)
+        delta.add(name, found[0], keep)
+        if totals and (narrow or found[0].entries or found[0].removed):
+            counts[name] = _count(store, wanted[0], keep)
+
+    followed = _follow(targets, seen, ask.limit, queries, take, ask.full)
+    if followed is None:
+        return reset
+    after, more, errors = followed
+    return {**delta.body(time.time(), ask.full), "next_token": _token_out(scope, after), "has_more": more,
+            "reset": False, "errors": errors, **({"profile_totals": counts} if counts else {})}
+
+
+_CACHES: dict[str, Any] = {}
+
+
+def _through_cache(name: str, request, build, fingerprint, **kwargs):
+    """*build* behind the singleflight cache the offset reads use, which keys on named parameters."""
+    cached = _CACHES.get(name)
+    if cached is None:
+        def run(args):
+            return build(**dict(args))
+        cached = _CACHES.setdefault(name, _routes()._sidebar_singleflight_cache(
+            fingerprint=lambda bound: fingerprint(dict(bound["args"])))(run))
+    args = tuple(kwargs.items())
+    return cached(args) if request is None else cached.response(request, args)
+
+
+def _list_page_by(before_cursor=None, narrow=False, carried=None, **kwargs):
+    ask = _list_ask(**kwargs)
+    return _list_page(ask, None if before_cursor is None else _read_walk(before_cursor, ask.scope, narrow), narrow,
+                      None if carried is None else _token_in(carried)[1])
+
+
+def _list_changes_by(since, narrow=False, totals=False, **kwargs):
+    return _list_changes(_list_ask(**kwargs), _token_in(since), narrow, totals)
+
+
+def profiles_sessions(request, kwargs: dict[str, Any], *, cursor_paging: bool, before_cursor: Optional[str],
+                      since: Optional[str], narrow_cursor: bool, with_totals: bool = False):
+    """``/api/profiles/sessions`` with one of the cursor parameters; *kwargs* are the offset read's."""
+    kwargs = dict(kwargs)
+    offset = kwargs.pop("offset")
+    codec.check_paging(kwargs["limit"], offset)
+    ask = _list_ask(**kwargs)
+    fingerprint = _routes()._profiles_sessions_fingerprint
+    if since is not None:
+        _token_in(since)
+        if not (narrow_cursor and before_cursor is not None):
+            if cursor_paging or before_cursor is not None:
+                raise HTTPException(status_code=400, detail="since cannot be combined with cursor paging")
+            return _through_cache("list-changes", request, _list_changes_by, fingerprint, since=since,
+                                  narrow=narrow_cursor, totals=with_totals, **kwargs)
+    if before_cursor is not None:
+        _read_walk(before_cursor, ask.scope, narrow_cursor)
+    return _through_cache("list", request, _list_page_by, fingerprint, before_cursor=before_cursor,
+                          narrow=narrow_cursor and before_cursor is not None, carried=since, **kwargs)
+
+
+# ── /api/profiles/sessions/sidebar ──
+
+@dataclass(frozen=True)
+class _SidebarAsk:
+    profile: str
+    caps: dict
+    recents_exclude: tuple
+    messaging_exclude: tuple
+    messaging_sources: tuple
+
+    @classmethod
+    def of(cls, recents_profile="all", recents_limit=20, recents_exclude=None, cron_limit=50, messaging_limit=100,
+           messaging_exclude=None, messaging_sources=None) -> _SidebarAsk:
+        def raw(value):  # the sidebar keeps inner spacing, unlike the list routes
+            return tuple(s for s in (value or "").split(",") if s.strip())
+        caps = {k: min(max(v, 1), 500) for k, v in zip(_SLICES, (recents_limit, cron_limit, messaging_limit))}
+        return cls((recents_profile or "all").strip() or "all", caps, raw(recents_exclude), raw(messaging_exclude),
+                   tuple(codec.csv(messaging_sources)))
+
+    def filters(self, home) -> dict[str, dict]:
+        subagents, exclude = subagent_listing_scope(home, exclude_sources=list(self.recents_exclude) or None)
+        return {
+            "recents": dict(exclude_sources=exclude or None, include_subagents=subagents, min_message_count=1),
+            "cron": dict(source="cron", min_message_count=1),
+            "messaging": dict(sources=list(self.messaging_sources) or None,
+                              exclude_sources=list(self.messaging_exclude) or None, min_message_count=1),
+        }
+
+    def scope(self, part: str = "") -> str:
+        named = {"recents": self.recents_exclude, "cron": (),
+                 "messaging": (self.messaging_exclude, self.messaging_sources)}
+        return codec.digest(["sidebar", self.profile, part, named[part] if part else named])
+
+    def targets(self):
+        return [(n, h) for n, h in _routes()._profile_targets("GET /api/profiles/sessions/sidebar")
+                if self.profile in ("all", n)]
+
+
+def _usage(store, filters: dict) -> dict:
+    usage = store.usage.usage_totals()
+    return {"tokens": usage.tokens, "cost_usd": usage.cost_usd, "sessions": _session_count(store, **filters)}
+
+
+def _sidebar_first(store, ask: _SidebarAsk, home) -> dict:
+    filters = ask.filters(home)
+    seen = _mark(store, filters["recents"]["include_subagents"])
+    reads = {k: _read(store, codec.listing_query(**filters[k]), ask.caps[k], _Place(), first=True,
+                      count=False, full=False) for k in _SLICES}
+    messaging = reads["messaging"]
+    shown = len(messaging.rows) + len(messaging.pins)
+    return {"seen": seen, "reads": reads, "usage": _usage(store, filters["recents"]),
+            "messaging_total": shown if shown < ask.caps["messaging"] else _session_count(store, **filters["messaging"])}
+
+
+def _sidebar_cached(ask: _SidebarAsk, name, home, db_path, errors):
+    r = _routes()
+    subagents = subagent_listing_scope(home, exclude_sources=list(ask.recents_exclude) or None)[0]
+    key = (str(db_path), r._sidebar_db_fingerprint(db_path), "cursor", ask.scope(), *ask.caps.values(), subagents)
+    found = r._sidebar_profile_cache_get(key)
+    if found is None:
+        found = r._read_profile_db(name, home, errors, lambda store: _sidebar_first(store, ask, home))
+        if found is not None:
+            r._sidebar_profile_cache_put(key, found)
+            found = copy.deepcopy(found)
+    return found
+
+
+def _sidebar_page(**kwargs) -> dict[str, Any]:
+    r = _routes()
+    ask = _SidebarAsk.of(**kwargs)
+    targets, errors, now = ask.targets(), [], time.time()
+    found: dict[str, dict] = {}
+    seen: dict[str, Optional[_Seen]] = {}
+    for name, home in targets:
+        db_path = r._profile_state_db(home)
+        if db_path is None:
+            r._no_store_file(name, errors)
+            seen[name] = _Seen(None, unread=True)
+            continue
+        if not db_path.exists():
+            continue
+        got = _sidebar_cached(ask, name, home, db_path, errors)
+        seen[name] = _Seen(None, unread=True) if got is None else got["seen"]
+        if got is not None:
+            found[name] = got
+    storage = r._corrupt_profile_stores(targets)
+    retryable = r._retryable_profile_errors(errors, targets)
+    failed = {e["profile"] for e in retryable if e.get("profile")}
+    contributed = any(read.rows or read.pins for got in found.values() for read in got["reads"].values())
+    live = [n for n, _ in targets if n not in storage]
+    if (ask.profile != "all" and ask.profile in failed and not contributed) or (
+            ask.profile == "all" and live and not contributed and all(n in failed for n in live)):
+        return {"recents": r._failed_load_slice(retryable, profiles_truncated={}, profiles_usage={}),
+                "cron": r._failed_load_slice(retryable), "messaging": r._failed_load_slice(retryable, total=0),
+                "errors": errors, "storage": storage}
+    body: dict[str, Any] = {}
+    for part in _SLICES:
+        places = {n: _Place() for n in seen}
+        reads = {n: got["reads"][part] for n, got in found.items()}
+        for n, read in reads.items():
+            r._tag_rows([row for _, row in (*read.rows, *read.pins)], n, now)
+        rows, pins, shared = _merge(reads, places, ask.caps[part])
+        body[part] = {"sessions": _strip_session_list_rows(rows + pins),
+                      "next_cursor": _next(ask.scope(part), shared, places, bool(rows), set(seen) - set(found), part)}
+        if part == "recents":
+            body[part]["profiles_truncated"] = {n: not places[n].done for n in found}
+            body[part]["profiles_usage"] = {n: got["usage"] for n, got in found.items()}
+    totals = {n: got["messaging_total"] for n, got in found.items()}
+    body["messaging"].update(total=sum(totals.values()), profile_totals=totals)
+    body.update(errors=errors, storage=storage, changes_token=_issued(ask.scope(), seen, targets))
+    stamped = r._profiles_failed(retryable)
+    if stamped:
+        body["profiles_failed"] = stamped
+        for part in _SLICES:
+            body[part].update(profiles_failed=stamped, errors=[dict(e) for e in retryable])
+    return body
+
+
+def _sidebar_walk(ask: _SidebarAsk, token: str) -> _Walk:
+    walk = codec.decode("cn", token, _walk_in, "before_cursor")
+    if walk.part not in _SLICES or walk.scope != ask.scope(walk.part):
+        raise codec.other_list()
+    return walk
+
+
+def _sidebar_next(**kwargs) -> dict[str, Any]:
+    token = kwargs.pop("before_cursor")
+    r = _routes()
+    ask = _SidebarAsk.of(**kwargs)
+    walk = _sidebar_walk(ask, token)
+    part, cap = walk.part, ask.caps[walk.part]
+    targets, errors, now = ask.targets(), [], time.time()
+    places: dict[str, _Place] = {}
+    reads: dict[str, _Read] = {}
+    for name, home in targets:
+        places[name] = _start(walk, name, False)
+        if places[name].done:
+            continue
+        got = r._read_profile_db(name, home, errors, lambda store, n=name, h=home: _read(
+            store, codec.listing_query(**ask.filters(h)[part]), cap, places[n], first=False, count=False, full=False))
+        if got is not None:
+            r._tag_rows([row for _, row in (*got.rows, *got.pins)], name, now)
+            reads[name] = got
+        elif not any(e["profile"] == name for e in errors):
+            del places[name]
+    rows, pins, shared = _merge(reads, places, cap)
+    body: dict[str, Any] = {k: {"sessions": [], "next_cursor": None} for k in _SLICES}
+    body[part] = {"sessions": _strip_session_list_rows(rows + pins),
+                  "next_cursor": _next(walk.scope, shared or walk.shared, places, bool(rows),
+                                       {e["profile"] for e in errors}, part)}
+    if part == "recents":
+        body[part]["profiles_truncated"] = {n: not p.done for n, p in places.items()}
+    return {**body, "errors": errors, "storage": r._corrupt_profile_stores(targets)}
+
+
+def _fresh_totals(store, ask: _SidebarAsk, home) -> tuple[dict, int]:
+    """A changed profile's totals, counted once per state of its store however many clients catch up."""
+    r = _routes()
+    db_path = r._profile_state_db(home)
+    key = (str(db_path), r._sidebar_db_fingerprint(db_path), "totals", ask.scope())
+    found = r._sidebar_profile_cache_get(key)
+    if found is None:
+        filters = ask.filters(home)
+        found = (_usage(store, filters["recents"]), _session_count(store, **filters["messaging"]))
+        r._sidebar_profile_cache_put(key, found)
+    return found
+
+
+def _sidebar_changes(ask: _SidebarAsk, since, limit: int) -> dict[str, Any]:
+    r = _routes()
+    scope, seen = since
+    targets = ask.targets()
+    deltas = {k: _Delta() for k in _SLICES}
+    usage: dict[str, dict] = {}
+    totals: dict[str, int] = {}
+
+    def queries(home):
+        filters = ask.filters(home)
+        return [codec.listing_query(**filters[k]) for k in _SLICES], filters["recents"]["include_subagents"]
+
+    homes = dict(targets)
+
+    def take(name, store, found, _wanted):
+        for part, changes in zip(_SLICES, found):
+            deltas[part].add(name, changes)
+        if any(c.entries or c.removed for c in found):
+            usage[name], totals[name] = _fresh_totals(store, ask, homes[name])
+
+    followed = _follow(targets, seen, limit, queries, take) if scope == ask.scope() else None
+    now = time.time()
+    if followed is None:
+        return {**{k: _Delta().body(now) for k in _SLICES}, "next_token": None, "has_more": False, "reset": True,
+                "errors": [], "storage": {}}
+    after, more, errors = followed
+    body: dict[str, Any] = {k: deltas[k].body(now) for k in _SLICES}
+    if usage:
+        body["recents"]["profiles_usage"] = usage
+        body["messaging"].update(total=sum(totals.values()), profile_totals=totals)
+    return {**body, "next_token": _token_out(scope, after), "has_more": more, "reset": False, "errors": errors,
+            "storage": r._corrupt_profile_stores(targets)}
+
+
+def _sidebar_changes_by(since, limit, **kwargs):
+    return _sidebar_changes(_SidebarAsk.of(**kwargs), _token_in(since), limit)
+
+
+def sidebar_sessions(request, *, cursor_paging: bool, before_cursor: Optional[str], since: Optional[str],
+                     changes_limit: int, **kwargs):
+    """``/api/profiles/sessions/sidebar`` with one of the cursor parameters."""
+    ask = _SidebarAsk.of(**kwargs)
+    fingerprint = _routes()._sidebar_sessions_fingerprint
+    if since is not None:
+        if cursor_paging or before_cursor is not None:
+            raise HTTPException(status_code=400, detail="since cannot be combined with cursor paging")
+        _token_in(since)
+        return _through_cache("changes", request, _sidebar_changes_by, fingerprint, since=since,
+                              limit=changes_limit, **kwargs)
+    if before_cursor is not None:
+        _sidebar_walk(ask, before_cursor)
+        return _through_cache("next", request, _sidebar_next, fingerprint, before_cursor=before_cursor, **kwargs)
+    return _through_cache("first", request, _sidebar_page, fingerprint, **kwargs)

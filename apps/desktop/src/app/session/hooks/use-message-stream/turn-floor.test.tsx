@@ -58,4 +58,33 @@ describe('a turn drawn above a waiting send without a prompt of its own', () => 
 
     expect(h.state().messages.map(message => chatMessageText(message))).toEqual(['Earlier', 'Steer', 'Answer', 'Mine'])
   })
+
+  it('keeps none of the messages before it beside the transcript', () => {
+    const states = new Map<string, ClientSessionState>([
+      [
+        SID,
+        {
+          ...createClientSessionState(),
+          storedSessionId: 'stored',
+          messages: [...stored, mine],
+          awaitingResponse: true,
+          busy: true
+        }
+      ]
+    ])
+
+    noteSentSubmission('mine')
+    const h = renderMessageStream(SID, { states })
+
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: { turn_id: 't2', user_submission_id: 'peer', user_prompt_deferred: true }
+    } as GatewayEvent)
+
+    const { messages, ...kept } = h.state()
+
+    expect(messages).toHaveLength(4)
+    expect(JSON.stringify(kept)).not.toContain('Earlier')
+  })
 })

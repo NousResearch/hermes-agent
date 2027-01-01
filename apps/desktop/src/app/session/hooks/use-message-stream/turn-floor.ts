@@ -1,4 +1,4 @@
-import type { ClientSessionState } from '@/app/types'
+import type { ClientSessionState, TurnFloor } from '@/app/types'
 import { type ChatMessage, heldSubmissionIds, isLocalSystemNotice } from '@/lib/chat-messages'
 
 import { transcriptRowIds } from '../use-session-actions/pending-turn-identity'
@@ -19,29 +19,28 @@ function identities(message: ChatMessage): string[] {
   ]
 }
 
-function locate(messages: readonly ChatMessage[], row: ChatMessage): number {
-  const exact = messages.findIndex(message => message.id === row.id)
+const unstored = (message: ChatMessage) => !isLocalSystemNotice(message) && !storedRows(message).length
 
-  if (exact >= 0) {
+function locate(messages: readonly ChatMessage[], { id, known }: TurnFloor): number {
+  const exact = id === undefined ? -1 : messages.findIndex(message => message.id === id)
+
+  if (exact >= 0 || !known.length) {
     return exact
   }
 
-  const known = new Set(identities(row))
-
-  return known.size ? messages.findLastIndex(message => identities(message).some(key => known.has(key))) : -1
+  return messages.findLastIndex(message => identities(message).some(key => known.includes(key)))
 }
 
 /** Where the turn begins. Once a re-read leaves the last row before it unrecognisable, only the unstored
  *  rows at the end surely belong to this turn. */
-function startAfter(messages: readonly ChatMessage[], before: readonly ChatMessage[]): number {
-  const last = before.findLast(message => !isLocalSystemNotice(message))
-  const at = last ? locate(messages, last) : -1
+function startAfter(messages: readonly ChatMessage[], floor: TurnFloor): number {
+  const at = locate(messages, floor)
 
   if (at >= 0) {
     return at + 1
   }
 
-  const earlier = new Set(before.filter(message => !isLocalSystemNotice(message)).map(message => message.id))
+  const earlier = new Set(floor.earlier)
   let start = messages.length
 
   while (start > 0 && !storedRows(messages[start - 1]).length && !earlier.has(messages[start - 1].id)) {
@@ -56,29 +55,40 @@ export function turnFloorOf(
   started: readonly ChatMessage[],
   submissionId: string,
   matched: boolean
-): null | readonly ChatMessage[] {
+): null | TurnFloor {
   const promptless = started.length === state.messages.length && !(submissionId && matched)
 
-  return state.waitingSendIds?.length && promptless ? started : null
+  if (!state.waitingSendIds?.length || !promptless) {
+    return null
+  }
+
+  // Identities only: a cold chat releases its transcript but keeps the rest of its state.
+  const last = started.findLast(message => !isLocalSystemNotice(message))
+
+  return {
+    earlier: started.filter(unstored).map(message => message.id),
+    id: last?.id,
+    known: last ? identities(last) : []
+  }
 }
 
 /** The last row before a turn that started above waiting sends with no prompt of its own, else -1. */
-export function turnFloor({ messages, rowsBeforeTurn }: ClientSessionState): number {
-  return rowsBeforeTurn ? startAfter(messages, rowsBeforeTurn) - 1 : -1
+export function turnFloor({ messages, turnFloorMark }: ClientSessionState): number {
+  return turnFloorMark ? startAfter(messages, turnFloorMark) - 1 : -1
 }
 
 export function withinTurn(state: ClientSessionState, update: (messages: ChatMessage[]) => ChatMessage[]) {
-  if (!state.rowsBeforeTurn) {
+  if (!state.turnFloorMark) {
     return update(state.messages)
   }
 
-  const from = startAfter(state.messages, state.rowsBeforeTurn)
+  const from = startAfter(state.messages, state.turnFloorMark)
 
   return [...state.messages.slice(0, from), ...update(state.messages.slice(from))]
 }
 
 export function refusedTurn(state: ClientSessionState, refuse: (messages: ChatMessage[]) => ChatMessage[]) {
-  return state.rowsBeforeTurn
+  return state.turnFloorMark
     ? withinTurn(state, turn => refuse(turn).filter(row => row.role !== 'assistant'))
     : refuse(state.messages)
 }

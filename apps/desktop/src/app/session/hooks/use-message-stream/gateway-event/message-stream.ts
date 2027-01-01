@@ -515,7 +515,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
       // a prompt is on screen (`hasMissingReceiptUserRow` alone would skip it).
       deferredBatchPrompt: payload?.user_prompt_deferred === true && payload?.user_prompt_batch === true,
       turnAnchorId: messages.at(-1)?.id ?? null,
-      rowsBeforeTurn: turnFloorOf(state, messages, submissionId, alreadyHasPrompt),
+      turnFloorMark: turnFloorOf(state, messages, submissionId, alreadyHasPrompt),
       turnAnchorAdmissionId: admissionId,
       failedTurnMessageId: null,
       busy: true,

@@ -50,7 +50,6 @@ from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
 from tools.context import clear_current_thread_interrupt, hard_stop_pending
 from tools.registry import tool_error
 from tools.results import policy_stop_fields
-from hermes_platform.resolver.windows_system import system_tool
 
 logger = logging.getLogger(__name__)
 
@@ -355,9 +354,9 @@ def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dic
     """Build a multimodal tool result attaching path for vision models"""
     try:
         from tools.vision_tools import (_EMBED_MAX_DIMENSION,
-                                        _resize_image_for_vision, _should_use_native_vision_fast_path)
+                                        _native_vision_for_this_call, _resize_image_for_vision)
         from tools.vision_tools_history_budget import resolve_embed_target_bytes
-        if not _should_use_native_vision_fast_path():
+        if not _native_vision_for_this_call():
             return None
         # History-reuse cap: this data URL bakes into the tool result and is re-sent every later turn —
         # same policy as the vision_analyze native embed.
@@ -691,7 +690,12 @@ def _kill_cli_process_group(proc) -> None:
     if os.name == "nt":
         from hermes_cli._subprocess_compat import windows_hide_flags
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], executable=system_tool("taskkill"),
+            try:
+                from hermes_platform.resolver.windows_system import system_tool  # health: allow PLC0415 -- a partly updated install may lack it
+                taskkill = system_tool("taskkill")
+            except ImportError:  # partly updated install without the resolver: run it by name
+                taskkill = None
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], executable=taskkill,
                            stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
                            check=False, creationflags=windows_hide_flags())
@@ -1123,6 +1127,22 @@ def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
         env["BH_OWNER"] = hashlib.sha256(conversation.encode()).hexdigest()[:20]
 
 
+def _dispatch_pinned(task_id: Optional[str], session_cache_key: str, bot_desktop_browser: bool, dispatch):
+    """Run ``dispatch`` under a pin for the task AND its session-cache key: a 180 s run outlives the idle
+    timeout, and the supervisor must not be reaped between the CLI finishing and ``_record_driven_tab``.
+    Named sessions records live under their own key (``bu-named-<session>``), which ``owner_task_id`` cannot
+    map to the task, so that key is pinned as well."""
+    pin_keys = tuple(dict.fromkeys((task_id or "default", session_cache_key)))
+    with contextlib.ExitStack() as pin:
+        for pin_key in pin_keys:
+            pin.enter_context(session_lifecycle.pin_session_activity(pin_key))
+        if bot_desktop_browser:
+            # health: allow PLC0415 -- only the Bot Desktop fenced route needs the session module here
+            from browser.session import run_fenced
+            return run_fenced({"features": {"local": True}}, dispatch)
+        return dispatch()
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False, conversation: Optional[str] = None):
     """Run Python code through the browser-use CLI, and return its output. ``conversation`` (default
@@ -1247,11 +1267,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             release_driven_daemon(daemon)
             harness_lease.release(lease)
 
-    if bot_desktop_browser:
-        from browser.session import run_fenced
-        dispatched = run_fenced({"features": {"local": True}}, dispatch)
-    else:
-        dispatched = dispatch()
+    # The command and the driven-tab record live under one pin (task + session-cache key).
+    dispatched = _dispatch_pinned(task_id, session_cache_key, bot_desktop_browser, dispatch)
     _reload_if_republished(env, generation)
     _own_harness_daemon(env)
     if "proc" not in dispatched:

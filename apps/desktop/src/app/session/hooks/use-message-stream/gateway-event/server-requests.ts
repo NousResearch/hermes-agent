@@ -1,6 +1,7 @@
-import type { SetupBeat } from '@hermes/shared'
+import { JSON_RPC_REQUEST_ABANDONED, type SetupBeat } from '@hermes/shared'
 
-import { $apiRequestScope } from '@/api/client'
+import { ambientOwnerConnectionId, getApiRequestConnection } from '@/api/client'
+import { listenPluginRequestScope, pluginRequestScope } from '@/api/plugins'
 import {
   hasLivePreviewSurface,
   requestPopoutPreviewAct,
@@ -15,6 +16,7 @@ import {
 } from '@/app/chat/right-rail/preview-typing-abort'
 import { readActiveTerminal } from '@/app/right-sidebar/terminal/buffer'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
+import { withoutPaneOverlays } from '@/components/pane-shell'
 import { abortPluginRequest, runPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { restorePendingClarifyToolCall } from '@/lib/chat-messages'
@@ -806,7 +808,7 @@ const themeApply: Handler = ({ isActiveSession, request }) => {
   answerValue(
     request,
     isActiveSession
-      ? applyAppearance(appearanceValues(request))
+      ? withoutPaneOverlays(() => applyAppearance(appearanceValues(request)))
       : { error: 'set_theme only changes the app while the user is looking at this chat.', success: false }
   )
 }
@@ -881,12 +883,21 @@ const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
   }
 
   // windowHostsSession's rule (the primary view or an open session tile), and only for a chat of the
-  // (connection, profile) this window's REST calls go to ($apiRequestScope, which follows the active
-  // gateway): the handler's `ctx.rest` talks to that one, so a background profile's chat with a same-id
-  // tile must never act on the foreground profile's data.
+  // (connection, profile) the plugin's `ctx.rest` goes to now (the agent of the chat in front): the
+  // handler talks to that one, so another agent's chat must never act on its data.
+  // A request or scope without a machine is the primary's, which has a name only when it is this device.
+  const machine = (id?: null | string) => id || (getApiRequestConnection() ? '' : (ambientOwnerConnectionId() ?? ''))
+  // Both come from the socket the request arrived on, never from the chat's id: another machine or agent
+  // can hold a chat with the same one (moved, imported, cloned).
   const profile = normalizeProfileKey(request.profile)
-  const owner = `${request.connectionId ?? ''}|${profile}`
-  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  const owner = `${machine(request.connectionId)}|${profile}`
+
+  const restOwner = () => {
+    const scope = pluginRequestScope()
+
+    return `${machine(scope.connectionId)}|${normalizeProfileKey(scope.profile)}`
+  }
+
   const inWindowScope = owner === restOwner()
 
   const windowShowsSession =
@@ -896,25 +907,32 @@ const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
         .get()
         .some(tile => tile.runtimeId === sessionId && normalizeProfileKey(tile.ownerProfile ?? profile) === profile))
 
-  const outcome = runPluginRequest(pluginId, name, request.id, {
-    payload: p.payload ?? null,
-    sessionId,
-    windowServesProfile: inWindowScope,
-    windowShowsSession
-  })
+  // Bringing another agent's chat to the front, or switching profile or gateway, while the handler works
+  // ends the request here: a handler may ignore the abort, and what it reads from then on is the new
+  // agent's. Not a decline, which would run it again in the next window.
+  let abandoned = false
 
-  // The scope is checked once, here: a window that switches profile or gateway while the handler
-  // works aborts it, so a late `ctx.rest` write never lands on the newly selected owner.
   const stopWatchingOwner = inWindowScope
-    ? $apiRequestScope.listen(scope => {
-        if (restOwner(scope) !== owner) {
+    ? listenPluginRequestScope(() => {
+        if (!abandoned && restOwner() !== owner) {
+          abandoned = true
           abortPluginRequest(request.id)
+          request.fail(JSON_RPC_REQUEST_ABANDONED, 'This window moved to another agent before the plugin answered.')
         }
       })
     : () => {}
 
-  void outcome.then(outcome => {
+  void runPluginRequest(pluginId, name, request.id, {
+    payload: p.payload ?? null,
+    sessionId,
+    windowServesProfile: inWindowScope,
+    windowShowsSession
+  }).then(outcome => {
     stopWatchingOwner()
+
+    if (abandoned) {
+      return
+    }
 
     if (outcome.kind === 'decline') {
       declineNotShown(request)

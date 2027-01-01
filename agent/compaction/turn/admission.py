@@ -280,7 +280,7 @@ def session_stamp(agent: Any) -> tuple[Any, int]:
     """The session *and* the session-state reset that turn bookkeeping is recorded in. The id alone is not
     enough: switching to another chat and back (``/resume``) returns to the same id, but every switch goes
     through ``reset_session_state``, which advances the epoch."""
-    return agent.session_id, int(vars(agent).get("_session_reset_epoch", 0) or 0)
+    return vars(agent).get("session_id"), int(vars(agent).get("_session_reset_epoch", 0) or 0)
 
 
 def compaction_config(agent: Any) -> CompactionConfig:

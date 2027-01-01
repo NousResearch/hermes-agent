@@ -4,6 +4,10 @@ import type { TranslationOverrides } from './define-locale'
 export const arAssistant = {
   assistant: {
     mcpSetup: {
+      signInGatewayOld: 'إصدار Hermes على الجهاز الآخر قديم جدًا لإكمال تسجيل الدخول من هنا. حدّثه ثم حاول مرة أخرى.',
+      signInNoAddress: 'لا يملك الجهاز الذي يشغّل Hermes عنوان ويب عامًا، لذا لا يمكن لصفحة تسجيل الدخول العودة إلى هذا المتصفح. اضبط webapp.public_url هناك، أو سجّل الدخول من Hermes Desktop.',
+      signInDeclined: 'رُفض تسجيل الدخول في المتصفح.',
+      signInTimedOut: 'لم يكتمل تسجيل الدخول في الوقت المحدد.',
       launchCommand: target => `يشغّل: ${target}`,
       launchRemote: target => `يتصل بـ: ${target}`,
       updateTitle: 'تحديث خوادم MCP',
@@ -49,6 +53,8 @@ export const arAssistant = {
       loadingResponse: 'جار تحميل الرد...',
       waitingForModel: model => `بانتظار ${model}`,
       waitingForResponse: 'بانتظار الرد',
+      waitingForNetwork: host =>
+        `بانتظار الشبكة: تعذّر الوصول إلى ${host}. سيتابع Hermes تلقائيًا عند عودتها. اضغط «إيقاف» للإنهاء.`,
       waitingSlowModel: model => `بانتظار ${model} · يستغرق وقتاً أطول من المعتاد`,
       waitingSlowResponse: 'يستغرق وقتاً أطول من المعتاد',
       stillThinking: 'ما زال يفكّر',
@@ -90,6 +96,11 @@ export const arAssistant = {
         streaming: 'خطأ في اتصال البث'
       },
       errorCodes: {
+        compression_deferred: {
+          title: 'يجب تلخيص هذه المحادثة أولًا',
+          body: 'يختصر Hermes المحادثة الطويلة قبل أن يتمكن من الرد. لم يُفقد شيء. أرسل رسالتك مجددًا بعد قليل.',
+          bodyNoRetry: 'ربما نُفّذت بعض الأدوات بالفعل. تحقّق من النتائج قبل المتابعة.'
+        },
         auth: {
           title: provider => `رفض ${provider} مفتاح API الخاص بك`,
           body: () => 'المفتاح المحفوظ غير صالح أو أُلغي. حدّثه، ثم أرسل رسالتك مجددًا.'
@@ -246,6 +257,14 @@ export const arAssistant = {
           title: 'تغيّر مفتاح API لهذه المحادثة',
           body: 'بدأت هذه المحادثة بمفتاح API تم تغييره أو حذفه منذ ذلك الحين، لذا لم تُرسل رسالتك. المحادثة المفتوحة لا تنتقل أبدًا إلى مفتاح مختلف من تلقاء نفسها. استخدم «بدء جلسة جديدة» لاستخدام مفتاحك الحالي.'
         },
+        local_model_not_found: {
+          title: (_provider, model) => `لم يُعثر على ${model || 'هذا النموذج المحلي'} على هذا الكمبيوتر`,
+          body: 'ربما حُذف أو كُتب اسمه خطأ. لم تُرسل رسالتك إلى أي نموذج. اختر نموذجًا آخر.'
+        },
+        local_pick_pending: {
+          title: 'لم يكتمل التبديل إلى النموذج المحلي',
+          body: 'لم تُرسل رسالتك إلى أي نموذج. أعد المحاولة لإكمال التبديل وأكّده إن طُلب منك ذلك، أو اختر نموذجًا آخر.'
+        },
         local_runtime_unavailable: {
           title: 'تعذّر الوصول إلى خادم النماذج المحلي',
           body: 'خادم النماذج المحلي لا يعمل بعد: ربما لا يزال قيد التشغيل. أعد المحاولة بعد لحظة، أو انتقل إلى نموذج آخر.',
@@ -346,6 +365,8 @@ export const arAssistant = {
       sendFailed: 'فشل الإرسال',
       alreadyAnswered: 'سبق الرد على هذا الطلب. لم يتم تأكيد اختيارك.',
       permanentUnconfirmed: 'سبق الرد على هذا الطلب. لم يتم تأكيد منح الوصول الدائم.',
+      timedOutSystemLine:
+        'انتهت مهلة الموافقة — لم يُنفَّذ الأمر. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
       run: 'تشغيل',
       command: 'الأمر',
       moreOptions: 'خيارات إضافية',
@@ -377,6 +398,21 @@ export const arAssistant = {
         alwaysTitle: 'السماح دائمًا بهذا الموقع؟',
         alwaysDescription:
           'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
+      },
+      spoken: {
+        asksCommand: who => `${who} يطلب تشغيل أمر`,
+        asksAccess: who => `${who} يطلب الوصول إلى مجلد`,
+        asksNetwork: who => `${who} يطلب الوصول إلى موقع`,
+        position: (index, total) => `${index} من ${total}`,
+        needed: card => `الموافقة مطلوبة: ${card}`,
+        runLasts: run => `«${run}» يسمح بذلك هذه المرة فقط.`,
+        allowLasts: (allow, until) => `«${allow}»: ${until}.`,
+        approvedOnce: target => `تمت الموافقة مرة واحدة: ${target}`,
+        allowed: target => `تم السماح: ${target}`,
+        allowedSession: target => `تم السماح لهذه الجلسة: ${target}`,
+        alwaysAllowed: target => `مسموح دائمًا: ${target}`,
+        rejected: target => `تم الرفض: ${target}`,
+        denied: target => `تم الرفض: ${target}`
       },
       device: {
         badge: 'حاسوبك',
@@ -555,7 +591,8 @@ export const arAssistant = {
         session_search: { done: 'تم البحث في المحادثات السابقة', pending: 'جارٍ البحث في المحادثات السابقة' },
         skill_manage: { done: 'تم تحديث مهارة', pending: 'جارٍ تحديث مهارة' },
         skill_view: { done: 'تم تحميل مهارة', pending: 'جارٍ تحميل مهارة' },
-        skills_list: { done: 'تم التحقق من المهارات', pending: 'جارٍ التحقق من المهارات' }
+        skills_list: { done: 'تم التحقق من المهارات', pending: 'جارٍ التحقق من المهارات' },
+        text_to_speech: { done: 'تم إنشاء الصوت', pending: 'جارٍ إنشاء الصوت' }
       },
       actions: {
         read: 'قراءة',
@@ -657,6 +694,7 @@ export const arAssistant = {
         },
         image_generate: {
           done: 'تم إنشاء الصورة',
+          failed: 'تعذّر إنشاء الصورة',
           pending: 'جار إنشاء الصورة',
           pendingAction: 'جار الإنشاء'
         },

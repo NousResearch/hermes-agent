@@ -120,6 +120,11 @@ def run_tier1_scan(skill_dir: Path, timeout: int = SCAN_TIMEOUT_SECONDS) -> Tier
         return _parse_report(parsed) if isinstance(parsed, dict) else unavailable("unexpected report shape")
 
 
+def _visible(text: str) -> str:
+    """*text* with control characters and newlines spelled out: it quotes the scanned skill."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
+
+
 def format_tier1_report(report: Tier1Report, limit: int = 10) -> str:
     """Plain-text advisory summary for console display ("" when unavailable)."""
     if not report.available:
@@ -132,10 +137,11 @@ def format_tier1_report(report: Tier1Report, limit: int = 10) -> str:
         lines.append(f"SkillEvaluator Tier 1 (advisory): {len(report.findings)} finding(s) — informational, "
                      "verify before relying on this skill.")
         shown = report.secrets_findings + report.advisory_findings
-        lines.extend(f"  [{'SECRETS' if f.is_secrets_class else f.severity.upper()}] {f.location()} — {f.message}"
+        lines.extend(f"  [{'SECRETS' if f.is_secrets_class else _visible(f.severity.upper())}] "
+                     f"{_visible(f.location())} — {_visible(f.message)}"
                      for f in shown[:limit])
         if len(shown) > limit:
             lines.append(f"  … and {len(shown) - limit} more")
     if report.incomplete_checks:
-        lines.append(f"  (not run: {', '.join(report.incomplete_checks)} — no opinion from these checks)")
+        lines.append(f"  (not run: {_visible(', '.join(report.incomplete_checks))} — no opinion from these checks)")
     return "\n".join(lines)

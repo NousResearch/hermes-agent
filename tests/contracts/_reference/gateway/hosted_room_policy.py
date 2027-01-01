@@ -221,11 +221,11 @@ def _ensure_cursor_and_transcript(tables: HostedTables, room_id: str) -> int:
 
 
 def _published_task_events(tables: HostedTables, *, room_id: str, task_id: str | None) -> list[dict[str, Any]]:
-    """The task's ``dmessage:`` and ``dterminal:`` receipts, which must name the task."""
+    """The task's ``dassign:``, ``dmessage:`` and ``dterminal:`` receipts, which must name the task."""
     if not task_id:
         return []
     digest = task_id.removeprefix("dtask:")
-    names = {f"dmessage:{digest}", f"dterminal:{digest}"}
+    names = {f"dassign:{digest}", f"dmessage:{digest}", f"dterminal:{digest}"}
     events = [event_from_row(row) for row in room_events(tables, room_id) if row["event_id"] in names]
     if any(event["payload"].get("task_id") != task_id for event in events):
         raise PolicyProjectionError("published task receipt identity changed")

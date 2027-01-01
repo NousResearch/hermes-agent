@@ -5,6 +5,8 @@ export const ruApproval: Partial<ApprovalCopy> = {
   sendFailed: 'Не удалось отправить ответ на подтверждение',
   alreadyAnswered: 'На этот запрос уже ответили. Ваш выбор не подтверждён.',
   permanentUnconfirmed: 'На этот запрос уже ответили. Постоянный доступ не подтверждён.',
+  timedOutSystemLine:
+    'Время на подтверждение истекло — команда не выполнена. Попросите Hermes попробовать снова или увеличьте лимит в Настройки → Безопасность → Время на подтверждение.',
   run: 'Выполнить',
   command: 'Команда',
   moreOptions: 'Больше опций подтверждения',
@@ -37,6 +39,21 @@ export const ruApproval: Partial<ApprovalCopy> = {
     alwaysTitle: 'Всегда разрешать этот сайт?',
     alwaysDescription:
       'Сайт добавляется в разрешённые сайты этого профиля. Hermes больше не спросит о нём ни в одном чате.'
+  },
+  spoken: {
+    asksCommand: who => `${who} просит выполнить команду`,
+    asksAccess: who => `${who} просит доступ к папке`,
+    asksNetwork: who => `${who} просит доступ к сайту`,
+    position: (index, total) => `${index} из ${total}`,
+    needed: card => `Требуется подтверждение: ${card}`,
+    runLasts: run => `«${run}» разрешает только в этот раз.`,
+    allowLasts: (allow, until) => `«${allow}»: ${until}.`,
+    approvedOnce: target => `Разрешено один раз: ${target}`,
+    allowed: target => `Разрешено: ${target}`,
+    allowedSession: target => `Разрешено для этой сессии: ${target}`,
+    alwaysAllowed: target => `Разрешено всегда: ${target}`,
+    rejected: target => `Отклонено: ${target}`,
+    denied: target => `Запрещено: ${target}`
   },
   device: {
     badge: 'Ваш компьютер',

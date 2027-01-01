@@ -25,6 +25,7 @@ from agent.auxiliary_client import call_llm
 from agent.compaction.context_compressor import LEGACY_SUMMARY_PREFIX
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from hermes_constants import get_hermes_home
+from session_rules.reference_labels import label_without_leading_references
 from session_rules.turns import flatten_message_text
 
 logger = logging.getLogger(__name__)
@@ -391,13 +392,27 @@ def is_titleable_user_message(user_message: str, title_preview: str | None = Non
                  or (isinstance(title_preview, str) and is_titleable_user_message(title_preview))))
 
 
+# A line that is only a code-fence delimiter (```json) or only images: it says nothing about the topic.
+# Same rule as ``apps/desktop/src/lib/draft-title.ts``.
+_IMAGE = r"!\[[^\]]*\]\(\S*\)"
+_MARKUP_LINE_RE = re.compile(rf"(?:`{{3,}}|~{{3,}})\s*[^\s`]*|{_IMAGE}(?:\s+{_IMAGE})*")
+
+
+def _opening_line(text: str) -> str:
+    """First line that is more than markup, so a pasted code block or picture does not name the chat after
+    its delimiter (every such chat then collided on ```` ```json ````, up to "#10"). Only markup: the first line."""
+    lines = (line.strip() for line in text.splitlines())
+    return next((line for line in lines if line and not _MARKUP_LINE_RE.fullmatch(line)), "") or _first_line(text)
+
+
 def derive_title(user_message: str, title_preview: str | None = None) -> Optional[str]:
     """Instant title: first meaningful line trimmed to a word boundary. No model, never fails."""
     # Attachment-only opener, no paste preview: a file drop has no topic —
     # refuse rather than name the session after the truncated path (#92068).
     if _attachment_only_opener(user_message) and not is_titleable_user_message(user_message, title_preview):
         return None
-    line = " ".join(_first_line(build_title_input(user_message, title_preview)).split())
+    opening = label_without_leading_references(build_title_input(user_message, title_preview))
+    line = " ".join(_opening_line(opening).split())
     if len(line) > MAX_DERIVED_TITLE_CHARS:
         cut = line[:MAX_DERIVED_TITLE_CHARS]
         space = cut.rfind(" ")

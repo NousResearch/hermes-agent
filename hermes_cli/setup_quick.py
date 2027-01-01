@@ -28,11 +28,12 @@ def _blank_slate_done(config: dict, hermes_home, tools_line: str, *extra: str, i
 def _reload_config_into(config: dict, *, dict_only: bool = False) -> None:
     """Re-sync the in-memory config dict from disk after a sub-flow that saved via its own
     load/save cycle, so a later save_config(config) can't clobber it."""
+    from hermes_cli.config_version_stamp import working_config
     from hermes_cli.setup import load_config
     refreshed = load_config()
     if not dict_only or isinstance(refreshed, dict):
         config.clear()
-        config.update(refreshed)
+        config.update(working_config(refreshed))
 
 
 def _run_nous_flow(config: dict, *, context: str, cancel_exc: tuple, cancel_lines: tuple, print_error) -> bool:
@@ -511,6 +512,8 @@ def _run_quick_setup(config: dict, hermes_home):
         _info(None, f"Adding {len(missing_config)} new config option(s) with defaults...")
         for field in missing_config:
             print_success(f"  Added {field['key']} = {field['default']}")
+        from hermes_cli.config_version_stamp import shown_config
+        shown_config(config)  # this stamp skips v67
         config["_config_version"] = latest_ver
         save_config(config)
     _print_setup_summary(config, hermes_home)

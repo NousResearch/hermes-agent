@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Komutlar onaylandı (desen kalıcı olarak onaylandı) ({count} komut). Ajan devam ediyor..."
   background:
     usage: "Kullanım: /bg <prompt>\nÖrnek: /bg Bugünün öne çıkan HN haberlerini özetle\n\nİstemi ayrı bir oturumda çalıştırır. Sohbete devam edebilirsin — sonuç tamamlandığında burada görünecek."
+    voice_prompt: "🎙️ sesli mesaj"
     started: "🔄 Arka plan görevi başlatıldı: \"{preview}\"\nGörev kimliği: {task_id}\nSohbete devam edebilirsin — sonuçlar tamamlandığında burada görünecek."
     task_finished: "✅ Arka plan görevi tamamlandı"
     task_failed: "❌ Arka plan görevi başarısız oldu"
@@ -806,6 +807,7 @@ gateway:
     stopped_before_finishing: "⚠️ Bitiremeden durmak zorunda kaldım{reason}. Yeniden denemek için /retry, konuşma çok uzadıysa /compress kullanın."
     no_response: "⚠️ İşleme tamamlandı ancak yanıt üretilmedi. Bu geçici bir hata olabilir — mesajınızı yeniden göndermeyi deneyin."
     previous_turn_cleanup: "⚠️ Mesajınız işlenmedi (önceki turun temizliği hâlâ sürüyordu). Lütfen yeniden gönderin."
+    public_run_failed: "⚠️ Bu otomatik çalıştırma tamamlanamadan başarısız oldu. Bu botu çalıştıran kişi nedenini ağ geçidi günlüğünde bulabilir."
     unexpected_silence: "⚠️ Model, yanıt gerektiren bir mesaja yalnızca sessizlik işareti döndürdü. Yeniden deneyin veya farklı ifade edin."
     empty_response_model_label: "Model"
     empty_response_final: "{model} bu kez, yeniden denemelere rağmen nihai bir yanıt üretmedi. Tekrar denemek için `continue` gönderin veya /model ile model değiştirin."
@@ -820,6 +822,7 @@ gateway:
     history_unavailable: "⚠️ Bu oturumun geçmişi geçici olarak kullanılamıyor; bu nedenle mesaj işlenmedi. Operatörden state.db dosyasını incelemesini isteyin, düzeldikten sonra yeniden gönderin. /reset komutunu yalnızca bilinçli olarak yeni bir konuşma başlatmak istiyorsanız kullanın."
     no_credentials: "⚠️ Yapay zekâ model servisine bağlanamadım; bu nedenle mesaj işlenmedi. Yeniden giriş yapmak için /login, farklı bir model seçmek için /model kullanın. Sorun sürerse ana makinede `hermes doctor` çalıştırın."
     cron_session_read_only: "⚠️ Bu sohbet zamanlanmış bir göreve ait ve yalnızca o görevi çalıştırıyor, bu yüzden mesajın çalıştırılmadı. Göndermek için yeni bir sohbet başlat."
+    cron_session_continued: "↪️ Bu görevin çıktısını da taşıyarak yeni bir sohbette devam ediyorum — mesajın orada çalışıyor."
     workspace_unavailable: "⚠️ Bu sohbetin çalışma klasörü artık yok ({path}), bu yüzden mesajın çalıştırılmadı. Klasörü yeniden oluştur ya da sohbeti başka bir klasöre taşı (CLI'da `/worktree new`, masaüstü uygulamasında “Move to project”), sonra mesajını yeniden gönder."
     workspace_recreated: "⚠️ Bu sohbetin worktree'si yoktu, bu yüzden Hermes {path} konumunda yenisini oluşturdu. Eskisindeki commit edilmemiş değişiklikler içinde yok."
     launch_credentials_unavailable: "⚠️ Bu sohbet, başlatıldığı API anahtarını artık kullanamıyor{detail}, bu yüzden içinde hiçbir şey çalıştırılamaz. Açık bir sohbet asla kendiliğinden başka bir anahtara geçmez, bu nedenle /retry de aynı şekilde başarısız olur. Mevcut anahtarınla yeni bir sohbet başlatmak için /new kullan."
@@ -866,6 +869,9 @@ gateway:
     compressing_history: "⏳ Sohbet geçmişi hâlâ sıkıştırılıyor. Bu mesaj işlenmedi. Lütfen biraz sonra tekrar gönderin."
     another_turn_running: "⏳ Bu oturumda başka bir tur hâlâ çalışıyor. Transkripti korumak için bu mesaj işlenmedi. Aktif turun bitmesini bekleyin, ardından yeniden gönderin."
     setup_timeout: "⏳ Tur hazırlığı ajan etkinliği olmadan takıldı ve iptal edildi. Lütfen mesajını yeniden gönder."
+    still_starting: "⏳ Hermes hâlâ başlıyor. Mesajınız bekliyor ve mümkün olur olmaz kendiliğinden çalışacak."
+    still_starting_retry: "Hermes hâlâ başlıyor. Birazdan tekrar deneyin."
+    result_late: "⏳ Arka plan sonucu henüz gelmedi. Mesajınız şimdi çalışıyor."
     setup_waiting: "⏳ Bu tur hâlâ başlıyor ({minutes} dk, henüz ajan etkinliği yok). Mesajın sırada. Bunu ve sıradaki her şeyi iptal etmek için /stop kullan."
     behavior_queue_short: "sonraki tur için sıraya alır"
     behavior_queue_long: "Hermes meşgulken mesajlar sonraki tur için sıraya alınır."
@@ -1052,6 +1058,7 @@ gateway:
     none_to_clear: "Temizlenecek alt hedef yok."
     added: "✓ {index}. alt hedef eklendi: {text}"
   loop:
+    paused_chat_too_long: "⏸ Döngü duraklatıldı — bu sohbet, modeli için çok uzun. Daha büyük bağlam penceresi olan bir modele geçin veya /compress komutunu deneyin; ardından devam etmek için /loop resume, bitirmek için /loop stop kullanın."
     unavailable: "Döngüler kullanılamıyor."
     no_session: "Döngüler kullanılamıyor (aktif oturum yok)."
     goal_defers_note: "\nNot: bu oturumu aktif bir /goal yönlendiriyor — döngü uyandırmaları hedef bitene, duraklatılana veya park edilene kadar ertelenir."
@@ -1589,9 +1596,6 @@ platform:
   email:
     image_line: "Görüntü: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent kapatılıyor"
-    standalone_quit: "teslim edildi"
   relay:
     confirm_approve_once: "Bir Kez Onayla"
     confirm_always_approve: "Her Zaman Onayla"
@@ -2195,8 +2199,9 @@ cli:
     approval_view: "Komutun tamamını göster"
     approval_title: "⚠️  Tehlikeli Komut"
     approval_choose_full: "… ({label} seçin)"
-    approval_command_truncated: "… (komut kısaltıldı — tam metin için /logs veya /debug kullanın)"
+    approval_command_truncated: "… (komut kısaltıldı — tam metin yukarıda yazdırıldı)"
     approval_description_truncated: "… (açıklama kısaltıldı)"
+    approval_description_printed_above: "… (açıklama kısaltıldı — tam metin yukarıda yazdırıldı)"
     approval_schedule_truncated: "… (görevin tamamı yukarıda yazdırıldı)"
     approval_title_schedule: "⏰  Bu görev zamanlansın mı?"
     approval_title_schedule_batch: "⏰  Bu görevler zamanlansın mı?"
@@ -2761,6 +2766,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Konuşma şuraya kaydedildi: {path} ({label})"
     save_resume_hint: "Canlı oturumu sürdürmek için: hermes --resume {session_id}"
+    save_kept_existing: "{name} zaten vardı, bu yüzden dokunulmadı (değiştirmek için `overwrite` ekleyin)."
     save_failed: "(x_x) Kaydedilemedi: {error}"
     retry_no_messages: "(._.) Yeniden denenecek mesaj yok."
     retry_no_user_message: "(._.) Yeniden denenecek kullanıcı mesajı bulunamadı."
@@ -2991,6 +2997,7 @@ cli:
     import:
       usage: "Kullanım: /backup import <arşiv.tar.gz> [--name <ad>]"
       imported: "✓ '{name}' profili şuraya içe aktarıldı: {path}"
+      left_out: "Paylaşılan config.yaml dosyasından kopyalanmadı (gerekiyorsa kendiniz ayarlayın): {settings}"
       wrapper_created: "Sarmalayıcı oluşturuldu: {path}"
       use_it: "Kullanmak için: hermes -p {name}"
     stop:
@@ -3048,6 +3055,7 @@ cli:
       already_in_flight: "Oturum zaten devredilmekte. Yerleşmesini bekleyin, sonra yeniden deneyin."
       queued: "'{title}' oturumunun devri sıraya alındı → {platform} (ana kanal: {home})."
       waiting: "Gateway'in devralması bekleniyor..."
+      waiting_login: "{platform} oturumunun açılması bekleniyor..."
       config_load_failed: "Gateway yapılandırması yüklenemedi: {error}"
       unknown_platform: "Bilinmeyen platform '{platform}'."
       platform_not_enabled: "'{platform}' platformu gateway'de yapılandırılmamış/etkin değil."
@@ -3893,7 +3901,7 @@ tips:
   t149: "Bir cron yanıtı [SILENT] ile başlarsa teslimat bastırılır — yalnızca izleme amaçlı işler için kullanışlıdır."
   t150: "Cron göreli gecikmeleri (30m), aralıkları (every 2h), cron ifadelerini ve ISO zaman damgalarını destekler."
   t151: "Cron işleri tamamen yeni ajan oturumlarında çalışır — istemler kendi başına yeterli olmalıdır."
-  t152: "faster-whisper kuruluysa ses modu hiç API anahtarı olmadan çalışır (ücretsiz yerel konuşmadan yazıya dönüştürme)."
+  t152: "Ses modu hiç API anahtarı olmadan çalışır: konuşmayı yazıya dönüştürme bu makinede ücretsiz çalışır."
   t153: "Beş TTS sağlayıcısı mevcut: Edge TTS (ücretsiz), ElevenLabs, OpenAI, NeuTTS (ücretsiz yerel), MiniMax."
   t154: "/voice on, CLI'da ses modunu etkinleştirir. Ctrl+B bas-konuş kaydını açar/kapatır."
   t155: "Akışlı TTS cümleleri üretildikçe seslendirir — yanıtın tamamını beklemeniz gerekmez."
@@ -4167,3 +4175,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` çalışan bir ağ geçidinin bağdaştırıcısına etki eder: bir mesajlaşma sohbetinden gönderin."
   backup_usage: "Kullanım: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes yapılandırma/durum anlık görüntüleri\n/backup export [profile] [-o output.tar.gz] — bir profili paylaşılabilir bir arşive aktar\n/backup import <archive.tar.gz> [--name <name>] — paylaşılan bir profil arşivini yeni profil olarak içe aktar"
   reload_usage: "Kullanım: /reload <mcp|skills>\n/reload mcp — MCP sunucularını yapılandırmadan yeniden yükle\n/reload skills — Yeni kurulan veya kaldırılan skill'ler için ~/.hermes/skills/ dizinini yeniden tara"
+local_models:
+  engine_in_use: "Yerel modeli bu bilgisayardaki başka bir Hermes çalıştırıyor, bu yüzden motor şu anda güncellenemiyor. O Hermes'i (örneğin bir terminali) kapatıp yeniden deneyin."
+  restart_failed: "Yerel sunucu yeniden başlatılamadı. Yerel modeller bölümünden açın."
+  stop_failed: "Yerel sunucu durdurulamadı. llama-server işlemini sonlandırıp yeniden deneyin."

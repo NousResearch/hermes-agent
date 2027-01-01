@@ -14,11 +14,21 @@ import os
 import secrets
 import stat
 import subprocess
-from typing import Optional
+from pathlib import Path
+from typing import Mapping, Optional, Sequence
+
+from hermes_platform.host.filesystems import is_mount_point
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 # What both write lanes say after a directory target's path.
 DIRECTORY_TARGET_ERROR = "is a directory, not a file. Pass the path of a file inside it."
+# What both write lanes say after the path of a file its owner made read-only.
+READ_ONLY_TARGET_ERROR = ("is marked read-only and was not changed. If the user wants it edited, "
+                          "make it writable with `chmod u+w` and try again.")
+# The shell writer's temp ($tmp) already has the mode of the target ($t), so `cat` would fail on it and name the
+# temp, not the file.
+READ_ONLY_SHELL_CHECK = ("[ -O \"$t\" ] && [ ! -w \"$tmp\" ] && { printf 'Permission denied: %s %s' \"$t\" "
+                         f"'{READ_ONLY_TARGET_ERROR}'; exit 1; }}; ")
 
 
 def _open_regular(path: str) -> Optional[int]:
@@ -70,9 +80,70 @@ def read_capped(path: str, limit: int) -> Optional[bytes]:
     return data if len(data) == st.st_size else None
 
 
-def is_read_only(path: str) -> bool:
-    """An existing file this user may not write; ``atomic_write`` refuses it."""
-    return os.path.exists(path) and not os.access(path, os.W_OK)
+def write_refusal(path: str, moved: Sequence[str] = ()) -> Optional[str]:
+    """Why ``atomic_write`` will not replace the file at ``path``, or None. ``moved``: the paths a patch moves it
+    from first, oldest first. Its owner and mode are read there; the folder it ends up in decides the rest.
+
+    Only the owner's own read-only mark counts. A file someone else owns (a container's leftover in the user's
+    project) carries no such wish, so it is replaced wherever the folder lets this user replace it."""
+    source = moved[0] if moved else path
+    try:
+        st, writable = os.stat(source), os.access(source, os.W_OK)
+        me = os.geteuid()  # windows-footgun: ok (this writer runs on POSIX only)
+        if st.st_uid == me and not writable and not st.st_mode & stat.S_IWUSR:
+            return f"Permission denied: {source} {READ_ONLY_TARGET_ERROR}"
+        if writable and not moved:
+            return None
+        # Asked here so a multi-file patch learns it before its first change, not from the failed rename.
+        folders = [next(folder for folder in Path(entry_path(name)).parents if folder.is_dir())
+                   for name in (*moved, path if moved else os.path.realpath(path))]
+        parent = os.stat(folders[-1])
+        copied = me != 0 and len({os.stat(folder).st_dev for folder in folders}) > 1  # `mv` leaves this user's copy
+        if copied and not st.st_mode & stat.S_IWUSR:
+            return f"Permission denied: {path} stays read-only after this move. Move it first, then `chmod u+w` it."
+        created = folders[-1] != Path(entry_path(path if moved else os.path.realpath(path))).parent  # by the patch: this user's
+        sticky = parent.st_mode & stat.S_ISVTX and not created and not copied and me not in (0, st.st_uid, parent.st_uid)
+        read_only_mount = not writable and (st.st_uid == me or os.statvfs(source).f_flag & os.ST_RDONLY)
+        if (sticky or read_only_mount or not os.access(folders[-1], os.W_OK | os.X_OK)
+                or not moved and is_mount_point(os.path.realpath(path))):
+            return f"{os.strerror(errno.EACCES)}: {path}"
+    except OSError:
+        pass  # missing, or in a folder this user cannot enter: the write itself reports it
+    return None
+
+
+def move_source_refusal(path: str) -> Optional[str]:
+    """Moving an existing entry needs permission to remove it, independent of the later edit."""
+    folder = os.path.dirname(entry_path(path))
+    try:
+        source = os.lstat(path)
+        parent = os.stat(folder)
+    except OSError:
+        return None  # an earlier operation may be creating this entry
+    sticky = parent.st_mode & stat.S_ISVTX and os.geteuid() not in (0, source.st_uid, parent.st_uid)  # windows-footgun: ok (POSIX native only)
+    if sticky or not os.access(folder, os.W_OK | os.X_OK) or is_mount_point(entry_path(path)):
+        return f"{os.strerror(errno.EACCES)}: {path}"
+    return None
+
+
+def entry_path(path: str) -> str:
+    """The directory entry ``path`` names: links in its folder are followed, a link at ``path`` itself is not."""
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+
+def uses_changed_link(path: str, links: Mapping[str, bool]) -> bool:
+    """Whether ``path`` is, lies below, or reaches its file through one of ``links``: the entries where a patch put a
+    link (True) or took one away (False; what the patch puts there next is no longer that link)."""
+    entry = entry_path(path)
+    if entry in links:
+        return links[entry]
+    for _ in range(40):  # Linux follows no more links than this
+        if entry in links or any(placed and entry.startswith(link + os.sep) for link, placed in links.items()):
+            return True
+        if not os.path.islink(entry):
+            break
+        entry = entry_path(os.path.join(os.path.dirname(entry), os.readlink(entry)))
+    return False
 
 
 def atomic_write(path: str, data: bytes) -> Optional[str]:
@@ -87,8 +158,8 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
     0o600 and ``fchmod``-ed to the target's mode, so a private file's new contents are never readable
     through a wider temp (the shell script's ``mktemp`` 0600 temp gave the same guarantee).
 
-    A rename needs only the directory's permission, so a file the user made read-only is refused first,
-    as a plain ``open(path, "w")`` would."""
+    A rename needs only the directory's permission, so a file its owner made read-only is refused first
+    (``write_refusal``)."""
     target = os.path.realpath(path) if os.path.islink(path) else path
     if os.path.isdir(target):
         return f"{target} {DIRECTORY_TARGET_ERROR}"
@@ -96,11 +167,14 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
     try:
         os.makedirs(parent, exist_ok=True)
         try:
-            mode: Optional[int] = stat.S_IMODE(os.stat(target).st_mode)
+            st = os.stat(target)
+            mode: Optional[int] = stat.S_IMODE(st.st_mode)
+            if st.st_uid != os.geteuid():  # windows-footgun: ok (this writer runs on POSIX only)
+                mode |= stat.S_IWUSR  # the replacement is this user's own, and they never marked it read-only
         except FileNotFoundError:
             mode = None
-        if is_read_only(target):
-            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), target)
+        if refusal := write_refusal(target):
+            return refusal
         tmp = os.path.join(parent, f".hermes-tmp.{secrets.token_hex(6)}")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
                      0o666 if mode is None else 0o600)
@@ -137,4 +211,4 @@ def sha256_of(path: str) -> Optional[str]:
     return digest.hexdigest()
 
 
-__all__ = ["DIRECTORY_TARGET_ERROR", "atomic_write", "probe", "read_capped", "sha256_of"]
+__all__ = ["DIRECTORY_TARGET_ERROR", "READ_ONLY_TARGET_ERROR", "atomic_write", "entry_path", "probe", "read_capped", "sha256_of", "uses_changed_link", "write_refusal"]

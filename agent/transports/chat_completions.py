@@ -182,6 +182,8 @@ from agent.gemini_urls import (
 
 def _raise_gemini_thinking_max_tokens(model: str, reasoning_config: dict | None, requested: Any) -> Any:
     """Raise Gemini output caps that thinking tokens (billed against max_tokens) would otherwise exhaust."""
+    if (model or "").lower().rsplit("/", 1)[-1].startswith("gemma"):
+        return requested  # open weights: Ollama, vLLM and aggregators serve it too, without Google's thinking config
     thinking_config = _build_gemini_thinking_config(model, reasoning_config)
     if not thinking_config:
         return requested

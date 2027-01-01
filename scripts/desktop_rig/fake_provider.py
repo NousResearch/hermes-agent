@@ -89,8 +89,9 @@ def scripted_tool_calls(msgs: list) -> list[dict]:
     if last.get("role") != "user":
         return []
     calls = []
-    # Anywhere in the text: a composer may send the message's lines joined.
-    for chunk in _text(last).split(TOOL_CALL_MARK)[1:]:
+    # Anywhere in the text: a composer may send the message's lines joined. ``steps.json`` can hold them too.
+    text = _text(last)
+    for chunk in (text if TOOL_CALL_MARK in text else _step_script(text) or "").split(TOOL_CALL_MARK)[1:]:
         spec, _ = json.JSONDecoder().raw_decode(chunk.lstrip())
         calls.append({"id": f"call_rig_{len(calls)}", "type": "function",
                       "function": {"name": spec["name"], "arguments": json.dumps(spec.get("arguments", {}))}})

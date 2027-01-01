@@ -1,14 +1,14 @@
 ---
-title: "Fast Anything — Port hot functions to Rust, replay-verified; upstream-kept"
+title: "Fast Anything — Profile a slow app and test speedups in private copies"
 sidebar_label: "Fast Anything"
-description: "Port hot functions to Rust, replay-verified; upstream-kept"
+description: "Profile a slow app and test speedups in private copies"
 ---
 
 <!-- This page is auto-generated from the skill's SKILL.md by apps/docs/scripts/generate-skill-docs.py. Edit the source SKILL.md, not this page. -->
 
 # Fast Anything
 
-Port hot functions to Rust, replay-verified; upstream-kept.
+Profile a slow app and test speedups in private copies.
 
 ## Skill metadata
 
@@ -20,7 +20,7 @@ Port hot functions to Rust, replay-verified; upstream-kept.
 | Author | EL4CTEO (EL4CTEO/fast-anything) |
 | License | MIT OR Apache-2.0 |
 | Platforms | linux, macos, windows |
-| Tags | `performance`, `profiling`, `rust`, `pyo3`, `optimization`, `python`, `node`, `hot-path`, `benchmark` |
+| Tags | `performance`, `profiling`, `optimization`, `benchmark`, `mcp`, `python`, `node`, `memory`, `hot-path` |
 | Related skills | [`python-debugpy`](../../optional/software-development/software-development-python-debugpy.md), [`systematic-debugging`](../../bundled/software-development/software-development-systematic-debugging.md), [`test-driven-development`](../../bundled/software-development/software-development-test-driven-development.md) |
 
 ## Reference: full SKILL.md
@@ -34,61 +34,82 @@ The following is the complete skill definition that Hermes loads when this skill
 > **Catalog stub.** This entry is maintained upstream at
 > [EL4CTEO/fast-anything](https://github.com/EL4CTEO/fast-anything)
 > (MIT or Apache-2.0). `hermes skills install official/software-development/fast-anything`
-> pulls the current `skills/fast-anything/SKILL.md` live from that repo
+> pulls the current `skills/fast-anything/` folder live from that repo
 > (quarantined and scanned like any hub install), so this directory holds only
-> the catalog metadata.
+> the catalog metadata and these setup notes.
 
-fast-anything speeds up a slow app without a rewrite. Its CLI profiles a real
-workload and ranks the functions worth porting, records up to 500 real calls to
-the chosen one, and generates a Rust crate stub plus a `TASK.md`. The agent
-writes the Rust; `verify` builds it in release mode and replays every recorded
-call (plus held-out, edge-case and derived inputs) against the original, and
-only a passing port can be `enable`d. Enabling appends a marked swap block to
-the original module, so `disable` (or `FAST_ANYTHING_DISABLE=1`) restores the
-original code path. Python, Node/TypeScript, Ruby, Java, Kotlin, Go, PHP,
-C/C++, C#, R and PowerShell apps are supported.
+fast-anything finds out why a program is slow and proves whether a change
+helps. It profiles a command you already run, tries edits in a private copy of
+the project, and compares each one with the original: repeated timings against
+a noise control, peak memory, program output and your tests. Your files change
+only when you ask for the winning edit to be applied, and an applied edit can
+be undone. Most fixes stay in the same language; porting one function to Rust,
+C++ or another compiled language is a separate, requested step.
+
+The skill is a short router. The work happens in the **fast-anything MCP
+server**, which you add yourself. Without it the skill has no tools to call.
 
 ## When to Use
 
-- "Make this Python/Node script faster", "what's the hot path?", "rewrite the
-  slow part in Rust".
-- A CPU-bound pure function dominates a profile (parsing, scoring, string
-  distance, numeric loops).
+- "Why is this script slow?", "make this command faster", "did my patch help?".
+- Checking CPU, memory, I/O, leaks or build size of a repeatable command.
 
-Not for I/O-bound code, code using randomness or globals, or functions defined
-in the entry script: the scan marks those `✗` with the reason.
+Not for commands that need live credentials or write to real services: the
+private copy protects project files, but the command still runs as your user.
 
 ## Prerequisites
 
-- Rust 1.85+ (`cargo`) to port, verify and enable; `scan` works without it.
-- The app's own runtime (Python 3.10+, Node, ...).
-- The CLI: `cargo install --locked fast-anything` (or
-  `npm i -g @el4cteo/fast-anything`); upstream releases often, so put
-  `fast-anything --version` in the report. `fast-anything doctor` lists what is
-  installed. The CLI makes no network calls of its own.
+1. Node.js 24.14+ and Git, plus the app's own runtime. The prebuilt Linux
+   binaries need glibc 2.39 or newer (Debian 13, Ubuntu 24.04); on an older
+   system build from source.
+2. The CLI, 4.5 or newer: `npm install --global @el4cteo/fast-anything`, then
+   `fast-anything doctor`.
+3. The MCP server, tied to one project for as long as it runs:
 
-## Hermes notes
+   ```bash
+   hermes mcp add fast-anything -- fast-anything mcp --cwd /absolute/path/to/project
+   ```
 
-- Run the loop with the `terminal` tool from the project root: `scan -- <the
-  command the user runs>`, `port <id>`, write `src/lib.rs` (or `src/port.rs`)
-  per `TASK.md`, `verify <id>`, `enable <id>`, `bench`.
-- `port` writes recorded argument/return values into `.fast/ports/<id>/`. When
-  the workload touches private data, record with a sanitized input.
-- `enable` edits the user's source file (an appended, marked block). Say so,
-  and give the undo command with the speedup.
-- Ignore the CLI's `--agent claude|codex` handoff and its "Have your coding
-  agent follow TASK.md" line: in Hermes the current agent writes the Rust.
-- `read_file` the generated `src/lib.rs` before `write_file` replaces it
-  (Hermes refuses to overwrite a file it has not read).
-- A helper marked `✗ nested function` is ported by porting its enclosing
-  function. Python `str.lower()` maps to Rust `str::to_lowercase()`, not
-  per-character lowercasing.
-- `verify` checks single calls; also run the app before and after `enable` and
-  diff the whole output (scan keeps the original run in `.fast/app.log`).
+   To work on another project, add a second server under another name with its
+   own `--cwd`.
+4. Optional but recommended: the guides the skill refers to. They are separate
+   skills, and this entry does not install them.
+
+   ```bash
+   hermes skills install EL4CTEO/fast-anything/skills/fast-optimize
+   hermes skills install EL4CTEO/fast-anything/skills/fast-verify
+   hermes skills install EL4CTEO/fast-anything/skills/fast-resources
+   hermes skills install EL4CTEO/fast-anything/skills/fast-profile
+   ```
+
+   If you skip this, the server offers the same files as MCP resources, for
+   example `fast-anything://skills/fast-optimize/SKILL.md`.
+
+## How to Use
+
+Name the skill, the exact command, the tests and a time budget:
+
+> Use fast-anything. Make `python3 report.py` faster without changing its
+> output. Tests: `python3 -m unittest`. Budget 300 seconds. Show me the diff
+> before you apply it.
+
+The usual path is `fast_diagnose` (profile and rank), `fast_verify` with the
+edit (private trial), `fast_verify` with `confirm: true` and the attempt ID
+(second measurement), then `fast_apply` once you agree. `fast_undo` with the
+session ID reverses it.
+
+## Notes for Hermes users
+
+- A faster edit can still be rejected for using more memory. That is a result,
+  not a failure: the agent can revise the edit and verify again.
+- Session data (source copies, command output, recorded arguments) is kept in
+  `.fast-anything` in your home folder, or in `FAST_ANYTHING_HOME`. Use
+  synthetic input when the program handles private data.
+- Upstream releases often and the install follows its default branch, so put
+  `fast-anything --version` in any report.
 
 ## Verification
 
-`fast-anything verify <id>` prints `N/N calls give the same result` and the
-per-call speedup; `fast-anything bench` prints the end-to-end ratio (median of
-5 rotated rounds with an A/A noise figure). Report both, plus the program's own
-output before and after.
+`hermes mcp test fast-anything` lists 15 `fast_*` tools. A finished run reports
+the before and after times with an interval, the output and test checks, and the
+session ID needed to undo.

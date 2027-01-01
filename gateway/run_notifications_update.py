@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import time
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -67,11 +68,19 @@ class GatewayUpdateNotificationsMixin:
     class _UpdateTarget:
         """Resolved delivery target for update watcher messages."""
 
-        adapter: Any
+        pinned_adapter: Any
         chat_id: Any
         session_key: Optional[str]
         metadata: Any
         platform: Any
+        # Re-runs the owner lookup: an update outlives a reconnect, whose replacement adapter must
+        # carry the prompt (the retired one has no bot and its button state would never be read).
+        resolve_adapter: Optional[Any] = None
+
+        @property
+        def adapter(self):
+            live = self.resolve_adapter() if self.resolve_adapter is not None else None
+            return live if live is not None else self.pinned_adapter
 
         def send_metadata(self):
             from gateway.run import _non_conversational_metadata
@@ -113,6 +122,12 @@ class GatewayUpdateNotificationsMixin:
         if len(parts) >= 5 and parts[0] == "agent" and parts[1] not in ("main", ""):
             return profile_from_session_key_namespace(parts[1])
         return None
+
+    @classmethod
+    def _marker_bot_profile(cls, data: dict) -> Optional[str]:
+        """Profile whose bot answers an update marker: the receiving bot (``transport_profile``) when the
+        writer knew it, else the owning profile (``_marker_profile``)."""
+        return str(data.get("transport_profile") or "").strip() or cls._marker_profile(data)
 
     @staticmethod
     def _marker_age_seconds(data: dict) -> Optional[float]:
@@ -164,15 +179,17 @@ class GatewayUpdateNotificationsMixin:
                 if not (platform_str and chat_id):
                     continue  # BASE: an incomplete marker falls through to the next path, not "unresolved"
                 platform = Platform(platform_str)
-                # The requester's OWN profile bot (marker ``profile``, else the ``agent:<profile>:`` key
-                # lane); a bare self.adapters lookup is the default bot under multiplex.
-                adapter = self._authorization_adapter(platform, self._marker_profile(pending))
+                # The receiving bot, else the requester's OWN profile bot (marker ``profile``, else the
+                # ``agent:<profile>:`` key lane); a bare self.adapters lookup is the default bot under multiplex.
+                profile = self._marker_bot_profile(pending)
+                adapter = self._authorization_adapter(platform, profile)
                 if not adapter:
                     return None
                 metadata = self._pending_marker_metadata(platform, chat_id, pending, adapter)
                 # Fallback session key if not stored (old pending files)
                 return self._UpdateTarget(
                     adapter, chat_id, session_key or f"{platform_str}:{chat_id}", metadata, platform,
+                    resolve_adapter=lambda: self._authorization_adapter(platform, profile),
                 )
         return None
 
@@ -213,7 +230,7 @@ class GatewayUpdateNotificationsMixin:
 
     async def _send_update_output(self, target: _UpdateTarget, text: str) -> None:
         """Send buffered update output as fenced chunks that fit message limits (Telegram: 4096)."""
-        from tools.ansi_strip import strip_ansi
+        from utils.text import strip_ansi
         clean = strip_ansi(text).strip()
         if not clean:
             return
@@ -239,7 +256,7 @@ class GatewayUpdateNotificationsMixin:
             await target.send(t("gateway.update.prompt", prompt=prompt_text, default_hint=default_hint, prefix=_p))
         # Keep the prompt marker on disk until answered so a restarted watcher can re-forward it.
         self._session_state(target.session_key).persistent.update_prompt_pending = True
-        logger.info("Forwarded update prompt to %s: %s", target.session_key, prompt_text[:80])
+        logger.info("Forwarded update prompt to %s (%d chars)", target.session_key, len(prompt_text))
 
     def _clear_update_markers(self, paths: _UpdatePaths, session_key: Optional[str]) -> None:
         paths.unlink_all()
@@ -354,11 +371,19 @@ class GatewayUpdateNotificationsMixin:
                 return _defer("Update notification deferred: update still running")
             exit_code = self._update_exit_code(paths)
             output = paths.output.read_bytes().decode("utf-8", errors="replace") if paths.output.exists() else ""
-            platform = Platform(platform_str)
-            adapter = self._authorization_adapter(platform, self._marker_profile(pending))
+            # A plugin platform registers during startup, possibly after this first pass: until then
+            # its name is not a Platform, and that is the same wait as an adapter still reconnecting.
+            try:
+                platform = Platform(platform_str)
+            except ValueError:
+                platform = None
+            adapter = self._authorization_adapter(platform, self._marker_bot_profile(pending)) if platform else None
             if chat_id and not adapter:
+                # A marker written before ``timestamp`` existed is as old as its file (a rename keeps mtime).
                 age = self._marker_age_seconds(pending)
-                if age is not None and age > _UPDATE_NOTIFY_MAX_ADAPTER_WAIT_SECONDS:
+                if age is None:
+                    age = time.time() - paths.claimed.stat().st_mtime
+                if age and age > _UPDATE_NOTIFY_MAX_ADAPTER_WAIT_SECONDS:
                     # The platform never came back. Deferring forever leaks the markers and re-logs
                     # on every poll for the life of the install: the startup path reschedules this
                     # watcher whenever the markers are still on disk, so an undeliverable marker
@@ -374,7 +399,7 @@ class GatewayUpdateNotificationsMixin:
                 return _defer("Update notification deferred: %s adapter not connected yet", platform_str)
             if chat_id:
                 metadata = self._pending_marker_metadata(platform, chat_id, pending, adapter)
-                from tools.ansi_strip import strip_ansi
+                from utils.text import strip_ansi
                 output = strip_ansi(output).strip()
                 if exit_code == 0:
                     msg = t("gateway.update.finished_success")

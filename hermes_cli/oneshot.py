@@ -12,6 +12,8 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+from agent.turn_failure_copy import classify_turn_outcome
+
 # Not used here: re-exported only so ``hermes_cli.oneshot.get_fallback_chain`` stays importable and
 # patchable as on main (external operator scripts set it). The ``-z`` run reads the fallback chain
 # through the gateway from ``hermes_cli.fallback_config``, so patching this name does not change it.
@@ -37,19 +39,28 @@ _AUX_COUNTERS = (
 )
 
 
-def _auxiliary_usage(session_db, session_id: Optional[str]) -> dict[str, dict]:
-    """Per-task aux usage recorded for *session_id*'s lineage (``{}`` without a store / session)."""
-    if session_db is None or not session_id:
+def _auxiliary_usage(session_db, session_id: Optional[str], *, persistence=None) -> dict[str, dict]:
+    """Per-task aux usage recorded for *session_id*'s lineage, read through *persistence* (``{}`` without a
+    handle / session)."""
+    if persistence is None or not session_id:
         return {}
     try:
-        return session_db.auxiliary_usage_by_task(session_id)
+        return {
+            task: {
+                "api_calls": usage.api_call_count, "input_tokens": usage.tokens.input_tokens,
+                "output_tokens": usage.tokens.output_tokens, "cache_read_tokens": usage.tokens.cache_read_tokens,
+                "cache_write_tokens": usage.tokens.cache_write_tokens,
+                "reasoning_tokens": usage.tokens.reasoning_tokens, "estimated_cost_usd": usage.estimated_cost_usd,
+            }
+            for task, usage in persistence.usage.auxiliary_usage_by_task(session_id).items()
+        }
     except Exception:
         logging.debug("oneshot: auxiliary usage read failed", exc_info=True)
         return {}
 
 
 def _attach_auxiliary_usage(result: dict, session_db, before: dict[str, dict],
-                            fallback_session_id: Optional[str] = None) -> None:
+                            fallback_session_id: Optional[str] = None, *, persistence=None) -> None:
     """Store this run's auxiliary usage on *result* as the delta against the pre-turn snapshot
     (a resumed session already carries earlier runs' aux rows). Waits (bounded) for the auto-title
     thread first: it bills from a daemon thread and can still be in flight when the turn returns.
@@ -57,7 +68,7 @@ def _attach_auxiliary_usage(result: dict, session_db, before: dict[str, dict],
     from agent.title_generator import wait_for_title_upgrades
 
     wait_for_title_upgrades()
-    after = _auxiliary_usage(session_db, result.get("session_id") or fallback_session_id)
+    after = _auxiliary_usage(session_db, result.get("session_id") or fallback_session_id, persistence=persistence)
     by_task: dict[str, dict] = {}
     for task, counters in after.items():
         prior = before.get(task, {})
@@ -92,9 +103,10 @@ def _oneshot_exit_code(response: Optional[str], result: dict) -> int:
     failed turn usually leaves an explanation on stdout, and exiting 0 for it made scripts treat
     a half-done job (or a provider error summary) as success (#111770).
     """
-    if result.get("interrupted"):
+    outcome = classify_turn_outcome(result)
+    if outcome == "interrupted":
         return _INTERRUPTED_EXIT_CODE
-    if result.get("failed") or result.get("partial") or result.get("completed") is False:
+    if outcome != "complete":
         return 2
     if not (response or "").strip():
         return 1

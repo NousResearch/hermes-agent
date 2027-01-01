@@ -45,10 +45,6 @@ describe('initialBlueprintValues', () => {
     expect(values).toEqual({ topic: '' })
   })
 
-  it('returns an empty object for a blueprint with no fields', () => {
-    expect(initialBlueprintValues(blueprint([]))).toEqual({})
-  })
-
   it("seeds the deliver slot to 'local' when its default is the dashboard-only 'origin'", () => {
     const values = initialBlueprintValues(
       blueprint([

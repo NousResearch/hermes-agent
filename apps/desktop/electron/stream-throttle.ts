@@ -54,7 +54,7 @@ export interface StreamThrottle {
   isUnthrottled(): boolean
   /** Track a chat window; applies the current state immediately and stops
    * tracking on close. */
-  register(win: ThrottleWindowLike & { on?: (event: string, fn: () => void) => void }): void
+  register(win: ThrottleWindowLike & { on?(event: string, fn: () => void): void }): void
   /** Keep one window's timers awake for bounded native work; release is idempotent. */
   holdWindow(win: ThrottleWindowLike): () => void
   /** Speech output still consumes frame-published text; preserve its streaming cadence. */

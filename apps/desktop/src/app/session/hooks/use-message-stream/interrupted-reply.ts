@@ -5,6 +5,7 @@ import {
   assistantTextPart,
   type ChatMessage,
   chatMessageText,
+  isTurnPrompt,
   mergeFinalAssistantText,
   renderMediaTags
 } from '@/lib/chat-messages'
@@ -30,7 +31,7 @@ export function extendInterruptedReply(messages: ChatMessage[], rawText: string,
     return messages
   }
 
-  const lastUserIndex = messages.findLastIndex(message => message.role === 'user')
+  const lastUserIndex = messages.findLastIndex(isTurnPrompt)
 
   const turn = messages.filter(
     (message, index) => index > lastUserIndex && message.role === 'assistant' && !message.hidden
@@ -68,6 +69,36 @@ export function extendInterruptedReply(messages: ChatMessage[], rawText: string,
       pending: false
     }
   ]
+}
+
+/**
+ * A stopped mark says the reply ended there. A turn that starts with no visible
+ * row after a stopped reply (no prompt on screen: a hidden prompt, such as a
+ * host plugin continuing the turn it paused to apply a grant) goes on with that
+ * reply, so the mark is no longer drawn: the rule toChatMessages applies to the
+ * stored rows. A prompt, a notice or an automation card in between keeps it.
+ * Display only: `interrupted` stays, since the stopped turn's receipt
+ * bookkeeping reads it (transcript-receipt-turns.ts).
+ */
+export function continueStoppedReply(
+  messages: ChatMessage[],
+  start?: { display_kind?: string; user_prompt_deferred?: boolean }
+): ChatMessage[] {
+  const last = messages.findLastIndex(message => !message.hidden)
+  const reply = messages[last]
+
+  if (
+    !reply ||
+    reply.role !== 'assistant' ||
+    !reply.interrupted ||
+    reply.continued ||
+    start?.display_kind ||
+    start?.user_prompt_deferred
+  ) {
+    return messages
+  }
+
+  return messages.map((message, index) => (index === last ? { ...message, continued: true } : message))
 }
 
 /**
@@ -116,7 +147,7 @@ export function bindStoppedTurnReceipt(
   }
 
   const bound = dropStoredCopiesOfTheTurn(bindReceiptUserRows(messages, receipt), receipt)
-  const lastUserIndex = bound.findLastIndex(message => message.role === 'user')
+  const lastUserIndex = bound.findLastIndex(isTurnPrompt)
   const target = bound.findLastIndex(message => message.role === 'assistant' && !message.hidden)
 
   if (target < 0 || target < lastUserIndex || bound[target].persistedTurn) {

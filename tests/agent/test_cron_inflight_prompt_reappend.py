@@ -20,7 +20,7 @@ still be left with nothing to act on.
 from typing import Any, Dict, List
 from unittest.mock import MagicMock, patch
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     _SUMMARY_END_MARKER,
     SUMMARY_PREFIX,
     ContextCompressor,
@@ -33,7 +33,7 @@ JOB_SENTINEL = "CRON_JOB_PROMPT_sentinel_brief_the_inbox_and_write_a_digest"
 
 def _make_compressor() -> ContextCompressor:
     with patch(
-        "agent.context_compressor.get_model_context_length", return_value=100_000
+        "agent.compaction.context_compressor.get_model_context_length", return_value=100_000
     ):
         compressor = ContextCompressor(
             model="test",
@@ -89,7 +89,7 @@ def _compress(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         "## Summary\nRan a bunch of terminal steps."
     )
     compressor = _make_compressor()
-    with patch("agent.context_compressor.call_llm", return_value=response):
+    with patch("agent.compaction.context_compressor.call_llm", return_value=response):
         return compressor.compress(messages, current_tokens=200_000, force=True)
 
 
@@ -246,7 +246,7 @@ def _compress_with(protect_first_n: int, compression_count: int, messages):
     response.choices = [MagicMock()]
     response.choices[0].message.content = SUMMARY_PREFIX + "\n## Summary\nran steps."
     with patch(
-        "agent.context_compressor.get_model_context_length", return_value=100_000
+        "agent.compaction.context_compressor.get_model_context_length", return_value=100_000
     ):
         compressor = ContextCompressor(
             model="test",
@@ -276,7 +276,7 @@ def test_merged_restatement_is_not_anchored_twice():
     the restatement is MERGED onto the carrier. The later
     _ensure_compressed_has_user_turn pass must see intent as present instead
     of inserting a second copy of the job prompt."""
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
 
     original = [{"role": "user", "content": JOB_SENTINEL}, *_tool_pairs(40)]
     out = _compress_with(2, 1, original)
@@ -291,7 +291,7 @@ def test_merged_restatement_is_not_anchored_twice():
 def test_restatement_survives_repeated_compactions_without_stacking():
     """A task alive across three compactions is restated exactly once per
     output — one copy, one header, always after the summary."""
-    from agent.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER
+    from agent.compaction.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER
 
     out = [{"role": "user", "content": JOB_SENTINEL}, *_tool_pairs(40)]
     for cycle in (1, 2, 3):
@@ -312,7 +312,7 @@ def test_replay_row_does_not_carry_the_original_timestamp():
     puts the question after its own answer in timestamp-ordered views."""
     import time
 
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         _INFLIGHT_TASK_REPLAY_HEADER,
         COMPRESSED_SUMMARY_METADATA_KEY,
     )
@@ -365,7 +365,7 @@ def test_flagged_scaffolding_row_is_never_the_inflight_task():
 
 def test_replay_replaces_surviving_user_row_with_same_message_uid():
     """A protected copy of the in-flight request must not remain active beside its replay."""
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         _INFLIGHT_TASK_REPLAY_HEADER,
         COMPRESSED_SUMMARY_METADATA_KEY,
         _template_visible_role,
@@ -409,7 +409,56 @@ def test_replay_replaces_surviving_user_row_with_same_message_uid():
     messages += [{"role": "assistant", "content": "interim note"}, *_tool_pairs(1, 40)]
     compressed = _compress(messages)
     assert compressed[1]["role"] == "user", [m["role"] for m in compressed]
+    assert len(holders(compressed)) == 1  # #131104: never leave two active rows with the same message_uid
     for i, msg in enumerate(compressed):
         if msg.get("tool_calls"):
             ids = [c["id"] for c in msg["tool_calls"]]
             assert [m.get("tool_call_id") for m in compressed[i + 1 : i + 1 + len(ids)]] == ids, i
+
+
+def test_captionless_image_after_the_summary_does_not_suppress_the_restatement():
+    """An image-only user row after the summary carries no words, so it cannot stand in for the unfinished text
+    request (kept before the summary, e.g. in a protected head): the request is restated and the image kept."""
+    from agent.compaction.context_compressor import (
+        _INFLIGHT_TASK_REPLAY_HEADER,
+        COMPRESSED_SUMMARY_METADATA_KEY,
+    )
+
+    carrier = {
+        "role": "assistant",
+        "content": SUMMARY_PREFIX + "\n## Summary\nran steps.\n\n" + _SUMMARY_END_MARKER,
+        COMPRESSED_SUMMARY_METADATA_KEY: True,
+    }
+    image = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}
+    compressed = [
+        {"role": "system", "content": "You are Hermes."},
+        {"role": "user", "content": JOB_SENTINEL},
+        carrier,
+        image,
+        {"role": "assistant", "content": "Looking at the screenshot."},
+    ]
+    out = _make_compressor()._reappend_inflight_user_task(compressed, {"role": "user", "content": JOB_SENTINEL})
+    after = out[out.index(carrier):]
+    assert any(_INFLIGHT_TASK_REPLAY_HEADER in _text(m) and JOB_SENTINEL in _text(m) for m in after)
+    assert image in out
+
+
+def test_a_text_request_after_the_summary_still_suppresses_the_restatement():
+    from agent.compaction.context_compressor import (
+        _INFLIGHT_TASK_REPLAY_HEADER,
+        COMPRESSED_SUMMARY_METADATA_KEY,
+    )
+
+    carrier = {
+        "role": "assistant",
+        "content": SUMMARY_PREFIX + "\n## Summary\nran steps.\n\n" + _SUMMARY_END_MARKER,
+        COMPRESSED_SUMMARY_METADATA_KEY: True,
+    }
+    compressed = [
+        {"role": "system", "content": "You are Hermes."},
+        carrier,
+        {"role": "user", "content": "also check the logs"},
+        {"role": "assistant", "content": "On it."},
+    ]
+    out = _make_compressor()._reappend_inflight_user_task(compressed, {"role": "user", "content": JOB_SENTINEL})
+    assert not any(_INFLIGHT_TASK_REPLAY_HEADER in _text(m) for m in out)

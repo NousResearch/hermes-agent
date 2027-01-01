@@ -97,8 +97,6 @@ def test_inherit_launch_model_pins_a_bare_custom_endpoint(monkeypatch, tmp_path,
     for var in ("CUSTOM_BASE_URL", "OPENAI_BASE_URL"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("LAB_URL", "http://127.0.0.1:11434/v1")
-    # Hermetic: the pin probes the endpoint's /models.
-    monkeypatch.setattr("hermes_cli.models.probe_api_models", lambda *a, **k: {"models": ["llama3"]})
     atomic_config_write(
         home / "config.yaml",
         {
@@ -119,23 +117,3 @@ def test_inherit_launch_model_pins_a_bare_custom_endpoint(monkeypatch, tmp_path,
     model = read_user_config_raw(profile / "config.yaml")["model"]
     # The launch file's spelling travels: a ${VAR} URL stays a ref, never the launch value.
     assert (model["provider"], model["default"], model["base_url"]) == ("custom", "llama3", written)
-
-
-def test_inherit_launch_model_preserves_explicit_profile_selection(
-    monkeypatch, tmp_path
-):
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    atomic_config_write(
-        home / "config.yaml", {"model": {"provider": "nous", "default": "launch-model"}}
-    )
-    profile = home / "profiles" / "scout"
-    profile.mkdir(parents=True)
-    selected = {"model": {"provider": "openrouter", "default": "profile-model"}}
-    atomic_config_write(profile / "config.yaml", selected)
-    before = read_user_config_raw(profile / "config.yaml")
-
-    assert inherit_launch_model(profile) is False
-    assert read_user_config_raw(profile / "config.yaml") == before

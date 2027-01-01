@@ -1,5 +1,6 @@
 """Discovery stays transport-independent and cannot select another profile."""
 import asyncio
+import copy
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
 from tests.gateway.test_normal_runtime_boot import control
+from tests.fixtures.child_env import hermes_child_env
 
 
 async def _rpc_result(ws, rid):
@@ -36,7 +38,8 @@ async def _legacy_ws_snapshot(root, home, env, requests):
         shutil.copytree(home / directory, legacy_home / directory)
     legacy_env = {**env, 'HERMES_HOME': str(legacy_home),
                   'HERMES_DASHBOARD_SESSION_TOKEN': 'disposable-discovery-token'}
-    with (home.parent / 'legacy-serve.log').open('w+') as log:
+    log_path = home.parent / 'legacy-serve.log'
+    with log_path.open('w') as log:
         process = subprocess.Popen([sys.executable, '-m', 'hermes_cli.main', 'serve',  # noqa: ASYNC220 -- Popen returns immediately; the test drives the child through its handle
                                     '--host', '127.0.0.1', '--port', '0', '--skip-build', '--isolated'],
                                    cwd=root, env=legacy_env, stdin=subprocess.DEVNULL,
@@ -46,8 +49,7 @@ async def _legacy_ws_snapshot(root, home, env, requests):
             port = None
             output = ''
             while process.poll() is None and time.monotonic() < deadline:
-                log.seek(0)
-                output = log.read()
+                output = log_path.read_text(encoding='utf-8', errors='replace')
                 if match := re.search(r'HERMES_BACKEND_READY port=(\d+)', output):
                     port = int(match.group(1))
                     break
@@ -95,7 +97,7 @@ def test_ordinary_daemon_discovery_matches_legacy_extensions(tmp_path):
     (plugin / 'plugin.yaml').write_text('name: probe_plugin\nversion: 0.1.0\ndescription: Discovery fixture\n')
     (plugin / '__init__.py').write_text(
         "def register(ctx):\n    ctx.register_command('probe-plugin', lambda args: args, description='Disposable plugin discovery')\n")
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
                PYTHONPATH=str(root), PYTHONUNBUFFERED='1')
     requests = [('commands.catalog', {}), *[('complete.slash', {'text': text})
@@ -108,8 +110,10 @@ sys.__stdout__.write(json.dumps(results) + '\\n')
 '''
 
     async def probe(descriptor):
+        from tui_gateway.command_discovery import standalone_desktop_catalog
         ws_baseline, legacy_receipt = await _legacy_ws_snapshot(root, home, env, requests)
-        assert ws_baseline == expected
+        assert ws_baseline[0]['commands']['/suggestions'].get('desktop_bare_only') is True
+        assert [standalone_desktop_catalog(copy.deepcopy(ws_baseline[0])), *ws_baseline[1:]] == expected
         url = descriptor['api_origin'].replace('http:', 'ws:') + '/api/ws'
         with pytest.raises(InvalidStatus):
             async with connect(url):
@@ -128,6 +132,9 @@ sys.__stdout__.write(json.dumps(results) + '\\n')
             for (method, params), baseline in zip(requests, expected):
                 reply = await rpc(method, params)
                 got = reply.get('result')
+                if method == 'commands.catalog' and isinstance(got, dict):
+                    assert got['commands']['/suggestions'].get('desktop_bare_only') is True
+                    got = standalone_desktop_catalog(copy.deepcopy(got))
                 if got != baseline and isinstance(got, dict) and 'skills' in got:
                     a, b = got['skills'], baseline['skills']
                     delta = {k: (a.get(k), b.get(k)) for k in set(a) | set(b) if a.get(k) != b.get(k)}

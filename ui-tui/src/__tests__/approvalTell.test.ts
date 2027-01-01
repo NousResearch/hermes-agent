@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
+import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { steerOrQueue } from '../app/steerOrQueue.js'
 import { captureDestination } from '../app/submissionDestination.js'
-import { patchUiState, resetUiState } from '../app/uiStore.js'
+import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { approvalAnswers } from '../app/useApprovalAnswers.js'
 import { approvalAction, approvalRows } from '../components/prompts.js'
 
@@ -101,5 +101,74 @@ describe('"No, and tell Hermes what to do instead" (#25693)', () => {
     answerApproval('once')
 
     expect(respondWith.mock.calls.map(([, result]) => result)).toEqual([{ choice: 'deny' }])
+  })
+
+  it('a failed queue save keeps the instruction in the prompt and sends no deny', async () => {
+    const approval = { ...req }
+    const respondWith = vi.fn()
+    const sys = vi.fn()
+    let full = true
+
+    const enqueue = vi.fn(() => {
+      if (full) {
+        throw new Error('ENOSPC: no space left on device')
+      }
+    })
+
+    patchOverlayState({ approval })
+
+    const { answerApproval, answerApprovalTell } = approvalAnswers({
+      approval,
+      canonical: false,
+      enqueue: enqueue as any,
+      respondWith,
+      rpc: vi.fn(async () => ({ status: 'rejected' })) as any,
+      sys
+    })
+
+    answerApprovalTell('do X instead')
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(enqueue).toHaveBeenCalledTimes(1)
+    expect(respondWith).not.toHaveBeenCalled()
+    expect(getOverlayState().approval).toBe(approval)
+    expect(sys).toHaveBeenCalledWith('input not saved: ENOSPC: no space left on device — draft kept')
+    expect(getUiState().status).toBe('input not saved')
+
+    // Enter again once the disk recovers: queued this time, then the promised deny.
+    full = false
+    answerApprovalTell('do X instead')
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(enqueue).toHaveBeenCalledTimes(2)
+    expect(respondWith.mock.calls.map(([, result]) => result)).toEqual([{ choice: 'deny' }])
+    void answerApproval('once')
+    expect(respondWith).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed queue save after the prompt closed claims no kept draft', async () => {
+    const approval = { ...req }
+    let refuse!: (value: unknown) => void
+    const sys = vi.fn()
+
+    patchOverlayState({ approval })
+
+    const { answerApprovalTell } = approvalAnswers({
+      approval,
+      canonical: false,
+      enqueue: vi.fn(() => {
+        throw new Error('EACCES: permission denied')
+      }) as any,
+      respondWith: vi.fn(),
+      rpc: vi.fn(() => new Promise(resolve => (refuse = resolve))) as any,
+      sys
+    })
+
+    answerApprovalTell('do X instead')
+    patchOverlayState({ approval: null })
+    refuse({ status: 'rejected' })
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(sys).not.toHaveBeenCalled()
   })
 })

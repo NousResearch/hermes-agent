@@ -61,7 +61,7 @@ export interface HarnessHandle {
   handleEvent: (event: GatewayEvent) => void
   state: () => ClientSessionState
   activeSessionIdRef: MutableRefObject<string | null>
-  cancelRun: () => Promise<void>
+  cancelRun: (intent?: 'advance') => Promise<void>
   editMessage: (edited: Parameters<ReturnType<typeof usePromptActions>['editMessage']>[0]) => Promise<void>
   reloadFromMessage: (parentId: null | string) => Promise<void>
   restoreToMessage: (messageId: string, target?: { text?: string; userOrdinal?: number | null }) => Promise<void>
@@ -82,6 +82,7 @@ export function Harness({
   onReady,
   onSeedState,
   openMemoryGraph,
+  openPickedSession,
   refreshSessions,
   requestGateway,
   resumeStoredSession,
@@ -108,6 +109,7 @@ export function Harness({
   onReady: (handle: HarnessHandle) => void
   onSeedState?: (state: Record<string, unknown>) => void
   openMemoryGraph?: () => void
+  openPickedSession?: (storedSessionId: string, session?: SessionInfo) => void
   refreshSessions: () => Promise<void>
   requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
   resumeStoredSession?: (storedSessionId: string) => Promise<void> | void
@@ -190,6 +192,7 @@ export function Harness({
     getRouteToken: getRouteToken ?? (() => 'token'),
     handleSkinCommand: () => '',
     openMemoryGraph: openMemoryGraph ?? (() => undefined),
+    openPickedSession: openPickedSession ?? (() => undefined),
     refreshSessions,
     // Older fixture peers acknowledged successful submits with an empty object.
     // Keep those peers successful under the durable protocol; receipt tests opt

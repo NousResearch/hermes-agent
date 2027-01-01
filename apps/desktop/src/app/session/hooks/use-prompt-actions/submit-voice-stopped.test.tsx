@@ -76,7 +76,7 @@ it('a voice_stopped receipt settles the send with no turn, no error and no retai
 // Greptile on TUI-26: the sidecar refuses `submission_id` (4000, version skew), Desktop retries the
 // send identityless, and `_submit_to_ledger_owner` answers that legacy write with the same
 // `{voice_stopped: true}`. The send settles there too: no turn will ever complete it.
-it('a voice_stopped receipt on the identityless legacy fallback settles the send too', async () => {
+it.each([{ voice_stopped: true }, { status: 'cancelled' }])('settles the legacy no-turn receipt %j', async receipt => {
   let state: ClientSessionState = createClientSessionState()
 
   const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
@@ -84,7 +84,7 @@ it('a voice_stopped receipt on the identityless legacy fallback settles the send
       throw Object.assign(new Error('unknown params: submission_id'), { code: 4000 })
     }
 
-    return { voice_stopped: true } as never
+    return receipt as never
   })
 
   const deps = {

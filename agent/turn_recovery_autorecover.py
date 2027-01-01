@@ -168,6 +168,10 @@ def _backup_urls(entry: dict[str, Any]) -> list[str]:
     from hermes_cli.runtime_provider_backends import pickable_login_urls
     from hermes_constants import OPENROUTER_BASE_URL
     name = str(entry.get("provider") or "").strip().lower()
+    if name in {"llamacpp", "llama.cpp", "llama-cpp"}:
+        # Local llama.cpp aliases normalize to "custom" but do not share a custom main model's base_url (#181393).
+        explicit = str(entry.get("base_url") or "").strip()
+        return [explicit] if explicit else []
     provider, model_cfg = _normalize_aux_provider(name), rp._get_model_config()
     named = rp._get_named_custom_provider(name, resolve_credentials=False) or {}
     urls = [entry.get("base_url"), named.get("base_url")]

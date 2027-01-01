@@ -81,3 +81,32 @@ def test_a_backup_reached_through_its_stored_login_is_not_held_back(monkeypatch)
         held = ar.wait_for_network(agent, error, classify_api_error(error, provider="custom"), TurnRetryState(),
                                    messages=[], conversation_history=[], api_call_count=1, before_fallback=True)
     assert held is None and not parked
+
+
+@pytest.mark.parametrize("local_provider", ["llamacpp", "llama.cpp", "llama-cpp"])
+def test_local_backup_without_base_url_does_not_inherit_custom_main_url(monkeypatch, local_provider):
+    """#181393: A Local (llamacpp) backup without an explicit base_url must not probe the down custom main server."""
+    from agent import turn_recovery_autorecover as ar
+    from agent.error_classifier import classify_api_error
+    from agent.turn_retry_state import TurnRetryState
+
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    down_url = f"http://127.0.0.1:{_free_port()}/v1"
+    (get_hermes_home() / "config.yaml").write_text(
+        f"model:\n  provider: custom\n  base_url: {down_url}\nagent:\n  offline_wait_minutes: 1\n",
+        encoding="utf-8",
+    )
+    parked = []
+    monkeypatch.setattr(ar, "_await_hop", lambda *a, **k: parked.append(a) or {"action": "continue"})
+    agent = SimpleNamespace(
+        base_url=down_url, _fallback_index=0, log_prefix="",
+        _fallback_chain=[{"provider": local_provider, "model": "local-qwen"}],
+        is_interrupted=False, _interrupt_requested=False,
+        _current_streamed_assistant_text="", _has_content_after_think_block=bool,
+    )
+    error = ConnectionRefusedError("[Errno 111] Connection refused")
+    held = ar.wait_for_network(agent, error, classify_api_error(error, provider="custom"), TurnRetryState(),
+                               messages=[], conversation_history=[], api_call_count=1, before_fallback=True)
+    assert ar._backup_urls({"provider": local_provider, "model": "local-qwen"}) == []
+    assert held is None and not parked

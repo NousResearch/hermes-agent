@@ -14,6 +14,7 @@ from agent.error_classifier import FailoverReason
 from hermes_cli.route_identity import normalize_route_base_url
 from persistence.conversation.messages import ConversationRequest
 from session_rules.refused_routes import REFUSED_ROUTES_KEY, is_background_turn, refused_routes
+from session_rules.turns import flatten_message_text
 
 logger = logging.getLogger(__name__)
 
@@ -72,11 +73,41 @@ def pick_model(agent: Any) -> None:
     forget_refusals(agent_interface(agent), getattr(agent, "session_id", None), agent.model)
 
 
+def _turns(history: Any) -> list[tuple[dict, tuple[str, bool]]]:
+    """``(user row, (its text, whether tool results follow it))`` for each user turn in *history*."""
+    turns: list[tuple[dict, tuple[str, bool]]] = []
+    for row in history or ():
+        if not isinstance(row, dict):
+            continue
+        if row.get("role") == "user":
+            turns.append((row, (flatten_message_text(row.get("content")).strip(), False)))
+        elif row.get("role") == "tool" and turns:
+            turns[-1] = (turns[-1][0], (turns[-1][1][0], True))
+    return turns
+
+
+def _stored_refusals(agent: Any, history: Any) -> list[dict]:
+    """An API client sends the conversation back without the markers: the stored rows that carry one, for
+    the turns still in *history*. A turn sent back without its tool results does not count, since the
+    refused content may have been in them."""
+    store, sent = agent_interface(agent), {key for _row, key in _turns(history)}
+    if store is None or not sent or not agent.session_id:
+        return []
+    try:
+        stored = [m.as_openai_message() for m in store.messages.read_conversation(agent.session_id)]
+    except Exception:
+        logger.warning("refused-route markers not read for session=%s", agent.session_id, exc_info=True)
+        return []
+    return [row for row, key in _turns(stored) if key in sent and refused_routes(row)]
+
+
 def load_refused_routes(agent: Any, history: Any) -> None:
     """Read the markers still in *history*, and whether the user has watched a turn since the refusal
     (a switch on a background wake turn shows no notice, so the next user turn must)."""
     routes: list[list[str]] = []
     announced = False
+    if getattr(agent, "platform", None) == "api_server" and not any(refused_routes(row) for row, _key in _turns(history)):
+        history = _stored_refusals(agent, history)
     for row in history or ():
         if not isinstance(row, dict) or row.get("role") != "user":
             continue

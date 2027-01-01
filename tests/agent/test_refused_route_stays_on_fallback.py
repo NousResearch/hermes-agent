@@ -128,10 +128,17 @@ class _Chat:
         rows = self.db.messages.read_conversation(SESSION, ConversationRequest(repair_alternation=True))
         return _build_gateway_agent_history([m.as_openai_message() for m in rows])[0]
 
-    def say(self, text, agent=None, routes=None, **turn):
+    def resent(self):
+        """The conversation as an API client sends it back: the visible text, without Hermes' own fields."""
+        return [{"role": m["role"], "content": m["content"]} for m in self.history()
+                if m["role"] in ("user", "assistant") and m["content"]]
+
+    def say(self, text, agent=None, routes=None, history=None, **turn):
         """Send one message; return the models asked, in order."""
         self.models.asked.clear()
-        (agent or self.agent(routes)).run_conversation(text, conversation_history=self.history(), **turn)
+        history = self.history() if history is None else history
+        agent = agent or self.agent(routes)
+        agent.run_conversation(text, conversation_history=history, **turn)
         return list(self.models.asked)
 
 
@@ -216,6 +223,44 @@ def test_compacting_the_refused_turn_away_brings_the_primary_back(chat):
     c.db.messages.compact(SESSION, [NewMessage.from_live(m) for m in summary])
     assert TRIGGER not in json.dumps(c.history())
     assert c.say("hi") == ["primary"]
+
+
+def _api_agent(c):
+    agent = c.agent()
+    agent.platform = "api_server"
+    return agent
+
+
+def test_an_api_client_that_resends_the_refused_turn_stays_on_the_fallback(chat):
+    c = chat()
+    assert c.say(f"please {TRIGGER}", _api_agent(c)) == ["primary", "fallback"]
+    c.notices.clear()
+    assert c.say("hi", _api_agent(c), history=c.resent()) == ["fallback"]
+    assert c.say("thanks", _api_agent(c), history=c.resent()) == ["fallback"]
+    assert not [n for n in c.notices if "Model fallback" in n]
+
+
+def test_an_api_client_that_edited_the_refused_turn_away_gets_the_primary_back(chat):
+    c = chat()
+    c.say(f"please {TRIGGER}", _api_agent(c))
+    edited = [{"role": "user", "content": "please"}, {"role": "assistant", "content": "sure"}]
+    assert c.say("hi", _api_agent(c), history=edited) == ["primary"]
+
+
+def test_an_api_client_that_leaves_the_tool_results_out_gets_the_primary_back(chat):
+    """The refused text may have been in a tool result the client never sends back."""
+    c = chat()
+    c.say(f"please {TRIGGER}", _api_agent(c))
+    marked = c.history()[0]
+    c.db.messages.compact(SESSION, [NewMessage.from_live(m) for m in (
+        {**marked, "content": "read the note"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": TRIGGER},
+        {"role": "assistant", "content": "it says something"})])
+    whole = [{k: v for k, v in m.items() if k in ("role", "content", "tool_calls", "tool_call_id")} for m in c.history()]
+    assert c.say("hi", _api_agent(c), history=c.resent()) == ["primary"]
+    assert c.say("hi", _api_agent(c), history=whole) == ["fallback"]
 
 
 def test_a_model_that_did_not_refuse_is_used_when_picked(chat):

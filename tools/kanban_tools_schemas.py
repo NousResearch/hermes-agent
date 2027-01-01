@@ -211,7 +211,8 @@ KANBAN_SCHEDULE_SCHEMA = _schema(
         "``SCHEDULED_UNTIL=<ISO8601>`` marker in ``reason``) the dispatcher "
         "wakes it automatically once the deadline passes; without one "
         "(an event-park) an orchestrator must unblock it. A marker or "
-        "``until`` that cannot be read is refused instead of parked."
+        "``until`` that cannot be read is refused instead of parked. "
+        "At least one of ``until`` or ``reason`` is required."
     ),
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),

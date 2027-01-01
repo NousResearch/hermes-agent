@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import shlex
@@ -10,6 +11,8 @@ from pathlib import Path
 from hermes_constants import get_hermes_home
 from hermes_cli.secret_prompt import masked_secret_prompt
 from utils.text import sanitize_display_text
+
+logger = logging.getLogger(__name__)
 
 _CANCELLED = -1
 
@@ -141,7 +144,8 @@ def _get_available_providers() -> list:
             discover_memory_providers, load_memory_provider, memory_provider_turned_off, memory_providers_not_turned_on)
         not_loaded = memory_providers_not_turned_on()
         raw = discover_memory_providers()
-    except Exception:
+    except Exception as exc:
+        logger.warning("Memory provider discovery via plugins.memory failed: %s", exc, exc_info=True)
         raw = []
 
     results = []
@@ -154,7 +158,8 @@ def _get_available_providers() -> list:
             provider = load_memory_provider(name)
             if not provider:
                 continue
-        except Exception:
+        except Exception as exc:
+            logger.warning("Memory provider '%s' failed to load: %s", name, exc, exc_info=True)
             continue
         schema = _schema_of(provider)
         has_secrets = any(f.get("secret") for f in schema)

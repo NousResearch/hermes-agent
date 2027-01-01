@@ -426,5 +426,8 @@ def probe_availability(load: Callable[[], Optional[Any]]) -> bool:
     try:
         instance = load()
         return instance is not None and (instance.is_available() if hasattr(instance, "is_available") else True)
-    except Exception:
+    except Exception as exc:
+        # ruff BLE001 reasons about the traceback log through the `logger` name;
+        # `_log.warning(..., exc_info=True)` would not count as handled.
+        logging.getLogger(__name__).warning("Plugin availability probe failed: %s", exc, exc_info=True)
         return False

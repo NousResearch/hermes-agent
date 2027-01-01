@@ -1,178 +1,170 @@
-from __future__ import annotations
+"""Exercise streamed image-generation requests with real requests.Response readers."""
 
-import base64
-from unittest.mock import MagicMock, patch
+import json
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import requests
 
-
-class _RawStream:
-    def __init__(self, chunks: list[bytes]) -> None:
-        self._chunks = chunks
-
-    def stream(self, chunk_size: int, decode_content: bool = False):
-        _ = chunk_size, decode_content
-        yield from self._chunks
-
-    def close(self) -> None:
-        return None
+from plugins.image_gen import _common, krea, openrouter, xai
 
 
-def _stream_response(
-    chunks: list[bytes],
-    *,
-    status_code: int = 200,
-    headers: dict[str, str] | None = None,
-) -> requests.Response:
+def _response(body: bytes, status: int = 200) -> requests.Response:
     response = requests.Response()
-    response.status_code = status_code
-    response.headers.update(headers or {})
+    response.status_code = status
     response.url = "https://provider.test/response"
-    response.raw = _RawStream(chunks)  # type: ignore[assignment]
-    response.request = requests.Request("POST", response.url).prepare()
+    response.raw = BytesIO(body)
     return response
 
 
-def test_limited_reader_rejects_oversized_content_length():
-    from agent.image_gen_provider import (
-        ImageGenResponseTooLarge,
-        read_response_body_with_limit,
-    )
-
-    response = _stream_response([], headers={"Content-Length": "11"})
-
-    with pytest.raises(ImageGenResponseTooLarge, match="exceeds 10 bytes"):
-        read_response_body_with_limit(response, max_bytes=10)
-
-
-def test_limited_reader_rejects_streamed_body_over_limit():
-    from agent.image_gen_provider import (
-        ImageGenResponseTooLarge,
-        read_response_body_with_limit,
-    )
-
-    response = _stream_response([b"a" * 6, b"b" * 6])
-
-    with pytest.raises(ImageGenResponseTooLarge, match="exceeds 10 bytes"):
-        read_response_body_with_limit(response, max_bytes=10)
+def test_image_post_follows_redirect_without_buffering_its_unused_body():
+    # Keep the real Requests session and redirect handling, replacing only the HTTP adapter.
+    hop = _response(b"unused response body", 307)
+    hop.headers["Location"] = "/result"
+    hop.request = requests.Request("POST", "https://provider.test/generate").prepare()
+    final = _response(b'{"data": []}')
+    with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=[hop, final]) as send:
+        result, failure = _common.post_json(
+            "https://provider.test/generate", headers={}, payload={"n": 1}, timeout=5, label="image",
+        )
+    assert failure is None and result == {"data": []}
+    redirected = send.call_args.args[0]
+    assert redirected.method == "POST" and redirected.url == "https://provider.test/result"
+    assert hop.content == b""
+    assert hop.raw.closed
 
 
-def test_limited_reader_preserves_response_json():
-    from agent.image_gen_provider import read_response_body_with_limit
+@pytest.mark.parametrize("over_limit", [False, True])
+def test_xai_inline_only_result(monkeypatch, tmp_path, over_limit):
+    """A paid 30 MiB image fills 40 MiB *before* its JSON envelope, and may have no URL."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(xai, "resolve_xai_http_credentials", lambda: {"api_key": "test"})
+    monkeypatch.setattr(xai, "_live_models", dict)
+    monkeypatch.setattr(xai, "maybe_mark_xai_storage_notice_seen", lambda _: None)
+    if over_limit:
+        # An oversized declaration must be rejected even if the stream itself is short.
+        response = _response(b'{"data":[{"b64_json":"YQ=="}]}')
+        response.headers["Content-Length"] = str(1024**3)
+    else:
+        response = _response(b'{"data":[{"b64_json":"' + b"A" * (40 * 1024**2) + b'"}]}')
+    with patch("requests.post", return_value=response) as post:
+        result = xai.XAIImageGenProvider().generate(prompt="a lake")
+    assert post.call_args.kwargs["stream"] is True
+    if over_limit:
+        assert result["error_type"] == "invalid_response"
+        assert response.raw.closed
+    else:
+        assert Path(result["image"]).stat().st_size == 30 * 1024**2
 
-    response = _stream_response([b'{"ok": ', b"true}"])
 
-    read_response_body_with_limit(response, max_bytes=20)
+@pytest.mark.parametrize("requested,returned", [(1, 1), (6, 6), (12, 10), (12, 11)])
+def test_openrouter_budget_tracks_the_submitted_count(monkeypatch, requested, returned):
+    # Scale down the envelope and each inline image, preserving the model's n clamp.
+    monkeypatch.setattr(_common, "_JSON_BYTES", 128)
+    monkeypatch.setattr(_common, "_INLINE_IMAGE_JSON_BYTES", 256)
+    provider = next(p for p in openrouter._build_providers() if p.name == "openrouter")
+    monkeypatch.setattr(provider, "_credentials", lambda: ("test", "https://provider.test"))
+    usage = {"total_tokens": 50}
+    response = _response(json.dumps({"data": [{"b64_json": "A" * 236}] * returned, "usage": usage}).encode())
+    with patch("requests.post", return_value=response) as post, \
+         patch.object(openrouter, "record_token_usage") as record, \
+         patch.object(openrouter, "save_b64_image", side_effect=range(1, returned + 1)) as save:
+        result = provider.generate(prompt="a lake", model="openai/gpt-image-2", n=requested)
 
-    assert response.json() == {"ok": True}
+    assert post.call_args.kwargs["stream"] is True
+    submitted = post.call_args.kwargs["json"].get("n", 1)
+    assert submitted == min(requested, 10)
+    if returned > submitted:
+        assert result["error_type"] == "invalid_response"
+        assert response.raw.closed
+        save.assert_not_called()
+    else:
+        assert result["image"] == "1"
+        assert result.get("additional_images", []) == [str(i) for i in range(2, returned + 1)]
+        assert result["total_tokens"] == 50
+        assert record.call_args.args[0] == usage
 
 
-def test_save_b64_image_rejects_oversized_decoded_image():
-    from agent.image_gen_provider import save_b64_image
+@pytest.mark.parametrize(("escaped", "decoded"), [
+    (b"\\/", b"\xff\xff\xff"),
+    (b"\\u002F", b"\xff\xff\xff"),
+    (b"\\u002b", b"\xfb\xef\xbe"),
+])
+def test_openrouter_escaped_base64_keeps_image_and_usage(monkeypatch, tmp_path, escaped, decoded):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(_common, "_JSON_BYTES", 128)
+    monkeypatch.setattr(_common, "_INLINE_IMAGE_JSON_BYTES", 48 * 1024)
+    provider = next(p for p in openrouter._build_providers() if p.name == "openrouter")
+    monkeypatch.setattr(provider, "_credentials", lambda: ("test", "https://provider.test"))
+    usage = {"total_tokens": 50, "note": r"\/", "label": "\u2603"}
+    # Odd prefix length splits an escape across the 64 KiB read boundary.
+    body = (b' {"data":[{"b64_json":"' + escaped * (48 * 1024)
+            + b'"}],"usage":' + json.dumps(usage).encode() + b"}")
+    response = _response(body)
+    response.headers["Content-Length"] = str(len(body))
+    with patch("requests.post", return_value=response), patch.object(openrouter, "record_token_usage") as record:
+        result = provider.generate(prompt="a lake", model="openai/gpt-image-2")
 
-    payload = base64.b64encode(b"x" * 11).decode("ascii")
+    assert result.get("image"), result
+    assert Path(result["image"]).read_bytes() == decoded * (12 * 1024)
+    assert record.call_args.args[0] == usage
 
-    with pytest.raises(ValueError, match="exceeds 10 bytes"):
-        save_b64_image(payload, max_bytes=10)
 
-
-def test_xai_generation_rejects_oversized_response(monkeypatch):
-    import agent.image_gen_provider as image_gen_provider
-    from plugins.image_gen.xai import XAIImageGenProvider
-
-    monkeypatch.setenv("XAI_API_KEY", "test-key")
-    monkeypatch.setattr(
-        image_gen_provider, "IMAGE_GEN_RESPONSE_BODY_LIMIT_BYTES", 10
-    )
-
-    response = _stream_response([b"x" * 8, b"y" * 8])
-
-    with patch("plugins.image_gen.xai.requests.post", return_value=response):
-        result = XAIImageGenProvider().generate(prompt="test")
-
-    assert result["success"] is False
+@pytest.mark.parametrize("name", ["openrouter", "nous"])
+def test_chat_image_over_budget_is_not_retried(monkeypatch, name):
+    provider = next(p for p in openrouter._build_providers() if p.name == name)
+    monkeypatch.setattr(provider, "_credentials", lambda: ("test", "https://provider.test"))
+    monkeypatch.setenv("OPENROUTER_IMAGE_API_SURFACE", "chat")
+    monkeypatch.setattr(_common, "_INLINE_IMAGE_JSON_BYTES", 64)
+    monkeypatch.setattr(_common, "_JSON_BYTES", 64)
+    response = _response(b'{"choices":[]}' + b" " * 128)
+    with patch("requests.post", return_value=response) as post:
+        result = provider.generate(prompt="a lake")
+    assert post.call_count == 1
+    assert post.call_args.kwargs["stream"] is True
     assert result["error_type"] == "invalid_response"
-    assert "response too large" in result["error"]
+    assert response.raw.closed
 
 
-def test_openrouter_generation_rejects_oversized_response(monkeypatch):
-    import agent.image_gen_provider as image_gen_provider
-    from plugins.image_gen.openrouter import OpenRouterCompatImageProvider
+@pytest.mark.parametrize("phase", ["submit", "poll", "enhance", "enhance_poll"])
+def test_krea_oversize_during_generation_or_optional_enhancement(monkeypatch, phase):
+    monkeypatch.setenv("KREA_API_KEY", "test")
+    monkeypatch.setattr(krea, "_resolve_managed_krea_gateway", lambda: None)
+    monkeypatch.setattr(_common, "_JSON_BYTES", 128)
+    oversized = _response(b" " * 129)
+    submit = _response(b'{"job_id":"original"}')
+    completed = _response(b'{"status":"completed","result":{"url":"https://provider.test/native.png"}}')
+    posts = [oversized if phase == "submit" else submit,
+             oversized if phase == "enhance" else _response(b'{"job_id":"upscale"}')]
+    gets = [oversized if phase == "poll" else completed, oversized]
+    with patch("requests.post", side_effect=posts) as post, patch("requests.get", side_effect=gets) as get, \
+         patch.object(krea, "save_url_image", return_value="native.png") as save, patch("time.sleep"):
+        result = krea.KreaImageGenProvider().generate(prompt="a lake", upscale=True)
 
-    monkeypatch.setattr(
-        image_gen_provider, "IMAGE_GEN_RESPONSE_BODY_LIMIT_BYTES", 10
-    )
-    provider = OpenRouterCompatImageProvider(
-        provider_name="openrouter",
-        display_name="OpenRouter",
-        runtime_name="openrouter",
-        config_key="openrouter",
-        model_env_var="OPENROUTER_IMAGE_MODEL",
-        setup_schema={"name": "OpenRouter (image)", "badge": "paid", "env_vars": []},
-    )
-    runtime = {
-        "provider": "openrouter",
-        "api_mode": "chat_completions",
-        "base_url": "https://openrouter.ai/api/v1",
-        "api_key": "sk-or-test",
-        "source": "env",
-    }
-    response = _stream_response([b"x" * 8, b"y" * 8])
-
-    with patch(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        return_value=runtime,
-    ), patch("requests.post", return_value=response):
-        result = provider.generate(prompt="test")
-
-    assert result["success"] is False
-    assert result["error_type"] == "invalid_response"
-    assert "response too large" in result["error"]
+    assert post.called and all(call.kwargs["stream"] for call in post.call_args_list + get.call_args_list)
+    assert oversized.raw.closed
+    if phase in ("submit", "poll"):
+        assert result["error_type"] == "invalid_response"
+        assert not result.get("fallback_eligible")
+        assert get.call_count == (1 if phase == "poll" else 0)
+    else:
+        assert result["image"] == "native.png"
+        assert result["upscaled"] is False
+        assert save.call_args.args[0] == "https://provider.test/native.png"
 
 
-def test_krea_poll_rejects_oversized_response(monkeypatch):
-    import agent.image_gen_provider as image_gen_provider
-    from plugins.image_gen.krea import KreaImageGenProvider
-
-    monkeypatch.setenv("KREA_API_KEY", "test-key")
-    monkeypatch.setattr(
-        image_gen_provider, "IMAGE_GEN_RESPONSE_BODY_LIMIT_BYTES", 10
-    )
-
-    submit = MagicMock()
-    submit.status_code = 200
-    submit.raise_for_status = MagicMock()
-    submit.json.return_value = {"job_id": "job-1"}
-    poll = _stream_response([b"x" * 8, b"y" * 8])
-
-    with patch("plugins.image_gen.krea.requests.post", return_value=submit), patch(
-        "plugins.image_gen.krea.requests.get",
-        return_value=poll,
-    ), patch("plugins.image_gen.krea.time.sleep"):
-        result = KreaImageGenProvider().generate(prompt="test")
-
-    assert result["success"] is False
-    assert result["error_type"] == "invalid_response"
-    assert "poll response too large" in result["error"]
-
-
-def test_krea_submit_rejects_oversized_response(monkeypatch):
-    import agent.image_gen_provider as image_gen_provider
-    from plugins.image_gen.krea import KreaImageGenProvider
-
-    monkeypatch.setenv("KREA_API_KEY", "test-key")
-    monkeypatch.setattr(
-        image_gen_provider, "IMAGE_GEN_RESPONSE_BODY_LIMIT_BYTES", 10
-    )
-    submit = _stream_response([b"x" * 8, b"y" * 8])
-
-    with patch("plugins.image_gen.krea.requests.post", return_value=submit), patch(
-        "plugins.image_gen.krea.requests.get"
-    ) as poll:
-        result = KreaImageGenProvider().generate(prompt="test")
-
-    assert result["success"] is False
-    assert result["error_type"] == "invalid_response"
-    assert "submit response too large" in result["error"]
-    poll.assert_not_called()
+@pytest.mark.parametrize("status,eligible", [(429, True), (503, False)])
+def test_krea_oversized_http_error_preserves_fallback_policy(monkeypatch, status, eligible):
+    monkeypatch.setenv("KREA_API_KEY", "test")
+    monkeypatch.setattr(krea, "_resolve_managed_krea_gateway", lambda: None)
+    monkeypatch.setattr(_common, "_JSON_BYTES", 64 * 1024)
+    response = _response(b"x" * (64 * 1024 + 1), status)
+    with patch("requests.post", return_value=response) as post:
+        result = krea.KreaImageGenProvider().generate(prompt="a lake")
+    assert post.call_args.kwargs["stream"] is True
+    assert response.raw.closed
+    assert result["error_type"] == "api_error"
+    assert str(status) in result["error"]
+    assert result["fallback_eligible"] is eligible

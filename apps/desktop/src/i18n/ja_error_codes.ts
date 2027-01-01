@@ -4,6 +4,11 @@ type ThreadCopy = Translations['assistant']['thread']
 
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const jaErrorCodes: Partial<ThreadCopy['errorCodes']> = {
+  compression_deferred: {
+    title: '先にこのチャットの要約が必要です',
+    body: '長いチャットは、短くまとめてから回答します。内容は失われていません。少し待ってからもう一度送信してください。',
+    bodyNoRetry: 'すでに実行されたツールがある可能性があります。結果を確認してから続けてください。'
+  },
   cron_session_read_only: {
     title: 'このチャットはスケジュールされたジョブ用です',
     body: 'このチャットはそのジョブの実行専用のため、メッセージは実行されませんでした。送信するには新しいチャットを開始してください。'
@@ -105,6 +110,14 @@ export const jaErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   launch_credentials_unavailable: {
     title: 'このチャットの API キーが変更されました',
     body: 'このチャットの開始時の API キーがその後変更または削除されたため、メッセージは送信されませんでした。開いているチャットが自動で別のキーに切り替わることはありません。「新しいセッションを開始」で現在のキーを使ってください。'
+  },
+  local_model_not_found: {
+    title: (_provider, model) => `${model || 'このローカルモデル'} がこのコンピューターに見つかりません`,
+    body: '削除されたか、名前が間違っている可能性があります。メッセージはどのモデルにも送信されていません。別のモデルを選んでください。'
+  },
+  local_pick_pending: {
+    title: 'ローカルモデルへの切り替えが完了していません',
+    body: 'メッセージはどのモデルにも送信されていません。再試行して切り替えを完了し、求められたら確認するか、別のモデルを選んでください。'
   },
   local_runtime_unavailable: {
     title: 'ローカルモデルサーバーに接続できません',

@@ -12,12 +12,7 @@ import { ThemeProvider } from '@/themes/context'
 import { appearanceAdvancedCopy } from './appearance-advanced-copy'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
 import { AppearanceSettings } from './appearance-settings'
-import {
-  SETTING_IDS,
-  settingElementId,
-  type SettingSearchTarget,
-  settingSearchTargets
-} from './settings-manifest'
+import { SETTING_IDS, settingElementId, type SettingSearchTarget, settingSearchTargets } from './settings-manifest'
 
 /** The palette's own AND ranking: every word must appear in the label, description or keywords. */
 const paletteMatches = (target: SettingSearchTarget, query: string): boolean => {
@@ -72,6 +67,14 @@ describe('the redesign’s settings in search', () => {
     }
   })
 
+  it('finds where links open by the words people search for', () => {
+    vi.stubGlobal('hermesDesktop', {})
+
+    for (const query of ['browser', 'links', 'external', 'default browser']) {
+      expect(matchedIds(query), query).toContain(SETTING_IDS.advanced.alwaysExternalLinks)
+    }
+  })
+
   it('uses the redesign words from the same copy modules the pages read', () => {
     const advanced = appearanceAdvancedCopy('en')
     const overview = appearanceOverviewCopy('en')
@@ -88,7 +91,8 @@ describe('the redesign’s settings in search', () => {
     for (const [query, id] of [
       ['Tips & guided tours', SETTING_IDS.appearance.tips],
       ['Session List Density', SETTING_IDS.appearance.sessionDensity],
-      ['Collapse thinking by default', SETTING_IDS.appearance.reasoningCollapsed]
+      ['Collapse thinking by default', SETTING_IDS.appearance.reasoningCollapsed],
+      ['Fold finished turns into one line', SETTING_IDS.appearance.turnWorkFold]
     ] as const) {
       expect(matchedIds(query), query).toContain(id)
     }

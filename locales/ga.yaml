@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Orduithe ceadaithe (patrún ceadaithe go buan) ({count} ordú). Tá an gníomhaire ag atosú..."
   background:
     usage: "Úsáid: /bg <leid>\nSampla: /bg Déan achoimre ar phríomhscéalta HN inniu\n\nRitheann an leid i seisiún ar leith. Is féidir leat leanúint leis an gcomhrá — taispeánfar an toradh anseo nuair a bheidh sé críochnaithe."
+    voice_prompt: "🎙️ teachtaireacht ghutha"
     started: "🔄 Tasc cúlra tosaithe: \"{preview}\"\nAitheantas an tasc: {task_id}\nIs féidir leat leanúint leis an gcomhrá — taispeánfar na torthaí nuair a bheidh sé críochnaithe."
     task_finished: "✅ Tasc cúlra críochnaithe"
     task_failed: "❌ Theip ar an tasc cúlra"
@@ -806,6 +807,7 @@ gateway:
     stopped_before_finishing: "⚠️ B'éigean dom stopadh roimh chríochnú{reason}. Úsáid /retry le triail eile a bhaint as, nó /compress má tá an comhrá seo éirithe an-fhada."
     no_response: "⚠️ Críochnaíodh an phróiseáil ach níor gineadh aon fhreagra. Seans gur earráid neamhbhuan í seo — bain triail as do theachtaireacht a sheoladh arís."
     previous_turn_cleanup: "⚠️ Níor próiseáladh do theachtaireacht (bhí an seal roimhe seo fós á ghlanadh). Seol í arís le do thoil."
+    public_run_failed: "⚠️ Theip ar an rith uathoibríoch seo sular críochnaíodh é. Is féidir leis an té a ritheann an bot seo an chúis a fháil i loga an gateway."
     unexpected_silence: "⚠️ Níor chuir an tsamhail ar ais ach marcóir tosta do theachtaireacht a raibh freagra de dhíth uirthi. Bain triail eile as nó athfhoclaigh í."
     empty_response_model_label: "An tsamhail"
     empty_response_final: "Níor thug {model} freagra deiridh, fiú tar éis atrialacha. Seol `continue` chun triail eile a bhaint as, nó athraigh an tsamhail le /model."
@@ -820,6 +822,7 @@ gateway:
     history_unavailable: "⚠️ Níl stair an tseisiúin seo ar fáil go sealadach, mar sin níor próiseáladh an teachtaireacht seo. Iarr ar an oibreoir state.db a scrúdú, ansin seol arís í nuair a bheidh sé folláin. Ná húsáid /reset ach amháin más mian leat comhrá nua a thosú d'aon ghnó."
     no_credentials: "⚠️ Níorbh fhéidir liom ceangal le seirbhís na samhla AI, mar sin níor próiseáladh an teachtaireacht seo. Úsáid /login chun síniú isteach arís, nó /model chun samhail eile a roghnú. Má leanann sé ag teip, rith `hermes doctor` ar an óstach."
     cron_session_read_only: "⚠️ Baineann an comhrá seo le jab sceidealaithe agus ní ritheann sé ach an jab sin, mar sin níor ritheadh do theachtaireacht. Tosaigh comhrá nua chun í a sheoladh."
+    cron_session_continued: "↪️ Ag leanúint ar aghaidh i gcomhrá nua, agus aschur an jab seo tugtha leis — tá do theachtaireacht ag rith ansin."
     workspace_unavailable: "⚠️ Níl fillteán oibre an chomhrá seo ann a thuilleadh ({path}), mar sin níor ritheadh do theachtaireacht. Athchruthaigh an fillteán, nó bog an comhrá go ceann eile (`/worktree new` sa CLI, “Move to project” san aip deisce), agus ansin seol do theachtaireacht arís."
     workspace_recreated: "⚠️ Bhí worktree an chomhrá seo imithe, mar sin rinne Hermes ceann nua ag {path}. Níl athruithe neamhthiomanta ón seancheann ann."
     launch_credentials_unavailable: "⚠️ Ní féidir leis an gcomhrá seo an eochair API ar tosaíodh leis a úsáid a thuilleadh{detail}, mar sin ní féidir aon rud a rith ann. Ní athraíonn comhrá oscailte go heochair eile as a stuaim féin, mar sin teipeann ar /retry ar an mbealach céanna. Úsáid /new chun comhrá nua a thosú le d'eochair reatha."
@@ -866,6 +869,9 @@ gateway:
     compressing_history: "⏳ Tá stair an chomhrá fós á comhbhrú. Níor próiseáladh an teachtaireacht seo. Seol arís í i gceann tamaill, le do thoil."
     another_turn_running: "⏳ Tá seal eile fós ag rith ar an seisiún seo. Chun an traschríbhinn a chosaint, níor próiseáladh an teachtaireacht seo. Fan go gcríochnóidh an seal gníomhach, ansin seol arís í."
     setup_timeout: "⏳ Chuaigh socrú an tseala i bhfostú gan aon ghníomhaíocht ón ngníomhaire agus cuireadh ar ceal é. Seol do theachtaireacht arís, le do thoil."
+    still_starting: "⏳ Tá Hermes fós ag tosú. Tá do theachtaireacht ag fanacht agus rithfidh sí uaithi féin a luaithe is féidir."
+    still_starting_retry: "Tá Hermes fós ag tosú. Bain triail eile as i gceann nóiméid."
+    result_late: "⏳ Níor tháinig an toradh cúlra fós. Tá do theachtaireacht á rith anois."
     setup_waiting: "⏳ Tá an seal seo fós ag tosú ({minutes} nóim, gan ghníomhaíocht ón ngníomhaire fós). Tá do theachtaireacht sa scuaine. Úsáid /stop chun é agus gach rud sa scuaine a chur ar ceal."
     behavior_queue_short: "cuirtear i scuaine don chéad seal eile"
     behavior_queue_long: "Cuirfear teachtaireachtaí i scuaine don chéad seal eile fad a bhíonn Hermes gnóthach."
@@ -1052,6 +1058,7 @@ gateway:
     none_to_clear: "Níl aon fhospriocanna le glanadh."
     added: "✓ Cuireadh fosprioc {index} leis: {text}"
   loop:
+    paused_chat_too_long: "⏸ Lúb curtha ar sos — tá an comhrá seo rófhada dá mhúnla. Athraigh go múnla le fuinneog chomhthéacs níos mó nó bain triail as /compress, ansin úsáid /loop resume chun leanúint ar aghaidh, nó /loop stop chun deireadh a chur leis."
     unavailable: "Níl lúba ar fáil."
     no_session: "Níl lúba ar fáil (gan seisiún gníomhach)."
     goal_defers_note: "\nNóta: tá /goal gníomhach ag stiúradh an tseisiúin seo — cuirtear dúiseachtaí lúibe siar go dtí go gcríochnóidh an sprioc, go gcuirfear ar sos í, nó go bpáirceálfar í."
@@ -1589,9 +1596,6 @@ platform:
   email:
     image_line: "Íomhá: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent ag múchadh"
-    standalone_quit: "seachadta"
   relay:
     confirm_approve_once: "Ceadaigh uair amháin"
     confirm_always_approve: "Ceadaigh i gcónaí"
@@ -2762,6 +2766,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Comhrá sábháilte in: {path} ({label})"
     save_resume_hint: "Atosaigh an seisiún beo le: hermes --resume {session_id}"
+    save_kept_existing: "Bhí {name} ann cheana, mar sin fágadh gan athrú é (cuir `overwrite` leis chun é a ionadú)."
     save_failed: "(x_x) Theip ar shábháil: {error}"
     retry_no_messages: "(._.) Níl aon teachtaireacht le hathiarraidh."
     retry_no_user_message: "(._.) Níor aimsíodh aon teachtaireacht úsáideora le hathiarraidh."
@@ -2992,6 +2997,7 @@ cli:
     import:
       usage: "Úsáid: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Iompórtáladh an phróifíl '{name}' ag {path}"
+      left_out: "Níor cóipeáladh ón config.yaml comhroinnte (socraigh féin iad más gá): {settings}"
       wrapper_created: "Cruthaíodh clúdach: {path}"
       use_it: "Úsáid é: hermes -p {name}"
     stop:
@@ -3049,6 +3055,7 @@ cli:
       already_in_flight: "Tá an seisiún á thabhairt ar láimh cheana féin. Fan go socróidh sé, ansin bain triail eile as."
       queued: "Tabhairt ar láimh '{title}' → {platform} curtha i scuaine (baile: {home})."
       waiting: "Ag fanacht leis an gateway é a phiocadh suas..."
+      waiting_login: "Ag fanacht le {platform} logáil isteach..."
       config_load_failed: "Níorbh fhéidir cumraíocht an gateway a lódáil: {error}"
       unknown_platform: "Ardán anaithnid '{platform}'."
       platform_not_enabled: "Níl an t-ardán '{platform}' cumraithe/cumasaithe sa gateway."
@@ -3894,7 +3901,7 @@ tips:
   t149: "Má thosaíonn freagra cron le [SILENT], cuirtear an seachadadh faoi chois — úsáideach do thascanna monatóireachta amháin."
   t150: "Tacaíonn cron le moilleanna coibhneasta (30m), eatraimh (every 2h), sloinn cron, agus stampaí ama ISO."
   t151: "Ritheann tascanna cron i seisiúin gníomhaire atá go hiomlán nua — ní mór do na leideanna a bheith féinchuimsitheach."
-  t152: "Oibríonn mód gutha gan aon eochair API má tá faster-whisper suiteáilte (urlabhra-go-téacs áitiúil saor in aisce)."
+  t152: "Oibríonn mód gutha gan aon eochair API: ritheann urlabhra-go-téacs saor in aisce ar an ngléas seo."
   t153: "Cúig sholáthraí TTS ar fáil: Edge TTS (saor in aisce), ElevenLabs, OpenAI, NeuTTS (áitiúil, saor in aisce), MiniMax."
   t154: "Cumasaíonn /voice on mód gutha sa CLI. Scoránaíonn Ctrl+B taifeadadh brúigh-le-labhairt."
   t155: "Seinneann TTS sruthaithe abairtí fad a ghintear iad — ní fhanann tú leis an bhfreagra iomlán."
@@ -4168,3 +4175,7 @@ commands:
   platforms_messaging_only: "Oibríonn `/platforms {action}` ar oiriúnaitheoir geata atá ag rith: seol é ó chomhrá teachtaireachtaí."
   backup_usage: "Úsáid: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — pictiúir staide de chumraíocht Hermes\n/backup export [profile] [-o output.tar.gz] — easpórtáil próifíl go cartlann inroinnte\n/backup import <archive.tar.gz> [--name <name>] — iompórtáil cartlann próifíle roinnte mar phróifíl nua"
   reload_usage: "Úsáid: /reload <mcp|skills>\n/reload mcp — Athlódáil freastalaithe MCP ón gcumraíocht\n/reload skills — Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"
+local_models:
+  engine_in_use: "Tá Hermes eile ar an ríomhaire seo ag rith an mhúnla áitiúil, mar sin ní féidir an t-inneall a nuashonrú anois. Dún an Hermes sin (teirminéal, mar shampla) agus bain triail eile as."
+  restart_failed: "Níorbh fhéidir an freastalaí áitiúil a thosú arís. Cas air é sna múnlaí áitiúla."
+  stop_failed: "Níorbh fhéidir an freastalaí áitiúil a stopadh. Cuir deireadh leis an bpróiseas llama-server agus bain triail eile as."

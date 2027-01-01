@@ -2,11 +2,11 @@ import { fileUrlToNativePath, LOCAL_CONNECTION_ID, withoutLineReference } from '
 
 import {
   ambientOwnerConnectionId,
-  capabilityScoped,
   hermesApi,
   type OwnerScope,
   sessionFileOwnerScope
 } from '@/api/client'
+import { pluginRequestScope } from '@/api/plugins'
 import type { HermesConnection } from '@/global'
 import { translateNow } from '@/i18n'
 import { resolveAgentHostPath } from '@/lib/agent-path'
@@ -343,12 +343,17 @@ function ownedFsScope(via: OwnerScope | undefined, sessionId?: string): DesktopF
   return { owner: { connectionId: via?.connectionId ?? undefined, profile: via?.profile ?? undefined }, sessionId }
 }
 
+function mediaSessionOwner(sessionId?: string, indexedOwner?: OwnerScope): null | OwnerScope {
+  const indexed = indexedOwner?.profile ? indexedOwner : null
+
+  return sessionId ? (sessionFileOwnerScope(sessionId) ?? indexed) : null
+}
+
 // sessionFileOwnerScope omits connectionId when the session lives on the
 // ambient connection, so restore LOCAL_CONNECTION_ID on local Electron
 // sessions to keep them on the native reader (honoring Settings size limits).
 function sessionReadOwner(sessionId?: string, indexedOwner?: OwnerScope): null | OwnerScope {
-  const indexed = indexedOwner?.profile ? indexedOwner : null
-  const session = sessionId ? (sessionFileOwnerScope(sessionId) ?? indexed) : null
+  const session = mediaSessionOwner(sessionId, indexedOwner)
 
   return session && !session.connectionId && !isRemoteGateway()
     ? { ...session, connectionId: LOCAL_CONNECTION_ID }
@@ -491,7 +496,13 @@ export function rememberMediaImageFailure(key: string): void {
 // Audio/video need a seekable source instead of a whole-file data URL. Keep
 // remote URLs untouched. The Webapp supplies an authenticated HTTP source;
 // Electron's media protocol reads local files or proxies remote gateways.
-export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, sessionId?: string): Promise<string> {
+export async function resolveMediaPlaybackSrc(
+  path: string,
+  owner?: OwnerScope,
+  sessionId?: string,
+  /** As in `resolveMediaDisplaySrc`: `owner` is known to own `sessionId`, even when no chat list here has it. */
+  ownsSession = false
+): Promise<string> {
   if (isInlineMediaSrc(path)) {
     return path
   }
@@ -499,7 +510,7 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
   if (window.hermesDesktop && ['audio', 'video'].includes(mediaKind(path))) {
     // A Docker agent's /workspace is its session's own sandbox. The session id goes only with
     // the profile that owns it; with no known owner the clip names no session.
-    const session = sessionId ? sessionFileOwnerScope(sessionId) : null
+    const session = mediaSessionOwner(sessionId, ownsSession ? owner : undefined)
     const inheritOwnerConnection = Boolean(
       session &&
         !session.connectionId &&
@@ -538,7 +549,7 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
       : mediaStreamUrl(path, via, ownedSessionId)
   }
 
-  return resolveMediaDisplaySrc(path, owner, sessionId)
+  return resolveMediaDisplaySrc(path, owner, sessionId, 'automatic', ownsSession)
 }
 
 // Resolve a media path to a URL the shell can open. Remote mode rewrites
@@ -774,19 +785,21 @@ export async function downloadGatewayFileWithFeedback(path: string, origin?: Gat
       notify({ durationMs: 1500, kind: 'info', message: translateNow('fileMenu.downloadSaved') })
     }
   } catch (error) {
-    notifyError(error, translateNow('fileMenu.downloadFailed'))
+    notifyError(error, translateNow('fileMenu.downloadFailed'), { durationMs: 0 })
   }
 }
 
 /** Capture a gateway file download alongside a REST read, never at click time:
  *  a cached resource belongs to the connection/profile that returned it, not
- *  to whichever backend is focused when the user clicks. The path stays on the
- *  gateway; only Electron's authenticated save bridge sees it. */
+ *  to whichever backend is focused when the user clicks. Plugins only: that
+ *  owner is the agent `ctx.rest` asks in the same moment, which is the chat in
+ *  front's, not the window's. The path stays on the gateway; only Electron's
+ *  authenticated save bridge sees it. */
 export function captureGatewayFileDownload() {
-  const { connectionId, profile } = capabilityScoped()
+  const owner = pluginRequestScope()
 
   return (path: string, suggestedName: string) =>
-    downloadGatewayFileWithFeedback(path, { owner: { connectionId, profile }, suggestedName })
+    downloadGatewayFileWithFeedback(path, { owner, suggestedName })
 }
 
 export function mediaDisplayLabel(path: string): string {

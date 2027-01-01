@@ -16,6 +16,8 @@ import {
   triggerCronJob,
   updateCronJob
 } from './hermes'
+import { $connectionsRegistry } from './store/connection-registry-state'
+import { $shellChoice } from './store/shell-variant'
 import { deferred } from './test/deferred'
 
 // Contract: every cron helper must carry the active gateway profile, so a
@@ -110,6 +112,21 @@ describe('cron helpers are profile-scoped', () => {
     })
   })
 
+  it('names a listed job’s own agent on an SSH connection pinned to another one', () => {
+    $connectionsRegistry.set({
+      connections: [{ id: 'wsl', kind: 'ssh', label: 'WSL', remoteProfile: 'web', tokenPreview: null, tokenSet: false }],
+      primary: 'wsl',
+      secureTokenStorage: true,
+      version: 2
+    })
+    void deleteCronJob('brief', { connectionId: 'wsl', listed: true, profile: 'default' })
+    $connectionsRegistry.set(null)
+
+    // As the route's profile, `default` would be rewritten to the pinned agent in the path as well.
+    expect(api.mock.calls.at(-1)?.[0]).toMatchObject({ connectionId: 'wsl', path: '/api/cron/jobs/brief?profile=default&exact_profile=true' })
+    expect(api.mock.calls.at(-1)?.[0].profile).toBeUndefined()
+  })
+
   it('list accepts an explicit ?profile= for endpoint-level filtering', () => {
     // profileScoped() routes the backend process; the list endpoint ALSO
     // aggregates 'all' by default, so callers pass an explicit profile to
@@ -118,6 +135,12 @@ describe('cron helpers are profile-scoped', () => {
     expect(api.mock.calls.at(-1)?.[0].path).toBe('/api/cron/jobs?profile=worker_alpha')
 
     void getCronJobs('all')
+    expect(api.mock.calls.at(-1)?.[0].path).toBe('/api/cron/jobs?profile=all&include_errors=true')
+
+    // Classic knows a job by its id alone: one row per id there.
+    $shellChoice.set(false)
+    void getCronJobs('all')
+    $shellChoice.set(null)
     expect(api.mock.calls.at(-1)?.[0].path).toBe('/api/cron/jobs?profile=all')
 
     // Omitting the arg keeps the legacy unfiltered path.

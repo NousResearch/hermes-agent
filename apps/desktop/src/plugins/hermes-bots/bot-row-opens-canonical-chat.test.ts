@@ -119,7 +119,8 @@ describe('a row click lands on the canonical chat, never a remembered side tab',
 
     expect(openBotCanonicalChat).toHaveBeenCalledWith(canonicalBot, {
       intent: 'in-place',
-      openingStillCurrent: expect.any(Function)
+      openingStillCurrent: expect.any(Function),
+      watch: { movedOn: false }
     })
     expect($openBotChat.get()?.openedSessionId).toBe('bot-chat-tip')
   })

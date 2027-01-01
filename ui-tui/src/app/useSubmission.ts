@@ -4,10 +4,12 @@ import { looksLikeSlashCommand, parseSlashCommand } from '@hermes/shared/slash'
 import { completionToApplyOnSubmit } from '@hermes/shared/slash-input'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
+import { STARTUP_QUERY } from '../config/env.js'
 import { TYPING_IDLE_MS } from '../config/timing.js'
 import { expandTokens, imageAttachments } from '../domain/attachments.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { freshCompletionRow } from '../hooks/useCompletion.js'
+import { recallText, runsOnEnter } from '../hooks/useInputHistory.js'
 import { queueItem, type QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
 import { asRpcResult } from '../lib/rpc.js'
@@ -368,7 +370,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       // stable.
       const submissionTokens = [...composerRefs.tokensRef.current]
       const submission = prepareSubmission(full, submissionTokens)
-      const toHistory = submission.text
+      const toHistory = recallText(full, submission.text)
 
       // Expanded here, before clearIn() empties the tokens the async rewind would expand against;
       // the tokens ride along so a rewind that cuts nothing restores the draft whole.
@@ -440,7 +442,14 @@ export function useSubmission(opts: UseSubmissionOptions) {
           composerActions.clearIn()
           // Image tokens are labels in the command; the descriptors and their
           // expander ride along so a skill/alias send still carries the image.
-          slashRef.current(slash.command, { attachments: submission.attachments, expand: expandTokens(submissionTokens) })
+          const images = submissionTokens.filter(token => token.kind !== 'paste')
+
+          slashRef.current(slash.command, {
+            attachments: submission.attachments,
+            expand: expandTokens(submissionTokens),
+            restoreImages: () =>
+              void composerActions.restoreDraft(images.map(token => token.label).join(' '), images, destination)
+          })
         }
 
         return
@@ -644,9 +653,15 @@ export function useSubmission(opts: UseSubmissionOptions) {
         return
       }
 
+      // Up recalls the launch prompt like a typed one, but not the caption an image-only launch sends, nor a
+      // prompt with `{!…}`, which Enter would run. A space keeps a leading `/` or `!` text on Enter too.
+      if (value === STARTUP_QUERY && !hasInterpolation(value)) {
+        composerActions.pushHistory(runsOnEnter(value) ? ` ${value}` : value)
+      }
+
       send(value, true, value, v => v, { skipDetectDrop: true, attachments })
     },
-    [send]
+    [composerActions, send]
   )
 
   return { dispatchSubmission, send, sendQueued, submit, submitLiteral }

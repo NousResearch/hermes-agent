@@ -43,6 +43,7 @@ from terminal_backends.environment_session_env import (
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
+from terminal_backends.leftover_pipe import drain_leftover_pipe
 from terminal_backends.sudo import SUDO_DIAGNOSTIC_CUES, SUDO_DIAGNOSTIC_RE
 from terminal_backends.sudo_askpass import fill_timeout_token, sudo_askpass_supported_once
 from utils import atomic_json_write, env_var_enabled, file_signature, read_json_or_empty
@@ -62,6 +63,9 @@ _DEBUG_INTERRUPT = env_var_enabled("HERMES_DEBUG_INTERRUPT")
 # The inner poll loop is what returns partial output + returncode 124; this outer bound only exists for when
 # that loop itself never returns (family A of #94285: a blocked wait that silently disables asyncio timers).
 _EXECUTE_WAIT_BOUND_GRACE_S = 2.0
+# A pending yield is honoured only once the command has run this long: one carried over from an
+# earlier tool (``inherit_pending_yield``) is already set when a quick command starts.
+_YIELD_GRACE_S = 1.0
 
 if _DEBUG_INTERRUPT:
     # quiet_mode forces the `tools` logger to ERROR on CLI startup, which would
@@ -553,7 +557,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         """
         if output is None:
             output = _new_output_collector(proc, bounded_capture)
-        drain_stop = threading.Event() if yield_handler is not None else None
+        drain_stop = threading.Event()
         drain_thread = _start_drain_thread(proc, output, drain_stop)
         _now = time.monotonic()
         deadline = _now + timeout
@@ -578,7 +582,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                     _kill_and_join()
                     return {**self._finalize_wait_result(output, output.render(suffix="\n[Command interrupted]"), 130),
                             "hermes_interrupted": True}
-                if yield_handler is not None and consume_yield(watch_interrupt_tid):
+                if (yield_handler is not None and time.monotonic() - _activity_state["start"] >= _YIELD_GRACE_S
+                        and consume_yield(watch_interrupt_tid)):
                     drain_stop.set()
                     drain_thread.join(timeout=1)
                     try:
@@ -618,8 +623,13 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # The drain thread exits promptly after bash does (~300ms idle check);
         # a long join here would itself indicate a bug in the drain loop.
         drain_thread.join(timeout=2)
+        if drain_thread.is_alive():  # a process the command left running never lets the pipe go idle
+            output.pipe_held = True
+            drain_stop.set()
+            drain_thread.join(timeout=1)
         try:
-            proc.stdout.close()
+            if not (output.pipe_held and drain_leftover_pipe(proc.stdout)):
+                proc.stdout.close()
         except Exception:
             pass
         trace.natural_exit(proc.returncode)

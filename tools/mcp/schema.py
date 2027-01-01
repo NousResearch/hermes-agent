@@ -741,9 +741,9 @@ def _mcp_result_with_native_images(text: str, image_paths: list[str]) -> Any:
         return text
     try:
         import contextvars
-        from tools.vision_tools import _should_use_native_vision_fast_path, _vision_cpu_executor
+        from tools.vision_tools import _native_vision_for_this_call, _vision_cpu_executor  # health: allow PLC0415 -- already lazy: only a result with images needs it
         from tools.vision_tools_history_budget import repeat_refusal
-        if not _should_use_native_vision_fast_path():
+        if not _native_vision_for_this_call():
             return text
     except Exception:
         logger.debug("MCP native image gate failed, keeping MEDIA: paths", exc_info=True)

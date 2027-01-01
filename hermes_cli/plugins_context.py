@@ -644,6 +644,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                                    self.manifest.name, server, tool, timeout, len(raw or ""))
             return self._mcp_envelope(raw)
 
+    def get_portable_mcp_servers(self) -> dict[str, dict[str, Any]]:
+        """Enabled portable MCP server configs (defensive copy) — the documented availability read
+        for plugins that call MCP servers, so an ``is_available()`` check (config/dependency only,
+        never network) needs no private manager access. Empty before discovery is fine."""
+        return self._manager.get_portable_mcp_servers()
+
     @staticmethod
     def _mcp_envelope(raw: Any) -> dict[str, Any]:
         """Normalize an MCP handler result string into a stable envelope. Only prose is cut, at the

@@ -150,7 +150,7 @@ def _same_key_namespace(parent_key: Optional[str], child_key: Optional[str]) -> 
 
 def _legacy_reset_child(parent: Mapping[str, Any], child: Mapping[str, Any]) -> bool:
     """A markerless child ``reopen`` freezes as a reset child: started after the parent, same routing key, not a tool row."""
-    config = child["model_config"]
+    config = parse_model_config(child["model_config"])
     return (
         child["parent_session_id"] == parent["session_id"]
         and child["session_key"] == parent["session_key"]
@@ -548,7 +548,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         if row["end_reason"] in RESET_END_REASONS and row["session_key"]:
             for child in table.values():
                 if _legacy_reset_child(row, child):
-                    child["model_config"]["_reset_from"] = row["session_id"]
+                    child["model_config"] = {**parse_model_config(child["model_config"]), "_reset_from": row["session_id"]}
                     sync_lineage_markers(child)
         reopen_row(authority_state(self._backend, scope).snapshot, table, row)
         self._unarchive_auto_archived_lineage(table, str(session_id))

@@ -542,7 +542,8 @@ def reopen_session(holder: StoreHolder, session_id: str) -> None:
         _retire_undrained_queue_rows_conn(conn, session_id)
         conn.execute(
             "UPDATE sessions AS child SET model_config = json_set("
-            "COALESCE(child.model_config, '{}'), '$._reset_from', child.parent_session_id) "
+            "CASE WHEN json_valid(child.model_config) THEN child.model_config ELSE '{}' END, "
+            "'$._reset_from', child.parent_session_id) "
             f"WHERE child.parent_session_id = ? AND {_sql_json_extract('child.model_config', '$._reset_from')} IS NULL "
             f"AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL "
             f"AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL "

@@ -1,5 +1,7 @@
 """Tests for ${ENV_VAR} substitution in config.yaml values."""
 
+import logging
+
 import pytest
 
 from hermes_cli.config import _expand_env_vars, load_config
@@ -31,6 +33,28 @@ class TestLoadConfigExpansion:
         assert config["model"]["api_key"] == "gsk-test-key"
         assert config["platforms"]["telegram"]["token"] == "1234567:ABC-token"
         assert config["plain"] == "no-substitution"
+
+
+@pytest.mark.parametrize("load", [load_config, load_user_config_effective])
+@pytest.mark.parametrize("prefix", ["", "env:"])
+def test_load_config_warns_only_for_missing_env_ref(tmp_path, monkeypatch, caplog, load, prefix):
+    """Both reference spellings preserve a missing value and identify its name."""
+    name = "HERMES_MISSING_CONFIG_TEST_KEY"
+    ref = "${" + prefix + name + "}"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv(name, raising=False)
+    (tmp_path / "config.yaml").write_text(f'model:\n  api_key: "{ref}"\n', encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.config"):
+        assert load()["model"]["api_key"] == ref
+    warnings = [record.getMessage() for record in caplog.records if record.name == "hermes_cli.config"]
+    assert any(f"{name} is not set" in message and "active profile's .env" in message for message in warnings)
+
+    caplog.clear()
+    monkeypatch.setenv(name, "test-value")
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.config"):
+        assert load()["model"]["api_key"] == "test-value"
+    assert not any(name in record.getMessage() for record in caplog.records)
 
 
 class TestLoadConfigCacheEnvStaleness:

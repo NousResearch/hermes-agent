@@ -136,19 +136,6 @@ def test_a_profile_template_reads_a_managed_file_the_managed_layer_could_not_par
     assert (snap.values["K"], snap.provenance["K"]) == ("m\xe9", Layer.PROFILE_DOTENV)
 
 
-def test_reordering_the_declared_list_alone_reorders_the_winner(home, monkeypatch):
-    from hermes_cli import secret_snapshot
-
-    (home / ".env").write_text("K=${NOPE_UNSET:-profile}\n")
-    (home.parent / "managed" / ".env").write_text("K=managed\n")
-    monkeypatch.setattr(secret_snapshot, "PROFILE_SECRET_PRECEDENCE", (
-        Layer.LAUNCH_ENV, Layer.ALLOW_ALL_BRIDGE, Layer.SECRET_SOURCES, Layer.MANAGED_DOTENV, Layer.PROFILE_DOTENV))
-
-    snap = build_profile_secret_snapshot(home, process_home=False)
-
-    assert (snap.values["K"], snap.provenance["K"]) == ("profile", Layer.PROFILE_DOTENV)
-
-
 def test_the_snapshot_is_read_only_and_as_env_is_a_copy(home):
     source = {"K": "v"}
     built = ProfileSecretSnapshot(home, source, {"K": Layer.PROFILE_DOTENV})

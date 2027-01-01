@@ -9,6 +9,7 @@ or a temp file (local). Cohesive pieces live in sibling modules (``base_output``
 
 import contextvars
 import hashlib
+import inspect
 import logging
 import os
 import shlex
@@ -20,11 +21,16 @@ import uuid
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
+from agent.terminal_env_provider import ShellPolicy
+from approval.human_wait import human_wait_seconds
 from hermes_constants import get_hermes_home
 from terminal_backends.teardown_scope import finalizer_must_hand_off, owner_scope, start_finalizer_worker
-from tools.context import consume_yield, is_interrupted, is_thread_interrupted
+from tools.context import (
+    CallEnded, bound_call_abandoned, consume_yield, hard_stop_pending, is_interrupted, is_thread_interrupted,
+    refuse_after_dropped_question,
+)
 from terminal_backends.environment_foreground import (
     _enter_foreground_spawn, _leave_foreground_spawn, _quiet_kill, _unregister_foreground_spawn,
 )
@@ -33,7 +39,7 @@ from terminal_backends.environment_output import (
 )
 from terminal_backends.environment_session_env import (
     _SHELL_ENV_NAME_RE, _SNAP_TMP_SUFFIX, _cwd_fallback_marker, _cwd_marker, _pipe_marker, _snapshot_bootstrap_script, _split_cwd_marker,
-    _wrap_command_script,
+    _split_cwd_fallback, _wrap_command_script,
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
@@ -56,6 +62,9 @@ _DEBUG_INTERRUPT = env_var_enabled("HERMES_DEBUG_INTERRUPT")
 # The inner poll loop is what returns partial output + returncode 124; this outer bound only exists for when
 # that loop itself never returns (family A of #94285: a blocked wait that silently disables asyncio timers).
 _EXECUTE_WAIT_BOUND_GRACE_S = 2.0
+# A pending yield is honoured only once the command has run this long: one carried over from an
+# earlier tool (``inherit_pending_yield``) is already set when a quick command starts.
+_YIELD_GRACE_S = 1.0
 
 if _DEBUG_INTERRUPT:
     # quiet_mode forces the `tools` logger to ERROR on CLI startup, which would
@@ -206,6 +215,11 @@ def env_uses_host_filesystem(env: object) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _accepts_cwd_fallback(wrap_command: Callable[..., str]) -> bool:
+    params = inspect.signature(wrap_command).parameters
+    return "cwd_fallback" in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
+
+
 class BaseEnvironment(LongLivedProcessMixin, ABC):
     """Common interface and unified execution flow for all Hermes backends. Subclasses
     implement ``_run_bash()`` and ``cleanup()``; the base provides ``execute()`` with
@@ -218,6 +232,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     # SDK -- Modal/managed Modal stream it, Daytona/Vercel stage a file) or
     # "heredoc" (embedded in the command; no built-in backend, plugins only).
     _stdin_mode: str = "pipe"  # "pipe" | "payload" | "heredoc"
+
+    # False when stdin travels as a JSON string: bytes that are not valid UTF-8 (``str`` carries them as
+    # surrogateescape) may arrive replaced, so the file tools must not send them there.
+    stdin_carries_bytes: bool = True
 
     # True only when commands execute on the SAME host as the Hermes process
     # (LocalEnvironment); controller-host facts then describe the execution target.
@@ -260,6 +278,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
 
     # Per-session PIPESTATUS marker set in __init__; empty means the wrapper emits none.
     _pipe_marker: str = ""
+    _shell_policy: ShellPolicy | None = None
     # Per-session marker the wrapper prints after falling back from a dead cwd; empty = refuse.
     _cwd_fallback_marker: str = ""
 
@@ -512,7 +531,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     def _wait_for_process(
         self, proc: ProcessHandle, timeout: int = 120, *,
         bounded_capture: bool = False, watch_interrupt_tid: int | None = None,
-        output=None, yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None) -> dict:
+        output=None, yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None,
+        hard_stop_only: bool = False) -> dict:
         """Poll-based wait with interrupt checking and stdout draining (shared, not overridden).
         ``yield_handler(proc, output_so_far, held_back)``: when the tool thread is asked to yield
         (``tools.context.request_yield`` — a user message arrived mid-command), the drain
@@ -527,7 +547,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         may move the wait onto a ``run_bounded_sync`` worker while ``/stop`` still interrupts the
         original tid, so both bits are honored. ``KeyboardInterrupt``/``SystemExit`` mid-poll
         kills the process first — the local backend spawns into its own process group, so an
-        unkilled child would be orphaned.
+        unkilled child would be orphaned. ``hard_stop_only`` (``run_housekeeping``) ends the wait on an
+        explicit stop, not on a soft interrupt.
 
         The default (False) preserves full-fidelity capture for internal consumers — file-operation ``cat``
         reads feeding the patch engine, code-execution RPC reads, log reads — where truncation would corrupt
@@ -555,16 +576,20 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             _fast_until = time.monotonic() + 0.05
             while proc.poll() is None:
                 trace.iterations += 1
-                if is_interrupted() or is_thread_interrupted(watch_interrupt_tid):
+                if hard_stop_pending() if hard_stop_only else is_interrupted() or is_thread_interrupted(watch_interrupt_tid):
                     trace.interrupted()
                     _kill_and_join()
                     return {**self._finalize_wait_result(output, output.render(suffix="\n[Command interrupted]"), 130),
                             "hermes_interrupted": True}
-                if yield_handler is not None and consume_yield(watch_interrupt_tid):
+                if (yield_handler is not None and time.monotonic() - _activity_state["start"] >= _YIELD_GRACE_S
+                        and consume_yield(watch_interrupt_tid)):
                     drain_stop.set()
                     drain_thread.join(timeout=1)
                     try:
-                        handed = yield_handler(proc, output.render(final=False), output.held_back())
+                        so_far = output.render(final=False)
+                        if output.cut and (hide := getattr(yield_handler, "hide", None)):
+                            so_far = output.cut.sealed(so_far, hide, more_follows=True)
+                        handed = yield_handler(proc, so_far, output.held_back())
                     except Exception:
                         logger.warning("yield-to-background handoff failed; continuing to wait", exc_info=True)
                         handed = None
@@ -637,7 +662,15 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         poller) must never expose ``/`` to a concurrent file op, even briefly."""
         self._parse_cwd_marker(result)
         if move_session and result.get("cwd_observed"):
-            self.cwd = result["cwd"]
+            try:
+                accepted = self._shell_policy is None or self._shell_policy.accept_cwd(result["cwd"])
+            except Exception as exc:  # health: allow BLE001 -- the command already ran: raising would run it again
+                logger.warning("The sandbox could not check %s, so the session stays in %s: %s",
+                               result["cwd"], self.cwd, exc)
+                accepted = False
+            result["cwd_accepted"] = accepted
+            if accepted:
+                self.cwd = result["cwd"]
 
     def _parse_cwd_marker(self, result: dict):
         """Strip the ``__HERMES_CWD_{session}__`` (and PIPESTATUS) marker lines from
@@ -743,7 +776,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             exec_command = self._embed_stdin_heredoc(exec_command, effective_stdin)
             effective_stdin = None
 
-        wrapped = self._wrap_command(exec_command, effective_cwd, cwd_fallback=allow_cwd_fallback)
+        if self._shell_policy is not None:
+            exec_command = self._shell_policy.prepare(exec_command, effective_cwd)
+        # Terminal plugins override _wrap_command(command, cwd) from before cwd_fallback existed.
+        # They still run; they only lose the walk up from a deleted directory.
+        wrap_kwargs = {"cwd_fallback": allow_cwd_fallback} if _accepts_cwd_fallback(self._wrap_command) else {}
+        wrapped = self._wrap_command(exec_command, effective_cwd, **wrap_kwargs)
 
         # Login shell if the snapshot failed (so the user's profile still
         # loads), unless login itself is broken — then non-login is the only path.
@@ -765,7 +803,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             spawned = None
             kill_mode = ""
             try:
+                refuse_after_dropped_question()
                 spawned = self._run_bash(wrapped, login=login, timeout=effective_timeout, stdin_data=effective_stdin)
+            except CallEnded as exc:
+                return {"output": f"[command not started: {exc}]", "returncode": 130}
             finally:
                 kill_mode = _leave_foreground_spawn(self, spawned, entered_epoch)
             proc_holder.append(spawned)
@@ -782,11 +823,14 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 return self._wait_for_process(
                     spawned, timeout=effective_timeout, bounded_capture=bounded_capture,
                     watch_interrupt_tid=parent_tid, output=output,
-                    **({"yield_handler": yield_handler} if yield_handler is not None else {}))
+                    **({"yield_handler": yield_handler} if yield_handler is not None else {}))  # ty: ignore[invalid-argument-type]  # one known key
             finally:
                 _unregister_foreground_spawn(spawned)
 
+        gave_up = threading.Event()
+
         def _on_timeout() -> None:
+            gave_up.set()  # first: a question a plugin still asks for this command is dropped, a late yes starts nothing
             if proc_holder:
                 self._kill_spawned_tree(proc_holder[0])
 
@@ -804,13 +848,18 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             bound_s = 120.0  # a non-numeric timeout must not disable the backstop
         bound_s += _EXECUTE_WAIT_BOUND_GRACE_S
 
+        # A sandbox plugin may ask the user before the spawn (``ctx.request_approval``): that wait is not the command's.
+        waited_before = human_wait_seconds()
         try:
-            bounded = run_bounded_sync(
-                _spawn_and_wait, bound_s, label=f"terminal.wait:{type(self).__name__}", on_timeout=_on_timeout)
+            with bound_call_abandoned(gave_up):
+                bounded = run_bounded_sync(
+                    _spawn_and_wait, bound_s, label=f"terminal.wait:{type(self).__name__}", on_timeout=_on_timeout,
+                    excluded_s=lambda: human_wait_seconds() - waited_before)
         except (KeyboardInterrupt, SystemExit):
             _on_timeout()
             raise
 
+        result: dict[str, Any]
         if bounded.timed_out:
             suffix = f"\n[Command timed out after {effective_timeout}s]"
             if output_holder:
@@ -824,7 +873,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # Housekeeping from "/" (the background poller) or a one-off workdir must not move the session.
         self._update_cwd(result, move_session=moves_session)
         used = output_holder[0].control_value if output_holder else None
-        if allow_cwd_fallback and not used and (split := _split_cwd_marker(result.get("output", ""), self._cwd_fallback_marker)):
+        if allow_cwd_fallback and not used and (split := _split_cwd_fallback(result.get("output", ""), self._cwd_fallback_marker)):
             used, result["output"] = split  # login-shell noise printed ahead of the wrapper's line
         if used:
             cwd_fallback = cwd_fallback or {"requested": effective_cwd, "used": used}
@@ -834,6 +883,21 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         if cwd_fallback:
             result["cwd_fallback"] = cwd_fallback
         return result
+
+    def run_housekeeping(self, command: str, *, timeout: int, stdin_data: str | None = None) -> dict:
+        """Run Hermes' own command beside the session's: no shell snapshot read or written, no cwd moved, no
+        ``environment_recreated`` notice consumed, so a concurrent command's state is untouched. A soft
+        interrupt left on the tool thread does not cancel it; an explicit stop does."""
+        if type(self)._run_bash is BaseEnvironment._run_bash:  # execute() is the backend's own, with no snapshot
+            return self.execute(command, timeout=timeout, stdin_data=stdin_data)
+        if hard_stop_pending():
+            return {"output": "", "returncode": 130}
+        if stdin_data and self._stdin_mode == "heredoc":
+            command, stdin_data = self._embed_stdin_heredoc(command, stdin_data), None
+        if self._shell_policy is not None:
+            command = self._shell_policy.prepare(command, self.cwd)
+        proc = self._run_bash(command, timeout=timeout, stdin_data=stdin_data)
+        return self._wait_for_process(proc, timeout=timeout, hard_stop_only=True)
 
     def _kill_spawned_tree(self, spawned) -> None:
         """Best-effort kill of a wedged spawned process and its tree (backstop path)."""

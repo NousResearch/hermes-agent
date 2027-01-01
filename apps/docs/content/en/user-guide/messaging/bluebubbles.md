@@ -139,7 +139,7 @@ The setup uses two URLs that point in opposite directions — don't confuse them
 
 ### How the webhook is registered
 
-You do **not** need to create a webhook in the BlueBubbles UI. When the gateway connects, Hermes registers the webhook itself via the BlueBubbles REST API (`/api/v1/webhook`) for the `new-message` and `updated-message` events, and removes the registration again on clean shutdown.
+You do **not** need to create a webhook in the BlueBubbles UI. When the gateway connects, Hermes registers the webhook itself via the BlueBubbles REST API (`/api/v1/webhook`) for the `new-message` and `updated-message` events. On clean shutdown it removes the registration again, unless the address is `localhost` or on your local network: that one stays and the next start reuses it (see [why](#webhook-registration-returns-http-400)).
 
 Two details worth knowing:
 
@@ -216,6 +216,16 @@ One caveat: "basic messaging works without Private API" assumes BlueBubbles can 
 - Hermes registers the webhook itself on connect — only inspect BlueBubbles Server → Settings → API → Webhooks if the log shows a registration failure
 - A webhook row in the BlueBubbles UI is not proof of delivery; the end-to-end proof is Hermes logging the message and replying
 - If Hermes and BlueBubbles run on different machines, the default webhook bind address `127.0.0.1` is unreachable from the Mac — set `BLUEBUBBLES_WEBHOOK_HOST` to a reachable address and restart the gateway
+
+#### Webhook registration returns HTTP 400
+
+BlueBubbles Server 1.9.10 and newer refuses, by default, to register a callback on `localhost` or a local network address over its REST API, which is how Hermes registers. The gateway then connects and can send, but no iMessage reaches Hermes, and the log says `incoming iMessages will NOT reach Hermes`.
+
+In BlueBubbles Server open **API & Webhooks**, turn on **Allow API webhooks to reach local network addresses**, and restart the gateway. See the [BlueBubbles 1.9.12 release notes](https://github.com/BlueBubblesApp/bluebubbles-server/releases/tag/v1.9.12).
+
+A registration made before the server was updated keeps working, so Hermes leaves a local callback registered when it stops and reuses it on the next start. If you stop using BlueBubbles with Hermes, delete that webhook in BlueBubbles Server.
+
+To check the whole path, look for `webhook registered` or `webhook already registered` in the gateway log, then send an iMessage from an authorized account and wait for the reply.
 
 ### Setup succeeded, but the adapter never starts
 - `hermes gateway setup` saves credentials to `~/.hermes/.env`; it does not set `platforms.bluebubbles.enabled: true`

@@ -7,6 +7,7 @@ import type { ComposerAttachment } from '@/store/composer'
 import { $queuedPromptsBySession, getQueuedPrompts } from '@/store/composer-queue'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { endReplyPause, markReplyPaused } from '@/store/paused-replies'
+import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 import { $connection } from '@/store/session'
 
 import type { QueueEditState } from '../composer-utils'
@@ -22,7 +23,7 @@ import { useComposerSubmit } from './use-composer-submit'
 const SESSION_KEY = 'stored-session-queue-attachments'
 const image: ComposerAttachment = { id: 'shot', kind: 'image', label: 'shot.png', path: '/tmp/shot.png' }
 
-function renderComposer(text: string, { busy = true, disabled = false } = {}) {
+function renderComposer(text: string, { attachments = [image], busy = true, disabled = false } = {}) {
   const draftRef = { current: text }
   const editor = window.document.createElement('div')
   editor.textContent = text
@@ -40,10 +41,11 @@ function renderComposer(text: string, { busy = true, disabled = false } = {}) {
 
   const shared = {
     activeQueueSessionKey: SESSION_KEY,
-    attachments: [image],
+    attachments,
     busy,
     clearDraft,
     draftRef,
+    editorRef: { current: editor },
     focusInput: () => undefined,
     loadIntoComposer: () => undefined,
     onCancel: vi.fn(),
@@ -64,7 +66,6 @@ function renderComposer(text: string, { busy = true, disabled = false } = {}) {
         disabled,
         draftScopeRef: { current: SESSION_KEY },
         drainNextQueued: async () => false,
-        editorRef: { current: editor },
         exitQueuedEdit: () => false,
         inputDisabled: false,
         onSteerHidden: vi.fn(async () => true),
@@ -78,7 +79,7 @@ function renderComposer(text: string, { busy = true, disabled = false } = {}) {
     { wrapper: Wrapper }
   )
 
-  return { hook, onSteer, onSubmit }
+  return { draftRef, editor, hook, onSteer, onSubmit }
 }
 
 describe('a typed /queue or /steer with an attachment while a turn runs', () => {
@@ -96,7 +97,7 @@ describe('a typed /queue or /steer with an attachment while a turn runs', () => 
   })
 
   it('queues the words after /queue with the image, as the queue action would', async () => {
-    const { hook, onSteer, onSubmit } = renderComposer('/queue hi')
+    const { editor, hook, onSteer, onSubmit } = renderComposer('/queue hi')
 
     await act(async () => hook.result.current.submitDraft())
 
@@ -105,6 +106,7 @@ describe('a typed /queue or /steer with an attachment while a turn runs', () => 
       expect.objectContaining({ attachments: [image], fromQueue: true, storedSessionId: SESSION_KEY })
     )
     expect(onSteer).not.toHaveBeenCalled()
+    expect(editor.textContent).toBe('')
     expect($notifications.get()).toEqual([])
   })
 
@@ -125,7 +127,19 @@ describe('a typed /queue or /steer with an attachment while a turn runs', () => 
     }
   })
 
-  it.each(['/steer', '/goal', '/btw', '/bg', '/moa'])('dispatches %s with the image while busy', async command => {
+  it('keeps an oversized /queue draft without enqueuing it', async () => {
+    const attachments = Array.from({ length: 11 }, (_, index) => ({ ...image, occurrenceId: String(index) }))
+    const { draftRef, hook, onSubmit } = renderComposer('/queue hi', { attachments })
+
+    await act(async () => hook.result.current.submitDraft())
+
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(getQueuedPrompts(SESSION_KEY)).toEqual([])
+    expect(draftRef.current.trimEnd()).toBe('/queue hi')
+    expect($notifications.get()).toContainEqual(expect.objectContaining({ id: 'prompt-image-limit' }))
+  })
+
+  it.each(['/steer', '/btw'])('dispatches %s with the image while busy', async command => {
     const { hook, onSteer, onSubmit } = renderComposer(`${command} look at this`)
 
     await act(async () => hook.result.current.submitDraft())
@@ -136,5 +150,27 @@ describe('a typed /queue or /steer with an attachment while a turn runs', () => 
     expect(options?.attachments).toEqual([image])
     expect(onSteer).not.toHaveBeenCalled()
     expect($notifications.get()).toEqual([])
+  })
+
+  // Busy Send with attachments takes the interrupt path; the armed quote must ride it (and the
+  // composer bar must clear) instead of lingering on for the next turn.
+  it('forwards the armed quote on a busy attachment interrupt', async () => {
+    const reply = { author: 'assistant' as const, excerpt: 'the earlier answer', messageId: 'assistant-1' }
+    setReplyTarget(SESSION_KEY, reply)
+
+    try {
+      const { hook, onSubmit } = renderComposer('look at this')
+
+      await act(async () => hook.result.current.submitDraft())
+
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+      const [text, options] = onSubmit.mock.calls[0]!
+
+      expect(text.trim()).toBe('look at this')
+      expect(options).toMatchObject({ attachments: [image], replyTo: reply })
+      expect(replyTargetFor(SESSION_KEY)).toBeUndefined()
+    } finally {
+      clearReplyTarget(SESSION_KEY)
+    }
   })
 })

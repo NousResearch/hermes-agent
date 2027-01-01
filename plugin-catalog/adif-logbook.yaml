@@ -1,0 +1,22 @@
+name: adif-logbook
+title: ADIF Logbook
+repo: https://github.com/nftpoetrist/hermes-adif-logbook
+sha: 77517d10d25be45d7fcebcdc4ef5f173910e4a7d
+description: "Lets the agent read the user's amateur radio logs from ADIF files (.adi and .adx, which nearly every logging program exports), offline and read-only. qso_search finds contacts by callsign, country, band, mode, dates, state, grid, park, summit or island, text and confirmation; qso_stats counts them by one or two of those, with how many are confirmed by QSL card, LoTW, eQSL or DCL, such as countries worked and confirmed on each band. Countries are the DXCC entities of the ADIF 3.1.8 specification. Handles what programs write differently: UTF-8 or Windows-1252 text, and field lengths in characters or bytes; tested with the exports of nine logging programs. Standard library only. Not affiliated with the ADIF developers, the ARRL or any logging program. Disclosure — contacts are returned to the model, on request with every field, which can include another operator's postal and e-mail address; reads only the .adi, .adif and .adx files in plugins.entries.adif-logbook.settings.paths (folders are listed to find them; hidden folders and symbolic links are skipped); writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-adif-logbook#readme
+readme: true
+known_issues:
+  - "Reads exported ADIF files, not a logging program's own database, so answers are as fresh as the last export."
+  - "Contacts logged without a DXCC number are grouped by the country name as written; the country is not guessed from the callsign."
+capabilities:
+  provides_tools:
+    - qso_search
+    - qso_stats
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

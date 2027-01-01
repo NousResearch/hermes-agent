@@ -14,13 +14,17 @@ from persistence.gateway.hosted_rooms import (
     AuthoritySupersededError,
     EventConflictError,
     EventCursorConflictError,
+    GroupChatRoom,
+    GroupChatRooms,
     HostedPlacement,
     HostedRoomError,
+    MemberRename,
     RoomHeldGrantsPendingError,
     RoomMembershipBusyError,
     RoomMembershipConflictError,
     RoomNotFoundError,
 )
+from session_rules.hosted_rename import RENAME_PREFIXES, SESSION_PREFIX, name_taken, renamed_members, renamed_meta
 from session_rules.hosted_rooms import (
     _CONTEXT_ACTOR,
     _EMPTY_CONTEXT,
@@ -30,6 +34,7 @@ from session_rules.hosted_rooms import (
     retry_fields,
     validate_context,
 )
+from session_rules.hosted_tasks import normalize_task_payload
 
 from ..housekeeping.state_meta import state_meta_table
 from . import hosted_room_rules as rules
@@ -171,6 +176,42 @@ class HostedRoomLogMixin:
             room.update(members_json=members_json, revision=int(room["revision"]) + 1)
             return room_from_row(room)
 
+    def rename_member_profile(self, rename: MemberRename, *, seats: bool = True) -> tuple[int, list[str]]:
+        meta, actor = state_meta_table(self._store, self._store.scope), {"kind": "system", "id": "room-control"}
+        moved_seats: list[tuple[str, str]] = []
+        left: list[str] = []
+        with write_tables(self._store, "profile") as tables:
+            for room_id, room in sorted(tables["hosted_rooms"].items()) if seats else ():
+                previous = json.loads(room["members_json"])
+                members, moved = renamed_members(previous, rename)
+                if not moved or room["disbanded_at"] is not None or room["authority_gateway_id"] != rename.authority_gateway_id:
+                    continue
+                if name_taken(previous, rename):
+                    left.append(room["name"])
+                    continue
+                payload = {"previous_members": previous, "members": members, "expected_revision": int(room["revision"])}
+                try:
+                    _append_locked(tables, room_id=room_id, event_id=f"system:profile-renamed:{room['revision']}", kind="room.members_changed", actor=actor, actor_json=rules.actor_json(actor), payload_json=rules.payload_json(payload), authority_gateway_id=room["authority_gateway_id"], authority_epoch=int(room["authority_epoch"]), expected_latest_seq=None, control_reserve=False, timestamp=rules.clock(None))
+                except HostedRoomError:
+                    continue
+                room.update(members_json=rules.validate_members(members)[1], revision=int(room["revision"]) + 1)
+                for task in tables.rows("hosted_room_driver_tasks", room_id).values():
+                    payload = json.loads(task["payload_json"])
+                    if payload["target_profile"] == rename.old and payload.get("target_member_id", rename.old) in moved:
+                        _, task["payload_json"], task["payload_digest"] = normalize_task_payload({**payload, "target_profile": rename.new})
+                moved_seats.extend((room_id, member_id) for member_id in moved)
+        rows = {key: value for key, value in meta.items() if key.startswith(RENAME_PREFIXES)}
+        for key, value in renamed_meta(rows, rename, home=str(self._store.scope.profile_dir), seats=moved_seats, exists=lambda session_id: self._store.sessions.get(session_id) is not None).items():
+            if value is None:
+                del meta[key]
+            else:
+                meta[key] = value
+        return len({room_id for room_id, _member_id in moved_seats}), left
+
+    def moved_session(self, session_id: str) -> tuple[str, str] | None:
+        stored = state_meta_table(self._store, self._store.scope).get(SESSION_PREFIX + session_id)
+        return None if stored is None else tuple(json.loads(stored))
+
     def save_room_settings(self, *, placement: HostedPlacement, room_id: str, event_id: str, purpose: str, notes: str, routing: str | None, lead_member_id: str | None, seated_member_ids: Collection[str], authority_gateway_id: str, authority_epoch: int, now: float | None = None) -> Mapping[str, JsonValue]:
         timestamp = rules.clock(now)
         actor = dict(_CONTEXT_ACTOR)
@@ -307,3 +348,17 @@ class HostedRoomLogMixin:
             return False
         row = tables["hosted_rooms"].get(room_id)
         return row is not None and row["disbanded_at"] is None
+
+    def group_chat_rooms(self, *, placement: HostedPlacement, since: float) -> GroupChatRooms:
+        tables = peek_tables(self._store, placement)
+        if tables is None:
+            return GroupChatRooms((), frozenset())
+        rooms = tuple(
+            GroupChatRoom(
+                room_id, row["disbanded_at"] is not None,
+                any(event["kind"] == "message.user" and event["created_at"] >= since
+                    for event in tables["hosted_room_events"].get(room_id, {}).values()),
+                row["created_at"] >= since, bool(tables["hosted_room_links"].get(room_id)))
+            for room_id, row in tables["hosted_rooms"].items()
+            if not row["authority_gateway_id"].lower().endswith(":gateway-store"))
+        return GroupChatRooms(rooms, frozenset(tables["hosted_room_retired_ids"]))

@@ -23,19 +23,16 @@ def _fresh_state(monkeypatch):
     monkeypatch.setattr("agent.bedrock_adapter.probe_bedrock_context_length", lambda *a, **k: None)
 
 
-def _resolve_unknown_bedrock() -> int:
-    """What the agent's compressor does when it builds the window."""
-    from agent.model_metadata import get_model_context_length
-    return get_model_context_length(UNKNOWN, base_url=RUNTIME_URL, provider="bedrock")
-
-
-def _bedrock_agent(context_length: int) -> SimpleNamespace:
-    compressor = SimpleNamespace(
-        model=UNKNOWN, provider="bedrock", base_url=RUNTIME_URL, last_prompt_tokens=9_000,
-        context_length=context_length, _config_context_length=None, threshold_tokens=96_000,
-        threshold_percent=0.75, compression_count=0, _last_compression_savings_pct=None)
+def _bedrock_agent(context_length: int | None = None) -> SimpleNamespace:
+    """A live agent on a real engine: without *context_length* its window lookup defaults (128K Bedrock
+    fallback); with one, the engine runs on that configured window."""
+    from agent.compaction.context_compressor import ContextCompressor
+    compressor = ContextCompressor(model=UNKNOWN, base_url=RUNTIME_URL, provider="bedrock", quiet_mode=True,
+                                   config_context_length=context_length)
+    compressor.update_from_response({"prompt_tokens": 9_000, "completion_tokens": 0})
     return SimpleNamespace(
         model=UNKNOWN, provider="bedrock", base_url=RUNTIME_URL, context_compressor=compressor,
+        _config_context_length=None,
         interrupt=lambda *a, **k: None, session_api_calls=1, session_input_tokens=9_000,
         session_output_tokens=100, session_reasoning_tokens=0, session_total_tokens=9_100,
         session_cache_read_tokens=0, session_cache_write_tokens=0)
@@ -52,7 +49,7 @@ def _runner():
 @pytest.mark.asyncio
 async def test_status_marks_a_live_agents_fallback_window():
     runner = _runner()
-    runner._running_agents[build_session_key(_make_source())] = _bedrock_agent(_resolve_unknown_bedrock())
+    runner._running_agents[build_session_key(_make_source())] = _bedrock_agent()
     result = await runner._handle_message(_make_event("/status"))
     line = next(x for x in result.splitlines() if "**Context:**" in x)
     assert "128,000" in line and line.endswith("(fallback)")
@@ -69,7 +66,7 @@ async def test_status_leaves_a_detected_live_window_unmarked():
 @pytest.mark.asyncio
 async def test_context_marks_a_resident_agents_fallback_window():
     runner = _runner()
-    agent = _bedrock_agent(_resolve_unknown_bedrock())
+    agent = _bedrock_agent()
     with patch.object(type(runner), "_resident_agent_for", lambda self, key: agent, create=True), \
             patch.object(type(runner), "_context_breakdown_block", lambda self, *a: [], create=True):
         result = await runner._handle_context_command(_make_event("/context"))

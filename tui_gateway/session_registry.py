@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .method_ctx import bind_module
-from .resume import read_with_retry as _resume_read_with_retry
+from .resume import read_with_retry as _resume_read_with_retry, resume_with_prefix as _resume_with_prefix
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
@@ -29,6 +29,11 @@ def _agent_build_wait_cap() -> float:
         if raw is not None and float(raw) > 0:
             return float(raw)
     return 600.0
+
+
+def _agent_init_timeout_message(waited: float) -> str:
+    """The retryable error a prompt gets when the deferred build outlived its wait."""
+    return f"agent initialization timed out after {int(waited)}s — your message was not sent; retry once the session is ready"
 
 
 def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
@@ -56,8 +61,7 @@ def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
             return None
         waited = time.monotonic() - start
         if waited >= cap:
-            return _err(rid, 5032, f"agent initialization timed out after {int(waited)}s — "
-                        "your message was not sent; retry once the session is ready")
+            return _err(rid, 5032, _agent_init_timeout_message(waited))
         build_thread = session.get("_agent_build_thread")
         if build_thread is not None and not build_thread.is_alive() and not ready.is_set():
             # _build's finally guarantees ready.set(); dead thread + unset ready = died hard.
@@ -105,11 +109,14 @@ def _deferred_build_agent_kwargs(current: dict, session_db) -> dict:
           "platform_override": _session_source(current), "cwd_override": _session_cwd(current)}
     if resume_sid := current.get("resume_session_id"):
         kw["session_id"] = resume_sid
-    resume_overrides = current.get("resume_runtime_overrides")
+    resume_overrides, override = current.get("resume_runtime_overrides"), current.get("model_override")
+    if isinstance(resume_overrides, dict) and isinstance(override, dict) and override is not resume_overrides.get("model_override"):
+        # Picked after the resume and before this build: the pick replaces the stored route.
+        resume_overrides = {**resume_overrides, "model_override": override, "provider_override": override.get("provider")}
     if isinstance(resume_overrides, dict) and resume_overrides and _overrides_have_routable_provider(resume_overrides):
         kw.update(resume_overrides)
     else:
-        if override := current.get("model_override"):
+        if override:
             kw["model_override"] = override
         kw.update({k: v for k, v in (("reasoning_config_override", current.get("create_reasoning_override")),
                                      ("service_tier_override", current.get("create_service_tier_override")))
@@ -458,8 +465,49 @@ def _with_checkpoints(session, fn):
 # ── Methods: session ─────────────────────────────────────────────────
 
 
-def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile: str | None = None) -> dict:
-    """session.info for a not-yet-built session (session.create's shape); tools/skills land with the deferred build."""
+def _stored_compression_usage(count: object) -> dict:
+    """``session.info``'s ``usage`` for a session with no agent bound yet: the committed-compaction count its stored
+    row carries (``sessions.compression_count``, #146153), the count the agent restores when it binds. Empty when the
+    row's count is unknown, so a client keeps treating the readout as unavailable."""
+    known = isinstance(count, int) and not isinstance(count, bool) and count >= 0
+    return {"usage": {"compressions": count}} if known else {}
+
+
+def _stored_token_count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _stored_resume_usage(row: dict | None) -> dict:
+    """``session.info``'s ``usage`` from a stored row, for a session with no agent bound: the compaction count plus
+    the row's token totals. A client treats any ``usage`` as the session's whole snapshot, so a count sent alone
+    would replace the totals it painted from the same row with zeros. Empty without a known count."""
+    snapshot = _stored_compression_usage((row or {}).get("compression_count"))
+    if snapshot:
+        incoming, outgoing = (_stored_token_count((row or {}).get(key)) for key in ("input_tokens", "output_tokens"))
+        snapshot["usage"].update(input=incoming, output=outgoing, total=incoming + outgoing)
+    return snapshot
+
+
+def _refresh_unbound_usage(session: dict, row: dict | None) -> None:
+    """A reattach to a record with no agent: keep the usage of the row this resume just read, which is current (a
+    watched child may have flushed its first row, or compacted again, since the record was built)."""
+    if session.get("agent") is None and row:
+        session["stored_usage"] = _stored_resume_usage(row)
+
+
+def _unbound_session_usage(session: dict) -> dict:
+    """``usage`` for a live record with no agent: the compute host's current snapshot when it mirrored one (newer
+    than any stored row), else the stored row's (``stored_usage``, refreshed on every reattach)."""
+    from tui_gateway.server import _session_usage_snapshot
+
+    live = _session_usage_snapshot(session)
+    return {"usage": live} if live else dict(session.get("stored_usage") or {})
+
+
+def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile: str | None = None,
+                      row: dict | None = None) -> dict:
+    """session.info for a not-yet-built session (session.create's shape); tools/skills land with the deferred build.
+    ``row`` is the resumed session's stored row: its ``compression_count`` is reported (``_stored_compression_usage``)."""
     if not model:
         model, default_provider = _session_default_route({"profile_home": _profile_home(profile)})
         provider = provider or default_provider
@@ -468,6 +516,7 @@ def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile:
         **_lazy_info_route({"profile_home": _profile_home(profile)}, {"model": model, "provider": provider} if model else {}),
         "tools": {}, "skills": {}, "lazy": True,
         "desktop_contract": DESKTOP_BACKEND_CONTRACT, "profile_name": _response_profile_name(profile),
+        **_stored_resume_usage(row),
     }
 
 
@@ -476,8 +525,9 @@ def _deferred_session_record(
     close_on_disconnect: bool = False, display_history_prefix: list | None = None,
     profile_home: Path | None = None, lazy: bool = False, model_override=None,
     resume_runtime_overrides: dict | None = None, todo_state: dict | None = None,
-    explicit_cwd: bool = False) -> dict:
-    """A live-session record whose AIAgent is built later (lazy watch / cold resume) — _init_session's shape minus the agent."""
+    explicit_cwd: bool = False, stored_row: dict | None = None) -> dict:
+    """A live-session record whose AIAgent is built later (lazy watch / cold resume) — _init_session's shape minus the agent.
+    ``stored_row``'s usage (``_stored_resume_usage``) is reported until the agent binds."""
     now = time.time()
     return {
         "agent": None, "agent_error": None, "agent_error_surface": None, "agent_ready": threading.Event(), "attached_images": [],
@@ -490,7 +540,8 @@ def _deferred_session_record(
         "profile_home": str(profile_home) if profile_home is not None else None,
         "resume_runtime_overrides": resume_runtime_overrides, "resume_session_id": session_key,
         "running": False, "session_key": session_key, "show_reasoning": _load_show_reasoning(),
-        "slash_worker": None, "source": source, "tool_progress_mode": _load_tool_progress_mode(),
+        "slash_worker": None, "source": source, "stored_usage": _stored_resume_usage(stored_row),
+        "tool_progress_mode": _load_tool_progress_mode(),
         "tool_started_at": {}, "todo_state": todo_state,
         "transport": current_transport() or _stdio_transport,
         "auth_user_id": _transport_auth_user_id(current_transport()),
@@ -600,10 +651,7 @@ def _read_resume_transcript(persistence, stored_id: str, *, model_history_only: 
     except Exception:
         logger.debug("resume lineage guard failed; loading full lineage", exc_info=True)
     if prefix_fits:
-        resume = persistence.messages.read_resume_conversations(stored_id)
-        prefix = persistence.lineage.ancestor_display_prefix(stored_id)
-        return ([m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display],
-                [m.as_openai_message() for m in prefix])
+        return _resume_with_prefix(persistence, stored_id)
     raw_history = [m.as_openai_message() for m in persistence.messages.read_conversation(stored_id, tip)]
     return raw_history, raw_history, []
 
@@ -714,6 +762,8 @@ def _session_live_item(sid: str, session: dict, current_sid: str = "") -> dict:
         "model": str(getattr(agent, "model", "") or _resolve_model()), "preview": preview,
         "session_key": key, "started_at": float(session.get("created_at") or now), "status": status,
         "title": _session_live_title(session, key),
+        # A failed turn's in-flight snapshot is kept for replay after it ended: only a running turn has a clock.
+        "turn_started_at": _turn_started_at(session) if session.get("running") else None,  # ty: ignore[unresolved-reference]
     }
 
 
@@ -748,6 +798,7 @@ def _fallback_session_info(session: dict) -> dict:
     return {
         "cwd": cwd, "branch": git_probe.branch(cwd), "project": _project_info_for_cwd(cwd), "lazy": True,
         **_lazy_info_route(session, {}), "skills": {}, "tools": {}, "desktop_contract": DESKTOP_BACKEND_CONTRACT,
+        **_unbound_session_usage(session),
     }
 
 
@@ -858,8 +909,11 @@ def _live_visible_history(session: dict, db, in_memory_fallback: list[dict]) -> 
 
 def _live_session_payload(
     sid: str, session: dict, *, cols: int | None = None, touch: bool = False,
-    transport: Transport | None = None, omit_messages: bool = False, inline_images: bool = True) -> dict:
+    transport: Transport | None = None, omit_messages: bool = False, inline_images: bool = True,
+    stored_row: dict | None = None) -> dict:
+    """``stored_row``: the row a reattaching resume just read (``_refresh_unbound_usage``)."""
     with session["history_lock"]:
+        _refresh_unbound_usage(session, stored_row)
         if cols is not None:
             session["cols"] = cols
         if transport is not None:

@@ -9,12 +9,20 @@ import type {
 } from '@/types/hermes'
 
 import { $apiRequestScope, capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
+import { locateSupportFor } from './locate-sessions'
 
 export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
+  const target = scope === undefined ? {} : capabilityScoped(scope)
+  const noteLocateSupport = locateSupportFor(target.connectionId)
+
   return hermesApi<ProfilesResponse>({
-    ...(scope === undefined ? {} : capabilityScoped(scope)),
+    ...target,
     path: '/api/profiles',
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+  }).then(response => {
+    noteLocateSupport(response?.locate_sessions === true)
+
+    return response
   })
 }
 
@@ -64,6 +72,8 @@ function deviceAgent(name: string, scope?: ProfileScope) {
   }
 }
 
+const PROFILE_RENAME_TIMEOUT_MS = 90_000
+
 export async function renameProfile(
   name: string,
   newName: string,
@@ -75,7 +85,9 @@ export async function renameProfile(
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(name)}`,
     method: 'PATCH',
-    body: { new_name: newName }
+    body: { new_name: newName },
+    // The gateway may wait a minute for the agent to come to rest; giving up earlier would bring the old name back.
+    timeoutMs: PROFILE_RENAME_TIMEOUT_MS
   })
 
   if (renamed.ok) {
@@ -136,19 +148,13 @@ export function getProfileSetupCommand(name: string): Promise<ProfileSetupComman
   })
 }
 
-/** Export a profile to a shareable .tar.gz on the backend's filesystem.
- *  `extraFiles` stages extra root-level files (desktop.json — the appearance/
- *  interface overlay) into the archive alongside the profile's own artifacts. */
-export function exportProfileArchive(
-  name: string,
-  opts: { extraFiles?: Record<string, string>; output?: string } = {}
-): Promise<{ archive: string; ok: boolean }> {
-  return hermesApi<{ archive: string; ok: boolean }>({
-    path: `/api/profiles/${encodeURIComponent(name)}/export`,
-    method: 'POST',
-    body: { extra_files: opts.extraFiles ?? {}, output: opts.output ?? '' },
-    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
-  })
+export interface ProfileImportResult {
+  desktop: null | ProfileDesktopOverlay
+  /** config.yaml settings the import did not keep; absent on an older backend. */
+  left_out?: string[]
+  name: string
+  ok: boolean
+  path: string
 }
 
 /** Import a profile .tar.gz as a new profile. Returns the bundled desktop
@@ -157,11 +163,11 @@ export function exportProfileArchive(
 export function importProfileArchive(
   archive: string,
   name?: string
-): Promise<{ desktop: null | ProfileDesktopOverlay; name: string; ok: boolean; path: string }> {
-  return hermesApi<{ desktop: null | ProfileDesktopOverlay; name: string; ok: boolean; path: string }>({
+): Promise<ProfileImportResult> {
+  return hermesApi<ProfileImportResult>({
     path: '/api/profiles/import',
     method: 'POST',
     body: { archive, name: name || null },
-    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+    timeoutMs: PROFILE_CREATE_TIMEOUT_MS
   })
 }

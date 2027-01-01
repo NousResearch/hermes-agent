@@ -28,6 +28,7 @@ def mock_env(monkeypatch):
     """Create an SSHEnvironment with mocked connection/sync."""
     monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
     monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", lambda self: None)
+    monkeypatch.setattr(ssh_env, "ssh_connect_timeout", lambda target, default: ([], default))
     monkeypatch.setattr(ssh_env.SSHEnvironment, "_detect_remote_home", lambda self: "/home/testuser")
     monkeypatch.setattr(ssh_env.SSHEnvironment, "_ensure_remote_dirs", lambda self: None)
     monkeypatch.setattr(ssh_env.SSHEnvironment, "init_session", lambda self: None)
@@ -41,13 +42,20 @@ def mock_env(monkeypatch):
 class TestSSHBulkUpload:
     """Unit tests for _ssh_bulk_upload — tar pipe mechanics."""
 
-    def test_empty_files_is_noop(self, mock_env):
-        """Empty file list should not spawn any subprocesses."""
-        with patch.object(subprocess, "run") as mock_run, \
-             patch.object(subprocess, "Popen") as mock_popen:
-            mock_env._ssh_bulk_upload([])
-            mock_run.assert_not_called()
-            mock_popen.assert_not_called()
+    @pytest.mark.parametrize("remote_path", [
+        "/home/testuser",  # exactly ``..``: no separator after it
+        # ``..\notes.txt`` where relpath uses backslashes
+        pytest.param("/home/testuser/notes.txt", marks=pytest.mark.platforms("windows")),
+    ])
+    def test_remote_path_escaping_base_is_rejected(self, mock_env, tmp_path, remote_path):
+        """A remote path outside the sync base is refused, not staged."""
+        host = tmp_path / "local.txt"
+        host.write_text("x")
+
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), \
+             patch.object(subprocess, "Popen", side_effect=lambda *a, **k: _mock_proc()), \
+             pytest.raises(RuntimeError, match="escapes sync base"):
+            mock_env._ssh_bulk_upload([(str(host), remote_path)])
 
     def test_mkdir_batched_into_single_call(self, mock_env, tmp_path):
         """All parent directories should be created in one SSH call."""

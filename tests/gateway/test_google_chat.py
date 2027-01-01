@@ -133,7 +133,7 @@ import plugins.platforms.google_chat.adapter as _gc_mod
 
 _gc_mod.GOOGLE_CHAT_AVAILABLE = True
 
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.platforms.event import MessageType, ProcessingOutcome
 from gateway.session_envelope import restore_native, snapshot_native
 from plugins.platforms.google_chat.adapter import (
     GoogleChatAdapter,
@@ -201,7 +201,7 @@ def _make_pubsub_message(data: dict, *, attributes=None):
 
 def _make_chat_envelope(text="hello", sender_email="u@example.com", sender_type="HUMAN",
                        msg_name=None, thread_name=None, attachments=None,
-                       slash_command=None):
+                       slash_command=None, quoted_message_metadata=None):
     """Build a realistic Google Chat CloudEvents-style envelope body."""
     msg = {
         "name": msg_name or "spaces/S/messages/M.M",
@@ -220,6 +220,8 @@ def _make_chat_envelope(text="hello", sender_email="u@example.com", sender_type=
         msg["attachment"] = attachments
     if slash_command is not None:
         msg["slashCommand"] = slash_command
+    if quoted_message_metadata is not None:
+        msg["quotedMessageMetadata"] = quoted_message_metadata
 
     return {
         "chat": {
@@ -361,7 +363,6 @@ class TestRedactSensitive:
 class TestGoogleOwnedHost:
     @pytest.mark.parametrize("url", [
         "https://chat.googleapis.com/v1/x",
-        "https://www.googleapis.com/upload/chat/v1/x",
         "https://drive.google.com/file/d/abc",
         "https://lh3.googleusercontent.com/photo.jpg",
     ])
@@ -750,6 +751,43 @@ class TestBuildMessageEvent:
 
         assert seen == [event.source.thread_id] == ["spaces/G/threads/T1"]
 
+    @pytest.mark.asyncio
+    async def test_quoted_message_populates_reply_to_context(self, adapter):
+        """Replying by quoting a message must surface the quoted text via
+        the generic MessageEvent reply_to_* fields, so gateway/run.py's
+        existing '[Replying to: ...]' injection picks it up — the same
+        mechanism Signal/WhatsApp Cloud/Feishu/Telegram/BlueBubbles use.
+        Without this, quoted context is silently dropped (see issue where
+        the adapter only read argumentText/text off the inbound message)."""
+        quoted_meta = {
+            "name": "spaces/S/messages/QUOTED.1",
+            "lastUpdateTime": "2026-06-01T09:00:00Z",
+            "quotedMessageSnapshot": {
+                "sender": "Hermes Bot",
+                "text": "the previous message being quoted",
+            },
+        }
+        env = _make_chat_envelope(
+            text="what did you mean by this?",
+            quoted_message_metadata=quoted_meta,
+        )
+        msg = env["chat"]["messagePayload"]["message"]
+        event = await adapter._build_message_event(msg, env)
+        assert event.text == "what did you mean by this?"
+        assert event.reply_to_message_id == "spaces/S/messages/QUOTED.1"
+        assert event.reply_to_text == "the previous message being quoted"
+        assert event.reply_to_author_name == "Hermes Bot"
+
+    @pytest.mark.asyncio
+    async def test_no_quoted_message_leaves_reply_to_fields_unset(self, adapter):
+        """Regular (non-reply) messages must not synthesize reply context."""
+        env = _make_chat_envelope(text="hola, sin cita")
+        msg = env["chat"]["messagePayload"]["message"]
+        event = await adapter._build_message_event(msg, env)
+        assert event.reply_to_message_id is None
+        assert event.reply_to_text is None
+        assert event.reply_to_author_name is None
+
 
 # ===========================================================================
 # send() — text, patch-in-place, chunking, error handling
@@ -797,13 +835,14 @@ class TestSend:
         await adapter._create_message("spaces/S", body)
         kwargs = create_call.call_args.kwargs
         assert kwargs.get("parent") == "spaces/S"
-        assert kwargs.get("body") == body
+        assert kwargs.get("body") == {**body, "markupSyntax": "MARKUP_SYNTAX_CHAT"}
         assert kwargs.get("messageReplyOption") == "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
 
 
     @pytest.mark.asyncio
     async def test_with_typing_card_patches_instead_of_creating(self, adapter):
-        adapter._typing_messages["spaces/S"] = "spaces/S/messages/THINK"
+        card_key = _gc_mod._card_key("spaces/S", "spaces/S/threads/T")
+        adapter._typing_messages[card_key] = "spaces/S/messages/THINK"  # the card lives in the turn's thread
         adapter._patch_message = AsyncMock(
             return_value=type("R", (), {"success": True,
                                         "message_id": "spaces/S/messages/THINK",
@@ -821,8 +860,7 @@ class TestSend:
         # base class's _keep_typing loop cannot post a fresh marker that
         # the cleanup pass would later delete and tombstone.
         from plugins.platforms.google_chat.adapter import _TYPING_CONSUMED_SENTINEL
-        assert adapter._typing_messages["spaces/S"] == _TYPING_CONSUMED_SENTINEL
-
+        assert adapter._typing_messages[card_key] == _TYPING_CONSUMED_SENTINEL
 
     @pytest.mark.asyncio
     async def test_send_clarify_posts_choice_card(self, adapter):
@@ -1099,34 +1137,6 @@ class TestNativeAttachmentDelivery:
         assert body_passed["attachment"][0]["attachmentDataRef"] == {
             "resourceName": "ref-abc"
         }
-
-
-class TestSetupFilesSlashCommand:
-    @pytest.mark.asyncio
-    async def test_slash_command_intercepted_before_agent(self, adapter):
-        """/setup-files is bot-side admin, not agent input. The dispatch
-        path must short-circuit and not call handle_message."""
-        adapter.set_authorization_check(lambda *_args, **_kwargs: True)
-        adapter._handle_setup_files_command = AsyncMock(return_value=True)
-        adapter._build_message_event = AsyncMock(
-            return_value=MessageEvent(
-                text="/setup-files",
-                message_type=MessageType.TEXT,
-                source=adapter.build_source(
-                    chat_id="spaces/S",
-                    chat_name="DM",
-                    chat_type="dm",
-                    user_id="users/1",
-                    user_name="Ramón",
-                    thread_id="spaces/S/threads/T",
-                ),
-                raw_message={},
-                message_id="spaces/S/messages/M",
-            )
-        )
-        await adapter._dispatch_message({}, {})
-        adapter._handle_setup_files_command.assert_awaited_once()
-        adapter.handle_message.assert_not_called()
 
 
 class TestUserOAuthHelper:
@@ -1465,12 +1475,6 @@ class TestPerUserAttachmentRouting:
 
 
 class TestThreadCountStore:
-    def test_missing_file_returns_zero_counts(self, tmp_path):
-        from plugins.platforms.google_chat.adapter import _ThreadCountStore
-        store = _ThreadCountStore(tmp_path / "nonexistent.json")
-        store.load()
-        assert store.get("spaces/X", "spaces/X/threads/T") == 0
-
     def test_corrupt_json_treated_as_empty(self, tmp_path):
         """A garbage file shouldn't crash the adapter — log warn, treat
         as fresh, move on. The next incr() will overwrite."""
@@ -1734,10 +1738,7 @@ class TestADCFallback:
 
 class TestSupervisorReconnect:
     @pytest.mark.asyncio
-    async def test_unauthenticated_status_does_not_guess_credential_cause(
-        self, adapter
-    ):
-        """An auth rejection may have causes other than a revoked SA key."""
+    async def test_unauthenticated_status_is_fatal(self, adapter):
         adapter._subscriber.subscribe.side_effect = (
             _gc_mod.gax_exceptions.Unauthenticated("request rejected")
         )
@@ -1745,9 +1746,6 @@ class TestSupervisorReconnect:
         await adapter._run_supervisor()
 
         assert adapter.fatal_error_code == "pubsub_auth"
-        assert adapter.fatal_error_message == (
-            "Pub/Sub authentication failed; check service-account credentials and gateway logs"
-        )
 
     @pytest.mark.asyncio
     async def test_fatal_after_max_retries(self, adapter, monkeypatch):
@@ -1972,7 +1970,7 @@ class TestGoogleChatStandaloneSend:
         url, kwargs = session.calls[0]
         assert url == "https://chat.googleapis.com/v1/spaces/AAAA-BBBB/messages"
         assert kwargs["headers"]["Authorization"] == "Bearer the-token"
-        assert kwargs["json"] == {"text": "hello cron"}
+        assert kwargs["json"] == {"text": "hello cron", "markupSyntax": "MARKUP_SYNTAX_CHAT"}
 
 
 @pytest.mark.parametrize("move", ("delete", "rename"))

@@ -19,12 +19,11 @@ hermes config set cron.output_retention 100
 | 设置 | 默认值 | 用途 |
 |---|---|---|
 | `agent.build_wait_timeout` | `600` | 提交请求后等待智能体启动（包括工具发现）的秒数。 |
-| `agent.empty_response_guard.enabled` | `true` | 若空回复的迹象表明重试无益，限制重复计费的尝试。 |
-| `agent.empty_response_guard.cost_threshold_usd` | `0.25` | 单次空回复的预计输入费用达到此美元数时，重试次数从三次降为一次。价格未知时不触发。 |
+| `agent.empty_response_guard.enabled` | `true` | 若空回复的迹象表明重试无益，限制重复计费的尝试；请求达到 50,000 个输入 token 时，重试次数从三次降为一次。 |
 | `agent.environment_hint` | `""` | 向模型说明特殊的本地工具链。`HERMES_ENVIRONMENT_HINT` 优先。不要填写凭据。 |
 | `agent.environment_probe` | `true` | 检查本地 Python 工具链，必要时在提示词中说明问题。 |
 | `agent.gateway_startup_restore_drain_timeout` | `30` | 启动时等待恢复任务再接收新消息的秒数。0 表示一直等待。 |
-| `agent.gateway_startup_warmup_timeout` | `20` | 启动时为预热预留的秒数。0 表示跳过预热。 |
+| `agent.gateway_startup_warmup_timeout` | `20` | 启动期间发送的消息等待预热的最长时间（秒）。客户端可在预热结束前连接。设为零则跳过预热。 |
 | `agent.gateway_timeout_warning` | `900` | 空闲达到此秒数时提醒一次，不中断任务。0 关闭提醒。 |
 | `agent.intent_ack_continuation` | `"auto"` | 模型只承诺执行但没有调用工具时提醒它继续。`auto` 按接口模式决定。 |
 | `agent.parallel_tool_call_guidance` | `true` | 在提示词中说明如何合并独立工具调用，不改变并行执行权限。 |
@@ -93,9 +92,9 @@ hermes config set cron.output_retention 100
 | `display.turn_completion_explainer` | `true` | 说明回合为何没有正常的文本回复。 |
 | `display.user_message_preview.first_lines` | `2` | 缩略用户消息时保留的开头行数。 |
 | `display.user_message_preview.last_lines` | `2` | 缩略用户消息时保留的末尾行数。 |
-| `paste_collapse_char_threshold` | `2000` | 输入框折叠长粘贴内容的字符阈值。 |
-| `paste_collapse_threshold` | `5` | 折叠多行粘贴内容的行数阈值。 |
-| `paste_collapse_threshold_fallback` | `5` | 备用粘贴检测器的行数阈值。 |
+| `paste_collapse_char_threshold` | `10000` | 终端中粘贴内容达到此字符数时，会变为文件引用，而不是以文本形式保留在输入框中。`0` 表示关闭此检查。 |
+| `paste_collapse_threshold` | `50` | 按行数进行的同一检查。`0` 表示关闭。 |
+| `paste_collapse_threshold_fallback` | `50` | 用于不支持括号粘贴（bracketed paste）的终端的行数检查。`0` 表示关闭。 |
 
 ## 消息与网关行为
 
@@ -110,7 +109,7 @@ hermes config set cron.output_retention 100
 | `telegram.extra.allow_cjk_rich_messages` | `false` | 客户端能正确显示时允许中日韩文本使用富文本格式。 |
 | `gateway.restart_loop_guard.window_seconds` | `60` | 将连续重启计为一组的最小时间窗口（秒）。 |
 | `gateway.restart_loop_guard.max_gap_seconds` | `300` | 连续重启之间的最大间隔（秒），不小于上述窗口。频繁重启可暂停自动恢复，但不阻止接收消息。 |
-| `gateway.scale_to_zero.idle_timeout_minutes` | `2` | 允许按需退出的网关在闲置多少分钟后退出。非正数采用默认值。 |
+| `gateway.scale_to_zero.idle_timeout_minutes` | `2` | 允许按需退出的网关在闲置多少分钟后退出。非正数或非有限值采用默认值。 |
 | `dashboard.compute_host_heartbeat_secs` | `15` | 隔离的仪表盘计算进程的心跳间隔（秒）。 |
 | `dashboard.compute_host_respawn_max` | `3` | 隔离计算进程的重启次数上限。 |
 

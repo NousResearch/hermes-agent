@@ -13,6 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
 
+from agent.credential_persistence import fingerprint_secret_value
+from hermes_cli.login_inheritance import inherits_default_logins
 from hermes_constants import get_hermes_home
 
 
@@ -115,6 +117,24 @@ class CredentialPoolSelectionMixin:
     # The store's view of each row this pool owns, as last read or written (id -> health stamp), or None while it holds
     # rows it does not own (a profile reading the root's pool through the fallback), whose membership it never decides.
     _store_seen: Optional[dict] = None
+    _lent_ids: frozenset[str] = frozenset()  # rows that are the default profile's, read through the fallback
+    _borrowed_root_ids: set[str] = set()  # replaced, never mutated; see ``CredentialPool.__init__``
+
+    def _lending_ended(self) -> bool:
+        """``auth.inherit_default_logins`` was turned off after this pool loaded rows of the default profile. They
+        may no longer be used, refreshed or saved: a save would now put a copy of that login in this profile."""
+        return bool(self._lent_ids) and not inherits_default_logins()
+
+    def _usable_rows(self) -> list[PooledCredential]:
+        rows = self._entries  # ty: ignore[unresolved-attribute]
+        return [e for e in rows if e.id not in self._lent_ids] if self._lending_ended() else rows
+
+    def _savable_rows(self) -> list[PooledCredential]:
+        """The rows a save writes. Once this profile stopped inheriting, none of the default profile's, nor an own
+        login seeded over one of its single-use rows: that carries the row's id, so it would later pass for a copy
+        of it. The profile's own store (``providers.<id>``) already holds such a login."""
+        rows, borrowed = self._entries, self._lent_ids | self._borrowed_root_ids  # ty: ignore[unresolved-attribute]
+        return rows if not borrowed or inherits_default_logins() else [e for e in rows if e.id not in borrowed]
 
     @contextlib.contextmanager
     def _store_synced(self, *, counters: bool = False) -> Iterator[None]:
@@ -353,14 +373,66 @@ class CredentialPoolSelectionMixin:
         except (TimeoutError, OSError):  # a busy store or a failed save: the probe is optional, the request is not
             logger.debug("%s pool: renewing a cooling row for the quota probe failed", self.provider, exc_info=True)
 
+    def _hydrate_replacement_claude_code_row(
+        self, rows: dict[str, dict[str, Any]], kept: list[PooledCredential]
+    ) -> Optional[str]:
+        """Adopt a peer-minted ``claude_code`` row from disk so retiring an old id never empties peer pools.
+
+        Returns a replacement row ID whose Keychain read transiently failed so callers omit it from
+        ``_store_seen`` and retry once the Keychain is readable again.
+        """
+        provider = getattr(self, "provider", "")
+        if provider != "anthropic" or any(e.source == "claude_code" for e in kept):
+            return None
+        from agent.credential_pool import PooledCredential
+        from agent.credential_sources import adopt_claude_code_login_enabled
+        from hermes_cli import auth as auth_mod
+        if not adopt_claude_code_login_enabled() or auth_mod.is_source_suppressed("anthropic", "claude_code"):
+            return None
+        seen = getattr(self, "_store_seen", None) or {}
+        # Only hydrate a brand-new peer-minted row id (never resurrect a row we already saw and removed).
+        disk_row = next(
+            (r for r in rows.values() if r.get("source") == "claude_code" and r.get("id") and r.get("id") not in seen),
+            None,
+        )
+        if not disk_row:
+            return None
+        disk_id = str(disk_row["id"])
+        disk_fp = disk_row.get("claude_owner_fp")
+        if not disk_fp:
+            return None
+        try:
+            from agent.anthropic_credentials import claude_owner_fingerprint, read_claude_code_credentials
+            creds = read_claude_code_credentials()
+        except (OSError, ValueError, RuntimeError):
+            creds = None
+        if not creds or not creds.get("accessToken"):
+            return disk_id
+        live_fp = claude_owner_fingerprint(creds.get("_owner"))
+        if live_fp != disk_fp:
+            # Keychain lock can fall back to stale ~/.claude/.credentials.json; defer rather than permanently
+            # recording disk_id in _store_seen so peers still converge once Keychain unlocks.
+            return disk_id
+        hydrated = {
+            **disk_row,
+            "access_token": creds["accessToken"],
+            "refresh_token": creds.get("refreshToken") or None,
+            "expires_at_ms": creds.get("expiresAt"),
+            "claude_owner": creds.get("_owner"),
+            "claude_owner_fp": live_fp,
+        }
+        kept.append(PooledCredential.from_dict(provider, hydrated))
+        return None
+
     def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:
         seen = self._store_seen or {}
         kept = [_reconciled(e, rows[e.id], counters, health=seen.get(e.id) != _health(rows[e.id])) if e.id in rows else e
                 for e in self._entries if e.id in rows or e.id not in seen]
+        deferred_id = self._hydrate_replacement_claude_code_row(rows, kept)
         if self._current_id is not None and self._current_id in seen and self._current_id not in rows:
             self._current_id = None
         self._entries = sorted(kept, key=lambda e: e.priority)
-        self._store_seen = seen_in_store(rows.values())
+        self._store_seen = seen_in_store(r for r in rows.values() if r.get("id") != deferred_id)
 
     def _adopt_written_rows(self, written: list[dict[str, Any]]) -> None:
         """After a write: take the rows the store overrode with a peer's newer token pair, and the written order."""
@@ -374,7 +446,10 @@ class CredentialPoolSelectionMixin:
                     self._persisted_token_pairs.fingerprints.get(entry.id)):
                 self._persisted_token_pairs.fingerprints[entry.id] = read_fingerprints[entry.id]
         if self._store_seen is not None:
-            self._store_seen = seen_in_store(written)
+            kept_ids = {e.id for e in self._entries}
+            self._store_seen = seen_in_store(
+                r for r in written if r.get("source") != "claude_code" or r.get("id") in kept_ids
+            )
         for entry in self._entries:
             row = rows.get(entry.id)
             pair = self._persisted_token_pairs.get(entry.id, (None, None))
@@ -435,7 +510,7 @@ class CredentialPoolSelectionMixin:
                 return self._select_unlocked(model=model, endpoint_url=endpoint_url)
             # Refresh due tokens first (network, outside the store lock), then pick and record the pick
             # in one store transaction, so runtimes resolving at once each see the others' uses.
-            self._available_entries(clear_expired=True, refresh=True, model=model)
+            self._available_entries(clear_expired=True, refresh=True, model=model, new_selection=True)
             with self._store_synced(counters=True):
                 return self._select_unlocked(model=model, endpoint_url=endpoint_url)
 
@@ -448,7 +523,10 @@ class CredentialPoolSelectionMixin:
         ``count=False`` skips the ``request_count`` bump for selections that are
         not going to serve a request (a forced-refresh target lookup).
         """
-        available, pending_refresh = self._available_entries(clear_expired=True, refresh=refresh, model=model)
+        # Only a fresh pick can take a different Claude Code login, never a bound lookup
+        # (refresh=False), a reclaim, or the pre-pass before store reconciliation.
+        available, pending_refresh = self._available_entries(
+            clear_expired=True, refresh=refresh, model=model, new_selection=refresh)
         available = _serving(available, endpoint_url)
         if not available:
             self._current_id = None
@@ -477,7 +555,7 @@ class CredentialPoolSelectionMixin:
         while True:
             # Every pass re-reads the live rows: a row removed or benched during the refresh is never returned.
             with self._lock:
-                listed, pending = self._available_entries(clear_expired=True, model=model)
+                listed, pending = self._available_entries(clear_expired=True, model=model, new_selection=True)
                 available = [e for e in listed if e.id not in tried]
                 entry = self._strategy_pick(available) if available else None
                 # Nothing usable: a cooling Codex row whose expired token the quota probe needs renewed may have
@@ -606,8 +684,10 @@ class CredentialPoolSelectionMixin:
 
 def _health(row: dict[str, Any]) -> tuple:
     cooldowns = row.get("model_cooldowns")  # a model-only 429 changes nothing else on the row
+    dated = row.get("model_cooldown_provider_dated")
     return (row.get("last_status"), row.get("last_status_at"), row.get("status_cleared_at"),
-            tuple(sorted(cooldowns.items())) if isinstance(cooldowns, dict) else None)
+            tuple(sorted(cooldowns.items())) if isinstance(cooldowns, dict) else None,
+            tuple(sorted(dated.items())) if isinstance(dated, dict) else None)
 
 
 def persisted_row(rows, entry_id: str) -> dict[str, Any]:
@@ -664,9 +744,11 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         # Model cooldowns are health too: another pool's model-only 429 benches the model here as well, and a
         # `hermes auth reset` run elsewhere cleared this pool's (#148937), which a later write must not put back.
         cooldowns = merged.get("model_cooldowns") or None
-        if cooldowns != (entry.model_cooldowns or None):
+        dated = merged.get("model_cooldown_provider_dated") or None
+        if cooldowns != (entry.model_cooldowns or None) or dated != (entry.model_cooldown_provider_dated or None):
             updates["model_cooldowns"] = cooldowns
             updates["model_cooldown_kinds"] = merged.get("model_cooldown_kinds") or None
+            updates["model_cooldown_provider_dated"] = dated
         cleared = _parse_absolute_timestamp(row.get("status_cleared_at"))
         if cleared and cleared > (entry.status_cleared_at or 0.0):
             updates["status_cleared_at"] = cleared
@@ -674,4 +756,7 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         updates["request_count"] = int(row["request_count"])
     if counters and int(row.get("priority", entry.priority) or 0) != entry.priority:  # unchanged: keep the live object
         updates["priority"] = int(row.get("priority", entry.priority) or 0)
+    saved_url = row.get("base_url") or ""  # another process may have detected the address since
+    if entry.saved_base_url not in (None, saved_url) and row.get("secret_fingerprint") == fingerprint_secret_value(entry.access_token):
+        updates["saved_base_url"] = saved_url
     return replace(entry, **updates) if updates else entry

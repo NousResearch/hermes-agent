@@ -1,6 +1,7 @@
 import { mediaDisplayLabel, mediaMarkdownHref } from '@/lib/media'
 import { stripRuntimeStatusLines } from '@/lib/speech-text'
 
+import { runningAnswer, speechPartsText, toolOpen } from './live-answer'
 import { textFromUnknown } from './text-coerce'
 import type { ChatMessage, ChatMessagePart } from './types'
 
@@ -218,6 +219,25 @@ const MEDIA_LINE_RE = new RegExp(
   'g'
 )
 
+// A tag a model wrote as a link target: `[label](MEDIA:/path)` or `![alt](MEDIA:/path "title")`.
+// The path runs to the closing parenthesis, over spaces and one level of its own parentheses.
+const MEDIA_LINK_RE =
+  /!?\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\([\t ]*MEDIA:[\t ]*((?:[^()\n]|\([^()\n]*\))+?)(?:[\t ]+"[^"\n]*")?[\t ]*\)/g
+
+/** Each such link as the plain tag it stands for, its path quoted because the link already said where it ends.
+ *  Left alone, the tag's own card link would land inside the outer link's target (#178787). */
+function unwrapMediaLinks(text: string): string {
+  if (!text.includes('MEDIA:')) {
+    return text
+  }
+
+  return text.replace(MEDIA_LINK_RE, (match, raw: string) => {
+    const path = unquoteMediaPath(raw)
+
+    return isPlausibleMediaPath(path) && !path.includes('`') ? `MEDIA:\`${path}\`` : match
+  })
+}
+
 const MEDIA_TAG_RE = new RegExp(
   `[\`"']?MEDIA:\\s*(?<inline>\`[^\`\n]+\`|"[^"\n]+"|'[^'\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"']?`,
   'g'
@@ -276,7 +296,7 @@ function mediaLink(value: string): string | null {
 }
 
 export function renderMediaTags(text: string): string {
-  return text
+  return unwrapMediaLinks(text)
     .replace(MEDIA_LINE_RE, (match, lead: string, value: string, trailer: string) => {
       const link = mediaLink(value)
 
@@ -289,7 +309,7 @@ export function renderMediaTags(text: string): string {
  *  Bare captures shed trailing sentence punctuation (same rule as
  *  {@link renderMediaTags}); degenerate non-path captures are dropped. */
 export function mediaTagValues(text: string): string[] {
-  return [...text.matchAll(MEDIA_TAG_RE)]
+  return [...unwrapMediaLinks(text).matchAll(MEDIA_TAG_RE)]
     .map(match => match[1] ?? '')
     .flatMap(value => {
       const { path, punctuation } = splitTrailingPunctuation(unquoteMediaPath(value))
@@ -400,6 +420,8 @@ export interface UnspokenTurnSpeech {
   id: string
   /** Whether the newest assistant bubble is still streaming. */
   pending: boolean
+  /** Whether the newest assistant bubble was stopped by the user (Stop, not a steer's seal). */
+  stopped?: boolean
   /** All unspoken assistant text in message order, bubbles joined on a blank line. */
   text: string
   /** The same text per bubble, in order. */
@@ -417,7 +439,58 @@ export interface UnspokenBubble {
   correction: number
 }
 
-const emptySpeech = () => ({ bubbles: [] as UnspokenBubble[], pending: false })
+const emptySpeech = () => ({
+  answers: [] as UnspokenBubble[],
+  bubbles: [] as UnspokenBubble[],
+  pending: false,
+  stopped: false,
+  toolsOpen: false
+})
+
+/** The answer: the text after the turn's last tool call; all of it when a finished turn wrote none.
+ *  While the turn runs, only what is likely the answer by now (live-answer.ts). */
+function answerBubbles(speech: ReturnType<typeof emptySpeech>, turnRunning: boolean): UnspokenBubble[] {
+  if (turnRunning) {
+    return runningAnswer(speech.answers, speech.toolsOpen)
+  }
+
+  return speech.answers.length ? speech.answers : speech.bubbles
+}
+
+/** Add an assistant bubble to the turn's speech (its text, its answer part, the turn's state). */
+function addSpokenBubble(
+  speech: ReturnType<typeof emptySpeech>,
+  message: ChatMessage,
+  correction: number,
+  answerOnly: boolean
+): void {
+  speech.pending = Boolean(message.pending)
+  speech.stopped = Boolean(message.interrupted && !message.continued)
+  const { answer, afterTool, text, toolsOpen } = spokenBubbleText(message, answerOnly)
+  const bubble = { correction, id: message.id, ...(message.timestamp !== undefined && { startedAt: message.timestamp }) }
+
+  // A tool call: what the turn wrote before it was working notes, not its answer.
+  speech.answers = afterTool ? [] : speech.answers
+  speech.toolsOpen = afterTool ? toolsOpen : speech.toolsOpen
+  speech.bubbles.push(...(text ? [{ ...bubble, text }] : []))
+  speech.answers.push(...(answer ? [{ ...bubble, text: answer }] : []))
+}
+
+/** A bubble's speakable text, and the part of it after its last tool call (`afterTool`) when it has
+ *  one. An interrupted turn's "Operation interrupted: …" line is runtime state: never spoken. A live
+ *  voice (`answerOnly`) reads stored rows apart (`speechPartsText`). */
+function spokenBubbleText(
+  message: ChatMessage,
+  answerOnly: boolean
+): { afterTool: boolean; answer: string; text: string; toolsOpen: boolean } {
+  const join = answerOnly ? speechPartsText : partsText
+  const speakable = (parts: ChatMessagePart[]) => stripRuntimeStatusLines(join(parts)).trim()
+  const toolAt = message.parts.findLastIndex(part => part.type === 'tool-call')
+  const text = speakable(message.parts)
+  const answer = toolAt < 0 ? text : speakable(message.parts.slice(toolAt + 1))
+
+  return { afterTool: toolAt >= 0, answer, text, toolsOpen: toolOpen(message.parts) }
+}
 
 /**
  * Collect every unspoken assistant bubble after `lastSpokenId`, in order.
@@ -441,13 +514,18 @@ const emptySpeech = () => ({ bubbles: [] as UnspokenBubble[], pending: false })
  * unheard answer before it: that turn is told the answer was never heard and answers again, in
  * full and changed by what the user said ("swap Paris for Rome" gets the Rome answer, "how far
  * along are you?" the finished one). So the follow-up's reply alone is spoken; until it has
- * text nothing is, and when it ends with none (`turnRunning` false) the earlier answer is.
+ * text and when it ends with none (`turnRunning` false) the earlier answer is.
+ *
+ * `answerOnly` (a live voice, which is handed the answer to say): only the text after the turn's
+ * last tool call — the working notes written before a tool ran are not the answer — and only once
+ * the turn has ended, since a note streams in before its tool call does. A turn that ended with no
+ * text after its last tool call is spoken whole, so it is never left unanswered.
  */
 export function collectUnspokenTurnSpeech(
   messages: ChatMessage[],
   lastSpokenId: string | null,
   continuesTurn: (message: ChatMessage) => boolean = () => false,
-  { turnRunning = false }: { turnRunning?: boolean } = {}
+  { answerOnly = false, turnRunning = false }: { answerOnly?: boolean; turnRunning?: boolean } = {}
 ): UnspokenTurnSpeech | null {
   let spokenIndex = lastSpokenId ? messages.findLastIndex(m => m.id === lastSpokenId) : -1
 
@@ -476,30 +554,20 @@ export function collectUnspokenTurnSpeech(
       continue
     }
 
-    speech.pending = Boolean(message.pending)
-    // An interrupted turn's "Operation interrupted: …" line is runtime state: never spoken.
-    const text = stripRuntimeStatusLines(chatMessageText(message)).trim()
-
-    if (text) {
-      speech.bubbles.push({
-        correction: corrections,
-        id: message.id,
-        ...(message.timestamp !== undefined && { startedAt: message.timestamp }),
-        text
-      })
-    }
+    addSpokenBubble(speech, message, corrections, answerOnly)
   }
 
   const heard = !speech.bubbles.length && superseded && !turnRunning ? superseded : speech
-  const first = heard.bubbles[0]
+  const bubbles = answerOnly ? answerBubbles(heard, turnRunning) : heard.bubbles
+  const first = bubbles[0]
 
   if (!first) {
     return null
   }
 
-  const text = heard.bubbles.map(bubble => bubble.text).join('\n\n')
+  const text = bubbles.map(bubble => bubble.text).join('\n\n')
 
-  return { bubbles: heard.bubbles, corrections, id: first.id, pending: heard.pending, text }
+  return { bubbles, corrections, id: first.id, pending: heard.pending, ...(heard.stopped && { stopped: true }), text }
 }
 
 export const normalizeWs = (value: string) => value.replace(/\s+/g, ' ').trim()
@@ -733,11 +801,73 @@ export function appendReasoningPart(parts: ChatMessagePart[], delta: string, tim
   return appendStreamPart(parts, 'reasoning', delta, timestamp).parts
 }
 
+function matchStoredTailAtOffset(
+  text: string,
+  start: number,
+  delta: string,
+  offset: number
+): { delta: string; end: number; rest: string } | null {
+  const end = start + text.length
+
+  if (offset >= end || offset + delta.length <= start) {
+    return null
+  }
+
+  const deltaStart = Math.max(0, start - offset)
+  const deltaEnd = Math.min(delta.length, end - offset)
+  const tailStart = Math.max(0, offset - start)
+  const tailEnd = tailStart + (deltaEnd - deltaStart)
+
+  if (delta.slice(deltaStart, deltaEnd) !== text.slice(tailStart, tailEnd)) {
+    return null
+  }
+
+  const left = end - (offset + delta.length)
+
+  return { delta: delta.slice(deltaEnd), end, rest: left > 0 ? text.slice(-left) : '' }
+}
+
+function consumeStoredTailByText(
+  covered: { end: number; text: string },
+  delta: string,
+  keep: (text: string, end?: number) => ChatMessagePart[]
+): { delta: string; parts: ChatMessagePart[] } {
+  if (covered.text.startsWith(delta)) {
+    return { delta: '', parts: keep(covered.text.slice(delta.length)) }
+  }
+
+  if (delta.startsWith(covered.text)) {
+    return { delta: delta.slice(covered.text.length), parts: keep('') }
+  }
+
+  // When boundary whitespace differs (e.g. stored reply has `\n\n` where the
+  // raw stream sent `\n`), still match the non-whitespace tail without ever
+  // slicing unmatched leading characters off a new sentence.
+  const trimmed = covered.text.trimStart()
+
+  if (trimmed && trimmed.length < covered.text.length) {
+    const start = covered.end - covered.text.length
+
+    if (trimmed.startsWith(delta)) {
+      return { delta: '', parts: keep(trimmed.slice(delta.length), start + trimmed.length) }
+    }
+
+    if (delta.startsWith(trimmed)) {
+      return { delta: delta.slice(trimmed.length), parts: keep('') }
+    }
+  }
+
+  // A delta that diverges from the stored reply is new text: it applies whole.
+  return { delta, parts: keep('') }
+}
+
 /**
  * `delta` less what the tail part's adopted stored reply already shows, and the
  * parts after that. A stamped delta is placed by its segment `offset`, so a
- * chunk past one the reconnect lost is still recognised as covered; an
- * unstamped one is matched against the covered raw text.
+ * chunk past one the reconnect lost is still recognised as covered — provided
+ * the overlapped bytes match `covered.text` (or its whitespace-shifted tail),
+ * so a whitespace difference between the stored reply and the raw stream never
+ * slices characters off a new sentence or duplicates a post-gap fragment.
  */
 function consumeStoredTail(
   parts: ChatMessagePart[],
@@ -746,32 +876,42 @@ function consumeStoredTail(
 ): { delta: string; parts: ChatMessagePart[] } {
   const tail = parts.at(-1)
 
-  if (tail?.type !== 'text' || !tail.storedTail) {
+  if (!delta || tail?.type !== 'text' || !tail.storedTail) {
     return { delta, parts }
   }
 
   const { storedTail: covered, ...plain } = tail
-  const keep = (text: string) => [...parts.slice(0, -1), text ? { ...tail, storedTail: { ...covered, text } } : plain]
+  const keep = (text: string, end = covered.end) => [
+    ...parts.slice(0, -1),
+    text ? { ...tail, storedTail: { end, text } } : plain
+  ]
 
   if (offset !== undefined) {
-    const left = covered.end - (offset + delta.length)
-
-    return {
-      delta: delta.slice(Math.max(0, covered.end - offset)),
-      parts: keep(left > 0 ? covered.text.slice(-left) : '')
+    if (offset >= covered.end) {
+      return { delta, parts: keep('') }
     }
+
+    const start = covered.end - covered.text.length
+    const direct = matchStoredTailAtOffset(covered.text, start, delta, offset)
+
+    if (direct) {
+      return { delta: direct.delta, parts: keep(direct.rest, direct.end) }
+    }
+
+    const trimmed = covered.text.trimStart()
+
+    if (trimmed && trimmed.length < covered.text.length) {
+      const shifted = matchStoredTailAtOffset(trimmed, start, delta, offset)
+
+      if (shifted) {
+        return { delta: shifted.delta, parts: keep(shifted.rest, shifted.end) }
+      }
+    }
+
+    return consumeStoredTailByText(covered, delta, keep)
   }
 
-  const rest = covered.text.startsWith(delta) ? covered.text.slice(delta.length) : ''
-
-  // A delta that diverges from the stored reply is new text: it applies whole.
-  const unseen = covered.text.startsWith(delta)
-    ? ''
-    : delta.startsWith(covered.text)
-      ? delta.slice(covered.text.length)
-      : delta
-
-  return { delta: unseen, parts: keep(rest) }
+  return consumeStoredTailByText(covered, delta, keep)
 }
 
 export function appendAssistantTextPart(

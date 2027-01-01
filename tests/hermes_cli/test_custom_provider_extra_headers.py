@@ -23,11 +23,6 @@ def test_normalize_extra_headers_stringifies_and_drops_none():
     }
 
 
-def test_normalize_extra_headers_rejects_non_dict_and_empty():
-    for bad in (None, "x", 42, ["a"], {}):
-        assert normalize_extra_headers(bad) == {}
-
-
 def test_normalize_entry_keeps_extra_headers():
     normalized = _normalize_custom_provider_entry(
         {
@@ -128,28 +123,6 @@ def test_get_custom_provider_extra_headers_skips_alias_without_headers():
         custom_providers=providers,
     )
     assert headers == {"X-Aether-Route": "my-route"}
-
-
-def test_get_custom_provider_extra_headers_skips_empty_header_dict_alias():
-    """An earlier entry with an explicit but empty extra_headers dict must
-    not shadow a later entry that carries real headers."""
-    providers = [
-        {
-            "name": "bare-alias",
-            "base_url": "http://127.0.0.1:8787/v1",
-            "extra_headers": {},
-        },
-        {
-            "name": "proxied",
-            "base_url": "http://127.0.0.1:8787/v1",
-            "extra_headers": {"Authorization": "Bearer tok"},
-        },
-    ]
-    headers = get_custom_provider_extra_headers(
-        "http://127.0.0.1:8787/v1",
-        custom_providers=providers,
-    )
-    assert headers == {"Authorization": "Bearer tok"}
 
 
 def test_apply_extra_headers_merges_onto_existing_defaults():

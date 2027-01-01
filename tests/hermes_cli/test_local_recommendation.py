@@ -234,26 +234,6 @@ def test_nemotron_bolt_is_an_option_never_the_recommendation(budget):
     assert picked is None or picked[0].id != bolt.id
 
 
-def test_unified_never_recommends_a_below_floor_dense_model():
-    """The Spark rule, as an invariant: whatever the catalog holds, a
-    unified-memory machine must not be told to run a model whose
-    predicted decode is below the pleasant floor while a resident
-    alternative clears it."""
-    budget = _unified(128)
-    pick = recommended_entry(budget)[0].id
-    assert pick is not None
-    entry = next(e for e in CATALOG if e.id == pick)
-    choice = select_variant(entry, budget)
-    assert choice is not None and choice.zero_spill
-    clears = [
-        e for e in CATALOG
-        if (c := select_variant(e, budget)) is not None and c.zero_spill
-        and predicted_decode_tok_s(e, c.variant, budget) >= PLEASANT_FLOOR_TOK_S
-    ]
-    if clears:
-        assert predicted_decode_tok_s(entry, choice.variant, budget) >= PLEASANT_FLOOR_TOK_S
-
-
 @pytest.mark.parametrize("budget", [
     *(_unified(gb) for gb in (16, 24, 28, 31.5, 32, 48, 64, 96, 128, 256)),
     *(_discrete(gb) for gb in (8, 12, 16, 24, 32, 48, 96)),

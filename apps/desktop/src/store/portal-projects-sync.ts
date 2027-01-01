@@ -1,4 +1,10 @@
-import { isDefinitiveSessionMutationRejection, randomUuid } from '@hermes/shared'
+import {
+  isDefinitiveSessionMutationRejection,
+  isGatewayReauthRequired,
+  LOCAL_CONNECTION_ID,
+  randomUuid
+} from '@hermes/shared'
+import { atom } from 'nanostores'
 
 import {
   getSession,
@@ -21,6 +27,7 @@ import {
   gatewayRouteState,
   requestGatewayForAgent
 } from '@/store/gateway'
+import { backgroundReadProfile } from '@/store/gateway-ssh-home'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import { setPortalProjectTrees } from '@/store/portal-project-trees'
@@ -58,6 +65,7 @@ import {
   type PortalSyncEpoch,
   projectInfoToPortalProject,
   recordPortalBackendProjectSupport,
+  recordPortalProjectSharingSupport,
   renamePortalProject,
   setPortalNonExplicitShelfSessions,
   setPortalOptimisticSessionProject,
@@ -85,9 +93,10 @@ import {
   portalCarrySourceIsCurrent,
   reconcilePortalCarriedSessions,
   setPortalNoProjectPreviewSessions,
+  tagPortalProjectTreeSession,
   visiblePortalCarriedRows
 } from '@/store/portal-projects-carried'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profilesByConnection } from '@/store/profile'
 import { PROJECT_SESSIONS_PAGE_SIZE, refreshProjects, refreshProjectTree } from '@/store/projects'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
 import {
@@ -215,6 +224,63 @@ function refreshActiveProjectStores(owner: AgentSidebarOwner): void {
   void refreshProjectTree()
 }
 
+function normalizedShareConnection(connectionId: null | string): null | string {
+  const trimmed = connectionId?.trim()
+
+  return !trimmed || trimmed === 'local' ? null : trimmed
+}
+
+/** Every agent a project share change can affect on *owner*'s machine: the profiles the Desktop
+ * knows for that connection plus owners already holding a Portal project cache entry. */
+export function portalOwnersOnConnection(owner: AgentSidebarOwner, agents: readonly string[] = []): AgentSidebarOwner[] {
+  const names = new Set(agents.map(name => name.trim()).filter(Boolean))
+  const connectionId = normalizedShareConnection(owner.connectionId)
+  const source = connectionId ?? LOCAL_CONNECTION_ID
+
+  for (const profile of $profilesByConnection.get().get(source) ?? []) {
+    if (profile.name?.trim()) {
+      names.add(profile.name.trim())
+    }
+  }
+
+  for (const key of Object.keys($portalAgentProjects.get())) {
+    try {
+      const parsed: unknown = JSON.parse(key)
+
+      if (!Array.isArray(parsed) || parsed.length < 2) {
+        continue
+      }
+
+      const [keyConnection, keyProfile] = parsed
+
+      if (
+        normalizedShareConnection(typeof keyConnection === 'string' ? keyConnection : null) === connectionId &&
+        typeof keyProfile === 'string' &&
+        keyProfile.trim()
+      ) {
+        names.add(keyProfile.trim())
+      }
+    } catch {
+      // Not an agent key; ignore.
+    }
+  }
+
+  names.add(owner.profile || 'default')
+
+  return [...names].map(profile => ({ connectionId: owner.connectionId, profile }))
+}
+
+/** Re-read the project list for every agent sharing *owner*'s machine after a share/unshare. */
+function refreshSharedProjectAgents(owner: AgentSidebarOwner, agents: readonly string[]): void {
+  for (const affected of portalOwnersOnConnection(owner, agents)) {
+    if (agentSidebarKey(affected) === agentSidebarKey(owner)) {
+      refreshActiveProjectStores(owner)
+    }
+
+    void syncPortalAgentProjects(affected)
+  }
+}
+
 function isOfflineOrUnsupportedRpc(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '')
 
@@ -259,13 +325,19 @@ function isSidebarChatSource(source: null | string | undefined): boolean {
   return !id || (!NON_CHAT_NO_PROJECT_SOURCES.has(id) && !isMessagingSource(id))
 }
 
+/** The filing each chat was last confirmed with this run, by {@link portalOptimisticKey}. An unsent tab is in no
+ *  session list, so its filing can only be read here. */
+export const $landedPortalMemberships = atom<Readonly<Record<string, null | string>>>({})
+
 export function patchLoadedSessionProjectId(
   owner: AgentSidebarOwner,
   sessionId: string,
   projectId: string | null,
   source?: PortalCarrySource
 ): void {
-  landedMemberships.set(portalOptimisticKey(owner, sessionId), {
+  const key = portalOptimisticKey(owner, sessionId)
+  $landedPortalMemberships.set({ ...$landedPortalMemberships.get(), [key]: projectId })
+  landedMemberships.set(key, {
     epoch: ++membershipWriteEpoch,
     owner,
     projectId,
@@ -671,7 +743,7 @@ async function writePortalSessionMembership(
 
 /** Owner-routed `session.workspace.move`: updates the backend session's workspace `cwd` directly
  *  on the owning machine/profile without depending on the active gateway's `$projectTree`. */
-async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string, cwd: string): Promise<void> {
+export async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string, cwd: string): Promise<void> {
   await requestGatewayForAgent(
     owner.connectionId,
     owner.profile,
@@ -693,17 +765,6 @@ async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string,
   )
   refreshActiveProjectStores(owner)
 }
-function tagPortalProjectSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
-  const profile = session.profile?.trim() || owner.profile || 'default'
-  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
-
-  return {
-    ...session,
-    profile,
-    ...(connectionId ? { connection_id: connectionId } : {})
-  }
-}
-
 function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSidebarOwner): SessionInfo[] {
   const seen = new Map<string, SessionInfo>()
 
@@ -711,7 +772,7 @@ function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSid
     for (const group of repo.groups ?? []) {
       for (const row of group.sessions ?? []) {
         if (row?.id && !seen.has(row.id)) {
-          seen.set(row.id, tagPortalProjectSession(row, owner))
+          seen.set(row.id, tagPortalProjectTreeSession(row, owner))
         }
       }
     }
@@ -723,7 +784,7 @@ function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSid
 }
 
 async function agentSupportsProjectSessionsPaging(connectionId: null | string, profile: string): Promise<boolean> {
-  const { gateway } = gatewayRouteState?.(connectionId, profile) ?? { gateway: null }
+  const { gateway } = gatewayRouteState?.(connectionId, backgroundReadProfile(connectionId, profile)) ?? { gateway: null }
 
   if (!gateway) {
     return false
@@ -732,6 +793,26 @@ async function agentSupportsProjectSessionsPaging(connectionId: null | string, p
   await gateway.waitForCapabilities?.()
 
   return gateway.projectSessionsPaging === true
+}
+
+/** Run a refresh that asks for pages where the agent's gateway has them. With no gateway known for the agent it cannot
+ *  tell and asks without. The refresh itself finds the gateway, unless its connection is opened just for it, so run
+ *  it once more when that gateway pages. */
+async function refreshAgainOnceGatewayPages(
+  owner: AgentSidebarOwner,
+  syncEpoch: PortalSyncEpoch,
+  refresh: () => Promise<void>
+): Promise<void> {
+  const known = Boolean(gatewayRouteState?.(owner.connectionId, backgroundReadProfile(owner.connectionId, owner.profile))?.gateway)
+  await refresh()
+
+  if (
+    !known &&
+    isPortalSyncCurrent(owner, syncEpoch) &&
+    (await agentSupportsProjectSessionsPaging(owner.connectionId, owner.profile))
+  ) {
+    await refresh()
+  }
 }
 
 function dropTombstonedPortalRows(
@@ -770,11 +851,11 @@ export function fetchPortalProjectSessions(
   }
 
   setPortalProjectSessionsLoading(owner, projectId, true)
-  const requestedAt = portalCarryClock()
-  const removalSnapshot = captureSessionTombstoneGenerations()
   const syncEpoch = capturePortalSyncEpoch(owner)
 
-  const job = (async () => {
+  const load = async () => {
+    const requestedAt = portalCarryClock()
+    const removalSnapshot = captureSessionTombstoneGenerations()
     const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
     const pinnedIds = paged ? scopedPinnedIdsForConnection(owner.connectionId) : []
     const params = paged
@@ -807,7 +888,7 @@ export function fetchPortalProjectSessions(
 
     const rows = dropTombstonedPortalRows(node ? flattenProjectTreeSessions(node, owner) : [], removalSnapshot)
     const shelfRows = dropTombstonedPortalRows(
-      (node?.shelfSessions ?? []).map(row => tagPortalProjectSession(row, owner)),
+      (node?.shelfSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner)),
       removalSnapshot
     )
     const sessionIds = node?.sessionIds?.length ? node.sessionIds.filter(Boolean) : rows.map(row => row.id)
@@ -835,17 +916,20 @@ export function fetchPortalProjectSessions(
     )
     recordPortalProjectHeadCommit(owner, projectId, fetchStartedAt, rows, shelfRows)
     reconcilePortalCarriedSessions(owner, [...rows, ...shelfRows], requestedAt)
-  })()
-    .catch(() => {
+  }
+
+  const loadOrFail = () =>
+    load().catch(() => {
       if (isPortalSyncCurrent(owner, syncEpoch)) {
         setPortalProjectSessionsFailed(owner, projectId)
       }
     })
-    .finally(() => {
-      if (inFlightProjectSessions.get(key)?.promise === job) {
-        inFlightProjectSessions.delete(key)
-      }
-    })
+
+  const job = refreshAgainOnceGatewayPages(owner, syncEpoch, loadOrFail).finally(() => {
+    if (inFlightProjectSessions.get(key)?.promise === job) {
+      inFlightProjectSessions.delete(key)
+    }
+  })
 
   inFlightProjectSessions.set(key, { epoch: syncEpoch, promise: job })
 
@@ -865,10 +949,32 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
     return existing.promise
   }
 
-  const cached = $portalProjectSessions.get()[key]
+  const epoch = capturePortalSyncEpoch(owner)
+
+  const job = (async () => {
+    // A refresh can move the page's start meanwhile: ask from the new one, at most twice. Load older stays after that.
+    for (let asked = 0; asked < 3; asked += 1) {
+      if (await appendOlderPortalPage(owner, projectId)) {
+        return
+      }
+    }
+  })().finally(() => {
+    if (inFlightProjectSessionsMore.get(key)?.promise === job) {
+      inFlightProjectSessionsMore.delete(key)
+    }
+  })
+
+  inFlightProjectSessionsMore.set(key, { epoch, promise: job })
+
+  return job
+}
+
+/** One request of `loadMorePortalProjectSessions`; false when a refresh outdated its answer. */
+async function appendOlderPortalPage(owner: AgentSidebarOwner, projectId: string): Promise<boolean> {
+  const cached = $portalProjectSessions.get()[portalProjectCacheKey(owner, projectId)]
 
   if (!cached?.hasMore || !cached.nextCursor) {
-    return Promise.resolve()
+    return true
   }
 
   const cursor = cached.nextCursor
@@ -877,7 +983,7 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
   const removalSnapshot = captureSessionTombstoneGenerations()
   const syncEpoch = capturePortalSyncEpoch(owner)
 
-  const job = requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
+  return requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
     owner.connectionId,
     owner.profile,
     'projects.project_sessions',
@@ -891,7 +997,7 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
   )
     .then(payload => {
       if (!isPortalSyncCurrent(owner, syncEpoch)) {
-        return
+        return true
       }
 
       const node = payload?.project ?? null
@@ -915,21 +1021,16 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
       if (applied) {
         reconcilePortalCarriedSessions(owner, pageRows, requestedAt)
       }
+
+      return applied
     })
     .catch(() => {
       if (isPortalSyncCurrent(owner, syncEpoch)) {
         setPortalProjectSessionsLoadingMore(owner, projectId, false)
       }
-    })
-    .finally(() => {
-      if (inFlightProjectSessionsMore.get(key)?.promise === job) {
-        inFlightProjectSessionsMore.delete(key)
-      }
-    })
 
-  inFlightProjectSessionsMore.set(key, { epoch: syncEpoch, promise: job })
-
-  return job
+      return true
+    })
 }
 
 /** Pull backend `projects.db` projects AND authoritative `projects.tree` counts/membership for an agent.
@@ -947,7 +1048,8 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
   }
 
   const syncEpoch = capturePortalSyncEpoch(owner)
-  const job = (async () => {
+
+  const pull = async () => {
     const removalSnapshot = captureSessionTombstoneGenerations()
     const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
     const pinnedIds = paged ? scopedPinnedIdsForConnection(owner.connectionId) : []
@@ -984,7 +1086,11 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
     }
 
     if (listResult.status === 'fulfilled') {
-      mergeBackendPortalProjects(owner, listResult.value?.projects ?? [])
+      const projects = listResult.value?.projects ?? []
+      mergeBackendPortalProjects(owner, projects)
+      if (projects.some(project => Array.isArray(project.agents))) {
+        recordPortalProjectSharingSupport(owner, true)
+      }
     }
 
     if (treeResult.status === 'fulfilled') {
@@ -994,7 +1100,14 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       const explicit = allNodes.filter(node => !node.isAuto && !node.isNoProject)
       setPortalProjectTrees(owner, explicit)
       const nonExplicitShelf = dropTombstonedPortalRows(
-        allNodes.filter(node => node.isAuto || node.isNoProject).flatMap(node => node.shelfSessions ?? []),
+        allNodes
+          .filter(node => node.isAuto || node.isNoProject)
+          .flatMap(node => [
+            // The shelf leaves out the page's own rows, and an auto-detected repository keeps no page here:
+            // without these, the running flag of its newest chats is lost.
+            ...(node.isAuto ? (node.previewSessions ?? []).filter(row => row.is_running ?? row.is_active) : []),
+            ...(node.shelfSessions ?? [])
+          ]),
         removalSnapshot
       )
       setPortalNonExplicitShelfSessions(owner, nonExplicitShelf)
@@ -1045,7 +1158,9 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
     }
 
     void fetchDetachedPortalSessions(owner)
-  })().finally(() => {
+  }
+
+  const job = refreshAgainOnceGatewayPages(owner, syncEpoch, pull).finally(() => {
     if (inFlightSync.get(key)?.promise === job) {
       inFlightSync.delete(key)
     }
@@ -1059,6 +1174,7 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
 export interface CreateSyncedProjectOptions {
   folder?: string | null
   moveSessionId?: string
+  agents?: readonly string[]
 }
 
 /** Create a project backed by `projects.db` (supports both folder-less and folder-backed projects).
@@ -1103,6 +1219,7 @@ export async function createPortalProjectSynced(
   }
 
   const folder = options.folder?.trim() || null
+  const agents = [...new Set((options.agents ?? []).map(agent => agent.trim()).filter(Boolean))]
 
   try {
     const res = await requestGatewayForAgent<{ project?: BackendProjectRecord | null }>(
@@ -1113,6 +1230,7 @@ export async function createPortalProjectSynced(
         folders: folder ? [folder] : [],
         name,
         ...(folder ? { primary_path: folder } : {}),
+        ...(agents.length ? { agents } : {}),
         profile: owner.profile
       },
       SYNC_TIMEOUT_MS,
@@ -1130,6 +1248,14 @@ export async function createPortalProjectSynced(
 
         const result = { ...upsertPortalProject(owner, mapped), previousProjectId }
 
+        if (agents.length > 0) {
+          recordPortalProjectSharingSupport(owner, true)
+        }
+
+        if (agents.length > 1) {
+          refreshSharedProjectAgents(owner, agents)
+        }
+
         // Resolve (and so offer Undo) only once the assignment has landed: an Undo racing it on the
         // same revision could lose and leave the chat filed in the project Undo deleted. A refused
         // assignment is reported by the write itself.
@@ -1146,6 +1272,14 @@ export async function createPortalProjectSynced(
       }
 
       const result = upsertPortalProject(owner, mapped, options.moveSessionId)
+
+      if (agents.length > 0) {
+        recordPortalProjectSharingSupport(owner, true)
+      }
+
+      if (agents.length > 1) {
+        refreshSharedProjectAgents(owner, agents)
+      }
 
       if (options.moveSessionId && mapped.path) {
         void moveWorkspaceSession(owner, options.moveSessionId, mapped.path).catch(err =>
@@ -1178,7 +1312,7 @@ export interface PortalDeleteRestoreMove {
 
 export function deletePortalProjectSynced(
   owner: AgentSidebarOwner,
-  project: Pick<PortalProject, 'backend' | 'id'>,
+  project: Pick<PortalProject, 'agents' | 'backend' | 'id'>,
   restoreMove?: PortalDeleteRestoreMove
 ): void {
   const backendCapable =
@@ -1208,6 +1342,8 @@ export function deletePortalProjectSynced(
     return
   }
 
+  const sharedAgents = project.agents ?? []
+
   void requestGatewayForAgent(
     owner.connectionId,
     owner.profile,
@@ -1217,7 +1353,13 @@ export function deletePortalProjectSynced(
     undefined,
     { spawnPriority: 'foreground' }
   )
-    .then(() => refreshActiveProjectStores(owner))
+    .then(() => {
+      refreshActiveProjectStores(owner)
+
+      if (sharedAgents.length > 1) {
+        refreshSharedProjectAgents(owner, sharedAgents)
+      }
+    })
     .catch(err => {
       notifyError(err, 'Could not delete project')
       void syncPortalAgentProjects(owner)
@@ -1226,7 +1368,7 @@ export function deletePortalProjectSynced(
 
 export function renamePortalProjectSynced(
   owner: AgentSidebarOwner,
-  project: Pick<PortalProject, 'backend' | 'id'>,
+  project: Pick<PortalProject, 'agents' | 'backend' | 'id'>,
   rawName: string
 ): boolean {
   const ok = renamePortalProject(owner, project.id, rawName)
@@ -1234,6 +1376,8 @@ export function renamePortalProjectSynced(
   if (!ok || !project.backend) {
     return ok
   }
+
+  const sharedAgents = project.agents ?? []
 
   void requestGatewayForAgent(
     owner.connectionId,
@@ -1244,9 +1388,15 @@ export function renamePortalProjectSynced(
     undefined,
     { spawnPriority: 'foreground' }
   )
-    .then(() => refreshActiveProjectStores(owner))
+    .then(() => {
+      refreshActiveProjectStores(owner)
+
+      if (sharedAgents.length > 1) {
+        refreshSharedProjectAgents(owner, sharedAgents)
+      }
+    })
     .catch(err => {
-      notifyError(err, 'Could not rename project')
+      notifyError(err, 'Could not rename project', { durationMs: 0 })
       void syncPortalAgentProjects(owner)
     })
 
@@ -1255,7 +1405,7 @@ export function renamePortalProjectSynced(
 
 export function setPortalProjectAppearanceSynced(
   owner: AgentSidebarOwner,
-  project: Pick<PortalProject, 'backend' | 'id'>,
+  project: Pick<PortalProject, 'agents' | 'backend' | 'id'>,
   patch: { color?: null | string; icon?: null | string }
 ): void {
   patchPortalProject(owner, project.id, patch)
@@ -1263,6 +1413,8 @@ export function setPortalProjectAppearanceSynced(
   if (!project.backend) {
     return
   }
+
+  const sharedAgents = project.agents ?? []
 
   void requestGatewayForAgent(
     owner.connectionId,
@@ -1278,16 +1430,79 @@ export function setPortalProjectAppearanceSynced(
     undefined,
     { spawnPriority: 'foreground' }
   )
-    .then(() => refreshActiveProjectStores(owner))
+    .then(() => {
+      refreshActiveProjectStores(owner)
+
+      if (sharedAgents.length > 1) {
+        refreshSharedProjectAgents(owner, sharedAgents)
+      }
+    })
     .catch(err => {
       notifyError(err, 'Could not update project appearance')
       void syncPortalAgentProjects(owner)
     })
 }
 
+export function setPortalProjectAgentsSynced(
+  owner: AgentSidebarOwner,
+  project: Pick<PortalProject, 'agents' | 'backend' | 'id'>,
+  agents: readonly string[]
+): void {
+  const nextAgents = [...new Set(agents.map(agent => agent.trim()).filter(Boolean))]
+
+  if (!project.backend || nextAgents.length === 0) {
+    return
+  }
+
+  const sharingAgents = [...new Set([...(project.agents ?? []), ...nextAgents])]
+  const ownerProfile = owner.profile.trim().toLowerCase()
+
+  patchPortalProject(owner, project.id, { agents: nextAgents })
+
+  if (!nextAgents.some(agent => agent.trim().toLowerCase() === ownerProfile)) {
+    deletePortalProject(owner, project.id)
+    dropPortalProjectSessions(owner, project.id)
+  }
+
+  void requestGatewayForAgent(
+    owner.connectionId,
+    owner.profile,
+    'projects.set_agents',
+    { agents: nextAgents, id: project.id, profile: owner.profile },
+    SYNC_TIMEOUT_MS,
+    undefined,
+    { spawnPriority: 'foreground' }
+  )
+    .then(() => {
+      recordPortalProjectSharingSupport(owner, true)
+      refreshSharedProjectAgents(owner, sharingAgents)
+    })
+    .catch(err => {
+      notifyError(err, 'Could not update project sharing', { durationMs: 0 })
+      void syncPortalAgentProjects(owner)
+    })
+}
+
+/** Detach this agent from a project another agent keeps (the safe half of deleting a shared project). */
+export function removePortalProjectAgentSynced(
+  owner: AgentSidebarOwner,
+  project: Pick<PortalProject, 'agents' | 'backend' | 'id'>
+): boolean {
+  const ownerProfile = owner.profile.trim().toLowerCase()
+  const remaining = (project.agents ?? []).filter(agent => agent.trim().toLowerCase() !== ownerProfile)
+
+  if (remaining.length === 0) {
+    return false
+  }
+
+  setPortalProjectAgentsSynced(owner, project, remaining)
+
+  return true
+}
+
 export function addPortalProjectFolderSynced(
   owner: AgentSidebarOwner,
-  project: Pick<PortalProject, 'backend' | 'folders' | 'id' | 'path'>,
+  project: Pick<PortalProject, 'agents' | 'backend' | 'folders' | 'id' | 'path'>,
   folderPath: string
 ): void {
   const trimmed = folderPath.trim()
@@ -1309,6 +1524,8 @@ export function addPortalProjectFolderSynced(
     return
   }
 
+  const sharedAgents = project.agents ?? []
+
   void requestGatewayForAgent(
     owner.connectionId,
     owner.profile,
@@ -1318,9 +1535,15 @@ export function addPortalProjectFolderSynced(
     undefined,
     { spawnPriority: 'foreground' }
   )
-    .then(() => refreshActiveProjectStores(owner))
+    .then(() => {
+      refreshActiveProjectStores(owner)
+
+      if (sharedAgents.length > 1) {
+        refreshSharedProjectAgents(owner, sharedAgents)
+      }
+    })
     .catch(err => {
-      notifyError(err, 'Could not attach folder')
+      notifyError(err, 'Could not attach folder', { durationMs: 0 })
       void syncPortalAgentProjects(owner)
     })
 }
@@ -1632,6 +1855,10 @@ function applyDetachedLookupResult(params: {
       forgetIds.push(detachedId)
     }
   } else if (result.status === 'rejected' && !isDetachedGoneLookup(result.reason)) {
+    if (isGatewayReauthRequired(result.reason)) {
+      return
+    }
+
     const failures = (detachedTransientFailures.get(failureKey)?.failures ?? 0) + 1
 
     if (failures <= DETACHED_RETRY_DELAYS_MS.length) {

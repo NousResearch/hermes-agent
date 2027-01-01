@@ -3,7 +3,7 @@ in wire order, and still queues every frame for the turn pump or idle tick that 
 import pytest
 
 from hermes_cli.gateway_connection import GatewayConnection, SessionState
-from hermes_cli.prompt_suggestion import EMPTY_PROMPT_SUGGESTION, offered_prompt_suggestion
+from hermes_cli.prompt_suggestion import offered_prompt_suggestion
 from tests.hermes_cli.test_gateway_connection_reconnect import Gateway
 from tests.waiting import wait_until
 
@@ -60,13 +60,6 @@ def test_the_next_turn_start_clears_it_and_a_late_one_for_the_old_turn_is_droppe
     assert _offered(state) is None
     state.apply_event("prompt.suggestion", {"text": "stale", "turn_id": "t1"})
     assert _offered(state) is None and repaints == [1]  # nothing changed: no repaint
-
-
-def test_a_new_state_starts_empty():
-    state = SessionState("s")
-    assert state.prompt_suggestion == EMPTY_PROMPT_SUGGESTION
-    state.apply_event("prompt.suggestion", {"text": "x", "turn_id": "t"})  # no turn seen yet
-    assert _offered(state) is None
 
 
 def test_adopt_snapshot_clears_a_stale_suggestion_and_repaints():

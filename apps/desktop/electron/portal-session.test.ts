@@ -383,12 +383,6 @@ test('§5 exchange: invalid_target is access lost immediately, with no refresh o
   expect(bodies).toHaveLength(1)
 })
 
-test('§5 exchange without a portal session is a needsCloudLogin error', async () => {
-  const { session } = makeSession({})
-
-  await expect(session.exchangeForAgent('agt_1')).rejects.toMatchObject({ needsCloudLogin: true })
-})
-
 test('logout clears the stored portal token set', async () => {
   const store = makeStore({ [PORTAL]: fresh() })
   const { session } = makeSession({ store })

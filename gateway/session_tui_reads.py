@@ -11,12 +11,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 from gateway.session_persistence import authority_persistence
 from persistence.conversation.messages import ConversationRequest
+from persistence.gateway.routing import gateway_runtime
+
+if TYPE_CHECKING:
+    from agent.codex_responses_adapter import NativeReplayRoute
 
 # The TUI surfaces whose /status and /context read as main's TUI sidecar did.
 _TUI_SOURCES = frozenset({'tui'})
@@ -94,9 +101,10 @@ def _context(authority, ref, live, policy, agent, arg) -> str:
     breakdown: list[str] = []
     if agent is not None:
         with contextlib.suppress(Exception):
-            from agent.context_breakdown import (
-                compute_context_details, compute_session_context_breakdown, render_context_breakdown_lines)
-            payload = compute_session_context_breakdown(agent, _model_history(authority_persistence(authority), stored))
+            from agent.compaction.ui.display import (
+                compute_context_details, live_context_breakdown, render_context_breakdown_lines)
+            payload = live_context_breakdown(agent, _model_history(authority_persistence(authority), stored),
+                                             replay=_resident_replay(authority, live, agent))
             details = None
             if arg.strip().lower() in {'all', 'full', 'details'}:
                 with contextlib.suppress(Exception):
@@ -112,14 +120,20 @@ def _context(authority, ref, live, policy, agent, arg) -> str:
     lines.append('Provider: auto')
     if breakdown:
         return '\n'.join([*lines, '', *breakdown])
-    compressor = getattr(agent, 'context_compressor', None) if agent is not None else None
-    used, maximum = (int(getattr(compressor, name, 0) or 0) for name in ('last_prompt_tokens', 'context_length'))
-    if used and maximum:
-        lines.append(f'Context usage: {used:,} / {maximum:,} tokens ({used / maximum * 100:.1f}%)')
-    elif used:
-        lines.append(f'Context usage: {used:,} tokens')
-    if count := int(getattr(compressor, 'compression_count', 0) or 0):
+    from agent.compaction.ui.display import context_snapshot
+    snapshot = context_snapshot(agent) if agent is not None else None
+    if snapshot is not None and snapshot.has_reading:
+        lines.append(f'Context usage: {snapshot.used_tokens:,} / {snapshot.context_window:,} tokens '
+                     f'({snapshot.percent}%)')
+    elif snapshot is not None and snapshot.prompt_tokens:
+        lines.append(f'Context usage: {snapshot.used_tokens:,} tokens')
+    if snapshot is not None and (count := snapshot.compression_count):
         lines.append(f'Compressions: {count:,}')
+    if agent is None:  # a resident agent's breakdown carries its own miss line
+        from agent.prompt_cache_lifecycle.miss import render_miss_line
+        from gateway.session_usage import held_cache_miss
+        if miss_line := render_miss_line(held_cache_miss(authority, ref, stored)):
+            lines.append(miss_line)
     return '\n'.join(lines)
 
 
@@ -145,6 +159,8 @@ async def context_breakdown(connection, ref, params) -> dict:
     from persistence.core.errors import AuthorityRefusal
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
         raise AuthorityRefusal('invalid_params')
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     authorize(connection, ref, params, 'session:read')
     authority = connection.authority
     live = authority.sessions.get(ref.session_id)
@@ -160,7 +176,7 @@ async def context_breakdown(connection, ref, params) -> dict:
     from gateway.session_commands import _session_workspace
 
     def build():
-        from agent.context_breakdown import compute_session_context_breakdown
+        from agent.compaction.ui.display import live_context_breakdown
         from agent.context_file_sources import context_file_sources_for_agent
         store = authority_persistence(authority)
         with owner_scope(authority), _session_workspace(authority.runner, live.source):
@@ -168,45 +184,50 @@ async def context_breakdown(connection, ref, params) -> dict:
             # Agentless, the categories come from the frozen prompt and tools pin, which a compute worker
             # can rewrite (session.prompt / session.tools) without moving the transcript.
             row = None if agent is not None else store.sessions.get(tip)
+            window, replay = (_idle_context(authority, live, row) if agent is None
+                              else (0, _resident_replay(authority, live, agent)))
             # A revision probe is two indexed reads; the rebuild walks the whole transcript and the
             # system prompt. Reuse the payload while neither the transcript nor the agent moved.
-            key = (id(agent), _agent_context_marks(agent), store.messages.conversation_revision(tip),
+            key = (id(agent), replay, _agent_context_marks(agent), store.messages.conversation_revision(tip),
                    *((row.system_prompt, row.tool_pin, row.prompt_cache_clock, row.model, row.model_config)
                      if row is not None else (None,) * 5))
             cached = live.context_breakdown
             if cached is not None and cached[0] == key:
-                return dict(cached[1])
-            conversation = _model_history(store, tip)
-            if agent is None:
-                payload = _stored_breakdown(row, conversation, usage, tip=tip, store=store)
+                payload = cached[1]
             else:
-                payload = compute_session_context_breakdown(agent, conversation)
-                payload['context_files'] = context_file_sources_for_agent(agent)
-            live.context_breakdown = (key, payload)
-            return dict(payload)
+                conversation = _model_history(store, tip)
+                if agent is None:
+                    payload = _stored_breakdown(row, conversation, usage, tip=tip, store=store, replay=replay)
+                else:
+                    payload = live_context_breakdown(agent, conversation, replay=replay)
+                    payload['context_files'] = context_file_sources_for_agent(agent)
+                live.context_breakdown = (key, payload)
+            if agent is not None:
+                return dict(payload)
+            # A window edit alone doesn't change the categories, and a worker publishes its miss ledger without
+            # moving the transcript: apply both on every read, never inside the cached categories.
+            result = {**payload, **_idle_gauge(payload, window)}
+            from gateway.session_usage import held_cache_miss
+            if (miss := held_cache_miss(authority, ref, tip)) is not None:
+                result['prompt_cache_miss'] = miss
+            return result
 
-    def gauge(payload):
-        # Outside the cache: the window follows the profile's config, which no cache key covers.
-        with owner_scope(authority):
-            row = authority_persistence(authority).sessions.get(_context_id(authority, ref))
-            return {**payload, **_idle_gauge(payload, _idle_window(authority, live, row))}
-    payload = await asyncio.to_thread(build)
-    return await asyncio.to_thread(gauge, payload) if agent is None else payload
+    return await asyncio.to_thread(build)
 
 
-def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
+def _stored_breakdown(row, conversation, usage, *, tip, store, replay: NativeReplayRoute | None) -> dict:
     """``stored_context_breakdown`` over the session row's frozen system prompt and tools[] pin (*row*, a
     ``SessionRecord`` or None), beside its stored usage and saved prompt-cache clock. Tools are measured as
     the next agent restores them (``pinned_tool_defs``); a pin hash whose row was swept reads as no pin."""
-    from agent.context_breakdown import stored_context_breakdown
+    from agent.compaction.ui.display import stored_context_breakdown
     from agent.prompt_cache_clock import current_generation, stored_cache_window
     from agent.tool_snapshot import pinned_tool_defs
-    from agent.usage_anchor import anchored_reading
+    from agent.compaction.context_accounting import anchored_reading
     from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
     breakdown = {'categories': [], 'estimated_total': 0}
     # No prompt until an agent first built one: nothing to measure yet, the contract's pre-build shape.
     if prompt := (row.system_prompt if row is not None else None):
-        breakdown = stored_context_breakdown(prompt, pinned_tool_defs(row.tool_pin), conversation)
+        breakdown = stored_context_breakdown(prompt, pinned_tool_defs(row.tool_pin), conversation, replay=replay)
     # The last provider reading while it still prices this transcript (what a resident agent would show).
     used, source = anchored_reading(conversation, (row.model_config if row is not None else {}).get(
         USAGE_ANCHOR_MODEL_CONFIG_KEY)) or (int(usage.get('context_used') or 0), usage.get('context_source'))
@@ -235,19 +256,77 @@ def _idle_gauge(payload: dict, window: int) -> dict:
             'context_source': payload['context_source'] if measured else 'local_estimate'}
 
 
-def _idle_window(authority, live, row) -> int:
-    """The window the session's next turn would get (:func:`_idle_lookup`), from its policy read as the
-    turn reads it (a hosted room member reads its owning profile only in turn scope)."""
+def _idle_context(authority, live, row) -> tuple[int, NativeReplayRoute | None]:
+    """Resolve window and checkpoint eligibility from the same owner-scoped route as the next turn."""
     from gateway.session_policy import policy_for_source, profile_read_scope
     try:
         policy = policy_for_source(authority.runner, live.source)
         if policy is None:
-            return 0
+            return 0, None
         with profile_read_scope(policy, authority, for_turn=True):
             config, model = policy.effective(authority, secrets=False)
-        return _idle_lookup(config, model, row, launch_url=json.loads(policy.request_json).get('base_url'))
-    except Exception:  # health: allow BLE001 -- an unreadable route leaves the read's token total
-        return 0
+            launch_url = json.loads(policy.request_json).get('base_url')
+            window = _idle_lookup(config, model, row, launch_url=launch_url)
+            return window, _idle_replay(authority, policy, config, model, row, launch_url)
+    except Exception:  # health: allow BLE001 -- an unreadable route leaves the breakdown without a gauge
+        return 0, None
+
+
+def _resident_replay(authority, live, agent) -> NativeReplayRoute | None:
+    from gateway.session_policy import policy_for_source
+    if getattr(agent, 'api_mode', None) != 'codex_responses':
+        return None
+    policy = policy_for_source(authority.runner, live.source)
+    return _policy_replay(authority, policy, agent)
+
+
+def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeReplayRoute | None:
+    """Only reuse a saved Responses transport while it still describes the session's route."""
+    if row is None or not model:
+        return None
+    runtime = gateway_runtime(row.model_config)
+    if runtime.api_mode != 'codex_responses':
+        return None
+    provider, url = _idle_route(config, model, row)
+    block = config.get('model') if isinstance(config.get('model'), dict) else {}
+    if runtime.provider != provider or (runtime.base_url or '').rstrip('/') != url.rstrip('/'):
+        return None
+    mode = block.get('api_mode') or runtime.api_mode
+    if provider == 'openai-codex':
+        from hermes_cli.runtime_provider import _pool_entry_mode_and_url
+        _, configured = _pool_entry_mode_and_url(provider, None, block, model, '')
+    else:
+        from hermes_cli.runtime_provider import _detect_api_mode_for_url
+        from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+        # The named runtime resolves both api_mode and transport on the selected entry,
+        # not on the model block. Changing only the protocol leaves the saved URL intact.
+        entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False)
+        configured = _configured_url(config, provider, launch_url)
+        if entry:
+            mode = entry.get('api_mode') or _detect_api_mode_for_url(configured) or 'chat_completions'
+    if configured.rstrip('/') != url.rstrip('/') or mode != runtime.api_mode:
+        return None
+    # The route fields native compaction reads off a live agent, at a fresh agent's values.
+    route = SimpleNamespace(provider=provider, base_url=url, model=model, api_mode=runtime.api_mode,
+                            runtime_capabilities=None, capabilities={}, _native_compaction_rejected=False)
+    return _policy_replay(authority, policy, route, config)
+
+
+def _policy_replay(authority, policy, route, config=None) -> NativeReplayRoute | None:
+    """As on a local turn, refresh compression even when the session froze the model."""
+    from agent.compaction.ui.display import breakdown_replay_route
+    from agent.compaction.modes.native import apply_live_compaction_settings
+    from gateway.session_policy import profile_config
+    if policy is not None and policy.source in ('cli', 'tui', 'gui') and not policy.ignore_user_config:
+        config = policy.read_profile(authority) if policy.follows_profile else profile_config(authority)
+    if config is None:
+        return breakdown_replay_route(route)
+    compression = config.get('compression', {})
+    if not isinstance(compression, dict):
+        return None
+    route = copy.copy(route)
+    apply_live_compaction_settings(route, compression)
+    return breakdown_replay_route(route)
 
 
 def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:
@@ -257,7 +336,7 @@ def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:
     this on every open, so it never asks a provider (Bedrock's probe is a model call) and never refreshes
     a credential. 0 (the token total) where that answer is the resolver's guess. *launch_url* is the
     session's creation-request ``base_url``, which the turn still calls while ``model.base_url`` names it."""
-    from agent.context_default_record import last_defaulted_context_length
+    from agent.context_default_record import last_context_unconfirmed, last_defaulted_context_length
     from agent.model_metadata import get_model_context_length
     from agent.model_metadata_http import offline
     from gateway.session_mutation_compress import _configured_context_length
@@ -268,23 +347,35 @@ def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:
     provider, base_url = _idle_route(config, model, row)
     custom = get_compatible_custom_providers(config)
     pinned = _configured_context_length(config, model, provider, base_url, custom)
+    local = _managed_local(provider, config)
     with offline(config):
-        window = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom,
-                                          config_context_length=pinned)
-        guessed = last_defaulted_context_length() is not None
-    return _saved_window(row, model, _configured_url(config, provider, launch_url)) if guessed else int(window or 0)
+        # A local server that is not up has no address yet. Without one the resolver would take the model's name
+        # for a hosted model's; on a loopback address it knows the server decides.
+        window = get_model_context_length(model, base_url=base_url or ('http://127.0.0.1/v1' if local else ''),
+                                          provider=provider, custom_providers=custom, config_context_length=pinned)
+        guessed, unconfirmed = last_defaulted_context_length() is not None, last_context_unconfirmed()
+    if not guessed and not unconfirmed:
+        return int(window or 0)
+    # Each start gives the local server a new address, and the saved one already passed for this server's.
+    now = base_url if local else _configured_url(config, provider, launch_url)
+    native = '' if _named_entry_url(provider, config) else provider
+    return _saved_window(row, model, now, provider=native) or (0 if guessed else int(window or 0))
 
 
-def _saved_window(row, model: str, configured_url: str) -> int:
+def _saved_window(row, model: str, configured_url: str, *, provider: str = '') -> int:
     """The window the session's agent last resolved for this model on this endpoint (saved beside its last
     provider reading), else 0: what a turn got where offline the resolver could only guess (a custom
     endpoint's own ``/models`` decides its window). The saved endpoint must match *configured_url* (the
     route config names now, not the saved one :func:`_idle_route` reuses), so a ``base_url`` edit never
-    inherits the previous server's window; an unknown current endpoint keeps no saved window."""
+    inherits the previous server's window; an unknown current endpoint keeps no saved window. *provider* is
+    '' for a configured entry, whatever built-in name it carries: its turns run as ``custom``."""
     from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
     ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
     window = ran.get('context_length')
     saved_url = str(ran.get('base_url') or '').rstrip('/')
+    # Native Codex's extended cap is specific to its provider.
+    if provider.strip().lower() == 'openai-codex' and str(ran.get('provider') or '').strip().lower() != 'openai-codex':
+        return 0
     same = ran.get('model') == model and bool(configured_url) and saved_url == configured_url.rstrip('/')
     return window if same and type(window) is int and window > 0 else 0
 
@@ -303,6 +394,9 @@ def _configured_url(config: dict, provider: str, launch_url=None) -> str:
         return str(launch_url).rstrip('/')
     if named := _named_entry_url(provider, config):
         return named
+    if provider.strip().lower() == 'openai-codex':
+        from hermes_cli.runtime_provider import _pool_entry_mode_and_url
+        return _pool_entry_mode_and_url('openai-codex', None, model_cfg if isinstance(model_cfg, dict) else {}, '', '')[1]
     env_vars = ['CUSTOM_BASE_URL', 'OPENROUTER_BASE_URL', 'OPENAI_BASE_URL',
                 getattr(PROVIDER_REGISTRY.get(provider.strip().lower()), 'base_url_env_var', '')]
     if any(name and get_secret_str(name, '').strip() for name in env_vars):
@@ -315,15 +409,38 @@ def _idle_route(config: dict, model: str, row) -> tuple[str, str]:
     runtime resolver chose it, mirrors and env included) while the session's model and provider are still
     the ones it ran, else the route *config* names (a switch not sent on yet)."""
     from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
-    model_cfg = config.get('model') if isinstance(config.get('model'), dict) else {}
-    provider = str(model_cfg.get('provider') or '')
+    block = config.get('model')
+    model_cfg = block if isinstance(block, dict) else {}
+    provider = _turn_provider(str(model_cfg.get('provider') or ''), config)
     ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
     # The endpoint the call actually used wins over any reading of config: the runtime resolver ranks env
     # (CUSTOM_BASE_URL, OPENROUTER_BASE_URL) above config, so config cannot say which one it picked. An
     # endpoint edit with the model unchanged therefore shows on the next turn, never a persistently wrong one.
     if ran.get('base_url') and ran.get('model') == model and str(ran.get('provider') or '').lower() in ('', provider.lower()):
         return provider or str(ran.get('provider') or ''), str(ran['base_url'])
+    if _managed_local(provider, config):
+        # Its runtime is a bare ``custom``; the name the turn asked for, or (a chat saved without it) the
+        # route saved beside the call, names the local server.
+        held = gateway_runtime(row.model_config if row is not None else {})
+        name, url = str(ran.get('requested_provider') or held.provider or ''), str(ran.get('base_url') or '')
+        if (url and held.base_url == url and ran.get('model') == model and _managed_local(name, config)
+                and str(model_cfg.get('base_url') or url).rstrip('/') == url.rstrip('/')):
+            return provider, url
     return provider, str(model_cfg.get('base_url') or '') or _provider_url(provider, config)
+
+
+def _turn_provider(provider: str, config: dict) -> str:
+    """The provider a turn records for a configured alias (``chatgpt`` runs as ``openai-codex``). A configured
+    entry keeps its name, and so does a local server, which would only read as a bare ``custom``."""
+    from hermes_cli.auth import _plugin_aliases
+    name = _plugin_aliases().get(provider.strip().lower(), 'custom')
+    return provider if name == 'custom' or _named_entry_url(provider, config) else name
+
+
+def _managed_local(provider: str, config: dict) -> bool:
+    """Whether *provider* is the local server Hermes runs or detects (its address is runtime state)."""
+    from hermes_cli.providers import LLAMACPP_ALIASES
+    return provider.strip().lower() in LLAMACPP_ALIASES and not _named_entry_url(provider, config)
 
 
 def _provider_url(provider: str, config: dict) -> str:
@@ -359,9 +476,10 @@ def _saved_route(row) -> tuple:
 
 
 def _agent_context_marks(agent) -> tuple:
-    """What the breakdown reads off the agent besides the transcript: model, toolset size, window,
-    measured prompt tokens, compressions and the usage anchors."""
-    comp = getattr(agent, 'context_compressor', None)
+    """What the breakdown reads off the agent besides the transcript: model, toolset size, its
+    ``ContextSnapshot`` (window, measured prompt tokens, compressions, awaiting-real-usage) and the
+    usage anchors."""
+    from agent.compaction.ui.display import context_snapshot
     return (getattr(agent, 'model', None), getattr(agent, 'provider', None), len(getattr(agent, 'tools', None) or ()),
-            *(getattr(comp, name, None) for name in ('context_length', 'last_prompt_tokens', 'compression_count')),
+            context_snapshot(agent),
             repr(getattr(agent, '_turn_base_usage_anchor', None)), repr(getattr(agent, '_usage_anchor', None)))

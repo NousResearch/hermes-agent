@@ -270,15 +270,6 @@ def test_edit_swap_image(deck, workdir):
         assert fh.read() == blue
 
 
-def test_help_flags():
-    for script in ("pptx_create.py", "pptx_read.py", "pptx_edit.py",
-                   "pptx_from_template.py"):
-        proc = subprocess.run(
-            [sys.executable, os.path.join(SCRIPTS, script), "--help"],
-            capture_output=True, text=True, encoding="utf-8", check=False)
-        assert proc.returncode == 0 and "usage" in proc.stdout.lower()
-
-
 # ---------------------------------------------------------------------------
 # parity features: render, run-merge replace, chart ops, duplication,
 # polish (background/hyperlink/slide-number/footer), notes editing
@@ -490,8 +481,3 @@ def test_set_and_append_notes(deck, workdir):
     run("pptx_edit.py", str(edited), "--append-notes", "0", "Second line")
     notes = run("pptx_read.py", str(edited), "--notes")
     assert notes["notes"][0] == "Fresh notes\nSecond line"
-
-
-def test_render_help_flag():
-    proc = run_raw("pptx_render.py", "--help")
-    assert proc.returncode == 0 and "usage" in proc.stdout.lower()

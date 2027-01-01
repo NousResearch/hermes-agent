@@ -21,6 +21,7 @@ export * from './api/config'
 export * from './api/cron'
 export * from './api/delegation'
 export * from './api/fsss'
+export * from './api/library-items'
 export * from './api/local-models'
 export * from './api/mcp'
 export * from './api/messaging'
@@ -106,6 +107,11 @@ export type {
   PaginatedSessions,
   PairingResponse,
   PairingUser,
+  PendingMemoryApproveResponse,
+  PendingMemoryDiscardResponse,
+  PendingMemoryItem,
+  PendingMemoryOperation,
+  PendingMemoryResponse,
   ProfileCreatePayload,
   ProfileDesktopOverlay,
   ProfileInfo,

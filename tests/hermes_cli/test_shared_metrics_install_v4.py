@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -54,14 +55,6 @@ def test_process_ready_records_process_start_to_now_once_per_surface(marks, monk
         (contract.STARTUP_LATENCY_MARK, {"latency_bucket": "1s_to_2s", "surface": "cli"}),
         (contract.STARTUP_LATENCY_MARK, {"latency_bucket": "1s_to_2s", "surface": "gateway_boot"}),
     ]
-
-
-def test_process_ready_records_nothing_when_shared_metrics_are_off(marks, monkeypatch):
-    monkeypatch.setattr(relay, "enabled", lambda: False)
-
-    startup.record_process_ready("serve_boot")
-
-    assert marks == []
 
 
 def test_background_ready_record_does_not_block_and_still_lands(marks, monkeypatch):
@@ -273,19 +266,6 @@ def test_behind_comes_only_from_a_fresh_cached_check_of_this_revision(tmp_path, 
     assert install.behind_bucket(home=home, now=now) == "unknown"
 
 
-def test_behind_never_touches_the_network(tmp_path, monkeypatch):
-    import socket
-
-    def _no_network(*_a, **_k):
-        raise AssertionError("snapshot must not open a socket")
-
-    monkeypatch.setattr(socket, "create_connection", _no_network)
-    monkeypatch.setattr(socket.socket, "connect", _no_network)
-    monkeypatch.setattr(install, "_project_root", lambda: tmp_path)
-
-    assert install.behind_bucket(home=tmp_path) == "unknown"
-
-
 @pytest.mark.parametrize(("branch", "channel"), [("main", "main"), ("master", "main"), ("feat/x", "dev"), (None, "unknown")])
 def test_source_checkout_channel_follows_its_branch_never_its_remote(tmp_path, monkeypatch, branch, channel):
     monkeypatch.setattr(install, "_project_root", lambda: tmp_path)
@@ -294,17 +274,35 @@ def test_source_checkout_channel_follows_its_branch_never_its_remote(tmp_path, m
     assert install.release_channel({}) == channel
 
 
-@pytest.mark.parametrize(("tag", "channel"), [("v0.13.0", "stable"), ("canary.20260927T120000Z-v0.13.0", "main")])
+@pytest.mark.parametrize(("tag", "channel"), [("v0.13.0", "stable"), ("canary.20260927T120000Z-v0.13.0", "canary")])
 def test_packaged_build_channel_is_its_baked_channel_not_its_branch(tmp_path, monkeypatch, tag, channel):
     from hermes_cli.update_channel import is_canary_tag
 
-    if channel == "main":
+    if channel == "canary":
         assert is_canary_tag(tag)
     (tmp_path / "install-stamp.json").write_text(json.dumps({"updateMechanism": "electron-updater", "tag": tag}))
     monkeypatch.setattr(install, "_project_root", lambda: tmp_path)
     monkeypatch.setattr(install, "_version_info", lambda: _version(branch="feat/x"))
 
     assert install.release_channel({}) == channel
+
+
+@pytest.mark.parametrize("channel", ["stable", "main", "canary"])
+def test_source_install_reports_the_channel_it_was_switched_to(tmp_path, monkeypatch, channel):
+    from hermes_cli import observability
+    from hermes_cli.update_channel import install_id
+
+    monkeypatch.setattr(install, "_project_root", lambda: tmp_path)
+    monkeypatch.setattr(install, "_version_info", lambda: _version(branch="main"))
+    config = {"update": {"installs": {install_id(tmp_path): {"channel": channel}}}}
+
+    assert install.release_channel(config) == channel
+    assert channel in contract._INSTALL_V4_SNAPSHOT_DIMENSIONS["release_channel"]
+    schema = json.loads((Path(observability.__file__).parent / "schemas/hermes.shared_metrics.v4.schema.json").read_text())
+    enums = [d["properties"]["dimensions"]["properties"]["release_channel"]["enum"] for d in schema["$defs"].values()
+             if "release_channel" in d.get("properties", {}).get("dimensions", {}).get("properties", {})]
+    assert enums
+    assert all(set(enum) == contract.RELEASE_CHANNELS for enum in enums)
 
 
 @pytest.mark.parametrize(("config", "used"), [

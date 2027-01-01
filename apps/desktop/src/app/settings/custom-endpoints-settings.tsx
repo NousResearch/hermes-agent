@@ -29,8 +29,9 @@ import type {
 
 import { ComboboxInput } from './combobox-input'
 import { EmptyState, Pill, SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
-import { SettingsProfileScope, useSettingsRequestScope } from './profile-scope'
+import { SettingsProfileScope, useCredentialScope } from './profile-scope'
 import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
+import { useUnsavedProviderEdits } from './unsaved-provider-edits'
 
 interface CustomEndpointsSettingsProps {
   /** The standalone Providers page's sub-view switcher (Portal only). */
@@ -336,7 +337,13 @@ function RedesignCustomEndpoints({
                   {ce.fields.discoverModels}
                 </label>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
+                {editingId !== null && (
+                  <Button className="me-auto" onClick={onNew} type="button" variant="ghost">
+                    <Plus />
+                    {ce.newEndpoint}
+                  </Button>
+                )}
                 <Button disabled={testing || !form.baseUrl.trim()} onClick={onTest} variant="outline">
                   {testing ? <Loader2 className="animate-spin" /> : <Zap />}
                   {ce.test}
@@ -345,12 +352,6 @@ function RedesignCustomEndpoints({
                   {saving ? <Loader2 className="animate-spin" /> : <Save />}
                   {ce.save}
                 </Button>
-                {editingId !== null && (
-                  <Button onClick={onNew} type="button" variant="ghost">
-                    <Plus />
-                    {ce.newEndpoint}
-                  </Button>
-                )}
               </div>
             </div>
           </SettingsCard>
@@ -379,7 +380,7 @@ export function CustomEndpointsSettings({
   // not whichever Bot is active in the left rail. Undefined follows the
   // active profile (request-shaped — never pass null, which retargets primary).
   const requestedProfile = useStore($settingsRequestProfile)
-  const scopeProfile = useSettingsRequestScope(requestedProfile)
+  const scopeProfile = useCredentialScope(requestedProfile)
   const mounted = useRef(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -396,6 +397,15 @@ export function CustomEndpointsSettings({
   // Alias metadata from the last Test; the backend resolves a picked alias to its
   // canonical model + reasoning effort on Save (#93622).
   const [discoveredDetails, setDiscoveredDetails] = useState<CustomEndpointModelDetail[]>([])
+
+  // `makeDefault` alone is no typed text, and activating an endpoint changes it behind the form.
+  const { makeDefault: _shown, ...typed } = form
+  const saved = endpoints.find(endpoint => endpoint.id === editingId)
+  const stored = saved ? formFromEndpoint(saved) : EMPTY_FORM
+
+  useUnsavedProviderEdits(
+    !loading && Object.entries(typed).some(([field, value]) => value !== stored[field as keyof EndpointForm])
+  )
 
   async function refresh() {
     const data = await getCustomEndpoints(scopeProfile)
@@ -661,6 +671,7 @@ export function CustomEndpointsSettings({
 
   return (
     <SettingsContent>
+      {header}
       <SettingsProfileScope className="mb-5" />
       <div className="space-y-6">
         <section>
@@ -845,7 +856,7 @@ export function CustomEndpointsSettings({
                 {ce.save}
               </Button>
               {editingId !== null && (
-                <Button onClick={startAdding} type="button" variant="ghost">
+                <Button className="me-auto" onClick={startAdding} type="button" variant="ghost">
                   <Plus />
                   {ce.newEndpoint}
                 </Button>

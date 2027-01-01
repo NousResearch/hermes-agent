@@ -624,12 +624,14 @@ def test_busy_image_prompts_keep_b_and_c_attachments_in_submission_order(monkeyp
     finally:
         server._sessions.pop("sid", None)
 
+    replies = dispatched[0][3].pop("goal_reply")
+    assert [text for _, text in replies] == ["B", "C"]
     assert dispatched == [
         (
             "drain-b",
             "sid",
             "B\n\nC",
-            {"image_paths": ["/tmp/b.png", "/tmp/c.png"], "queued_prompt_generation": 0},
+            {"user_prompt": True, "image_paths": ["/tmp/b.png", "/tmp/c.png"]},
         ),
     ]
 
@@ -768,7 +770,8 @@ def test_drain_does_not_clear_stop_after_its_final_generation_check(monkeypatch)
     original_run = server._run_prompt_submit
 
     def stop_before_run(*args, **kwargs):
-        session["_queued_prompt_generation"] = 1
+        with server._turn_stop_latch(session):  # the user's Stop: cancels the drain's claim token
+            pass
         return original_run(*args, **kwargs)
 
     monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: False)

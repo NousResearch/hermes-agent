@@ -7,15 +7,18 @@ import {
   $heldRoutine,
   commitAbandonedRoutineDeletes,
   commitHeldRoutine,
+  commitHeldRoutineOnClose,
   type HeldDeleteBackend,
+  type HeldRoutine,
   holdRoutineDelete,
+  releaseHeldRoutine,
   ROUTINE_BACKEND,
   undoHeldRoutine
 } from './routine-held-delete'
 import { routinePaused, routineTitle } from './routine-model'
-import { normalizeRoutineConnectionId, type RoutineSource } from './routine-source'
+import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
-import { selectRoutine } from './routines-store'
+import { normalizeRoutineConnectionId, refOf, selectRoutine } from './routines-store'
 
 export interface HeldDelete {
   /** Hold `job`'s delete (the banner offers Undo); false when it could not be held. */
@@ -25,11 +28,14 @@ export interface HeldDelete {
   dismiss: () => Promise<void>
 }
 
+const heldRef = ({ id, scope }: HeldRoutine) =>
+  refOf({ connection_id: scope.connectionId, id, profile: scope.profile })
+
 /** The Routines page's Delete with Undo, bound to the page's source. Leaving the page or closing the
  *  window makes a held delete final; a launch after a crash finishes it (commitAbandonedRoutineDeletes). */
 export function useHeldDelete(source: RoutineSource, backend: HeldDeleteBackend = ROUTINE_BACKEND): HeldDelete {
   const copy = useRoutinesCopy()
-  const { connectionId, refresh, scopeFor } = source
+  const { refresh, scopeFor } = source
 
   const commit = async () => {
     const held = $heldRoutine.get()
@@ -37,7 +43,7 @@ export function useHeldDelete(source: RoutineSource, backend: HeldDeleteBackend 
     try {
       await commitHeldRoutine(backend)
     } catch (error) {
-      notifyError(error, copy.deleteFailed(held?.name ?? ''))
+      notifyError(error, copy.deleteFailed(held?.name ?? ''), { durationMs: 0 })
     }
 
     void refresh()
@@ -51,11 +57,14 @@ export function useHeldDelete(source: RoutineSource, backend: HeldDeleteBackend 
     void commitAbandonedRoutineDeletes(backend)
 
     // The window closing: start the delete now; the marker finishes it on the next launch if the
-    // request does not land first (nothing is left on screen to report to).
-    const close = () => void commitHeldRoutine(backend).catch(() => undefined)
+    // request does not land first (nothing is left on screen to report to). It is released on
+    // beforeunload because Electron can tear the renderer down before a pagehide write lands.
+    const close = () => void commitHeldRoutineOnClose(backend)
+    window.addEventListener('beforeunload', releaseHeldRoutine)
     window.addEventListener('pagehide', close)
 
     return () => {
+      window.removeEventListener('beforeunload', releaseHeldRoutine)
       window.removeEventListener('pagehide', close)
       // Leaving Routines is leaving the banner: the delete is final, and a failure still says so.
       void commitOnLeave.current()
@@ -80,7 +89,8 @@ export function useHeldDelete(source: RoutineSource, backend: HeldDeleteBackend 
             name,
             resume: !routinePaused(job) && job.state !== 'completed',
             scope: {
-              connectionId: normalizeRoutineConnectionId(scope.connectionId ?? connectionId),
+              ...scope,
+              connectionId: normalizeRoutineConnectionId(scope.connectionId),
               profile: job.profile ?? ''
             }
           },
@@ -103,14 +113,14 @@ export function useHeldDelete(source: RoutineSource, backend: HeldDeleteBackend 
         const restored = await undoHeldRoutine(backend)
 
         if (restored) {
-          selectRoutine({ id: restored.id, profile: restored.scope.profile })
+          selectRoutine(heldRef(restored))
         }
       } catch (error) {
         if (held) {
-          selectRoutine({ id: held.id, profile: held.scope.profile })
+          selectRoutine(heldRef(held))
         }
 
-        notifyError(error, copy.undoFailed(held?.name ?? ''))
+        notifyError(error, copy.undoFailed(held?.name ?? ''), { durationMs: 0 })
       }
 
       void refresh()

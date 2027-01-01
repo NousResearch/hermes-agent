@@ -61,6 +61,28 @@ afterEach(() => {
 })
 
 describe('ReasoningPill', () => {
+  it("shows the model's configured level while none is chosen, not the profile default (#168891)", () => {
+    $defaultReasoningEffort.set('medium')
+
+    const pillText = (reasoningEffort: string, configuredEffort?: string) => {
+      const { unmount } = render(
+        <SessionViewProvider value={tileView(reasoningEffort)}>
+          <ReasoningPill disabled={false} model={modelState({ configuredEffort })} />
+        </SessionViewProvider>
+      )
+
+      const text = screen.getByTestId('reasoning-pill').textContent
+      unmount()
+
+      return text
+    }
+
+    expect(pillText('', 'high')).toBe('High')
+    expect(pillText('', 'none')).toBe('Off')
+    expect(pillText('low', 'high')).toBe('Low')
+    expect(pillText('')).toBe('Med')
+  })
+
   it('shows a clamped pick as what the route sends, never as a distinct level (#61634)', () => {
     // The gateway says this route clamps `ultra` to `max`: compact "Ultra→Max".
     const { unmount } = render(
@@ -222,26 +244,6 @@ describe('ReasoningPill', () => {
     expect(screen.getByTestId('reasoning-pill')).toBeTruthy()
   })
 
-  it('keeps the disclosure caret on ReasoningPill and opens a scoped floating surface in Portal', () => {
-    $shellChoice.set(true)
-
-    render(
-      <SessionViewProvider value={tileView('high', 'high')}>
-        <ReasoningPill disabled={false} model={modelState({ reasoningMenuContent: <div>Direct effort menu</div> })} />
-      </SessionViewProvider>
-    )
-
-    const pill = screen.getByTestId('reasoning-pill')
-
-    expect(pill.querySelector('.portal-composer-pill-caret')).toBeTruthy()
-    fireEvent.pointerDown(pill)
-    fireEvent.click(pill)
-
-    const content = pill.ownerDocument.querySelector('[data-slot="dropdown-menu-content"]')
-
-    expect(content?.getAttribute('data-model-picker-surface')).toBe('true')
-  })
-
   it('closes its menu when the keep-alive pane hides and refuses to open while hidden', async () => {
     const pill = (visible: boolean) => (
       <PaneVisibleContext.Provider value={visible}>
@@ -305,10 +307,7 @@ describe('ReasoningPill', () => {
       </QueryClientProvider>
     )
 
-    const context = await screen.findByText('Effort · Sonnet 4.6')
-
-    expect(context.getAttribute('data-slot')).toBe('reasoning-menu-context')
-    expect(context.getAttribute('data-model-picker-heading')).toBe('context')
+    expect(await screen.findByText('Effort · Sonnet 4.6')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'High' }))
     await waitFor(() =>

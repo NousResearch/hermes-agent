@@ -27,9 +27,9 @@ def home(tmp_path, monkeypatch):
     methods_groups.stop_hosted_room_service(timeout=1.0)
 
 
-def test_approvals_off_is_a_policy_refusal_not_a_missing_room_key(home):
-    # A remote turn never runs without approval prompts, so the lender's operator must be told to
-    # turn approvals on, not to repair a room key that exists (gateway room_link says the same).
-    (home / "config.yaml").write_text("approvals:\n  mode: 'off'\n")
+def test_process_wide_yolo_is_a_policy_refusal_not_a_missing_room_key(home, monkeypatch):
+    # A remote turn never runs without approval prompts, so the lender's operator must be told that,
+    # not to repair a room key that exists (gateway room_link says the same).
+    monkeypatch.setattr("approval.gate._YOLO_MODE_FROZEN", True)
     result = srv._methods["groups.capabilities"](1, {})["result"]
     assert result["room_link"] == {"enabled": False, "reason": "execution_policy_unsupported"}

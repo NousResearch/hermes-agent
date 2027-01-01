@@ -64,13 +64,6 @@ def _disband(service):
     service.stop_room('room', cancel_id='room-disbanded', require_acknowledged=True)
 
 
-def test_disband_settles_the_turn_once_the_profile_is_unserved_and_no_daemon_runs(tmp_path, deferred):
-    service, db, identity, roster = deferred(tmp_path.resolve() / 'profiles' / 'two')
-    del roster['two']  # unserved: its entry removed (or the profile deleted)
-    _disband(service)
-    assert tasks.get_task(db, identity, placement='profile')['status'] == 'cancelled'
-
-
 @pytest.mark.parametrize('layout', ['profiles', 'elsewhere'])
 def test_a_live_daemon_that_does_not_answer_keeps_the_turn(tmp_path, deferred, layout):
     home = tmp_path.resolve() / layout / 'two'

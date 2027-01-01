@@ -1,6 +1,10 @@
 """Regression test for #104849: skill command cache thrash from platform/home flapping."""
+import sys
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
+
 from agent.skill_commands import get_skill_commands, scan_skill_commands
 
 
@@ -406,4 +410,73 @@ def test_profile_skill_cache_applies_app_gate_live_across_workspaces(tmp_path, m
         active_repo["root"] = repo_b
         assert "/needs-app" in get_skill_commands()
     finally:
+        reset_hermes_home_override(token)
+
+
+@pytest.mark.parametrize("gate", ["environments: [kanban]", "requires_apps: [demo-app]"])
+def test_eligibility_flip_reaches_menu_dispatch_and_open_menus(tmp_path, monkeypatch, gate):
+    """Toggling Kanban in config or installing/removing a required app moves no skill file; the published
+    disk and plugin commands and the ``skills.changed`` notice still follow, both ways, exactly once."""
+    import agent.skill_commands as sc
+    import tools.skills_tool as st
+    from hermes_cli import plugins
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from hermes_platform import declaration
+    from tui_gateway import server
+    watcher = vars(server)  # watcher functions are assembled at runtime
+
+    home, app = tmp_path / "home", tmp_path / "demo-app"
+    plugin = home / "plugins" / "demo"
+    for base in (home / "skills", plugin / "skills"):
+        for name, line in (("plain", "tags: []"), ("gated", gate)):
+            (base / name).mkdir(parents=True)
+            (base / name / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: {name} skill\n{line}\n---\nbody\n", encoding="utf-8")
+    (plugin / "plugin.yaml").write_text("name: demo\nversion: 0.1.0\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(
+        "from pathlib import Path\ndef register(ctx):\n"
+        "    for d in sorted((Path(__file__).parent / 'skills').iterdir()):\n"
+        "        ctx.register_skill(d.name, d / 'SKILL.md')\n", encoding="utf-8")
+    monkeypatch.setattr(declaration, "lookup", {"demo-app": declaration.parse_declaration(
+        "demo-app", {sys.platform: {"presence": "executable", "location": str(app)}}, {"app": True}, where="test")}.get)
+
+    def set_eligible(on):
+        toolsets = "[kanban]" if on else "[]"
+        (home / "config.yaml").write_text(f"plugins:\n  enabled: [demo]\ntoolsets: {toolsets}\n", encoding="utf-8")
+        if on:
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            app.chmod(0o755)
+        else:
+            app.unlink(missing_ok=True)
+
+    events = []
+    for name in ("_change_sigs", "_change_checked_at", "_change_broadcast_at", "_change_backoff"):
+        monkeypatch.setattr(server, name, {})
+    monkeypatch.setattr(server, "_CHANGE_WATCHES", {"skills.changed": watcher["_CHANGE_WATCHES"]["skills.changed"]})
+    monkeypatch.setattr(server, "_broadcast_global_event", lambda event, payload=None: events.append(event))
+
+    def polled(now):
+        events.clear()
+        watcher["_broadcast_watched_changes"](now=now)
+        return list(events)
+
+    set_eligible(False)
+    token = set_hermes_home_override(home)
+    plugins._reset_plugin_managers_for_tests()
+    st.clear_skills_cache()
+    sc.invalidate_plugin_skill_commands()
+    plain, gated = {"/plain", "/demo:plain"}, {"/gated", "/demo:gated"}
+    try:
+        assert set(sc.get_interactive_skill_commands()) == plain
+        assert polled(0.0) == []
+        for step, on in enumerate((True, False), start=1):
+            set_eligible(on)
+            assert polled(step * 200.0) == ["skills.changed"]
+            assert set(sc.get_interactive_skill_commands()) == plain | (gated if on else set())
+            assert (sc.resolve_skill_command_key("demo:gated", interactive=True) is not None) is on
+            assert polled(step * 200.0 + 100.0) == []
+    finally:
+        plugins._reset_plugin_managers_for_tests()
+        st.clear_skills_cache()
+        sc.invalidate_plugin_skill_commands()
         reset_hermes_home_override(token)

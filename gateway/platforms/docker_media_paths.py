@@ -264,6 +264,7 @@ def docker_media_mounts(
 
 async def stage_docker_media(
     media_files: list, local_files: list, cleanup: contextlib.ExitStack | contextlib.AsyncExitStack | None,
+    *, dropped_paths: set[str] | None = None,
 ) -> tuple[list, list]:
     """Keep validation and history on original paths; only the transport sees private copies.
     The container can relink its mounts while the final text is sent, so on Linux a path that
@@ -292,12 +293,47 @@ async def stage_docker_media(
         except (OSError, subprocess.TimeoutExpired) as e:
             logger.debug("Docker MEDIA staging failed: %s", e)
     if unpinned := must_pin.difference(staged):
+        if dropped_paths is not None:
+            dropped_paths.update(unpinned)
         logger.warning("Skipping %d attachment(s) that changed after validation", len(unpinned))
     if staged:
         paths = BasePlatformAdapter.staged_media_paths
-        cleanup.callback(paths.reset, paths.set(paths.get().union(staged.values())))
+        cleanup.callback(_reset_staged_paths, paths, paths.set(paths.get().union(staged.values())))
     return ([(staged.get(p, p), voice) for p, voice in media_files if p not in unpinned],
             [staged.get(p, p) for p in local_files if p not in unpinned])
+
+
+def _reset_staged_paths(paths, token) -> None:
+    """Restore the turn's staged set. An abandoned turn is closed from another thread, where the
+    token's Context is not current: ``reset`` raises ValueError there, and that Context dies with
+    the turn, so there is nothing to restore. Swallowing it keeps ``close()`` from skipping the
+    turn's other cleanup; a reused token still raises (RuntimeError)."""
+    with contextlib.suppress(ValueError):
+        paths.reset(token)
+
+
+async def send_pinned_media(send, media: tuple[str, bool], path_kw: str, **kwargs):
+    """``send`` one validated attachment from its pinned copy, kept until the send returns."""
+    from gateway.platforms.base import SendResult
+    async with contextlib.AsyncExitStack() as cleanup:
+        staged, _ = await stage_docker_media([media], [], cleanup)
+        if not staged:
+            return SendResult(success=False, error="attachment changed after validation")
+        return await send(**{path_kw: staged[0][0]}, **kwargs)
+
+
+def read_pinned_media(path: str, max_bytes: int) -> bytes | None:
+    """A validated attachment's bytes, read without following a link the container placed after
+    validation; None if it is no longer a readable regular file there or exceeds ``max_bytes``."""
+    from gateway.platforms.base import _docker_env_active
+    from terminal_backends.docker_ownership import open_sandbox_media
+    pinned = _docker_env_active() and sys.platform == "linux"
+    source = open_sandbox_media(path, lambda: None) if pinned else open(path, "rb")
+    if source is None:
+        return None
+    with source:
+        data = source.read(max_bytes + 1)
+    return data if len(data) <= max_bytes else None
 
 
 def _stage_file(path: str, dest: Path) -> bool:

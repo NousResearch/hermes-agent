@@ -19,6 +19,7 @@ import hmac
 import json
 import logging
 import threading
+import time
 import uuid
 
 from gateway.session_persistence import authority_persistence
@@ -126,7 +127,7 @@ def _frozen_toolset(data, toolset):
     return toolset.startswith(f"mcp-editor_{hashlib.sha256(data['scope'].encode()).hexdigest()[:20]}_")
 
 
-def _configs(servers, names, cwd):
+def _configs(servers, names, cwd, *, connect_timeout=15):
     configs = {}
     for i, name in names.items():
         spec = servers[i]
@@ -137,8 +138,9 @@ def _configs(servers, names, cwd):
             config = {'url': spec['url'], 'headers': {e['name']: e['value'] for e in spec.get('headers', [])}}
             if spec['type'] == 'sse':
                 config['transport'] = 'sse'
-        # One bounded eager discovery; no lazy or late schema refresh.
-        config.update(connect_timeout=5, timeout=30, lazy=False)
+        # One bounded eager discovery; no lazy or late schema refresh. The budget has to cover
+        # the first `npx <server>` cold start, not just an already-warm transport.
+        config.update(connect_timeout=connect_timeout, timeout=30, lazy=False)
         configs[name] = config
     return configs
 
@@ -151,6 +153,16 @@ class _Held:
         self.lock = threading.Lock()
         self.users = 0
         self.fingerprint = None
+        self.left_out = (None, 0, 0.0)  # selection fingerprint, failed retries, next retry (monotonic)
+
+    def retry_due(self, selection):
+        """Whether a turn start may try the servers *selection*'s freeze left out: the first one always,
+        then after a backoff, so a dead server does not cost every turn its connect budget."""
+        return self.left_out[0] != selection or time.monotonic() >= self.left_out[2]
+
+    def retry_failed(self, selection):
+        failures = self.left_out[1] + 1 if self.left_out[0] == selection else 1
+        self.left_out = (selection, failures, time.monotonic() + min(30 * 2 ** (failures - 1), 600))
 
 
 def _held(authority, scope):
@@ -179,12 +191,17 @@ def _disconnect(held, scope):
 
 
 @contextmanager
-def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
+def _borrowed(authority, scope, servers, names, cwd, *, partial=False, retry=False):
     """Yield ``(schemas, connected indexes)`` inside the session's tool scope. Only ``partial`` (a
     selection being frozen) may leave a server out; an execution needs every server its manifest
-    was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains."""
+    was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains.
+
+    Turns get a 15s cold-start budget; choosing a new selection gets 10s so a wedged server is still
+    dropped quickly. ``retry`` (a turn start) tries a server that failed a moment ago again instead of
+    waiting out its cooldown."""
     from tools.registry import registry, session_tool_scope
-    from tools.mcp.manager import register_mcp_servers
+    from tools.mcp.manager import register_mcp_servers, retry_mcp_connections_now
+    from tools.mcp.models import session_owned_registration
     held = _held(authority, scope)
     # The cwd too: stdio servers run in it, so a committed workspace move respawns them there.
     wanted = fingerprint([servers, cwd])
@@ -198,7 +215,12 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
                 _disconnect(held, scope)
             connected = _connected(scope, names)
             if len(connected) != len(names):
-                register_mcp_servers(_configs(servers, names, cwd))
+                # The session's own editor servers: the one registration kept under its scope.
+                with session_owned_registration():
+                    if retry:
+                        retry_mcp_connections_now(names.values())
+                    register_mcp_servers(
+                        _configs(servers, names, cwd, connect_timeout=10 if partial and not retry else 15))
                 connected = _connected(scope, names)
             held.fingerprint = wanted
             held.users += 1
@@ -229,26 +251,33 @@ def release_editor_mcp(authority, session_ids):
                 _disconnect(held, scope)
 
 
-def rebind_editor_mcp(authority, sid, policy, servers):
+def _discover(authority, sid, scope, servers, names, cwd):
+    held = _held(authority, scope)
+    with held.lock:
+        if held.users:
+            raise AuthorityRefusal('session_busy')
+        # Fresh discovery: a held connection keeps the schemas it was first frozen with.
+        _disconnect(held, scope)
+    with _borrowed(authority, scope, servers, names, cwd, partial=True) as (schemas, connected):
+        for i in sorted(set(names) - set(connected)):
+            logger.warning("Editor MCP server %r failed discovery; session %s continues without it",
+                           servers[i].get('name'), sid)
+        return schemas, connected
+
+
+def rebind_editor_mcp(authority, sid, policy, servers, found=None):
     """``(policy, manifest changed)``: *policy* with its editor selection freshly discovered from
     *servers* under *sid*'s own scope (blocking). A broken server is left out of the frozen selection
-    (main skipped it too), so no later execution respawns it."""
+    (main skipped it too), so no execution respawns it; turn starts retry it (``_refreeze``).
+    *found*: ``(schemas, connected)`` a turn start just discovered, frozen as is. Starting the servers
+    again could lose the slow one it waited for, or a healthy one with it."""
     old = json.loads(policy.editor_mcp_json or 'null')
     toolsets = {name for name in policy.toolsets if not _frozen_toolset(old, name)}
     data = None
     if servers:
         scope = session_scope(authority, sid)
-        held = _held(authority, scope)
-        with held.lock:
-            if held.users:
-                raise AuthorityRefusal('session_busy')
-            # Fresh discovery: a held connection keeps the schemas it was first frozen with.
-            _disconnect(held, scope)
         names = _server_names(scope, servers)
-        with _borrowed(authority, scope, servers, names, policy.cwd, partial=True) as (schemas, connected):
-            for i in sorted(set(names) - set(connected)):
-                logger.warning("Editor MCP server %r failed discovery; session %s continues without it",
-                               servers[i].get('name'), sid)
+        schemas, connected = found or _discover(authority, sid, scope, servers, names, policy.cwd)
         names = {i: names[i] for i in connected}
         data = {'scope': scope, 'fingerprint': fingerprint(servers), 'schemas': schemas,
                 'names': {str(i): name for i, name in names.items()}}
@@ -328,7 +357,7 @@ def announce_tools_changed(live, session_id, result):
             'execution_generation': result['execution_generation']}, event_type='session.tools_changed')
 
 
-async def prepare_editor_mcp(authority, live, payload, prepared, *, servers):
+async def prepare_editor_mcp(authority, live, payload, prepared, *, servers, found=None):
     """``session.mutate editor_mcp``: discover the new list and freeze it into the policy the next
     turn runs under. Equal schemas leave the manifest, and so the prompt-cache prefix, as it was;
     only the fingerprint and the borrowed credentials swap."""
@@ -338,7 +367,7 @@ async def prepare_editor_mcp(authority, live, payload, prepared, *, servers):
     old = restore_policy(receipt['policy'])
     if old.source != 'acp':
         raise AuthorityRefusal('invalid_params')
-    policy, changed = await asyncio.to_thread(rebind_editor_mcp, authority, receipt['session_id'], old, servers)
+    policy, changed = await asyncio.to_thread(rebind_editor_mcp, authority, receipt['session_id'], old, servers, found)
     names = json.loads(policy.editor_mcp_json or '{}').get('names', {})
     return _rebind(authority, prepared, old, policy, tools_changed=changed,
                    mcp_servers=[servers[int(i)]['name'] for i in sorted(names, key=int)])
@@ -418,19 +447,27 @@ async def _refreeze(authority, ref):
         return  # the execution reports launch_credentials_unavailable
 
     def probe():
-        names = _frozen_names(data, servers)
-        with _borrowed(authority, data['scope'], servers, names, policy.cwd, partial=True) as (schemas, connected):
-            complete = len(connected) == len(names)
+        frozen = _frozen_names(data, servers)
+        held, names = _held(authority, data['scope']), frozen
+        if len(frozen) != len(servers) and held.retry_due(data['fingerprint']):
+            # Servers too slow (or down) when the selection was frozen: one more try, in the same pass.
+            names = {**_server_names(data['scope'], servers), **frozen}
+        with _borrowed(authority, data['scope'], servers, names, policy.cwd, partial=True,
+                       retry=True) as (schemas, connected):
+            if len(connected) != len(names) and names is not frozen:
+                held.retry_failed(data['fingerprint'])
+            complete = set(frozen) <= set(connected)
             # A held connection keeps the registry schemas it was discovered with: ask the server.
-            return schemas, complete, complete and _live_tools_changed(data['scope'], names)
-    schemas, complete, drifted = await asyncio.to_thread(probe)
+            grown = set(connected) != set(frozen)
+            return schemas, connected, complete, grown, complete and _live_tools_changed(data['scope'], frozen)
+    schemas, connected, complete, grown, drifted = await asyncio.to_thread(probe)
     # A server that is down right now is the execution's discovery failure, never a narrowed manifest.
-    if not complete or (schemas == data['schemas'] and not drifted):
+    if not complete or (schemas == data['schemas'] and not grown and not drifted):
         return
-    await _commit_refreeze(authority, ref, servers)
+    await _commit_refreeze(authority, ref, servers, None if drifted else (schemas, connected))
 
 
-async def _commit_refreeze(authority, ref, servers):
+async def _commit_refreeze(authority, ref, servers, found):
     """The ``editor_mcp`` change on the owning principal's behalf, through ``session.mutate``'s own
     writer (the drain holds the session's locks, and a schema re-check needs no capability)."""
     from gateway.session_mutations import write_mutation
@@ -441,7 +478,7 @@ async def _commit_refreeze(authority, ref, servers):
     params = {'session_id': ref.session_id, 'request_id': 'editor-mcp-refreeze:' + uuid.uuid4().hex,
               'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
               'operation': 'editor_mcp', 'payload': payload}
-    await write_mutation(authority, ref, params, servers, principal_id=owner.principal_id)
+    await write_mutation(authority, ref, params, servers, principal_id=owner.principal_id, editor_found=found)
 
 
 def _child_secret_ref(authority, child, parent, policy):

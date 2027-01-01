@@ -8,7 +8,7 @@ import { useNavigate } from 'react-router'
 
 import { agentPageHref } from '@/app/agent-settings/landing'
 import { useSessionView } from '@/app/chat/session-view'
-import { isCanonicalBotChatScope, sessionTabScope } from '@/components/chat-agent-tab'
+import { useCanonicalBotChatSession } from '@/components/chat-agent-tab'
 import { useChatIdentity } from '@/components/chat-identity'
 import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { useCompactChatTabs } from '@/components/pane-shell/tree/renderer/compact-chat-tabs'
@@ -22,7 +22,6 @@ import { $simpleChatChipHosts, simpleChatChipHostId } from '@/lib/simple-chat-ch
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
-import { $botChatScopes, $sessionTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
 /** The chat's own id/title and the identity that owns it, contributed or core. */
@@ -32,12 +31,12 @@ function useChatIdentityChipInput({
   title
 }: { enabled?: boolean; sessionId?: string; title?: string }) {
   const messagesEmpty = useStore(useSessionView().$messagesEmpty)
-  const sessionTiles = useStore($sessionTiles)
-  const botChatScopes = useStore($botChatScopes)
   const chat = useChatIdentity({ sessionId, title })
 
+  const canonicalBotChat = useCanonicalBotChatSession(chat.sessionId)
+
   return {
-    botChatScope: sessionTabScope(chat.sessionId, sessionTiles, botChatScopes),
+    canonicalBotChat,
     enabled: enabled ?? !messagesEmpty,
     identity: chat.identity
   }
@@ -181,7 +180,7 @@ export function ChatIdentityChip({
   // the floating pill for a bot-mode agent chat. Simple mode keeps the 44px
   // band chip, and a narrow touch window keeps it too: the compact picker has
   // no tab face to merge into.
-  if (!band.simple && !compactChatTabs && isCanonicalBotChatScope(input.botChatScope)) {
+  if (!band.simple && !compactChatTabs && input.canonicalBotChat) {
     return null
   }
 

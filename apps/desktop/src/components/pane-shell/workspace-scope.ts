@@ -128,6 +128,17 @@ function ownerOfChat(storedSessionId: string, ownerKey: string | undefined): str
   return owners.length === 1 ? owners[0] : null
 }
 
+/** The owner's name when this stored id is the owner's own chat, else null. Unlike the scope a chat was
+ *  last opened under, this does not depend on which door opened it. */
+export function workspaceOwnerChatName(
+  storedSessionId: string,
+  scope?: { workspaceMode?: WorkspaceMode; workspaceOwnerKey?: string }
+): string | null {
+  const owner = ownerOfChat(storedSessionId, scope?.workspaceMode === 'bots' ? scope.workspaceOwnerKey : undefined)
+
+  return owner ? ($workspaceOwnerLabels.get()[owner] ?? null) : null
+}
+
 /** The caption a workspace-owned tab shows: its owner's label when the chat is
  *  the owner's own one, whatever title its row carries (a reset or an older
  *  compaction leaves the canonical name on another row), or while the stored
@@ -139,11 +150,10 @@ export function workspaceOwnerTitle(
   scope: { workspaceMode?: WorkspaceMode; workspaceOwnerKey?: string; workspaceTabTitle?: string } | undefined,
   storedSessionId?: null | string
 ): string {
-  const scopeOwner = scope?.workspaceMode === 'bots' ? scope.workspaceOwnerKey : undefined
-  const chatOwner = storedSessionId ? ownerOfChat(storedSessionId, scopeOwner) : null
+  const ownChatName = storedSessionId ? workspaceOwnerChatName(storedSessionId, scope) : null
 
-  if (chatOwner) {
-    return $workspaceOwnerLabels.get()[chatOwner] ?? title
+  if (ownChatName) {
+    return ownChatName
   }
 
   if (scope?.workspaceMode !== 'bots' || !scope.workspaceOwnerKey || title !== scope.workspaceTabTitle) {

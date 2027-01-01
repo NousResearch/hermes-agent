@@ -5,6 +5,11 @@ import { useNavigate } from 'react-router'
 import { agentPageHref } from '@/app/agent-settings/landing'
 import { useChatHeaderIdentity } from '@/components/chat-header-identity-slot'
 import { compactChatTabsNow } from '@/components/pane-shell/tree/renderer/compact-chat-tabs'
+import {
+  $workspaceOwnerChats,
+  $workspaceOwnerLabels,
+  workspaceOwnerChatName
+} from '@/components/pane-shell/workspace-scope'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Tip } from '@/components/ui/tooltip'
@@ -49,14 +54,20 @@ export function sessionTabScope(
     : remembered
 }
 
-/** Whether this stored session's tab is its bot's canonical agent chat. */
+/** Whether this stored session's tab is its bot's canonical agent chat. The scope only says how the
+ *  chat was last opened, and the session switcher or the Inbox opens it without one, so the roster's
+ *  own record of the bot's chat answers too. */
 export function isCanonicalBotChatSession(sessionId: string): boolean {
-  return isCanonicalBotChatScope(sessionTabScope(sessionId))
+  const scope = sessionTabScope(sessionId)
+
+  return isCanonicalBotChatScope(scope) || workspaceOwnerChatName(sessionId, scope) !== null
 }
 
 /** Reactive form for surfaces rendered beside a live tab strip. */
 export function useCanonicalBotChatSession(sessionId: string): boolean {
-  return useStoresSelector([$sessionTiles, $botChatScopes], () => isCanonicalBotChatSession(sessionId))
+  return useStoresSelector([$sessionTiles, $botChatScopes, $workspaceOwnerChats, $workspaceOwnerLabels], () =>
+    isCanonicalBotChatSession(sessionId)
+  )
 }
 
 /** The pill's Hide/Show agent name row, offered by the agent chat's tab menu

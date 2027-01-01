@@ -22,7 +22,7 @@ MARKETING = re.compile(
     r"\b(powerful|comprehensive|seamless|revolutionary|cutting-edge|state-of-the-art)\b",
     re.IGNORECASE,
 )
-MACHINE_LOCAL = re.compile(r"/home/(?!runner\b)[a-z0-9_-]+/|[A-Z]:\\+Users\\+(?!<)")
+MACHINE_LOCAL = re.compile(r"/home/(?!runner\b)[a-z0-9_-]+/|[A-Z]:\\+Users\\+(?!<)|[A-Z]:/+Users/+(?!<)")
 SHELL_FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})\s*(bash|sh|shell|zsh|console)\b", re.IGNORECASE)
 # A line-continuation backslash must be the last character on its line: a
 # comment after it voids the continuation and the flags below run as a
@@ -113,14 +113,24 @@ def test_description_hardline(p):
     assert not m, f"{_rel(p)}: marketing word in description: {m.group(0)!r}"
 
 @pytest.mark.parametrize("p", _params())
+def test_platforms_values_valid(p):
+    fm, _ = _frontmatter(p)
+    plats = fm.get("platforms")
+    assert isinstance(plats, list) and plats, f"{_rel(p)}: platforms must be a non-empty list"
+    bad = [x for x in plats if x not in ("linux", "macos", "windows")]
+    assert not bad, f"{_rel(p)}: invalid platforms values {bad} (valid: linux, macos, windows)"
+
+@pytest.mark.parametrize("p", _params())
 def test_related_skills_resolve(p):
     fm, _ = _frontmatter(p)
     hermes = (fm.get("metadata") or {}).get("hermes") or {}
-    dangling = [
-        rs for rs in (hermes.get("related_skills") or []) if rs not in _all_names()
-    ]
-    if dangling and not _grandfathered(p, "related"):
-        pytest.fail(f"{_rel(p)}: dangling related_skills: {dangling}")
+    for raw in (hermes.get("related_skills"), fm.get("related_skills")):
+        if not raw:
+            continue
+        assert isinstance(raw, list), f"{_rel(p)}: related_skills must be a list"
+        dangling = [rs for rs in raw if rs not in _all_names()]
+        if dangling and not _grandfathered(p, "related"):
+            pytest.fail(f"{_rel(p)}: dangling related_skills: {dangling}")
 
 # An instruction the agent follows verbatim ("load the `x` skill", ``skill_view("x")``) must name a
 # skill that ships; historical credit ("supersedes the old `x` skill") is prose and stays allowed.

@@ -384,6 +384,47 @@ class TestOptimizeFts:
         assert any("VALUES('usermerge', 2)" in sql for sql in statements)
         assert not any("'optimize'" in sql for sql in statements)
 
+    def test_incremental_merge_caps_pages_and_releases_lock_per_command(self, db):
+        """Each merge command is bounded to the small page cap and holds the writer lock
+        for that command only; the mutex is released between commands."""
+        cap = db._FTS_MERGE_MAX_PAGES_PER_INDEX
+        assert 1 <= cap <= 32
+        create_session(db, session_id="s1", source="cli")
+        append_message(db, session_id="s1", role="user", content="per-command lock hold")
+
+        statements = []
+        db._conn.set_trace_callback(statements.append)
+        real_lock = db._lock
+
+        class _CountingLock:
+            def __init__(self, inner):
+                self._inner = inner
+                self.enters = 0
+
+            def __enter__(self):
+                self.enters += 1
+                return self._inner.__enter__()
+
+            def __exit__(self, *exc):
+                return self._inner.__exit__(*exc)
+
+        lock = _CountingLock(real_lock)
+        db._lock = lock
+        try:
+            executed = _merge_fts_incrementally(db, max_pages=cap)
+        finally:
+            db._conn.set_trace_callback(None)
+            db._lock = real_lock
+
+        assert executed >= 1
+        merge_sql = [sql for sql in statements if "VALUES('merge'," in sql]
+        assert len(merge_sql) == executed
+        assert all(f"VALUES('merge', {cap})" in sql for sql in merge_sql)
+        assert not any("'optimize'" in sql for sql in statements)
+        # One acquisition enumerates present tables; each merge command takes the lock
+        # again on its own, so the writer mutex does not span the whole pass.
+        assert lock.enters >= executed + 1
+
     def test_write_path_merges_fts_only_at_cadence_boundary(self, db, monkeypatch):
         """Routine writes use bounded merge and never full optimize."""
         db._FTS_MERGE_EVERY_N_WRITES = 5
@@ -403,12 +444,13 @@ class TestOptimizeFts:
             append_message(db, session_id="s1", role="user", content=f"needle {i}")
         assert calls == []  # Four successful writes are below the boundary.
         append_message(db, session_id="s1", role="user", content="needle 3")
-        assert calls == [500]  # The fifth write gets the production page budget.
+        assert calls == [db._FTS_MERGE_MAX_PAGES_PER_INDEX]  # The fifth write gets the production page budget.
+        assert calls == [32]
         for i in range(4, 8):
             append_message(db, session_id="s1", role="user", content=f"needle {i}")
-        assert calls == [500]
+        assert calls == [32]
         append_message(db, session_id="s1", role="user", content="needle 8")
-        assert calls == [500, 500]  # The tenth write is the next boundary.
+        assert calls == [32, 32]  # The tenth write is the next boundary.
         assert len(search_messages(db, "needle")) == 9
 
 

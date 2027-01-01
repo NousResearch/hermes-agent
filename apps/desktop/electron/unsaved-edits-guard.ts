@@ -134,7 +134,7 @@ export const onEditsKept = (win: BrowserWindow, listener: () => void): void => v
 export function installUnsavedEditsUnloadGuard(win: BrowserWindow, options: UnloadGuardOptions): void {
   let closing: Electron.Event | undefined
   let isAsking = false
-  let mayClose = false
+  let answeredClose: Electron.Event | undefined
 
   win.on('close', event => {
     closing = event
@@ -150,7 +150,10 @@ export function installUnsavedEditsUnloadGuard(win: BrowserWindow, options: Unlo
     }
 
     if (leaves) {
-      mayClose = true
+      // A last-window quit or a tray hide can stop this replay before will-prevent-unload.
+      win.once('close', event => {
+        answeredClose = event
+      })
       win.close()
     } else {
       keptListeners.get(win)?.()
@@ -159,9 +162,9 @@ export function installUnsavedEditsUnloadGuard(win: BrowserWindow, options: Unlo
 
   win.webContents.on('will-prevent-unload', event => {
     const isClose = closing !== undefined && !closing.defaultPrevented
-    const isAnswered = isClose && mayClose
+    const isAnswered = isClose && closing === answeredClose
     closing = undefined
-    mayClose = false
+    answeredClose = undefined
 
     // preventDefault() here means "ignore the page's beforeunload and unload".
     if (options.allowUnload() || win.isDestroyed() || isAnswered) {

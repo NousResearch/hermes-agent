@@ -60,9 +60,15 @@ test('leaving or updating with unsaved edits asks first; a confirmed quit lets t
   assert.equal(asked.length, 2, 'the quit prompt already asked; the unload must not ask again')
 
   answer = 0
-  assert.equal((await confirmUpdateDiscardsUnsaved([{ count: 0, titles: [], unsavedFiles: ['notes.md'] }], win, host))?.error, UNSAVED_EDITS_ERROR)
+  assert.equal(
+    (await confirmUpdateDiscardsUnsaved([{ count: 0, titles: [], unsavedFiles: ['notes.md'] }], win, host))?.error,
+    UNSAVED_EDITS_ERROR
+  )
   answer = 1
-  assert.equal(await confirmUpdateDiscardsUnsaved([{ count: 0, titles: [], unsavedFiles: ['notes.md'] }], win, host), null)
+  assert.equal(
+    await confirmUpdateDiscardsUnsaved([{ count: 0, titles: [], unsavedFiles: ['notes.md'] }], win, host),
+    null
+  )
   assert.equal(await confirmUpdateDiscardsUnsaved([{ count: 1, titles: ['Fix login'] }], win, host), null)
   assert.equal(asked.length, 4, 'no unsaved files: the update never asks')
 })
@@ -82,7 +88,10 @@ test('no window on screen, or a dialog that fails, never counts as consent to lo
 
   const clean = windowWith(1, true)
   const editing = windowWith(2, true)
-  const reports = new Map<number, ActiveWork>([[1, { count: 1, titles: ['Fix login'] }], [2, dirty]])
+  const reports = new Map<number, ActiveWork>([
+    [1, { count: 1, titles: ['Fix login'] }],
+    [2, dirty]
+  ])
 
   assert.equal(revealUnsavedWindow([clean, editing], reports), editing)
   assert.deepEqual(calls, ['restore 2', 'show 2'], 'only the window with the edit comes back')
@@ -96,7 +105,11 @@ test('no window on screen, or a dialog that fails, never counts as consent to lo
   const prompt = unsavedEditsPrompt(['notes.md'], 'leave')
 
   assert.equal(await confirmQuit(prompt, editing, broken, true), false)
-  assert.equal(await confirmQuit(prompt, editing, broken), true, 'without edits a broken dialog must not block quitting')
+  assert.equal(
+    await confirmQuit(prompt, editing, broken),
+    true,
+    'without edits a broken dialog must not block quitting'
+  )
   assert.equal((await confirmUpdateDiscardsUnsaved([dirty], editing, broken))?.error, UNSAVED_EDITS_ERROR)
   assert.equal((await confirmUpdateDiscardsUnsaved([dirty], undefined, broken))?.error, UNSAVED_EDITS_ERROR)
   assert.equal(await confirmUpdateDiscardsUnsaved([], undefined, broken), null)
@@ -108,7 +121,7 @@ function closable(askInApp: () => null | Promise<boolean | null>, native = 0) {
   const state = { closed: false, native: 0, stays: 0 }
 
   win.close = () => {
-    const event = { defaultPrevented: false }
+    const event = { defaultPrevented: false, preventDefault: () => (event.defaultPrevented = true) }
     win.emit('close', event as never)
 
     if (!event.defaultPrevented) {
@@ -154,9 +167,28 @@ test('closing a window asks in the app, once, and closes only on Discard', async
   assert.deepEqual([questions.length, state.native], [2, 0])
 })
 
+test('discard applies only to its replay when another close guard cancels it', async () => {
+  let questions = 0
+  const { state, win } = closable(async () => ++questions === 1)
+
+  win.close()
+  // The peer closes while we answer. The last-window quit guard holds the replay.
+  win.prependOnceListener('close', (event: Electron.Event) => event.preventDefault())
+  await answered()
+  assert.equal(state.closed, false)
+
+  // Cancel quit, keep editing and open a peer again. This is a new close.
+  win.close()
+  await answered()
+  assert.deepEqual([questions, state.closed], [2, false])
+})
+
 test('a window that cannot show the question still asks in the native box', async () => {
   for (const askInApp of [() => null, async () => null]) {
-    for (const [native, closes] of [[0, false], [1, true]] as const) {
+    for (const [native, closes] of [
+      [0, false],
+      [1, true]
+    ] as const) {
       const { state, win } = closable(askInApp, native)
       win.close()
       await answered()

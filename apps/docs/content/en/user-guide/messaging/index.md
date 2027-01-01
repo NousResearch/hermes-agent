@@ -43,7 +43,7 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 | WhatsApp | — | ✅ | ✅ | — | — | ✅ | ✅ |
 | WhatsApp Cloud API | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | Signal | — | ✅ | ✅ | — | — | ✅ | — |
-| SMS | — | — | — | — | — | — | — |
+| SMS (Labs plugin) | — | — | — | — | — | — | — |
 | Email | — | ✅ | ✅ | ✅ | — | — | — |
 | Home Assistant (plugin) | — | — | — | — | — | — | — |
 | Mattermost | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
@@ -60,10 +60,10 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 | Microsoft Teams | — | ✅ | — | ✅ | — | ✅ | — |
 | LINE | — | ✅ | ✅ | — | — | ✅ | — |
 | ntfy | — | — | — | — | — | — | — |
-| Raft | — | — | — | — | — | — | — |
-| IRC | — | — | — | — | — | — | — |
+| Raft (Labs plugin) | — | — | — | — | — | — | — |
+| IRC (Labs plugin) | — | — | — | — | — | — | — |
 | Buzz | — | ✅ | — | ✅ | — | — | — |
-| SimpleX | ✅ | ✅ | ✅ | — | — | ✅ | — |
+| SimpleX (Labs plugin) | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | A2A (agent-to-agent) | — | — | — | — | — | — | — |
 
 **Voice** = TTS audio replies and/or voice message transcription. **Images** = send/receive images. **Files** = send/receive file attachments. **Threads** = threaded conversations. **Reactions** = emoji reactions on messages. **Typing** = typing indicator while processing. **Streaming** = progressive message updates via editing.
@@ -84,7 +84,7 @@ flowchart TB
             sl[Slack]
             gc[Google Chat]
             sig[Signal]
-            sms[SMS]
+            sms["SMS (plugin)"]
             em[Email]
             ha[Home Assistant]
             mm[Mattermost]
@@ -543,7 +543,7 @@ platforms:
 
 A bot sender is admitted only through that platform's `*_ALLOW_BOTS` setting; on the relay, the connector decides who is admitted, and `bot_users` only marks the sender as a bot. Hermes never sends it runtime notices (busy and interrupt acknowledgements, progress, the "not processed" and retry hints, model-fallback and inactivity warnings, failed-delegation notices), only the model's reply, and a bot it is addressed by may still be answered with silence. `gateway.bot_loop_guard` ends the exchange: `max_hops` (default 4) bot messages after your last message, a repeated message counted once, and no answer to a bot answering a reply Hermes delivered to it unless `bot_replies_expect_reply: true`. After a turn fails on billing or authentication (an HTTP 402, an expired or revoked key), no bot message starts a turn in that chat until a human writes (or a turn there succeeds), however long it waits, because each one would fail the same way; a usage limit that says when it resets (a Nous plan window) holds only until that time; `enabled: false` turns the rules off.
 
-**A bot runs a slash command only if a list permits it.** On every platform, a sender known to be a bot (including Slack workflows and Discord webhooks) can run `/help` and `/whoami`, and nothing else until you name it in `allow_admin_from` / `group_allow_admin_from` or allow the command in `user_allowed_commands` / `group_user_allowed_commands` (the [admin lists](#admins-vs-regular-users) below). Without that, Hermes answers *⛔ /new is admin-only here*. The bot's ordinary messages still reach the agent.
+**A bot runs a slash command only if a list permits it.** On every platform, a sender known to be a bot (including Slack workflows and Discord webhooks) can run `/help` and `/whoami`, and nothing else until you name it in `allow_admin_from` / `group_allow_admin_from` or allow the command in `user_allowed_commands` / `group_user_allowed_commands` (the [admin lists](#admins-vs-regular-users) below). Without that, Hermes answers *⛔ /new is admin-only here*. The bot's ordinary messages still reach the agent. Skill and bundle commands (`/<skill>`, `/<bundle>`) are the exception: a bot can run them unlisted wherever no admin list is set, and needs them listed like any regular user where one is.
 
 ```yaml
 platforms:
@@ -566,7 +566,7 @@ Every allowed user falls into one of two tiers per scope (DM vs group/channel):
 
 The tiers are configured per platform and per scope. DM admin status does not imply group/channel admin status — each scope has its own admin list.
 
-**What the tiers gate today:** slash commands. The split runs through the live command registry, so it covers built-ins and plugin-registered commands without per-feature wiring. Plain chat is not affected — non-admins can still talk to the agent.
+**What the tiers gate today:** slash commands. The split runs through the live command registry, so it covers built-ins and plugin-registered commands without per-feature wiring. Skill and bundle commands (`/<skill>`, `/<bundle>`) are covered too: add the command without the slash (`my-skill` for `/my-skill`) to `user_allowed_commands` to let regular users run it. A message that stacks several skills needs all of them listed. Plain chat is not affected — non-admins can still talk to the agent.
 
 **What may be gated in the future:** more capability surfaces (tool access, model switching, expensive operations) will hang off the same admin / user distinction as we add them. Configuring the split now means those future restrictions land cleanly without you having to re-model who's an admin.
 
@@ -733,7 +733,8 @@ Hermes confirms immediately:
 
 Each `/bg` prompt spawns a **separate agent instance** that runs asynchronously:
 
-- **Isolated session** — the background agent has its own session with its own conversation history. It has no knowledge of your current chat context and receives only the prompt you provide.
+- **Isolated session** — the background agent has its own session with its own conversation history. It has no knowledge of your current chat context and receives only the prompt you provide, with anything attached to that message.
+- **Voice notes and files** — sent with `/bg`, they reach the background agent as they would in a normal message: a voice note is transcribed, a picture described, and any other file named by its path. On platforms that allow a caption on a voice note, a bare `/bg` as the caption makes the recording itself the prompt. On Discord and Slack, any audio file sent with `/bg` is transcribed too. Files on a message you reply to are passed along and marked as not yours.
 - **Same configuration** — inherits your model, provider, toolsets, reasoning settings, and provider routing from the current gateway setup.
 - **Non-blocking** — your main chat stays fully interactive. Send messages, run other commands, or start more background tasks while it works.
 - **Result delivery** — when the task finishes, the result is sent back to the **same chat or channel** where you issued the command, prefixed with "✅ Background task complete". If it fails, you'll see "❌ Background task failed" with the error.
@@ -923,7 +924,7 @@ Each platform has its own toolset:
 | Slack | `hermes-slack` | Full tools including terminal |
 | Google Chat | `hermes-google_chat` | Full tools including terminal |
 | Signal | `hermes-signal` | Full tools including terminal |
-| SMS | `hermes-sms` | Full tools including terminal |
+| SMS (Labs plugin) | `hermes-sms` | Full tools including terminal, from the `sms` Hermes Labs plugin |
 | Email | `hermes-email` | Full tools including terminal |
 | Home Assistant (plugin) | `hermes-homeassistant` | Full tools + HA device control (ha_list_entities, ha_get_state, ha_call_service, ha_list_services) from the `homeassistant` catalog plugin |
 | Mattermost | `hermes-mattermost` | Full tools including terminal |
@@ -939,7 +940,7 @@ Each platform has its own toolset:
 | Microsoft Teams | `hermes-teams` | Full tools including terminal |
 | API Server | `hermes-api-server` | Full tools (drops `clarify`, `text_to_speech` — programmatic access doesn't have an interactive user) |
 | Webhooks | `hermes-webhook` | Full tools including terminal |
-| Raft | `hermes-raft` | Wake-only channel; agent uses Raft CLI for message I/O |
+| Raft (Labs plugin) | `hermes-raft` | Wake-only channel; agent uses Raft CLI for message I/O, from the `raft` Hermes Labs plugin |
 
 ## Operating a multi-platform gateway
 
@@ -1187,7 +1188,7 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [WhatsApp Setup](whatsapp.md)
 - [WhatsApp Business Cloud API Setup](whatsapp-cloud.md)
 - [Signal Setup](signal.md)
-- [SMS Setup (Twilio)](sms.md)
+- [SMS (Twilio)](sms.md) (Hermes Labs plugin)
 - [Email Setup](email.md)
 - [Home Assistant Integration](homeassistant.md) (plugin catalog)
 - [Mattermost Setup](mattermost.md)
@@ -1206,10 +1207,10 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [Microsoft Graph Webhook Listener](msgraph-webhook.md)
 - [LINE Setup](line.md)
 - [ntfy Setup](ntfy.md)
-- [SimpleX Chat Setup](simplex.md)
+- [SimpleX Chat](simplex.md) (Hermes Labs plugin)
 - [Open WebUI + API Server](open-webui.md)
-- [Raft Setup](raft.md)
-- [IRC Setup](irc.md)
+- [Raft](raft.md) (Hermes Labs plugin)
+- [IRC](irc.md) (Hermes Labs plugin)
 - [Buzz Setup](buzz.md)
 - [A2A (Agent-to-Agent) Setup](a2a.md)
 - [Webhooks](webhooks.mdx)

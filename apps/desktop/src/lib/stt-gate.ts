@@ -1,10 +1,16 @@
 import { hermesApi, hermesApiAs } from '@/api/client'
 import type { ResolvedOwner } from '@/hermes'
 import { runtimeTranslations } from '@/i18n/runtime'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 
-/** How long a take waits to learn whether its agent has speech-to-text on. The answer
- *  comes from that agent's own gateway, so a dead or stalled one must not hold the take. */
-export const STT_GATE_TIMEOUT_MS = 3_000
+/** How long a take waits to learn whether its agent has speech-to-text on, reaching that agent's
+ *  gateway included: over SSH every read first checks the tunnel and fetches two tickets from the
+ *  other machine, seconds on a slow link. A dead or stalled gateway must not hold the take longer. */
+export const STT_GATE_TIMEOUT_MS = 10_000
+
+/** How long the gateway itself has to answer: Electron counts it once the connection is ready.
+ *  A browser counts the whole trip, so the Webapp gives its request the full wait. */
+const STT_ANSWER_TIMEOUT_MS = 3_000
 
 /** `unchecked`: the config read failed or missed the deadline. Never treated as on. */
 export type SttGate = 'off' | 'on' | 'unchecked'
@@ -52,7 +58,8 @@ export async function readSttGate(
 /** The gate for one recording's owner (the agent whose chat it belongs to, not the profile the
  *  app's socket serves); no owner reads the active scope. */
 export function readOwnerSttGate(owner?: ResolvedOwner): Promise<SttGate> {
-  const request = { path: '/api/config', timeoutMs: STT_GATE_TIMEOUT_MS }
+  const timeoutMs = isBrowserHostedDesktop() ? STT_GATE_TIMEOUT_MS : STT_ANSWER_TIMEOUT_MS
+  const request = { path: '/api/config', timeoutMs }
 
   return readSttGate(() => (owner ? hermesApiAs<unknown>(owner, request) : hermesApi<unknown>(request)))
 }

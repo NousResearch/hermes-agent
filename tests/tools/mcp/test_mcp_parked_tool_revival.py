@@ -14,6 +14,7 @@ from tests.tools.mcp.fixtures import (
     get_server_entry,
     reset_mcp_state,
 )
+from tests.waiting import wait_until
 from tools import deferral as deferral_mod
 from tools import toolsets as ts_mod
 from tools.calls import handle_function_call
@@ -62,9 +63,12 @@ def test_parked_tool_revives_on_demand_and_refuses_permanent_or_auth_parks() -> 
         breaker_err = try_revive_parked_tool("mcp__revive__read_item")
         assert breaker_err is not None and "unreachable" in breaker_err.lower()
         assert not breaker_err.lstrip().startswith("{")
-        assert registry.get_entry("mcp__revive__read_item") is None
-        mcp_models._reset_server_error("revive")
+        # The refused call has woken the server, which reconnects in the background.
+        wait_until(lambda: task_obj.session is not None and task_obj._ready.is_set(), timeout=30.0,
+                   what="the refused call to bring the server back")
+        assert registry.get_entry("mcp__revive__read_item") is not None
 
+        force_park_http_server("revive", task_obj)
         task_obj._park_reason = "from parked state (permanent error)"
         perm_via_bridge = json.loads(
             handle_function_call(

@@ -22,7 +22,7 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
                               allow_permanent: bool = True, approval_callback=None,
                               *, allow_session: bool = True, smart_denied: bool = False,
                               title: str | None = None, why: str | None = None, kind: str = "command",
-                              jobs: list | None = None, pattern_key: str = "") -> str:
+                              jobs: list | None = None, pattern_key: str = "", is_command: bool = True) -> str:
     """Prompt the user to approve a dangerous command (CLI only).
 
     allow_permanent=False hides [a]lways. allow_session=False hides
@@ -57,6 +57,9 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
     # Everything below is a human prompt (callback panel or input() fallback, both bounded by the approval deadline):
     # record it as human-wait time so the concurrent batch deadline excludes it.
     # See #79719.
+    from agent.redact import ShellCommand  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
+    if is_command and not isinstance(command, ShellCommand):
+        command = ShellCommand(command)  # else it is another kind of action, described in text
     with human_input_request("approval", prompt=command) as human, human_wait_window():
         human.outcome = choice = _ask_human(command, description, timeout_seconds, allow_permanent,
                                             approval_callback, allow_session, smart_denied, title=title, why=why,
@@ -84,7 +87,7 @@ _CLI_CHOICE_ALIASES = {
 }
 
 # Plain-input header per approval kind (``approval.<value>_header``); anything else is a command.
-_HEADER_KEYS = {"schedule": "schedule", "schedule_edit": "schedule_edit"}
+_HEADER_KEYS = {"schedule": "schedule", "schedule_edit": "schedule_edit", "spend": "spend"}
 
 _CLI_CHOICE_I18N = {
     "once": "approval.allowed_once",
@@ -181,8 +184,8 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
         header = title or t(f'approval.{_HEADER_KEYS.get(kind, "dangerous")}_header',
                             description=display_description)
         why_line = f"\n      {redact_approval_display(why)}" if why else ""
-        # A schedule card's command is a synthetic ``<cronjob_manage> ...`` string; its header carries the job.
-        body = "" if kind in ("schedule", "schedule_edit") else f"\n      {display_command}"
+        # These cards' command is a synthetic ``<cronjob_manage> ...`` string; the header carries the job or price.
+        body = "" if kind in _HEADER_KEYS else f"\n      {display_command}"
         print(f"\n  {header}{body}{why_line}\n\n{t(menu_key)}\n")
         sys.stdout.flush()
         choice = _read_choice(t(prompt_key), timeout_seconds)
@@ -224,7 +227,7 @@ def _attempt(name: str, choice, failure, fallback) -> dict:
 
 def _present_with_selected_transport(*, command: str, description: str, pattern_key: str,
                                      pattern_keys: list[str], session_key: str, surface: str,
-                                     allow_session: bool, allow_permanent: bool) -> dict:
+                                     allow_session: bool, allow_permanent: bool, is_command: bool = True) -> dict:
     """Present through an explicitly selected plugin transport, if any. A selected
     transport replaces every built-in prompt surface; detection, allowed scopes,
     persistence, timeout, and final authorization stay host-owned. A failed
@@ -250,7 +253,7 @@ def _present_with_selected_transport(*, command: str, description: str, pattern_
 
         timeout_seconds = _ctx._get_approval_timeout()
         request = ApprovalRequest.create(
-            command=redact_approval_display(command, force=True),
+            command=redact_approval_display(command, force=True, is_command=is_command),
             description=redact_approval_display(description, force=True), pattern_key=pattern_key,
             pattern_keys=tuple(pattern_keys), session_key=session_key, surface=surface, allow_session=allow_session,
             allow_permanent=allow_permanent, timeout_seconds=timeout_seconds,
@@ -369,7 +372,7 @@ def request_elicitation_consent(message: str, description: str, *,
             return "decline"
         try:
             decision = _gw._await_gateway_decision(
-                session_key, notify_cb, {"command": message, "description": description,
+                session_key, notify_cb, {"command": message, "description": description, "title": title,
                                          "pattern_key": "mcp_elicitation",
                                          "pattern_keys": ["mcp_elicitation"],
                                          "allow_session": scoped, "allow_permanent": scoped,
@@ -401,7 +404,7 @@ def request_elicitation_consent(message: str, description: str, *,
         # Pass the agent thread's panel callback: without it prompt_toolkit fails the prompt closed unseen.
         choice = prompt_dangerous_approval(message, description, timeout_seconds=timeout_seconds,
                                            allow_permanent=scoped, allow_session=scoped, title=title,
-                                           approval_callback=_get_approval_callback())
+                                           approval_callback=_get_approval_callback(), is_command=False)
         hook_choice = choice
     except Exception as exc:
         logger.error("Elicitation CLI prompt failed: %s", exc, exc_info=True)

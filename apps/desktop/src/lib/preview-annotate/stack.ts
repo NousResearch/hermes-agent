@@ -1,4 +1,5 @@
 import type { CompactIdentity } from './identity'
+import type { AnnotateAnchor } from './in-page'
 
 /**
  * Numbered pin stack for comment mode. Saving a pin only appends — it never
@@ -19,12 +20,16 @@ export interface AnnotateRect {
 export type AnnotateIdentity = CompactIdentity
 
 export interface AnnotatePin {
+  /** What an area is on, for drawing its mark again. Never told to the agent. */
+  anchor?: AnnotateAnchor
   id: string
   identity?: AnnotateIdentity
   imageDataUrl: string
   kind: AnnotatePinKind
   note: string
   number: number
+  /** `rect` from the start of the page, for an area, which has no selector. */
+  page?: AnnotateRect
   pageTitle: string
   pageUrl: string
   rect: AnnotateRect
@@ -35,7 +40,8 @@ export interface AnnotateStack {
   pins: AnnotatePin[]
 }
 
-export type AnnotatePinDraft = Omit<AnnotatePin, 'id' | 'number'> & { id?: string }
+/** With a `number` it is a saved comment being changed. */
+export type AnnotatePinDraft = Omit<AnnotatePin, 'id' | 'number'> & { id?: string; number?: number }
 
 export function emptyAnnotateStack(): AnnotateStack {
   return { nextNumber: 1, pins: [] }
@@ -52,6 +58,13 @@ export function addAnnotatePin(stack: AnnotateStack, draft: AnnotatePinDraft): A
     nextNumber: stack.nextNumber + 1,
     pins: [...stack.pins, pin]
   }
+}
+
+/** The stack once `draft`, new or a saved comment, has `note`. */
+export function saveAnnotateDraft(stack: AnnotateStack, draft: AnnotatePinDraft, note: string): AnnotateStack {
+  return draft.id && draft.number !== undefined
+    ? updateAnnotatePinNote(stack, draft.id, note)
+    : addAnnotatePin(stack, { ...draft, note })
 }
 
 export function updateAnnotatePinNote(stack: AnnotateStack, id: string, note: string): AnnotateStack {

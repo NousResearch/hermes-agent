@@ -62,6 +62,43 @@ def test_turn_outcome_matches_the_tui():
         "error", "429")
     assert _program_outcome({"failed": True, "partial": True, "error": "429", "final_response": "half"}) == (
         "done", "")
+    # A cut-off turn has no ``failed`` key (``partial_result``): the same kept-text rule applies.
+    from agent.turn_truncation import partial_result
+    assert _program_outcome(partial_result([], 3, "cut off")) == ("error", "cut off")
+    assert _program_outcome(partial_result([], 3, "", "cut off")) == ("error", "cut off")
+    assert _program_outcome(partial_result([], 3, "half an answer", "cut off", answer_kept=True)) == ("done", "")
+    # The iteration limit's summary is a reply, and so is text a turn at the limit already had.
+    at_limit = {"completed": False, "partial": False, "failed": False, "final_response": "so far"}
+    assert _program_outcome({**at_limit, "turn_exit_reason": "max_iterations_reached(3/3)"}) == ("done", "")
+    assert _program_outcome({**at_limit, "turn_exit_reason": "fallback_prior_turn_content"}) == ("done", "")
+
+
+def test_cut_off_turn_with_only_a_hermes_notice_reports_error():
+    """Unfinished turns report done only when the producer kept model text, never for Hermes's notice
+    (thinking exhausted, repetition, output ceiling, filled window) whose ``error`` differs."""
+    from agent.turn_final_response import _REPETITION_STOPPED
+    from agent.turn_truncation import (
+        _CEILING_NO_TEXT, _REPETITION_DOMINATED, _REPETITION_STREAM_CUT, _THINKING_EXHAUSTED, _WINDOW_FILLED,
+        partial_result)
+    from hermes_cli.cli_chat_turn_mixin import _program_outcome
+
+    from gateway.session_cli_turn import take_cli_result_fields
+
+    def receipt(raw):
+        projected = {key: raw[key] for key in ('partial', 'completed', 'error')}
+        return {**projected, **take_cli_result_fields(raw)}
+
+    notices = [(user, error) for _line, user, error in (
+        _THINKING_EXHAUSTED, _REPETITION_DOMINATED, _REPETITION_STREAM_CUT, _REPETITION_STOPPED)]
+    notices += [(_CEILING_NO_TEXT, "Response remained truncated after 4 continuation attempts"),
+                (_WINDOW_FILLED.format(prompt=9, ctx=10), "Prompt used 9 of 10 context tokens; no room to answer")]
+    for user, error in notices:
+        assert user.strip() != error.strip()
+        raw = partial_result([], 3, user, error)
+        assert _program_outcome(raw) == _program_outcome(receipt(raw)) == ("error", error)
+    kept = partial_result([], 3, "half an answer\n\n" + _WINDOW_FILLED.format(prompt=9, ctx=10), "no room",
+                          answer_kept=True)
+    assert _program_outcome(kept) == _program_outcome(receipt(kept)) == ("done", "")
 
 
 def test_program_status_follows_the_screen_through_one_owner(monkeypatch):

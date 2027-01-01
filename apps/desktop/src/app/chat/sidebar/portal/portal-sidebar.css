@@ -14,8 +14,7 @@
   margin-top: 0;
   min-width: 0;
   overflow: hidden;
-  /* Translucent shell token: the window's artwork shows through (Panel 16292:18203). The zone clips the
-     outer corner, so the seam with the stage stays square. */
+  /* Translucent shell token: the window's artwork shows through (Panel 16292:18203). */
   background: var(--artwork-panel-noise), var(--portal-sidebar-panel-background);
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
@@ -155,6 +154,11 @@
   min-height: 12rem;
   flex-direction: column;
   gap: var(--portal-sidebar-section-gap);
+  /* A section's caption alone, and one row under it: the least an open section ever shows. */
+  --portal-section-caption: calc(
+    var(--portal-sidebar-label-top) + var(--portal-sidebar-label-line) + var(--portal-sidebar-label-bottom)
+  );
+  --portal-section-floor: calc(var(--portal-section-caption) + var(--portal-sidebar-pin-row));
 }
 
 .portal-sidebar-sections[hidden] {
@@ -410,6 +414,31 @@
   max-height: 45%;
 }
 
+/* The stock split, until Pinned is sized by hand: when the column cannot fit all three lists, Pinned
+   gives way first and then Group chats, each down to its caption and one row, so Agents keeps the
+   floor set below. */
+.portal-sidebar [data-slot='pinned-section'][data-open='true']:not([data-resized], [data-resizing]) {
+  flex-shrink: 1000;
+  min-height: calc(var(--portal-section-floor) + var(--portal-pinned-strip, 0px));
+}
+
+.portal-sidebar [data-slot='pinned-section'] ~ [data-slot='group-chats-section'][data-open='true'] {
+  min-height: var(--portal-section-floor);
+}
+
+/* Beside three pinned chats or more, or a Pinned sized by hand, Group chats keeps to a share: what
+   Agents gives up is for Pinned. */
+.portal-sidebar
+  [data-slot='pinned-section']:is([data-many], [data-resized])
+  ~ [data-slot='group-chats-section'][data-open='true'] {
+  max-height: 30%;
+}
+
+/* A height set by hand is met first: Group chats gives way before it. */
+.portal-sidebar [data-slot='pinned-section'][data-resized] ~ [data-slot='group-chats-section'][data-open='true'] {
+  flex-shrink: 1000;
+}
+
 /* Pinned ↔ Agents sash: an 8px strip centred in the section gap under Pinned. The hairline only
    shows on hover, focus or drag, so the resting sidebar looks unchanged. */
 .portal-sidebar .portal-pinned-resize {
@@ -452,8 +481,12 @@
 
 /* Once Pinned has been sized by hand (or while it is), Agents keeps only its caption and a peek of
    its list, so a short window can hand nearly the whole column to Pinned. The strip reads this
-   floor from here, so where it stops on screen is where it saves. Touch keeps the stock floor,
-   which its taller caption needs. */
+   floor from here (a plain length, never a share of the column), so where it stops on screen is
+   where it saves. Touch keeps a taller one, which its taller caption needs. */
+.portal-sidebar [data-slot='pinned-section']:is([data-resized], [data-resizing]) ~ [data-slot='agent-section'] {
+  min-height: 6rem;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .portal-sidebar [data-slot='pinned-section']:is([data-resized], [data-resizing]) ~ [data-slot='agent-section'] {
     min-height: 3rem;
@@ -466,26 +499,25 @@
    strip instead, so the target touches neither. Pinned measures the strip as part of its saved
    height, so the column still stops where it looks like it stops. */
 @media (hover: none), (pointer: coarse) {
-  /* When the section floors no longer fit, scroll the column instead of losing rows. */
   .portal-sidebar-sections:has(> [data-slot='pinned-section'][data-open='true']) {
-    min-height: 0;
-    overflow-y: auto;
-    --portal-section-floor: calc(
+    --portal-section-caption: calc(
       var(--portal-sidebar-label-top) + var(--portal-touch-target) + var(--portal-sidebar-label-bottom)
     );
+    /* The strip reserved under Pinned's rows for the sash. */
+    --portal-pinned-strip: var(--portal-touch-target);
   }
 
   .portal-sidebar [data-slot='pinned-section'][data-open='true'] ~ [data-slot='group-chats-section'] {
-    min-height: var(--portal-section-floor);
+    min-height: var(--portal-section-caption);
   }
 
   .portal-sidebar [data-slot='pinned-section'][data-open='true'] ~ [data-slot='group-chats-section'][data-open='true'] {
-    min-height: calc(var(--portal-section-floor) + var(--portal-sidebar-pin-row));
+    min-height: var(--portal-section-floor);
   }
 
   .portal-sidebar [data-slot='pinned-section'][data-open='true'] {
-    min-height: calc(var(--portal-section-floor) + var(--portal-sidebar-pin-row) + var(--portal-touch-target));
-    padding-block-end: var(--portal-touch-target);
+    min-height: calc(var(--portal-section-floor) + var(--portal-pinned-strip, 0px));
+    padding-block-end: var(--portal-pinned-strip);
   }
   .portal-sidebar .portal-pinned-resize {
     bottom: 0;
@@ -494,6 +526,19 @@
 
   .portal-sidebar .portal-pinned-resize::after {
     opacity: 1;
+  }
+}
+
+/* When the section floors no longer fit (touch, or a very low window), scroll the column instead of
+   losing rows. */
+@media (hover: none), (pointer: coarse), (max-height: 35rem) {
+  .portal-sidebar-sections:has(> [data-slot='pinned-section'][data-open='true']) {
+    min-height: 0;
+    overflow-y: auto;
+    /* Agents' scroller overhangs the column by the machine pad on each side: take it in here too, or
+       this column scrolls sideways by it. */
+    margin-inline: calc(-1 * var(--portal-sidebar-machine-pad));
+    padding-inline: var(--portal-sidebar-machine-pad);
   }
 }
 
@@ -528,7 +573,16 @@
 
 .portal-sidebar [data-slot='agent-section'] {
   flex: 1 1 0%;
-  min-height: 6rem;
+  /* The list most work starts from: two fifths of the column (15rem is enough on a tall one), or what
+     the other two leave once each is down to one row. Pinned and Group chats scroll in the rest. */
+  min-height: max(
+    6rem,
+    min(
+      40%,
+      15rem,
+      100% - 2 * var(--portal-section-floor) - var(--portal-pinned-strip, 0px) - 2 * var(--portal-sidebar-section-gap)
+    )
+  );
 }
 
 /* A chat held over Pinned (session-pin-drag.ts): the section wears the focus ring, inset so the
@@ -704,6 +758,12 @@ button.portal-section-title:hover {
     var(--portal-raw-black) calc(100% - (var(--scroll-fade-pad) + var(--scroll-fade-size)) * var(--scroll-fade-bottom)),
     transparent calc(100% - var(--scroll-fade-pad) * var(--scroll-fade-bottom))
   );
+}
+
+/* A long list draws only the rows in view, and those cannot hold the scroll position. Left on, the
+   browser would hold on to whatever sits below the list and skip past the chats Show more adds. */
+.portal-sidebar [data-slot='agent-section'] .portal-section-scroll:has([data-slot='windowed-rows']) {
+  overflow-anchor: none;
 }
 
 /* ── Rows: pinned chats, group chats and machines (item 16292:15532 / 16292:15572) ────────────── */
@@ -1143,6 +1203,7 @@ button.portal-section-title:hover {
 
 /* The leading glyph slot: empty when settled (HADESK-443), SVG spinner/dotted ring or static dot when live. */
 .portal-row-mark {
+  position: relative;
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
@@ -1151,8 +1212,19 @@ button.portal-section-title:hover {
   height: var(--portal-sidebar-dot);
 }
 
-.portal-row-mark > span:not(.portal-indicator-dot):not(.portal-indicator-layer),
-.portal-row-mark > span:not(.portal-indicator-dot):not(.portal-indicator-layer) > span {
+/* The color a chat was given: a bar in the row's start inset, so the slot beside it stays the state's. */
+.portal-row-color {
+  position: absolute;
+  inset-inline-start: -0.375rem;
+  top: 50%;
+  width: 0.1875rem;
+  height: 1rem;
+  border-radius: var(--portal-radius-round);
+  transform: translateY(-50%);
+}
+
+.portal-row-mark > span:not(.portal-indicator-dot, .portal-indicator-layer, .portal-row-color),
+.portal-row-mark > span:not(.portal-indicator-dot, .portal-indicator-layer, .portal-row-color) > span {
   display: block;
   width: 100%;
   height: 100%;
@@ -2155,7 +2227,7 @@ button.portal-section-title:hover {
 }
 
 /* The renderer pause flag settles the same chrome without racing Web Animations. */
-:root[data-renderer-animations-paused] .portal-sidebar :is(.portal-session-row, [data-slot='agent-heading']) {
+:root[data-renderer-animations-paused] .portal-sidebar :is(.portal-session-row, .portal-agent-heading) {
   transition: none;
 }
 
@@ -2549,6 +2621,8 @@ button.portal-section-title:hover {
 }
 
 .portal-project-item {
+  /* Show less scrolls back here: stop below the machine heading that sticks to the top. */
+  scroll-margin-top: var(--portal-sidebar-machine-head);
   position: relative;
   display: flex;
   align-items: center;
@@ -2560,7 +2634,7 @@ button.portal-section-title:hover {
   width: 100%;
   min-height: var(--portal-sidebar-chat-row);
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--portal-space-tight);
   padding-inline: var(--portal-sidebar-chat-start) var(--portal-sidebar-chat-end);
   border: 0;
   border-radius: var(--portal-sidebar-row-radius);
@@ -2597,6 +2671,15 @@ button.portal-section-title:hover {
   white-space: nowrap;
 }
 
+/* The count and roll-up share a lane with the hover actions, not with the chevron. */
+.portal-project-meta {
+  display: flex;
+  min-inline-size: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--portal-space-tight);
+}
+
 .portal-project-count {
   flex-shrink: 0;
   color: var(--portal-sidebar-meta);
@@ -2620,8 +2703,8 @@ button.portal-section-title:hover {
 }
 
 .portal-project-chevron {
-  width: 0.75rem;
-  height: 0.75rem;
+  width: var(--portal-space-compact);
+  height: var(--portal-space-compact);
   flex-shrink: 0;
   color: var(--portal-sidebar-meta);
   transition: transform var(--portal-motion-fast) var(--portal-ease);
@@ -2631,20 +2714,18 @@ button.portal-section-title:hover {
   transform: rotate(90deg);
 }
 
-.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-rollup,
-.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
-.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-shared,
-.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
+.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-meta {
   opacity: 0;
 }
 
 .portal-project-actions {
   position: absolute;
-  inset-inline-end: 0.375rem;
+  inset-inline-end: calc(var(--portal-sidebar-chat-end) + var(--portal-space-compact) + var(--portal-space-tight));
   display: flex;
   align-items: center;
   gap: 0.125rem;
   opacity: 0;
+  pointer-events: none;
 }
 
 .portal-project-action-btn {
@@ -2657,28 +2738,34 @@ button.portal-section-title:hover {
 
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
-/* The third action must not paint over the project name on a narrow sidebar. */
-.portal-project-item:has(.portal-project-worktree):is(:hover, :focus-within, :has([data-state='open'])) > .portal-project-row {
-  padding-inline-end: 5.125rem;
+/* The lane is as wide as its two actions, or three, so they never paint over the project name. */
+@media (hover: hover) and (pointer: fine) {
+  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-meta {
+    min-inline-size: calc(2 * var(--portal-target-min) + 0.125rem);
+  }
+
+  .portal-project-item:has(.portal-project-worktree):is(:hover, :focus-within, :has([data-state='open'])) .portal-project-meta {
+    min-inline-size: calc(3 * var(--portal-target-min) + 2 * 0.125rem);
+  }
 }
 
 /* No hover on touch: keep the project menu visible (it carries New chat), drop the separate plus
    button as agent cards do, and reserve the trailing lane so count and chevron stay legible. */
 @media (hover: none), (pointer: coarse) {
   .portal-project-actions {
+    inset-inline-end: 0.375rem;
     opacity: 1;
+    pointer-events: auto;
   }
 
   .portal-project-new {
     display: none;
   }
 
-  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-rollup,
-  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
-  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-shared,
-  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
+  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-meta {
     opacity: 1;
   }
 

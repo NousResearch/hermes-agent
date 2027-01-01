@@ -31,6 +31,7 @@ from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
+    get_skill_create_dir,
     get_skill_desc_limit,
     is_excluded_skill_path,
     is_skill_description_truncated_for_prompt,
@@ -43,7 +44,8 @@ from tools.builtin.files.lint import LINTERS_INPROC
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
-    _validate_delete_target, _is_background_review, _refusal as _err)
+    _validate_delete_target, _is_background_review, _refusal as _err, background_review_digest,
+    background_review_wrote, changed_since_staged, later_writes_follow, pin_staged_targets)
 from tools.skill_manager_batch import (
     _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error,
     _batch_history, _provider_changed, _provider_claim, _skill_manage_batch, _stale_match_error)
@@ -53,6 +55,7 @@ from tools.skills_guard import scan_skill, should_allow_install, format_scan_rep
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
 from utils.files import read_regular_text
+from utils.path_safety import validate_within_dir
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +84,8 @@ def _security_scan_skill(skill_dir: Path, baseline: Optional[Counter] = None,
         return None
     try:
         result = scan_skill(skill_dir, source="agent-created", files=files)
-        if baseline is not None:
-            result = _introduced_findings(skill_dir, result, baseline)
+        if baseline is not None and files is not None:
+            result = _introduced_findings(skill_dir, result, baseline, files)
         allowed, reason = should_allow_install(result)
         if allowed is None:
             logger.warning("Agent-created skill blocked (dangerous findings): %s", reason)
@@ -107,7 +110,7 @@ def _skill_target_lock_path(name: str) -> Optional[Path]:
     """Lock keyed on an existing skill dir's real path under the shared Hermes root, so profiles
     whose skills roots symlink one shared skill serialize on it. None for a not-yet-created skill."""
     try:
-        found = _find_skill(name)
+        found = _find_skill(name) or _orphan_to_restore(name, "write_file", "SKILL.md")
         real = os.path.normcase(os.path.realpath(found["path"])) if found else None
     except (OSError, ValueError):
         return None
@@ -244,7 +247,6 @@ def _resolve_skill_dir(name: str, category: str | None = None) -> Path:
     """New-skill dir; honors ``skills.create_dir`` (e.g. a shared fleet dir)."""
     base = _skills_dir()
     try:
-        from agent.skill_utils import get_skill_create_dir
         base = get_skill_create_dir() or base
     except Exception:
         logger.debug("skills.create_dir lookup failed", exc_info=True)
@@ -443,7 +445,6 @@ def _validate_file_path(file_path: str, *, writing: bool = True) -> Optional[str
 def _resolve_supporting_file(skill_dir: Path, file_path: str, *, writing: bool = True):
     """Validate ``file_path`` and resolve it inside ``skill_dir``
     -> ``(target, None)`` | ``(None, error_dict)``."""
-    from utils.path_safety import validate_within_dir
     target = skill_dir / (file_path or "")
     err = _validate_file_path(file_path, writing=writing) or validate_within_dir(target, skill_dir)
     return (None, _err(err)) if err else (target, None)
@@ -466,8 +467,11 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     (whichever action and file_path reach it), atomic write, then the security scan; a blocked scan
     restores the original (or unlinks a new file). Error dict or None."""
     original = None
+    seen = background_review_digest(target)
     if target.exists():
-        if read_guard := _background_review_read_before_write_guard(name, target, action, label):
+        # A targeted patch passed this guard with its old_string, which only _patch_skill has.
+        if action != "patch" and (
+                read_guard := _background_review_read_before_write_guard(name, target, action, label)):
             return read_guard
         original = target.read_text(encoding="utf-8-sig")
     if target == skill_dir / "SKILL.md" and (err := _description_budget_error(content, before=original)):
@@ -486,6 +490,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
         return _err(str(exc))
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
     if not scan_error:
+        background_review_wrote(target, seen)
         return None
     try:
         with skill_file_lock(provenance.lock_path()):
@@ -575,7 +580,9 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
             usable = False
         if not usable:
             return _err(f"Cannot create skill '{name}': {skill_dir} already exists (not an empty "
-                        "directory, or unreadable). Choose another name, or move/remove that path and retry.")
+                        "directory, or unreadable). Choose another name, or move/remove that path and retry. "
+                        "If it is this skill's own folder missing its SKILL.md, restore it with "
+                        "action='write_file', file_path='SKILL.md'.")
     skill_md = skill_dir / "SKILL.md"
     if guard := _guarded_write(name, skill_dir, skill_md, "create", "SKILL.md", content):
         with suppress(OSError):  # rmdir, not rmtree: only an empty dir goes, anything foreign stays
@@ -634,7 +641,7 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         target = skill_dir / "SKILL.md"
     if not target.exists():
         return _err(f"File not found: {target.relative_to(skill_dir)}")
-    if read_guard := _background_review_read_before_write_guard(name, target, "patch", target_label):
+    if read_guard := _background_review_read_before_write_guard(name, target, "patch", target_label, old_string):
         return read_guard
     content = target.read_text(encoding="utf-8-sig")
 
@@ -726,6 +733,52 @@ def _rmdir_if_empty(parent: Path, stop: Path) -> None:
             parent.rmdir()
 
 
+def _find_orphan_skill_dir(name: str) -> tuple[Optional[Path], Optional[str]]:
+    """Resolve a missing SKILL.md only for explicit write_file resurrection.
+
+    Do not scan bundled/external roots or guess between same-name orphans.
+    """
+    parts = name.replace("\\", "/").split("/")
+    if not 1 <= len(parts) <= 2 or any(not VALID_NAME_RE.fullmatch(p) for p in parts):
+        return None, None
+    roots = [_skills_dir()]
+    try:
+        create_root = get_skill_create_dir()
+        if create_root and create_root not in roots:
+            roots.append(create_root)
+    except Exception:
+        logger.debug("skills.create_dir lookup failed", exc_info=True)
+
+    matches = []
+    for root in roots:
+        candidates = ([root.joinpath(*parts)] if len(parts) == 2 else
+                      [root / parts[0], *root.glob(f"*/{parts[0]}")])
+        for candidate in candidates:
+            target = candidate / "SKILL.md"
+            if (candidate.is_dir() and not _is_path_redirect(candidate)
+                    and (candidate.parent == root or not (  # a category: a real folder that is no skill itself
+                        _is_path_redirect(candidate.parent) or (candidate.parent / "SKILL.md").exists()
+                        or candidate.name in ALLOWED_SUBDIRS))
+                    and not _is_path_redirect(target) and not target.exists()
+                    and not is_excluded_skill_path(target) and candidate not in matches
+                    and not any(iter_skill_index_files(candidate, "SKILL.md"))  # live skills = category
+                    # Top level, described or with folders no skill has: a category, its skills all orphans.
+                    and not (candidate.parent == root and any(
+                        child.name == "DESCRIPTION.md" or child.is_dir() and child.name not in ALLOWED_SUBDIRS
+                        for child in candidate.iterdir()))):
+                matches.append(candidate)
+    if len(matches) > 1:
+        return None, f"Multiple orphan directories match '{name}'; use '<category>/<name>'."
+    return (matches[0], None) if matches else (None, None)
+
+
+def _orphan_to_restore(name: str, action: str, file_path: Optional[str]) -> Optional[dict[str, Any]]:
+    """``_find_skill``'s answer for the folder a SKILL.md ``write_file`` would restore, so the locks, the batch
+    copy and the ledger cover the files already in it."""
+    orphan = _find_orphan_skill_dir(name)[0] if action == "write_file" and file_path == "SKILL.md" else None
+    return {"path": orphan} if orphan else None
+
+
 def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     """Add or overwrite a supporting file within any skill directory."""
     if err := _validate_file_path(file_path):
@@ -738,6 +791,14 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     if err := _validate_content_size(file_content, label=file_path):
         return _err(err)
     skill_dir, guard = _locate_for_write(name, "write_file", " Create it first with action='create'.")
+    if guard and file_path == "SKILL.md":
+        orphan, orphan_error = _find_orphan_skill_dir(name)
+        if orphan_error:
+            return _err(orphan_error)
+        if orphan is not None:
+            if err := _validate_frontmatter(file_content):
+                return _err(err)
+            skill_dir, guard = orphan, None
     if guard:
         return guard
     target, err = _resolve_supporting_file(skill_dir, file_path)
@@ -763,8 +824,10 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
     if err:
         return err
     if not target.exists():  # list what IS there so the model can pick the right path
-        available = [str(f.relative_to(skill_dir)) for subdir in ALLOWED_SUBDIRS
-                     if (skill_dir / subdir).exists() for f in (skill_dir / subdir).rglob("*") if f.is_file()]
+        available = [  # only what is inside the skill: a subdir linked elsewhere holds another place's names
+            str(f.relative_to(skill_dir)) for subdir in ALLOWED_SUBDIRS
+            if (skill_dir / subdir).exists() and not validate_within_dir(skill_dir / subdir, skill_dir)
+            for f in (skill_dir / subdir).rglob("*") if f.is_file() and not validate_within_dir(f, skill_dir)]
         return _err(f"File '{file_path}' not found in skill '{name}'.", available_files=available or None)
     if read_guard := _background_review_read_before_write_guard(name, target, "remove_file", file_path):
         return read_guard
@@ -787,18 +850,23 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
 
 def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
-    ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
-    write_approval cannot be imported."""
+    ``build_staging(wa) -> (payload, gist)`` runs only when staging. Refuses the write if
+    write_approval cannot be imported: whether the user asked to approve skill writes is
+    unknown then."""
     try:
         from approval import write_approval as wa
     except Exception:
-        return None  # fail open
+        logger.error("approval.write_approval could not be loaded; refusing the skill write", exc_info=True)
+        return tool_error("Skill write refused: the write-approval module could not be loaded, so Hermes cannot tell "
+                          "whether this write needs approval. Nothing was saved.", success=False)
     decision = wa.evaluate_gate(wa.SKILLS)
     if decision.allow:
         return None
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
+    if refusal := pin_staged_targets(payload):
+        return json.dumps(refusal, ensure_ascii=False)
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
@@ -831,12 +899,23 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
 def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
     """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
     background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
-    guards, follows it, since the approving user has not skill_view'd the target."""
+    guards, follows it, since the approving user has not skill_view'd the target. Refused when a file
+    it would replace was edited after it was staged: approving would discard that newer edit."""
     from tools.skill_provenance import BACKGROUND_REVIEW
     token = _skill_gate_bypass.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
     try:
-        return _skill_manage_from(payload)
+        with _skill_mutation_locks(sorted({pin["name"] for pin in payload.get("replaces") or ()})):
+            if changed := changed_since_staged(payload):
+                return tool_error(
+                    f"Not applied: {', '.join(changed)} changed after this write was proposed, and approving it "
+                    "would discard the newer edit. It stays pending: reject it, or ask for the change again.",
+                    success=False)
+            follow = later_writes_follow(payload)
+            result = _skill_manage_from(payload)
+            if json.loads(result).get("success"):
+                follow()
+            return result
     finally:
         _replaying_background_write.reset(bg_token)
         _skill_gate_bypass.reset(token)
@@ -870,6 +949,11 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
     that publishes the edit: ledger row and curator telemetry (``on_skill_lifecycle`` for plugins).
     ``folder`` is where the write landed: the edit may have changed what ``name`` resolves to."""
     after = None
+    edited = name
+    if len(Path(name).parts) > 1 and folder:
+        # Views and the curator know the skill by its display name. Credited to ``category/name``, an edit
+        # never reached that record, and a skill reviews keep improving aged out as unused.
+        edited = skill_usage.read_skill_name(Path(folder) / "SKILL.md", fallback=Path(name).name)
     with suppress(Exception):
         after = skill_ledger.capture_before(None if action == "delete" else folder)
     with suppress(Exception):
@@ -878,11 +962,11 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
         clear_skills_system_prompt_cache(clear_snapshot=True)
     return lambda: _publish_success(
         action, name, result, file_path=file_path, absorbed_into=absorbed_into, task_id=task_id,
-        session_id=session_id, before=ledger_before, after=after)
+        session_id=session_id, before=ledger_before, after=after, edited=edited)
 
 
 def _publish_success(action, name, result, *, file_path, absorbed_into, task_id, session_id,
-                     before, after) -> None:
+                     before, after, edited) -> None:
     with suppress(Exception):
         # delete: consolidation vs prune, and whether the recoverable archive handled it
         _evidence = ({"absorbed_into": absorbed_into, "archived": bool(result.get("_archived"))}
@@ -912,7 +996,7 @@ def _publish_success(action, name, result, *, file_path, absorbed_into, task_id,
             skill_usage.record_created(name, agent_created=skill_provenance.is_background_review(),
                                        task_id=task_id, session_id=session_id)
         elif action in {"patch", "edit", "write_file", "remove_file"}:
-            skill_usage.bump_patch(name, action=action, task_id=task_id, session_id=session_id)
+            skill_usage.bump_patch(edited, action=action, task_id=task_id, session_id=session_id)
         elif action == "delete" and not result.get("_archived"):
             skill_usage.forget(name)
 
@@ -956,7 +1040,7 @@ def skill_manage(
         # mutation — any actor — lands in the append-only JSONL ledger with before/after blobs.
         _pre = _ledger_before = None
         with suppress(Exception):
-            _pre = _find_skill(name)
+            _pre = _find_skill(name) or _orphan_to_restore(name, action, file_path)
             _ledger_before = skill_ledger.capture_before(
                 _pre["path"] if _pre else None, complete_package=(action == "delete"), skill=name)
         if _folders is not None and _pre and Path(_pre["path"]).resolve() not in _folders:

@@ -357,6 +357,9 @@ export const zhHantSettings = {
       hideThreadTimelineDesc: '隱藏每個對話右側邊緣的導覽列。',
       reasoningCollapsedTitle: '預設摺疊推理過程',
       reasoningCollapsedDesc: '保留串流推理內容，但在您開啟前維持摺疊。',
+      turnWorkFoldTitle: '將結束的回合摺疊為一行',
+      turnWorkFoldDesc:
+        '回合結束後，把它的工具呼叫行與其中的說明摺疊成一行「已工作」。關閉後，工作記錄會保留在對話中。',
       uiScaleTitle: '介面縮放',
       uiScaleDesc: (percent: number) =>
         `縮放整個應用程式的文字與介面。也可使用 Cmd/Ctrl 加 +、- 或 0 調整。目前：${percent}%`,
@@ -749,7 +752,9 @@ export const zhHantSettings = {
       },
       memory: {
         memoryEnabled: '儲存有助於未來工作階段的持久記憶。',
-        userProfileEnabled: '維護一份精簡的使用者偏好設定檔。'
+        userProfileEnabled: '維護一份精簡的使用者偏好設定檔。',
+        memoryCharLimit: 'Hermes 對其工作和你的環境所做的筆記。以字元計算。',
+        userCharLimit: 'Hermes 對你的了解。以字元計算。'
       },
       context: {
         engine: '長對話接近上下文上限時的管理策略。'
@@ -890,7 +895,7 @@ export const zhHantSettings = {
       deleteFailed: '刪除失敗',
       title: '自訂端點',
       deleteEndpoint: '刪除端點',
-      emptyDescription: '在下方新增 OpenAI 相容端點。',
+      emptyDescription: '每個智慧體都有自己的自訂端點。在下方新增 OpenAI 相容端點。',
       emptyTitle: '尚無自訂端點',
       namePlaceholder: '我的代理',
       contextPlaceholder: '自動'
@@ -1141,7 +1146,8 @@ export const zhHantSettings = {
         '遠端主機上未安裝 Hermes。請在遠端安裝（curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh）或設定 Hermes 路徑。',
       sshErrPlatform: '不支援的遠端平台。Hermes Desktop 的 SSH 模式支援 Linux、macOS 和 Windows 遠端主機。',
       sshRetryPaused: (seconds: number) => `重試已暫停，請在 ${seconds} 秒後再試。`,
-      sshErrTimeout: 'SSH 連線逾時。主機可能無法存取或處於睡眠狀態。',
+      sshErrTimeout:
+        'SSH 連線逾時。主機可能無法存取或處於睡眠狀態。如果使用 SSH 金鑰需要核准，請檢查是否有待處理的授權要求。',
       sshErrUpdateRequired: '使用 Desktop SSH 連線前，請更新遠端主機上的 Hermes。',
       sshErrInteractiveAuth:
         'Tailscale SSH 需要互動式瀏覽器驗證。請在終端機執行 `ssh <host> true` 完成驗證後重試——Hermes 以非互動方式執行 SSH。',
@@ -1370,6 +1376,10 @@ export const zhHantSettings = {
       installing: '正在安裝執行環境…',
       installFailed: '執行環境安裝失敗',
       hardwareTitle: '本機配置',
+      hardwareTitleOn: machine => `${machine} 的硬體配置`,
+      installDetailOn: machine => `將 llama.cpp 推理引擎（數百 MB）下載到 ${machine}。下載的模型完全在 ${machine} 上執行，無需帳號。`,
+      quickstartDetailOn: (model, size, machine) => `一鍵在 ${machine} 上完成所有設定：本機引擎、${model}（需下載 ${size}），並設為新工作階段的預設模型。`,
+      quickstartDetailReadyOn: (model, machine) => `一鍵將 ${model} 設為新工作階段的預設模型。所有內容都在 ${machine} 上執行。`,
       hardwareLoading: '正在檢測硬體…',
       vram: label => `${label} 顯示記憶體`,
       ram: label => `${label} 記憶體`,
@@ -1722,6 +1732,9 @@ export const zhHantSettings = {
       connectAnother: '連結其他提供方',
       otherProviders: '其他提供方',
       removeConfirm: provider => `移除 ${provider}？`,
+      openDefaultProfile: '開啟預設設定檔的帳號',
+      removeInherited: (provider, command) =>
+        `${provider} 的登入保存在預設設定檔中，請在那裡中斷連線。執行 \`${command}\` 可為本設定檔單獨登入。`,
       removeKeyManaged: provider => `${provider} 由 API 金鑰設定。請從 API Keys 中移除。`,
       removedTitle: '帳號已移除',
       removedMessage: provider => `${provider} 已移除。`,

@@ -79,7 +79,12 @@ class CLITuiRuntimeMixin:
             self._drain_process_notifications("cli-idle")  # adopts the admission on its message.start
         item = hold.take_gateway_turn(self._pending_input)
         if item is not None:
-            return hold, item
+            from hermes_cli.cli_loops_mixin import AutomaticPrompt
+            if isinstance(hold.item, AutomaticPrompt):
+                return hold, item
+            # Back in line while that turn runs: what the user queues meanwhile must land behind it.
+            self._mutate_pending_input(lambda items: [hold.item, *items])  # ty: ignore[missing-attribute]
+            return None, item
         if hold.done():
             return None, hold.item
         time.sleep(0.05)
@@ -116,6 +121,8 @@ class CLITuiRuntimeMixin:
         from cli import _DIM, _PASTE_REF_RE, _RST, _cprint, _detect_file_drop, _looks_like_slash_command, _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         from agent.completion_notices.rendering import TimelineNotification
         from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
+        from hermes_cli.gateway_queue import join_queued_prompts
+        user_input = join_queued_prompts(self, user_input)
         original = user_input[0] if isinstance(user_input, tuple) else user_input
         original = getattr(original, "text", original)
         automatic = original if isinstance(original, AutomaticPrompt) else None
@@ -124,6 +131,8 @@ class CLITuiRuntimeMixin:
         user_input, is_voice_input, is_seeded_query = self._tui_unwrap_input(user_input)
         if not user_input:
             return
+        literal = isinstance(original, SubmittedPrompt) and original.literal
+        is_seeded_query = is_seeded_query or literal
         notification_preview = user_input if isinstance(user_input, TimelineNotification) else None
         self._status_bar_suppressed_after_resize = False  # input ends post-resize suppression
 
@@ -173,13 +182,25 @@ class CLITuiRuntimeMixin:
                     return
                 if _looks_like_slash_command(user_input):
                     from hermes_cli.cli_loops_mixin import queued_text
-                    user_input = self._tui_run_slash_input(queued_text(user_input, original))
-                    automatic = AutomaticPrompt(user_input or "")  # generated command seed
-                    if user_input is None:
+                    # A turn-queuing command (/goal, /plan, a skill) takes the composer images via
+                    # queue_slash_turn; a returned seed carries what is left; otherwise they go back
+                    # on the composer instead of vanishing with the command.
+                    self._slash_submit_images, seed = list(submit_images), None
+                    try:
+                        seed = self._tui_run_slash_input(queued_text(user_input, original))
+                    finally:  # a command that raises gives them back too
+                        submit_images, self._slash_submit_images = list(self._slash_submit_images or ()), None
+                        if seed is None and submit_images:
+                            self._attached_images[:0] = submit_images  # ty: ignore[missing-attribute]
+                            self._app.invalidate()  # ty: ignore[missing-attribute]
+                    if seed is None:
                         return
+                    user_input, automatic = seed, AutomaticPrompt(seed)  # generated command seed
 
         if isinstance(user_input, str) and _PASTE_REF_RE.search(user_input):
             user_input = self._expand_paste_references(user_input)
+        if literal:  # chat() may put it back in line: it must come back as text
+            user_input = SubmittedPrompt(user_input, submitted_at=original.submitted_at, literal=True)
         _cprint("")
         self._print_user_message_preview(notification_preview or user_input)
 
@@ -266,6 +287,9 @@ class CLITuiRuntimeMixin:
 
         # Continuous voice: restart recording off-thread (beep + recorder start would block process_loop).
         if self._voice_mode and self._voice_continuous and not self._voice_recording:
+            # /voice off also wakes the wait below: it must not reopen the microphone.
+            call = self._voice_call()  # ty: ignore[missing-attribute]
+
             def _restart_recording():
                 try:
                     if self._voice_tts:
@@ -274,7 +298,9 @@ class CLITuiRuntimeMixin:
                     # A barge-in capture already owns the mic and submits the interruption itself.
                     if self._voice_barge_capture.is_set():
                         return
-                    self._voice_start_recording()
+                    if not self._voice_continuous:  # ty: ignore[missing-attribute]
+                        return
+                    self._voice_start_recording(call)
                     self._app.invalidate()
                 except Exception as e:
                     _cprint(f"{_DIM}{t('cli.voice.autorestart_failed', error=e)}{_RST}")
@@ -576,6 +602,9 @@ class CLITuiRuntimeMixin:
         """Teardown after the app exits: interrupt agent, stop voice/pet, persist + close session, cleanup, exit summary."""
         from cli import _DIM, _RST, _cprint, _invoke_interrupted_session_end, _run_cleanup, set_approval_callback, set_secret_capture_callback, set_sudo_password_callback
         user_exit, self._should_exit = self._should_exit, True
+        with suppress(Exception):
+            from hermes_cli.gateway_queue import hand_over_waiting_prompts
+            hand_over_waiting_prompts(self)
         # First, before anything that can hang or be cut short by the exit watchdog: a pane back at its
         # shell must not keep listing Hermes as an agent (OSC 7501 idle/done outlive the process).
         self._clear_program_status()

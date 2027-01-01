@@ -47,6 +47,15 @@ _RESET_REASONS = frozenset({'new_session'})
 # Ends nobody asked for (#143547 LC-35/LC-37): the last viewer vanished without closing (a killed
 # terminal, a dropped socket), or the previous gateway stopped under it. Both stay resumable.
 ORPHAN_REASONS = frozenset({'ws_orphan_reap', 'startup_orphan_reap'})
+
+
+def ended_without_a_close(end_reason) -> bool:
+    """Whether an end stamp came from nobody at all (a vanished viewer, a dead gateway under it) rather
+    than a close someone asked for. Such a conversation stays resumable, so a parked automation may still
+    wake it; a deliberate reset or close keeps it closed."""
+    return end_reason in ORPHAN_REASONS
+
+
 # The legacy startup sweep's session TTL (tui_gateway ``_SESSION_TTL_S``): see arm_startup_orphan_closes.
 STARTUP_IDLE_S = 6 * 3600.0
 
@@ -292,6 +301,14 @@ def startup_orphan_delays(authority, session_ids):
     grace = orphan_close_grace(authority, startup=True)
     return {sid: max(grace, STARTUP_IDLE_S - _idle_s(authority, sid))
             for sid in session_ids if grace and orphan_candidate(authority, sid)}
+
+
+def viewer_joined(authority, live, session_id):
+    """A viewer was added to *live*: no pending close stands, and a waiting producer (``on_viewer``) starts."""
+    authority.pending_closes.pop(session_id, None)
+    cancel_orphan_close(authority, session_id)
+    if live.on_viewer is not None:
+        live.on_viewer()
 
 
 def cancel_orphan_close(authority, session_id):

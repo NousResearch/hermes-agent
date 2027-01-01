@@ -10,12 +10,12 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from difflib import unified_diff
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
 from utils import safe_json_loads
+from utils.line_diff import unified_diff
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
 from tools.results import (
@@ -765,7 +765,7 @@ def _diff_from_snapshot(snapshot: LocalEditSnapshot | None) -> str | None:
         display_path = _display_diff_path(path)
         diff = "".join(unified_diff(
             (before or "").splitlines(keepends=True), (after or "").splitlines(keepends=True),
-            fromfile=f"a/{display_path}", tofile=f"b/{display_path}",
+            f"a/{display_path}", f"b/{display_path}",
         ))
         if diff:
             chunks.append(diff if diff.endswith("\n") else diff + "\n")

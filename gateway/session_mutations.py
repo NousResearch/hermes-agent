@@ -6,6 +6,7 @@ branch/compress/model still require their own prepared runtime publication.
 """
 import asyncio
 import logging
+import time
 from contextlib import nullcontext
 from functools import partial
 
@@ -400,6 +401,7 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
         return {'snapshot': {'receipt': snapshot.receipt, 'target': snapshot.target,
                              'target_revision': snapshot.target_revision}}
 
+    started = time.monotonic()
     prepared = None
     if operation == 'branch':
         from gateway.session_local_mcp import prepare_branch_editor
@@ -416,6 +418,12 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             prepare = prepare or {'model': prepare_model, 'compress': prepare_compress, **PREPARE,
                        'editor_mcp': partial(prepare_editor_mcp, servers=editor_servers, found=editor_found)}[operation]
             prepared = await prepare(authority, live, params['payload'], prepared)
+            if operation == 'model' and prepared.get('status') == 'noop' and live is not None and live.local_pick:
+                # ``/model reset`` onto the model the chat still runs: the user's choice replaces the local pick.
+                stored = await store.aio.runtime.deferred_pick(ref.session_id)
+                if stored is not None:
+                    await store.aio.runtime.forget_deferred_pick(ref.session_id, stored=stored.stored)
+                live.local_pick = None
             if prepared.get('status') in {'preview', 'noop', 'confirmation_required'}:
                 # ``--preview`` and a compress that removes nothing are read-only reports, and a
                 # guarded model target awaits the user's confirmation: no receipt, no publication,
@@ -455,6 +463,12 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 with protect_branch_secrets(authority, ref.session_id) if operation == 'branch' else nullcontext():
                     outcome = await asyncio.to_thread(commit)
                 result, applied = outcome.result, not outcome.replayed
+                if applied and operation == 'compress':
+                    # The summary call logs nothing while it runs: mark the commit so a long /compress
+                    # reads as finished in agent.log, not hung (#161602). Exact retries replay silently.
+                    logger.info('context compression done: session=%s target=%s revision=%s messages=%d in %.1fs',
+                                ref.session_id, result.get('target_session_id'), result.get('revision'),
+                                len((prepared or {}).get('messages') or ()), time.monotonic() - started)
             finally:
                 if operation == 'compress':
                     # Before the projection's boundary eviction ends the resident agent's engine
@@ -545,6 +559,8 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
 
 def _project_committed(authority, ref, operation, result):
     """Publish a committed receipt's runtime projections (safe to repeat on exact retry)."""
+    if operation == 'model' and ref.session_id in authority.sessions:
+        authority.sessions[ref.session_id].local_pick = None  # this commit replaced (or is) the waiting pick
     if operation in _POLICY:
         from gateway.session_local import publish_local_policy
         # The edit policy is read per edit, never by the built agent: it keeps its agent (and prompt cache).

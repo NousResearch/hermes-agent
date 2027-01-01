@@ -1,12 +1,8 @@
-"""Listing context engines and cron schedulers runs a user plugin's code only when the operator turned
-it on: it is the one ``context.engine`` / ``cron.provider`` selects, or ``plugins.enabled`` names it,
+"""Listing context engines, cron schedulers and memory providers runs a user plugin's code only when the operator turned
+it on: it is the one ``context.engine`` / ``cron.provider`` / ``memory.provider`` selects, or ``plugins.enabled`` names it,
 and ``plugins.disabled`` does not. Any other installed plugin still shows up (name and manifest
 description, not available) and stays inert until chosen. Selecting a provider that
 ``plugins.disabled`` lists keeps it off, the way the memory loader already does.
-
-Memory providers stay listable and probed whether or not they are enabled (the dashboard readiness
-check needs their real availability), except one that ``plugins.disabled`` turns off: the memory
-listings show it from its manifest without running it.
 
 Each plugin writes a marker line when its ``__init__.py`` runs, so "inert" is observed directly."""
 
@@ -140,7 +136,7 @@ def _row(kind: str, name: str):
 # ── Listing a plugin that is not turned on leaves it inert ────────────────────
 
 
-@pytest.mark.parametrize("kind", ["context", "cron"])
+@pytest.mark.parametrize("kind", ["context", "cron", "memory"])
 def test_a_plugin_neither_enabled_nor_selected_is_listed_without_running(home, kind):
     name = home.plugin(kind)
     home.config()
@@ -353,12 +349,3 @@ def test_memory_status_reports_a_disabled_provider_without_running_it(home, caps
     assert home.ran() == []
     assert "Plugin:    turned off ✗" in out
     assert f"Memory provider '{name}' is turned off: plugins.disabled lists it" in out
-
-
-def test_a_memory_provider_that_is_not_turned_on_is_still_probed_for_listing(home):
-    """Not enabled and not selected, but not disabled either: listed with its real availability."""
-    name = home.plugin("memory")
-    home.config()
-
-    assert _row("memory", name) == (name, "demo memory plugin", True)
-    assert home.ran() != []

@@ -3,7 +3,8 @@
 // existing protocol; wire negotiation never changes the transport's auth credentials.
 // Unsupported explicit semantics fail before network admission.
 
-import { randomUuid } from '@hermes/shared'
+import { randomUuid, type ServerRequest } from '@hermes/shared'
+import { isOptionWord, typedModelWords } from '@hermes/shared/slash-input'
 
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
 
@@ -61,6 +62,27 @@ export const canonicalOwnerProfile = (value: object): string | undefined => cano
 
 export const recordCanonicalOwner = (value: object, profile: string): void => { canonicalOwners.set(value, profile) }
 
+/** Stamp a `plugin.request` with the agent whose copy of the chat asks. The gateway names none and asks only
+ *  sockets attached to the chat: attached to one agent's copy, it is that one. Attached to several with the
+ *  same id nobody can tell, and the socket's own tag stays. */
+export function ownPluginRequest(
+  request: ServerRequest,
+  attachedAs: (sessionId: string) => Set<string>,
+  displayNames: ReadonlyMap<string, string>
+): ServerRequest {
+  const sessionId = request.method === 'plugin.request' ? request.params.session_id : undefined
+
+  if (typeof sessionId === 'string') {
+    const [profile, another] = attachedAs(sessionId)
+
+    if (profile && !another) {
+      recordCanonicalOwner(request, displayNames.get(canonicalSessionKey(sessionId, profile)) ?? profile)
+    }
+  }
+
+  return request
+}
+
 // Mirrors hermes_cli/gateway_mutations.slash_mutation: the typed directives
 // that are canonical mutations, not gateway-executed slash commands. `--provider`
 // (and `--session`) map onto the model mutation like the picker's value; other
@@ -71,16 +93,9 @@ export function slashMutation(command: string): { operation: string; payload: Re
   const arg = rest.join(' ').trim()
 
   if (name === 'model') {
-    // The server parses flags in any order, and `--session` is a no-op on the always
-    // session-scoped mutation; one that is `--provider`'s value stays for the parser to refuse.
-    const [model, ...flags] = rest.filter((token, i) => token !== '--session' || rest[i - 1] === '--provider')
+    const payload = typedModel(rest.join(' '))
 
-    if (!model || model.startsWith('-')) { return null }
-
-    if (!flags.length) { return { operation: 'model', payload: { model } } }
-    const pick = pickerModelMutation([model, ...flags].join(' '))
-
-    return pick ? { operation: 'model', payload: pick } : null
+    return payload ? { operation: 'model', payload } : null
   }
 
   const field = ({ branch: 'title', compress: 'focus' } as Record<string, string>)[name]
@@ -90,20 +105,31 @@ export function slashMutation(command: string): { operation: string; payload: Re
   return { operation: name, payload: arg ? { [field]: arg } : {} }
 }
 
+// `<model> [--provider <id>]`, where the id may contain spaces (`kimi-k3/Trae CN`). `--session` is a no-op
+// on the always session-scoped mutation; one that is `--provider`'s value stays for the parser to refuse.
+// Any other option refuses the command, so it can never end up inside the model id.
+function typedModel(arg: string): { model: string; provider?: string } | null {
+  const words = typedModelWords(arg).filter((word, i, all) => word !== '--session' || all[i - 1] === '--provider')
+  const optionAt = words.findIndex(isOptionWord)
+  const model = words.slice(0, optionAt < 0 ? undefined : optionAt).join(' ')
+
+  if (!model) { return null }
+
+  if (optionAt < 0) { return { model } }
+  const [option, provider, ...extra] = words.slice(optionAt)
+
+  return option === '--provider' && provider && !isOptionWord(provider) && !extra.length ? { model, provider } : null
+}
+
 // The composer picker's `config.set key=model` value: `<model> --provider <id> [--session]`. The
 // canonical model mutation is always session-scoped policy (the authority never rewrites
-// config.yaml from it), so `--session` carries no extra meaning; any other flag has no canonical
-// field and stays on config.set for the authority to refuse explicitly.
+// config.yaml from it), so `--session` carries no extra meaning; any other ending has no canonical
+// field and stays on config.set for the authority to refuse explicitly. The id is a listed one,
+// not something typed: it is sent exactly as it is.
 export function pickerModelMutation(value: unknown): { model: string; provider: string } | null {
-  const [model, ...flags] = String(value ?? '').trim().split(/\s+/)
-  const sessionOnly = flags.at(-1) === '--session'
-  const rest = sessionOnly ? flags.slice(0, -1) : flags
+  const pick = /^(.+) --provider ([^\s-]\S*)(?: --session)?$/s.exec(String(value ?? '').trim())
 
-  if (!model || model.startsWith('-') || rest.length !== 2 || rest[0] !== '--provider' || !rest[1] || rest[1].startsWith('-')) {
-    return null
-  }
-
-  return { model, provider: rest[1] }
+  return pick ? { model: pick[1], provider: pick[2] } : null
 }
 
 function mutationSummary(operation: string, value: Record<string, unknown>): string {
@@ -185,9 +211,24 @@ export function splitRewindSubmit(params: Record<string, unknown>): { rewind: Re
   return { rewind: null, submit }
 }
 
+// A scheduled run's first message shows only the job's own prompt. Resent or edited, it goes back inside everything
+// the run was given (session_rules/typed_ask.py::job_prompt_replay does the same for the legacy submit).
+export function withJobFrame(submit: Record<string, unknown>, receipt: unknown): Record<string, unknown> {
+  const target = (receipt as { target_message?: { content?: unknown; display_metadata?: { job_prompt?: unknown } | null } } | null)
+    ?.target_message
+
+  const [content, prompt] = [target?.content, target?.display_metadata?.job_prompt]
+
+  if (typeof content !== 'string' || typeof prompt !== 'string' || !prompt || typeof submit.text !== 'string') { return submit }
+  const at = content.lastIndexOf(prompt)
+
+  return at < 0 ? submit : { ...submit, text: content.slice(0, at) + submit.text + content.slice(at + prompt.length) }
+}
+
 // The manage_connections card's calls the owner serves for a session-owned operation (gateway/session_connections.py); any other session-owned connector call stays refused.
 const OWNER_CONNECTION_VERBS = new Set([
   'connection.respond',
+  'connection.sign_in',
   'connectors.operation.status',
   'connectors.operation.wake',
   'connectors.connect'
@@ -293,6 +334,13 @@ function refusalData(error: unknown): { reason?: unknown; revision?: unknown; ex
   }
 }
 
+/** The owner refused an edit's fences, not its value: another edit of the chat landed first. */
+export function isFenceRefusal(error: unknown): boolean {
+  const { reason } = refusalData(error)
+
+  return reason === 'revision_conflict' || reason === 'stale_generation'
+}
+
 // Desktop methods that become `session.mutate` once prepareMutation chose an operation.
 const POLICY_EDIT_METHODS = new Set(['slash.exec', 'config.set', 'session.workspace.move', 'session.cwd.set'])
 const BRANCH_METHODS = new Set(['session.branch', 'session.branch_stored', 'session.branch_whole'])
@@ -306,6 +354,9 @@ export class CanonicalDesktopProtocol {
   private creates = new Map<string, string>()
   private revisions = new Map<string, number>()
   private mutations = new Map<string, Record<string, unknown>>()
+  // [owner, operation] → request id of the newest model / reasoning edit. Not `mutations`: the answer to an
+  // earlier edit retires that record while the newer request is still on its way.
+  private newestEdits = new Map<string, unknown>()
   private generations = new Map<string, number>()
   private prompts = new Map<string, Record<string, unknown>>()
   // admission_id → generation of a turn the authority recovered as `unknown`
@@ -364,23 +415,22 @@ export class CanonicalDesktopProtocol {
   // generation the request fenced and our cache still holds it, so no `/reset` or `/compress` re-pointed the
   // transcript and the copied prefix still exists; a refused fence naming another generation (or none at all)
   // means it may not.
-  // Only while it is still the session's current retained request: a newer pick retired it, and re-preparing
-  // it would undo that pick.
+  // Only while no newer edit of the same kind was made: re-preparing an older one would undo that pick.
   retryableFence(params: Record<string, unknown>, error: unknown): boolean {
     const { reason, revision, execution_generation } = refusalData(error)
-    const current = [...this.mutations.values()].some(mutation => mutation.request_id === params.request_id)
+    const owner = canonicalSessionKey(params.session_id, params.profile)
 
-    if (!current || typeof revision !== 'number') { return false }
+    if (typeof revision !== 'number') { return false }
 
     if (params.operation === 'branch') {
-      const owner = canonicalSessionKey(params.session_id, params.profile)
+      const current = [...this.mutations.values()].some(mutation => mutation.request_id === params.request_id)
 
-      return reason === 'revision_conflict' && typeof execution_generation === 'number'
+      return current && reason === 'revision_conflict' && typeof execution_generation === 'number'
         && execution_generation === params.expected_generation && this.generations.get(owner) === execution_generation
     }
 
-    return ['model', 'reasoning'].includes(params.operation as string)
-      && (reason === 'revision_conflict' || reason === 'stale_generation')
+    return isFenceRefusal(error)
+      && this.newestEdits.get(JSON.stringify([owner, params.operation])) === params.request_id
   }
 
   // An edit of the chat `session_id` names that travels as `session.mutate` at its cached fences.
@@ -431,6 +481,10 @@ export class CanonicalDesktopProtocol {
       ...(withGeneration ? { expected_generation: generation } : {}), operation, payload }
 
     this.mutations.set(key, mutation)
+
+    if (operation === 'model' || operation === 'reasoning') {
+      this.newestEdits.set(JSON.stringify([owner, operation]), mutation.request_id)
+    }
 
     return mutation
   }

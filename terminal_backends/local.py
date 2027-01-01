@@ -48,7 +48,7 @@ from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
-    _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
+    _DROP_CONFIRMATION_ALIASES, _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
 from terminal_backends.remote_common import COMMAND_ENV_VAR, bash_argv, bash_env_argv
 from hermes_cli._startup_fast import project_root_str
@@ -311,7 +311,7 @@ def _inject_session_context_env(env: dict) -> None:
     Tier 2), so a value never puts back a credential the scrub removed; ``None`` unsets a name."""
     try:
         from gateway.session_context import (
-            _UNSET, _VAR_MAP, _bound_session_value, session_context_engaged)
+            _UNSET, _VAR_MAP, _bound_session_value, desktop_answers_turn, session_context_engaged)
     except Exception:
         return
     _engaged = session_context_engaged()
@@ -321,6 +321,13 @@ def _inject_session_context_env(env: dict) -> None:
             env[var_name] = "" if value is None else str(value)
         elif _engaged:
             env.pop(var_name, None)
+    # Where THIS turn's reply is read (never the session's own fact), so ``hermes config set`` can offer the
+    # switch the app draws. Dropped otherwise: a nested Hermes must not inherit its launcher's answer, and
+    # a subagent's words go to its parent, not to the app.
+    from agent.delegation_context import is_delegated_child_context  # health: allow PLC0415 -- same lazy seam as session_context above
+    env.pop("HERMES_SESSION_REPLY_SURFACE", None)
+    if desktop_answers_turn() and not is_delegated_child_context():
+        env["HERMES_SESSION_REPLY_SURFACE"] = "desktop"
     from hermes_cli.plugins_session_env import resolve_session_env
     if plugin_env := resolve_session_env(env.get("HERMES_SESSION_ID", "")):
         for name, value in _scrub_credentials(plugin_env, inherit_credentials=False).items():
@@ -1123,6 +1130,16 @@ def _append_dropped_path_entries(cmd_string: str, parent_path: str) -> str:
                'case ":$PATH:" in *":$__hermes_p:"*) ;; *) PATH="${PATH:+$PATH:}$__hermes_p" ;; esac; '
                "done; unset __hermes_p; export PATH")
     return restore + "\n" + cmd_string
+
+
+def _prepare_background_command(cmd_string: str, parent_path: str, shell: str) -> str:
+    """The foreground's PATH and alias repairs for a background login *shell*, which has no snapshot.
+    bash parses line by line and execs the last command in place (the job keeps its own pid and name);
+    zsh parses the whole string first, so only ``eval`` makes it see the repaired aliases. ``eval`` keeps
+    a zsh parent that ignores SIGTERM, so a command naming none of the four keeps running in place."""
+    if os.path.basename(shell) not in ("bash", "bash.exe") and re.search(r"\b(rm|cp|mv|ln)\b", cmd_string):
+        cmd_string = f"eval {shlex.quote(cmd_string)}"
+    return f"{_DROP_CONFIRMATION_ALIASES}; " + (_append_dropped_path_entries("", parent_path) or "\n") + cmd_string
 
 
 # --- Process-group teardown (POSIX) ---

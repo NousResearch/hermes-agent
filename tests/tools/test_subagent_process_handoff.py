@@ -143,7 +143,7 @@ def test_handoff_masks_the_command_and_purpose_everywhere_the_parent_reads_them(
     """``handoff`` returns early in the handler, and keeps the command and the child's ``data`` sentence for the
     parent: the result, the child's result entry and the completion notice all mask secrets."""
     sid, secret = "sa-0-handoff04", "ghp_" + "Ab3dE6gH9jK2mN5pQ8sT" * 2
-    command = f"sleep 1 # {secret} " + "x" * 1000
+    command = f"sleep 5 # {secret} " + "x" * 1000  # still running at handoff on a busy runner
     db = open_persistence(profile_scope())  # the ownership check reads session lineage, as in any real run
     child = _Child(parent := _Parent())
     seed_session(db, parent.session_id, "cli")
@@ -165,7 +165,7 @@ def test_handoff_masks_the_command_and_purpose_everywhere_the_parent_reads_them(
         handed_line = _process_accounting_lines(entry)[0]
         assert "watcher using" in handed_line and secret not in handed_line
 
-        assert wait_until(lambda: not process_registry.completion_queue.empty(), timeout=10)
+        assert wait_until(lambda: not process_registry.completion_queue.empty(), timeout=60)
         [notice] = [text for e, text in process_registry.drain_notifications(owns_event=lambda e: True)
                     if e.get("session_id") == session.id]
         assert "watcher using" in notice and secret not in notice

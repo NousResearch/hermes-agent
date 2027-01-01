@@ -13,6 +13,7 @@ import shutil
 import sys
 
 from agent.i18n import t
+from agent.private_files import owner_only_opener
 from hermes_cli.stdio import tolerate_lost_stdout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
@@ -200,7 +201,8 @@ def _write_save(session_id, fmt, filename, render):
 
     try:
         content = render()
-        with open(path, "w", encoding="utf-8") as f:
+        # A path the user typed is an export they place themselves: it keeps their umask.
+        with open(path, "w", encoding="utf-8", opener=None if filename else owner_only_opener) as f:
             f.write(content)
         label = {"json": "JSON", "md": t("cli.session.format_markdown"), "html": "HTML"}[fmt]
         print(t("cli.session.save_ok", path=path, label=label))

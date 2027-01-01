@@ -19,7 +19,8 @@ export const defaultSaveName = (format: string, now = new Date()) =>
 
 /** Write a `session.export` payload on THIS machine (the client), never the gateway host: a named
  *  file resolves against `cwd` (the user's launch folder: the launcher starts Node inside the
- *  install), else `<HERMES_HOME>/sessions/saved/<the owner's filename>`. Returns the path written. */
+ *  install), else `<HERMES_HOME>/sessions/saved/<the owner's filename>`, readable only by this account
+ *  unless the launcher says the install shares its files (`agent/private_files.py`). Returns the path written. */
 export function writeSessionExport(payload: SessionExportPayload, filename?: string, cwd = process.cwd()): string {
   const home = process.env.HERMES_HOME ?? join(homedir(), '.hermes')
 
@@ -30,7 +31,8 @@ export function writeSessionExport(payload: SessionExportPayload, filename?: str
     : join(home, 'sessions', 'saved', basename(payload.filename || defaultSaveName(payload.format)))
 
   mkdirUnderHome(dirname(path), home)
-  writeFileSync(path, payload.content, 'utf8')
+  const ownerOnly = !filename && process.env.HERMES_TUI_OWNER_ONLY_FILES === '1'
+  writeFileSync(path, payload.content, { encoding: 'utf8', mode: ownerOnly ? 0o600 : 0o666 })
 
   return path
 }

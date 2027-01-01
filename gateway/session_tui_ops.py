@@ -68,6 +68,7 @@ async def save_session(connection, ref, params):
     target = physical_target(authority, ref)
 
     def write():
+        from agent.private_files import write_private_text
         from hermes_cli.session_export import load_save_snapshot, render_session_for_save
         from gateway.session_persistence import authority_persistence
         from persistence.core.errors import ExportTooLarge
@@ -81,8 +82,7 @@ async def save_session(connection, ref, params):
         path = (_profile_home(authority) / 'sessions' / 'saved'
                 / f'hermes_conversation_{datetime.now():%Y%m%d_%H%M%S}.json')
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(render_session_for_save(data, 'json'), encoding='utf-8')
+            write_private_text(path, render_session_for_save(data, 'json'))
         except OSError as exc:
             raise AuthorityRefusal('storage_unavailable') from exc
         return {'file': str(path)}

@@ -7,6 +7,7 @@ import re
 from datetime import datetime
 from typing import Any, Dict, List
 
+from agent.private_files import owner_only_opener
 from agent.redact import redact_sensitive_text
 
 logger = logging.getLogger(__name__)
@@ -100,7 +101,7 @@ def save_trajectory(trajectory: list[dict[str, Any]], model: str, completed: boo
         # central redactor at this persistence boundary regardless of the display/config toggle.
         safe_entry = redact_trajectory_value(entry)
         line = json.dumps(safe_entry, ensure_ascii=False) + "\n"  # serialize before taking the lock
-        with open(filename, "a", encoding="utf-8") as f:
+        with open(filename, "a", encoding="utf-8", opener=owner_only_opener) as f:
             # Gateway sessions and batch workers append to the SAME default file; without an
             # exclusive lock around write+flush, entries larger than one write() interleave and the
             # JSONL stops parsing (#12684).

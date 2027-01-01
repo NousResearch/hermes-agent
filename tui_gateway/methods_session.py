@@ -2010,7 +2010,7 @@ def _(rid, params: dict, session: dict) -> dict:
     except Exception:
         logger.warning("session.save: stored-session read failed; saving the in-memory history", exc_info=True)
         data = None
-    path = Path(session.get("profile_home") or get_hermes_home()) / "sessions/saved" / f"hermes_conversation_{datetime.now():%Y%m%d_%H%M%S}.json"
+    path = (home := Path(session.get("profile_home") or get_hermes_home())) / "sessions/saved" / f"hermes_conversation_{datetime.now():%Y%m%d_%H%M%S}.json"
     if not data:  # No stored row: the in-memory history as an importable snapshot (CLI fallback shape).
         started = getattr(agent := session["agent"], "session_start", None)
         started = started.timestamp() if isinstance(started, datetime) else session.get("created_at")
@@ -2020,8 +2020,8 @@ def _(rid, params: dict, session: dict) -> dict:
                     "system_prompt": getattr(agent, "_cached_system_prompt", "") or "",
                     "messages": list(session.get("history", []))}
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(render_session_for_save(data, "json"), encoding="utf-8")
+        from agent.private_files import write_private_text
+        write_private_text(path, render_session_for_save(data, "json"), home)
     except Exception as e:
         return _err(rid, 5011, f"failed to save {path}: {e}")
     return _ok(rid, {"file": str(path)})

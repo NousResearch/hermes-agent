@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from hermes_constants import _container_or_chmod_skipped
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import transcript_rows
 from tests.gateway.test_session_busy_controls import owner, settled
@@ -24,6 +25,8 @@ def test_session_save_exports_the_stored_transcript_under_the_profile_home(tmp_p
                 assert 'result' in saved, saved
                 path = saved['result']['file']
                 assert path.startswith(str(home / 'sessions' / 'saved' / 'hermes_conversation_')), path
+                if not _container_or_chmod_skipped():
+                    assert Path(path).stat().st_mode & 0o777 == 0o600
                 data = json.loads(await asyncio.to_thread(Path(path).read_text, encoding='utf-8'))
                 contents = [m.get('content') for m in data['messages']]
                 assert 'SAVE_ME' in contents and 'CONTROL_ACK' in contents, data

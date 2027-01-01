@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.private_files import owner_only_opener
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger(__name__)
@@ -109,7 +110,7 @@ def save_moa_turn(
                 "streamed": aggregator_streamed, "output_location": output_location,
             },
         }
-        with path.open("a", encoding="utf-8") as f:
+        with open(path, "a", encoding="utf-8", opener=owner_only_opener) as f:
             f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
     except Exception as exc:  # pragma: no cover - tracing must never break a turn
         logger.debug("MoA trace write failed (session=%s): %s", session_id, exc)

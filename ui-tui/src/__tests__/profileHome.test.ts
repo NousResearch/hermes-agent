@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -110,3 +110,24 @@ it('/save refuses the deleted home but still writes a file the user named outsid
   expect(existsSync(home)).toBe(false)
   expect(readFileSync(writeSessionExport({ content: 'x', format: 'md' }, 'out/chat.md', root), 'utf8')).toBe('x')
 })
+
+it.skipIf(process.platform === 'win32')(
+  '/save writes the default file for this account only; a named file and a shared install keep the umask',
+  () => {
+    const mode = (path: string) => statSync(path).mode & 0o777
+    const payload = { content: 'x', filename: 'a.json', format: 'json' }
+    const umask = process.umask(0o022)
+
+    try {
+      vi.stubEnv('HERMES_HOME', join(root, 'home'))
+      vi.stubEnv('HERMES_TUI_OWNER_ONLY_FILES', '1')
+      expect(mode(writeSessionExport(payload))).toBe(0o600)
+      expect(mode(writeSessionExport(payload, 'mine.json', root))).toBe(0o644)
+
+      vi.stubEnv('HERMES_TUI_OWNER_ONLY_FILES', '0')
+      expect(mode(writeSessionExport({ ...payload, filename: 'b.json' }))).toBe(0o644)
+    } finally {
+      process.umask(umask)
+    }
+  }
+)

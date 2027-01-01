@@ -633,6 +633,53 @@ class TestProfileScopedChatPty:
         # Scoped chat must NOT attach to the dashboard's in-memory gateway.
         assert "HERMES_TUI_GATEWAY_URL" not in env
 
+    @pytest.mark.parametrize("marked, dotenv, service_env, owner_only", [
+        ("default", None, {}, "1"),
+        ("worker_beta", None, {}, "0"),
+        (None, None, {"HERMES_MANAGED": "nixos"}, "0"),
+        (None, ("default", "HERMES_SKIP_CHMOD", "1"), {}, "1"),
+        (None, ("default", "HERMES_CONTAINER", "1"), {}, "1"),
+        (None, ("default", "HERMES_MANAGED", "nixos"), {}, "1"),
+        (None, ("worker_beta", "HERMES_SKIP_CHMOD", "1"), {}, "0"),
+        (None, None, {"HERMES_SKIP_CHMOD": "1"}, "0"),
+        (None, ("default", "HERMES_SKIP_CHMOD", "1"), {"HERMES_SKIP_CHMOD": "1"}, "0"),
+        (None, ("default", "HERMES_MANAGED", "false"), {"HERMES_MANAGED": "nixos"}, "0"),
+    ])
+    def test_chat_argv_file_rule_follows_the_selected_profile(
+        self, isolated_profiles, monkeypatch, marked, dotenv, service_env, owner_only
+    ):
+        """The chat's own ``/save`` file lands in the selected profile's home, so that home's
+        manager and ``.env`` decide its mode, not the dashboard's. What the service set for the
+        whole install counts for both."""
+        from agent import private_files
+        from hermes_cli import env_loader
+
+        monkeypatch.setattr(env_loader, "_DOTENV_PUBLISHED", {})
+        monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", set())
+        for name in ("HERMES_MANAGED", "HERMES_CONTAINER", "HERMES_SKIP_CHMOD"):
+            monkeypatch.setenv(name, "")  # so that what a .env load writes below is undone
+            monkeypatch.delenv(name)
+        monkeypatch.setattr(private_files, "_detect_container", lambda: False)
+        for name, value in service_env.items():
+            monkeypatch.setenv(name, value)
+        if marked:
+            (isolated_profiles[marked] / ".managed").write_text("nixos", encoding="utf-8")
+        if dotenv:
+            owner, name, value = dotenv
+            (isolated_profiles[owner] / ".env").write_text(f"{name}={value}\n", encoding="utf-8")
+            if owner == "default":  # the dashboard's own .env is loaded into its process
+                env_loader._load_dotenv_with_fallback(isolated_profiles[owner] / ".env", override=True)
+        monkeypatch.setattr(
+            "hermes_cli.main_tui_launch._make_tui_argv",
+            lambda root, tui_dev=False: (["cat"], None),
+            raising=False,
+        )
+
+        _argv, _cwd, env = _web_server_chat._resolve_chat_argv(profile="worker_beta")
+
+        assert env["HERMES_HOME"] == str(isolated_profiles["worker_beta"])
+        assert env["HERMES_TUI_OWNER_ONLY_FILES"] == owner_only
+
     def test_chat_argv_bridges_selected_profile_terminal_config(
         self, isolated_profiles, monkeypatch
     ):

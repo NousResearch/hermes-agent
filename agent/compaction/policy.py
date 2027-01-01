@@ -211,6 +211,7 @@ _STATED = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
     r">\s*(\d{4,})\s*(?:max|limit|token)",  # "250000 tokens > 200000 maximum"
     r"(\d{4,})\s*(?:max(?:imum)?)\b",  # "200000 maximum"
     r"supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})",
+    r"max(?:imum)?\s+number\s+of\s+(?:input\s+)?tokens\s+allowed\s*\(\s*(\d{4,})\s*(?:tokens\s*)?\)",  # Gemini
     # llama.cpp "available|max context size (N tokens)", Kimi "the model's context length (N tokens)", LM Studio "context
     # length of only N tokens". A bare "context length (N tokens) exceeds ..." is the request's own size, not the window.
     r"(?:(?:available|max(?:imum)?|model['’]s)\s+context\s+(?:length|size|window)\s*\(|context\s+length\s+of\s+only)\s*(\d{4,})\b",

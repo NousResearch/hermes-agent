@@ -1545,6 +1545,27 @@ class TestParseContextLimitFromError:
         # Parsed limit not below current window → no recalibration.
         assert get_context_length_from_provider_error(msg, 32768) is None
 
+    @pytest.mark.parametrize("msg,expected", [
+        # Gemini overflow phrasing (#152938): the limit follows
+        # "maximum number of tokens allowed"; the larger input count must NOT win.
+        ("The input token count (135538) exceeds the maximum number of tokens allowed (131072).", 131072),
+        ("The input token count (35868) exceeds the maximum number of tokens allowed (32768).", 32768),
+        ("The input token count (2100000) exceeds the maximum number of tokens allowed (1048576).", 1048576),
+        ("Maximum number of tokens allowed (131072)", 131072),
+        ("exceeds the maximum number of tokens allowed ( 131072 )", 131072),
+        ("exceeds the maximum number of output tokens allowed (8192)", None),
+    ])
+    def test_gemini_maximum_number_of_tokens_allowed_variants(self, msg, expected):
+        """Gemini's overflow error names both the input count and the allowed limit (#152938)."""
+        assert parse_context_limit_from_error(msg) == expected
+
+    def test_gemini_maximum_number_of_tokens_allowed_recalibrates_window(self):
+        from agent.model_metadata import get_context_length_from_provider_error
+
+        msg = "The input token count (135538) exceeds the maximum number of tokens allowed (131072)."
+        assert get_context_length_from_provider_error(msg, 1_048_576) == 131072
+        assert get_context_length_from_provider_error(msg, 131072) is None
+
 
     def test_output_cap_message_is_not_a_context_limit(self):
         """An output-cap error must never be cached as the context window (salvage #106769):

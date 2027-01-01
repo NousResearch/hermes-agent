@@ -71,6 +71,17 @@ def test_routable_provider_prefix_still_splits(prefixed, provider, model):
     assert runtime_request["route"] == {"provider": provider, "model": model}
 
 
+@pytest.mark.parametrize("provider", ["copilot", "google"])
+def test_locked_provider_survives_missing_plugin(provider):
+    """A lock naming a provider whose plugin is gone keeps that provider explicit, so runtime
+    resolution refuses the missing plugin rather than the id falling through to the default."""
+    prefixed = f"{provider}::some-model"
+    runtime_request = _adapter()._session_runtime_request_from_body(
+        {"model": prefixed, "require_model_lock": True})
+    assert runtime_request["requested"] == {"provider": provider, "model": "some-model", "raw_model": prefixed}
+    assert runtime_request["route"] == {"provider": provider, "model": "some-model"}
+
+
 def test_registry_only_provider_prefix_splits_from_the_cached_catalog(_pinned_catalog):
     """``openai-api`` is a registry id with no provider profile: the provider chain answers for
     it, so the prefix still splits — from the cache, never by downloading the catalog."""

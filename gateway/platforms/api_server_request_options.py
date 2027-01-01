@@ -21,9 +21,13 @@ def _names_routable_provider(name: str) -> bool:
     ``connection::<id>``), so only a prefix Hermes can route to is split off; anything
     else must reach the provider verbatim (#181556)."""
     key = str(name or "").strip().lower()
+    from hermes_cli.left_core_migration import provider_left_core
     from providers import get_provider_profile
 
-    if get_provider_profile(key) is not None:
+    # A provider a left-core plugin supplies but no profile serves yet is still a provider: keeping
+    # it explicit lets runtime resolution refuse the missing plugin, instead of the whole id falling
+    # through to the default backend.
+    if get_provider_profile(key) is not None or provider_left_core(key):
         return True
     # Ids carrying no profile of their own (``openai-api``, ``xai-oauth``) and the configured
     # ``providers:`` / ``custom_providers:`` entries resolve through the full provider chain.

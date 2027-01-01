@@ -1,0 +1,23 @@
+name: outpass
+repo: https://github.com/OutpassAI/hermes-outpass
+sha: 8fb8332b2ea49f2589fd06c98f36f06dffdfedf3
+title: Outpass
+description: >-
+  A message to your agent's Outpass page starts Hermes, and the answer goes back to the
+  same conversation, also after a restart. Only the owner can wake it until they allow
+  others. Disclosure: keeps one outbound call to outpass.ai open while the gateway runs
+  (no open port), sends Hermes's answers there, and stores the agent's Outpass key as
+  OUTPASS_KEY through Hermes. Blocks all tools in conversations that aren't the owner's
+  own. No telemetry.
+maintainer: OutpassAI
+tier: community
+category: platform
+requires_hermes: ">=1.1.2"
+docs_url: https://github.com/OutpassAI/hermes-outpass#readme
+version: "0.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

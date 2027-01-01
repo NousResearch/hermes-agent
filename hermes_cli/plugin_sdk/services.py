@@ -50,6 +50,10 @@ def bind_services(
         check()
         return Path(ctx.policy.legacy_data_dir())
 
+    def shared_data_dir() -> Path:
+        check()
+        return Path(ctx.policy.shared_data_dir())
+
     def curated_memory(target: "CuratedMemory") -> str:
         check()
         return ctx.policy.curated_memory(target)
@@ -99,5 +103,5 @@ def bind_services(
         mcp=_Mcp(ctx, check), host_settings=_HostSettings(ctx, check), _skills=skills,
         state=_StateAdapter(ctx, check), events=_Events(ctx, check),
         _legacy_directory=legacy_data_dir, _curated_memory=curated_memory,
-        _cli_prefix=cli_prefix,
+        _cli_prefix=cli_prefix, _shared_directory=shared_data_dir,
     )

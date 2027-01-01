@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { OwnerScope } from '@/api/client'
 import { useI18n } from '@/i18n'
 import { sanitizeTextForSpeech } from '@/lib/speech-text'
+import { cancelsTaskElsewhere } from '@/lib/voice-fixed-phrases'
 import {
   type LiveAuthFallback,
   type LiveEngineMode,
@@ -50,7 +51,7 @@ import {
   requestKey
 } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
-import type { ConversationStatus } from './use-voice-conversation'
+import type { ConversationStatus } from './voice-conversation-status'
 import { useQuietHangUp } from './wake-call-quiet'
 
 /** How long an accepted delegation may sit before the gateway shows the turn running. */
@@ -957,6 +958,15 @@ export function useVoiceLiveConversation({
       refreshStatus()
     }
 
+    /** GPT-Live keeps a bare "Abbrechen!" to itself: it stops the task it was said about. Not while a card
+     *  asks something, nor when it answered one: there it may be the name of an option. */
+    const cancelsAside = (delegationId: string, utterance: number, options?: VoiceLiveDelegationOptions) =>
+      options?.action === 'aside' &&
+      delegationId === delegationRef.current &&
+      cancelsTaskElsewhere(options.request ?? '') &&
+      !latest.current.voicePrompts?.pending() &&
+      !askedCard.picked(utterance)
+
     const handlers: VoiceLiveHandlers = {
       onAuthFallback: whileCurrent(fallback => latest.current.onAuthFallback?.(fallback, modeRef.current)),
       // The voice model answers a bare "stop" itself (it just goes quiet) and
@@ -1069,6 +1079,10 @@ export function useVoiceLiveConversation({
         const { heard, owned } = heardForDelegation(context)
         // Snapshot before any await: a spoken cancel or a hang-up meanwhile takes this one too.
         const epoch = cancelEpochRef.current
+
+        if (cancelsAside(delegationId, utterance, options)) {
+          return cancelTask(context, utterance, epoch)
+        }
 
         // The chat shows what the user said, never the voice's rewrite of it (that reaches the model).
         const { prompt: said, restatement } = delegationTurn(

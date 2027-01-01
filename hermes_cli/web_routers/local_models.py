@@ -23,6 +23,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
+import psutil
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -37,13 +38,16 @@ from hermes_cli.web_routers.files import _is_local_sensitive_path
 from hermes_cli.web_server_files import _managed_files_policy, _path_is_under
 from hermes_cli.local_runtime import (
     binaries, bootstrap, catalog, context_policy, estimator, growth, hardware, hf_browse,
-    load_progress, presets, sideload, supervisor,
+    load_progress, presets, recovery, sideload, supervisor,
 )
+from agent.i18n import t
 from agent.memory_provider import spawn_context_thread
+import pm
 from pm.downloader import Download, DownloadPaused, Source
 from pm.filesystem import lock_path
 from utils import atomic_write_text
 
+from hermes_cli.local_runtime.bootstrap import stop_generation as _stop_generation
 from hermes_cli.local_runtime.endpoint import _state_endpoint, child_query
 from hermes_cli.local_runtime.gguf import SPLIT_PART_RE, model_id_from_stem, split_parts
 
@@ -199,6 +203,7 @@ def _record_rate(job: dict[str, Any], done: int) -> None:
 def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     out = dict(job)
     out.pop("_stop_generation", None)
+    out.pop("_restarted", None)
     running = _RUNNING.get(job["job_id"], {})
     pause = running.get("pause")
     out["pause_requested"] = bool(pause is not None and pause.is_set() and out["status"] == "running")
@@ -762,12 +767,129 @@ def _runtime_progress_hook(job: dict[str, Any]):
 
 
 def _install_engine_job(job: dict[str, Any], backend: str):
+    if binaries.installed_engine(backend, allow_outdated=False) is None:
+        _server_in_target(backend)  # refuse before the download, not after it
     _step(job, "installing-runtime", "Preparing the pinned local engine")
-    return binaries.ensure_engine(
-        backend, progress=_runtime_progress_hook(job),
-        download_progress=_download_progress_hook(job),
-        pause_event=_RUNNING[job["job_id"]]["pause"],
-    )
+    progress = _runtime_progress_hook(job)
+    with _server_off_its_folder(job, backend) as release:
+        def hook(stage: str, *args: Any) -> None:
+            progress(stage, *args)
+            if stage == "verify":  # PM waits for this call; the next thing it does is swap the folder
+                release()
+
+        return binaries.ensure_engine(
+            backend, progress=hook,
+            download_progress=_download_progress_hook(job),
+            pause_event=_RUNNING[job["job_id"]]["pause"],
+        )
+
+
+def _server_in_target(backend: str) -> dict[str, Any] | None:
+    """How to start the server again when it runs from the folder PM is about to replace, else None.
+
+    Raises when another live Hermes runs it: only that process may stop its server.
+    """
+    package = pm.get_package(binaries.BACKEND_PACKAGES[backend])
+    entry = package.store_entry(binaries.pinned_tag(backend).removeprefix("b"), pm.current_target())
+    folder = (pm.paths.writable_store_root() / entry).resolve()
+    own = bootstrap.get_supervisor()
+    state = recovery.read_state()
+    proc = recovery.recorded_process(state)
+    recorded = proc is not None and Path(state["executable"]).resolve().is_relative_to(folder)
+    ours = own is not None and own.proc is not None and proc is not None and proc.pid == own.proc.pid
+    if recorded and not ours and not recovery._owner_is_dead(state):
+        # Owned by this process but no longer supervised: an earlier stop of it failed.
+        raise RuntimeError(t("local_models.stop_failed" if state["owner_pid"] == os.getpid()
+                             else "local_models.engine_in_use"))
+    if own is not None and own.binary.resolve().is_relative_to(folder):
+        return {"backend": backend, "port": own.port, "models_max": own.models_max}
+    if not recorded:
+        return None
+    argv = proc.cmdline()
+    return {"backend": backend, "port": urllib.parse.urlsplit(state["base_url"]).port,
+            "models_max": int(argv[argv.index("--models-max") + 1])}
+
+
+def _answers(port: int) -> bool:
+    endpoint = _state_endpoint()
+    return (endpoint is not None and urllib.parse.urlsplit(endpoint["base_url"]).port == port
+            and _quiet(lambda: _router_request(endpoint, "/health", timeout=5), None) is not None)
+
+
+def _start_as_before(served: dict[str, Any]) -> None:
+    """Start the server with the settings it ran with, not this profile's; raises unless it answers."""
+    config = {"local_runtime": {"backend": served["backend"], "port": served["port"]}}
+    if (not _answers(served["port"])  # it never stopped
+            and bootstrap.ensure_local_runtime(config, force=True, models_max=served["models_max"]) is None):
+        raise RuntimeError(t("local_models.restart_failed"))
+
+
+_STOP_WAIT_S = 10
+
+
+def _stop_and_confirm() -> None:
+    """Stop our own server or an orphan; raises while any of its processes is still there."""
+    own = bootstrap.get_supervisor()
+    if own is None:
+        root = recovery.recorded_process(recovery.read_state())
+    else:
+        # The number of a crashed server is free for reuse: never wait for a stranger.
+        alive = own.proc is not None and own.proc.poll() is None
+        root = _quiet(lambda: psutil.Process(own.proc.pid), None) if alive else None
+    tree = [] if root is None else [root, *_quiet(lambda: root.children(recursive=True), [])]
+    if own is None:
+        bootstrap._stop_state_server()
+    else:
+        bootstrap.shutdown_local_runtime()
+    _, alive = psutil.wait_procs(tree, timeout=_STOP_WAIT_S)
+    if any(_quiet(proc.status, None) != psutil.STATUS_ZOMBIE for proc in alive):
+        raise RuntimeError(t("local_models.stop_failed"))
+
+
+@contextlib.contextmanager
+def _no_server_starts():
+    """No Hermes process starts a server inside this block, except this thread. Turn off waits for its end."""
+    with _server_control(), bootstrap._cross_process_boot_lock() as held:
+        if not held:
+            raise RuntimeError(_STILL_CHANGING)
+        yield
+
+
+@contextlib.contextmanager
+def _server_off_its_folder(job: dict[str, Any], backend: str):
+    """Yield ``release()``, which stops a server running from the very folder the install replaces.
+
+    The same llama.cpp version gets a new pin when its archives do (signed copies, an added
+    library), and PM swaps it in under the same folder name. Windows refuses to move a folder a
+    process runs from (WinError 32, #178198). The download still happens with the server up. From
+    ``release()`` on nothing can start from the folder, until the server is back on the new build,
+    or on the old one when the install failed.
+    """
+    served: list[dict[str, Any] | None] = []
+    with contextlib.ExitStack() as locks:
+        def release() -> None:
+            if served:
+                return
+            locks.enter_context(_no_server_starts())
+            served.append(_server_in_target(backend))
+            if served[0] is not None:
+                _stop_and_confirm()
+
+        try:
+            yield release
+        except Exception as exc:
+            try:
+                if served and served[0] is not None:
+                    _start_as_before(served[0])
+            except (RuntimeError, OSError) as failed:
+                raise RuntimeError(f"{exc}\n{failed}") from exc
+            raise
+        if served and served[0] is not None:
+            _start_as_before(served[0])
+            job["_restarted"] = True
+
+
+_STILL_CHANGING = "The local server is still changing state. Try again in a moment."
 
 
 @contextlib.contextmanager
@@ -776,19 +898,11 @@ def _server_control():
     # supervisor publication, never the download or a wait under the config lock.
     fd = lock_path(supervisor.state_path().with_suffix(".control.lock"), timeout=130, create_dir=True)
     if fd is None:
-        raise RuntimeError("The local server is still changing state. Try again in a moment.")
+        raise RuntimeError(_STILL_CHANGING)
     try:
         yield
     finally:
         os.close(fd)
-
-
-def _stop_generation() -> str:
-    # The server is shared across profiles and processes; enabled is profile-local.
-    try:
-        return supervisor.state_path().with_suffix(".stop").read_text(encoding="utf-8-sig")
-    except FileNotFoundError:
-        return ""
 
 
 @_server_control()
@@ -822,10 +936,14 @@ def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str
 
     job = _job("runtime-install", f"llama.cpp {tag} ({backend})")
     job["_stop_generation"] = stop_generation
-    owed = {"restart": False}  # survives a pause: resume runs this job's ``run`` again
+    # Survives a pause: resume runs this job's ``run`` again.
+    owed = {"restart": False, "switched": False}
 
     def update(engine: binaries.Engine):
-        if previous != engine or not was_current:
+        if job.pop("_restarted", False):
+            owed["switched"] = True  # the install itself brought the server back on the new build
+        replaced = not owed["switched"] and (previous != engine or not was_current)
+        if replaced:
             owed["restart"] = True
         drafts = _missing_drafts(engine.tag)
         if drafts:
@@ -833,14 +951,19 @@ def local_models_runtime_install(body: RuntimeInstallBody, profile: Optional[str
             _step(job, "downloading", "Downloading draft models that speed up generation")
             if not _download_optional(job, drafts) and len(_missing_drafts(engine.tag)) == len(drafts):
                 owed["restart"] = before  # nothing new landed for a restart to load
-        with _server_control():
+        with _no_server_starts():
             running = bootstrap.get_supervisor()
             serving = bootstrap.serving_engine()
-            stale = previous != engine or not was_current or (serving is not None and serving.tag != engine.tag)
+            stale = replaced or (serving is not None and serving.tag != engine.tag)
             if running is not None and (stale or owed["restart"]):
                 _step(job, "restarting", "Switching the running server to the pinned build"
                       if stale else "Restarting the local server")
-                bootstrap.refresh_local_runtime()
+                if serving is None or serving.backend != engine.backend:
+                    bootstrap.refresh_local_runtime()  # onto the backend this profile asks for
+                else:
+                    _stop_and_confirm()
+                    _start_as_before({"backend": serving.backend, "port": running.port,
+                                      "models_max": running.models_max})
                 owed["restart"] = False
 
     def run():

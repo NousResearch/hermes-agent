@@ -254,6 +254,9 @@ async def oneshot(connection, ref, params):
         from agent.oneshot import run_oneshot
         from gateway.session_authorities import owner_scope
         with owner_scope(authority), route_scope(policy):
+            if policy is not None:
+                from gateway.session_deferred_pick import refuse_local_pick_pending
+                refuse_local_pick_pending(authority, authority.sessions[ref.session_id])
             return {'text': run_oneshot(
                 instructions=params.get('instructions') or '', user_input=params.get('input') or '',
                 template=(params.get('template') or '').strip() or None, variables=params.get('variables') or {},

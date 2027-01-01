@@ -45,5 +45,7 @@ export const deDesktopCommands = {
     '/import installiert ein Profil auf dem Gateway-Host, und das ist nicht dieser Rechner. Führe `hermes profile import <archive>` auf diesem Host aus.',
   timestampsUsage: 'Verwendung: /timestamps [on|off|status]',
   timestampsOn: 'Zeitstempel: an (dieses Fenster; display.timestamps in config.yaml setzen, um es zu behalten)',
-  timestampsOff: 'Zeitstempel: aus (dieses Fenster; display.timestamps in config.yaml setzen, um es zu behalten)'
+  timestampsOff: 'Zeitstempel: aus (dieses Fenster; display.timestamps in config.yaml setzen, um es zu behalten)',
+  voiceChat: (button: string, shortcuts: string) =>
+    `Einen Sprachchat startest du mit „${button}“ am Ende des leeren Nachrichtenfelds oder mit dem Sprachkürzel unter Einstellungen → ${shortcuts}.`
 }

@@ -121,7 +121,7 @@ def _record_verification(job, unverified_targets):
     RECORDED_VERIFICATION.append((job["id"], list(unverified_targets)))
 
 
-def _run(job, content, send_result, relay=False, standalone_result=None, cron_cfg=None):
+def _run(job, content, send_result, relay=False, standalone_result=None, cron_cfg=None, for_failure=False):
     """Drive ``_deliver_result`` over the live lane with a stubbed router.
 
     Returns ``(error, router_calls, standalone_calls)``. ``cron_cfg`` extends
@@ -161,7 +161,7 @@ def _run(job, content, send_result, relay=False, standalone_result=None, cron_cf
          patch("gateway.delivery.DeliveryRouter", return_value=router), \
          patch("gateway.outbound.send._send_to_platform", _fake_send_to_platform), \
          patch("asyncio.run_coroutine_threadsafe", side_effect=fake_run_coro):
-        error = _deliver_result(job, content, adapters=_adapters(relay), loop=loop)
+        error = _deliver_result(job, content, adapters=_adapters(relay), loop=loop, for_failure=for_failure)
     return error, router_calls, standalone_calls
 
 
@@ -776,3 +776,11 @@ class TestDeadOriginThreadForgottenAcrossAConcurrentImport:
             targets = sched_delivery._resolve_delivery_targets(stored)
             assert [(t["platform"], t["chat_id"], t["thread_id"]) for t in targets] == [
                 ("telegram", "-100123", None)]
+@pytest.mark.parametrize("failure,expected", [(False, "cron_j_run"), (True, None)])
+def test_standalone_fallback_names_the_runs_session(failure, expected):
+    """As the live lane's ``metadata["session_id"]``: a channel that keeps a transcript per delivery links the
+    run instead of saving a copy. A failure notice is not the run's answer, so it names none."""
+    _, _, standalone_calls = _run({**_job(), "_run_session_id": "cron_j_run"}, "Nightly report.",
+                                  {"success": True, "filtered": "x", "delivered": False}, for_failure=failure)
+
+    assert [call["kwargs"].get("session_id") for call in standalone_calls] == [expected]

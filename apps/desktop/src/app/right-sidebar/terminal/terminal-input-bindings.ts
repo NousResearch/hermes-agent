@@ -1,9 +1,12 @@
 import { macOptionComposedText } from '@hermes/shared'
 import type { Terminal } from '@xterm/xterm'
 
+import { translateNow } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import { triggerHaptic } from '@/lib/haptics'
 import { keybindHandled, keybindHandledAction } from '@/lib/keybinds/handled-keys'
+import { isBrowserHostedDesktop } from '@/lib/platform'
+import { notify } from '@/store/notifications'
 
 import { terminalClipboardIntent } from './clipboard'
 import { isMacPlatform } from './selection'
@@ -27,14 +30,23 @@ export function bindTerminalActivity(term: Terminal, host: HTMLElement, markActi
     }
   }
 
+  // Capture: xterm's textarea stops a native paste from bubbling.
+  const onPasteActivity = (event: ClipboardEvent) => {
+    if (event.clipboardData?.getData('text/plain')) {
+      markActivity()
+    }
+  }
+
   host.addEventListener('beforeinput', markActivity)
   host.addEventListener('compositionstart', markActivity)
+  host.addEventListener('paste', onPasteActivity, true)
   host.addEventListener('pointerdown', onPointerActivity)
   host.addEventListener('wheel', onWheelActivity)
 
   return () => {
     keyDisposable.dispose()
     host.removeEventListener('beforeinput', markActivity)
+    host.removeEventListener('paste', onPasteActivity, true)
     host.removeEventListener('compositionstart', markActivity)
     host.removeEventListener('pointerdown', onPointerActivity)
     host.removeEventListener('wheel', onWheelActivity)
@@ -51,6 +63,31 @@ function handledAsSwitch(event: KeyboardEvent): boolean {
   const actionId = keybindHandledAction(event)
 
   return actionId !== undefined && SWITCHING_ACTION.test(actionId)
+}
+
+// How long after the chord a browser's paste event may still arrive.
+const NATIVE_PASTE_WAIT_MS = 500
+
+// A browser that refuses the chord's paste sends no event at all, so its absence
+// is the only sign: say how to paste instead of doing nothing.
+function watchNativePaste(host: HTMLElement): { expect: () => void; stop: () => void } {
+  let timer = 0
+
+  const stop = () => {
+    window.clearTimeout(timer)
+    host.removeEventListener('paste', stop, true)
+  }
+
+  const expectPaste = () => {
+    stop()
+    host.addEventListener('paste', stop, true)
+    timer = window.setTimeout(() => {
+      stop()
+      notify({ id: 'terminal-paste-refused', kind: 'info', message: translateNow('rightSidebar.terminalPasteRefused') })
+    }, NATIVE_PASTE_WAIT_MS)
+  }
+
+  return { expect: expectPaste, stop }
 }
 
 // Right-click menu, the focus-routed Ctrl/Cmd+R, and copy/paste chords. Paste
@@ -94,6 +131,8 @@ export function bindTerminalClipboard(
     }
   })
 
+  const nativePaste = watchNativePaste(host)
+
   // Copy/paste chords. Returning false stops xterm from also sending the key
   // to the PTY; every path that doesn't copy or paste returns true, so plain
   // Ctrl+C with no selection still interrupts the running process.
@@ -128,6 +167,16 @@ export function bindTerminalClipboard(
       return true
     }
 
+    // A browser denies or prompts for clipboard reads (Firefox), so leave the
+    // chord uncancelled: its native paste reaches xterm's textarea, which
+    // brackets it. Returning false keeps the chord itself off the PTY; the
+    // paste listener in bindTerminalActivity records the activity.
+    if (intent === 'paste' && isBrowserHostedDesktop()) {
+      nativePaste.expect()
+
+      return false
+    }
+
     event.preventDefault()
 
     if (intent === 'copy') {
@@ -154,5 +203,8 @@ export function bindTerminalClipboard(
     return false
   })
 
-  return unregisterContextMenu
+  return () => {
+    nativePaste.stop()
+    unregisterContextMenu()
+  }
 }

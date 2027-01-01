@@ -2,6 +2,7 @@ import { Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFoote
 import { useEffect, useRef, useState } from 'react'
 
 import { type GroupMethods, groupSeatableProfiles } from './canonical-group-capabilities'
+import { agentMemberName } from './canonical-group-names'
 import { type CanonicalGroupBinding, canonicalGroupRequest, canonicalLocalGroupMember, type CanonicalRoom, type CanonicalRoomMember, onCanonicalConnection } from './canonical-groups'
 import { $botMeta, $lastRoster } from './data'
 import { GROUP_CHAT_MAX_MEMBERS } from './group-chat'
@@ -54,16 +55,18 @@ export function useCanonicalGroupMemberEditor({ binding, methods, onSaved, room,
 
 // Saved seats keep their exact wire descriptors independently of roster availability; live Bots join as
 // candidates or name conflicts.
-function memberCandidates({ bots, meta, picked, room, seatable, selected }: {
+function memberCandidates({ bots, connectionId, meta, picked, room, roster, seatable, selected }: {
   bots: Parameters<typeof canonicalLocalGroupMember>[0][]
+  connectionId: string
   meta: Parameters<typeof botRosterMeta>[1]
   picked: ReadonlyMap<string, Candidate>
   room: CanonicalRoom
+  roster: Parameters<typeof agentMemberName>[3]
   seatable: Set<string> | null
   selected: ReadonlySet<string>
 }) {
   const candidates = new Map<string, Candidate>(room.members.map(member => [member.member_id, {
-    member, label: member.display_name || displayName({ name: member.profile })
+    member, label: agentMemberName(connectionId, member, meta, roster) || member.display_name || displayName({ name: member.profile })
   }]))
 
   const seatedLocally = new Map(room.members.filter(member => member.target?.kind !== 'peer').map(member => [member.profile, member.member_id]))
@@ -100,7 +103,8 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
   const { t } = useI18n()
   const { canonical, group } = useBots()
   // Add candidates follow the live roster: a restored room can open the dialog before the Bots load.
-  const bots = useValue($lastRoster).filter(bot => !bot.ghost && onCanonicalConnection(binding, bot))
+  const roster = useValue($lastRoster)
+  const bots = roster.filter(bot => !bot.ghost && onCanonicalConnection(binding, bot))
   const meta = useValue($botMeta)
   const [seatable, setSeatable] = useState<Set<string> | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -128,7 +132,7 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
     return () => {open = false}
   }, [binding, attempt])
 
-  const { candidates, conflicts } = memberCandidates({ bots, meta, picked, room, seatable, selected })
+  const { candidates, conflicts } = memberCandidates({ bots, connectionId: binding.connectionId, meta, picked, room, roster, seatable, selected })
   const unavailable = [...candidates.values()].some(entry => entry.unavailable && selected.has(entry.member.member_id))
   const matches = query.trim().toLowerCase()
 

@@ -135,6 +135,31 @@ def test_import_guard_reports_system_exit_by_default(monkeypatch, probe_root):
     assert module == "consumer"
     assert error == "stopped"
 
+def test_import_guard_reports_health_when_import_redirects_stdout(monkeypatch, probe_root):
+    """A module that points sys.stdout at sys.stderr must not hide the marker."""
+    (probe_root / "consumer.py").write_text("import sys\nsys.stdout = sys.stderr\n")
+    monkeypatch.setattr(update_cmd, "_UPDATE_CRITICAL_MODULES", ("consumer",))
+    monkeypatch.setattr(update_cmd_validation, "_UPDATE_CRITICAL_MODULES", ("consumer",))
+
+    assert update_cmd._validate_critical_modules_import(probe_root) == (True, None, None)
+
+
+def test_import_guard_reports_import_error_when_import_redirects_stdout(monkeypatch, probe_root):
+    """A redirected stdout must not turn a real import failure into a probe failure."""
+    (probe_root / "consumer.py").write_text(
+        "import sys\n"
+        "sys.stdout = sys.stderr\n"
+        "raise ImportError('broken dependency')\n"
+    )
+    monkeypatch.setattr(update_cmd, "_UPDATE_CRITICAL_MODULES", ("consumer",))
+    monkeypatch.setattr(update_cmd_validation, "_UPDATE_CRITICAL_MODULES", ("consumer",))
+
+    ok, module, error = update_cmd._validate_critical_modules_import(probe_root)
+
+    assert ok is False
+    assert module == "consumer"
+    assert error is not None and "broken dependency" in error
+
 def test_import_guard_does_not_accept_forged_static_marker(monkeypatch, probe_root):
     """Imported stdout cannot impersonate the per-probe completion marker."""
     (probe_root / "consumer.py").write_text(

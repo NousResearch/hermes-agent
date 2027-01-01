@@ -14,6 +14,7 @@ import { $queuedPromptsBySession, clearQueuedPrompts, getQueuedPrompts } from '@
 import { $connectionRequests, type ConnectionRequest } from '@/store/connection-request'
 import { $connectionsRegistry } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $notifications } from '@/store/notifications'
 import { $onboardingPhase } from '@/store/onboarding-phase'
 import { $onboardingSession } from '@/store/onboarding-session'
@@ -1713,6 +1714,61 @@ describe('a typed request to restart Hermes', () => {
       await first()
       expect(notices()).toEqual([expect.stringContaining('in the menu there')])
       expect(restart).not.toHaveBeenCalled()
+    })
+  })
+
+  // A row without a machine belongs to the window's primary connection, whatever machine is shown.
+  describe('a stored chat known only by its agent name', () => {
+    const show = (connectionId: null | string, mode = connectionId === 'local' ? 'local' : 'remote') =>
+      $connection.set({ connectionId, mode } as never)
+
+    const primary = (connectionId: null | string, mode: 'local' | 'remote') =>
+      $primaryGatewayRoute.set({ connectionId, mode })
+
+    beforeEach(() => {
+      $connectionsRegistry.set({
+        connections: [machine('local', 'This device'), machine('tower', 'Tower'), machine('spark', 'Spark')],
+        primary: 'tower',
+        version: 2
+      } as never)
+      setSessions([{ id: 'stored-session', profile: 'default' } as unknown as SessionInfo])
+    })
+
+    afterEach(() => $primaryGatewayRoute.set({ connectionId: null, mode: null }))
+
+    it.each([
+      ['primary tower, window on spark', 'tower', 'spark'],
+      ['primary tower, window on this device', 'tower', 'local'],
+      ['primary this device, window on spark', 'local', 'spark'],
+      ['a primary nobody named, window on spark', null, 'spark'],
+      ['a primary nobody named, window on this device', null, 'local']
+    ])('%s: restarts nothing, says why and keeps the words', async (_name, owns, shown) => {
+      primary(owns, owns === 'local' ? 'local' : 'remote')
+      show(shown)
+      const { clearDraft, onSubmit } = await send({ text: '/restart' })
+
+      expect(restart).not.toHaveBeenCalled()
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(clearDraft).not.toHaveBeenCalled()
+      expect($notifications.get().map(note => note.message)).toEqual([expect.stringContaining('cannot tell where')])
+    })
+
+    it.each([
+      ['the primary is the machine shown', 'tower', 'tower', 'remote'],
+      ['this device is both', 'local', 'local', 'local'],
+      ['the webapp on its own gateway, which has no connection id', null, null, 'remote']
+    ] as const)('%s: asks', async (_name, owns, shown, mode) => {
+      primary(owns, mode)
+      show(shown, mode)
+      await send({ text: '/restart' })
+      expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
+    })
+
+    it('one machine and no registry: asks', async () => {
+      $connectionsRegistry.set(null)
+      show(null)
+      await send({ text: '/restart' })
+      expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
     })
   })
 

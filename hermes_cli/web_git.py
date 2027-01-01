@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -334,7 +335,8 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
         sa, sr = staged.get(path, (0, 0))
         ua, ur = unstaged.get(path, (0, 0))
         files.append({"path": path, "added": sa + ua, "removed": sr + ur,
-                      "status": _status_letter(tag, xy), "staged": _entry_staged(tag, xy)})
+                      "status": _status_letter(tag, xy), "staged": _entry_staged(tag, xy),
+                      "unstaged": _classify(tag, xy, path)["unstaged"]})
     return _review_result(cwd, files, None)
 
 
@@ -532,6 +534,61 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
         _git_ok(cwd, ["reset", "-q", "HEAD", "--", src_spec])
         if not _entry_exists_on_disk(top / src):
             _git_ok(cwd, ["checkout", "HEAD", "--", src_spec])
+    return {"ok": True}
+
+
+_HUNK_APPLY_FLAGS = {"revert": ["-R"], "stage": ["--cached"], "unstage": ["--cached", "-R"]}
+STALE_HUNK_ERROR = "This change no longer matches the file. Refresh the review and try again."
+FILTERED_FILE_ERROR = "Git converts this file when it is stored. Stage or revert the whole file instead."
+
+
+def _plain_newlines(text: str) -> str:
+    """*text* as the displayed diff carries it: ``_git`` reads with universal newlines."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _single_hunk_patch(diff: str, hunk: str) -> str | None:
+    """The patch for ONE ``@@`` hunk of *diff*, or None when *hunk* is not one of its hunks verbatim.
+    Mirrors ``apps/shared/src/diff-hunks.ts::singleHunkPatch``."""
+    header: list[str] = []
+    hunks: list[list[str]] = []
+    for line in diff.removesuffix("\n").split("\n"):
+        if line.startswith("@@"):
+            hunks.append([])
+        (hunks[-1] if hunks else header).append(line)
+    chosen = next((h for h in ("\n".join(h) + "\n" for h in hunks) if _plain_newlines(h) == hunk + "\n"), None)
+    if chosen is None or not any(line.startswith("+++ ") for line in header):
+        return None
+    # A permission change beside the edit is not part of the chosen block.
+    return "\n".join(line for line in header if not line.startswith(("old mode ", "new mode "))) + "\n" + chosen
+
+
+def review_hunk(cwd: str, file_path: str, hunk: str, action: str) -> dict:
+    """Stage, unstage or revert one change (hunk) of *file_path*. The patch is rebuilt from a fresh
+    diff, so a hunk the file no longer holds verbatim is refused rather than applied blind."""
+    flags = _HUNK_APPLY_FLAGS.get(action)
+    if not flags or not file_path or not hunk:
+        raise RuntimeError("Invalid hunk request")
+    # A clean filter (Git LFS, encryption) stores something other than the shown text, and a patch to the index skips it.
+    attr = _git_ok(cwd, ["check-attr", "-z", "filter", "--", file_path]).split("\0")
+    if len(attr) > 2 and attr[2] not in ("unspecified", "unset"):
+        raise RuntimeError(FILTERED_FILE_ERROR)
+    git_dir = Path(_git_line(cwd, ["rev-parse", "--absolute-git-dir"]))
+    patch_path = git_dir / f"hermes-review-hunk-{os.getpid()}-{time.monotonic_ns()}.patch"
+    cached = ["--cached"] if action == "unstage" else []
+    try:
+        # Through a file: read as text, git's output would lose the carriage returns the patch must match.
+        code, _, err = _git(cwd, ["diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", f"--output={patch_path}",
+                                  *cached, "--", f":(literal){file_path}"])
+        if code != 0:
+            raise RuntimeError(err.strip() or "git diff failed")
+        patch_text = _single_hunk_patch(patch_path.read_bytes().decode("utf-8", "surrogateescape"), hunk)
+        if patch_text is None:
+            raise RuntimeError(STALE_HUNK_ERROR)
+        patch_path.write_bytes(patch_text.encode("utf-8", "surrogateescape"))
+        _git_ok(cwd, ["apply", *flags, "--", str(patch_path)])
+    finally:
+        patch_path.unlink(missing_ok=True)
     return {"ok": True}
 
 

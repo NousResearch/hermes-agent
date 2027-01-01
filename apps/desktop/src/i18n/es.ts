@@ -4637,6 +4637,10 @@ export const esOverrides = {
         'Toda esta carpeta es nueva. ¿Eliminarla con todo su contenido? Esto no se puede deshacer.',
       revertAllConfirm:
         '¿Descartar todos los cambios y restaurar archivos al estado comprometido? Esto no se puede deshacer.',
+      stageHunk: 'Preparar este cambio',
+      unstageHunk: 'Quitar este cambio de preparados',
+      revertHunk: 'Revertir este cambio',
+      revertHunkConfirm: '¿Descartar este cambio y restaurar esas líneas al estado comprometido? Esto no se puede deshacer.',
       revertAllCount: (count: number, newFolders: number) =>
         `Cambios que se descartan: ${count}${newFolders > 0 ? `, incluidas carpetas nuevas con todo su contenido: ${newFolders}` : ''}.`,
       listTruncated: (shown: number, total: number) =>

@@ -3235,6 +3235,10 @@ export const jaOverrides = {
       revertConfirm: 'このファイルの変更を破棄してコミット済みの状態に戻しますか？この操作は元に戻せません。',
       revertFolderConfirm: 'このフォルダーは全体が新規です。中身ごとすべて削除しますか？この操作は元に戻せません。',
       revertAllConfirm: 'すべての変更を破棄してコミット済みの状態に戻しますか？この操作は元に戻せません。',
+      stageHunk: 'この変更をステージ',
+      unstageHunk: 'この変更のステージを解除',
+      revertHunk: 'この変更を元に戻す',
+      revertHunkConfirm: 'この変更を破棄して、その行をコミット済みの状態に戻しますか？この操作は元に戻せません。',
       revertAllCount: (count: number, newFolders: number) =>
         `破棄される変更: ${count} 件${newFolders > 0 ? `（新しいフォルダー ${newFolders} 件とその中身すべてを含む）` : ''}。`,
       listTruncated: (shown: number, total: number) =>

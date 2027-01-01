@@ -6,13 +6,20 @@
 import { ipcMain } from 'electron'
 
 import type * as GitRepoScan from './git-repo-scan'
+import type * as GitReviewHunk from './git-review-hunk'
 import type * as GitReviewOps from './git-review-ops'
 import type * as GitWorktreeOps from './git-worktree-ops'
 
+let gitReviewHunkPromise: Promise<typeof GitReviewHunk> | undefined
 let gitReviewOpsPromise: Promise<typeof GitReviewOps> | undefined
 let gitWorktreeOpsPromise: Promise<typeof GitWorktreeOps> | undefined
 let gitRepoScanPromise: Promise<typeof GitRepoScan> | undefined
 
+const loadReviewHunk = () =>
+  (gitReviewHunkPromise ??= import('./git-review-hunk').catch(err => {
+    gitReviewHunkPromise = undefined
+    throw err
+  }))
 const loadReviewOps = () =>
   (gitReviewOpsPromise ??= import('./git-review-ops').catch(err => {
     gitReviewOpsPromise = undefined
@@ -104,6 +111,10 @@ export function registerGitIpc(deps: GitIpcDeps) {
   )
   ipcMain.handle('hermes:git:review:revert', async (_event, repoPath, filePath) =>
     (await loadReviewOps()).reviewRevert(repoPath, filePath ?? null, await resolveGitBinary())
+  )
+  // One change (hunk) of a file: stage, unstage or revert just that block.
+  ipcMain.handle('hermes:git:review:hunk', async (_event, repoPath, filePath, hunk, action) =>
+    (await loadReviewHunk()).reviewHunk(repoPath, filePath, hunk, action, await resolveGitBinary())
   )
   ipcMain.handle('hermes:git:review:revParse', async (_event, repoPath, ref) =>
     (await loadReviewOps()).reviewRevParse(repoPath, ref, await resolveGitBinary())

@@ -4646,6 +4646,10 @@ export const deOverrides = {
         'Dieser ganze Ordner ist neu. Mit seinem gesamten Inhalt löschen? Das kann nicht rückgängig gemacht werden.',
       revertAllConfirm:
         'Alle Änderungen verwerfen und alle Dateien in den committeten Zustand zurücksetzen? Das kann nicht rückgängig gemacht werden.',
+      stageHunk: 'Diese Änderung stagen',
+      unstageHunk: 'Diese Änderung unstagen',
+      revertHunk: 'Diese Änderung zurücksetzen',
+      revertHunkConfirm: 'Diese Änderung verwerfen und die Zeilen in den committeten Zustand zurücksetzen? Das kann nicht rückgängig gemacht werden.',
       revertAllCount: (count: number, newFolders: number) =>
         `Verworfene Änderungen: ${count}${newFolders > 0 ? `, darunter neue Ordner samt Inhalt: ${newFolders}` : ''}.`,
       listTruncated: (shown: number, total: number) =>

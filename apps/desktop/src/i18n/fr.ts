@@ -4654,6 +4654,10 @@ export const frOverrides = {
         'Tout ce dossier est nouveau. Le supprimer avec tout son contenu ? Cela ne peut pas être annulé.',
       revertAllConfirm:
         "Abandonner toutes les modifications et rétablir les fichiers à l'état validé ? Cela ne peut pas être annulé.",
+      stageHunk: 'Indexer cette modification',
+      unstageHunk: 'Désindexer cette modification',
+      revertHunk: 'Annuler cette modification',
+      revertHunkConfirm: "Abandonner cette modification et rétablir ces lignes à l'état validé ? Cela ne peut pas être annulé.",
       revertAllCount: (count: number, newFolders: number) =>
         `Modifications abandonnées : ${count}${newFolders > 0 ? `, dont nouveaux dossiers avec tout leur contenu : ${newFolders}` : ''}.`,
       listTruncated: (shown: number, total: number) =>

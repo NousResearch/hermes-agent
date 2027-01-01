@@ -3,7 +3,7 @@ import { atom, computed } from 'nanostores'
 import { $apiRequestScope } from '@/api/client'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
-import type { HermesReviewFile, HermesReviewList, HermesReviewScope, HermesReviewShipInfo } from '@/global'
+import type { HermesReviewFile, HermesReviewHunkAction, HermesReviewList, HermesReviewScope, HermesReviewShipInfo } from '@/global'
 import { desktopFsCacheKey, type DesktopFsSessionScope, desktopGitRoot } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 import { hostHas } from '@/lib/host-capabilities'
@@ -685,7 +685,11 @@ export function selectReviewScope(scope: HermesReviewScope): void {
   void refreshReview()
 }
 
-export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
+/** Which side of the selected file the diff shows: what is staged, or what is not yet. */
+export const $reviewDiffStaged = atom(false)
+
+/** A file with both sides opens on what is left to stage, and stays on the side picked for it. */
+export async function selectReviewFile(file: HermesReviewFile, side?: 'staged' | 'unstaged'): Promise<void> {
   if ($reviewFallbackMode.get()) {
     const repo = $reviewIsRepo.get() ? repoCwd() : null
 
@@ -695,6 +699,9 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   }
 
   const seq = (reviewSelectionSeq += 1)
+  const kept = $reviewSelectedPath.get() === file.path && $reviewDiffStaged.get()
+  const showStaged = file.staged && (!file.unstaged || (side ? side === 'staged' : kept))
+  $reviewDiffStaged.set(showStaged)
   $reviewSelectedPath.set(file.path)
   $reviewDiffFromTurn.set(false)
   $reviewDiffProblem.set(null)
@@ -729,7 +736,7 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
 
   try {
     const { scope, baseRef } = reviewReadParams()
-    const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged)
+    const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, showStaged)
     refusedFiles.delete(refusal)
 
     if (!ownsSelection()) {
@@ -1503,19 +1510,35 @@ export async function revertReviewFile(path: null | string): Promise<void> {
   await afterMutation()
 }
 
-// Revert is destructive (discards working-tree edits with no undo), so it always
-// routes through a confirm dialog. The target is `{ path }` where `path === null`
-// means "revert all"; `undefined` means no confirm is open. We wrap the path in
-// an object so the `null` ("all") case is distinguishable from "closed".
-export const $reviewRevertTarget = atom<{ path: null | string } | undefined>(undefined)
-
-/** Open the revert confirm for a single file, or `null` for all changes. */
-export function requestRevert(path: null | string): void {
+/** Stage, unstage or revert ONE change (hunk) of `path`, named by its exact diff
+ *  text. The owning side re-reads the diff and refuses a hunk the file no longer
+ *  holds, so a change the agent kept editing is never applied blind. */
+export async function applyReviewHunk(path: string, hunk: string, action: HermesReviewHunkAction): Promise<void> {
   if (!canMutateReview()) {
     return
   }
 
-  $reviewRevertTarget.set({ path })
+  try {
+    await reviewGit()?.review?.hunk(repoCwd() ?? '', path, hunk, action)
+  } finally {
+    await afterMutation()
+  }
+}
+
+// Revert is destructive (discards working-tree edits with no undo), so it always
+// routes through a confirm dialog. The target is `{ path }` where `path === null`
+// means "revert all"; `undefined` means no confirm is open. We wrap the path in
+// an object so the `null` ("all") case is distinguishable from "closed".
+export const $reviewRevertTarget = atom<{ hunk?: string; path: null | string } | undefined>(undefined)
+
+/** Open the revert confirm for a single file, or `null` for all changes; with
+ *  `hunk`, for that one change of the file. */
+export function requestRevert(path: null | string, hunk?: string): void {
+  if (!canMutateReview()) {
+    return
+  }
+
+  $reviewRevertTarget.set(hunk && path ? { hunk, path } : { path })
 }
 
 export function cancelRevert(): void {
@@ -1528,7 +1551,9 @@ export async function confirmRevert(): Promise<void> {
 
   $reviewRevertTarget.set(undefined)
 
-  if (target) {
+  if (target?.hunk && target.path) {
+    await applyReviewHunk(target.path, target.hunk, 'revert')
+  } else if (target) {
     await revertReviewFile(target.path)
   }
 }

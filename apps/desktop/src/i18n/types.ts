@@ -3578,6 +3578,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       revertConfirm: string
       revertFolderConfirm: string
       revertAllConfirm: string
+      stageHunk: string
+      unstageHunk: string
+      revertHunk: string
+      revertHunkConfirm: string
       revertAllCount: (count: number, newFolders: number) => string
       listTruncated: (shown: number, total: number) => string
       staged: string

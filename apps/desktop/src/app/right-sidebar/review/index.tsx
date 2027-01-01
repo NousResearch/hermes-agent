@@ -21,6 +21,7 @@ import {
   $reviewDiffFromTurn,
   $reviewDiffLoading,
   $reviewDiffProblem,
+  $reviewDiffStaged,
   $reviewFallbackMode,
   $reviewFiles,
   $reviewIsRepo,
@@ -38,6 +39,7 @@ import {
   confirmRevert,
   refreshReview,
   requestRevert,
+  selectReviewFile,
   stageReviewFile,
   toggleReviewTreeMode,
   unstageReviewFile
@@ -50,6 +52,7 @@ import { SidebarPanelLabel } from '../../shell/sidebar-label'
 import { PaneEmptyState, RightSidebarSectionHeader } from '../index'
 
 import { ReviewFileTree } from './file-tree'
+import { hunkActionsFor } from './hunk-actions'
 import { ReviewRepoBar } from './repo-bar'
 import { ReviewScopeRow } from './scope-row'
 import { ReviewShipBar } from './ship-bar'
@@ -58,10 +61,10 @@ import { ReviewShipBar } from './ship-bar'
 // the rest of the app's icon-action rows.
 const ACTION_BTN = 'size-5'
 
-/** Classic caps the selected diff under the tree, as on main; the redesign's tool panel gives it
- *  the larger share. */
+/** Classic gives the selected diff a fixed share under the tree (its windowed rows have no height of
+ *  their own, so a cap alone collapses it); the redesign's tool panel gives it the larger share. */
 function useReviewDiffSize(): string {
-  return usePortalShell() ? 'min-h-0 flex-[2]' : 'max-h-[55%] shrink-0'
+  return usePortalShell() ? 'min-h-0 flex-[2]' : 'h-[55%] shrink-0'
 }
 
 function ReviewPaneHeader({
@@ -198,6 +201,8 @@ function ReviewSelectedDiff({
   const { t } = useI18n()
   const c = t.statusStack.coding
   const problem = useStore($reviewDiffProblem)
+  const stagedSide = useStore($reviewDiffStaged)
+  const showStaged = selectedFile.staged && (!selectedFile.unstaged || stagedSide)
 
   return (
     <div className={cn('flex flex-col border-t border-(--ui-stroke-secondary)', diffSize)} data-slot="review-diff">
@@ -216,21 +221,32 @@ function ReviewSelectedDiff({
             {c.turnDiffLabel}
           </span>
         )}
+        {canMutate && selectedFile.staged && selectedFile.unstaged && (
+          <Button
+            aria-pressed={showStaged}
+            className={cn(showStaged && 'bg-accent text-foreground')}
+            onClick={() => void selectReviewFile(selectedFile, showStaged ? 'unstaged' : 'staged')}
+            size="xs"
+            variant="ghost"
+          >
+            {c.staged}
+          </Button>
+        )}
         <DiffCount added={selectedFile.added} className="text-[0.64rem] leading-4" removed={selectedFile.removed} />
         {canMutate && (
-          <Tip label={selectedFile.staged ? c.unstage : c.stage}>
+          <Tip label={showStaged ? c.unstage : c.stage}>
             <Button
-              aria-label={selectedFile.staged ? c.unstage : c.stage}
+              aria-label={showStaged ? c.unstage : c.stage}
               className={ACTION_BTN}
               onClick={() =>
                 void (
-                  selectedFile.staged ? unstageReviewFile(selectedFile.path) : stageReviewFile(selectedFile.path)
+                  showStaged ? unstageReviewFile(selectedFile.path) : stageReviewFile(selectedFile.path)
                 ).catch(err => notifyError(err, c.stage))
               }
               size="icon-xs"
               variant="ghost"
             >
-              <Codicon name={selectedFile.staged ? 'remove' : 'add'} size="0.8rem" />
+              <Codicon name={showStaged ? 'remove' : 'add'} size="0.8rem" />
             </Button>
           </Tip>
         )}
@@ -250,7 +266,13 @@ function ReviewSelectedDiff({
             <DiffSkeleton />
           ) : null
         ) : diff ? (
-          <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={selectedFile.path} virtualized />
+          <FileDiffPanel
+            className="mx-0 mb-0 h-full max-h-none"
+            diff={diff}
+            path={selectedFile.path}
+            renderHunkActions={hunkActionsFor(selectedFile, canMutate && !showTurnDiffBadge, showStaged)}
+            virtualized
+          />
         ) : problem ? (
           <div className="px-3 py-6 text-center text-[0.7rem] text-(--ui-text-secondary)" role="alert">
             <p className="font-medium">{t.rightSidebar.previewUnavailable}</p>
@@ -361,14 +383,20 @@ function ReviewRevertDialog() {
   const total = useStore($reviewTotal)
   const newFolders = useStore($reviewNewFolders)
   const revertTarget = useStore($reviewRevertTarget)
-  // `{ path: null }` → revert all; `{ path: '…' }` → revert one file.
+  // `{ path: null }` → revert all; `{ path: '…' }` → revert one file, or with `hunk` one change of it.
   const revertingAll = revertTarget?.path == null
   // git reports a wholly new folder as one row, with a trailing slash.
-  const revertOneConfirm = revertTarget?.path?.endsWith('/') ? c.revertFolderConfirm : c.revertConfirm
+  const revertOneConfirm = revertTarget?.hunk
+    ? c.revertHunkConfirm
+    : revertTarget?.path?.endsWith('/')
+      ? c.revertFolderConfirm
+      : c.revertConfirm
+
+  const label = revertingAll ? c.revertAll : revertTarget?.hunk ? c.revertHunk : c.revert
 
   return (
     <ConfirmDialog
-      confirmLabel={revertingAll ? c.revertAll : c.revert}
+      confirmLabel={label}
       description={
         <>
           {revertingAll ? c.revertAllConfirm : revertOneConfirm}
@@ -392,7 +420,7 @@ function ReviewRevertDialog() {
       onClose={cancelRevert}
       onConfirm={() => confirmRevert().catch(err => void notifyError(err, c.revert))}
       open={revertTarget !== undefined}
-      title={revertingAll ? c.revertAll : c.revert}
+      title={label}
     />
   )
 }

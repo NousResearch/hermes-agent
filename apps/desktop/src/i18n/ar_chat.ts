@@ -396,6 +396,10 @@ export const arChat = {
       revertConfirm: 'هل تريد تجاهل التغييرات على هذا الملف واستعادته إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
       revertFolderConfirm: 'هذا المجلد جديد بالكامل. هل تريد حذفه مع كل محتوياته؟ لا يمكن التراجع عن هذا.',
       revertAllConfirm: 'هل تريد تجاهل كل التغييرات واستعادة الملفات إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
+      stageHunk: 'إدراج هذا التغيير',
+      unstageHunk: 'إلغاء إدراج هذا التغيير',
+      revertHunk: 'التراجع عن هذا التغيير',
+      revertHunkConfirm: 'هل تريد تجاهل هذا التغيير واستعادة هذه الأسطر إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
       revertAllCount: (count: number, newFolders: number) =>
         `عدد التغييرات التي سيتم تجاهلها: ${count}${newFolders > 0 ? `، بما فيها مجلدات جديدة بكل محتوياتها: ${newFolders}` : ''}.`,
       listTruncated: (shown: number, total: number) =>

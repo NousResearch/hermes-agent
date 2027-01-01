@@ -6,6 +6,7 @@ import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
 import {
   baseName,
+  branchLaneId,
   excludeProjectSessions,
   kanbanWorktreeDir,
   laneSwitchTarget,
@@ -182,6 +183,15 @@ describe('mergeRepoWorktreeGroups (visual enhancer)', () => {
     const outer = path + '/.worktrees/one'
     const chat = makeCwdSession(outer + '/.worktrees/t_abcd/src', { git_repo_root: path })
     expect(overlayRepoLanes(repo, [chat]).groups[0]?.path).toBe(outer)
+  })
+
+  it('matches equivalent share IDs while keeping worktrees scoped to the owning repository', () => {
+    const path = '//Host/Share/repo'
+    const repo = { groups: [], id: path, label: 'repo', path, sessionCount: 0 }
+    const chat = makeCwdSession('//host/share/repo/.worktrees/dev/src', { git_repo_root: path })
+    const expected = '//host/share/repo::checkout:://host/share/repo/.worktrees/dev'
+    expect(overlayRepoLanes(repo, [chat]).groups[0]?.id).toBe(expected)
+    expect(branchLaneId(path, 'Main')).toBe(branchLaneId('//host/share/repo', 'Main'))
   })
 
   it('keeps case-distinct share folders and does not move an older chat by a matching branch name', () => {

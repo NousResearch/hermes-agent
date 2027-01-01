@@ -383,6 +383,7 @@ def test_reused_share_checkout_does_not_overwrite_the_recorded_repository():
     project, = tree["projects"]
     repos = {repo["path"]: repo for repo in project["repos"]}
     assert {path for path, repo in repos.items() if repo["sessionCount"]} == {first, second}
+    assert len({repos[path]["groups"][0]["id"] for path in (first, second)}) == 2
     for row in rows:
         root = row["git_repo_root"]
         assert pt._session_repo_root(row, current) == root
@@ -926,3 +927,17 @@ def test_tree_reuses_cwd_lookups_only_within_one_build():
         tree = pt.build_tree([], sessions, [], probes.append)
         assert tree["projects"][0]["sessionCount"] == len(sessions)
     assert probes == ["/work/folder", "/work/folder"]
+
+
+@pytest.mark.platforms("windows")
+def test_unc_aliases_keep_ids_and_distinct_repo_names_keep_separate_counts():
+    def build(root):
+        return pt.build_tree([], [_session(root, repo_root=root)], [], hydrate=True)["projects"][0]
+
+    ordinary = "//host/share/Repo"
+    left, right = build(ordinary), build("//?/UNC/Host/Share/Repo")
+    assert left["id"] == right["id"]
+    assert left["repos"][0]["groups"][0]["id"] == right["repos"][0]["groups"][0]["id"]
+    rows = [_session(path, repo_root=path) for path in (ordinary, ordinary.lower())]
+    projects = pt.build_tree([], rows, [], hydrate=True)["projects"]
+    assert {p["id"]: p["sessionCount"] for p in projects} == {ordinary: 1, ordinary.lower(): 1}

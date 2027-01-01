@@ -146,5 +146,12 @@ def test_share_history_uses_known_checkout_for_older_subfolders_and_rejects_conf
     assert resolve(checkout + "/.worktrees/other/src") is None
     assert resolve(checkout + "-other/docs") is None
     rows.append(SimpleNamespace(cwd=checkout, git_repo_root=root + "-other", git_worktree_root=checkout))
-    assert git_probe.history_resolver(db, [{"cwd": checkout}])(checkout + "/docs") is None
+    from tui_gateway import project_tree
+
+    resolve = git_probe.history_resolver(db, [{"cwd": checkout}])
+    assert project_tree._session_checkout(checkout + "/docs", "", resolve) is None
+    for owner in (root, root + "-other"):
+        assert project_tree._session_checkout(checkout + "/docs", owner, resolve) == {
+            "repo_root": owner, "worktree_root": checkout,
+        }
     assert counted == []

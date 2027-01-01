@@ -47,13 +47,18 @@ def stamp_profile(projects: list[dict], profile: str) -> None:
             session["profile"] = profile
 
 
+def _share_id(path: str) -> str:
+    """Normalize UNC aliases in identifiers, leaving paths intact for display and operations."""
+    return checkout_key(path).replace("\\", "/") if is_unc_path(path) else path
+
+
 def _branch_lane_id(repo_root: str, branch: str = "") -> str:
     """The one definition of a main-checkout lane id (must match the desktop)."""
-    return f"{repo_root}::branch::{(branch or '').strip()}"
+    return f"{_share_id(repo_root)}::branch::{(branch or '').strip()}"
 
 
 def _kanban_lane_id(repo_root: str) -> str:
-    return f"{repo_root}::kanban"
+    return f"{_share_id(repo_root)}::kanban"
 
 
 def _segments(path: str) -> list[str]:
@@ -92,7 +97,7 @@ def _comparison_segments(path: str) -> list[str]:
 
 def _path_key(path: str) -> str:
     """Canonical comparison key (separator/trailing-slash agnostic)."""
-    return "/".join(_comparison_segments(path))
+    return _share_id(path) if is_unc_path(path) else "/".join(_comparison_segments(path))
 
 
 def _lane_key(path_or_lane: str) -> str:
@@ -234,6 +239,8 @@ def _share_folder(cwd: str, root: str, branch: str, resolve: Optional[Resolve]) 
 def _session_checkout(cwd: str, saved: str, resolve: Optional[Resolve]) -> Optional[dict]:
     """A share folder can be reused. A different checkout must not move an old chat."""
     info = resolve(cwd) if cwd and resolve else None
+    if info and "by_repo" in info:
+        return info["by_repo"].get(checkout_key(saved)) if saved else None
     if info and saved and is_unc_path(cwd) and checkout_key(info.get("repo_root") or "") != checkout_key(saved):
         return None
     return info
@@ -321,7 +328,7 @@ _PLACEMENT_LANE_KEYS = ("lane_key", "lane_label", "lane_path", "is_main", "is_ka
 
 
 def _repo_node(root: str, label: str) -> dict:
-    return {"id": root, "label": label, "path": root, "groups": [], "sessionCount": 0}
+    return {"id": _share_id(root), "label": label, "path": root, "groups": [], "sessionCount": 0}
 
 
 def _placement_memo(resolve: Optional[Resolve]) -> Callable[[dict], Optional[dict]]:
@@ -358,10 +365,12 @@ def _build_repos(
                 unplaced.append(session)
             continue
         owner = placement["repo_key"]
-        lane_identity = (checkout_key(owner) if is_unc_path(owner) else "", lane_key(placement["lane_key"]))
+        lane_identity = (_path_key(owner), lane_key(placement["lane_key"]))
         if lane_identity not in lanes:
             group = dict(zip(_LANE_FIELDS, (placement[k] for k in _PLACEMENT_LANE_KEYS)))
             group["sessions"] = []
+            if not group["isMain"] and not group["isKanban"] and is_unc_path(group["path"]):
+                group["id"] = f'{_share_id(owner)}::checkout::{_share_id(group["path"])}'
             lanes[lane_identity] = (group, placement)
         group = lanes[lane_identity][0]
         if placement["is_git"]:
@@ -373,7 +382,7 @@ def _build_repos(
         if include_lane_counts:
             group["sessionCount"] = len(group["sessions"])
         repo_key = placement["repo_key"]
-        identity = checkout_key(repo_key) if is_unc_path(repo_key) else _path_key(repo_key)
+        identity = _path_key(repo_key)
         repo = repos.setdefault(identity, _repo_node(repo_key, placement["repo_label"]))
         repo["groups"].append(group)
         repo["sessionCount"] += len(group["sessions"])
@@ -644,9 +653,9 @@ def build_tree(
             continue
         seen.add(auto_key)
         _scope(auto_sessions)
-        _record_ordered(auto_root, auto_sessions)
+        _record_ordered(_share_id(auto_root), auto_sessions)
         result.append(_project_node(
-            auto_root, base_name(auto_root) or auto_root, auto_root, repos,
+            _share_id(auto_root), base_name(auto_root) or auto_root, auto_root, repos,
             repo_node["sessionCount"], _last_active(auto_sessions), _previews(auto_sessions),
             auto_sessions, **_auto_flags(auto_key), **_linked_cwds(auto_root, auto_root, auto_sessions)))
 
@@ -662,9 +671,9 @@ def build_tree(
             continue
         seen.add(root_key)
         label = repo.get("label") or base_name(root) or root
-        _record_ordered(root, [])
+        _record_ordered(_share_id(root), [])
         result.append(_project_node(
-            root, label, root, [_repo_node(root, label)], int(repo.get("sessions") or 0),
+            _share_id(root), label, root, [_repo_node(root, label)], int(repo.get("sessions") or 0),
             float(repo.get("last_active") or 0), [], **_auto_flags(root_key), **_linked_cwds(root, root, [])))
 
     # Auto-project basename labels can collide; explicit projects keep their user-chosen names.
@@ -681,5 +690,5 @@ def build_tree(
             result[0]["linkedCwds"] = home_cwds
 
     if only_project_id is not None:
-        result = [p for p in result if p["id"] == only_project_id][:1]
+        result = [p for p in result if p["id"] == _share_id(only_project_id)][:1]
     return {"projects": result, "scoped_session_ids": scoped_ids}

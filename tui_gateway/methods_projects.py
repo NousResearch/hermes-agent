@@ -343,7 +343,7 @@ def _discover_repos_payload(
 
     def _agg(root: str) -> dict:
         return repos.setdefault(
-            git_probe.root_key(root), {"root": root, "label": "", "sessions": 0, "last_active": 0.0})
+            git_probe.checkout_key(root), {"root": root, "label": "", "sessions": 0, "last_active": 0.0})
     with contextlib.nullcontext(persistence) if persistence is not None else _persistence_for(db) as persistence:
         # No handle for a profile whose session store was never initialized (read-only foreign
         # handles never bootstrap it): the scan cache in projects.db is still authoritative.

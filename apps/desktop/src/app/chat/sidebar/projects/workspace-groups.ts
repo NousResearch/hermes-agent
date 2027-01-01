@@ -162,6 +162,11 @@ const pathKey = (path: null | string | undefined): string => comparisonSegments(
 
 export const checkoutKey = (path: null | string | undefined): string => comparisonSegments(path ?? '', true).join('/')
 
+// Keep path operations separate from stable project and worktree identifiers.
+const shareId = (path: string): string => (isShare(path) ? '//' + checkoutKey(path) : path)
+const checkoutId = (root: string, path: string) =>
+  isShare(path) ? shareId(root) + '::checkout::' + shareId(path) : path
+
 /** Segment depth of a path, counted like {@link isPathUnder} compares it. */
 export const pathDepth = (path: null | string | undefined): number => comparisonSegments(path ?? '').length
 
@@ -221,7 +226,7 @@ export const isDetachedSession = (session: SessionInfo): boolean =>
 
 /** The one definition of a main-checkout lane id (must match the backend tree). */
 export const branchLaneId = (repoRoot: string, branch?: string): string =>
-  `${repoRoot}::branch::${(branch ?? '').trim()}`
+  `${shareId(repoRoot)}::branch::${(branch ?? '').trim()}`
 
 /** A session's recency stamp (last activity, falling back to creation). */
 export const sessionRecency = (session: SessionInfo): number => session.last_active || session.started_at || 0
@@ -430,7 +435,7 @@ export function mergeRepoWorktreeGroups(
       baseName(wtPath) ||
       wtPath
 
-    const id = worktree.isMain ? branchLaneId(repo.id, label) : wtPath
+    const id = worktree.isMain ? branchLaneId(repo.id, label) : checkoutId(repo.path ?? repo.id, wtPath)
 
     const alreadySeen =
       seenIds.has(id) || seenLabels.has(label.toLowerCase()) || (!worktree.isMain && seenPaths.has(checkoutKey(wtPath)))
@@ -766,7 +771,14 @@ function liveLaneForRepo(
   if (share) {
     const nested = sessionPath.match(/^(.*?)[/\\]\.claude[/\\]worktrees[/\\]([^/\\]+)/)
     if (nested && underRoot(nested[1])) {
-      return { id: nested[0], isMain: false, isGit: false, label: nested[2], path: nested[0], sessions: [] }
+      return {
+        id: checkoutId(repoRoot, nested[0]),
+        isMain: false,
+        isGit: false,
+        label: nested[2],
+        path: nested[0],
+        sessions: []
+      }
     }
   }
 
@@ -778,9 +790,16 @@ function liveLaneForRepo(
     const [worktreeRoot, worktreesDir, slug] = [wt[0], wt[1], wt[2]]
 
     return /^t_[0-9a-f]+$/.test(slug)
-      ? { id: `${repoRoot}::kanban`, isKanban: true, isMain: false, label: 'kanban', path: worktreesDir, sessions: [] }
+      ? {
+          id: `${shareId(repoRoot)}::kanban`,
+          isKanban: true,
+          isMain: false,
+          label: 'kanban',
+          path: worktreesDir,
+          sessions: []
+        }
       : {
-          id: worktreeRoot,
+          id: checkoutId(repoRoot, worktreeRoot),
           isMain: false,
           ...(isShare(worktreeRoot) ? { isGit: false } : {}),
           label: slug,
@@ -793,7 +812,7 @@ function liveLaneForRepo(
   // instead of moving the live chat to main or to a different checkout.
   if (isShare(sessionPath) && lanes.some(g => !g.isMain && !g.isKanban && g.path && isPathUnder(g.path, sessionPath))) {
     return {
-      id: sessionPath,
+      id: checkoutId(repoRoot, sessionPath),
       isGit: false,
       isMain: false,
       label: baseName(sessionPath) || sessionPath,

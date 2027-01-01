@@ -197,43 +197,42 @@ def history_resolver(persistence, sessions, extra_paths=()):
         return resolve
     if not any(is_unc_path(s.get("cwd") or "") for s in sessions) and not any(map(is_unc_path, extra_paths)):
         return resolve
-    # A partial covering index keeps this independent of the overview and drill-in limits.
-    # A reused directory with conflicting identities must not retarget a chat.
-    pairs: dict[str, dict[str, str] | None] = {}
+    # A checkout can be reused by a different repository. Retain both
+    # identities so each chat can select the one its own metadata recorded.
+    pairs: dict[str, dict[str, dict[str, str] | None]] = {}
     for row in persistence.sessions.saved_checkouts():
         root, checkout = row.git_repo_root, row.git_worktree_root
         if not root or not checkout or not is_unc_path(checkout):
             continue
-        top = checkout_key(checkout)
+        top, owner = checkout_key(checkout), checkout_key(root)
         pair = {"repo_root": root, "worktree_root": checkout}
         for key in (checkout_key(row.cwd or ""), top):
-            previous = pairs.setdefault(key, pair)
-            if previous and (checkout_key(previous["repo_root"]) != checkout_key(root)
-                             or checkout_key(previous["worktree_root"]) != top):
-                pairs[key] = None
+            owners = pairs.setdefault(key, {})
+            previous = owners.setdefault(owner, pair)
+            if previous and checkout_key(previous["worktree_root"]) != top:
+                owners[owner] = None
 
     def lookup(path):
         if not is_unc_path(path):
             return resolve(path)
-        key = checkout_key(path)
-        if key in pairs:
-            return pairs[key]
-        if exact := _cache.cached_pair(key):
-            return exact
-        # Older sessions may predate checkout metadata. Only inherit a known
-        # checkout boundary, never a sibling's cwd or an ambiguous old path.
-        parent = os.path.dirname(key)
-        while parent != key:
-            key = parent
-            if os.path.basename(key) in {".worktrees", ".claude"}:
-                break
-            if key in pairs and pairs[key] is None:
-                break
-            candidate = pairs.get(key) or _cache.cached_pair(key)
-            if candidate and checkout_key(candidate["worktree_root"]) == key:
-                return candidate
+        key = folder = checkout_key(path)
+        while True:
+            owners = pairs.get(key)
+            if owners:
+                # Only a known checkout root can claim subfolders.
+                if key != folder:
+                    owners = {k: p for k, p in owners.items() if p and checkout_key(p["worktree_root"]) == key}
+                if len(owners) > 1:
+                    return {"by_repo": owners}
+                if owners:
+                    return next(iter(owners.values()))
+            cached = _cache.cached_pair(key)
+            if cached and (key == folder or checkout_key(cached["worktree_root"]) == key):
+                return cached
             parent = os.path.dirname(key)
-        return None
+            if parent == key or os.path.basename(key) in {".worktrees", ".claude"}:
+                return None
+            key = parent
 
     return lookup
 

@@ -9,9 +9,12 @@ blocking the card instead of letting it rest in ``review``).
 
 The guard parks a card whose newest review handoff is a terminal SELF-park —
 the run that wrote it carries the named reviewer's own profile and was
-claimed from ``review`` — until a deliberate invalidator event (reassign,
-unblock, reclaim, re-promotion, re-queue, ``changes_requested``, review
-reopen, dependency wait) lifts it. Cross-profile handoffs stay dispatchable:
+claimed from ``review`` — until a deliberate invalidator event (re-assign to
+a DIFFERENT profile, unblock, reclaim, re-promotion, re-queue,
+``changes_requested``, review reopen, dependency wait) lifts it. A no-op
+re-assign, an unassign or the dispatcher's ``kanban.default_assignee``
+fill-in stamps an ``assigned`` event too, but is not new review work and does
+not lift the park. Cross-profile handoffs stay dispatchable:
 a reviewer CLEAN -> qa handoff is real review work (terminal means the QA
 park, not the reviewer's CLEAN), and a ``reviewer=None`` first review keeps
 the pre-existing behavior. The park's ``respawn_guarded`` event follows the
@@ -148,15 +151,39 @@ def test_first_review_without_reviewer_stays_dispatchable(kanban_home: Path) -> 
 
 
 @pytest.mark.parametrize("kind", [
-    "changes_requested", "assigned", "unblocked", "reclaimed",
+    "changes_requested", "unblocked", "reclaimed",
     "promoted", "status", "review_reopened", "dependency_wait",
 ])
 def test_deliberate_invalidator_lifts_the_park(kanban_home: Path, kind: str) -> None:
     """A human/board action after the park makes the verdict stale: dispatch
-    resumes (the fix plan's invalidator list)."""
+    resumes (the fix plan's invalidator list). ``assigned`` is covered by the
+    two dedicated tests below instead: only a handoff to a DIFFERENT profile
+    lifts the park, and the real ``assign_task`` path is what writes it."""
     with kbc.connect() as conn:
         tid = _seed_self_park(conn)
         kb._append_event(conn, tid, kind, {"note": "test"})
+        conn.commit()
+        assert kbd.check_respawn_guard(conn, tid, lane="review") is None
+
+
+def test_noop_reassign_does_not_lift_the_park(kanban_home: Path) -> None:
+    """Re-assigning the SAME profile is not new review work: ``assign_task``
+    still stamps an ``assigned`` event (with ``from``), but the guard runs
+    assignment candidates through ``_is_handoff_event`` and the park holds
+    (upstream review item on PR #175880)."""
+    with kbc.connect() as conn:
+        tid = _seed_self_park(conn)  # assignee defaults to "qa"
+        assert kb.assign_task(conn, tid, "qa") is True
+        conn.commit()
+        assert kbd.check_respawn_guard(conn, tid, lane="review") == "verdict_parked"
+
+
+def test_reassign_to_another_profile_lifts_the_park(kanban_home: Path) -> None:
+    """Moving the card to a DIFFERENT profile through the same real path IS a
+    deliberate handoff: the verdict is stale and dispatch resumes."""
+    with kbc.connect() as conn:
+        tid = _seed_self_park(conn)
+        assert kb.assign_task(conn, tid, "dev") is True
         conn.commit()
         assert kbd.check_respawn_guard(conn, tid, lane="review") is None
 
@@ -280,7 +307,8 @@ def test_verdict_park_event_is_written_once_per_parking_episode(
 
 
 def test_review_lane_rehandoff_implementer_provenance_characterization(kanban_home: Path) -> None:
-    """Pins a DEFECT on purpose (follow-up card; evidence on t_3ebc7a00): a
+    """Pins a DEFECT on purpose (flipped by stacked PR #175913 / card
+    t_60e4d0af; evidence on t_3ebc7a00): a
     review-lane re-handoff records the ACTING run's profile as
     ``implementer``, overwriting the real implementer provenance — so a later
     ``request_changes`` routes back to the reviewer instead of the implementer

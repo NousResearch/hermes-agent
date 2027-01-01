@@ -618,7 +618,10 @@ def check_respawn_guard(
 # AFTER a park handoff: the verdict is stale and dispatch resumes. Dispatcher
 # bookkeeping (``respawn_guarded``, ``worker_result``, ``commented``, ...) is
 # deliberately absent — it is not a state change, and the guard's own (deduped)
-# event must not lift the park it wrote.
+# event must not lift the park it wrote. ``assigned`` candidates are still
+# filtered through ``_is_handoff_event``: a no-op re-assign, an unassign or the
+# dispatcher's ``kanban.default_assignee`` fill-in stamps an ``assigned`` event
+# too, and none of those is new review work.
 _VERDICT_PARK_INVALIDATORS = (
     "changes_requested",
     "assigned",
@@ -649,9 +652,12 @@ def _review_verdict_park(conn: sqlite3.Connection, task_id: str) -> Optional[str
     ``reviewer=None`` handoff (first review, no provenance) and an implementer
     ready-lane handoff that resolved to the actor's own profile (a provenance
     defect, not a verdict) keep the pre-existing behavior. Any deliberate
-    invalidator event after the park lifts it; events are append-only, so once
-    lifted the park stays lifted for that handoff — a crash-retry after a
-    deliberate resume keeps working.
+    invalidator event after the park lifts it — an ``assigned`` row counts only
+    as a handoff to a *different* profile (``_is_handoff_event``), since a
+    no-op re-assign, an unassign or the ``kanban.default_assignee`` fill-in is
+    not new review work. Events are append-only, so once lifted the park stays
+    lifted for that handoff — a crash-retry after a deliberate resume keeps
+    working.
     """
     event = conn.execute(
         "SELECT id, run_id, payload FROM task_events "
@@ -676,16 +682,16 @@ def _review_verdict_park(conn: sqlite3.Connection, task_id: str) -> Optional[str
     # The park must be the review lane's own output: the handing-off run was
     # claimed from ``review``. A never-claimed (synthesized) handoff has no
     # claimed event for its run and fails open here.
-    claimed = _kb._latest_event(conn, task_id, "claimed", event["run_id"])
-    if claimed is None or _kb._json_dict(claimed["payload"]).get("source_status") != "review":
+    if _kb._retry_status_for_run(conn, task_id, event["run_id"]) != "review":
         return None
     placeholders = ",".join("?" * len(_VERDICT_PARK_INVALIDATORS))
-    lifted = conn.execute(
-        "SELECT 1 FROM task_events WHERE task_id = ? AND id > ? "
-        f"AND kind IN ({placeholders}) LIMIT 1",
+    rows = conn.execute(
+        "SELECT kind, payload FROM task_events WHERE task_id = ? AND id > ? "
+        f"AND kind IN ({placeholders})",
         (task_id, event["id"], *_VERDICT_PARK_INVALIDATORS),
-    ).fetchone()
-    return None if lifted is not None else "verdict_parked"
+    ).fetchall()
+    lifted = any(_is_handoff_event(r["kind"], r["payload"]) for r in rows)
+    return None if lifted else "verdict_parked"
 
 
 def _append_guard_event(conn: sqlite3.Connection, task_id: str, reason: str) -> None:

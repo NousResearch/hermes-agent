@@ -668,8 +668,8 @@ def resolve_effective_model(
 def _model_sort_key(model_id: str, prefix: str) -> tuple:
     """Sort key preferring higher versions after the family prefix, then ranked suffix tokens.
 
-    With prefix ``"mimo"``: ``mimo-v2.5-pro`` -> (-2.5, 0, 'pro'), ``mimo-v2.5`` -> (-2.5, 1, ''),
-    ``mimo-v2-omni`` -> (-2.0, 1, 'omni')."""
+    With prefix ``"mimo"``: ``mimo-v2.5-pro`` -> ((-2.5, 1.0), 0, 'pro', 0.0, 0.0),
+    ``mimo-v2.5`` -> ((-2.5, 1.0), 1, '', 0.0, 0.0), ``mimo-v2-omni`` -> ((-2.0, 1.0), 1, 'omni', 0.0, 0.0)."""
     # Strip the prefix (and optional "/" separator for aggregator slugs)
     rest = model_id[len(prefix):].removeprefix("/").lstrip("-").strip()
     nums, suffix_buf = _split_version_suffix(rest)
@@ -679,7 +679,13 @@ def _model_sort_key(model_id: str, prefix: str) -> tuple:
     # and would dwarf real point versions; keep them as a trailing tiebreaker so bare IDs sort
     # before their dated snapshots and newer snapshots before older. The 19_000_101 threshold
     # reclassifies only 8-digit stamps (mistral-large-2411, gpt-4-0613 keep sorting as versions).
-    version_key = tuple(-n for n in nums if n < 19_000_101)  # negate: higher sorts first
+    # Keep version components in their own tuple with a positive terminator (+1.0 > -n for all
+    # n >= 0) so mixed-depth versions never collide with suffix fields (TypeError) and longer
+    # point releases (2.5.1 > 2.5) and versioned IDs (v0 > versionless) still sort first.
+    version_nums = [n for n in nums if n < 19_000_101]
+    while len(version_nums) > 1 and version_nums[-1] == 0.0:
+        version_nums.pop()
+    version_key = tuple(-n for n in version_nums) + (1.0,)  # negate: higher sorts first
     date_stamp = max((n for n in nums if n >= 19_000_101), default=0.0)
     date_key = (0.0, 0.0) if date_stamp == 0.0 else (1.0, -date_stamp)
 
@@ -688,7 +694,7 @@ def _model_sort_key(model_id: str, prefix: str) -> tuple:
     # tiebreak alphabetically onto luna, the cheapest. GPT-6 put "astra" above "sol": both rank 0 and
     # the alphabetical tiebreak lands on astra, so `/model gpt` still resolves to the flagship.
     suffix_rank = 0 if suffix in ("pro", "max", "plus", "turbo", "sol", "astra") else 1
-    return version_key + (suffix_rank, suffix) + date_key
+    return (version_key, suffix_rank, suffix, *date_key)
 
 
 def _split_version_suffix(rest: str) -> tuple[list[float], str]:

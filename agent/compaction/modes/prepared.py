@@ -541,11 +541,11 @@ def _summary_shares_local_gpu(agent: Any) -> bool:
 
 
 def _blocked_for_platform(agent: Any, origin: str) -> bool:
-    """A turn-end pass in a session that ends with its turn (a cron run, a delegated child, a one-shot) is never
-    used."""
+    """A turn-end pass in a session that ends with its turn (a cron run, a kanban worker, a delegated child, a
+    one-shot) is never used; kanban keeps the mid-turn pass, which splices into long tool-batch turns."""
     if origin != "turn-end":
         return False
-    if agent.platform in ("cron", "subagent") or agent._delegate_depth > 0:
+    if agent.platform in ("cron", "subagent", "kanban") or agent._delegate_depth > 0:
         return True
     from agent.oneshot_footprint import agent_is_oneshot
 

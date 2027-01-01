@@ -101,6 +101,23 @@ def _summary_row(compressed: list) -> dict:
     return rows[0]
 
 
+def test_kanban_worker_is_exempt_only_from_the_turn_end_pass():
+    """A kanban worker ends with its turn like a cron run, so its turn-end prepared pass is
+    never used and the deferred race it leaves can end the card as a false crash (#179190);
+    it joins the cron/subagent turn-end block. But long kanban runs execute many tool rounds
+    within one turn, where a mid-turn tool-batch pass splices into the next compaction and
+    hides summary latency behind tool execution, so the mid-turn pass is deliberately kept."""
+    cc = _compressor()
+    agent = _agent(cc)
+    agent.platform = "kanban"
+    assert pc.maybe_prepare(agent, _messages(30), origin="turn-end") is None
+    assert cc.calls == []  # the turn-end pass never starts
+    running = pc.maybe_prepare(agent, _messages(30), origin="tool-batch")
+    assert running is not None  # the mid-turn splice survives for kanban
+    running.join(5.0)
+    assert cc.calls  # the tool-batch pass really summarised
+
+
 @pytest.mark.parametrize("host, idle", [("127.0.0.1", 10), ("192.168.1.2", 3610)])
 def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host, idle):
     from agent import sleep_clock

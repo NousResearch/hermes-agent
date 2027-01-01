@@ -56,6 +56,8 @@ type GatewayReconnectHandler = (options?: GatewayReconnectOptions) => Promise<vo
 
 let activeHandler: GatewayReconnectHandler | null = null
 let inFlight: Promise<void> | null = null
+let inFlightOwner: GatewayReconnectHandler | null = null
+let inFlightEpoch = 0
 let inFlightForceRevalidate = false
 
 export function registerGatewayReconnect(handler: GatewayReconnectHandler): () => void {
@@ -69,36 +71,47 @@ export function registerGatewayReconnect(handler: GatewayReconnectHandler): () =
 }
 
 export function reconnectGateway(options?: GatewayReconnectOptions): Promise<void> {
-  if (inFlight) {
+  const handler = activeHandler
+  const epoch = $gatewayActivationEpoch.get()
+
+  // Only the route that started a dial may join it. A request made after a
+  // selection or handler swap used to share the previous route's dial, so it
+  // never called the handler now in force and could even reject with the old
+  // route's error.
+  const routeDial = inFlight !== null && inFlightOwner === handler && inFlightEpoch === epoch ? inFlight : null
+
+  if (routeDial) {
     if (!options?.forceRevalidate || inFlightForceRevalidate) {
-      return inFlight
+      return routeDial
     }
 
     // Fence the queued forced retry to the selection it was requested for: a
-    // machine switch while waiting must not redirect it onto the new route.
-    const epoch = $gatewayActivationEpoch.get()
-    const owner = activeHandler
-
-    return inFlight
+    // switch while waiting must not re-dial the route that replaced it.
+    return routeDial
       .catch(() => undefined)
-      .then(() => (activeHandler === owner && $gatewayActivationEpoch.get() === epoch ? reconnectGateway(options) : undefined))
+      .then(() => (activeHandler === handler && $gatewayActivationEpoch.get() === epoch ? reconnectGateway(options) : undefined))
   }
-
-  const handler = activeHandler
 
   if (!handler) {
     return Promise.reject(new Error('Gateway reconnect is unavailable'))
   }
 
-  inFlightForceRevalidate = options?.forceRevalidate === true
-  inFlight = Promise.resolve()
-    .then(() => handler(options))
-    .finally(() => {
+  const dial = Promise.resolve().then(() => handler(options))
+  const owned = dial.finally(() => {
+    // A superseded route's dial settling late must not clear the dial in force.
+    if (inFlight === owned) {
       inFlight = null
+      inFlightOwner = null
       inFlightForceRevalidate = false
-    })
+    }
+  })
 
-  return inFlight
+  inFlight = owned
+  inFlightOwner = handler
+  inFlightEpoch = epoch
+  inFlightForceRevalidate = options?.forceRevalidate === true
+
+  return owned
 }
 
 /** Toast button that re-dials the active connection — attached wherever a

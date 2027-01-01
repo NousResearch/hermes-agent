@@ -427,3 +427,24 @@ def test_a_refresh_moves_the_clock_and_the_next_one_is_due_from_its_new_deadline
     assert warmer._run.next_warm_at == pytest.approx(after.guaranteed_until - 50, rel=0, abs=0.5)
     (row,) = booked
     assert row["task"] == "cache_warm" and json.loads(row["prompt_cache_clock"])["read_tokens"] == 119_997
+
+
+def test_a_persistence_handle_closed_under_the_timer_ends_the_run_cleanly(priced, tmp_path):
+    """The turn (or the session) can end while a keep-alive timer is pending, closing the storage
+    handle the clock reads through. The stale check must answer "conversation context changed" for
+    the timer thread's caller — not raise RuntimeError out of the daemon."""
+    from persistence_assembly import open_persistence, profile_scope
+
+    store = open_persistence(profile_scope(home=tmp_path), eager=True)
+    agent = _agent(_session_db=store, persistence=store, session_id="closed-handle")
+    warmer = pcw.get_prompt_cache_warmer(agent)
+    assert _arm(agent, _request(), _RESPONSE) is None
+    run = warmer._run
+    assert run is not None
+    run.timer.cancel()
+    store.close()
+    assert warmer._stale_reason(run) == "conversation context changed"
+
+    # The real timer callback path: admission refuses the run and nothing escapes the daemon.
+    warmer._refresh(run)
+    assert warmer._run is None and warmer.status["reason"] == "conversation context changed"

@@ -284,3 +284,38 @@ def test_the_live_cold_indicator_ends_with_the_window_and_reads_cold_once_the_pr
     agent.context_compressor.compression_count = 0
     agent.base_url = "https://proxy.example/v1"  # another endpoint has never seen this prefix
     assert prompt_cache_warm_until(agent) == 0.0
+
+
+def test_a_closed_persistence_handle_reads_as_no_generation(tmp_path):
+    """A turn or session end may close the storage handle at any moment, from another thread. The
+    clock must read that as absence of a durable generation (the fallback store) and never raise;
+    while the handle is open the witness is unchanged."""
+    from persistence_assembly import open_persistence, profile_scope
+
+    store = open_persistence(profile_scope(home=tmp_path), eager=True)
+    agent = _agent("anthropic", "https://api.anthropic.com", "claude-sonnet-4-6", api_mode="anthropic_messages")
+    agent.persistence, agent._session_db = store, store
+
+    open_witness = context_witness(agent)
+    assert open_witness[1] == 0  # the durable generation, read through the open handle
+    assert context_witness(agent) == open_witness  # an open handle behaves exactly as before
+
+    store.close()
+    assert context_witness(agent) == (open_witness[0], None, open_witness[2], open_witness[3])
+
+
+def test_a_failure_that_is_not_a_closed_handle_still_raises():
+    """Only "the handle was closed" degrades to no data: any other store failure keeps climbing."""
+    class _FailingHandle:
+        read_only = False
+
+        @property
+        def usage(self):
+            raise RuntimeError("binding failed")
+
+    agent = _agent("anthropic", "https://api.anthropic.com", "claude-sonnet-4-6", api_mode="anthropic_messages")
+    agent.persistence = _FailingHandle()
+    agent._session_db = SimpleNamespace()
+
+    with pytest.raises(RuntimeError, match="binding failed"):
+        context_witness(agent)

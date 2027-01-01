@@ -410,10 +410,20 @@ def _storage_errors() -> tuple[type[BaseException], ...]:
 
 def _clock_store(agent: Any) -> Any:
     """Where the agent's clock reads go: its storage interface handle's usage repository, else its own
-    store (a worker's ``RuntimeSessionStore``, which serves neither read)."""
+    store (a worker's ``RuntimeSessionStore``, which serves neither read). A handle another thread closed
+    (a turn or session ending under the warmer's timer) reads as absence of data: the fallback answers,
+    never a ``RuntimeError`` out of a daemon thread."""
     from agent.agent_init_session import agent_interface
+    from persistence_assembly import HandleClosedError
+
     handle = agent_interface(agent)
-    return handle.usage if handle is not None else getattr(agent, "_session_db", None)
+    if handle is not None:
+        try:
+            return handle.usage
+        except HandleClosedError:
+            logger.debug("prompt-cache clock: storage handle closed by another thread; reading the fallback")
+    store = getattr(agent, "_session_db", None)
+    return None if store is handle else store
 
 
 def _stored_clock(store: Any) -> Optional[Callable[[str], Any]]:

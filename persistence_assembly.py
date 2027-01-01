@@ -29,6 +29,7 @@ from persistence.core.backend import PersistenceStore
 from persistence.core.context import _canonical_dir
 
 __all__ = [
+    "HandleClosedError",
     "Persistence",
     "close_all_stores",
     "close_stores_under",
@@ -75,6 +76,14 @@ def transcript_write_patience_s() -> float:
 # The names a handle forwards to its bound store: the storage interface's attributes and the eager open.
 _FORWARDED = frozenset(inspect.get_annotations(PersistenceStore)) | {"ready"}
 
+
+class HandleClosedError(RuntimeError):
+    """A read went through a handle another thread closed first (a turn or session ending). The handle
+    is dead, not the store: other handles on the profile keep working. A concurrent reader that can
+    answer without the handle catches this; any other use after ``close`` is still a bug, and callers
+    written for ``RuntimeError`` keep catching it."""
+
+
 _cache_lock = threading.Lock()
 # hermes_home_key -> [shared backend (None until a handle's first use), open handles]
 _shared: dict[str, list[Any]] = {}
@@ -105,7 +114,7 @@ class Persistence:
     def require_open(self) -> None:
         """Raise ``RuntimeError`` once ``close`` has run, as every read through this handle does."""
         if self._release is None:
-            raise RuntimeError("persistence handle used after close")
+            raise HandleClosedError("persistence handle used after close")
 
     def _bound_store(self) -> Any:
         """The bound store, bound now if this is the first use; raises after ``close``."""

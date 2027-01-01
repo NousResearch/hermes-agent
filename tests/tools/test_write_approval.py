@@ -366,9 +366,9 @@ def test_handle_approve_all(hermes_home):
     assert len(store.user_entries) == 2
 
 def test_handle_approve_surfaces_overwritten_entry(hermes_home):
-    """#117952: on the /memory approve surface a partial-entry replace must show the
-    approver the FULL entry it overwrote — the store's replaced_entries field used to be
-    dropped by _apply_one, so the incident path stayed silent."""
+    """#117952: on the /memory approve surface a partial-entry replace must tell the approver that
+    it overwrote an entry and keep the FULL old text within reach — the store's replaced_entries
+    field used to be dropped by _apply_one, so the incident path stayed silent."""
     from hermes_cli.write_approval_commands import handle_pending_subcommand
     from tools.memory_tool import MemoryStore
     from approval import write_approval as wa
@@ -380,7 +380,8 @@ def test_handle_approve_surfaces_overwritten_entry(hermes_home):
          "matched_entry": entry}]},
         summary="batch", origin="background_review")
     out = handle_pending_subcommand(wa.MEMORY, ["approve", "all"], memory_store=store)
-    assert "Approved 1" in out and entry in out
+    assert "Approved 1" in out and "1 overwritten" in out and "/memory changes" in out
+    assert entry in handle_pending_subcommand(wa.MEMORY, ["changes"])
     assert store.memory_entries == ["RULE B: CI is per-head."]
 
 
@@ -397,8 +398,9 @@ def test_handle_approve_lists_a_patch_as_the_entry_before_the_edit(hermes_home):
         {"action": "patch", "old_text": "ci per HEAD", "content": "CI is per-head", "matched_entry": entry}]},
         summary="batch", origin="background_review")
     out = handle_pending_subcommand(wa.MEMORY, ["approve", "all"], memory_store=store)
-    assert "Patched entry (as it was before the edit):" in out and entry in out
-    assert "Overwrote" not in out
+    assert "1 patched" in out and "overwritten" not in out
+    changes = handle_pending_subcommand(wa.MEMORY, ["changes"])
+    assert "as it was before the edit" in changes and entry in changes
     assert store.memory_entries == ["RULE A: gate merges. RULE B: CI is per-head. RULE C: never squash."]
 
 
@@ -455,7 +457,42 @@ def test_approve_names_the_entry_a_remove_deleted(hermes_home, shape):
     _store, pid = _review_stages_remove(shape)
     out = handle_pending_subcommand(wa.MEMORY, ["approve", pid], memory_store=load_on_disk_store())
     assert _REVIEWED not in load_on_disk_store().memory_entries, out
-    assert _REVIEWED in out
+    assert "1 removed" in out
+    assert _REVIEWED in handle_pending_subcommand(wa.MEMORY, ["changes"])
+
+
+def _approve_a_remove_and_an_add():
+    from tools.memory_tool import load_on_disk_store
+    _review_stages_remove("single")
+    wa.stage_write(wa.MEMORY, {"action": "add", "target": "user", "content": "Likes tea"}, summary="a", origin="foreground")
+    gone = wa.stage_write(wa.MEMORY, {"action": "remove", "target": "memory", "old_text": "x",
+                                      "matched_entry": "x, which is no longer there"}, summary="b", origin="foreground")
+    return gone["id"], commands.handle_pending_subcommand(
+        wa.MEMORY, ["approve", "all"], memory_store=load_on_disk_store())
+
+
+def test_approve_answers_with_the_new_size_and_what_still_waits(hermes_home):
+    """#174384: the answer was a dump of the entries as they used to be, without the new size."""
+    refused, out = _approve_a_remove_and_an_add()
+    before, after = len(_KEPT) + len("\n\u00a7\n") + len(_REVIEWED), len(_KEPT)
+    assert "Approved 2 memory write(s)." in out
+    assert f"Agent notes: {before:,} \u2192 {after:,} of 2,200 characters ({2200 - after:,} free)" in out
+    assert "User profile: 0 \u2192 9 of 1,375 characters" in out
+    assert "Still waiting for approval: 1" in out and refused in out
+    assert _REVIEWED not in out
+    assert _REVIEWED in commands.handle_pending_subcommand(wa.MEMORY, ["changes"])
+
+
+def test_approve_shows_the_old_text_when_it_cannot_be_kept(hermes_home, monkeypatch):
+    def full_disk(*args, **kwargs):
+        raise OSError("No space left on device")
+
+    _store, pid = _review_stages_remove("single")
+    from tools.memory_tool import load_on_disk_store
+    store = load_on_disk_store()
+    monkeypatch.setattr(wa, "atomic_json_write", full_disk)
+    out = commands.handle_pending_subcommand(wa.MEMORY, ["approve", pid], memory_store=store)
+    assert "Approved 1" in out and _REVIEWED in out and "/memory changes" not in out
 
 
 def test_approve_refuses_unpinned_legacy_remove(hermes_home):

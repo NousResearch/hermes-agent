@@ -1034,7 +1034,7 @@ gateway:
     item: "• `/{slug}` — {desc} _({count} skill)_"
     invoke_hint: "Bir paketin tüm skill'lerini yüklemek için `/<slug>` ile çağırın."
   memory:
-    unknown_subcommand: "Bilinmeyen /memory alt komutu. Kullanın: pending, approve <id>, reject <id>, approval <on|off>."
+    unknown_subcommand: "Bilinmeyen /memory alt komutu. Kullanın: pending, approve <id>, reject <id>, changes, approval <on|off>."
   approvals:
     admin_only: "Kalıcı onay modunu yalnızca gateway yöneticileri değiştirebilir."
   refine:
@@ -3174,7 +3174,7 @@ cli:
     kanban:
       failed: "(._.) kanban hatası: {error}"
     memory:
-      unknown_subcommand: "Bilinmeyen /memory alt komutu. Kullanım: pending, approve <id>, reject <id>, approval <on|off>."
+      unknown_subcommand: "Bilinmeyen /memory alt komutu. Kullanım: pending, approve <id>, reject <id>, changes, approval <on|off>."
     learn:
       from_description: "⚡ Açıkladığınız içerikten bir skill öğreniliyor..."
       from_conversation: "⚡ Bu konuşmadan bir skill öğreniliyor..."

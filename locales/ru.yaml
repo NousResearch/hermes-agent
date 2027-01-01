@@ -1034,7 +1034,7 @@ gateway:
     item: "• `/{slug}` — {desc} _(навыков: {count})_"
     invoke_hint: "Вызовите бандл командой `/<slug>`, чтобы загрузить все его навыки."
   memory:
-    unknown_subcommand: "Неизвестная подкоманда /memory. Доступно: pending, approve <id>, reject <id>, approval <on|off>."
+    unknown_subcommand: "Неизвестная подкоманда /memory. Доступно: pending, approve <id>, reject <id>, changes, approval <on|off>."
   approvals:
     admin_only: "Менять постоянный режим одобрений могут только администраторы шлюза."
   refine:
@@ -3174,7 +3174,7 @@ cli:
     kanban:
       failed: "(._.) ошибка kanban: {error}"
     memory:
-      unknown_subcommand: "Неизвестная подкоманда /memory. Доступны: pending, approve <id>, reject <id>, approval <on|off>."
+      unknown_subcommand: "Неизвестная подкоманда /memory. Доступны: pending, approve <id>, reject <id>, changes, approval <on|off>."
     learn:
       from_description: "⚡ Изучаю навык по вашему описанию..."
       from_conversation: "⚡ Изучаю навык по этому разговору..."

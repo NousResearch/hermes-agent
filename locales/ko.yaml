@@ -1034,7 +1034,7 @@ gateway:
     item: "• `/{slug}` — {desc} _(스킬 {count}개)_"
     invoke_hint: "`/<slug>`로 번들을 호출하면 포함된 스킬을 모두 불러와요."
   memory:
-    unknown_subcommand: "알 수 없는 /memory 하위 명령이에요. 사용 가능: pending, approve <id>, reject <id>, approval <on|off>."
+    unknown_subcommand: "알 수 없는 /memory 하위 명령이에요. 사용 가능: pending, approve <id>, reject <id>, changes, approval <on|off>."
   approvals:
     admin_only: "영구 승인 모드는 게이트웨이 관리자만 변경할 수 있어요."
   refine:
@@ -3174,7 +3174,7 @@ cli:
     kanban:
       failed: "(._.) 칸반 오류: {error}"
     memory:
-      unknown_subcommand: "알 수 없는 /memory 하위 명령이에요. 사용 가능: pending, approve <id>, reject <id>, approval <on|off>."
+      unknown_subcommand: "알 수 없는 /memory 하위 명령이에요. 사용 가능: pending, approve <id>, reject <id>, changes, approval <on|off>."
     learn:
       from_description: "⚡ 설명하신 내용으로 스킬을 학습하는 중..."
       from_conversation: "⚡ 이 대화에서 스킬을 학습하는 중..."

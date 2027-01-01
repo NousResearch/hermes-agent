@@ -409,6 +409,7 @@ Review staged writes from the CLI or any messaging platform:
 /memory pending             # list staged memory writes (auto ones tagged [auto])
 /memory approve <id>        # apply one (or 'all')
 /memory reject <id>         # drop one (or 'all')
+/memory changes             # old text of entries that approved writes changed or removed
 /memory approval on         # turn the gate on (or 'off') and persist it
 ```
 
@@ -428,8 +429,12 @@ gate off) records the full entry it targets, and `/memory pending` shows it.
 Approval applies to exactly that entry: if it changed after the write was staged,
 the write is refused and stays pending for you to reject. A `replace`/`patch`/`remove`
 staged before this pinning existed has no verifiable target and is refused too:
-reject it and recreate the change. `/memory approve` lists the full text of
-every entry it overwrote or removed.
+reject it and recreate the change.
+
+`/memory approve` answers with what changed: how many writes were applied, each
+store's new size against its limit, and how many writes still wait. The full
+old text of the entries it patched, overwrote or removed is in `/memory changes`
+(the latest 20, newest first).
 
 ## Background review notifications (`display.memory_notifications`)
 

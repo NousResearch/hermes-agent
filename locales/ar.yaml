@@ -1034,7 +1034,7 @@ gateway:
     item: "• `/{slug}` — {desc} _({count} مهارات)_"
     invoke_hint: "استدعِ حزمة بـ `/<slug>` لتحميل كل مهاراتها."
   memory:
-    unknown_subcommand: "أمر فرعي غير معروف لـ /memory. استخدم: pending أو approve <id> أو reject <id> أو approval <on|off>."
+    unknown_subcommand: "أمر فرعي غير معروف لـ /memory. استخدم: pending أو approve <id> أو reject <id> أو changes أو approval <on|off>."
   approvals:
     admin_only: "لا يمكن تغيير وضع الموافقة الدائم إلا لمشرفي البوّابة."
   refine:
@@ -3174,7 +3174,7 @@ cli:
     kanban:
       failed: "(._.) خطأ في كانبان: {error}"
     memory:
-      unknown_subcommand: "أمر /memory الفرعي غير معروف. استخدم: pending أو approve <id> أو reject <id> أو approval <on|off>."
+      unknown_subcommand: "أمر /memory الفرعي غير معروف. استخدم: pending أو approve <id> أو reject <id> أو changes أو approval <on|off>."
     learn:
       from_description: "⚡ جارٍ تعلّم مهارة مما وصفته..."
       from_conversation: "⚡ جارٍ تعلّم مهارة من هذه المحادثة..."

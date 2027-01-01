@@ -80,6 +80,7 @@ In chat, use these commands to review writes or change the setting:
 /memory pending            list staged writes
 /memory approve <id>       apply one staged write
 /memory reject <id>        drop one staged write
+/memory changes            old text of entries that approved writes changed
 /memory approval on        turn the gate on (or 'off') and save the setting
 ```
 

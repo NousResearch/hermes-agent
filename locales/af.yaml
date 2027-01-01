@@ -1034,7 +1034,7 @@ gateway:
     item: "• `/{slug}` — {desc} _({count} vaardighede)_"
     invoke_hint: "Roep 'n bondel met `/<slug>` aan om al sy vaardighede te laai."
   memory:
-    unknown_subcommand: "Onbekende /memory-subopdrag. Gebruik: pending, approve <id>, reject <id>, approval <on|off>."
+    unknown_subcommand: "Onbekende /memory-subopdrag. Gebruik: pending, approve <id>, reject <id>, changes, approval <on|off>."
   approvals:
     admin_only: "Slegs gateway-administrateurs kan die permanente goedkeuringsmodus verander."
   refine:
@@ -3174,7 +3174,7 @@ cli:
     kanban:
       failed: "(._.) kanban-fout: {error}"
     memory:
-      unknown_subcommand: "Onbekende /memory-subopdrag. Gebruik: pending, approve <id>, reject <id>, approval <on|off>."
+      unknown_subcommand: "Onbekende /memory-subopdrag. Gebruik: pending, approve <id>, reject <id>, changes, approval <on|off>."
     learn:
       from_description: "⚡ Leer 'n vaardigheid uit wat jy beskryf het..."
       from_conversation: "⚡ Leer 'n vaardigheid uit hierdie gesprek..."

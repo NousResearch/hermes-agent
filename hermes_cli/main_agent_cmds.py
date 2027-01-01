@@ -54,6 +54,8 @@ def _cmd_memory_reset(args):
         with store_file_lock(mem_dir / f):
             (mem_dir / f).unlink(missing_ok=True)
         print(f"  ✓ Deleted {f} ({desc})")
+    from approval import write_approval
+    write_approval.forget_changed_entries(write_approval.MEMORY)  # old text of the erased entries
 
     print("\n  Memory reset complete. New sessions will start with a blank slate.")
     print(f"  Files were in: {display_hermes_home()}/memories/\n")

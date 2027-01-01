@@ -1034,7 +1034,7 @@ gateway:
     item: "• `/{slug}` — {desc} _({count} Skills)_"
     invoke_hint: "Rufen Sie ein Bundle mit `/<slug>` auf, um alle seine Skills zu laden."
   memory:
-    unknown_subcommand: "Unbekannter /memory-Unterbefehl. Verwenden Sie: pending, approve <id>, reject <id>, approval <on|off>."
+    unknown_subcommand: "Unbekannter /memory-Unterbefehl. Verwenden Sie: pending, approve <id>, reject <id>, changes, approval <on|off>."
   approvals:
     admin_only: "Nur Gateway-Administratoren können den dauerhaften Genehmigungsmodus ändern."
   refine:
@@ -3174,7 +3174,7 @@ cli:
     kanban:
       failed: "(._.) Kanban-Fehler: {error}"
     memory:
-      unknown_subcommand: "Unbekannter /memory-Unterbefehl. Verwenden Sie: pending, approve <id>, reject <id>, approval <on|off>."
+      unknown_subcommand: "Unbekannter /memory-Unterbefehl. Verwenden Sie: pending, approve <id>, reject <id>, changes, approval <on|off>."
     learn:
       from_description: "⚡ Lerne einen Skill aus Ihrer Beschreibung..."
       from_conversation: "⚡ Lerne einen Skill aus dieser Konversation..."

@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import shlex
 import shutil
 import struct
 import subprocess
@@ -373,7 +372,9 @@ def _concat_audio_files(audio_paths: list[str], output_path: str, *, voice_compa
     concat_path = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.concat.txt")
     temp_output = destination.with_name(f".{destination.stem}.{uuid.uuid4().hex}.combining{destination.suffix}")
     try:
-        entries = "".join(f"file {shlex.quote(os.path.abspath(p))}\n" for p in audio_paths)
+        # ffmpeg's own quoting, not a shell's: an apostrophe is '\'' and double quotes mean nothing.
+        quoted = (os.path.abspath(p).replace("'", r"'\''") for p in audio_paths)
+        entries = "".join(f"file '{path}'\n" for path in quoted)
         concat_path.write_text(entries, encoding="utf-8")
         args = ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_path), "-vn"]
         suffix = destination.suffix.lower()

@@ -5,6 +5,9 @@ content loss, that chunks are synthesized in order, and that the delivery
 packing respects platform upload limits.
 """
 
+import shutil
+import struct
+
 import pytest
 
 from tools.tts_tool import _build_audio_delivery_files, _split_text_for_tts
@@ -12,6 +15,7 @@ from speech.synthesis.delivery import (
     AudioDeliveryProfile,
     _pack_audio_files_for_delivery,
     _split_oversized_sentence,
+    _wrap_pcm_as_wav,
 )
 
 class TestSplitTextForTts:
@@ -101,3 +105,14 @@ class TestBuildAudioDeliveryFiles:
         profile = AudioDeliveryProfile(platform="default", max_file_bytes=50)
         with pytest.raises(ValueError, match="exceeds"):
             _build_audio_delivery_files([str(f)], out, profile)
+
+    @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+    def test_chunks_under_a_folder_with_an_apostrophe_are_combined(self, tmp_path):
+        folder = tmp_path / "Mom's notes"
+        folder.mkdir()
+        chunks = [folder / "one.wav", folder / "two.wav"]
+        for chunk in chunks:
+            chunk.write_bytes(_wrap_pcm_as_wav(struct.pack("<2400h", *([1000] * 2400))))
+        out = str(folder / "output.wav")
+        profile = AudioDeliveryProfile(platform="default", max_file_bytes=100_000)
+        assert _build_audio_delivery_files([str(chunk) for chunk in chunks], out, profile) == ([out], True)

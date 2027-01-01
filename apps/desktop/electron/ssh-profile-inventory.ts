@@ -49,6 +49,11 @@ export function profileNamesFromApi(body: any): string[] {
     ? body.profiles.map(row => String(row?.name || '').trim()).filter(Boolean)
     : []
 
+  // An isolated backend lists only its launch profile, so a missing default is deliberate.
+  if (body?.isolated_profile) {
+    return names
+  }
+
   return names.includes('default') ? names : ['default', ...names]
 }
 

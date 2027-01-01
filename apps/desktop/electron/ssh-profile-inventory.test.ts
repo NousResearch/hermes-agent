@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { evictConnectionCaches, sshRosterCache } from './connection-caches'
 import { createMachineNotes } from './machine-notes'
-import { createSshProfileInventory } from './ssh-profile-inventory'
+import { createSshProfileInventory, profileNamesFromApi } from './ssh-profile-inventory'
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ssh-inventory-'))
 const box = { agentExec: true, host: 'box.lan', id: 'box', kind: 'ssh' as const, label: 'Box', user: 'me' }
@@ -111,4 +111,15 @@ it('an agent created on a connected ssh machine is listed on the next read, over
   expect(refused).toHaveBeenCalledTimes(1)
   expect(sshRosterCache.get('box')).toEqual(['default', 'coder', 'ruby'])
   expect(openSession).toHaveBeenCalledTimes(1)
+})
+
+it('does not add a default row beside an isolated profile', () => {
+  expect(profileNamesFromApi({ profiles: [{ name: 'stuart' }], isolated_profile: 'stuart' })).toEqual(['stuart'])
+})
+
+it('still adds default for a backend that does not report isolation', () => {
+  const profiles = [{ name: 'stuart' }]
+
+  expect(profileNamesFromApi({ profiles })).toEqual(['default', 'stuart'])
+  expect(profileNamesFromApi({ profiles, isolated_profile: null })).toEqual(['default', 'stuart'])
 })

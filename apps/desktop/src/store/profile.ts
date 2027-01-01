@@ -20,7 +20,7 @@ import {
   storedStringRecord
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
-import { $connectionsRegistry, registryConnectionKind } from '@/store/connection-registry-state'
+import { $connectionsRegistry, namedPickConnectionId, registryConnectionKind } from '@/store/connection-registry-state'
 import { $defaultProfileRoute, beginProfilePick } from '@/store/default-profile'
 import {
   $freshSessionServed,
@@ -577,7 +577,8 @@ export function isLegacyNewChatProfile(profile: string): boolean {
  * a live remote registry source keeps its connection id. Named picks on the
  * explicit `local` source (and the window primary) take the legacy
  * profile-only path (null) so the main process can resolve a per-profile
- * remote override before falling back to a local backend (#94166).
+ * remote override before falling back to a local backend (#94166); with a
+ * remote primary they stay on `local` (see namedPickConnectionId).
  *
  * Default on that same `local` source is different: it is also the window
  * primary's profile key. The legacy door would activate the remote primary on
@@ -597,7 +598,7 @@ function profilePickConnectionId(profile?: string): null | string {
   if (connectionId === LOCAL_CONNECTION_ID) {
     const key = normalizeProfileKey(profile ?? $newChatProfile.get())
 
-    return key === 'default' ? LOCAL_CONNECTION_ID : null
+    return key === 'default' ? LOCAL_CONNECTION_ID : namedPickConnectionId(connectionId)
   }
 
   return null

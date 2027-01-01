@@ -18,7 +18,6 @@ import {
   useSortable
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -68,6 +67,7 @@ import { saveProfileSoul } from '@/lib/save-profile-soul'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { clearProfileBackend } from '@/sdk/profile-backend'
+import { namedPickConnectionId } from '@/store/connection-registry-state'
 import {
   $activeConnectionId,
   $connectionsRegistry,
@@ -297,9 +297,9 @@ export function ProfileRail() {
   // Registry order for the whole strip: the active gateway keeps its slot on a switch.
   const activeConnection = connections?.find(connection => connection.id === activeConnectionId) ?? null
   const activeConnectionLabel = connectionLabelOf(activeConnection)
-  // Named picks on This device retain the legacy profile door, which resolves
-  // per-profile remote overrides. At-rest fleet actions keep their exact source.
-  const namedProfileConnectionId = activeConnectionId === LOCAL_CONNECTION_ID ? null : activeConnectionId
+  // Named picks keep the source selectProfile dials for them (see namedPickConnectionId).
+  // At-rest fleet actions keep their exact source.
+  const namedProfileConnectionId = namedPickConnectionId(activeConnectionId)
 
   const fleetSequence = useMemo(() => {
     const byId = new Map(restGroups.map(group => [group.connectionId, group]))

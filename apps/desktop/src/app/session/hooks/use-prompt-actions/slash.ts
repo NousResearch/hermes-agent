@@ -45,10 +45,12 @@ import {
   $activeGatewayProfile,
   captureNewChatSource,
   currentNewChatIntent,
+  ensureGatewayAgent,
   ensureGatewayProfile,
   invalidateNewChatIntent,
   normalizeProfileKey,
-  pinNewChatProfile
+  pinNewChatProfile,
+  resolveActiveSourceOwnerRoute
 } from '@/store/profile'
 import {
   $connection,
@@ -1529,7 +1531,12 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             const commitPick = beginProfilePick()
             const key = pinNewChatProfile(match.name)
             intent = currentNewChatIntent()
-            await ensureGatewayProfile(key)
+            // Same source as a click on that profile in the sidebar.
+            const source = resolveActiveSourceOwnerRoute(key)
+
+            await (source
+              ? ensureGatewayAgent(source.connectionId, key, { rejectIfNotActivated: true })
+              : ensureGatewayProfile(key))
 
             if (intent !== currentNewChatIntent()) {
               return

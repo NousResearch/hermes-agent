@@ -1,6 +1,8 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import type { DesktopConnectionKind, DesktopConnectionsRegistry } from '@/global'
+import { hostHas } from '@/lib/host-capabilities'
 
 /** Null only for the legacy profile-only Desktop topology. Once Electron has
  * published a registry, profile names are source-local and are not owners. */
@@ -8,6 +10,26 @@ export const $connectionsRegistry = atom<DesktopConnectionsRegistry | null>(null
 
 export function registryConnectionKind(connectionId: string): DesktopConnectionKind | undefined {
   return $connectionsRegistry.get()?.connections.find(entry => entry.id === connectionId)?.kind
+}
+
+/**
+ * The registry source a pick of a NAMED profile dials while `connectionId` is
+ * the active source. On This device that is the legacy profile-only door (null),
+ * where the main process resolves the profile's own remote override (#94166).
+ * With a remote primary that door ends at the primary for every profile without
+ * an override, so This device is named explicitly: its registry route still
+ * resolves the override first, then stays on this machine (#156095). A Webapp
+ * tab's legacy door is its serving origin, whatever the shared list's primary.
+ */
+export function namedPickConnectionId(connectionId: null | string): null | string {
+  if (connectionId !== LOCAL_CONNECTION_ID) {
+    return connectionId
+  }
+
+  const primary = $connectionsRegistry.get()?.primary
+  const remotePrimary = Boolean(primary) && primary !== LOCAL_CONNECTION_ID
+
+  return remotePrimary && !hostHas('servingOriginConnection') ? LOCAL_CONNECTION_ID : null
 }
 
 /**

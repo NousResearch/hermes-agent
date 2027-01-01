@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { startWorkspaceSession } from '@/app/session/workspace-session-target'
 import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
 import type * as Hermes from '@/hermes'
 
@@ -51,7 +52,9 @@ import {
   $showAllProfiles,
   ensureGatewayAgent,
   newSessionInAgent,
-  resolveNewChatOwnerRoute
+  resolveActiveSourceOwnerRoute,
+  resolveNewChatOwnerRoute,
+  selectProfile
 } from './profile'
 import { $gatewayState, setConnection, setGatewayState } from './session'
 
@@ -356,4 +359,48 @@ it('keeps the legacy profile door while a This-device registry primary is attach
 
   expect(activeGatewayConnectionId()).toBeNull()
   expect(resolveNewChatOwnerRoute()).toBeNull()
+})
+
+it('keeps a named This-device profile and its project chats off the remote primary', async () => {
+  await selectConnection('local')
+  // What Electron answers a bare profile name with while the primary is remote.
+  const getConnection = vi.fn(async (profile?: string) => ({ ...descriptor('homelab', profile), sharedPrimary: true }))
+  Object.assign(window.hermesDesktop!, { getConnection })
+
+  selectProfile('private')
+  await vi.waitFor(() => expect($activeGatewayProfile.get()).toBe('private'))
+
+  expect(getConnectionFor).toHaveBeenLastCalledWith(
+    expect.objectContaining({ connectionId: 'local', profile: 'private' })
+  )
+  expect(getConnection).not.toHaveBeenCalled()
+  expect(activeGatewayConnectionId()).toBe('local')
+
+  // The project "+": a tile beside an occupied chat, and a fresh draft.
+  expect(resolveActiveSourceOwnerRoute('private')).toEqual({ connectionId: 'local', profile: 'private' })
+  startWorkspaceSession({
+    activeSessionIdRef: { current: null },
+    path: '/workspace/private',
+    requestGateway: vi.fn(() => new Promise<never>(() => undefined)),
+    startFreshSessionDraft: vi.fn()
+  })
+  expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'local', profile: 'private' })
+})
+
+it.each([
+  ['the primary is This device too', 'local', false],
+  ['a Webapp tab sits on its serving origin', 'homelab', true]
+])('keeps the legacy door for a named This-device profile when %s', async (_name, primary, browser) => {
+  await selectConnection('local')
+  setConnectionsRegistry({ ...registry, primary })
+
+  if (browser) {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+  }
+
+  try {
+    expect(resolveActiveSourceOwnerRoute('private')).toBeNull()
+  } finally {
+    delete document.documentElement.dataset.hermesDesktopHost
+  }
 })

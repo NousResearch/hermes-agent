@@ -1,4 +1,3 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -22,6 +21,7 @@ import { Loader2 } from '@/lib/icons'
 import { connectionMachineName } from '@/lib/machine-label'
 import { resolveProfileColor } from '@/lib/profile-color'
 import { cn } from '@/lib/utils'
+import { namedPickConnectionId } from '@/store/connection-registry-state'
 import {
   $activeConnectionId,
   $connectionsRegistry,
@@ -128,8 +128,8 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
   )
 
   // Launch actions name the route a pick would dial, as the rail's squares do:
-  // named profiles on This device keep the legacy door (per-profile overrides).
-  const namedConnectionId = activeConnectionId === LOCAL_CONNECTION_ID ? null : activeConnectionId
+  // named profiles on This device follow namedPickConnectionId.
+  const namedConnectionId = namedPickConnectionId(activeConnectionId)
   const activeKey = normalizeProfileKey(gatewayProfile)
   const defaultProfile = profiles.find(profile => profile.is_default)
 

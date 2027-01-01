@@ -333,3 +333,74 @@ class TestMeasuredShortTurn:
 
         with pytest.raises(PreflightCompressionTimedOut):
             self._run_short_turn(126_000)
+
+
+
+class TestShortTurnFollowUps:
+    """An undone turn or a follow-up that grew into the output reserve keeps the assembled pre-API pass.
+
+    Both are shapes where the previous measured prompt is the only arm opening the turn-start gate and the
+    request about to be sent is no longer the request that reading priced: turn start must not summarise,
+    then judge the rebuild on a rough count, while the assembled pre-API pass can still price and send it.
+    """
+
+    WINDOW = 128_000
+    THRESHOLD = 12_000
+
+    def _seed(self, agent: Any, *, rewind: bool, reserve: int) -> list[dict]:
+        from agent.compaction.context_accounting import capture_usage_anchor, set_usage_anchor
+
+        compressor = agent.context_compressor
+        compressor.context_length = self.WINDOW
+        compressor.threshold_tokens = self.THRESHOLD
+        compressor.last_real_prompt_tokens = 100_000 if rewind else 120_000
+        agent.max_tokens = reserve
+        # A schema this large is over the window at heuristic rates, so any pass that commits leaves a
+        # rebuild no rough count can vouch for.
+        agent._cached_system_prompt = "s" * 200_000
+        agent.tools = [{
+            "type": "function", "name": "big", "description": "d" * 480_000,
+            "parameters": {"type": "object", "properties": {}},
+        }]
+        history = [{"role": "user", "content": "hi"}] * 18
+        # Reserve growth: the anchor priced the turn so far and the new input adds ~6k tokens on top.
+        input_text = "q" * 24_000
+        messages = [*history, {"role": "user", "content": "go" if rewind else input_text}]
+        if rewind:
+            # Undo/rewrite: the anchor still exists but prices a transcript that no longer matches.
+            set_usage_anchor(agent, capture_usage_anchor(100_000, 0, [{"role": "user", "content": f"undone {i}"} for i in range(19)]))
+        else:
+            set_usage_anchor(agent, capture_usage_anchor(120_000, 0, history))
+        return messages
+
+    @pytest.mark.parametrize("rewind, reserve", [(True, 200), (False, 3_200)])
+    def test_short_turn_still_fits_after_compaction(self, agent, rewind, reserve):
+        from agent.compaction.persistence.locks import request_fits_with_output_reserve
+
+        messages = self._seed(agent, rewind=rewind, reserve=reserve)
+        rebuilt = [messages[0], {"role": "assistant", "content": "summary"}, messages[-1]]
+        triggers: list[str] = []
+
+        def _commit(msgs, *_args, trigger=None, **_kwargs):
+            triggers.append(trigger)
+            agent.context_compressor.awaiting_real_usage_after_compression = True
+            agent.context_compressor.last_prompt_tokens = -1
+            return rebuilt, agent._cached_system_prompt
+
+        agent.client.chat.completions.create.side_effect = [_mock_response("Answer", "stop")]
+        with (
+            patch.object(agent, "_compress_context", side_effect=_commit),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("go", conversation_history=messages)
+
+        assert result["completed"] is True
+        assert result["final_response"] == "Answer"
+        assert agent.client.chat.completions.create.call_count == 1
+        assert "turn_start_threshold" not in triggers  # the assembled pass owns this measurement
+        # What the provider priced still fits the window it accepts, output reserve included.
+        assert request_fits_with_output_reserve(
+            agent, agent.context_compressor.last_real_prompt_tokens
+        ) is True

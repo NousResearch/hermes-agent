@@ -176,6 +176,22 @@ def _measured_prompt_tokens(compressor: Any) -> int:
     return int(last_real_prompt_tokens(compressor) or 0)
 
 
+def _needs_assembled_check(agent: Any, tokens: int, measured: int) -> bool:
+    """A rewind invalidated the anchor, or the new input grew into the previous request's output reserve.
+
+    Either way the turn-start figure is not a priced reading of the request about to be sent: the assembled
+    pre-API pass re-measures it (with the provider's usage behind it) and owns that decision."""
+    from agent.compaction.persistence.locks import request_exceeds_model_window, request_fits_with_output_reserve
+
+    if not vars(agent).get("_request_pressure_anchored"):
+        return vars(agent).get("_usage_anchor") is not None
+    return (
+        request_fits_with_output_reserve(agent, measured)
+        and request_exceeds_model_window(agent, tokens) is False
+        and not request_fits_with_output_reserve(agent, tokens)
+    )
+
+
 def _preflight_compression(
     agent: Any, out: CompactionOutcome, system_message: str | None, user_message: Any,
     effective_task_id: str, plugin_user_context: str = "",
@@ -197,10 +213,20 @@ def _preflight_compression(
     plan = route_plan_for_agent(agent, compressor=compressor)
     if _tc._review_fork_first_request_pending(agent) or not _tc._should_run_preflight_estimate(
         out.messages, plan.protect_first_n, plan.protect_last_n, plan.threshold_tokens,
-        real_prompt_tokens=_measured_prompt_tokens(compressor),
+        real_prompt_tokens=(measured := _measured_prompt_tokens(compressor)),
     ):
         return
     tokens = _tc._preflight_request_tokens(agent, out.messages, out.active_system_prompt or "")
+    if (
+        measured >= plan.threshold_tokens
+        and _needs_assembled_check(agent, tokens, measured)
+        and not _tc._should_run_preflight_estimate(
+            out.messages, plan.protect_first_n, plan.protect_last_n, plan.threshold_tokens,
+        )
+    ):
+        # When only the previous prompt opened the gate and its fit no longer holds,
+        # keep the assembled pre-API pass rather than judging a rebuild on rough usage.
+        return
     agent._turn_preflight_display_snapshot = flow._display_snapshot(compressor)
     deferred = flow._defers_to_real_usage(agent, compressor, tokens)
     if not deferred:

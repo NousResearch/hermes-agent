@@ -81,7 +81,16 @@ token must live in the agent's `.env` (or a configured secret source): a
 `gh` child and never re-added. An assignee agent with no `gh` login of its
 own — or one that no longer exists — is refused `not logged in` rather than
 falling through to `~/.config/gh`; unassigned cards still use the ambient
-login. A login that cannot see the repository is rejected with
+login. A `GH_TOKEN` there always wins; `GITHUB_TOKEN` (the Skills Hub token)
+is used only when the agent has no stored `gh` login of its own — under its
+`GH_CONFIG_DIR`, or for the default agent the OS user's `gh` config — and a
+refused read is never retried with a second identity. Startup overrides an
+exported `GITHUB_TOKEN` with the `.env` one, so use `GH_TOKEN` as the override.
+A default-assigned card completed from a process or turn running as another
+profile does not get the OS user's `gh` login. Unless the default agent's `.env`
+gives it `GH_TOKEN` or a `GH_CONFIG_DIR` login, it falls back to that `.env`'s
+`GITHUB_TOKEN`, and is refused (fail closed) when there is none or that token
+cannot read the repository. A login that cannot see the repository is rejected with
 `classification=auth`, naming the agent and repository, instead of a
 retryable infra failure.
 

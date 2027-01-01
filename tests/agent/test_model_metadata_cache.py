@@ -132,8 +132,10 @@ def test_invalidation_on_a_hosted_url_evicts_every_credentials_ollama_probe():
 def test_the_keyless_placeholder_keeps_the_unscoped_row():
     """A keyless local client sends ``no-key-required``, not ``""``: both must address the same bare row
     so an upgrade keeps reading the window it already saved instead of missing on a phantom credential."""
+    from agent.model_metadata_auth import local_probe_memo_key
     from agent.model_metadata_cache import context_cache_key
 
     base_url = "http://127.0.0.1:8080/v1"
     assert context_cache_key("m", base_url, "no-key-required") == f"m@{base_url}"
     assert context_cache_key("m", base_url, "sk-a") != f"m@{base_url}"
+    assert local_probe_memo_key("local", "m", base_url, "no-key-required") == local_probe_memo_key("local", "m", base_url, "")

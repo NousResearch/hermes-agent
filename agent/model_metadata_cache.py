@@ -94,10 +94,7 @@ def context_cache_key(model: str, base_url: str, api_key: object = "") -> Option
         # An idle session has no resolved route identity, and looking up even the headers can load (and
         # persist) a credential pool. It answers from its saved route instead (#181569).
         return None
-    effective_key = probe_api_key(api_key, base_url)
-    if effective_key == "no-key-required":  # the placeholder a keyless local client sends
-        effective_key = ""
-    row_url = endpoint_disk_slot(probe_memo_key(stripped, effective_key))
+    row_url = endpoint_disk_slot(probe_memo_key(stripped, probe_api_key(api_key, base_url)))
     return None if row_url is None else f"{model}@{row_url}"
 
 

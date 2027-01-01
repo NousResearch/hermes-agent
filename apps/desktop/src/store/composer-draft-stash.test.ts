@@ -156,7 +156,7 @@ it("the unsent new chat of a second app window outlives that window", async () =
   }
 })
 
-it('asks for a flush after each saved or cleared draft and queued message, once storage holds it', () => {
+it('asks for a flush once storage holds a draft or queued message, and never to hurry a cleared draft', () => {
   const stored: string[] = []
   const flushStorage = () => void stored.push(JSON.stringify(snapshotStorage()))
   vi.stubGlobal('hermesDesktop', { flushStorage })
@@ -164,8 +164,9 @@ it('asks for a flush after each saved or cleared draft and queued message, once 
   try {
     stashSessionDraft(ALPHA, 'unsent words', [])
     expect(stored.at(-1)).toContain('unsent words')
+    const saves = stored.length
     clearSessionDraft(ALPHA)
-    expect(stored.at(-1)).not.toContain('unsent words')
+    expect(stored).toHaveLength(saves)
     enqueueQueuedPrompt(GAMMA, { attachments: [], text: 'waiting words' })
     expect(stored.at(-1)).toContain('waiting words')
     clearQueuedPrompts(GAMMA)

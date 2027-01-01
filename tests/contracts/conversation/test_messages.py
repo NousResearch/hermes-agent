@@ -331,6 +331,8 @@ def test_find_pr_url_hits_loose_scan(backend, scope_a):
         (OTHER, "OPENED HTTPS://GITHUB.COM/O/R/PULL/3"),
         (SESSION, "https://github.com/o/r/pull/4 after"),
     ]
+    missing = [SessionId(f"missing-{i}") for i in range(1000)]
+    assert store_a.messages.find_pr_url_hits([OTHER, *missing, SESSION, OTHER]) == hits
     assert store_a.messages.find_pr_url_hits([]) == ()
 
 

@@ -29,6 +29,7 @@ export const enDesktopCommands: DesktopCommandNotices = {
   historyYou: 'You',
   historyHermes: 'Hermes',
   saveUsage: 'usage: /save [json|md|html] [filename] [redact]',
+  backupUsage: 'usage: /backup export [profile] | /backup import — /backup snapshot runs in the terminal',
   saveLegacyRefused:
     'Not saved: this gateway cannot export a redacted, named or non-JSON copy. Update the gateway, or run /save with no options to write raw JSON on the gateway host.',
   savedOnHost: path => `Saved on the gateway host: ${path}`,
@@ -43,5 +44,7 @@ export const enDesktopCommands: DesktopCommandNotices = {
     '/import installs a profile on the gateway host, which is not this machine. Run `hermes profile import <archive>` on that host.',
   timestampsUsage: 'usage: /timestamps [on|off|status]',
   timestampsOn: 'Timestamps: on (this window; set display.timestamps in config.yaml to keep it)',
-  timestampsOff: 'Timestamps: off (this window; set display.timestamps in config.yaml to keep it)'
+  timestampsOff: 'Timestamps: off (this window; set display.timestamps in config.yaml to keep it)',
+  voiceChat: (button, shortcuts) =>
+    `To start a voice chat, click “${button}” at the end of the empty message box, or use the voice shortcut from Settings → ${shortcuts}.`
 }

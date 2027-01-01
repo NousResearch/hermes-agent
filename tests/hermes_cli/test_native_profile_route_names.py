@@ -48,9 +48,8 @@ def test_registry_grant_renames_and_deletes_a_profile_named_like_a_collection(ro
 
 @pytest.mark.parametrize('method,path', [('GET', '/api/profiles/active'), ('POST', '/api/profiles/active'),
                                          ('POST', '/api/profiles/import'), ('GET', '/api/profiles/sessions')])
-def test_collection_routes_are_never_registry_targets(method, path):
+def test_collection_routes_are_recognized_for_their_own_methods(method, path):
     assert native_http.profile_collection_route(path, method) is not None
-    assert native_http._registry_target(_request(method, path)) is None or method in {'GET', 'POST'}
 
 
 def test_native_http_grant_cannot_rename_or_delete_the_profile_named_sessions(root):
@@ -62,6 +61,21 @@ def test_native_http_grant_cannot_rename_or_delete_the_profile_named_sessions(ro
     # Its collection read keeps working for the profile it names.
     asyncio.run(native_http._check_profile_scope(_request('GET', '/api/profiles/sessions', 'profile=sessions'),
                                                  str(root / 'profiles' / 'sessions')))
+
+
+@pytest.mark.parametrize('rows', [False, True])
+@pytest.mark.parametrize('name', ['beta', 'sessions'])
+def test_native_http_grant_cannot_locate_chats_across_profiles(root, name, rows):
+    # Unclassified, the path read as the profile named ``sessions``, whose own grant then passed.
+    for query in ('', f'profile={name}', 'profile=all'):
+        request = _request('POST', '/api/profiles/sessions/locate', query)
+        request.headers = Headers({'content-type': 'application/json'})
+
+        async def body():
+            return {'ids': ['x'], 'rows': rows}
+        request.json = body
+        with pytest.raises(PermissionError):
+            asyncio.run(native_http._check_profile_scope(request, str(root / 'profiles' / name)))
 
 
 def test_registry_scope_fails_closed_when_the_launch_home_is_unknown(root):

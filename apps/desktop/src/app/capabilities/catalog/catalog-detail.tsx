@@ -1,5 +1,6 @@
 import { type ReactNode, useLayoutEffect, useRef } from 'react'
 
+import { CompactMarkdown } from '@/components/chat/compact-markdown'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,9 +11,10 @@ import { RowButton } from '@/components/ui/row-button'
 import { useI18n } from '@/i18n'
 import { ExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { catalogIcon, CatalogImage } from './catalog-card'
-import { type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
+import { catalogAuthor, type CatalogEntry, type CatalogKind } from './catalog-data'
 import { CatalogDates, CatalogHeaderMeta, CatalogMetadata } from './catalog-metadata'
 
 interface CatalogDetailProps {
@@ -30,7 +32,12 @@ interface CatalogDetailProps {
 }
 
 /** Title, author line and outbound links at the top of the inspector. */
-function CatalogDetailHeader({ entry, action, dialog }: { entry: CatalogEntry; action: ReactNode; dialog?: boolean }) {
+function CatalogDetailHeader({
+  entry,
+  action,
+  dialog,
+  kind
+}: Pick<CatalogDetailProps, 'action' | 'dialog' | 'entry' | 'kind'>) {
   const { t } = useI18n()
   const c = t.catalog
   const Title = dialog ? DialogTitle : 'h3'
@@ -39,13 +46,14 @@ function CatalogDetailHeader({ entry, action, dialog }: { entry: CatalogEntry; a
         <header className="space-y-3">
           <div className="flex min-w-0 items-start gap-3">
             <div className="min-w-0 flex-1">
-              <div className={cn('flex min-w-0 items-center gap-2', dialog && !entry.imageUrl && 'pr-7')}>
+              <div className={cn('flex min-w-0 items-center gap-2', dialog && !entry.imageUrl && 'pr-14')}>
                 <Title className="min-w-0 flex-1 break-words text-lg font-semibold tracking-tight">{entry.name}</Title>
                 {action && <span className="shrink-0">{action}</span>}
               </div>
               <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-(--ui-text-tertiary)">
-                <span className="min-w-0 truncate">{entry.author || catalogLabel(entry.source)}</span>
-                <CatalogHeaderMeta entry={entry} />
+                <span className="min-w-0 truncate">{catalogAuthor(entry)}</span>
+                {/* A hub skill's page has the Update button itself (SkillDetail). */}
+                <CatalogHeaderMeta entry={entry} hideUpdate={kind === 'skills' && !entry.provider} />
               </div>
             </div>
           </div>
@@ -74,6 +82,7 @@ export function CatalogDetail({
   dialog
 }: CatalogDetailProps) {
   const { t } = useI18n()
+  const redesign = usePortalShell()
   const c = t.catalog
   const root = useRef<HTMLDivElement>(null)
 
@@ -102,16 +111,21 @@ export function CatalogDetail({
           src={entry.imageUrl}
         />
       )}
-      <CatalogDetailHeader action={action} dialog={dialog} entry={entry} />
+      <CatalogDetailHeader action={action} dialog={dialog} entry={entry} kind={kind} />
 
       <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-secondary)">
         {entry.description}
       </p>
-      {entry.overview && entry.overview !== entry.description && (
-        <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-tertiary)">
-          {entry.overview}
-        </p>
-      )}
+      {entry.overview &&
+        entry.overview !== entry.description &&
+        (redesign ? (
+          // Feed overviews are markdown (links, emphasis); the redesign renders them.
+          <CompactMarkdown className="capability-markdown" text={entry.overview} />
+        ) : (
+          <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-tertiary)">
+            {entry.overview}
+          </p>
+        ))}
 
       <div className="space-y-3">
         <CatalogMetadata entry={entry} limit={Infinity} onCategory={onCategory} onSearch={onSearch} onTag={onTag} />
@@ -131,7 +145,8 @@ export function CatalogDetail({
       {management}
 
       {Boolean(entry.screenshots?.length) && (
-        <section className="space-y-2">
+        // One lightbox gallery: an open screenshot steps to its siblings.
+        <section className="space-y-2" data-lightbox-gallery="">
           <h4 className="text-xs font-medium">{c.screenshots}</h4>
           <Reel className={cn(dialog && '-mx-4 scroll-px-4 px-4')}>
             {entry.screenshots?.map((url, index) => (

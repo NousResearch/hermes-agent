@@ -13,8 +13,11 @@
 import type { ComponentProps, ReactNode } from 'react'
 import { Children, Fragment } from 'react'
 
+import type { GroupChatMessages } from './group-chat-locales'
 import { parseGroupChatMentions } from './group-rounds'
 import type { GroupMember } from './types'
+
+type MentionLabels = Pick<GroupChatMessages, 'mentionBot' | 'mentionEveryone' | 'mentionUser'>
 
 export type GroupMentionKind = 'agent' | 'broadcast' | 'human'
 
@@ -37,14 +40,26 @@ export function classifyGroupMention(token: string, members: GroupMember[]): Gro
   return parsed.mentioned.size ? 'agent' : null
 }
 
-const TITLES: Record<GroupMentionKind, string> = {
-  agent: 'Bot in this room',
-  broadcast: 'Everyone in the room',
-  human: 'You — the room is waiting on a human'
+const TITLE_KEYS = {
+  agent: 'mentionBot',
+  broadcast: 'mentionEveryone',
+  human: 'mentionUser'
+} as const
+
+/** Lower-case handle -> the name shown for it. */
+type MentionNames = ReadonlyMap<string, string>
+
+/** A mention as shown: the agent's name for its handle, where the room has one. A handle at the end of a sentence
+ *  takes its full stop into the token. */
+function shownMention(token: string, names?: MentionNames) {
+  const handle = names?.has(token.toLowerCase()) ? token : token.replace(/[._-]+$/, '')
+  const name = names?.get(handle.toLowerCase())
+
+  return name ? { handle, text: `@${name}${token.slice(handle.length)}` } : null
 }
 
 /** Split one text node into prose and recognized mention spans. */
-export function renderGroupMentionText(text: string, members: GroupMember[]): ReactNode {
+export function renderGroupMentionText(text: string, members: GroupMember[], labels: MentionLabels, names?: MentionNames): ReactNode {
   const parts: ReactNode[] = []
   let last = 0
 
@@ -56,14 +71,16 @@ export function renderGroupMentionText(text: string, members: GroupMember[]): Re
     }
 
     const start = match.index ?? 0
+    const shown = kind === 'agent' ? shownMention(match[1], names) : null
+    const label = labels[TITLE_KEYS[kind]]
 
     if (start > last) {
       parts.push(text.slice(last, start))
     }
 
     parts.push(
-      <span className="ref font-medium" data-ref={kind} key={`${start}:${match[0]}`} title={TITLES[kind]}>
-        {match[0]}
+      <span className="ref font-medium" data-ref={kind} key={`${start}:${match[0]}`} title={shown ? `${label} · @${shown.handle}` : label}>
+        {shown?.text ?? match[0]}
       </span>
     )
     last = start + match[0].length
@@ -80,15 +97,15 @@ export function renderGroupMentionText(text: string, members: GroupMember[]): Re
   return <Fragment>{parts}</Fragment>
 }
 
-function mapTextChildren(children: ReactNode, members: GroupMember[]): ReactNode {
-  return Children.map(children, child => (typeof child === 'string' ? renderGroupMentionText(child, members) : child))
+function mapTextChildren(children: ReactNode, members: GroupMember[], labels: MentionLabels, names?: MentionNames): ReactNode {
+  return Children.map(children, child => (typeof child === 'string' ? renderGroupMentionText(child, members, labels, names) : child))
 }
 
 /** `decorateText` hook for the shell's `MessageTextContent`: the same
  *  splitter, applied to the direct text nodes of its paragraph-level
  *  containers (p / li / td). */
-export function groupMentionText(members: GroupMember[]) {
-  return (children: ReactNode) => mapTextChildren(children, members)
+export function groupMentionText(members: GroupMember[], labels: MentionLabels, names?: MentionNames) {
+  return (children: ReactNode) => mapTextChildren(children, members, labels, names)
 }
 
 /** Streamdown `components` override (older shells without
@@ -96,10 +113,10 @@ export function groupMentionText(members: GroupMember[]) {
  *  their direct text nodes through the mention splitter. Nested inline
  *  markup (bold, links) and code stay as Streamdown produced them, so a
  *  mention inside a backtick span is left literal on purpose. */
-export function groupMentionComponents(members: GroupMember[]) {
+export function groupMentionComponents(members: GroupMember[], labels: MentionLabels) {
   return {
-    li: ({ children, ...props }: ComponentProps<'li'>) => <li {...props}>{mapTextChildren(children, members)}</li>,
-    p: ({ children, ...props }: ComponentProps<'p'>) => <p {...props}>{mapTextChildren(children, members)}</p>,
-    td: ({ children, ...props }: ComponentProps<'td'>) => <td {...props}>{mapTextChildren(children, members)}</td>
+    li: ({ children, ...props }: ComponentProps<'li'>) => <li {...props}>{mapTextChildren(children, members, labels)}</li>,
+    p: ({ children, ...props }: ComponentProps<'p'>) => <p {...props}>{mapTextChildren(children, members, labels)}</p>,
+    td: ({ children, ...props }: ComponentProps<'td'>) => <td {...props}>{mapTextChildren(children, members, labels)}</td>
   }
 }

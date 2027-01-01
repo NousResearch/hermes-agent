@@ -12,7 +12,8 @@ export interface RegistryGatewayWsConnection {
 
 interface RegistryGatewayWsUrlDependencies {
   ensureBackend: (connectionId: unknown, profile: unknown) => Promise<RegistryGatewayWsConnection>
-  mintTicket: (baseUrl: string, headers?: Record<string, string>) => Promise<string>
+  /** *wake*: the user's own open of a Hermes Cloud machine, which waits out its cold start. */
+  mintTicket: (baseUrl: string, headers?: Record<string, string>, wake?: boolean) => Promise<string>
   buildTicketUrl: (baseUrl: string, ticket: string) => string
   rememberHeaders: (wsUrl: string, headers?: Record<string, string>) => void
 }
@@ -223,14 +224,40 @@ export function applyRemoteRequestHeaders(
   callback({ requestHeaders: { ...outgoing, ...requestHeaders } })
 }
 
+/**
+ * The store's automatic dial of a connection (`wake: false`: a redial after the local gateway
+ * restarted, a nudge) never wakes a sleeping Hermes Cloud machine: it is refused before any
+ * backend probe or ws-ticket mint reaches the machine, unless the machine listing confirms it
+ * awake (*asleep*, the roster's own rule). The user's open (`wake: true`) and callers that name
+ * no intent dial as before.
+ */
+interface CloudDialRow {
+  id: string
+  cloudAccountId?: string
+  cloudMachineId?: string
+}
+
+export async function refuseAutomaticDialWhileAsleep(
+  payload: unknown,
+  rows: CloudDialRow[],
+  asleep: (row: CloudDialRow) => Promise<boolean>
+): Promise<void> {
+  const { connectionId, wake } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
+  const row = rows.find(entry => entry.id === connectionId)
+
+  if (wake === false && row && (await asleep(row))) {
+    throw new Error(`The Hermes Cloud machine "${connectionId}" is asleep; open it to wake it.`)
+  }
+}
+
 export function createRegistryGatewayWsUrlHandler(dependencies: RegistryGatewayWsUrlDependencies) {
   return async (payload: unknown): Promise<string> => {
-    const { connectionId, profile } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
+    const { connectionId, profile, wake } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
     const connection = await dependencies.ensureBackend(connectionId, profile)
     let wsUrl = connection.wsUrl
 
     if (connection.authMode === 'oauth') {
-      const ticket = await dependencies.mintTicket(connection.baseUrl, connection.headers)
+      const ticket = await dependencies.mintTicket(connection.baseUrl, connection.headers, wake === true)
       wsUrl = dependencies.buildTicketUrl(connection.baseUrl, ticket)
     }
 

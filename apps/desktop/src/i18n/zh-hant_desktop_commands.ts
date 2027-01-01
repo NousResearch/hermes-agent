@@ -28,6 +28,7 @@ export const zhHantDesktopCommands = {
   historyYou: '你',
   historyHermes: 'Hermes',
   saveUsage: '用法：/save [json|md|html] [filename] [redact]',
+  backupUsage: '用法：/backup export [profile] | /backup import — /backup snapshot 需在終端機中執行',
   saveLegacyRefused:
     '未儲存：此閘道無法匯出遮蔽、指定檔名或非 JSON 的副本。請更新閘道，或不帶選項執行 /save，在閘道主機上寫入原始 JSON。',
   savedOnHost: (path: string) => `已儲存到閘道主機：${path}`,
@@ -41,5 +42,7 @@ export const zhHantDesktopCommands = {
     '/import 會在閘道主機上安裝設定檔，而閘道主機不是這台電腦。請在該主機上執行 `hermes profile import <archive>`。',
   timestampsUsage: '用法：/timestamps [on|off|status]',
   timestampsOn: '時間戳記：開（僅此視窗；在 config.yaml 中設定 display.timestamps 以保留）',
-  timestampsOff: '時間戳記：關（僅此視窗；在 config.yaml 中設定 display.timestamps 以保留）'
+  timestampsOff: '時間戳記：關（僅此視窗；在 config.yaml 中設定 display.timestamps 以保留）',
+  voiceChat: (button: string, shortcuts: string) =>
+    `要開始語音聊天，請點擊空白訊息框末端的「${button}」，或使用「設定 → ${shortcuts}」中的語音快捷鍵。`
 }

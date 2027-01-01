@@ -21,14 +21,14 @@ from typing import Any, Dict, Optional
 from unittest.mock import patch
 
 import pytest
+from tests.computer_use_fakes import NoopBackend, reset_backend
 
 
 @pytest.fixture(autouse=True)
 def _reset():
-    from tools.computer_use.tool import reset_backend_for_tests
-    reset_backend_for_tests()
+    reset_backend()
     yield
-    reset_backend_for_tests()
+    reset_backend()
 
 
 # ---------------------------------------------------------------------------
@@ -71,6 +71,9 @@ def _make_backend(session: _FakeSession):
     be._session = session               # type: ignore[attr-defined]
     be._session_id = "test-run"          # type: ignore[attr-defined]
     be._snapshot_tokens = {}             # type: ignore[attr-defined]
+    be._invalidated_indices = set()
+    be._write_only_indices = set()
+    be._snapshot_elements, be._snapshot_read = {}, None  # type: ignore[attr-defined]
     be._active_pid = 4242                # type: ignore[attr-defined]
     be._active_window_id = 7             # type: ignore[attr-defined]
     return be
@@ -147,6 +150,43 @@ def test_old_driver_without_structured_content_is_clean():
     assert res.path is None
 
 
+@pytest.mark.parametrize("code", ["timeout_outcome_unknown", "transport_outcome_unknown"])
+def test_lost_input_reply_requires_observation_before_retry(code):
+    from tools.computer_use.backend import ActionResult
+    from tools.computer_use.cua_backend_session import _outcome_unknown
+    from tools.computer_use.tool import _step_stops, _text_response
+
+    response = _outcome_unknown("click", TimeoutError(), code)
+    result = _make_backend(_FakeSession(response)).click(element=3)
+    payload = json.loads(_text_response(result))
+    assert not payload["ok"] and payload["code"] == code
+    assert payload["verdict"]["decision"] == "verify_fresh_state"
+    assert "may have" in payload["verdict"]["hint"]
+    assert "recommended" not in payload["verdict"]
+    assert _step_stops(payload)
+    # Even a transport marked successful cannot authorize the next input.
+    uncertain = ActionResult(ok=True, action="click", code=code)
+    assert _step_stops(json.loads(_text_response(uncertain)))
+    confirmed = ActionResult(ok=True, action="click", code=code, verified=True)
+    assert json.loads(_text_response(confirmed))["verdict"]["decision"] == "done"
+
+
+@pytest.mark.parametrize(("code", "reason", "decision"), [
+    ("element_bounds_unavailable", "point_owned_by_another_element", "verify_fresh_state"),  # Linux
+    ("element_not_visible", None, "verify_fresh_state"),  # Windows
+    ("element_bounds_unavailable", "menu_closed", "escalate"),  # no bounds: a pixel click can still work
+])
+def test_refusal_over_a_covered_point_asks_for_a_new_view(code, reason, decision):
+    from tools.computer_use.tool import _step_stops, _text_response
+
+    refused = {"data": "No click was sent.", "isError": True, "structuredContent": {
+        "code": code, "effect": "none", **({"reason": reason} if reason else {})}}
+    payload = json.loads(_text_response(_make_backend(_FakeSession(refused)).click(element=3)))
+    assert payload["code"] == code and payload["message"] == "No click was sent."
+    assert payload["verdict"]["decision"] == decision
+    assert _step_stops(payload)
+
+
 def test_text_response_surfaces_fields_additively():
     from tools.computer_use.backend import ActionResult
     from tools.computer_use.tool import _text_response
@@ -189,7 +229,8 @@ def test_foreground_sent_when_schema_property_present():
     out = {"isError": False, "data": {}, "structuredContent": {"effect": "unverifiable"}}
     sess = _FakeSession(out, input_properties={"click": {"delivery_mode"}})
     be = _make_backend(sess)
-    res = be.click(element=1, delivery_mode="foreground", bring_to_front=True)
+    # Coordinates: an element index this capture-less backend never observed is refused (element_tokens tests).
+    res = be.click(x=10, y=20, delivery_mode="foreground", bring_to_front=True)
     assert [name for name, _ in sess.calls] == ["bring_to_front", "click"]
     assert sess.calls[0][1] == {"pid": 4242, "window_id": 7}
     assert sess.last_args.get("delivery_mode") == "foreground"
@@ -213,8 +254,8 @@ def test_foreground_refused_on_old_driver():
 def test_dispatcher_threads_delivery_mode_to_backend(grant_computer_use_approvals):
     """End-to-end through the tool dispatcher with the noop backend."""
     from tools.computer_use import tool as cu
-    with patch.object(cu, "_new_backend", lambda mode: cu._NoopBackend()):
-        cu.reset_backend_for_tests()
+    with patch.object(cu, "_new_backend", lambda mode: NoopBackend()):
+        reset_backend()
         be = cu._get_backend()
         cu.handle_computer_use({"action": "click", "element": 5,
                                 "delivery_mode": "foreground"})
@@ -230,9 +271,9 @@ def test_dispatcher_threads_delivery_mode_to_backend(grant_computer_use_approval
 @pytest.fixture
 def _interactive_session(monkeypatch):
     """Interactive CLI presence for the shared gate plus a fresh approval session key; grants made here are
-    wiped from ``tools.approval``'s store afterwards so nothing leaks between tests."""
-    from tools import approval
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    wiped from ``approval.gate``'s store afterwards so nothing leaks between tests."""
+    from approval import gate as approval
+    from approval.context import reset_current_session_key, set_current_session_key
 
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     monkeypatch.setattr(approval, "save_permanent_allowlist", lambda patterns: None)
@@ -297,10 +338,10 @@ def test_approval_state_is_session_scoped(_interactive_session):
 
 
 def test_always_grant_is_per_scope_key_and_visible_to_shared_store(_interactive_session):
-    """One grant store: an "always" answered through computer_use lands in ``tools.approval`` under the same
+    """One grant store: an "always" answered through computer_use lands in ``approval.gate`` under the same
     ``cua:<action>:<mode>`` key, and — unlike the old blanket unlock — covers only that scope, so the visible
     foreground variant still prompts."""
-    from tools import approval
+    from approval import gate as approval
     from tools.computer_use import tool as cu
 
     calls = []

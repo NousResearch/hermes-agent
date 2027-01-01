@@ -35,15 +35,6 @@ def adapter_declines_progress_edits(adapter: Any) -> bool:
     return capability is not None and not capability
 
 
-def adapter_refuses_token_streaming(adapter: Any) -> bool:
-    """True when the adapter explicitly opted out of edit-based token streaming and has no native
-    stream transport. Legacy non-editable adapters (no ``SUPPORTS_STREAMING_EDITS``) are not
-    refusals: the proxy path keeps streaming them with an empty cursor."""
-    capability = getattr(adapter, "SUPPORTS_STREAMING_EDITS", None)
-    native = bool(getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False))
-    return capability is not None and not capability and not native
-
-
 def next_edit_target_message_id(adapter: Any, current_message_id: Optional[str], result: Any) -> Optional[str]:
     """The message id a subsequent edit must target after ``result``.
 

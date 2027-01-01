@@ -6,7 +6,6 @@ import pytest
 
 from gateway.platforms.base_edit_targets import (
     adapter_declines_progress_edits,
-    adapter_refuses_token_streaming,
     adapter_supports_streaming_edits,
 )
 from tests.gateway.test_signal import _make_signal_adapter, _stub_rpc
@@ -47,7 +46,9 @@ class TestSignalEditCapabilities:
 
         assert adapter_supports_streaming_edits(adapter) is False
         assert adapter_declines_progress_edits(adapter) is False
-        assert adapter_refuses_token_streaming(adapter) is True
+        from gateway.run_turn_runner import streams_reply_text
+
+        assert streams_reply_text(adapter) is False
 
     def test_capability_defaults(self):
         class EditableAdapter:
@@ -65,8 +66,10 @@ class TestSignalEditCapabilities:
         assert adapter_declines_progress_edits(EditableAdapter()) is False
         assert adapter_declines_progress_edits(NonEditableAdapter()) is False
         assert adapter_declines_progress_edits(ProgressOffAdapter()) is True
-        # A legacy non-editable adapter is not an explicit streaming refusal (proxy keeps its fallback).
-        assert adapter_refuses_token_streaming(NonEditableAdapter()) is False
+        from gateway.run_turn_runner import streams_reply_text
+
+        assert streams_reply_text(NonEditableAdapter()) is False
+        assert streams_reply_text(EditableAdapter()) is True
 
     def test_signal_tool_progress_is_off_by_default_and_opt_in_per_platform(self):
         from gateway.display_config import resolve_display_setting

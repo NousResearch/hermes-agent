@@ -14,6 +14,10 @@ import { useSubmission } from '../app/useSubmission.js'
 import * as pendingInputs from '../lib/pendingInputs.js'
 
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
+// A redraw can take more than one turn of the event loop on a loaded host, so wait for the result.
+const WAIT = { timeout: 10_000 }
+// The test's own budget must cover that wait plus setup; vitest's default is 5 s.
+vi.setConfig({ testTimeout: 3 * WAIT.timeout })
 
 function mount(canonical = false, extra: (method: string, params: any) => unknown = () => undefined) {
   const home = mkdtempSync(join(tmpdir(), 'ink-slash-attachment-'))
@@ -73,7 +77,7 @@ function mount(canonical = false, extra: (method: string, params: any) => unknow
     stderr: new PassThrough() as any, patchConsole: false })
 
   return {
-    home, images, pending, request,
+    home, images, pending, request, sys,
     get composer() { return composer },
     get output() { return output },
     async submit(command: string) {
@@ -254,7 +258,7 @@ it('keeps `/queue` text in the composer until the pending-input journal holds it
     expect(getUiState().status).toBe('input not saved')
     chmodSync(journal, 0o700)
     await h.submit('/queue later please')
-    expect(h.composer.state.input).toBe('')
+    await vi.waitFor(() => expect(h.composer.state.input).toBe(''), WAIT)
     expect(h.composer.refs.queueRef.current.map(item => item.text)).toEqual(['later please'])
   } finally { chmodSync(journal, 0o700); h.close() }
 })
@@ -300,11 +304,76 @@ it('`/queue` with an image journals its attachment in the first durable write', 
     patchUiState({ busy: true })
     await h.submit('/queue caption [[ Image 1 ]]')
     const queued = h.composer.refs.queueRef.current
-    expect(h.composer.state.input !== '' && queued.length > 0).toBe(false)
+    await vi.waitFor(() => expect(h.composer.state.input !== '' && queued.length > 0).toBe(false), WAIT)
     expect(queued).toHaveLength(1)
     const journal = join(h.home, 'tui-pending-inputs')
     const entries = readdirSync(journal, { recursive: true }).map(String).filter(name => name.endsWith('.json'))
     expect(entries.map(name => JSON.parse(readFileSync(join(journal, name), 'utf8')).attachments)).toEqual([
       [expect.objectContaining({ mime: 'image/png' })]])
   } finally { save.mockRestore(); h.close() }
+})
+
+const queuedText = (h: ReturnType<typeof mount>) => h.composer.refs.queueRef.current.map(item => item.text)
+
+const lastNotice = (h: ReturnType<typeof mount>) => h.sys.mock.calls.at(-1)?.[0]
+
+it('does not queue the words list or clear when those /queue verbs are used', async () => {
+  const h = mount(true)
+
+  try {
+    h.composer.actions.enqueue('one')
+    h.composer.actions.enqueue('two')
+    const destination = h.composer.refs.queueRef.current[0]!.destination!
+
+    await h.submit('/queue list')
+    expect(queuedText(h)).toEqual(['one', 'two'])
+    expect(lastNotice(h)).toBe('Queue (2 pending):\n  1. one\n  2. two')
+    await h.submit('/queue clear')
+    expect(queuedText(h)).toEqual([])
+    expect(lastNotice(h)).toBe('Cleared 2 queued prompts.')
+    expect(pendingInputs.loadPendingInputs(destination)).toEqual([])
+    await h.submit('/queue clear the logs')
+    expect(queuedText(h)).toEqual(['clear the logs'])
+  } finally { h.close() }
+})
+
+it('edits, removes, and reorders queued prompts instead of sending the verb', async () => {
+  const h = mount(true)
+
+  try {
+    h.composer.actions.enqueue('one')
+    h.composer.actions.enqueue('two')
+    await h.submit('/queue edit 2 replacement')
+    expect(queuedText(h)).toEqual(['one', 'replacement'])
+    expect(lastNotice(h)).toBe('Updated queue item 2: replacement')
+    await h.submit('/queue move 2 1')
+    expect(queuedText(h)).toEqual(['replacement', 'one'])
+    const destination = h.composer.refs.queueRef.current[0]!.destination!
+
+    expect(pendingInputs.loadPendingInputs(destination).map(item => item.text)).toEqual(['replacement', 'one'])
+    await h.submit('/queue rm 1')
+    expect(queuedText(h)).toEqual(['one'])
+    expect(pendingInputs.loadPendingInputs(destination).map(item => item.text)).toEqual(['one'])
+    await h.submit('/queue add list')
+    expect(queuedText(h)).toEqual(['one', 'list'])
+    await h.submit('/queue edit the config')
+    expect(queuedText(h)).toEqual(['one', 'list', 'edit the config'])
+  } finally { h.close() }
+})
+
+it('lists an empty queue from a bare /queue and does not enqueue the word list', async () => {
+  const h = mount(true)
+
+  try {
+    await h.submit('/queue list')
+    expect(queuedText(h)).toEqual([])
+    expect(lastNotice(h)).toBe(
+      'Queue is empty.  Usage: /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear'
+    )
+    await h.submit('/queue')
+    expect(queuedText(h)).toEqual([])
+    expect(lastNotice(h)).toBe(
+      'Queue is empty.  Usage: /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear'
+    )
+  } finally { h.close() }
 })

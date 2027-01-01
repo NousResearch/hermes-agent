@@ -15,6 +15,7 @@ const { host } = vi.hoisted(() => ({ host: {} as Record<string, unknown> }))
 vi.mock('@hermes/plugin-sdk', async () => {
   const { pluginSdkMock } = await import('./group-test-utils')
   const base = await pluginSdkMock(host)
+  const { en } = await import('@/i18n/en')
 
   return {
     ...base,
@@ -24,7 +25,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     Input: (props: React.ComponentProps<'input'>) => <input {...props} />,
     RowButton: (props: React.ComponentProps<'button'>) => <button type="button" {...props} />,
     Textarea: (props: React.ComponentProps<'textarea'>) => <textarea {...props} />,
-    useI18n: () => ({ t: (_key: string, fallback: string) => fallback }),
+    useI18n: () => ({ t: en }),
     // The plugin bundle normally lands via `ctx.i18n.register` at load, so
     // without this every localized label renders empty.
     usePluginI18n: () => translateBots
@@ -74,7 +75,7 @@ function typeInto(input: HTMLTextAreaElement, text: string, caret = text.length)
   fireEvent.click(input)
 }
 
-const options = () => screen.queryAllByRole('button').map(button => button.textContent || '')
+const options = () => screen.queryAllByRole('option').map(button => button.textContent || '')
 
 beforeEach(() => {
   vi.resetModules()
@@ -86,14 +87,6 @@ afterEach(() => {
 })
 
 describe('the @-token at the caret', () => {
-  it('opens the popover on a token that begins a word', async () => {
-    const { input } = await mount()
-
-    typeInto(input, 'hey @al')
-
-    expect(options().some(label => label.startsWith('@alpha'))).toBe(true)
-  })
-
   it('offers @everyone and @all as the room-wide broadcast quick picks', async () => {
     const { input } = await mount()
 
@@ -130,11 +123,22 @@ describe('the @-token at the caret', () => {
 })
 
 describe('insertion', () => {
+  it('names the member Enter would insert while the caret stays in the message', async () => {
+    const { input } = await mount()
+
+    typeInto(input, '@al')
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+
+    const row = screen.getByRole('option', { selected: true })
+    expect(row.textContent).toMatch(/^@alpha/)
+    expect(input.getAttribute('aria-activedescendant')).toBe(row.id)
+  })
+
   it('writes exactly "@handle " — the shape parseGroupChatMentions resolves', async () => {
     const { input, onChange } = await mount()
 
     typeInto(input, 'hey @al')
-    const option = screen.getAllByRole('button').find(button => button.textContent?.startsWith('@alpha'))
+    const option = screen.getAllByRole('option').find(button => button.textContent?.startsWith('@alpha'))
     fireEvent.mouseDown(option!)
 
     expect(onChange).toHaveBeenLastCalledWith('hey @alpha ')
@@ -144,7 +148,7 @@ describe('insertion', () => {
     const { input } = await mount()
 
     typeInto(input, 'hey @al')
-    const option = screen.getAllByRole('button').find(button => button.textContent?.startsWith('@alpha'))
+    const option = screen.getAllByRole('option').find(button => button.textContent?.startsWith('@alpha'))
 
     // fireEvent returns false when a handler called preventDefault.
     expect(fireEvent.mouseDown(option!)).toBe(false)
@@ -154,7 +158,7 @@ describe('insertion', () => {
     const { input, onChange } = await mount()
 
     typeInto(input, '@bui and then some', 4)
-    const option = screen.getAllByRole('button').find(button => button.textContent?.startsWith('@builder'))
+    const option = screen.getAllByRole('option').find(button => button.textContent?.startsWith('@builder'))
     fireEvent.mouseDown(option!)
 
     expect(onChange).toHaveBeenLastCalledWith('@builder  and then some')
@@ -233,16 +237,23 @@ describe('approval card (#91706)', () => {
     const answer = vi.fn(async () => undefined)
     vi.doMock('./group-turns', () => ({ answerGroupClarify: answer }))
     vi.doMock('./group-chat', () => ({ appendGroupChatEntry: vi.fn() }))
-    const { GroupClarifyCard } = await import('./group-chat-parts')
 
-    render(<GroupClarifyCard entry={entry} members={MEMBERS} />)
+    try {
+      const { GroupClarifyCard } = await import('./group-chat-parts')
 
-    expect(screen.queryByRole('button', { name: 'Respond' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'once' }))
-    // A second click while the first is in flight must not double-submit.
-    fireEvent.click(screen.getByRole('button', { name: 'session' }))
+      render(<GroupClarifyCard entry={entry} members={MEMBERS} />)
 
-    await vi.waitFor(() => expect(answer).toHaveBeenCalledTimes(1))
-    expect(answer).toHaveBeenCalledWith(entry, MEMBERS[0], 'once')
+      expect(screen.queryByRole('button', { name: 'Respond' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+      // A second click while the first is in flight must not double-submit.
+      fireEvent.click(screen.getByRole('button', { name: 'Allow this session' }))
+
+      await vi.waitFor(() => expect(answer).toHaveBeenCalledTimes(1))
+      expect(answer).toHaveBeenCalledWith(entry, MEMBERS[0], 'once')
+    } finally {
+      vi.doUnmock('./group-turns')
+      vi.doUnmock('./group-chat')
+      vi.resetModules()
+    }
   })
 })

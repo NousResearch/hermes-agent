@@ -36,7 +36,7 @@ class _MintingProgressAdapter(ProgressCaptureAdapter):
         await super().send(chat_id, content, reply_to=reply_to, metadata=metadata)
         return SendResult(success=True, message_id=self._mint())
 
-    async def edit_message(self, chat_id, message_id, content) -> SendResult:
+    async def edit_message(self, chat_id, message_id, content, *, finalize=False) -> SendResult:
         await super().edit_message(chat_id, message_id, content)
         return SendResult(success=True, message_id=self._mint())
 
@@ -90,9 +90,7 @@ class _MissingIdProgressAdapter(_MintingProgressAdapter):
 
 
 class _PacedToolAgent:
-    """One tool event, then two more once the bubble exists. The progress drain throttles edits to
-    one per 1.5 s, so the pair lands as ONE update, and the turn-end flush edits the bubble once more:
-    two successive edits of one bubble without the test sleeping through the throttle."""
+    """A pair of tool events arrives while the first bubble's next update is throttled."""
 
     def __init__(self, **kwargs):
         self.tool_progress_callback = kwargs.get("tool_progress_callback")
@@ -105,6 +103,20 @@ class _PacedToolAgent:
         self.tool_progress_callback("tool.started", "browser_navigate", "https://example.com/second", {})
         self.tool_progress_callback("tool.started", "terminal", "third", {})
         wait_until(lambda: len(adapter.sent) + len(adapter.edits) >= 2, what="the throttled update was delivered")
+        return {"final_response": "done", "messages": [], "api_calls": 1}
+
+
+class _ThreeEditAgent(_PacedToolAgent):
+    """Open a bubble, then wait for three distinct updates through the real progress loop."""
+
+    def run_conversation(self, message, conversation_history=None, task_id=None, **kwargs):
+        adapter = _ACTIVE_ADAPTER["adapter"]
+        self.tool_progress_callback("tool.started", "terminal", "first", {})
+        wait_until(lambda: adapter.sent, what="the progress bubble was sent")
+        for count, word in enumerate(("second", "third", "fourth"), start=2):
+            self.tool_progress_callback("tool.started", "terminal", word, {})
+            wait_until(lambda: len(adapter.sent) + len(adapter.edits) >= count,
+                       what="the throttled update was delivered")
         return {"final_response": "done", "messages": [], "api_calls": 1}
 
 
@@ -133,6 +145,15 @@ class _RecordingSignalAdapter(SignalAdapter):
             self.rpc_sends.append(dict(params))
         return {"timestamp": 1712345678000 + len(self.rpc_sends)}
 
+    @property
+    def sent(self):
+        return [{"content": params["message"]} for params in self.rpc_sends if "editTimestamp" not in params]
+
+    @property
+    def edits(self):
+        return [{"message_id": str(params["editTimestamp"]), "content": params["message"]}
+                for params in self.rpc_sends if "editTimestamp" in params]
+
 
 class _EmojiBurstAgent:
     """One progress line, then a burst of emoji-heavy lines (two UTF-16 units per rocket) that the
@@ -160,7 +181,7 @@ async def _run_signal(monkeypatch, tmp_path, agent_cls, adapter_cls, session_id,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("opted_out", "interim"), [
-    (True, False),  # no consumer at all: the config builder refuses streaming
+    (True, False),  # no consumer: the shared eligibility gate refuses streaming
     (True, True),  # an interim-commentary consumer exists, but is never fed token deltas
     (False, False),  # control: the same setup streams when streaming edits are allowed
 ])
@@ -186,9 +207,8 @@ async def test_token_streaming_honours_the_streaming_edit_opt_out(monkeypatch, t
 
 
 @pytest.mark.parametrize("opted_out", [True, False])
-def test_stream_consumer_config_treats_a_streaming_opt_out_as_non_editing(opted_out):
-    """The shared config builder: no consumer when the caller asks to skip non-editable platforms,
-    and no edit cursor on the cursorless fallback."""
+def test_streaming_gate_precedes_the_shared_consumer_config(opted_out):
+    """Streaming eligibility is decided before the shared config builder, on both turn paths."""
     from gateway.config import StreamingConfig
     from gateway.run import GatewayRunner
     from gateway.session import SessionSource
@@ -200,14 +220,11 @@ def test_stream_consumer_config_treats_a_streaming_opt_out_as_non_editing(opted_
         adapter.SUPPORTS_STREAMING_EDITS = True
     scfg = StreamingConfig()
 
-    fallback_cfg, _ = runner._build_stream_consumer_config(source, scfg, adapter, on_missing_cursor="fallback")
+    from gateway.run_turn_runner import streams_reply_text
 
-    assert fallback_cfg.cursor == ("" if opted_out else scfg.cursor)
-    if opted_out:
-        with pytest.raises(RuntimeError):
-            runner._build_stream_consumer_config(source, scfg, adapter, on_missing_cursor="raise")
-    else:
-        runner._build_stream_consumer_config(source, scfg, adapter, on_missing_cursor="raise")
+    assert streams_reply_text(adapter) is not opted_out
+    consumer_cfg, _ = runner._build_stream_consumer_config(source, scfg, adapter)
+    assert consumer_cfg.cursor == scfg.cursor
 
 
 @pytest.mark.asyncio
@@ -229,7 +246,7 @@ async def test_progress_gate_keeps_main_behaviour_for_adapters_without_a_progres
     dingtalk, _ = await _run_with_agent(
         monkeypatch, tmp_path, FakeAgent, session_id="sess-dingtalk-progress",
         config_data={"display": {"tool_progress": "all", "interim_assistant_messages": False}},
-        platform=Platform.DINGTALK, chat_id="cid-1", chat_type="dm", thread_id=None,
+        platform=Platform.TELEGRAM, chat_id="cid-1", chat_type="dm", thread_id=None,
         adapter_cls=_CardlessDingTalkLikeAdapter,
     )
     signal_off, _ = await _run_signal(monkeypatch, tmp_path, FakeAgent, _ProgressOffSignalAdapter, "sess-signal-off")
@@ -240,16 +257,17 @@ async def test_progress_gate_keeps_main_behaviour_for_adapters_without_a_progres
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("adapter_cls", "targets"), [
-    (_TimestampChainProgressAdapter, ["progress-1", "progress-2"]),  # Signal: each edit mints the next
-    (_MintingProgressAdapter, ["progress-1", "progress-1"]),  # Matrix: keep editing the original event
+    (_TimestampChainProgressAdapter, ["progress-1", "progress-2", "progress-3"]),  # each edit mints the next
+    (_RecordingSignalAdapter, ["1712345678001", "1712345678002", "1712345678003"]),
+    (_MintingProgressAdapter, ["progress-1", "progress-1", "progress-1"]),  # Matrix: keep editing the original event
 ])
 async def test_progress_edits_follow_the_adapter_edit_target_contract(monkeypatch, tmp_path, adapter_cls, targets):
-    adapter, result = await _run_signal(monkeypatch, tmp_path, _PacedToolAgent, adapter_cls, "sess-progress-chain")
+    adapter, result = await _run_signal(monkeypatch, tmp_path, _ThreeEditAgent, adapter_cls, "sess-progress-chain")
 
     assert result["final_response"] == "done"
     assert len(adapter.sent) == 1
     assert [call["message_id"] for call in adapter.edits] == targets
-    assert [len(call["content"].splitlines()) for call in adapter.edits] == [3, 3]
+    assert [len(call["content"].splitlines()) for call in adapter.edits] == [2, 3, 4]
 
 
 @pytest.mark.asyncio
@@ -281,7 +299,7 @@ async def test_signal_progress_bubbles_roll_over_within_the_utf16_limit(monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("chains", "targets"), [(True, ["hb-1", "hb-2"]), (False, ["hb-1", "hb-1"])])
+@pytest.mark.parametrize(("chains", "targets"), [(True, ["hb-1", "hb-2", "hb-3"]), (False, ["hb-1", "hb-1", "hb-1"])])
 async def test_long_running_heartbeat_follows_the_adapter_edit_target_contract(monkeypatch, chains, targets):
     """The in-place "still working" heartbeat targets each fresh timestamp only on chained adapters."""
     from gateway.run import GatewayRunner
@@ -294,12 +312,12 @@ async def test_long_running_heartbeat_follows_the_adapter_edit_target_contract(m
     adapter = MagicMock()
     adapter.EDIT_RESULT_ID_IS_NEXT_TARGET = chains
     adapter.send = AsyncMock(return_value=SimpleNamespace(success=True, message_id="hb-1"))
-    minted = iter(["hb-2", "hb-3"])
+    minted = iter(["hb-2", "hb-3", "hb-4"])
 
     async def _edit(chat_id, message_id, content):
         result = SimpleNamespace(success=True, message_id=next(minted))
-        if result.message_id == "hb-3":
-            runner._restart_requested = True  # stop the loop after the second edit
+        if result.message_id == "hb-4":
+            runner._restart_requested = True  # stop after three edits
         return result
 
     adapter.edit_message = AsyncMock(side_effect=_edit)

@@ -4,8 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HostedArtifact, HostedArtifactsAnswer } from '@/api/hosted-artifacts'
 import { $accountFeatures } from '@/store/account-features'
-import { $hostedArtifacts, hostedArtifactAt } from '@/store/hosted-artifact-list'
-import { _resetHostedArtifactsForTests } from '@/store/hosted-artifacts'
+import { $hostedArtifacts, hostedArtifactAt, hostedArtifactTarget } from '@/store/hosted-artifact-list'
+import { _resetHostedArtifactsForTests, learnHostedArtifacts } from '@/store/hosted-artifacts'
 import { _resetLibraryItemsForTests } from '@/store/library-items'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -137,6 +137,25 @@ it.each([
   await waitFor(() => expect(shown(view.container)).toEqual({ pictures: 0, titles: 0, viewer: 0 }))
   // Nor is its address an artifact's any more: the tab that shows one beside a chat closes on this.
   expect(hostedArtifactAt(`${PORTAL}/a/art_plan`)).toBeNull()
+})
+
+it.each([
+  ['the account features', () => api.getAccountFeatures.mockRejectedValue(new Error('timed out'))],
+  ['the kept list', () => api.getHostedArtifacts.mockRejectedValue(new Error('timed out'))]
+])('keeps an artifact address out of the Browser while %s cannot be read', async (_name, fail) => {
+  const url = `${PORTAL}/a/art_plan`
+  const target = () => hostedArtifactTarget({ kind: 'url', label: '', source: url, url })
+
+  // A connection this window has never read.
+  $accountFeatures.set({})
+  _resetHostedArtifactsForTests()
+  fail()
+  await learnHostedArtifacts('local')
+  expect(target()?.kind).toBe('hosted')
+
+  api.getAccountFeatures.mockResolvedValue([])
+  await learnHostedArtifacts('local')
+  expect(target()).toBeNull()
 })
 
 it('shows no picture of an artifact that was suspended after its picture was drawn', async () => {

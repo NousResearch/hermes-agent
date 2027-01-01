@@ -34,9 +34,17 @@ export function HostedArtifactTab({ onClose, tab }: HostedArtifactTabProps) {
   const { source } = tab.target
 
   useEffect(() => {
-    if (!known) {
-      void learnHostedArtifacts(owner)
+    if (known) {
+      return
     }
+
+    const learn = () => void learnHostedArtifacts(owner)
+
+    learn()
+    // A read that failed is asked again when the window comes back.
+    window.addEventListener('focus', learn)
+
+    return () => window.removeEventListener('focus', learn)
   }, [known, owner])
 
   if (hosted && !wasArtifact) {

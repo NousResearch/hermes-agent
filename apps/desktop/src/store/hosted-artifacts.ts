@@ -46,13 +46,14 @@ const refusedByGateway = (error: unknown) => /(?:^\s*|error:\s*)40[45]\b/i.test(
 
 /**
  * Read what decides where an artifact's address opens on `owner`: its account's features, then the list
- * the gateway kept. The owner counts as answered afterwards either way, so nothing waits on it twice.
+ * the gateway kept. A read that failed is no answer: the owner stays unknown, so an artifact's address
+ * keeps waiting instead of opening in the Browser.
  */
 export function learnHostedArtifacts(owner = activeOwner()): Promise<void> {
   return refreshAccountFeatures(owner)
     .then(() => (entitled(owner) ? askHostedArtifacts('start', owner) : undefined))
     .then(() => {
-      if (!held(owner).loaded) {
+      if (!held(owner).loaded && $accountFeatures.get()[owner] && !entitled(owner)) {
         none(owner)
       }
     })

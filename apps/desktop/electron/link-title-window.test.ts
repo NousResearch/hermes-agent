@@ -9,18 +9,34 @@ import {
   readLinkTitleWindowTitle
 } from './link-title-window'
 
-function makeFakeBrowserWindow() {
-  const calls = { audioMuted: [], windowOpenHandlers: [] }
+interface AudioMuteCalls {
+  audioMuted: boolean[]
+  windowOpenHandlers: Array<(details: { url: string }) => unknown>
+}
 
-  const FakeBrowserWindow = function (options) {
-    this.options = options
-    this.webContents = {
-      setAudioMuted(value) {
+interface OpacityCalls {
+  hide: number
+  opacity: number[]
+}
+
+function makeFakeBrowserWindow() {
+  const calls: AudioMuteCalls = {
+    audioMuted: [],
+    windowOpenHandlers: []
+  }
+
+  class FakeBrowserWindow {
+    options: unknown
+    webContents = {
+      setAudioMuted(value: boolean) {
         calls.audioMuted.push(value)
       },
-      setWindowOpenHandler(handler) {
+      setWindowOpenHandler(handler: (details: { url: string }) => unknown) {
         calls.windowOpenHandlers.push(handler)
       }
+    }
+    constructor(options: unknown) {
+      this.options = options
     }
   }
 
@@ -32,6 +48,11 @@ test('linkTitleWindowOptions keeps the offscreen, hardened defaults', () => {
   const options = linkTitleWindowOptions(session)
 
   assert.equal(options.show, false)
+  // #64867: a show:false leak must not be able to cover the chat window.
+  assert.equal(options.x, -20000)
+  assert.equal(options.y, -20000)
+  assert.equal(options.skipTaskbar, true)
+  assert.equal(options.focusable, false)
   assert.equal(options.webPreferences.session, session)
   assert.equal(options.webPreferences.contextIsolation, true)
   assert.equal(options.webPreferences.sandbox, true)
@@ -53,13 +74,42 @@ test('createLinkTitleWindow mutes audio so historical links never autoplay sound
   assert.deepEqual(calls.windowOpenHandlers[0]({ url: 'https://attacker.test/popup' }), { action: 'deny' })
 })
 
+test('createLinkTitleWindow hides and zeroes opacity so Windows cannot flash a blank frame', () => {
+  // Regression for #64867: tier-2 title fetches for bot-walled URLs run during
+  // browser-tool turns; the window must never paint over the Desktop chat even
+  // if the platform leaks a show:false frame.
+  const calls: OpacityCalls = { hide: 0, opacity: [] }
+
+  class FakeBrowserWindow {
+    options: unknown
+    webContents = { setAudioMuted() {}, setWindowOpenHandler() {} }
+    hide = () => {
+      calls.hide += 1
+    }
+    setOpacity = (value: number) => {
+      calls.opacity.push(value)
+    }
+    constructor(options: unknown) {
+      this.options = options
+    }
+  }
+
+  createLinkTitleWindow(FakeBrowserWindow, { id: 'link-titles' })
+
+  assert.equal(calls.hide, 1)
+  assert.deepEqual(calls.opacity, [0])
+})
+
 test('createLinkTitleWindow still returns the window if muting throws', () => {
-  const ThrowingBrowserWindow = function (options) {
-    this.options = options
-    this.webContents = {
+  class ThrowingBrowserWindow {
+    options: unknown
+    webContents = {
       setAudioMuted() {
         throw new Error('webContents unavailable')
       }
+    }
+    constructor(options: unknown) {
+      this.options = options
     }
   }
 

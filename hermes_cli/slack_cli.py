@@ -1,5 +1,6 @@
-"""``hermes slack manifest`` — generate the Slack app manifest JSON that registers every gateway
-command as a native Slack slash (``/btw``, ``/stop``, ``/model``, …)."""
+"""``hermes slack manifest`` — generate the Slack app manifest JSON that registers the most-used
+gateway commands as native Slack slashes (``/btw``, ``/stop``, ``/model``, …), capped at Slack's
+25-per-app limit; the rest go through ``/hermes <command>``."""
 from __future__ import annotations
 
 import json
@@ -51,7 +52,8 @@ def _build_full_manifest(
         bot_scopes.append("assistant:write")
         # Slack includes current viewing context in Agent DM events only after this subscription
         # is enabled; the adapter uses it to preserve the referred channel across the agent turn.
-        bot_events.extend(["app_context_changed", "app_home_opened"])
+        # agent_session_stopped turns on Slack's native Stop button (mapped onto /stop).
+        bot_events.extend(["agent_session_stopped", "app_context_changed", "app_home_opened"])
 
     bot_scopes.sort()
     bot_events.sort()

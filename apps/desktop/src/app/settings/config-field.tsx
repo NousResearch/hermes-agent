@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -12,8 +12,52 @@ import { ComboboxInput } from './combobox-input'
 import { CONTROL_TEXT, EMPTY_SELECT_VALUE, FIELD_DESCRIPTIONS, FIELD_LABELS, FREE_INPUT_KEYS } from './constants'
 import { FallbackModelsField } from './fallback-models-field'
 import { fieldCopyForSchemaKey } from './field-copy'
+import { applyListEdit, fieldDisplayValue, schemaSelectOptions } from './helpers'
 import { ListRow, ToggleRow } from './primitives'
 import { SearchableSelect } from './searchable-select'
+
+export interface ConfigFieldProps {
+  schemaKey: string
+  schema: ConfigFieldSchema
+  value: unknown
+  enumOptions?: string[]
+  /** A switch the machine running Hermes cannot honour; the caller explains why in the description. */
+  disabled?: boolean
+  /** Options listed but not selectable on that machine (shown dimmed). */
+  disabledOptions?: readonly string[]
+  optionLabels?: Record<string, string>
+  /** Per-option note shown beside the label in the open list only (e.g. a provider's readiness). */
+  optionHints?: Record<string, string>
+  onChange: (value: unknown) => void
+  descriptionExtra?: ReactNode
+  descriptionOverride?: string
+  /** Page-specific title (agent settings name rows as the Figma page draws them). */
+  labelOverride?: string
+}
+
+/** The entries typed in a comma-separated list field. An entry of *known* that itself holds a comma
+ *  (an approval rule like `git push, then tag`) stays one entry while its text is intact. */
+export function parseListFieldDraft(raw: string, known: readonly string[] = []): string[] {
+  const whole = known.filter(item => item.includes(',')).sort((a, b) => b.length - a.length)
+  const entries: string[] = []
+  let rest = raw.trim()
+
+  while (rest) {
+    const kept = whole.find(item => rest.startsWith(item) && /^\s*(,|$)/.test(rest.slice(item.length)))
+    const entry = kept ?? rest.split(',', 1)[0]
+
+    if (entry.trim()) {
+      entries.push(entry.trim())
+    }
+
+    rest = rest.slice(entry.length).replace(/^\s*,?\s*/, '')
+  }
+
+  return entries
+}
+
+const listEntries = (value: unknown): string[] =>
+  Array.isArray(value) ? value.map(String) : parseListFieldDraft(String(value ?? ''))
 
 /**
  * One generic config row: label + description resolved from the i18n field
@@ -26,24 +70,23 @@ import { SearchableSelect } from './searchable-select'
 export function ConfigField({
   schemaKey,
   schema,
-  value,
+  value: storedValue,
   enumOptions,
+  disabled,
+  disabledOptions,
   optionLabels,
+  optionHints,
   onChange,
-  descriptionExtra
-}: {
-  schemaKey: string
-  schema: ConfigFieldSchema
-  value: unknown
-  enumOptions?: string[]
-  optionLabels?: Record<string, string>
-  onChange: (value: unknown) => void
-  descriptionExtra?: ReactNode
-}) {
+  descriptionExtra,
+  descriptionOverride,
+  labelOverride
+}: ConfigFieldProps) {
   const { t } = useI18n()
+  const value = fieldDisplayValue(schemaKey, storedValue)
   const c = t.settings.config
 
   const label =
+    labelOverride ??
     fieldCopyForSchemaKey(t.settings.fieldLabels, schemaKey) ??
     fieldCopyForSchemaKey(FIELD_LABELS, schemaKey) ??
     prettyName(schemaKey.split('.').pop() ?? schemaKey)
@@ -55,6 +98,7 @@ export function ConfigField({
       .replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
 
   const rawDescription = (
+    descriptionOverride ??
     fieldCopyForSchemaKey(t.settings.fieldDescriptions, schemaKey) ??
     fieldCopyForSchemaKey(FIELD_DESCRIPTIONS, schemaKey) ??
     schema.description ??
@@ -111,13 +155,14 @@ export function ConfigField({
         checked={Boolean(value)}
         data-tour={dataTour}
         description={descriptionNode}
+        disabled={disabled}
         label={label}
         onChange={onChange}
       />
     )
   }
 
-  const selectOptions = enumOptions ?? (schema.type === 'select' ? (schema.options ?? []).map(String) : undefined)
+  const selectOptions = enumOptions ?? schemaSelectOptions(schemaKey, schema, value)
 
   // Large closed-world lists (e.g. ~590 IANA timezones) get a searchable
   // Popover + cmdk combobox instead of a closed Select dropdown.  The schema
@@ -156,27 +201,15 @@ export function ConfigField({
 
   if (selectOptions) {
     return row(
-      <Select
-        onValueChange={next => onChange(next === EMPTY_SELECT_VALUE ? '' : next)}
-        value={String(value ?? '') || EMPTY_SELECT_VALUE}
-      >
-        <SelectTrigger className={CONTROL_TEXT}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {selectOptions.map(option => (
-            <SelectItem key={option || EMPTY_SELECT_VALUE} value={option || EMPTY_SELECT_VALUE}>
-              {option
-                ? (optionLabels?.[option] ?? prettyName(option))
-                : schemaKey === 'display.personality'
-                  ? c.none
-                  : schemaKey === 'memory.provider'
-                    ? c.builtinOnly
-                    : c.noneParen}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <EnumControl
+        disabledOptions={disabledOptions}
+        onChange={onChange}
+        optionHints={optionHints}
+        optionLabels={optionLabels}
+        options={selectOptions}
+        schemaKey={schemaKey}
+        value={value}
+      />
     )
   }
 
@@ -200,26 +233,13 @@ export function ConfigField({
   }
 
   if (schema.type === 'list') {
-    return row(
-      <Input
-        className={CONTROL_TEXT}
-        onChange={e =>
-          onChange(
-            e.target.value
-              .split(',')
-              .map(s => s.trim())
-              .filter(Boolean)
-          )
-        }
-        placeholder={c.commaSeparated}
-        value={Array.isArray(value) ? value.join(', ') : String(value ?? '')}
-      />
-    )
+    return row(<ListField onChange={onChange} placeholder={c.commaSeparated} value={value} />)
   }
 
   if (typeof value === 'object' && value !== null) {
     return wideRow(
       <Textarea
+        aria-label={label}
         className={cn('min-h-28 resize-y bg-background font-mono', CONTROL_TEXT)}
         onChange={e => {
           try {
@@ -240,6 +260,7 @@ export function ConfigField({
   return isLong
     ? wideRow(
         <Textarea
+          aria-label={label}
           className={cn('min-h-24 resize-y bg-background', CONTROL_TEXT)}
           onChange={e => onChange(e.target.value)}
           placeholder={c.notSet}
@@ -254,4 +275,157 @@ export function ConfigField({
           value={String(value ?? '')}
         />
       )
+}
+
+function ListField({
+  value,
+  onChange,
+  placeholder
+}: {
+  value: unknown
+  /** The page's onChange may return whether it accepted the edit, when it has to ask first. */
+  onChange: (value: unknown) => void | Promise<boolean>
+  placeholder: string
+}) {
+  const normalizedValue = Array.isArray(value) ? value.join(', ') : String(value ?? '')
+  const [draft, setDraft] = useState(normalizedValue)
+  const focusedRef = useRef(false)
+  // The value the edit in progress started from.
+  const editedFrom = useRef<unknown>(value)
+  // The saved value can change while a confirmation is open.
+  const savedRef = useRef(normalizedValue)
+
+  useLayoutEffect(() => {
+    savedRef.current = normalizedValue
+  }, [normalizedValue])
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(normalizedValue)
+    }
+  }, [normalizedValue])
+
+  /** Save the user's edit, never text they left alone: the list can gain an entry (an "Always allow"
+   *  answered in a chat) while the field has focus, and an edit is then applied to the list as it is now. */
+  const commitDraft = () => {
+    const before = listEntries(editedFrom.current)
+
+    if (draft === before.join(', ')) {
+      setDraft(normalizedValue)
+
+      return
+    }
+
+    const typed = parseListFieldDraft(draft, before)
+    const now = listEntries(value)
+
+    const next = applyListEdit(now, before, typed)
+
+    setDraft(next.join(', '))
+
+    // A refused edit (the user cancelled a confirmation) leaves the saved value unchanged, so
+    // nothing re-syncs the draft: put it back here instead of showing a value that was never kept.
+    void onChange(next)?.then(accepted => {
+      if (!accepted) {
+        setDraft(savedRef.current)
+      }
+    })
+  }
+
+  // Leaving by keyboard never blurs the field: hand over what was typed.
+  const leaveRef = useRef<() => void>(() => {})
+
+  useLayoutEffect(() => {
+    leaveRef.current = () => {
+      if (focusedRef.current) {
+        commitDraft()
+      }
+    }
+  })
+
+  // A layout cleanup, so the edit reaches the page before the page's own save-on-leave
+  // (use-save-on-leave.ts, a passive cleanup) runs.
+  useLayoutEffect(() => () => leaveRef.current(), [])
+
+  return (
+    <Input
+      className={CONTROL_TEXT}
+      onBlur={() => {
+        focusedRef.current = false
+        commitDraft()
+      }}
+      onChange={e => setDraft(e.target.value)}
+      onFocus={() => {
+        focusedRef.current = true
+        editedFrom.current = value
+      }}
+      onKeyDown={e => {
+        if (e.key === 'Enter') {
+          // The blur can open a dialog that takes focus; without this the same keypress then
+          // lands on its default button and answers the question.
+          e.preventDefault()
+          e.currentTarget.blur()
+        }
+      }}
+      placeholder={placeholder}
+      value={draft}
+    />
+  )
+}
+
+/** The value a discovery-driven select uses for its built-in choice, labelled as such rather than by name. */
+const BUILTIN_CHOICE: Record<string, string> = { 'context.engine': 'compressor' }
+
+interface EnumControlProps {
+  schemaKey: string
+  value: unknown
+  options: string[]
+  disabledOptions?: readonly string[]
+  optionLabels?: Record<string, string>
+  optionHints?: Record<string, string>
+  onChange: (value: unknown) => void
+}
+
+function EnumControl({
+  schemaKey,
+  value,
+  options,
+  disabledOptions,
+  optionLabels,
+  optionHints,
+  onChange
+}: EnumControlProps) {
+  const { t } = useI18n()
+  const c = t.settings.config
+  const selected = String(value ?? '') || EMPTY_SELECT_VALUE
+  const change = (next: string) => onChange(next === EMPTY_SELECT_VALUE ? '' : next)
+
+  const emptyLabel = () =>
+    optionLabels?.[''] ??
+    (schemaKey === 'display.personality' ? c.none : schemaKey === 'memory.provider' ? c.builtinOnly : c.noneParen)
+
+  const label = (option: string) =>
+    option
+      ? (optionLabels?.[option] ?? (BUILTIN_CHOICE[schemaKey] === option ? c.builtinEngine : prettyName(option)))
+      : emptyLabel()
+
+  return (
+    <Select onValueChange={change} value={selected}>
+      <SelectTrigger className={CONTROL_TEXT}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map(option => (
+          <SelectItem
+            disabled={disabledOptions?.includes(option)}
+            hint={optionHints?.[option]}
+            key={option || EMPTY_SELECT_VALUE}
+            value={option || EMPTY_SELECT_VALUE}
+          >
+            {label(option)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
 }

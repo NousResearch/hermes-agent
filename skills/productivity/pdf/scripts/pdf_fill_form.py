@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 
 def main() -> int:
@@ -31,6 +32,18 @@ def main() -> int:
     parser.add_argument("--password", help="Password if the input is encrypted")
     args = parser.parse_args()
 
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _pdfc
+
+    cmd_args = [args.pdf, "--fields-json", args.fields_json, "-o", args.output]
+    if args.flatten:
+        cmd_args.append("--flatten")
+    if args.password is not None:
+        cmd_args += ["--password", args.password]
+    rc = _pdfc.try_run("fill-form", cmd_args)
+    if rc is not None:
+        return rc
+
     try:
         from pypdf import PdfReader, PdfWriter
         from pypdf.generic import BooleanObject, NameObject
@@ -38,7 +51,7 @@ def main() -> int:
         print("Missing dependency: 'pypdf' is not importable here; rerun with the documents interpreter $PY from the pdf skill's Prerequisites setup block", file=sys.stderr)
         return 2
 
-    with open(args.fields_json, encoding="utf-8") as fh:
+    with open(args.fields_json, encoding="utf-8-sig") as fh:
         values = json.load(fh)
 
     reader = PdfReader(args.pdf)

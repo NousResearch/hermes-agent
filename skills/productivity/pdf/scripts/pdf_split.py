@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 
 def parse_pages(spec: str, page_count: int) -> list[int]:
@@ -47,6 +48,20 @@ def main() -> int:
     if args.rotate % 90 != 0:
         print("Error: --rotate must be a multiple of 90", file=sys.stderr)
         return 2
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _pdfc
+
+    cmd_args = [args.pdf, "--pages", args.pages, "-o", args.output]
+    if args.rotate:
+        cmd_args += ["--rotate", str(args.rotate)]
+    if args.compress:
+        cmd_args.append("--compress")
+    if args.password is not None:
+        cmd_args += ["--password", args.password]
+    rc = _pdfc.try_run("split", cmd_args)
+    if rc is not None:
+        return rc
 
     try:
         from pypdf import PdfReader, PdfWriter

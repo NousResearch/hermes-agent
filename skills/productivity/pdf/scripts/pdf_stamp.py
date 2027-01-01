@@ -18,6 +18,7 @@ import argparse
 import io
 import json
 import sys
+from pathlib import Path
 
 
 def parse_pages(spec: str, page_count: int) -> list[int]:
@@ -99,6 +100,33 @@ def main() -> int:
                         help="Place the stamp under existing content instead of over it")
     parser.add_argument("--password", help="Password if the input is encrypted")
     args = parser.parse_args()
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _pdfc
+
+    cmd_args = [
+        args.pdf, "-o", args.output,
+        "--x", str(args.x), "--y", str(args.y),
+        "--pages", args.pages,
+        "--font", args.font, "--font-size", str(args.font_size),
+        "--color", args.color,
+        "--rotation", str(args.rotation), "--opacity", str(args.opacity),
+    ]
+    if args.text is not None:
+        cmd_args += ["--text", args.text]
+    if args.image is not None:
+        cmd_args += ["--image", args.image]
+    if args.width is not None:
+        cmd_args += ["--width", str(args.width)]
+    if args.height is not None:
+        cmd_args += ["--height", str(args.height)]
+    if args.under:
+        cmd_args.append("--under")
+    if args.password is not None:
+        cmd_args += ["--password", args.password]
+    rc = _pdfc.try_run("stamp", cmd_args)
+    if rc is not None:
+        return rc
 
     try:
         from pypdf import PdfReader, PdfWriter

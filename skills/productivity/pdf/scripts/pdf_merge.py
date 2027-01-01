@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 
 def main() -> int:
@@ -20,6 +21,16 @@ def main() -> int:
     parser.add_argument("--bookmarks", action="store_true",
                         help="Add a top-level bookmark per input file (its basename)")
     args = parser.parse_args()
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _pdfc
+
+    cmd_args = [*args.inputs, "-o", args.output]
+    if args.bookmarks:
+        cmd_args.append("--bookmarks")
+    rc = _pdfc.try_run("merge", cmd_args)
+    if rc is not None:
+        return rc
 
     try:
         from pypdf import PdfReader, PdfWriter

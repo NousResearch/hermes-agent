@@ -21,6 +21,36 @@ import sys
 from pathlib import Path
 
 
+def _try_pdfc_meta(args: argparse.Namespace) -> int | None:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import _pdfc
+
+    cmd_args = [args.pdf]
+    mode_flags = (
+        ("--set-meta", args.set_meta, False),
+        ("--clear-meta", args.clear_meta, False),
+        ("--attach", args.attach, True),
+        ("--list-attachments", args.list_attachments, False),
+        ("--extract-attachments", args.extract_attachments, True),
+    )
+    for flag, val, takes_value in mode_flags:
+        if val:
+            cmd_args.extend([flag, val] if takes_value else [flag])
+            break
+    if args.output:
+        cmd_args += ["-o", args.output]
+    for flag, val in (
+        ("--title", args.title),
+        ("--author", args.author),
+        ("--subject", args.subject),
+        ("--keywords", args.keywords),
+        ("--password", args.password),
+    ):
+        if val is not None:
+            cmd_args += [flag, val]
+    return _pdfc.try_run("meta", cmd_args)
+
+
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -42,6 +72,10 @@ def main() -> int:
     parser.add_argument("--keywords")
     parser.add_argument("--password", help="Password if the input is encrypted")
     args = parser.parse_args()
+
+    rc = _try_pdfc_meta(args)
+    if rc is not None:
+        return rc
 
     try:
         from pypdf import PdfReader, PdfWriter

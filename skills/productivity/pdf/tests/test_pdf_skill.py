@@ -504,3 +504,49 @@ def test_attachments_roundtrip(report_pdf: Path, workdir: Path):
     assert len(result["extracted"]) == 1
     extracted = Path(result["extracted"][0])
     assert "UNIQUEATTACH99" in extracted.read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------- optional pdfc backend
+
+def test_pdfc_dispatcher_fallback_behavior(monkeypatch):
+    """_pdfc.try_run returns None when missing or rc=1, and forwards terminal codes."""
+    sys.path.insert(0, str(SCRIPTS))
+    import _pdfc
+
+    monkeypatch.setattr(_pdfc, "find_binary", lambda: None)
+    assert _pdfc.try_run("read-meta", ["unused.pdf"]) is None
+
+    monkeypatch.setattr(_pdfc, "find_binary", lambda: "/nonexistent/hermes-pdfc")
+    assert _pdfc.try_run("read-meta", ["unused.pdf"]) is None
+
+    def fake_run(cmd, **_kwargs):
+        code = int(cmd[-1])
+        return subprocess.CompletedProcess(cmd, code, stdout="", stderr="")
+
+    monkeypatch.setattr(_pdfc, "find_binary", lambda: "hermes-pdfc")
+    monkeypatch.setattr(_pdfc.subprocess, "run", fake_run)
+    assert _pdfc.try_run("probe", ["0"]) == 0
+    assert _pdfc.try_run("probe", ["2"]) == 2
+    assert _pdfc.try_run("probe", ["3"]) == 3
+    assert _pdfc.try_run("probe", ["4"]) == 4
+    assert _pdfc.try_run("probe", ["1"]) is None
+
+
+def test_scanned_page_detection_in_meta(workdir: Path, sample_image: Path):
+    """Image-only pages with no text layer are reported in likely_scanned_pages."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    scanned = workdir / "scanned_mix.pdf"
+    c = canvas.Canvas(str(scanned), pagesize=A4)
+    c.setFont("Helvetica", 12)
+    c.drawString(72, 720, "Page one has text.")
+    c.showPage()
+    c.drawImage(str(sample_image), 72, 400, width=300, height=200)
+    c.showPage()
+    c.save()
+
+    meta = json.loads(run("pdf_read.py", str(scanned), "--meta").stdout)
+    assert meta["page_count"] == 2
+    assert meta["likely_scanned_pages"] == [2]
+    assert "note" in meta

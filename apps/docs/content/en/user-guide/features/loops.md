@@ -133,6 +133,7 @@ immediately and the cadence re-anchors from there.
 | `/loop load <name>` (or `/loop recall <name>`) | Start a saved loop file. `/loop load` alone lists them. |
 | `/loop list` | List the saved loop files. |
 | `/loop now` (or `/loop fire`) | Fire the next wakeup immediately — even a paused loop, even inside a grace window. The cadence re-anchors from that tick. |
+| `/loop realign` | Move the next wakeup to `now + the cadence` — no tick fires. For when the schedule has drifted (a long pause, a clock jump) and you want to re-anchor it without firing. |
 
 Works on the CLI, the TUI (`hermes --tui`), the web dashboard chat, the desktop app, and every gateway platform (Telegram, Discord, Slack, WhatsApp, …). On messaging platforms the gateway fires wakeups even between your messages — the loop belongs to the chat's session, and its results arrive as ordinary replies — also when that session is open in the TUI / Desktop app, which leaves the routed wakeup to the gateway.
 

@@ -1,4 +1,4 @@
-"""Tests for ``/loop now`` (aliases ``fire``, ``realign``) — fire the next wakeup immediately."""
+"""Tests for ``/loop now`` (alias ``fire``) — fire the next wakeup immediately; ``/loop realign`` moves the clock instead."""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ class TestNow:
         # …and grace is back on for the next tick
         assert mgr.apply_activity_grace(last_user_at=time.time(), now=time.time()) is True
 
-    @pytest.mark.parametrize("word", ["fire", "realign"])
+    @pytest.mark.parametrize("word", ["fire"])
     def test_aliases(self, hermes_home, word):
         from hermes_cli.loops import dispatch_loop_command
 
@@ -100,3 +100,40 @@ class TestNow:
         mgr.state.next_due_at = time.time() + 999
         dispatch_loop_command(mgr, "now")
         assert mgr.state.current_delay == 120 and mgr.is_due() is True
+
+
+class TestRealign:
+    def test_realign_moves_the_clock_without_firing(self, hermes_home):
+        from hermes_cli.loops import dispatch_loop_command
+
+        mgr = _mgr("realign-a")
+        mgr.set("x", interval_seconds=300)
+        mgr.state.next_due_at = time.time() + 999
+        out = dispatch_loop_command(mgr, "realign")
+        assert "Realigned" in out["output"]
+        assert mgr.is_due() is False
+        assert abs((mgr.state.next_due_at - time.time()) - 300) < 3
+
+    def test_realign_never_arms_the_grace_bypass(self, hermes_home):
+        from hermes_cli.loops import dispatch_loop_command
+
+        mgr = _mgr("realign-b")
+        mgr.set("x", interval_seconds=300)
+        dispatch_loop_command(mgr, "realign")
+        assert mgr.state.grace_skip_once is False
+
+    def test_self_paced_realign_uses_the_current_delay(self, hermes_home):
+        from hermes_cli.loops import dispatch_loop_command
+
+        mgr = _mgr("realign-c")
+        mgr.set("z")
+        mgr.state.current_delay = 120
+        mgr.state.next_due_at = time.time() + 999
+        dispatch_loop_command(mgr, "realign")
+        assert abs((mgr.state.next_due_at - time.time()) - 120) < 3
+
+    def test_no_loop(self, hermes_home):
+        from hermes_cli.loops import dispatch_loop_command
+
+        out = dispatch_loop_command(_mgr("realign-none"), "realign")
+        assert "No loop to realign." in out["output"]

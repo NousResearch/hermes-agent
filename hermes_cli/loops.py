@@ -928,6 +928,16 @@ class LoopManager:
         s.grace_skip_once = True
         return self._save()
 
+    def realign(self) -> Optional[LoopState]:
+        """``/loop realign`` — move the next wakeup to now + the current cadence. No tick fires and
+        nothing is claimed; useful after a pause or a clock jump."""
+        s = self._state
+        if not s or s.status == "cleared":
+            return None
+        wait = s.current_delay or s.interval_seconds or self_paced_floor_seconds()
+        s.next_due_at = time.time() + float(wait)
+        return self._save()
+
     def is_due(self, now: Optional[float] = None) -> bool:
         """Cheap check: active, not mid-wakeup, and the clock has passed."""
         s = self._state
@@ -1146,6 +1156,7 @@ LOOP_HELP = (
     "  /loop load <name>  (or recall)         — start a saved loop file (live: body re-read each tick)\n"
     "  /loop list                             — list the saved loop files\n"
     "  /loop now (or fire)                    — fire the next wakeup immediately, grace ignored\n"
+    "  /loop realign                          — move the next wakeup to now + the cadence (no tick fires)\n"
     "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
     "The loop also stops itself when the agent replies with "
     f"{LOOP_COMPLETE_MARKER}."
@@ -1170,6 +1181,19 @@ def _fire_now_output(mgr: LoopManager) -> dict[str, Any]:
     if state is None:
         return {"output": "No loop to fire.", "created": False}
     return {"output": f"⚡ Firing now — cadence re-anchors from this wakeup ({state.cadence_label()}).",
+            "created": False}
+
+
+def _realign_output(mgr: LoopManager) -> dict[str, Any]:
+    """``/loop realign`` — anchor the schedule to now without firing a tick."""
+    s = mgr.state
+    if s is None or s.status == "cleared":
+        return {"output": "No loop to realign.", "created": False}
+    wait = s.current_delay or s.interval_seconds or self_paced_floor_seconds()
+    state = mgr.realign()
+    if state is None:
+        return {"output": "No loop to realign.", "created": False}
+    return {"output": f"⏭ Realigned — next wakeup in {format_interval(wait)} ({state.cadence_label()}).",
             "created": False}
 
 
@@ -1253,8 +1277,10 @@ def dispatch_loop_command(
         return _loop_again(mgr, route=route)
     if arg.lower() == "list":  # /loop list — saved loop files
         return _loop_list()
-    if arg.lower() in {"now", "fire", "realign"}:  # /loop now — fire the next wakeup now
+    if arg.lower() in {"now", "fire"}:  # /loop now — fire the next wakeup now
         return _fire_now_output(mgr)
+    if arg.lower() == "realign":  # /loop realign — anchor the schedule to now; no tick fires
+        return _realign_output(mgr)
     _w0, _, _w1 = arg.partition(" ")
     if _w0.lower() == "save":  # /loop save <name>
         return _loop_save(mgr, arg[len(_w0):].strip())

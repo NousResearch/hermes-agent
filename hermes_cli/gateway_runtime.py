@@ -55,6 +55,9 @@ class GatewayDiscovery:
     # (``incompatible_saved_state``), or the unsafe local control node a discovery refused (path, owner uid or
     # mode, and the fix); never raw peer data.
     detail: str | None = None
+    # The endpoint a gateway that is still logging in to its chat platforms offers local clients. Only
+    # ``ensure_gateway_runtime(early=True)`` hands it out, as ``starting``/``early_attach`` with ``endpoint`` set.
+    early: GatewayEndpoint | None = None
 
 
 def endpoint_payload(endpoint: GatewayEndpoint) -> dict:
@@ -66,6 +69,9 @@ def endpoint_payload(endpoint: GatewayEndpoint) -> dict:
     return payload
 
 
+EARLY_ATTACH = "early_attach"
+
+
 def attachable(result: GatewayDiscovery) -> bool:
     """Whether a client may attach to this discovery/ensure verdict.
 
@@ -75,7 +81,18 @@ def attachable(result: GatewayDiscovery) -> bool:
     if result.endpoint is None:
         return False
     from gateway.drain_control import RESTART_WAIT_REASON
-    return result.state == "ready" or (result.state == "draining" and result.reason_code == RESTART_WAIT_REASON)
+    return result.state == "ready" or (result.state, result.reason_code) in {
+        ("draining", RESTART_WAIT_REASON), ("starting", EARLY_ATTACH)}
+
+
+def _early_offer(observed: GatewayDiscovery, early: bool) -> GatewayDiscovery:
+    """*observed*, or for an *early* caller the attachable verdict of a full gateway of this very Hermes
+    that is still logging in to its chat platforms."""
+    from hermes_cli.version_info import code_sha
+    offer = observed.early
+    if not early or offer is None or offer.sessions_only or offer.code_sha != code_sha():
+        return observed
+    return GatewayDiscovery("starting", offer, reason_code=EARLY_ATTACH)
 
 
 def _canonical_home(home: str | Path) -> str:
@@ -178,7 +195,10 @@ def _endpoint(payload: dict, home: Path, control_home: Path | None = None) -> Ga
         # An auto-started gateway ending through its idle exit names that, so its clients wait
         # for it to go and start a fresh one instead of reporting a refusal.
         idle = state == "draining" and payload.get("drain_reason") == "idle_exit"
-        return GatewayDiscovery(state, reason_code="idle_exit" if idle else None)
+        early = None
+        if state == "starting" and payload.get(EARLY_ATTACH):
+            early = _endpoint({**payload, "state": "ready", "capabilities": payload[EARLY_ATTACH]}, home, control_home).endpoint
+        return GatewayDiscovery(state, reason_code="idle_exit" if idle else None, early=early)
     if state != "ready" and not restart_wait:
         return GatewayDiscovery("inaccessible", reason_code="invalid_runtime_state")
     capabilities = payload.get("capabilities")
@@ -581,17 +601,20 @@ def _awaited_since(service, asked_at: float) -> float:
 
 def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = None,
                            idle_exit: bool = False, sessions_only: bool = False,
-                           replace_existing: bool = True) -> GatewayDiscovery:
+                           replace_existing: bool = True, early: bool = False) -> GatewayDiscovery:
     """``_ensure_gateway_runtime`` under the request's ``lock_decision`` for *profile_home*: the
     discoveries it runs for the resolved owner home reuse that decision. Update rollback sets
-    ``replace_existing=False``: it may restore an absent gateway, never stop a new owner."""
+    ``replace_existing=False``: it may restore an absent gateway, never stop a new owner. ``early`` (Desktop,
+    CLI, TUI): also answer with a gateway of this very Hermes whose chat platforms are still logging in."""
     with lock_decision(profile_home) as repair:
         return _ensure_gateway_runtime(profile_home, timeout=timeout, idle_exit=idle_exit,
-                                       sessions_only=sessions_only, repair=repair, replace_existing=replace_existing)
+                                       sessions_only=sessions_only, repair=repair, replace_existing=replace_existing,
+                                       early=early)
 
 
 def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, idle_exit: bool,
-                            sessions_only: bool, repair: bool, replace_existing: bool) -> GatewayDiscovery:
+                            sessions_only: bool, repair: bool, replace_existing: bool,
+                            early: bool) -> GatewayDiscovery:
     """Ensure once; pending remains pending at deadline.
 
     ``timeout`` None: :data:`DEFAULT_ENSURE_TIMEOUT`, extended while the pending start's owner keeps
@@ -671,7 +694,8 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
                 waiting.clear()
                 time.sleep(min(0.1, remaining(deadline)))
                 continue
-            if observed.state not in {"absent", "starting"}:
+            observed = _early_offer(observed, early)
+            if observed.endpoint is not None or observed.state not in {"absent", "starting"}:
                 from hermes_cli.gateway_runtime_service import refresh_ready_owner_launcher
                 refresh_ready_owner_launcher(home, observed)
                 return observed

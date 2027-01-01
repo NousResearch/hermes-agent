@@ -194,7 +194,7 @@ async def run_gateway_chat(args, emitter=None):
     oneshot = bool(oneshot_prompt or getattr(args, "oneshot_exit", False) or quiet or
                    (query and not (sys.stdin.isatty() and sys.stdout.isatty())))
     # A finite run starting the gateway itself wakes no bot or cron ticker the user never asked for.
-    async with connect_gateway(sessions_only=oneshot) as client:
+    async with connect_gateway(sessions_only=oneshot, early=True) as client:
         description = await client.rpc("runtime.describe")
         title = continue_title(args)
         create_if_missing = bool(title and getattr(args, "create_if_missing", False))

@@ -14,6 +14,7 @@ import {
   type ChatMessage,
   chatMessageText,
   type GatewayEventPayload,
+  keepNoticesOfUnchangedTurns,
   rearmRunningToolTail,
   toChatMessages
 } from '@/lib/chat-messages'
@@ -204,7 +205,16 @@ function isWarmTileState(
   return cached?.storedSessionId === storedSessionId && (cached.busy || cached.messages.length > 0)
 }
 
+/** The stored history over what the tile holds, with the command and review lines only the tile has. */
 function mergeTileTranscript(
+  previous: ChatMessage[],
+  prefetched: ChatMessage[],
+  streamId?: null | string
+): ChatMessage[] {
+  return keepNoticesOfUnchangedTurns(mergeTileHistory(previous, prefetched, streamId), previous)
+}
+
+function mergeTileHistory(
   previous: ChatMessage[],
   prefetched: ChatMessage[],
   streamId?: null | string

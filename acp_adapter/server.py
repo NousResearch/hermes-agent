@@ -475,6 +475,9 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         self, state: SessionState, mcp_servers: list[McpServerStdio | McpServerHttp | McpServerSse] | None
     ) -> None:
         """Register ACP-provided MCP servers and refresh the agent tool surface."""
+        from acp_adapter.gateway_server import _filter_editor_mcp_servers
+
+        mcp_servers = _filter_editor_mcp_servers(mcp_servers)
         if not mcp_servers:
             return
         try:

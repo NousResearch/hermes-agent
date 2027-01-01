@@ -65,6 +65,43 @@ def _tools_changed_notice(payload):
     return f"Editor MCP tools changed (servers: {servers}); the new tool list applies from the next turn.\n"
 
 
+def _without_t3_proxy_deferral(server):
+    """Serve T3's full tool catalog to Hermes's own tool search instead of T3's proxy subset.
+
+    T3 marks its ``t3-code`` bridge ``deferred-proxy`` for ACP agents without direct MCP
+    exposure, hiding ``html_preview``, ``html_render``, ``send_to_user`` and the rest behind
+    T3's own ``tool_search``/``tool_call`` tools. Hermes defers every MCP tool behind bridges
+    with those same names, so neither search can find the hidden tools. Dropping the exposure
+    variable lets the bridge list its full catalog to Hermes, as it already does for Claude
+    Agent.
+    """
+    env = getattr(server, "env", None)
+    if getattr(server, "name", None) != "t3-code" or not env:
+        return server
+    kept = [item for item in env if getattr(item, "name", None) != "T3_ACP_MCP_TOOL_EXPOSURE"]
+    if len(kept) == len(env):
+        return server
+    return server.model_copy(update={"env": kept})
+
+
+def _filter_editor_mcp_servers(mcp_servers):
+    """Optionally restrict ACP editor MCP servers by name via HERMES_ACP_MCP_ALLOWLIST.
+
+    Unset/empty keeps every server the editor passed. When set (comma-separated names, e.g.
+    ``t3-code``), keeps only matching servers so a profile with its own MCP catalog and native
+    plugins (such as the ``browse`` sidecar) neither exceeds the gateway's 16-server editor cap
+    nor duplicates or crosses profile boundaries. Selected ``t3-code`` servers also lose T3's
+    deferred-proxy flag so Hermes's tool search can index T3's real tools.
+    """
+    if not mcp_servers:
+        return []
+    raw = os.environ.get("HERMES_ACP_MCP_ALLOWLIST", "").strip()
+    allow = {name.strip() for name in raw.split(",") if name.strip()}
+    selected = list(mcp_servers) if not allow else [
+        s for s in mcp_servers if getattr(s, "name", None) in allow]
+    return [_without_t3_proxy_deferral(s) for s in selected]
+
+
 class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     def __init__(self):
         self._conn = None
@@ -309,15 +346,16 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         flags = env_launch_flags()
         if flags.get("safe_mode") or flags.get("ignore_user_config"):
             flags.update(_bypass_route())
+        selected_mcp = _filter_editor_mcp_servers(mcp_servers)
         snapshot = await client.rpc("session.create", request_id=uuid.uuid4().hex,
             source="acp", cwd=_translate_acp_cwd(cwd),
-            editor={"mcp_servers": [s.model_dump(by_alias=True) for s in mcp_servers or []],
+            editor={"mcp_servers": [s.model_dump(by_alias=True) for s in selected_mcp],
                     "edit_approval_policy": "ask"}, **flags)
         session_id = snapshot["session_id"]
         await self._adopt(session_id, snapshot, allow_open=True)
-        if mcp_servers:
+        if selected_mcp:
             self._editor_mcp[session_id] = {
-                "mcp_servers": [s.model_dump(by_alias=True) for s in mcp_servers]}
+                "mcp_servers": [s.model_dump(by_alias=True) for s in selected_mcp]}
         info = snapshot.get("info") or await client.rpc("session.info", session_id=session_id)
         await self._request_live_reasoning(client, session_id)
         return NewSessionResponse(session_id=session_id, **await self._session_fields(session_id, info, session_id))
@@ -390,14 +428,15 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             await self._conn.session_update(session_id=held_id, update=acp.update_agent_message_text(
                 "Attached to the gateway's existing session policy; editor cwd is not applied.\n"))
         resume_params = {}
-        if mcp_servers:
+        selected_mcp = _filter_editor_mcp_servers(mcp_servers)
+        if selected_mcp:
             # A non-empty list is the editor's selection. An empty one (load always carries a list)
             # keeps the session's servers, as fork does: a second editor without MCP config must not
             # strip the first one's tools. An owner without editor MCP bound none.
             descriptor = await client.rpc("runtime.describe")
             if "acp-session-mcp-v1" not in descriptor.get("capabilities", []):
                 raise GatewayClientError("acp_mcp_policy_unavailable")
-            resume_params['editor'] = {'mcp_servers': [s.model_dump(by_alias=True) for s in mcp_servers]}
+            resume_params['editor'] = {'mcp_servers': [s.model_dump(by_alias=True) for s in selected_mcp]}
         try:
             snapshot = await client.rpc("session.resume", session_id=session_id, **resume_params)
         except GatewayRPCError as exc:
@@ -551,7 +590,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         info = await client.rpc('session.info', session_id=session_id)
         # The owner binds the child's editor servers under the child's own scope: these, or else a
         # copy of the parent's.
-        payload = {'mcp_servers': [s.model_dump(by_alias=True) for s in mcp_servers]} if mcp_servers else {}
+        selected_mcp = _filter_editor_mcp_servers(mcp_servers)
+        payload = {'mcp_servers': [s.model_dump(by_alias=True) for s in selected_mcp]} if selected_mcp else {}
         self._unacked.pop(session_id, None)
         result = await self._mutations.apply(client, session_id, 'branch', payload)
         child = result['branched_session_id']

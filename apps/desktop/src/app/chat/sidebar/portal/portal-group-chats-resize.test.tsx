@@ -70,17 +70,26 @@ const FLOOR_CSS = `
 `
 
 /** Group chats beside Agents in the sections column. jsdom has no layout, so each box the strip
- *  reads is declared: Group chats' height, its caption and first row, and Agents with its floor. */
-function renderColumn() {
+ *  reads is declared: Group chats' height, its caption and first row, and Agents with its floor.
+ *  `pinnedPx` puts the stock Pinned section above it, at that height. */
+function renderColumn({ pinnedPx }: { pinnedPx?: number } = {}) {
   const view = render(
     <div className="portal-sidebar-sections">
       <style>{FLOOR_CSS}</style>
+      {pinnedPx !== undefined && (
+        <section className="portal-section" data-open="true" data-slot="pinned-section">
+          <div className="portal-section-header" />
+        </section>
+      )}
       <GroupChats />
       <section data-slot="agent-section" />
     </div>
   )
 
   const groups = section()
+  const pinned = view.container.querySelector<HTMLElement>("[data-slot='pinned-section']")
+
+  box(pinned, { offsetHeight: pinnedPx ?? 0 })
   const agents = view.container.querySelector<HTMLElement>("[data-slot='agent-section']")!
   const groupsHeight = () => {
     const explicit = Number.parseFloat(groups.style.maxHeight)
@@ -98,7 +107,7 @@ function renderColumn() {
     get: () => Math.max(AGENTS_FLOOR_PX, GROUPS_PX + AGENTS_PX - groupsHeight())
   })
 
-  return { agents, groups }
+  return { agents, groups, pinned }
 }
 
 // Frames run when the test says so, the way a browser paints between pointer events.
@@ -297,6 +306,30 @@ describe('Group chats ↔ Agents divider', () => {
     // Pinned's own edge is measured with Group chats frozen, and a hand-sized Group chats is not
     // worth freezing: unfreezing it would drop the height it was dragged to.
     expect(groups.style.maxHeight).toBe('500px')
+  })
+
+  it('holds stock Pinned on a keyboard nudge, but not on focus or reset', () => {
+    const { pinned } = renderColumn({ pinnedPx: 126 })
+    const cap = () => pinned!.style.getPropertyValue('--portal-pin-at-group-resize')
+
+    // A read that is only a read borrows the split to measure against it, then hands it straight
+    // back: focusing the separator leaves Pinned's share exactly where it was.
+    fireEvent.focus(handle())
+    expect(cap()).toBe('')
+    expect(saved()).toBeNull()
+
+    // A nudge is a gesture like a drag: the step lands, and Pinned holds under it.
+    fireEvent.keyDown(handle(), { key: 'ArrowUp' })
+    expect(cap()).toBe('126px')
+    expect(saved()).toBe(GROUPS_PX - 16)
+
+    // Delete is the way back to the stock split: the saved height and the hold both go.
+    fireEvent.keyDown(handle(), { key: 'Delete' })
+    paintFrames()
+
+    expect(cap()).toBe('')
+    expect(saved()).toBeNull()
+    expect(section().style.maxHeight).toBe('')
   })
 
   it('keeps the height Group chats was given when Pinned unmounts mid-frame', () => {

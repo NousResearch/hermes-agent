@@ -64,8 +64,13 @@ function holdHeight(section: HTMLElement, held: HTMLElement | null, gesture = fa
   // it even beside a Group chats already sized by hand: the reloaded height must still move under
   // the pointer with Pinned steady.
   const above = stock?.dataset.slot === 'pinned-section' ? stock : null
+  // A read that is not a gesture (a focus, the observer, the frame after one) may borrow the split
+  // for the length of the measurement — Pinned's own share is what Agents' room is read against —
+  // but it must hand it straight back: a nudge is what holds it, and Delete is what lets it go.
+  const temporary =
+    !gesture && above?.dataset.open === 'true' && !above.style.getPropertyValue('--portal-pin-at-group-resize')
 
-  if (gesture && above?.dataset.open === 'true') {
+  if (above?.dataset.open === 'true' && (gesture || temporary)) {
     above.style.setProperty('--portal-pin-at-group-resize', `${above.offsetHeight}px`)
   }
 
@@ -79,6 +84,10 @@ function holdHeight(section: HTMLElement, held: HTMLElement | null, gesture = fa
   return () => {
     section.removeAttribute('data-resizing')
     frozen?.style.removeProperty('max-height')
+
+    if (temporary) {
+      above.style.removeProperty('--portal-pin-at-group-resize')
+    }
   }
 }
 
@@ -98,13 +107,13 @@ function clearPinnedHold(section: HTMLElement | null, slot: string | undefined):
 
 /** Bounds as they are once the section has been sized by hand: Agents' resized floor applies, so
  *  the first End from the stock split reaches the same stop a drag does. */
-function resizedBounds(section: HTMLElement, held: HTMLElement | null): SectionBounds {
+function resizedBounds(section: HTMLElement, held: HTMLElement | null, gesture = false): SectionBounds {
   if (section.hasAttribute('data-resizing')) {
     return sectionBounds(section)
   }
 
   const cap = section.style.maxHeight
-  const release = holdHeight(section, held)
+  const release = holdHeight(section, held, gesture)
 
   try {
     return sectionBounds(section)
@@ -151,23 +160,28 @@ export function SectionResizeHandle({
   const settleFrameRef = useRef(0)
   const releaseRef = useRef<(() => void) | null>(null)
 
-  const measure = useCallback(() => {
-    const section = sectionRef.current
+  const readBounds = useCallback(
+    (gesture = false) => {
+      const section = sectionRef.current
 
-    if (!section) {
-      return null
-    }
+      if (!section) {
+        return null
+      }
 
-    // Back on the stock split (a Delete, a collapse, an unmount): no gesture holds Pinned now.
-    if (!section.matches('[data-resizing], [data-resized]')) {
-      clearPinnedHold(section, heldSelector)
-    }
+      // Back on the stock split (a Delete, a collapse, an unmount): no gesture holds Pinned now.
+      if (!section.matches('[data-resizing], [data-resized]')) {
+        clearPinnedHold(section, heldSelector)
+      }
 
-    const next = resizedBounds(section, heldSelector ? sectionUnder(section, heldSelector) : null)
-    setBounds(next)
+      const next = resizedBounds(section, heldSelector ? sectionUnder(section, heldSelector) : null, gesture)
+      setBounds(next)
 
-    return next
-  }, [heldSelector, sectionRef])
+      return next
+    },
+    [heldSelector, sectionRef]
+  )
+
+  const measure = useCallback(() => readBounds(), [readBounds])
 
   // The separator's values follow the section as the window or the list changes size. The column
   // is observed too: a window resize moves Agents' floor and the section's own content, neither of
@@ -378,7 +392,7 @@ export function SectionResizeHandle({
       }
 
       const toTarget = KEY_TARGETS[event.key]
-      const range = toTarget ? measure() : null
+      const range = toTarget ? readBounds(true) : null
 
       if (!toTarget || !range) {
         return
@@ -389,7 +403,7 @@ export function SectionResizeHandle({
       atom.set(clampTo(range, toTarget(range)))
       requestAnimationFrame(measure)
     },
-    [atom, measure]
+    [atom, measure, readBounds]
   )
 
   return (

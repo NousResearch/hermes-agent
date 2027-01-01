@@ -709,7 +709,7 @@
                 NEED_CREATE=false
                 if ! ${containerBin} inspect ${containerName} &>/dev/null; then
                   NEED_CREATE=true
-                elif [ ! -f ${identityFile} ] || [ "$(cat ${identityFile})" != "${containerIdentity}" ]; then
+                elif [ ! -f ${identityFile} ] || [ "$(${asUser}cat ${identityFile})" != "${containerIdentity}" ]; then
                   echo "Container config changed, recreating..."
                   ${containerBin} rm -f ${containerName} || true
                   NEED_CREATE=true
@@ -738,7 +738,10 @@
                     ${cfg.container.image} \
                     ${containerDataDir}/current-package/bin/hermes gateway run --replace ${lib.concatStringsSep " " cfg.extraArgs}
 
-                  echo "${containerIdentity}" > ${identityFile}
+                  # Written as the service user: this script runs as root, and a
+                  # link in stateDir must reach only what that user can. The rm
+                  # clears the root-owned file of older releases.
+                  ${asUser}${pkgs.runtimeShell} -c 'rm -f "$1" && echo "$2" > "$1"' sh ${identityFile} ${containerIdentity}
                 fi
               '';
 

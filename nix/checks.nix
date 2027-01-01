@@ -1152,6 +1152,28 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
                   chmod 0400 /run/hermes-test/env /run/hermes-test/auth.json
                 '';
               };
+            # Container mode: the unit's preStart runs as root on each start.
+            # The container itself never starts here, only its creation counts.
+            nodes.containerhost =
+              { lib, ... }:
+              {
+                imports = [ inputs.self.nixosModules.default ];
+                virtualisation.podman.enable = true;
+                services.hermes-agent = {
+                  enable = true;
+                  package = stubPackage;
+                  restart = "no";
+                  container = {
+                    enable = true;
+                    backend = "podman";
+                    image = "localhost/hermes-probe";
+                  };
+                };
+                systemd.services.hermes-agent = {
+                  wantedBy = lib.mkForce [ ];
+                  script = lib.mkForce "true";
+                };
+              };
             testScript = ''
               machine.wait_for_unit("multi-user.target")
               home = "/var/lib/hermes/.hermes"
@@ -1233,6 +1255,33 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
               machine.succeed("mkdir /run/hermes-test/env-later")
               machine.fail("/run/current-system/activate >&2")
               assert machine.succeed(f"sha256sum {home}/.env") == env_before, ".env changed after a failed read"
+
+              # Container mode: the identity file is written as the service user.
+              containerhost.wait_for_unit("multi-user.target")
+              containerhost.succeed("tar cf - --files-from /dev/null | podman import - localhost/hermes-probe")
+              identity = "/var/lib/hermes/.container-identity"
+              container_id = "podman container inspect --format '{{.Id}}' hermes-agent"
+              written = f"grep -qxE '[0-9a-f]{{64}}' {identity} && test $(stat -c %U:%F {identity} | tr ' ' -) = hermes:regular-file"
+
+              containerhost.succeed("systemctl restart hermes-agent")
+              containerhost.succeed(written)
+              first = containerhost.succeed(container_id)
+              containerhost.succeed("systemctl restart hermes-agent")
+              assert containerhost.succeed(container_id) == first, "an unchanged container was created again"
+
+              # Older releases wrote the file as root.
+              containerhost.succeed(f"rm {identity} && echo old > {identity}")
+              containerhost.succeed("systemctl restart hermes-agent")
+              containerhost.succeed(written)
+              second = containerhost.succeed(container_id)
+              assert second != first, "a changed identity did not create the container again"
+
+              containerhost.succeed("echo 'probe: original' > /etc/hermes-probe")
+              containerhost.succeed(f"runuser -u hermes -- ln -sfn /etc/hermes-probe {identity}")
+              containerhost.succeed("systemctl restart hermes-agent")
+              containerhost.succeed("grep -qx 'probe: original' /etc/hermes-probe")
+              containerhost.succeed(written)
+              assert containerhost.succeed(container_id) != second, "the container was not created again"
             '';
           };
 

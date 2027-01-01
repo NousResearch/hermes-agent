@@ -491,24 +491,24 @@ def _reap_terminal_worker_row(conn, row, host_prefix: str, signal_fn, reaped: li
     if fingerprint == UNVERIFIED_WORKER_FINGERPRINT and _kb._pid_alive(pid):
         return  # unproven identity: never signalled; its evidence is cleared once the pid is gone
     alive = _worker_alive(pid, fingerprint)
-    termination = None
+    ended: dict[str, Any] = {}
     if alive:
-        termination = _terminate_reclaimed_worker(
-            pid, row["claim_lock"], signal_fn=signal_fn, started_at=fingerprint)
-        if not termination["terminated"]:
+        ended = _terminate_reclaimed_worker(pid, row["claim_lock"], signal_fn=signal_fn, started_at=fingerprint)
+        if not ended["terminated"]:
             return  # still alive: try again next tick
+    from hermes_cli.kanban_owner_recovery import end_bound_interpreter
+    gone, bound = end_bound_interpreter(conn, row, signal_fn=signal_fn)
+    if not gone:
+        return  # the evidence is what stops it (``_watch_submitter``): keep it for the next tick
     with _kb.write_txn(conn):
         conn.execute(
             "UPDATE task_runs SET worker_pid = NULL, worker_started_at = NULL "
-            "WHERE id = ? AND worker_pid = ? AND worker_started_at = ?",
-            (row["id"], pid, fingerprint),
+            "WHERE id = ? AND worker_pid = ? AND worker_started_at = ?", (row["id"], pid, fingerprint),
         )
-        if alive:
-            _kb._append_event(
-                conn, row["task_id"], "terminal_worker_reaped",
-                {"pid": pid, "worker_started_at": fingerprint, **termination}, run_id=row["id"],
-            )
-    if alive:
+        if alive or bound:
+            _kb._append_event(conn, row["task_id"], "terminal_worker_reaped",
+                              {"pid": pid, "worker_started_at": fingerprint, **ended, **bound}, run_id=row["id"])
+    if alive or bound:
         reaped.append(row["task_id"])
 
 

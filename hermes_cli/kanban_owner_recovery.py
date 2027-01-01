@@ -110,6 +110,39 @@ def bound_interpreter_gone(conn, task_id):
     return not _worker_alive(bound.get('pid'), bound.get('started_at'))
 
 
+def end_bound_interpreter(conn, run, *, signal_fn=None):
+    """End the interpreter that ran closed ``run`` (its ``worker_bound`` event), a process of its own
+    beside the launcher in ``run['worker_pid']``. Returns ``(gone, event_fields)``.
+
+    It exits by itself within about a second of its launcher (``_watch_submitter``), but only while the
+    run row still names that launcher. So the caller keeps the row's evidence until this says ``gone``,
+    and the interpreter gets that chance before it is signalled. The identity rules are the launcher's:
+    no fingerprint, a recycled pid or an unverified one is never signalled. One that recorded its
+    ``worker_result``, before or during the wait, is only shutting down: left alone, and the evidence may go.
+    """
+    import os
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_dispatch as kbd
+    bound = kb._json_dict(kb._row_get(kb._latest_event(conn, run['task_id'], 'worker_bound', run['id']), 'payload'))
+    pid, started_at = kb._opt_int(bound.get('pid')), bound.get('started_at')
+    if not pid or not started_at or pid == run['worker_pid'] or not kbd._worker_alive(pid, started_at):
+        return True, {}
+
+    def turns_ended():
+        return kb._latest_event(conn, run['task_id'], 'worker_result', run['id']) is not None
+
+    if turns_ended():
+        return True, {}
+    if pid == os.getpid() or started_at == kbd.UNVERIFIED_WORKER_FINGERPRINT:
+        return False, {}
+    if kbd._poll_worker_exit(pid, started_at):
+        return True, {'bound_pid': pid}
+    if turns_ended():
+        return True, {}
+    ended = kbd._terminate_reclaimed_worker(pid, run['claim_lock'], signal_fn=signal_fn, started_at=started_at)
+    return ended['terminated'], {'bound_pid': pid, 'bound': ended}
+
+
 def _owner_process_gone(receipt) -> bool:
     """True when the receipt's own pid is gone, or its number now belongs to another process.
 

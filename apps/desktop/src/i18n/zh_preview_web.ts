@@ -15,10 +15,14 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInSubmit: '登录',
   siteSignInPopup: '请求来自此页面打开的窗口。',
   leaveTitle: '离开此页面？',
+  commentsAdded: (count, chat) =>
+    `已将 ${count} 条批注添加到“${chat}”`,
   leaveAsk: {
     back: '后退可能会丢失你在此页面上输入的内容。',
+    chat: '删除此对话会关闭其页面，可能会丢失你输入的内容。',
     close: '关闭此标签页可能会丢失你在此页面上输入的内容。',
     forward: '前进可能会丢失你在此页面上输入的内容。',
+    move: '页面会在另一个窗口中重新加载，可能会丢失你输入的内容。',
     open: address => `打开 ${address} 可能会丢失你在此页面上输入的内容。`,
     reload: '重新加载可能会丢失你在此页面上输入的内容。'
   },

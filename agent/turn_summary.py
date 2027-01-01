@@ -151,7 +151,7 @@ class TurnSummaryCollector:
 def format_elapsed(seconds: float) -> str:
     """``12.4s`` / ``2m05s``."""
     seconds = max(seconds, 0.0)
-    if seconds < 60:
+    if round(seconds, 1) < 60:
         return f"{seconds:.1f}s"
     minutes, rest = divmod(round(seconds), 60)
     return f"{minutes}m{rest:02d}s"

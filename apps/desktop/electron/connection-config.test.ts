@@ -808,7 +808,8 @@ test('an isolated SSH backend scopes every query-guarded destructive route', () 
     ['POST', '/api/skills/hub/confirm'],
     ['POST', '/api/skills/hub/install'],
     ['POST', '/api/skills/hub/uninstall'],
-    ['POST', '/api/skills/hub/update']
+    ['POST', '/api/skills/hub/update'],
+    ['POST', '/api/skills/hub/update-one']
   ]
 
   for (const [method, path] of routes) {
@@ -913,6 +914,13 @@ test('a /api/profiles/<name>/… path already names its profile: no ambient scop
     }
   }
 
+  const catalog = '/api/profiles/catalog'
+  for (const [suffix, method] of [['setup?id=studio&name=artist', 'GET'], ['setup', 'POST'], ['update', 'POST']]) {
+    const path = `${catalog}/${suffix}`
+    assert.equal(pathWithProfileScope(path, 'other', method), path)
+    assert.equal(pathWithGlobalRemoteProfile(path, 'other', { globalRemote: true, requestMethod: method }), path)
+  }
+  assert.equal(pathWithProfileScope(`${catalog}/setup?id=studio`, 'other', 'GET'), `${catalog}/setup?id=studio&profile=other`)
   assert.equal(pathWithProfileScope('/api/profiles/p2/soul', 'default'), '/api/profiles/p2/soul')
   // Method-aware: PATCH/DELETE of a profile NAMED active/import/sessions names that profile.
   for (const [path, method] of [['/api/profiles/active', 'PATCH'], ['/api/profiles/import', 'DELETE'],

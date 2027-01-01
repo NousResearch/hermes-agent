@@ -60,9 +60,15 @@ def _handoff(cli, connection, cmd):
     queued = connection.call("handoff.request", session_id=cli.session_id, platform=platform_name) or {}
     _cp(f"  {_t('handoff.queued', title=cli.session_id[:8], platform=platform_name, home=queued.get('home_name', ''))}",
         f"  {_t('handoff.waiting')}")
+    wait: dict = {}  # only a gateway that answered ``waiting`` knows the ``wait`` parameter
+
+    def read_state():
+        reply = connection.call("handoff.state", session_id=cli.session_id, **wait)
+        wait.update(wait=True) if (reply or {}).get("waiting") else wait.clear()
+        return reply
     kept = cli._handoff_wait(
         platform_name, cli.session_id,
-        read_state=lambda: connection.call("handoff.state", session_id=cli.session_id),
+        read_state=read_state,
         fail_pending=lambda reason: connection.call("handoff.fail", session_id=cli.session_id, error=reason))
     return True if kept else EXIT_SESSION
 

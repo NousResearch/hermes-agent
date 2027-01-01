@@ -81,11 +81,12 @@ def _spare_login_pool(route: Any, failure: aux_errors.Failure) -> tuple[str, str
         pool = aux.pool_for_aux_provider(
             provider, aux._normalize_aux_provider(provider), aux.load_pool, str(getattr(sender, "base_url", "") or ""))
         logins = {entry.runtime_api_key for entry in pool.entries()} if pool else set()
+        spare = {entry.runtime_api_key for entry in pool.candidates()} if pool else set()
     except Exception as exc:  # health: allow BLE001 -- an unreadable pool: the refusal itself stays the error handled
         logger.debug("Auxiliary client: could not load pool for %s fallback recovery: %s", provider, exc)
         return "", ""
     login = client_login(sender)
-    return (provider, login) if len(logins) > 1 and isinstance(login, str) and login in logins else ("", "")
+    return (provider, login) if isinstance(login, str) and login in logins and spare - {login} else ("", "")
 
 
 def entry_pins(entry: Optional[dict[str, Any]]) -> tuple[str, bool]:

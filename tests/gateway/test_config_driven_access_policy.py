@@ -290,3 +290,92 @@ def test_unauthorized_dm_behavior_open_policy_keeps_default(monkeypatch):
 
     # No allowlist + no restrictive policy → open-gateway pairing default.
     assert runner._get_unauthorized_dm_behavior(Platform.WHATSAPP) == "pair"
+
+
+_G1, _G2 = "1111@g.us", "2222@g.us"
+
+
+def _whatsapp_runner(monkeypatch, tmp_path, extra, cls=None):
+    """A real gateway with a real adapter, asked the way durable admission asks: no adapter delegation."""
+    from gateway.run import GatewayRunner
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    _clear_auth_env(monkeypatch)
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+    adapter = (cls or WhatsAppAdapter)(PlatformConfig(enabled=True, extra=extra))
+    runner.adapters = {Platform.WHATSAPP: adapter}
+
+    def admits(chat_id, user_id, chat_type="group", bot=adapter, is_bot=False):
+        source = bot.build_source(chat_id=chat_id, chat_type=chat_type, user_id=user_id, is_bot=is_bot)
+        return runner._is_user_authorized(source, allow_adapter_delegation=False)
+
+    return runner, adapter, admits
+
+
+def test_durable_admission_honours_listed_groups(monkeypatch, tmp_path):
+    """A group in ``group_allow_from`` was let in by the adapter, then refused because its ID was compared
+    with the sender's (#153044)."""
+    _runner, adapter, admits = _whatsapp_runner(
+        monkeypatch, tmp_path, {"group_policy": "allowlist", "group_allow_from": [_G1]})
+    assert admits(_G1, "alice")
+    assert not admits(_G2, "alice")
+    assert not admits("alice", "alice", "dm")
+    assert not admits(_G1, "alice", is_bot=True)
+    # A list of people in this group admits them even while it is open; nobody else comes along.
+    adapter._group_policy, adapter._groups = "open", {_G1: {"allow_from": ["bob"]}, _G2: {"allow_from": ["*"]}}
+    assert admits(_G1, "bob")
+    assert not admits(_G1, "alice")
+    assert not admits(_G2, "bob")
+    # A user allowlist still decides who may write in a listed group.
+    adapter._group_policy, adapter._groups = "allowlist", {}
+    for key in ("allow_from", "allowed_users"):  # in config.yaml ...
+        adapter.config.extra[key] = ["carol"]
+        assert admits(_G1, "carol")
+        assert not admits(_G1, "alice")
+        del adapter.config.extra[key]
+    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", "carol")  # ... or in .env
+    assert admits(_G1, "carol")
+    assert not admits(_G1, "alice")
+
+
+@pytest.mark.parametrize("key", ["allow_from", "allowFrom", "allowed_users", "env"])
+def test_an_emptied_user_list_does_not_open_a_listed_group(monkeypatch, tmp_path, key):
+    """Revoking the last person must not read as "no list was ever set", neither now nor after a restart."""
+    from gateway.pairing import PairingStore
+    from hermes_cli.config import load_env, save_env_value
+    extra = {"group_policy": "allowlist", "group_allow_from": [_G1]}
+    if key != "env":
+        _runner, _adapter, admits = _whatsapp_runner(monkeypatch, tmp_path, {**extra, key: []})
+        assert not admits(_G1, "15551234567")
+        return
+    _runner, adapter, admits = _whatsapp_runner(monkeypatch, tmp_path, extra)
+    save_env_value("WHATSAPP_ALLOWED_USERS", "15551234567")
+    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", "15551234567")
+    adapter._allow_from = {"15551234567"}  # the snapshot of a start with this list
+    assert admits(_G1, "15551234567")
+    store = PairingStore()
+    store._approve_user("whatsapp", "15551234567", "")
+    assert store.revoke("whatsapp", "15551234567")
+    for _ in ("running", "restarted"):
+        monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", load_env()["WHATSAPP_ALLOWED_USERS"])
+        assert not admits(_G1, "15551234567")
+        assert not admits(_G1, "15557654321")
+        _runner, _adapter, admits = _whatsapp_runner(monkeypatch, tmp_path, extra)
+
+
+def test_person_listed_for_one_group_is_admitted_only_there_and_only_by_that_bot(monkeypatch, tmp_path):
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    class PerChatRules(WhatsAppAdapter):  # as Feishu's ``group_rules``
+        def group_access_grant(self, source):
+            return "sender" if (source.chat_id, source.user_id) == (_G1, "bob") else None
+
+    runner, _adapter, admits = _whatsapp_runner(monkeypatch, tmp_path, {}, PerChatRules)
+    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", "carol")
+    assert admits(_G1, "bob")
+    assert not admits(_G1, "alice")
+    assert not admits(_G2, "bob")
+    assert not admits(_G1, "bob", "dm")
+    other = WhatsAppAdapter(PlatformConfig(enabled=True, extra={}))
+    runner._profile_adapters = {"work": {Platform.WHATSAPP: other}}
+    assert not admits(_G1, "bob", bot=other)

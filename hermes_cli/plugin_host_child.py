@@ -35,6 +35,7 @@ import signal
 import sys
 import threading
 import types
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
@@ -49,7 +50,7 @@ from hermes_cli.middleware import SdkMiddleware
 from hermes_cli.plugin_sdk import (declared_computer_use, declared_engine, legacy_entry, memory_registration,
                                    publish_profiles, registration)
 from hermes_cli.plugin_host_wire import (
-    Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
+    Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, Record, bind_serving_request,
     declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
     serving_request,
 )
@@ -695,7 +696,7 @@ class HostRuntime:
         args, kwargs = self._decode_args(params)
         base = _provider_base(obj)
         if base is not None:  # the ABC's annotations say what Hermes passed (``home_path: Path``)
-            args, kwargs = restore_arguments(declared_member(base, method), args, kwargs,
+            args, kwargs = restore_arguments(_contract(base, method), args, kwargs,
                                              declared_member(type(obj), method))
         catalog = issubclass(type(obj), SkillCatalogProvider)
         if catalog and not _catalog_calls.acquire(blocking=False):
@@ -901,6 +902,15 @@ def _provider_base(value: Any) -> Optional[type]:
     return next((base for base in loaded_host_bases() if isinstance(value, base)), None)
 
 
+def _contract(base: type, method: str) -> Optional[Callable[..., Any]]:
+    """What *base* declares for *method*, or the optional platform protocol that adds it."""
+    if method == "webhook":
+        from gateway.platform_adapter import PlatformAdapter, WebhookTransport
+        if base is PlatformAdapter:
+            base = WebhookTransport
+    return declared_member(base, method)
+
+
 _RELEASED = "plugin host object {} was released: its plugin was disabled, removed or replaced"
 
 
@@ -1004,14 +1014,47 @@ class _RelayedModelHost:
     def login_dir(self) -> Path:
         return Path(self._fact("login_dir")())
 
+    def inherited_login_dir(self) -> Path | None:
+        folder = self._fact("inherited_login_dir")()
+        return None if folder is None else Path(folder)
+
     def cli_prefix(self) -> str:
         return str(self._fact("cli_prefix")())
 
     def owner_setting(self, key: str) -> tuple[object, ...]:
         return tuple(self._fact("owner_setting")(key))
 
+    def plugin_setting(self, key: str) -> tuple[object, ...]:
+        return tuple(self._fact("plugin_setting")(key))
+
     def process_env(self, keep: tuple[str, ...]) -> dict[str, str]:
         return {str(name): str(value) for name, value in self._fact("process_env")(keep).items()}
+
+    def serves_other_profile(self) -> bool:
+        return bool(self._fact("serves_other_profile")())
+
+    def owner_secret(self, name: str) -> str | None:
+        value = self._fact("owner_secret")(name)
+        return None if value is None else str(value)
+
+    def is_owner_path(self, name: str, path: str) -> bool | None:
+        same = self._fact("is_owner_path")(name, path)
+        return None if same is None else bool(same)
+
+    def env_present(self, names: tuple[str, ...]) -> frozenset[str]:
+        return frozenset(self._fact("env_present")(names))
+
+    def logins(self, provider: str, operation: str, arguments: Mapping[str, object]) -> object:
+        return _owned_logins(self._fact("logins")(provider, operation, dict(arguments)))
+
+
+def _owned_logins(value: Any) -> object:
+    """A pooled-login answer with its records and tuples rebuilt."""
+    from hermes_sdk.models import OwnedLogin
+
+    if isinstance(value, Record):
+        return OwnedLogin(**value)
+    return tuple(map(_owned_logins, value)) if isinstance(value, list) else value
 
 
 def _host_unsupported_reason(profile: Any) -> str | None:

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReadDirResult } from '@/global'
 import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins'
+import { pageStorage } from '@/test/page-storage'
 
 import type * as PluginsStore from './plugins-store'
 import type * as RuntimeLoader from './runtime-loader'
@@ -1671,5 +1672,127 @@ describe('what a plugin file exported is forgotten only when its folder is known
     folders = {}
     await launch()
     expect(remembered()).toEqual([elsewhere])
+  })
+})
+
+describe('choices are shared by every open window', () => {
+  const stored = () => JSON.parse(window.localStorage.getItem(decisionsKey)!)
+
+  /** Version *n* of package half *id*. */
+  const put = (id: string, n: number) => {
+    folders[id] = { marker: { package: id, version: `${n}` }, source: `${pluginSource(id)}// ${n}` }
+  }
+
+  it('saving one choice here keeps the ones made in another window, on and off, across an update', async () => {
+    const halves = ['on', 'off', 'fresh']
+    folders = { other: { source: pluginSource('other') } }
+    halves.forEach(id => put(id, 1))
+    saveChoices({ off: true })
+    await launch()
+    expect([rows().on.status, rows().off.status]).toEqual(['disabled', 'loaded'])
+
+    // The other window turns one half on and one off; this one still has the choices it read at launch.
+    saveChoices({ off: false, on: true })
+    await store.setPluginEnabled('other', false)
+    expect(stored()).toEqual({ off: false, on: true, other: false })
+
+    g.__topLevel = []
+    halves.forEach(id => put(id, 2))
+    await Promise.all(halves.map(id => saved(fileOf(id))))
+    expect([rows().on.status, rows().off.status, rows().fresh.status]).toEqual(['loaded', 'disabled', 'disabled'])
+    expect(g.__topLevel).toEqual(['on'])
+  })
+
+  it('an update follows a choice another window saved, without this one saving anything', async () => {
+    put('off', 1)
+    saveChoices({ off: true })
+    await launch()
+
+    saveChoices({ off: false })
+    window.dispatchEvent(new StorageEvent('storage', { key: decisionsKey }))
+    g.__topLevel = []
+    put('off', 2)
+    await saved(fileOf('off'))
+    expect(rows().off.status).toBe('disabled')
+    expect(g.__topLevel).toEqual([])
+  })
+
+  it('a stale tab cannot turn on again what was turned off here', async () => {
+    put('off', 1)
+    saveChoices({ off: true })
+    await launch()
+    await store.setPluginEnabled('off', false)
+    store.savePluginChoice('second', false)
+
+    // A tab still running an older version writes the whole copy it read before that.
+    saveChoices({ off: true, other: false })
+    window.dispatchEvent(new StorageEvent('storage', { key: decisionsKey }))
+    store.savePluginChoice('third', true)
+    g.__topLevel = []
+    put('off', 2)
+    await saved(fileOf('off'))
+    expect(store.savedPluginChoice('other')).toBe(false)
+    expect(store.pluginActive('second')).toBe(false)
+    expect(rows().off.status).toBe('disabled')
+    expect(g.__topLevel).toEqual([])
+
+    await store.setPluginEnabled('off', true)
+    expect(rows().off.status).toBe('loaded')
+  })
+
+  /** Another window saves *choices*, and this one hears of it. */
+  const savedElsewhere = (choices: Record<string, boolean>) => {
+    const oldValue = window.localStorage.getItem(decisionsKey)
+    saveChoices(choices)
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: decisionsKey, newValue: JSON.stringify(choices), oldValue })
+    )
+  }
+
+  it('follows an "on" from another window after an "off" that was not made here', async () => {
+    const halves = ['atLaunch', 'toggled', 'viaPackage']
+    halves.forEach(id => put(id, 1))
+    saveChoices({ atLaunch: false, toggled: true, viaPackage: false })
+    await launch()
+
+    savedElsewhere({ atLaunch: false, toggled: false, viaPackage: false })
+    savedElsewhere({ atLaunch: true, toggled: true, viaPackage: true })
+    // The package's own switch leaves alone only what is still switched off.
+    await store.enablePackageDesktopHalf('viaPackage', { keepUserChoice: true })
+    expect(rows().viaPackage.status).toBe('loaded')
+
+    halves.forEach(id => put(id, 2))
+    await Promise.all(halves.map(id => saved(fileOf(id))))
+    expect(halves.map(id => rows()[id].status)).toEqual(['loaded', 'loaded', 'loaded'])
+  })
+
+  it('a choice that storage refused yields to a newer one from another window, and only to that', async () => {
+    saveChoices({ kept: false, yields: false })
+    await launch()
+    const refuse = vi.spyOn(pageStorage(), 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    store.savePluginChoice('yields', true)
+    store.savePluginChoice('kept', true)
+    refuse.mockRestore()
+
+    savedElsewhere({ kept: false, other: true, yields: false })
+    expect(store.pluginActive('yields')).toBe(true)
+    savedElsewhere({ kept: false, other: true })
+    savedElsewhere({ kept: false, other: true, yields: false })
+    store.savePluginChoice('third', true)
+    expect(stored()).toEqual({ kept: true, other: true, third: true, yields: false })
+    expect(store.pluginActive('yields')).toBe(false)
+  })
+
+  it('keeps a choice that storage refused when the next one is saved', async () => {
+    await launch()
+    const refuse = vi.spyOn(pageStorage(), 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    store.savePluginChoice('first', false)
+    refuse.mockRestore()
+    store.savePluginChoice('second', true)
+    expect(stored()).toEqual({ first: false, second: true })
   })
 })

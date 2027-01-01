@@ -17,10 +17,14 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInSubmit: 'Iniciar sesión',
   siteSignInPopup: 'Lo pide la ventana que abrió esta página.',
   leaveTitle: '¿Salir de esta página?',
+  commentsAdded: (count, chat) =>
+    count === 1 ? `Comentario añadido a «${chat}»` : `${count} comentarios añadidos a «${chat}»`,
   leaveAsk: {
     back: 'Si vuelves atrás, puedes perder lo que escribiste en esta página.',
+    chat: 'Si eliminas este chat, se cierra su página y puedes perder lo que escribiste en ella.',
     close: 'Si cierras esta pestaña, puedes perder lo que escribiste en esta página.',
     forward: 'Si avanzas, puedes perder lo que escribiste en esta página.',
+    move: 'La página se vuelve a cargar en la otra ventana y puedes perder lo que escribiste en ella.',
     open: address => `Si abres ${address}, puedes perder lo que escribiste en esta página.`,
     reload: 'Si recargas, puedes perder lo que escribiste en esta página.'
   },

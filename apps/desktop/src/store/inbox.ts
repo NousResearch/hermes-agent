@@ -21,6 +21,7 @@ import { INBOX_ROUTE } from '@/app/routes'
 import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { sameList, sameShallow } from '@/lib/same-props'
+import { markdownPreviewText } from '@/lib/turn-done-notification-body'
 import { changeNoticeConnectionMatches, normalizeChangeProfile } from '@/store/change-notice-keys'
 import { $connectionsRegistry, sshRemoteProfile } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
@@ -360,7 +361,9 @@ function announce(fresh: InboxRow[]): void {
   const [first] = fresh
   const single = fresh.length === 1
   const title = single ? first.job_name : translateNow('inbox.newResultsTitle', fresh.length)
-  const body = single ? first.preview || translateNow('inbox.noPreview') : translateNow('inbox.newResultsBody')
+  const body = single
+    ? markdownPreviewText(first.preview) || translateNow('inbox.noPreview')
+    : translateNow('inbox.newResultsBody')
 
   // One result opens itself; several open the list.
   const activate = single ? inboxResultPath(first) : INBOX_ROUTE

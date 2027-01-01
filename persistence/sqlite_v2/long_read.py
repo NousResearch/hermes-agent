@@ -3,7 +3,8 @@ the shared read pool (``persistence_assembly.open_long_read``).
 
 ``_PathReadBudget`` is this provider's own per-store admission: at most :data:`LONG_READS_PER_PATH` side readers per
 store at once, and only while the process keeps :data:`FD_RESERVE` descriptors free above the side readers already
-opening (each holds :data:`LONG_READ_FDS`: three database files and their WAL and shared-memory files).
+opening (each holds :data:`LONG_READ_FDS`: three database files and their WAL and shared-memory files). An admitted side
+reader opens outside the budget the pooled readers share (``_read_budget``).
 """
 
 from __future__ import annotations
@@ -135,8 +136,10 @@ def side_reader(
             held.callback(budget.release_long_read)
             try:
                 reader = held.enter_context(open_reader())
-                reader.ready()
                 store = reader_store(reader)
+                if hasattr(store, "leave_read_budget"):
+                    store.leave_read_budget()
+                reader.ready()
                 holder = store.holder() if hasattr(store, "holder") else None
                 identity = holder._identity.get("state") if holder is not None else None
                 store_id = holder.store_id if holder is not None else None

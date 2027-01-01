@@ -15,6 +15,8 @@ OS-level fairness lock and no explicit checkpoint under the writer lock; SQLite'
 safety net at 16,384 pages. ``Checkpointer`` is the job runner's off-path checkpoint and WAL-size guard.
 
 Reads never hold a transaction across an ``await``: ``read`` lends a pooled connection for one block and takes it back.
+The pools of every holder in the process share one budget of open readers (``_read_budget``), except a long read's side
+reader, which ``long_read`` admits by its own rule.
 
 Every read entry point calls ``io_guard.check_storage_io("read")`` and every write entry point
 ``check_storage_io("write")``. A read lends its raw pooled connection (``_ReadConnection``); a write transaction lends
@@ -47,6 +49,7 @@ from persistence.core import io_guard
 from storage_errors import classify_persistence_error, is_sqlite_lock_error
 
 from . import _ddl
+from ._read_budget import reader_budget
 from ._usage_buffer import BatchToken, UsageBuffer
 
 __all__ = [
@@ -567,10 +570,11 @@ class _ReadLease:
 
 class StoreHolder:
     """One profile's sqlite-v2 store in this process (see the module docstring). ``db_path`` is the ``state.db`` path;
-    its siblings sit beside it."""
+    its siblings sit beside it. ``budgeted`` False keeps its readers out of the process's read budget; only a caller
+    with its own admission (``long_read``) passes it."""
 
     def __init__(self, db_path: str | Path, *, read_only: bool = False, read_patience_s: Optional[float] = None,
-                 check_drift: bool = False) -> None:
+                 check_drift: bool = False, budgeted: bool = True) -> None:
         self.db_path = Path(db_path)
         self.directory = self.db_path.parent
         self.paths: dict[str, Path] = {key: self.directory / name for key, name in FILE_KEYS.items()}
@@ -579,6 +583,7 @@ class StoreHolder:
         self._fence_all = tuple((key, str(path), str(path) + "-wal") for key, path in self.paths.items())
         self._fence_one = {entry[0]: (entry,) for entry in self._fence_all}
         self.read_only = read_only
+        self._budgeted = budgeted
         self.read_patience_s = READ_PATIENCE_S if read_patience_s is None else max(0.0, float(read_patience_s))
         self.usage_buffer = UsageBuffer()
         self._shared_registry_owned = False
@@ -599,6 +604,7 @@ class StoreHolder:
         self._pool_waiters = 0
         self._idle: list[sqlite3.Connection] = []
         self._readers: set[sqlite3.Connection] = set()
+        self.last_read = time.monotonic()    # the process budget closes the readers of the store read longest ago
         self._checkpointer: Optional[Checkpointer] = None
         io_guard.check_storage_io("read" if read_only else "write")
         try:
@@ -743,7 +749,7 @@ class StoreHolder:
             if not self.paths[key].exists():
                 raise sqlite3.OperationalError(f"unable to open database file: {self.paths[key]} does not exist")
             self._identity[key] = _identity(self.paths[key])
-        conn = self._new_reader(check_drift=check_drift)
+        conn = self._open_reader(time.monotonic() + self.read_patience_s, check_drift=check_drift)
         with self._pool_lock:
             self._readers.add(conn)
             self._idle.append(conn)
@@ -840,9 +846,10 @@ class StoreHolder:
     def _checkout(self, patience_s: float) -> sqlite3.Connection:
         """Take a slot of the pool (at most ``READ_POOL_MAX`` readers lent at once, waiting up to ``patience_s`` for
         one) and an idle reader, or a new one when none is idle."""
+        self.last_read = time.monotonic()
+        deadline = self.last_read + max(0.0, patience_s)
         with self._pool_lock:
             if self._lent >= READ_POOL_MAX:
-                deadline = time.monotonic() + max(0.0, patience_s)
                 self._pool_waiters += 1
                 try:
                     while self._lent >= READ_POOL_MAX:
@@ -857,7 +864,7 @@ class StoreHolder:
             if self._idle:
                 return self._idle.pop()
         try:
-            conn = self._new_reader()
+            conn = self._open_reader(deadline)
         except BaseException:
             self._free_slot()
             raise
@@ -866,10 +873,51 @@ class StoreHolder:
             if not closed:
                 self._readers.add(conn)
         if closed:
-            conn.close()
+            self._close_reader(conn)
             self._free_slot()
             self._require_open()
         return conn
+
+    def _open_reader(self, deadline: float, *, check_drift: bool = False) -> sqlite3.Connection:
+        """A new reader within the process's budget, waiting until ``deadline`` for room; or one of this holder's that
+        went idle meanwhile. A long read's side reader is outside the budget, so it neither waits for the shared
+        readers nor takes their room."""
+        if not self._budgeted:
+            return self._new_reader(check_drift=check_drift)
+        with reader_budget.waiting():
+            while True:
+                seen = reader_budget.returns
+                with self._pool_lock:
+                    self._require_open()
+                    if self._idle:
+                        return self._idle.pop()
+                if reader_budget.admit(self):
+                    break
+                if not reader_budget.wait(seen, deadline):
+                    raise sqlite3.OperationalError("database is locked (sqlite-v2 process read budget exhausted)")
+        conn = None
+        try:
+            conn = self._new_reader(check_drift=check_drift)
+            return conn
+        finally:
+            reader_budget.opened(conn)
+
+    def close_idle_reader(self) -> bool:
+        """Close the reader idle longest, for another store to open one; False when none is idle."""
+        with self._pool_lock:
+            if not self._idle:
+                return False
+            conn = self._idle.pop(0)
+            self._readers.discard(conn)
+        self._close_reader(conn)
+        return True
+
+    @staticmethod
+    def _close_reader(conn: sqlite3.Connection) -> None:
+        try:
+            conn.close()
+        finally:
+            reader_budget.closed(conn)
 
     def _free_slot(self) -> None:
         with self._pool_lock:
@@ -885,9 +933,12 @@ class StoreHolder:
                 self._lent -= 1
                 if self._pool_waiters:
                     self._pool_free.notify()
-                return
-            self._readers.discard(conn)
-        conn.close()                       # before the slot frees, so the pool never holds more than its ceiling
+            else:
+                self._readers.discard(conn)
+        if keep:
+            reader_budget.returned()
+            return
+        self._close_reader(conn)           # before the slot frees, so the pool never holds more than its ceiling
         self._free_slot()
 
     # ---------------- writes
@@ -1138,7 +1189,7 @@ class StoreHolder:
             for conn in idle:
                 self._readers.discard(conn)
         for conn in idle:
-            conn.close()
+            self._close_reader(conn)
 
 
 def _wal_header_damage(db_path: Path) -> Optional[str]:

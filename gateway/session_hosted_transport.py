@@ -72,7 +72,12 @@ def owner_request(home, verb, params, *, timeout=30):
             raw = _read_response_line(read, deadline)
     if not raw:
         raise AuthorityRefusal('runtime_draining')
-    response = json.loads(raw)
+    try:
+        response = json.loads(raw)
+    except ValueError as exc:
+        raise AuthorityRefusal('runtime_draining') from exc
+    if not isinstance(response, dict):
+        raise AuthorityRefusal('runtime_draining')
     if response.get('ok') is not True:
         reason = str(response.get('error', '')).split(': ')[-1]
         if reason not in {'permission_denied', 'profile_mismatch', 'invalid_params', 'unknown_execution',
@@ -80,7 +85,7 @@ def owner_request(home, verb, params, *, timeout=30):
                           'request_too_large'}:
             reason = 'runtime_draining'
         raise AuthorityRefusal(reason)
-    if response.get('protocol') != 1 or response.get('id') != 1:
+    if response.get('protocol') != 1 or response.get('id') != 1 or 'result' not in response:
         raise AuthorityRefusal('runtime_draining')
     return response['result']
 

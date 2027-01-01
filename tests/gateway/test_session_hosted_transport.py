@@ -95,6 +95,40 @@ def test_authenticated_owner_transport_rechecks_source_and_cold_binding(hosted_o
             asyncio.run_coroutine_threadsafe(server.stop(), loop).result()
 
 
+@pytest.mark.parametrize('reply', [
+    b'{bad\n',
+    b'\xff\n',
+    b'[]\n',
+    b'{"ok": true, "protocol": 1, "id": 1}\n',
+], ids=['malformed-json', 'not-utf8', 'not-an-object', 'no-result'])
+def test_an_unusable_owner_reply_is_a_refusal(hosted_owner, tmp_path, reply):
+    _assert_owner_reply_refused(hosted_owner, tmp_path, reply)
+
+
+@pytest.mark.platforms("posix")
+def test_truncated_owner_reply_at_eof_is_a_refusal(hosted_owner, tmp_path):
+    _assert_owner_reply_refused(hosted_owner, tmp_path, b'{"ok": true, "protocol": 1, "resu')
+
+
+def _assert_owner_reply_refused(hosted_owner, tmp_path, reply):
+    from gateway.session_hosted_transport import HostedRoomOwnerRPC
+    from persistence.core.errors import AuthorityRefusal
+    _, loop, _, _ = hosted_owner
+    home = tmp_path / 'owner'
+    home.mkdir(mode=0o700)
+    server = _server(home)
+    answer = server.handle_request_line
+    server.handle_request_line = lambda raw, *peer: (
+        reply if json.loads(raw)['verb'] == 'hosted-producer' else answer(raw, *peer))
+    assert asyncio.run_coroutine_threadsafe(server.start(), loop).result()
+    try:
+        rpc = HostedRoomOwnerRPC(home=home, source_home=home, room_id='room', member_id='member', profile='default')
+        with pytest.raises(AuthorityRefusal, match='runtime_draining'):
+            rpc.results(profile='default', session_id='sid', source='bot_room')
+    finally:
+        asyncio.run_coroutine_threadsafe(server.stop(), loop).result()
+
+
 class _SourceTask:
     """One committed attachment bound to a running task on a real source owner."""
 

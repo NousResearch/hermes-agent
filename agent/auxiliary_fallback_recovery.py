@@ -11,7 +11,7 @@ import logging
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from agent import auxiliary_error_policy as aux_errors
-from agent.backend_identity import client_credential
+from agent.backend_identity import client_credential, client_route_url
 
 logger = logging.getLogger("agent.auxiliary_client")
 
@@ -86,6 +86,34 @@ def _spare_login_pool(route: Any, failure: aux_errors.Failure) -> tuple[str, str
         return "", ""
     login = client_login(sender)
     return (provider, login) if len(logins) > 1 and isinstance(login, str) and login in logins else ("", "")
+
+
+def _zai_vision_plan_url(provider: str, base_url: Optional[str]) -> Optional[str]:
+    """ZAI Messages rejects multimodal max_tokens (1210); the general endpoint bills separately."""
+    from urllib.parse import urlparse
+    from utils import base_url_hostname
+
+    if provider == "zai" and base_url and (host := base_url_hostname(base_url)) in ("api.z.ai", "open.bigmodel.cn"):
+        if urlparse(base_url).path.rstrip("/").endswith(("/anthropic", "/anthropic/v1")):
+            return f"https://{host}/api/coding/paas/v4"
+    return None
+
+
+def _skip_vision_sender(skip: Callable[..., bool], failed_api: str, provider: str, model: Optional[str],
+                        client: Any, task: Optional[str] = "vision") -> bool:
+    """Check the actual deployment and login after resolving a vision fallback's defaults."""
+    if task != "vision":
+        return False
+    from agent.auxiliary_client import _is_provider_unhealthy
+
+    api = getattr(client, "_hermes_aux_wire_api", "chat_completions")
+    url, account = client_route_url(client), client_credential(client)
+    if failed_api and failed_api in ("*", api) and skip(provider, model, url, account):
+        return True
+    # Quarantine keeps the configured URL. The SDK sends the same path for /v1?x and /v1/?x.
+    base, sep, query = url.partition("?")
+    urls = (url, f"{base}/?{query}") if sep and not base.endswith("/") else (url,)
+    return any(_is_provider_unhealthy(provider, candidate, model, account, wire_api=api) for candidate in urls)
 
 
 def entry_pins(entry: Optional[dict[str, Any]]) -> tuple[str, bool]:
@@ -188,7 +216,13 @@ def candidate_ladder(
     reason = None if stale else aux_errors.fallback_label(failure, rung_spent=bool(repairs))
     if reason is None and not stale:
         raise failure.error
+    # Transient rate limits and model refusals can be specific to one API on a relay.
+    # Auth, payment (including exhausted quota) and connection failures stay shared.
+    wire_api = ""
+    if task == "vision" and reason in {"rate limit", "provider overloaded", "request timed out",
+                                       "invalid provider response", aux_errors.MODEL_NOT_FOUND, aux_errors.MODEL_INCOMPATIBLE}:
+        wire_api = getattr(client, "_hermes_aux_wire_api", "chat_completions")
     aux._quarantine_fallback_candidate(
         task, fb_label, fb_provider, failure.error, base_url=destination.base_url, tag=tag, reason=reason,
-        model=failure.verdict.model or destination.model, credential=client_credential(client))
+        model=failure.verdict.model or destination.model, credential=client_credential(client), wire_api=wire_api)
     return None

@@ -1031,20 +1031,14 @@ async def vision_analyze_tool(
 def check_video_requirements() -> bool:
     """True when ``call_llm(task="vision")`` could resolve a client.
 
-    Mirrors its fallback chain: explicit ``auxiliary.vision.provider``, then auto (main
-    provider → openrouter → nous) — without the auto step the tool would vanish whenever
-    the explicit name was unresolvable. Probe mode skips real SDK client construction.
-
-    See #31179.
+    Use the same selection as the call: only an automatic binding permits
+    discovery when the preferred provider is unavailable.
     """
     from agent.auxiliary_client import aux_probe_mode, resolve_vision_provider_client
     # No blanket except: a resolver crash must reach the registry, which logs it with a
     # traceback; a swallowed exception reads as "no vision backend configured" (#87950).
     with aux_probe_mode():
-        return (
-            resolve_vision_provider_client()[1] is not None
-            or resolve_vision_provider_client(provider="auto")[1] is not None
-        )
+        return resolve_vision_provider_client()[1] is not None
 
 
 def check_vision_requirements() -> bool:

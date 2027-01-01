@@ -3892,14 +3892,14 @@ def _housekeeping_curator(idle_fence=None) -> None:
     run_idle_jobs(idle_for_seconds=float("inf"), on_summary=lambda msg: logger.info("curator: %s", msg), fence=idle_fence)
 
 
-def _housekeeping_plugin_update_check() -> None:
+def _housekeeping_plugin_update_check(stopping: Callable[[], bool] = lambda: False) -> None:
     """Plugin update-check cadence (plugins_cadence): due-gated, receipt-surfaced, auto-apply via the
     manual update pipeline. Skipped (stays due) while the checkout moved under this gateway: an
     applied update would hot-load new plugin code into the pre-update process (#168534)."""
     from gateway.code_skew import detect_code_skew
     from hermes_cli.plugins_cadence import maybe_run_gateway_check
-    if detect_code_skew() is None:
-        maybe_run_gateway_check(log=logger)
+    if not stopping() and detect_code_skew() is None:
+        maybe_run_gateway_check(log=logger, stopping=stopping)
 
 
 def _launch_sessions_dir(config) -> Optional[tuple[Path, Path]]:
@@ -4062,7 +4062,7 @@ def _start_gateway_housekeeping(
         # Due-gated inside: the first tick after startup runs an overdue check, not tick 60.
         # Per served profile: plugins dir, last-run marker and plugins.auto_apply are all the
         # profile's own (get_hermes_home()/load_config_readonly() bind to the scope).
-        (1, "Plugin update check", profile_scoped_chore(runner, _housekeeping_plugin_update_check)),
+        (1, "Plugin update check", profile_scoped_chore(runner, lambda: _housekeeping_plugin_update_check(stop_event.is_set))),
         (1, "Deferred FTS retry tick", _housekeeping_deferred_fts_retry),
         (1, "Settled result compaction tick", housekeeping_settled_results),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),

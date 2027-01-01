@@ -122,6 +122,17 @@ def test_housekeeping_runs_real_cadence_and_backs_off(homed, monkeypatch, caplog
         assert saved['warnings'][0]['message'] in caplog.text
 
 
+def test_a_check_cut_off_while_applying_is_not_due_again(homed):
+    """The marker used to be written after the apply, so a gateway killed during a slow update found the
+    check overdue at every start, applied again and was killed again (#169142)."""
+    due_while_applying = []
+    cad.run_scheduled_check(run_checks_fn=lambda _: [_Result("plug", update_available=True)],
+                            plugins_dir=homed / "plugins",
+                            apply_updates_fn=lambda _name: due_while_applying.append(cad.check_due()),
+                            config_get=lambda section, key: True if key == "auto_apply" else 24)
+    assert due_while_applying == [False]
+
+
 @pytest.mark.parametrize("move", ("delete", "rename"))
 def test_marker_write_skips_a_deleted_or_renamed_profile_home(tmp_path, monkeypatch, move):
     import hermes_constants

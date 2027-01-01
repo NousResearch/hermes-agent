@@ -6,6 +6,7 @@ and the policy silently failed open.
 
 import pytest
 
+from tools.browser_url_policy import evaluate_url_safety
 from tools.website_policy import check_website_access
 
 
@@ -35,13 +36,19 @@ def _policy(tmp_path, rule):
         ("*.例え.jp", "https://www.xn--r8jz45g.jp/"),
         ("evil.com", "https://evil%2ecom/"),
         ("straße.de", "https://xn--strae-oqa.de/"),
+        ("straße.de", "https://straße.de/"),
+        ("user:pw@evil.com:8443", "https://evil.com/"),
+        ("*.cdn?.evil.com", "https://a.cdn1.evil.com/"),
     ],
 )
-def test_rule_with_port_or_userinfo_blocks_its_host(tmp_path, rule, blocked_url):
+def test_rule_with_port_or_userinfo_blocks_its_host(tmp_path, monkeypatch, rule, blocked_url):
     config = _policy(tmp_path, rule)
 
     block = check_website_access(blocked_url, config_path=config)
 
     assert block is not None
+    monkeypatch.setattr("tools.browser_url_policy.check_website_access", lambda url: check_website_access(url, config_path=config))
+    monkeypatch.setattr("tools.browser_url_policy.is_safe_url", lambda url: True)  # no DNS
+    assert "blocked_by_policy" in (evaluate_url_safety(blocked_url) or {})  # the browser tools' own route
     for unlisted in ("https://notevil.com/", "https://strasse.de/"):
         assert check_website_access(unlisted, config_path=config) is None

@@ -9,16 +9,16 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+import re
 import threading
 import time
-import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
 from hermes_cli.managed_scope import apply_managed_overlay
 from hermes_constants import get_hermes_home
-from utils.url_safety import _dialed_hostname, _normalize_hostname
+from utils.url_safety import _dialed_hostname
 
 logger = logging.getLogger(__name__)
 
@@ -49,31 +49,25 @@ class WebsitePolicyError(Exception):
 
 
 def _normalize_host(host: Optional[str]) -> str:
-    """*host* as a client dials it, so a Unicode name and its ``xn--`` form compare equal. ``ß``/``ς`` names are
-    their own domains (straße.de is not strasse.de), but Python's IDNA codec folds them to ``ss``/``σ``."""
-    host = _normalize_hostname(unquote(host or ""))
-    if host.isascii():
-        return host
-    if "ß" not in host and "ς" not in host:
-        return _dialed_hostname(host)
-    labels = unicodedata.normalize("NFC", host).split(".")
-    return ".".join("xn--" + label.encode("punycode").decode("ascii") if "ß" in label or "ς" in label
-                    else _dialed_hostname(label) for label in labels)
+    """*host* as a client dials it, so a Unicode name and its ``xn--`` form compare equal."""
+    return _dialed_hostname(unquote(host or ""))
 
 
 def _normalize_rule(rule: Any) -> Optional[str]:
     """Reduce a rule (bare host, URL, or ``host/path``) to a lowercase host; None for blanks/comments."""
     if not isinstance(rule, str) or not (value := rule.strip().lower()) or value.startswith("#"):
         return None
-    # Requests match on bare hostname, so a rule must drop any port/userinfo or it can never match.
-    # Two colons without brackets are a bare IPv6 address, not ``host:port``.
-    bare_ipv6 = "://" not in value and "[" not in value and value.split("/", 1)[0].count(":") > 1
-    try:
-        parsed = urlparse(value if "://" in value or bare_ipv6 else f"//{value}")
-        value = value if bare_ipv6 else parsed.hostname or parsed.netloc or parsed.path
-    except ValueError:  # malformed (e.g. unbalanced "[") — keep the raw rule as before
-        pass
-    return _normalize_host(value.split("/", 1)[0]).removeprefix("www.") or None
+    # Requests match on bare hostname, so a rule must drop any port/userinfo or it can never match. Cut by hand:
+    # urlparse would end a ``*.cdn?.example.com`` wildcard at its ``?``.
+    _, is_url, rest = value.rpartition("://")
+    authority = re.split(r"[/?#]" if is_url else "/", rest, maxsplit=1)[0].rpartition("@")[2].strip()
+    if authority.startswith("["):
+        host = authority[1:].partition("]")[0]
+    elif authority.count(":") == 1:
+        host = authority.partition(":")[0]
+    else:
+        host = authority  # no port, or a bare IPv6 address
+    return _normalize_host(host).removeprefix("www.") or None
 
 
 def _iter_blocklist_file_rules(path: Path) -> list[str]:

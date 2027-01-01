@@ -280,7 +280,9 @@ def _context_compressor_lines(agent, snapshot, used: int) -> list[str]:
     lines: list[str] = []
     mark = _snapshot_mark(snapshot)
     threshold = snapshot.threshold_tokens
-    threshold_pct = f"{snapshot.threshold_percent * 100:.0f}"
+    # Of the window, like the gauge above: the engine applies its own ratio to the window minus the output reservation.
+    window = snapshot.context_window
+    threshold_pct = f"{(threshold / window if window > 0 else snapshot.threshold_percent) * 100:.0f}"
     # Awaiting the first reading after a compaction, 0 used would read as full headroom: no threshold line.
     if threshold > 0 and not snapshot.awaiting_real_usage:
         # The snapshot's own headroom when the gauge showed its reading; else the stored figure's.

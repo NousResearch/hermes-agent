@@ -1,4 +1,4 @@
-"""External-tool checks for hermes doctor: terminal backends, git/rg, Node + Chromium, npm audit, tool availability.
+"""External-tool checks for hermes doctor: terminal backends, git/rg, Node + Chromium, pnpm/npm audit, tool availability.
 Split out of ``hermes_cli/doctor.py``, which re-exports every name so ``hermes_cli.doctor.<name>`` keeps resolving (and monkeypatching)."""
 
 from __future__ import annotations
@@ -13,7 +13,9 @@ from hermes_cli.doctor_platform import _system_package_install_cmd
 from hermes_cli.doctor_report import Finding, _fail_and_issue, check_bool, check_info, check_ok, check_warn, doctor_check
 from hermes_cli.vercel_auth import describe_vercel_auth
 from hermes_constants import is_termux as _is_termux
-from tools.environments.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
+from hermes_platform.resolver.git import inspect_git
+from terminal_backends.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
+from terminal_backends.remote_common import ssh_connect_timeout
 
 
 def _safe_which(cmd: str) -> str | None:
@@ -59,18 +61,25 @@ def _pm_package_for_command(command: str) -> str | None:
     return None
 
 
+def _pm_staged_command(name: str) -> Path | None:
+    for package_name in (name, _pm_package_for_command(name)):
+        if not package_name:
+            continue
+        staged = _pm_tool_path(package_name)
+        if staged:
+            return staged
+    return None
+
+
 def _doctor_tool(name: str) -> tuple[str | None, str]:
     """Resolve the tool Hermes would actually run: the pm store first
     (pinned installs run tools out of the store, which nothing puts on
     PATH), then PATH. *name* is the command ("rg"); its pm package
     ("ripgrep") is resolved from pm's own definitions. Returns
     ``(path, ok-row detail)``."""
-    for package_name in (name, _pm_package_for_command(name)):
-        if not package_name:
-            continue
-        staged = _pm_tool_path(package_name)
-        if staged:
-            return str(staged), "(pm store)"
+    staged = _pm_staged_command(name)
+    if staged:
+        return str(staged), "(pm store)"
     return _safe_which(name), ""
 
 
@@ -84,9 +93,8 @@ def _run_ok(cmd: list[str], timeout: int, **kw) -> bool:
 
 _TERMUX_INSTALL_ALL_FALLBACK_NOTES = (
     "Termux uses the Hermes APT package: pkg install hermes-agent.",
-    "Matrix E2EE extra is excluded on Termux (python-olm currently fails to build).",
-    "Local faster-whisper extra is excluded on Termux (ctranslate2/av build path unavailable).",
-    "STT fallback: use Groq Whisper (set GROQ_API_KEY) or OpenAI Whisper (set VOICE_TOOLS_OPENAI_KEY).",
+    "Matrix E2EE extra is excluded on Termux (vodozemac ships no Android wheel; a source build needs Rust).",
+    "Whisper models are not available on Termux; the default local speech-to-text (TinyASR) is.",
 )
 
 
@@ -149,7 +157,7 @@ def _enabled_cli_toolsets_for_doctor() -> set[str] | None:
     """Return toolsets enabled for the CLI, or None if config resolution fails."""
     try:
         from hermes_cli.config import load_config
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
         return {str(toolset) for toolset in _get_platform_tools(load_config() or {}, "cli")}
     except Exception:
         return None
@@ -176,9 +184,18 @@ def _missing_api_key_toolsets_for_summary(unavailable: list[dict]) -> list[dict]
 
 @doctor_check()
 def _check_git_and_rg(should_fix: bool, f: Finding) -> None:
-    git, git_detail = _doctor_tool("git")
+    staged_git = _pm_staged_command("git")
+    if staged_git:
+        git, git_detail, git_clt_stub = str(staged_git), "(pm store)", False
+    else:
+        git_res = inspect_git(cached=False)
+        git, git_detail, git_clt_stub = git_res.executable, "", git_res.status == "clt_stub"
     rg, rg_detail = _doctor_tool("rg")
-    check_bool(git, ("git", git_detail), ("git not found", "(optional)"))
+    if git_clt_stub:
+        check_warn("git not found", "(optional — macOS /usr/bin/git stub requires Command Line Tools)")
+        check_info("Install git: run `xcode-select --install` or `brew install git`")
+    else:
+        check_bool(git, ("git", git_detail), ("git not found", "(optional)"))
     if not check_bool(rg, ("ripgrep (rg)", f"{rg_detail} (faster file search)".strip()),
                       ("ripgrep (rg) not found", "(file search uses grep fallback)")):
         check_info(f"Install for faster search: {_system_package_install_cmd('ripgrep')}")
@@ -219,13 +236,12 @@ def _check_ssh_backend(issues: list[str]) -> None:
         return _fail_and_issue("SSH host not configured", "(needed for the 'ssh' terminal backend)",
                                "run `hermes setup terminal` and enter the SSH host and user.", issues)
     ssh_user, ssh_port, ssh_key = (os.getenv(f"TERMINAL_SSH_{k}") for k in ("USER", "PORT", "KEY"))
-    cmd = ["ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes"]
-    if ssh_port:
-        cmd += ["-p", ssh_port]
-    if ssh_key:
-        cmd += ["-i", os.path.expanduser(ssh_key)]
-    cmd += [f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host, "echo ok"]
-    _require(_run_ok(cmd, timeout=15, text=True, encoding='utf-8', errors='replace'),
+    # ``--``: a destination starting with a dash is a (bad) host name, never an ssh option.
+    target = [*(["-p", ssh_port] if ssh_port else []), *(["-i", os.path.expanduser(ssh_key)] if ssh_key else []),
+              "--", f"{ssh_user}@{ssh_host}" if ssh_user else ssh_host]
+    connect_opts, connect_secs = ssh_connect_timeout(target, default=5)
+    cmd = ["ssh", *connect_opts, "-o", "BatchMode=yes", *target, "echo ok"]
+    _require(_run_ok(cmd, timeout=max(15, connect_secs + 10), text=True, encoding='utf-8', errors='replace'),
              f"SSH connection to {ssh_host}", (f"SSH connection to {ssh_host}", ""), f"Check SSH configuration for {ssh_host}", issues)
 
 
@@ -247,7 +263,7 @@ def _check_daytona_backend(issues: list[str]) -> None:
 
 
 def _check_vercel_backend(issues: list[str]) -> None:
-    from tools.terminal_tool_backends import _SUPPORTED_VERCEL_RUNTIMES
+    from terminal_backends.backends import _SUPPORTED_VERCEL_RUNTIMES
     runtime = os.getenv("TERMINAL_VERCEL_RUNTIME", "node24").strip() or "node24"
     supported = ", ".join(_SUPPORTED_VERCEL_RUNTIMES)
     _require(runtime in _SUPPORTED_VERCEL_RUNTIMES, ("Vercel runtime", f"({runtime})"),
@@ -261,10 +277,17 @@ def _check_vercel_backend(issues: list[str]) -> None:
     auth_status = describe_vercel_auth()
     if auth_status.ok:
         check_ok("Vercel auth", f"({auth_status.label})")
+    elif auth_status.gateway_refuses:
+        _fail_and_issue("Vercel auth refused by the multi-profile gateway", f"({auth_status.label})",
+                        "Set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID in this profile's .env or secret source; "
+                        "the gateway ignores VERCEL_OIDC_TOKEN", issues)
     elif auth_status.label.startswith("partial"):
         _fail_and_issue("Vercel auth incomplete", f"({auth_status.label})", "Set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID together", issues)
     else:
         _fail_and_issue("Vercel auth not configured", f"({auth_status.label})", "Configure Vercel Sandbox auth with VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID", issues)
+    if auth_status.gateway_unknown:
+        check_warn("Vercel auth under the multi-profile gateway unknown", f"({auth_status.gateway_unknown})")
+        issues.append("Fix the default profile's config.yaml so doctor can check the multi-profile gateway's Vercel auth")
     for line in auth_status.detail_lines:
         check_info(f"Vercel auth {line}")
     persistent = os.getenv("TERMINAL_CONTAINER_PERSISTENT", "true").lower() in {"1", "true", "yes", "on"}
@@ -325,23 +348,33 @@ def _chromium_not_needed_reason() -> str:
     return f"cloud provider {provider} is selected" if provider not in ("", "local") else ""
 
 
+def _chromium_installs_on_first_use() -> bool:
+    try:
+        from browser.launcher import chromium_installs_on_first_use
+    except ImportError:  # a broken browser module is surfaced by the tool-availability rows
+        return False
+    return chromium_installs_on_first_use()
+
+
 def _check_chromium(should_fix: bool) -> None:
     """The Chromium browser_exec launches for a local session (``chromium_executable()``: browser.executable_path,
     pm, the Docker image's baked build, a Termux system build). Only --fix may acquire it through PM."""
     import pm
-    from hermes_cli.browser_runtime import chromium_executable, chromium_missing_hint
+    from hermes_cli.browser_runtime import chromium_executable, chromium_missing_hint, resolved_chromium_executable
 
-    found = chromium_executable()
-    if not found and should_fix and not _is_termux():
+    # A pinned browser.executable_path, even a missing one, is the user's choice: never install over it.
+    if should_fix and not chromium_executable() and not _is_termux():
         try:
             pm.ensure("chromium", explicit=True)
         except (RuntimeError, OSError) as exc:  # pm.InstallError, a download or worker failure
             check_warn("Chromium install failed", f"({exc})")
-        found = chromium_executable()
+    found = resolved_chromium_executable()
     if found:
         check_ok("Chromium", f"({found})")
     elif reason := _chromium_not_needed_reason():
         check_info(f"Chromium not installed (not needed: {reason})")
+    elif not should_fix and _chromium_installs_on_first_use():
+        check_info("Chromium not installed yet (downloads on first browser use; `hermes doctor --fix` installs it now)")
     else:
         check_warn("Chromium not installed", "(browser_exec cannot start a local browser)")
         check_info(chromium_missing_hint())
@@ -350,7 +383,7 @@ def _check_chromium(should_fix: bool) -> None:
 def _check_lightpanda() -> None:
     """Lightpanda engine (browser.engine); browser_exec spawns ``lightpanda serve`` itself."""
     try:
-        from tools.browser_lightpanda import (
+        from browser.lightpanda import (
             LIGHTPANDA_INSTALL_HINT, find_lightpanda_binary, lightpanda_engine_status, using_lightpanda_engine)
     except ImportError:  # a broken browser module is surfaced by the tool-availability rows
         return
@@ -387,29 +420,34 @@ def _plural(n: int) -> str:
     return "vulnerability" if n == 1 else "vulnerabilities"
 
 
-def _audit_one(npm_bin: str, npm_dir, label: str, audit_extra: list[str], manual_issues: list[str]) -> None:
-    """Run one `npm audit --json` and report; any failure is silently skipped.
+def _audit_one(tool: str, cwd, label: str, audit_extra: list[str], manual_issues: list[str]) -> None:
+    """Run one `pnpm audit --json` / `npm audit --json` and report; any failure is silently skipped.
 
     Every row here audits a tree whose versions come from a COMMITTED lockfile
-    (`npm ci` in `_run_npm_install_deterministic` reifies exactly that state on
-    every `hermes update`), so a local `npm audit fix` never persists — the next
-    update's deterministic install restores the pinned (vulnerable) versions and
-    the finding reappears. The durable remedy in every case is a lockfile bump
-    on main (update `package-lock.json` and ship it); the doctor therefore never
-    prescribes a local mutating fix command. See #116774.
+    (the frozen install every `hermes update` runs reifies exactly that state),
+    so a local `audit --fix` never persists — the next update's deterministic
+    install restores the pinned (vulnerable) versions and the finding reappears.
+    The durable remedy in every case is a lockfile bump on main (update
+    `pnpm-lock.yaml` / `package-lock.json` and ship it); the doctor therefore
+    never prescribes a local mutating fix command. See #116774.
     """
     import json
     from hermes_constants import with_hermes_node_path
+    from pm.packages import pnpm_env
+    env = with_hermes_node_path()
+    if audit_extra:  # pnpm rows: its state and metadata cache stay Hermes-owned, not in the user's XDG dirs
+        env = pnpm_env(env)
     try:
         # Resolved absolute path so Windows can execute npm.cmd (CreateProcessW can't run bare .cmd names).
-        audit_result = subprocess.run([npm_bin, "audit", "--json", *audit_extra], cwd=str(npm_dir),
+        audit_result = subprocess.run([tool, "audit", "--json", *audit_extra], cwd=str(cwd),
                                       capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30,
-                                      env=with_hermes_node_path(), check=False)
-        audit_data = json.loads(audit_result.stdout) if audit_result.stdout.strip() else {}
-        counts = audit_data.get("metadata", {}).get("vulnerabilities", {})
+                                      env=env, check=False)
+        # A failed audit (no lockfile, registry without the audit endpoint) prints its error to stderr
+        # or as JSON without counts: never report that as "no known vulnerabilities".
+        counts = json.loads(audit_result.stdout)["metadata"]["vulnerabilities"]
         critical, high, moderate = (counts.get(k, 0) for k in ("critical", "high", "moderate"))
         total = critical + high + moderate
-        workspace_scoped = bool(audit_extra) and audit_extra[0] == "--workspace"
+        workspace_scoped = bool(audit_extra) and audit_extra[-1] != "."
         if total == 0:
             check_ok(f"{label} deps", "(no known vulnerabilities)")
         elif critical > 0 or high > 0:
@@ -417,10 +455,10 @@ def _audit_one(npm_bin: str, npm_dir, label: str, audit_extra: list[str], manual
                       " (the next `hermes update` reinstalls from the committed lockfile)")
             check_warn(f"{label} deps", f"({critical} critical, {high} high, {moderate} moderate — {remedy})")
             if workspace_scoped:
-                check_info("  ^ workspace audit includes runtime and build dependencies; if manual npm remediation "
-                           "errors with an arborist crash it's a known npm bug — clears via a lockfile bump")
+                check_info("  ^ workspace audit includes runtime and build dependencies")
             else:
-                check_info("  ^ runtime dependency tree; report/pin the fix in package-lock.json — see #116774")
+                lockfile = "pnpm-lock.yaml" if audit_extra else "package-lock.json"
+                check_info(f"  ^ runtime dependency tree; report/pin the fix in {lockfile} — see #116774")
             manual_issues.append(
                 f"{label} has {total} npm {_plural(total)}; wait for an upstream lockfile fix, then update "
                 "your installation (Docker: pull a rebuilt image; recreating the same image restores the same dependencies)"
@@ -433,37 +471,34 @@ def _audit_one(npm_bin: str, npm_dir, label: str, audit_extra: list[str], manual
 
 @doctor_check()
 def _check_npm_audit(should_fix: bool, f: Finding) -> None:
-    """npm audit per Node package tree (root, web/ui-tui workspaces, WhatsApp bridge).
+    """pnpm audit per installed workspace (root, web, ui-tui); npm audit for the WhatsApp bridge.
 
-    PROJECT_ROOT is audited with --workspaces=false so the apps/* glob (Electron, node-pty, ...) is never
-    resolved for a routine check; web and ui-tui via --workspace. The WhatsApp bridge may live under a writable
-    HERMES_HOME mirror rather than the (possibly read-only) Docker install tree, hence the shared resolver.
+    The workspaces are audited one --filter each, so the desktop app's tree (Electron, node-pty, ...) is
+    never part of a routine check (#38772). The WhatsApp bridge may live under a writable HERMES_HOME
+    mirror rather than the (possibly read-only) Docker install tree, hence the shared resolver.
     """
     from hermes_cli.doctor import PROJECT_ROOT
     staged = _pm_tool_path("npm")
     npm_bin = str(staged) if staged else (_safe_which("npm") if _is_termux() else None)
-    if npm_bin:
-        try:
-            # Each entry: (cwd, label, extra_audit_args) PROJECT_ROOT is audited with --workspaces=false so
-            # that the apps/* glob (which pulls in Electron, node-pty, etc.) is never resolved for a routine
-            # security check. The web and ui-tui workspaces are audited separately via --workspace flags.
-            # See #38772. The WhatsApp bridge may live under a writable HERMES_HOME mirror instead of the
-            # (possibly read-only) install tree in Docker — resolve it through the shared helper so we audit
-            # the dir that actually holds node_modules. See #49561.
-            from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
-            whatsapp_bridge_dir = resolve_whatsapp_bridge_dir()
-        except Exception:
-            whatsapp_bridge_dir = PROJECT_ROOT / "scripts" / "whatsapp-bridge"
-        for npm_dir, label, audit_extra in (
-            # The root package.json itself (js-yaml, semver, eslint tooling). See #122223.
-            (PROJECT_ROOT, "Root npm package", ["--workspaces=false"]),
-            (PROJECT_ROOT, "web workspace", ["--workspace", "web"]),
-            (PROJECT_ROOT, "ui-tui workspace", ["--workspace", "ui-tui"]),
-            (whatsapp_bridge_dir, "WhatsApp bridge", []),
-        ):
-            # Workspace-scoped audits check the root node_modules; standalone dirs check their own.
-            if ((PROJECT_ROOT if audit_extra else npm_dir) / "node_modules").exists():
-                _audit_one(npm_bin, npm_dir, label, audit_extra, f.manual_issues)
+    # Termux has no pnpm: nothing installs the JS workspaces on device.
+    pnpm_bin = _pm_tool_path("pnpm")
+    try:
+        # Read-only lookup: doctor must not write-probe a sealed bundle or mirror scripts into HERMES_HOME.
+        from gateway.platforms.whatsapp_common import locate_whatsapp_bridge_dir
+        whatsapp_bridge_dir = locate_whatsapp_bridge_dir(project_root=PROJECT_ROOT)
+    except Exception:
+        whatsapp_bridge_dir = PROJECT_ROOT / "scripts" / "whatsapp-bridge"
+    for tool, tree, label, audit_extra in (
+        # The root package.json itself (js-yaml, semver, eslint tooling). See #122223.
+        (pnpm_bin, PROJECT_ROOT, "Root npm package", ["--filter", "."]),
+        # `{./X}...`: the workspace and the sibling workspaces it depends on (apps/shared, hermes-ink).
+        (pnpm_bin, PROJECT_ROOT / "web", "web workspace", ["--filter", "{./web}..."]),
+        (pnpm_bin, PROJECT_ROOT / "ui-tui", "ui-tui workspace", ["--filter", "{./ui-tui}..."]),
+        (npm_bin, whatsapp_bridge_dir, "WhatsApp bridge", []),
+    ):
+        # Only installed trees: pnpm links each installed workspace's own node_modules.
+        if tool and (tree / "node_modules").exists():
+            _audit_one(str(tool), PROJECT_ROOT if audit_extra else tree, label, audit_extra, f.manual_issues)
     if _is_termux():
         check_info("Termux compatibility fallbacks:")
         for note in _TERMUX_INSTALL_ALL_FALLBACK_NOTES:
@@ -473,8 +508,9 @@ def _check_npm_audit(should_fix: bool, f: Finding) -> None:
 @doctor_check("Could not check tool availability", "({e})")
 def _check_tool_availability(should_fix: bool, f: Finding) -> None:
     from hermes_cli.doctor import PROJECT_ROOT
-    sys.path.insert(0, str(PROJECT_ROOT))
-    from model_tools import check_tool_availability, TOOLSET_REQUIREMENTS
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    from tools.schemas import check_tool_availability
     available, unavailable = _apply_doctor_tool_availability_overrides(*check_tool_availability())
     # Web is split into search/extract readiness rows so an explicitly
     # selected but unconfigured backend cannot look healthy.
@@ -486,7 +522,7 @@ def _check_tool_availability(should_fix: bool, f: Finding) -> None:
             available = [tid for tid in available if tid != "web"]
             unavailable = [item for item in unavailable if item.get("name") != "web"]
     for tid in available:
-        check_ok(TOOLSET_REQUIREMENTS.get(tid, {}).get("name", tid), _doctor_tool_availability_detail(tid))
+        check_ok(tid, _doctor_tool_availability_detail(tid))
     for status, label, detail in web_rows:
         (check_ok if status == "ok" else check_warn)(label, detail)
     for item in unavailable:
@@ -505,7 +541,8 @@ def _warn_partially_stripped_toolsets(f: Finding) -> None:
     """An enabled CLI toolset that agent.disabled_toolsets cuts down still reads as available above;
     name the missing tools and the entry removing them (#134593)."""
     from hermes_cli.config import load_config
-    from hermes_cli.tools_config import _get_platform_tools, toolsets_partially_stripped
+    from hermes_cli.tools_config import toolsets_partially_stripped
+    from tools.toolsets import _get_platform_tools
     config = load_config() or {}
     for ts, (tools, by, hint) in toolsets_partially_stripped(config, _get_platform_tools(config, "cli")).items():
         check_warn(f"{ts} (partly disabled)", f"({', '.join(tools)} removed by agent.disabled_toolsets: {', '.join(by)})")

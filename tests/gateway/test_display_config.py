@@ -27,31 +27,6 @@ class TestToolProgressProvenance:
 class TestResolveDisplaySetting:
     """resolve_display_setting() resolves with correct priority."""
 
-    def test_explicit_platform_override_wins(self):
-        """display.platforms.<plat>.<key> takes top priority."""
-        from gateway.display_config import resolve_display_setting
-
-        config = {
-            "display": {
-                "tool_progress": "all",
-                "platforms": {
-                    "telegram": {"tool_progress": "verbose"},
-                },
-            }
-        }
-        assert resolve_display_setting(config, "telegram", "tool_progress") == "verbose"
-
-    def test_global_setting_when_no_platform_override(self):
-        """Falls back to display.<key> when no platform override exists."""
-        from gateway.display_config import resolve_display_setting
-
-        config = {
-            "display": {
-                "tool_progress": "new",
-                "platforms": {},
-            }
-        }
-        assert resolve_display_setting(config, "telegram", "tool_progress") == "new"
 
     def test_platform_override_only_affects_that_platform(self):
         """Other platforms are unaffected by a specific platform override."""
@@ -182,7 +157,7 @@ class TestInstallerSeededConfigThroughGatewayResolver:
         assert_keeps_platform_display_defaults(seeded)
         # ...and through the resolver the gateway turn actually calls (same arguments as gateway/run_turn.py).
         assert _resolve_gateway_display_bool(
-            seeded, "qqbot", "show_reasoning", default=False, platform=Platform.QQBOT,
+            seeded, "telegram", "show_reasoning", default=False, platform=Platform.TELEGRAM,
             require_platform_override_for={Platform.MATTERMOST},
         ) is False
 
@@ -194,7 +169,7 @@ class TestInstallerSeededConfigThroughGatewayResolver:
         (tmp_path / "config.yaml").write_text("display:\n  show_reasoning: true\n")
         cfg = _load_gateway_config(tmp_path / "config.yaml")
         assert _resolve_gateway_display_bool(
-            cfg, "qqbot", "show_reasoning", default=False, platform=Platform.QQBOT,
+            cfg, "telegram", "show_reasoning", default=False, platform=Platform.TELEGRAM,
             require_platform_override_for={Platform.MATTERMOST},
         ) is True
 

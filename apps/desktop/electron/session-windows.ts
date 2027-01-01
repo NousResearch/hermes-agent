@@ -22,10 +22,10 @@ const SESSION_WINDOW_MIN_HEIGHT = 620
 //
 // Background throttling is deliberately NOT set here. It is managed at runtime
 // by main.ts (`setBackgroundThrottling` driven by the merged `hermes:active-work`
-// reports): while any turn is in flight every chat window is unthrottled so the
-// transcript's bounded timer flush keeps painting while blurred, occluded, or
-// minimized — and once all turns finish, Chromium's default throttling returns
-// so an idle hidden window costs ~nothing. A static `backgroundThrottling:
+// reports): while any turn is in flight visible chat windows are unthrottled,
+// including blurred or occluded windows. Hidden/minimized windows retain default
+// throttling unless bounded native work holds them awake. Once all turns finish,
+// Chromium's default throttling returns. A static `backgroundThrottling:
 // false` here would pin `document.visibilityState` to 'visible' forever,
 // turning every visibility-gated poll in the renderer into an always-on timer
 // (the "Hermes idles at 20% CPU while minimized" bug). The preload path is
@@ -46,6 +46,10 @@ const SESSION_WINDOW_MIN_HEIGHT = 620
 // window while its transcript is streaming. Explicit user actions still call
 // the main-process window focus paths (session re-open, notification/deep-link,
 // app activation), preserving intentional raises without background focus theft.
+//
+// `v8CacheOptions: 'bypassHeatCheck'` stores compiled script on the first launch of a
+// build instead of the second, so the launch after an update is already the fast one
+// (see script-cache.ts, which turns the store on).
 function chatWindowWebPreferences(preloadPath: string) {
   return {
     preload: preloadPath,
@@ -55,7 +59,8 @@ function chatWindowWebPreferences(preloadPath: string) {
     nodeIntegration: false,
     devTools: true,
     autoplayPolicy: 'no-user-gesture-required' as const,
-    focusOnNavigation: false
+    focusOnNavigation: false,
+    v8CacheOptions: 'bypassHeatCheck' as const
   }
 }
 
@@ -113,7 +118,7 @@ function buildInstanceWindowUrl({
     return `${base}/${query}`
   }
 
-  return `${pathToFileURL(rendererIndexPath).toString()}${query}`
+  return `${pathToFileURL(rendererIndexPath ?? '').toString()}${query}`
 }
 
 // Full "instance" windows (⌘⇧N / the "New Window" command) open a complete app

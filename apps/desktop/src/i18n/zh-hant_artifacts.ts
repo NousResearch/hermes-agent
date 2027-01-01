@@ -1,4 +1,6 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantReportExport } from './zh-hant_report_export'
+import { zhHantVersionHistory } from './zh-hant_version_history'
 
 export const zhHantArtifacts = {
   artifacts: {
@@ -81,9 +83,10 @@ export const zhHantArtifacts = {
     binaryTitle: '這看起來像二進位檔案',
     binaryBody: label => `預覽 ${label} 可能會顯示無法讀取的文字。`,
     largeTitle: '此檔案較大',
-    largeBody: (label, size) => `${label} 大小為 ${size}。Hermes 只會顯示前 512 KB。`,
+    largeBody: (label, size) => `${label} 大小為 ${size}。載入大檔案可能需要片刻。`,
     previewAnyway: '仍然預覽',
-    truncated: '顯示前 512 KB。',
+    truncated: '預覽已依大小上限截斷。',
+    notUtf8: '此檔案不是 UTF-8 編碼，部分字元無法顯示，因此在此處為唯讀。',
     noInlineTitle: '沒有行內預覽',
     noInlineBody: mimeType => `${mimeType || '此檔案類型'} 仍可作為脈絡附件。`,
     edit: '編輯',
@@ -93,6 +96,8 @@ export const zhHantArtifacts = {
     saveScopeChanged: '請切換回原本的連線和設定檔以儲存此草稿。',
     diskChangedTitle: '檔案已在磁碟上變更',
     diskChangedBody: '此檔案自開啟以來已變更。用你的版本覆寫，還是放棄你的編輯並重新載入？',
+    diskChangedKeepBoth: '你編輯時，Hermes 或其他程式變更了此檔案。雙方變更的位置不同，因此可以都保留。',
+    keepBoth: '兩者都保留',
     overwrite: '覆寫',
     discardReload: '放棄並重新載入',
     console: {
@@ -119,6 +124,55 @@ export const zhHantArtifacts = {
       embeddedPreviewHint: '部分網站不允許嵌入式預覽。請在瀏覽器分頁中開啟原始頁面。',
       appFailedToBoot: '預覽應用程式啟動失敗',
       serverNotFound: '找不到伺服器',
+      siteSignInTitle: '登入此網站',
+      siteSignInBody: '此網站要求輸入使用者名稱和密碼。該要求來自網站，而不是 Hermes。',
+      siteSignInUser: '使用者名稱',
+      siteSignInPassword: '密碼',
+      siteSignInRetry: '網站未接受該使用者名稱和密碼。請再試一次。',
+      siteSignInSubmit: '登入',
+      siteSignInPopup: '請求來自此頁面開啟的視窗。',
+      leaveTitle: '離開此頁面？',
+      commentsAdded: (count, chat) =>
+        `已將 ${count} 則批註新增到「${chat}」`,
+      leaveAsk: {
+        back: '返回可能會遺失你在此頁面上輸入的內容。',
+        chat: '刪除此對話會關閉其頁面，可能會遺失你輸入的內容。',
+        close: '關閉此分頁可能會遺失你在此頁面上輸入的內容。',
+        forward: '前進可能會遺失你在此頁面上輸入的內容。',
+        move: '頁面會在另一個視窗中重新載入，可能會遺失你輸入的內容。',
+        open: address => `開啟 ${address} 可能會遺失你在此頁面上輸入的內容。`,
+        reload: '重新載入可能會遺失你在此頁面上輸入的內容。'
+      },
+      leaveConfirm: '離開',
+      leaveGone: '你要前往的頁面已不在此分頁的歷程記錄中。你仍在原頁面。',
+      printPart: '此頁面只列印其中一部分，Hermes 無法做到。請在瀏覽器中開啟後列印。',
+      printFailed: '無法列印此頁面',
+      leaveStay: '留下',
+      permissionAsk: {
+        camera: '此網站想使用你的攝影機。',
+        microphone: '此網站想使用你的麥克風。',
+        both: '此網站想使用你的攝影機和麥克風。'
+      },
+      permissionAllow: '允許',
+      permissionBlock: '封鎖',
+      permissionLasts: '允許僅對此網站有效，直到你結束應用程式。',
+      permissionSystemRefused: '這台電腦不允許 Hermes 使用攝影機或麥克風。請在系統的隱私權設定中允許，然後重新載入頁面。',
+      captureAway: {
+        camera: (site: string) => `${site} 可以使用你的攝影機`,
+        microphone: (site: string) => `${site} 可以使用你的麥克風`,
+        both: (site: string) => `${site} 可以使用你的攝影機和麥克風`
+      },
+      captureShow: '顯示頁面',
+      captureEnd: '停止',
+      captureStop: {
+        camera: '此頁面可以使用你的攝影機。點擊即可停止並重新載入頁面。',
+        microphone: '此頁面可以使用你的麥克風。點擊即可停止並重新載入頁面。',
+        both: '此頁面可以使用你的攝影機和麥克風。點擊即可停止並重新載入頁面。'
+      },
+      certificateTitle: '此網站的憑證不受信任',
+      certificateBody: '這台電腦上沒有任何憑證能證明此網站的身分，因此未開啟該頁面。',
+      certificateLocalBody: '這台電腦上沒有任何憑證能為此憑證擔保。對於你自己電腦或網路上的伺服器，這很常見。僅在你了解該伺服器時才開啟；此許可在結束應用程式前有效。',
+      certificateOpenAnyway: '仍要開啟',
       remoteLoopback:
         '這個位址指向執行代理的那台機器，而不是本機。瀏覽器窗格會在本機載入頁面，因此遠端開發伺服器需要連接埠轉送或可連線的主機名稱。',
       failedToLoad: '預覽載入失敗',
@@ -134,11 +188,23 @@ export const zhHantArtifacts = {
       showConsole: '顯示預覽主控台',
       hideDevTools: '隱藏預覽 DevTools',
       openDevTools: '開啟預覽 DevTools',
+      zoom: '縮放',
+      zoomIn: '放大',
+      annotateLost: '頁面沒有提供它的位置，因此未新增評論。請試試旁邊的內容。',
+      zoomOut: '縮小',
+      resetZoom: (percent: number) => `重設縮放 (${percent}%)`,
       goBack: '上一頁',
       goForward: '下一頁',
+      expand: '填滿工作區',
+      restoreSize: '還原大小',
       reload: '重新載入頁面',
       address: '網址',
-      addressPlaceholder: '輸入網址',
+      addressPlaceholder: '搜尋或輸入網址',
+      stopLoading: '停止載入',
+      searchWeb: text => `在網路上搜尋「${text}」`,
+      recentPages: '最近造訪的頁面',
+      clearRecentPages: '全部清除',
+      removeRecentPage: page => `移除 ${page}`,
       blankPageBody: '在上方輸入網址開始瀏覽，或請 Hermes 開啟頁面。',
       finishedRestarting: message => `Hermes 已完成預覽伺服器重新啟動${message ? `：${message}` : ''}`,
       failedRestarting: message => `伺服器重新啟動失敗：${message}`,
@@ -157,7 +223,19 @@ export const zhHantArtifacts = {
       loadFailedConsole: (code, message) => `載入失敗${code ? ` (${code})` : ''}：${message}`,
       unreachableDescription: '無法連線至預覽頁面。',
       openTarget: url => `開啟 ${url}`,
-      fallbackTitle: '預覽'
-    }
+      fallbackTitle: '預覽',
+      vaultFill: '填入已儲存的登入資訊',
+      vaultTitle: site => `${site} 的已儲存登入資訊`,
+      vaultLoading: '正在載入已儲存的登入資訊…',
+      vaultEmpty: '此網站沒有已儲存的登入資訊',
+      vaultUnlock: name => `解鎖 ${name}`,
+      vaultOpenSettings: '開啟憑證保險庫設定',
+      vaultFilled: label => `已填入 ${label}。請檢查表單，然後登入。`,
+      vaultFillFailed: '無法填入登入資訊',
+      vaultLoadFailed: '無法載入已儲存的登入資訊',
+      vaultPageNotReady: '頁面仍在載入。載入完成後請再試一次。'
+    },
+    reportExport: zhHantReportExport,
+    versionHistory: zhHantVersionHistory
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

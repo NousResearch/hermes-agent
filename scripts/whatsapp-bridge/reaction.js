@@ -1,3 +1,5 @@
+import { callerGone } from './send_queue.js';
+
 export function buildReactionPayload({ chatId, messageId, emoji, senderId, fromMe = false }) {
   const key = {
     remoteJid: chatId,
@@ -16,28 +18,18 @@ export function buildReactionPayload({ chatId, messageId, emoji, senderId, fromM
   };
 }
 
-// Well inside the adapter's 5 s request timeout and far below the 60 s default
-// send timeout, so a stalled reaction cannot hold the shared send queue (and the
-// replies queued behind it).
+// The adapter waits 5 s for a reaction and 30 s for a reply. The caller's deadline stays inside
+// the first; the ceiling leaves a reply queued behind a stalled reaction time for a reconnect.
 export const REACTION_SEND_TIMEOUT_MS = 4000;
+export const REACTION_CEILING_MS = 15000;
 
 export function registerReactionRoute(app, {
   getSocket,
   getConnectionState,
   sendWithTimeout,
-  trackSentMessageId,
+  trackReactionId,
   newMessageId,
 }) {
-  // Without it our own reaction comes back from Baileys as a fromMe upsert that
-  // intake cannot tell from an owner-typed one, and it loops as a new turn.
-  if (typeof trackSentMessageId !== 'function') {
-    throw new TypeError('registerReactionRoute: trackSentMessageId is required');
-  }
-  // The id is chosen and remembered before the send, so a reaction that lands
-  // after the caller's deadline still has its echo recognized.
-  if (typeof newMessageId !== 'function') {
-    throw new TypeError('registerReactionRoute: newMessageId is required');
-  }
   app.post('/react', async (req, res) => {
     if (!getSocket() || getConnectionState() !== 'connected') {
       return res.status(503).json({ error: 'Not connected' });
@@ -52,9 +44,15 @@ export function registerReactionRoute(app, {
 
     try {
       const payload = buildReactionPayload({ chatId, messageId, emoji, senderId, fromMe });
+      // Baileys returns our own reaction as a fromMe upsert, which would loop as a new turn.
+      // The id is remembered before the send, so one that lands after the deadline is known too.
       const reactionId = newMessageId();
-      trackSentMessageId({ key: { id: reactionId } });
-      await sendWithTimeout(chatId, payload, { messageId: reactionId }, REACTION_SEND_TIMEOUT_MS, { skipIfExpired: true });
+      trackReactionId(reactionId);
+      await sendWithTimeout(chatId, payload, { messageId: reactionId }, {
+        timeoutMs: REACTION_SEND_TIMEOUT_MS,
+        ceilingMs: REACTION_CEILING_MS,
+        signal: callerGone(res),
+      });
       return res.json({ success: true });
     } catch (err) {
       return res.status(500).json({ error: err.message });

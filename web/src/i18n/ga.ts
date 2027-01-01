@@ -149,6 +149,7 @@ export const ga: Translations = {
     noMatch: "Níl seisiún ar bith ag teacht le do chuardach",
     startConversation: "Tosaigh comhrá chun é a fheiceáil anseo",
     noMessages: "Gan teachtaireachtaí",
+    showEarlier: "Taispeáin teachtaireachtaí níos luaithe",
     untitledSession: "Seisiún gan teideal",
     deleteSession: "Scrios an seisiún",
     confirmDeleteTitle: "Scrios an seisiún?",
@@ -217,7 +218,6 @@ export const ga: Translations = {
 
   models: {
     modelsUsed: "Samhlacha úsáidte",
-    estimatedCost: "Costas measta",
     tokens: "tokens",
     sessions: "seisiúin",
     avgPerSession: "meán/seisiún",
@@ -378,6 +378,13 @@ export const ga: Translations = {
     authRequired: "Fíordheimhniú riachtanach",
     authRequiredHint: "Rith an t-ordú seo chun fíordheimhniú a dhéanamh:",
     updateGit: "Git pull",
+    updateAll: "Nuashonraigh uile",
+    updatingAll: "Plugins á nuashonrú…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Nuashonraithe ${updated}, athbhreithniú ag teastáil ${needsReview}, theip ${failed}`,
+    autoUpdate: "Uath-nuashonrú",
+    autoUpdateDesc: (hours: number) =>
+      `Cuir nuashonruithe plugin i bhfeidhm go huathoibríoch nuair a sheiceálann an geata (gach ${hours} u). Lódáiltear an cód nuashonraithe i seisiúin nua.`,
     versionBadge: "Leagan",
     showInSidebar: "Taispeáin sa bharra taoibh",
     hideFromSidebar: "Folaigh ón mbarra taoibh",
@@ -799,5 +806,26 @@ export const ga: Translations = {
       "conair workspace (roghnach, díorthaithe ón sannaí má tá sé folamh)",
     logTruncated: "(taispeántar an 100 KB deireanach — loga iomlán ag ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Tá do shíniú isteach roimhe seo ar ${name} fós in úsáid.`,
+    keep: "Coinnigh",
+    signOut: "Sínigh amach",
+    signedOut: (name: string) => `Sínithe amach as ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Ar fáil le suiteáil",
+    hint: "Ardáin teachtaireachta ó chatalóg breiseán Hermes. Cuireann suiteáil an breiseán leis agus cumasaíonn sé é, ansin osclaítear a shocrú.",
+    badgeOfficial: "Oifigiúil",
+    badgeVerified: "Fíoraithe",
+    disclosure: "Nochtadh:",
+    lazyInstallsOff: "Tá suiteálacha uathoibríocha breiseán múchta (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Teastaíonn an pacáiste Python ${module} ón mbreiseán seo, agus níl sé suiteáilte. Nuashonraigh nó athshuiteáil an breiseán, ansin atosaigh an geata.`,
+    pluginNotLoaded: "Níorbh fhéidir an breiseán seo a lódáil. Féach loga an gheata chun an chúis a fháil.",
+    run: "Rith:",
+    install: "Suiteáil",
+    installing: "Á shuiteáil…",
+    installed: (title: string) => `${title} suiteáilte. Cuir isteach a dhintiúir chun é a nascadh.`,
+    installFailed: (title: string) => `Níorbh fhéidir ${title} a shuiteáil`,
   },
 };

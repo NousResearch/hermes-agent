@@ -3,51 +3,96 @@
 // sends are the root cause of cross-chat contamination (#33360): the WhatsApp
 // protocol-level routing can misdeliver when two sendMessage() Promises race on
 // the same socket. Each send also has a deadline (bridge.js explains the default).
-export function createSendQueue({ getSocket, defaultTimeoutMs }) {
+
+function deadline(ms) {
+  let timer;
+  let expired = false;
+  const promise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      expired = true;
+      reject(new Error(`sendMessage timed out after ${ms / 1000}s`));
+    }, ms);
+  });
+  // It can pass before anything races it; an unhandled rejection would end the process.
+  promise.catch(() => {});
+  return { promise, expired: () => expired, clear: () => clearTimeout(timer) };
+}
+
+/**
+ * Aborts when the HTTP caller hangs up before it got an answer. Call it before the
+ * handler's first await, so a hang-up is not missed.
+ */
+export function callerGone(res) {
+  const controller = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+  return controller.signal;
+}
+
+/**
+ * `resetSocket(socket)` ends a stalled socket so the bridge reconnects; the bridge
+ * calls the returned `socketOpened()` whenever a socket is open again.
+ */
+export function createSendQueue({ getSocket, resetSocket, defaultTimeoutMs }) {
   let tail = Promise.resolve();
+  let openWaiters = [];
 
-  function enqueueSend(fn) {
-    const task = tail.then(() => fn(), () => fn());
-    tail = task.catch(() => {});
-    return task;
+  function socketOpened() {
+    const waiters = openWaiters;
+    openWaiters = [];
+    for (const resolve of waiters) resolve();
   }
 
-  function deadline(ms) {
-    let timer;
-    let expired = false;
-    const promise = new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        expired = true;
-        reject(new Error(`sendMessage timed out after ${ms / 1000}s`));
-      }, ms);
-    });
-    // A send can expire while it still waits in the queue, before a race is
-    // attached; mark the rejection handled so it cannot crash the process. The
-    // caller still sees it through the race.
-    promise.catch(() => {});
-    return { promise, expired: () => expired, clear: () => clearTimeout(timer) };
-  }
-
-  // `skipIfExpired` is for best-effort sends (reactions) with a short deadline:
-  // a send whose deadline passed while it waited in the queue is dropped instead
-  // of started late. One that started keeps the queue until the socket call
-  // settles (bounded by the default timeout like every other send), so the
-  // caller's short deadline never lets the next send overlap it on the socket.
-  function sendWithTimeout(chatId, payload, options = {}, timeoutMs = defaultTimeoutMs, { skipIfExpired = false } = {}) {
-    const callerDeadline = deadline(timeoutMs);
-    if (!skipIfExpired) {
-      return enqueueSend(() => Promise.race([getSocket().sendMessage(chatId, payload, options), callerDeadline.promise])
-        .finally(callerDeadline.clear));
+  // The stalled call may still write to its socket, so nothing else may use that one: end it
+  // and wait for its replacement.
+  async function replaceSocket(stalled, settled) {
+    if (getSocket() !== stalled) return;
+    const opened = new Promise((resolve) => openWaiters.push(resolve));
+    try {
+      await resetSocket(stalled);
+    } catch {
+      // The socket may have survived, so no replacement is certain; its own call ending also frees it.
+      await Promise.race([settled, opened]);
+      return;
     }
-    const queued = enqueueSend(() => {
-      if (callerDeadline.expired()) return undefined;
-      const ceiling = deadline(defaultTimeoutMs);
-      return Promise.race([getSocket().sendMessage(chatId, payload, options), ceiling.promise])
-        .finally(ceiling.clear);
-    });
-    queued.catch(() => {});
-    return Promise.race([queued, callerDeadline.promise]).finally(callerDeadline.clear);
+    await opened;
   }
 
-  return { enqueueSend, sendWithTimeout };
+  async function sendWithCeiling(send, ceilingMs) {
+    const socket = getSocket();
+    const ceiling = deadline(ceilingMs);
+    const call = send(socket);
+    try {
+      return await Promise.race([call, ceiling.promise]);
+    } catch (err) {
+      if (ceiling.expired()) await replaceSocket(socket, call.catch(() => {}));
+      throw err;
+    } finally {
+      ceiling.clear();
+    }
+  }
+
+  /**
+   * Queue one send. A send that is still waiting when `timeoutMs` passes or `signal` aborts
+   * never starts: its caller has reported a failure and may have sent something else since.
+   *
+   * `ceilingMs` is for best-effort sends (reactions), which must not use up the time of the
+   * reply behind them: the caller gets its short deadline, the call keeps the queue until it
+   * settles, and at the ceiling the socket is replaced. Other sends free the queue at their own
+   * deadline without a reset, which would cut off a large upload that is only slow.
+   */
+  function sendWithTimeout(chatId, payload, options = {}, { timeoutMs = defaultTimeoutMs, ceilingMs, signal } = {}) {
+    const caller = deadline(timeoutMs);
+    const send = (socket) => socket.sendMessage(chatId, payload, options);
+    const queued = tail.then(() => {
+      if (caller.expired()) return caller.promise;
+      if (signal?.aborted) throw new Error('The caller gave up before this message was sent');
+      return ceilingMs ? sendWithCeiling(send, ceilingMs) : Promise.race([send(getSocket()), caller.promise]);
+    });
+    tail = queued.catch(() => {});
+    return Promise.race([queued, caller.promise]).finally(caller.clear);
+  }
+
+  return { sendWithTimeout, socketOpened };
 }

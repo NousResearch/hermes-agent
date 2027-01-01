@@ -1,0 +1,19 @@
+name: model-radar
+repo: https://github.com/Sahil-SS9/local-model-radar
+sha: 40c0cfb431ddae7ef82a04eaad3094ba925a5be3
+title: Model Radar
+maintainer: Sahil-SS9
+tier: community
+category: models
+version: "0.5.1"
+requires_hermes: ">=1.0.5"
+description: "Watches new local AI models, recipes and inference engines every day (Hugging Face labs, quantisers and trending tasks, GitHub releases of llama.cpp, vLLM, SGLang and friends, public benchmark and recipe sites), judges each one against the machines you actually run (NVIDIA, Apple, CPU or other hardware sizes you set; does it fit, at which quant, is it better than what you serve now, like for like or marked as an estimate), suggests what beats your current model and says why (confirmed on two independent benchmark sources, worth testing on one, published card or recipe numbers as labelled claims only; one suggestion per model, at most 2 a day and 5 a week) and shows the verdict on a Model Radar page in Hermes Desktop and the web app, with a settings page, `hermes model-radar` commands and two read-only agent tools (the same two are offered to Claude Code, Codex and other MCP clients by an optional stdio server you start yourself). Reporting only by default. Disclosure — makes read-only requests to huggingface.co, api.github.com, Artificial Analysis, BenchLM, LLM Stats, SparkBench, GPUwerk, RigBase, the NVIDIA developer forum and Mia's AI Lab, to publish.x.com when you add an X account, and to the model servers you list (plain http only on this machine). Optional keys (GITHUB_TOKEN or GH_TOKEN, ARTIFICIAL_ANALYSIS_API_KEY, HF_TOKEN and any key you name for a server) are read through Hermes's secret lookup, or from the environment when the daily run is started outside Hermes; each is sent only to its own host and none is stored. It keeps its settings, ledger and page in its plugin data folder, and reads the active profile's scheduled-job list and, if you run an X scout job, the posts that job saved. It edits your Model Radar daily job only when you change its time or phone alert, and runs a community lookup command only if you configure one. Testing is off by default: when you switch it on and start a run, it downloads models from Hugging Face into the folder you choose, runs your own test-server command and sends short test prompts to that server. Test downloads that did not win are deleted automatically after the number of days you set, and speed-only test downloads right after the test, unless you mark them Keep; expired downloads are also deleted if a run is started with testing off. Commands it starts do not receive API keys or tokens. An optional read-only MCP server runs only if you start it. No hooks, telemetry, background work inside Hermes or self-update."
+docs_url: https://github.com/Sahil-SS9/local-model-radar#what-it-touches
+platforms: [linux]
+capabilities:
+  provides_tools:
+  - model_radar_model
+  - model_radar_status
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

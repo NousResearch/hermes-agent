@@ -23,11 +23,14 @@ from scripts.releases.darwin import (
 
 
 def _inputs(version="0.28.0", light=False):
+    from hermes_cli.update_channel import artifact_version
+
     channel = "canary" if "+canary." in version else "stable"
+    file_version = artifact_version(version)
     bytes_by_key = {}
     legs = {}
-    for i, arch in enumerate(("arm64", "x64")):
-        name = f"{'HermesLight' if light else 'HermesBundled'}-{version}-mac-{arch}.zip"
+    for i, arch in enumerate(darwin.ARCHES):
+        name = f"{'HermesLight' if light else 'HermesBundled'}-{file_version}-mac-{arch}.zip"
         data = f"test artifact {arch}".encode()
         bytes_by_key[f"releases/tag/v{version}/{name}"] = data
         file_entry = {
@@ -56,9 +59,9 @@ def base64_sha512(data: bytes) -> str:
 
 def test_real_prune_protects_live_macos_artifacts_and_fails_closed(r2_server, monkeypatch):
     legs, _bytes = _inputs("0.28.0+canary.20200101T000000Z")
-    plan = merge_mac_feeds(legs, "v0.28.0+canary.20200101T000000Z")
+    plan = merge_mac_feeds(legs, "canary.20200101T000000Z-v0.28.0")
     references = mac_feed_references(plan["text"])
-    stale = "releases/tag/v0.27.0+canary.20200101T000000Z/unreferenced.zip"
+    stale = "releases/tag/canary.20200101T000000Z-v0.27.0/unreferenced.zip"
     for key in [plan["key"], *references, stale]:
         r2_server.store[key] = (b"x", '"e"')
     r2_server.store[plan["key"]] = (plan["text"].encode(), '"e"')
@@ -80,7 +83,7 @@ def test_merges_native_legs_and_preserves_release_metadata():
     legs, _bytes = _inputs()
     plan = merge_mac_feeds(legs, "v0.28.0")
     feed = parse_mac_feed(plan["text"])
-    assert len(feed["files"]) == 2
+    assert len(feed["files"]) == len(darwin.ARCHES)
     assert feed["releaseNotes"] == "two lines\nof release notes"
     assert plan["key"] == "releases/darwin/stable/stable-mac.yml"
     assert mac_feed_references(plan["text"]) == [
@@ -91,8 +94,32 @@ def test_merges_native_legs_and_preserves_release_metadata():
     assert r2.cache_control_for(plan["key"]) == "no-store"
     selection = _darwin_feed("canary", True)
     light_legs, _ = _inputs("0.29.0+canary.20260906T000000Z", light=True)
-    light_plan = merge_mac_feeds(light_legs, "v0.29.0+canary.20260906T000000Z", light=True)
+    light_plan = merge_mac_feeds(light_legs, "canary.20260906T000000Z-v0.29.0", light=True)
     assert light_plan["key"] == f"{selection['directory']}/{selection['fileName']}"
+    light_feed = parse_mac_feed(light_plan["text"])
+    assert light_feed["version"] == "0.29.0+canary.20260906T000000Z"
+    assert light_feed["files"][0]["url"] == (
+        "/releases/tag/canary.20260906T000000Z-v0.29.0/"
+        "HermesLight-0.29.0_canary.20260906T000000Z-mac-arm64.zip"
+    )
+    assert "+" not in light_feed["files"][0]["url"]
+
+
+def test_canary_mac_feed_rejects_plus_in_filename_while_reading_legacy_live_feed():
+    tag = "canary.20260906T000000Z-v0.29.0"
+    legs, _ = _inputs("0.29.0+canary.20260906T000000Z")
+    legacy_leg = legs["arm64-canary-mac.yml"].replace("0.29.0_canary.", "0.29.0+canary.")
+    with pytest.raises(ValueError, match="Missing native ZIP"):
+        merge_mac_feeds({"arm64-canary-mac.yml": legacy_leg}, tag)
+    # Already-published live feeds carrying legacy '+' filenames still parse for prune protection.
+    live_legacy_feed = legacy_leg.replace(
+        "HermesBundled-0.29.0+canary.20260906T000000Z-mac-arm64.zip",
+        f"/releases/tag/{tag}/HermesBundled-0.29.0+canary.20260906T000000Z-mac-arm64.zip",
+    )
+    assert mac_feed_references(live_legacy_feed) == [
+        f"releases/tag/{tag}/HermesBundled-0.29.0+canary.20260906T000000Z-mac-arm64.zip",
+        f"releases/tag/{tag}/HermesBundled-0.29.0+canary.20260906T000000Z-mac-arm64.zip.blockmap",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -118,6 +145,15 @@ def test_rejects_broken_legs_instead_of_publishing(kind):
         legs[key] = yaml.safe_dump(feed, sort_keys=False)
     with pytest.raises(Exception):
         merge_mac_feeds(legs, "v0.28.0")
+
+
+def test_an_intel_leg_is_refused_because_no_intel_build_ships():
+    legs, _bytes = _inputs()
+    intel = legs["arm64-stable-mac.yml"].replace("mac-arm64", "mac-x64")
+    with pytest.raises(ValueError, match="ARM64"):
+        merge_mac_feeds({**legs, "x64-stable-mac.yml": intel}, "v0.28.0")
+    with pytest.raises(ValueError, match="ARM64"):
+        merge_mac_feeds({"x64-stable-mac.yml": intel}, "v0.28.0")
 
 
 def test_semver_grammar_rejects_non_release_versions():
@@ -150,12 +186,14 @@ def test_finalize_uses_the_real_signed_transport_and_publishes_last(r2_server):
     feed_key = "releases/darwin/stable/stable-mac.yml"
     assert feed_key in r2_server.store
     published = r2_server.store[feed_key][0].decode("utf-8")
-    assert len(parse_mac_feed(published)["files"]) == 2
+    assert len(parse_mac_feed(published)["files"]) == len(darwin.ARCHES)
     # Order: reads (legs verified) FIRST, then exactly one conditional PUT,
     # then the readback — verify bytes before the pointer write.
     methods = [m for m, _p, _h in r2_server.requests]
     assert methods.count("PUT") == 1
-    assert "PUT" not in methods[:3]
+    # The live-feed read and one verify per artifact all precede the write.
+    assert methods.index("PUT") == 1 + len(bytes_by_key)
+    assert all(method == "GET" for method in methods[:methods.index("PUT")])
     put_headers = next(h for m, _p, h in r2_server.requests if m == "PUT")
     assert put_headers["If-None-Match"] == "*"
     assert put_headers["Cache-Control"] == "no-store"
@@ -228,3 +266,60 @@ def test_finalize_live_feed_faults(tmp_path, r2_server, fault):
             assert parse_mac_feed(r2_server.store[key][0].decode())['version'] == '0.28.0'
         elif fault == 'readback':
             assert [method for method, path, _ in r2_server.requests if path.endswith(key)] == ['GET', 'PUT', 'HEAD', 'GET']
+
+
+def test_mac_feed_carries_bounded_archive_history_without_pinning_old_objects(tmp_path, request):
+    server = request.getfixturevalue("r2_server")
+    key = "releases/darwin/stable/stable-mac.yml"
+    live = merge_mac_feeds(_inputs("1.0.21")[0], "v1.0.21", archive="rc.2-v1.0.21")
+    history = {f"1.0.{i}": f"rc.1-v1.0.{i}" for i in range(20, 0, -1)}
+    previous = {**parse_mac_feed(live["text"]), "previousTags": history}
+    server.store[key] = (yaml.safe_dump(previous, sort_keys=False).encode(), '"live"')
+    legs, content = _inputs("1.0.22")
+    for name, text in legs.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    for name, data in content.items():
+        server.store[name.replace("/v1.0.22/", "/rc.3-v1.0.22/")] = (data, '"e"')
+
+    darwin.finalize("v1.0.22", str(tmp_path), archive="rc.3-v1.0.22")
+    published = server.store[key][0].decode()
+    tags = parse_mac_feed(published)["previousTags"]
+    assert list(tags.items()) == [("1.0.21", "rc.2-v1.0.21"), *list(history.items())[:-1]]
+    assert all("/rc.3-v1.0.22/" in ref for ref in mac_feed_references(published))
+    # A retry of the original plan has no history of its own and must not rewrite the feed.
+    darwin.finalize("v1.0.22", str(tmp_path), archive="rc.3-v1.0.22")
+    assert sum(method == "PUT" for method, _, _ in server.requests) == 1
+
+
+def test_mac_feed_keeps_canary_semver_as_history_key_across_filename_transition(tmp_path, request):
+    server = request.getfixturevalue("r2_server")
+    old_tag = "canary.20261204T064749Z-v0.23.6"
+    old_version = "0.23.6+canary.20261204T064749Z"
+    previous = merge_mac_feeds(_inputs(old_version)[0], old_tag)
+    live = previous["text"].replace("0.23.6_canary.", "0.23.6+canary.")
+    server.store[previous["key"]] = (live.encode(), '"live"')
+
+    tag = "canary.20261210T065530Z-v1.0.0"
+    version = "1.0.0+canary.20261210T065530Z"
+    legs, content = _inputs(version)
+    for name, text in legs.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    for name, data in content.items():
+        server.store[name.replace(f"/v{version}/", f"/{tag}/")] = (data, '"e"')
+    darwin.finalize(tag, str(tmp_path))
+    feed = parse_mac_feed(server.store[previous["key"]][0].decode())
+    assert feed["previousTags"] == {old_version: old_tag}
+    assert feed["version"] == version
+    assert feed["files"][0]["url"] == (
+        f"/releases/tag/{tag}/HermesBundled-1.0.0_canary.20261210T065530Z-mac-arm64.zip"
+    )
+
+
+@pytest.mark.parametrize("history", [
+    ["v1.0.0"], {"1.0.0": "../escape"}, {"1.0.0": "rc.3-v1.0.1"}, {"bad": "vbad"},
+])
+def test_mac_feed_refuses_invalid_archive_history(history):
+    plan = merge_mac_feeds(_inputs()[0], "v0.28.0")
+    feed = {**parse_mac_feed(plan["text"]), "previousTags": history}
+    with pytest.raises(ValueError, match="previousTags"):
+        parse_mac_feed(yaml.safe_dump(feed))

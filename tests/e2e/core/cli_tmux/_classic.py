@@ -26,6 +26,8 @@ outside the container's pid namespace). Run containers under a uid of their own.
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import json
 import os
 import re
@@ -43,6 +45,8 @@ from typing import Callable
 import pytest
 
 from tests.fakes.fake_llm_provider import MODEL_ID, OFFER_VERSION
+from tests.fixtures.child_env import hermes_child_env
+from tests.waiting import wait_until
 
 
 def require_tmux() -> None:
@@ -89,6 +93,104 @@ def home_pids(hermes_home: Path) -> set[int]:
     return found
 
 
+_PR_SET_CHILD_SUBREAPER = 36
+_PR_GET_CHILD_SUBREAPER = 37
+
+
+def _child_states() -> dict[int, str]:
+    me = os.getpid()
+    children: dict[int, str] = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            fields = Path(f"/proc/{entry}/stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
+            if int(fields[1]) == me:
+                children[int(entry)] = fields[0]
+        except (OSError, IndexError, ValueError):
+            continue
+    return children
+
+
+def _reap_pids_now(pids: set[int]) -> None:
+    for pid in list(pids):
+        with contextlib.suppress(OSError):
+            os.waitpid(pid, os.WNOHANG)  # windows-footgun: ok — Linux-only module (/proc)
+
+
+def _reap_pids(pids: set[int], timeout: float = 2.0) -> None:
+    if not pids:
+        return
+    pending = set(pids)
+
+    def _done() -> bool:
+        for pid in list(pending):
+            try:
+                reaped, _ = os.waitpid(pid, os.WNOHANG)  # windows-footgun: ok — Linux-only module (/proc)
+            except OSError:
+                pending.discard(pid)
+                continue
+            if reaped:
+                pending.discard(pid)
+        return not pending
+
+    with contextlib.suppress(AssertionError):
+        wait_until(_done, timeout=timeout, interval=0.02, what="signalled children to be reaped")
+
+
+def _reap_zombie_children(exclude: set[int] | frozenset[int] = frozenset()) -> None:
+    for pid, state in _child_states().items():
+        if state == "Z" and pid not in exclude:
+            with contextlib.suppress(OSError):
+                os.waitpid(pid, os.WNOHANG)  # windows-footgun: ok — Linux-only module (/proc)
+
+
+def _get_subreaper(libc: ctypes.CDLL) -> int:
+    prev = ctypes.c_int(0)
+    if libc.prctl(
+        ctypes.c_int(_PR_GET_CHILD_SUBREAPER),
+        ctypes.byref(prev),
+        ctypes.c_ulong(0),
+        ctypes.c_ulong(0),
+        ctypes.c_ulong(0),
+    ) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_GET_CHILD_SUBREAPER) failed")
+    return prev.value
+
+
+def _set_subreaper(libc: ctypes.CDLL, on: bool) -> None:
+    if libc.prctl(
+        ctypes.c_int(_PR_SET_CHILD_SUBREAPER),
+        ctypes.c_ulong(int(on)),
+        ctypes.c_ulong(0),
+        ctypes.c_ulong(0),
+        ctypes.c_ulong(0),
+    ) != 0:
+        raise OSError(ctypes.get_errno(), f"prctl(PR_SET_CHILD_SUBREAPER, {int(on)}) failed")
+
+
+@contextlib.contextmanager
+def adopt_tmux_orphans():
+    """Keep daemonized tmux servers and detached gateway children in this process subtree on Linux."""
+    if not sys.platform.startswith("linux"):
+        yield
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    prev = _get_subreaper(libc)
+    preexisting = set(_child_states())
+    changed = not prev
+    if changed:
+        _set_subreaper(libc, True)
+    try:
+        yield
+    finally:
+        try:
+            if changed:
+                _set_subreaper(libc, False)
+        finally:
+            _reap_zombie_children(exclude=preexisting)
+
+
 def kill_home_processes(hermes_home: Path, stop: Callable[[], object] | None = None) -> None:
     """Graceful stop, then SIGTERM/SIGKILL whatever still runs against *hermes_home*.
 
@@ -99,15 +201,19 @@ def kill_home_processes(hermes_home: Path, stop: Callable[[], object] | None = N
         if stop is not None:
             stop()
     finally:
+        signalled: set[int] = set()
         for sig, grace in ((signal.SIGTERM, 8.0), (signal.SIGKILL, 2.0)):
             for pid in home_pids(hermes_home):
+                signalled.add(pid)
                 try:
                     os.kill(pid, sig)
                 except OSError:
                     pass
             end = time.monotonic() + grace
             while home_pids(hermes_home) and time.monotonic() < end:
+                _reap_pids_now(signalled)
                 time.sleep(0.2)
+        _reap_pids(signalled)
 
 BASE_CONFIG = f"""model:
   provider: custom
@@ -144,6 +250,13 @@ class ClassicHome:
     extra_env: dict[str, str] = field(default_factory=dict)
     # (pid, argv) of every hermes process the harness started: tmux pane CLIs and piped runs.
     spawned: list[tuple[int, str]] = field(default_factory=list)
+    _orphan_scope: contextlib.ExitStack | None = field(default=None, init=False, repr=False)
+
+    def adopt_orphans(self) -> None:
+        if self._orphan_scope is None:
+            stack = contextlib.ExitStack()
+            stack.enter_context(adopt_tmux_orphans())
+            self._orphan_scope = stack
 
     @property
     def home(self) -> Path:
@@ -172,7 +285,7 @@ class ClassicHome:
     def env(self) -> dict[str, str]:
         """Allowlisted child env: no inherited HERMES_*, provider keys, display or TMUX variables."""
         keep = ("PATH", "LANG", "USER", "LOGNAME", "SHELL", "TMPDIR")
-        env = {k: os.environ[k] for k in keep if k in os.environ}
+        env = hermes_child_env(keep)
         env.update({
             "LC_ALL": "C.UTF-8", "LANG": "C.UTF-8", "TERM": "xterm-256color", "TZ": "UTC",
             "HOME": str(self.home), "HERMES_HOME": str(self.hermes_home), "PYTHONPATH": str(REPO_ROOT),
@@ -187,6 +300,8 @@ class ClassicHome:
 
     def run(self, *args: str, timeout: float = 180.0) -> subprocess.CompletedProcess:
         """A non-TTY run (stdout piped): ``chat -q`` one-shots, ``gateway stop``."""
+        if args[:2] != ("gateway", "stop"):
+            self.adopt_orphans()
         argv = self.argv(*args)
         with subprocess.Popen(argv, cwd=self.work, env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               stdin=subprocess.DEVNULL, text=True) as proc:
@@ -218,7 +333,12 @@ class ClassicHome:
     def reap(self) -> None:
         """Operator stop for the profile's gateway, then SIGTERM/SIGKILL whatever this home still runs
         (even when the stop times out)."""
-        kill_home_processes(self.hermes_home, lambda: self.run("gateway", "stop", timeout=60))
+        try:
+            kill_home_processes(self.hermes_home, lambda: self.run("gateway", "stop", "--yes", timeout=60))
+        finally:
+            if self._orphan_scope is not None:
+                scope, self._orphan_scope = self._orphan_scope, None
+                scope.close()
 
 
 class Pane:
@@ -236,6 +356,7 @@ class Pane:
                               errors="replace", timeout=30, check=False, env=env).stdout
 
     def launch(self, *args: str) -> None:
+        self.ch.adopt_orphans()
         self.tmux("kill-server")
         env = self.ch.env()
         envs = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())

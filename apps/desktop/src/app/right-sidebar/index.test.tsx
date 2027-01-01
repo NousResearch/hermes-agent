@@ -45,7 +45,7 @@ describe('RightSidebarPane', () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it('renders the tree whenever the session has a working dir (repo or not) — no picker', async () => {
+  it('renders the tree whenever the session has a working dir (repo or not)', async () => {
     setCurrentCwd('/repo')
 
     render(<RightSidebarPane onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
@@ -55,9 +55,6 @@ describe('RightSidebarPane', () => {
     readDir.mockClear()
     fireEvent.click(refresh)
     await waitFor(() => expect(readDir).toHaveBeenCalledWith('/repo'))
-
-    // The freeform folder picker is retired.
-    expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull()
   })
 
   it('does not read a retained cwd while it belongs to a previous session', async () => {

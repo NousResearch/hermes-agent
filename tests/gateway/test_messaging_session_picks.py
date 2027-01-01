@@ -9,6 +9,10 @@ the compression segment. Real GatewayRunner, SessionAuthority and SQLite store.
 import pytest
 
 from gateway.run import GatewayRunner
+from persistence.conversation.lineage import CompressionChild
+from persistence.conversation.messages import NewMessage
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_seed import seed_messages
 
 
 @pytest.fixture(autouse=True)
@@ -28,15 +32,16 @@ async def _compressed_chat(tmp_path):
     source = SessionSource(platform=Platform.TELEGRAM, chat_id='4242', user_id='u-4242', chat_type='dm')
     root = authority.register(source).session_id
     route = runner.session_store._generate_session_key(source)
-    db = authority.db
-    db.append_message(root, 'user', 'first')
-    db.publish_compression_child(parent_session_id=root, child_session_id='seg-1', source='telegram',
-                                 messages=[{'role': 'user', 'content': 'summary'}], require_compression_lease=False)
+    db = authority.persistence
+    seed_messages(db, root, {'role': 'user', 'content': 'first'})
+    db.lineage.publish_compression_child(root, CompressionChild(session_id='seg-1', source='telegram'),
+                                         [NewMessage.from_live({'role': 'user', 'content': 'summary'})],
+                                         require_compression_lease=False)
     assert runner.session_store.advance_compression_session(route, root, 'seg-1') is not None
-    db.record_gateway_session_peer('seg-1', source='telegram', user_id=source.user_id, session_key=route,
+    db.routing.record_session_peer('seg-1', source='telegram', user_id=source.user_id, session_key=route,
                                    chat_id=source.chat_id, chat_type='dm', origin_json=json.dumps(source.to_dict()))
     # The segment's own fences moved on (its turns ran there); the viewer holds the mount's.
-    db._execute_write(lambda conn: conn.execute(
+    raw_holder(db)._execute_write(lambda conn: conn.execute(
         "UPDATE sessions SET runtime_revision=7, runtime_generation=3 WHERE id='seg-1'"))
     viewer = AuthorityConnection(authority, object(), {
         'provider': 'local', 'user_id': 'viewer', 'profile_id': 'default', 'instance_id': 'owner',
@@ -53,12 +58,48 @@ def _mutate(sid, fences, operation, payload, request_id):
 
 
 @pytest.mark.asyncio
+async def test_a_messaging_chat_opens_with_its_model_and_effort(tmp_path, monkeypatch):
+    """Desktop paints the composer's model and effort pills from the resume reply's ``info``; a messaging
+    chat builds no agent on open, so no later ``session.info`` fills them in (the pills stayed dots)."""
+    import gateway.run as gateway_run
+    monkeypatch.setattr(gateway_run, '_hermes_home', tmp_path)
+    (tmp_path / 'config.yaml').write_text(
+        'model:\n  default: cfg-model\n  provider: custom\n  base_url: http://127.0.0.1:9/v1\n'
+        'agent:\n  reasoning_effort: high\n', encoding='utf-8')
+    runner, _source, _route, viewer, _root, resumed = await _compressed_chat(tmp_path)
+    try:
+        info = resumed['info']
+        assert (info.get('model'), info.get('reasoning_effort')) == ('cfg-model', 'high'), info
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_channel_codex_does_not_inherit_global_openai_endpoint(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    runner, _, _, viewer, root, fences = await _compressed_chat(tmp_path)
+    try:
+        monkeypatch.setattr('gateway.run._load_gateway_config', lambda: {'model': {
+            'default': 'gpt-6.3-astra', 'provider': 'openai-api', 'base_url': 'https://api.openai.com/v1'}})
+        monkeypatch.setattr(runner, '_channel_override_for', lambda source: SimpleNamespace(
+            model=None, provider='openai-codex'))
+        picked = await viewer.dispatch(_mutate(root, fences, 'reasoning', {'effort': 'persistent'}, 'channel'))
+        assert picked.get('result', {}).get('effort') == 'persistent', picked
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_a_reasoning_pick_on_a_compressed_messaging_chat_is_the_chats_next_turn_level(tmp_path):
     runner, source, route, viewer, root, fences = await _compressed_chat(tmp_path)
     try:
         before = await viewer.dispatch({'id': 2, 'method': 'session.info', 'params': {'session_id': root}})
         assert isinstance(before.get('result', {}).get('reasoning_effort'), str), before  # the pill resolves
 
+        refused = await viewer.dispatch(_mutate('seg-1', fences, 'reasoning', {'effort': 'persistent'}, 'bad-effort'))
+        assert refused.get('error', {}).get('data', {}).get('reason') == 'invalid_params', refused
         picked = await viewer.dispatch(_mutate('seg-1', fences, 'reasoning', {'effort': 'high'}, 'pick-high'))
 
         assert picked.get('result', {}).get('effort') == 'high', picked
@@ -79,6 +120,10 @@ async def test_a_model_pick_on_a_messaging_chat_is_the_chats_next_turn_model(tmp
     monkeypatch.setattr(model_selection_guards, 'selection_warnings', lambda *a, **k: [])
     runner, source, route, viewer, root, fences = await _compressed_chat(tmp_path)
     try:
+        refused = await viewer.dispatch(_mutate(root, fences, 'model',
+                                                {'model': 'picked', 'reasoning': 'persistent'}, 'bad-combined'))
+        assert refused.get('error', {}).get('data', {}).get('reason') == 'invalid_params', refused
+        assert not runner.session_store.get_model_override(route)
         picked = await viewer.dispatch(_mutate(root, fences, 'model', {'model': 'picked', 'reasoning': 'low'}, 'pick'))
 
         assert picked.get('result', {}).get('model') == 'picked', picked
@@ -88,6 +133,26 @@ async def test_a_model_pick_on_a_messaging_chat_is_the_chats_next_turn_model(tmp
         assert level and level.get('effort') == 'low', level
         info = await viewer.dispatch({'id': 3, 'method': 'session.info', 'params': {'session_id': root}})
         assert (info['result']['model'], info['result']['reasoning_effort']) == ('picked', 'low'), info
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_messaging_pick_keeps_the_resolved_provider_on_failure(tmp_path, monkeypatch):
+    import json
+    from hermes_cli import model_switch
+    runner, _, route, viewer, root, fences = await _compressed_chat(tmp_path)
+    try:
+        slug = 'google-ai-ultra'
+        (tmp_path / 'auth.json').write_text(json.dumps({'credential_pool': {slug: [
+            {'id': 'a', 'auth_type': 'oauth', 'last_status': 'dead', 'label': 'not an email'}]}}))
+        monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+            success=False, target_provider=slug, provider_label='Google AI Ultra', error_message='No login'))
+        reply = await viewer.dispatch(_mutate(root, fences, 'model', {'model': 'alias'}, 'pick'))
+        assert reply['error']['data'] == {'reason': 'provider_reauth_required', 'field': slug,
+                                         'detail': 'Your session expired. Reconnect to resume.'}
+        assert not runner.session_store.get_model_override(route)
     finally:
         await viewer.close()
         runner.session_store.close_all_db_handles()

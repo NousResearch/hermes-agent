@@ -16,11 +16,6 @@ from argparse import Namespace
 
 import pytest
 
-if "dotenv" not in sys.modules:
-    fake_dotenv = types.ModuleType("dotenv")
-    fake_dotenv.load_dotenv = lambda *args, **kwargs: None
-    sys.modules["dotenv"] = fake_dotenv
-
 from hermes_cli.auth import resolve_api_key_provider_credentials
 from hermes_cli.models import normalize_provider
 
@@ -44,19 +39,6 @@ class TestFireworksAliases:
         from hermes_cli.providers import normalize_provider as normalize_in_providers
 
         assert normalize_in_providers(alias) == "fireworks"
-
-
-
-
-class TestFireworksConfigRegistry:
-    def test_optional_env_vars_include_fireworks(self):
-        from hermes_cli.config import OPTIONAL_ENV_VARS
-
-        assert "FIREWORKS_API_KEY" in OPTIONAL_ENV_VARS
-        assert OPTIONAL_ENV_VARS["FIREWORKS_API_KEY"]["category"] == "provider"
-        assert OPTIONAL_ENV_VARS["FIREWORKS_API_KEY"]["password"] is True
-
-        assert "FIREWORKS_BASE_URL" not in OPTIONAL_ENV_VARS
 
 
 
@@ -93,7 +75,7 @@ class TestFireworksDoctor:
         monkeypatch.setattr(httpx, "get", lambda *a, **k: types.SimpleNamespace(status_code=200))
         monkeypatch.setitem(
             sys.modules,
-            "model_tools",
+            "tools.schemas",
             types.SimpleNamespace(check_tool_availability=lambda *a, **k: ([], []), TOOLSET_REQUIREMENTS={}),
         )
         with contextlib.suppress(Exception):

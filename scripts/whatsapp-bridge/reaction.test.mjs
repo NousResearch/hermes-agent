@@ -4,12 +4,13 @@ import test from 'node:test';
 import { extractBridgeEvent } from './bridge_helpers.js';
 import { createOutboundIdTracker, isOwnSendEcho } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
-import { REACTION_SEND_TIMEOUT_MS, buildReactionPayload, registerReactionRoute } from './reaction.js';
+import { REACTION_CEILING_MS, REACTION_SEND_TIMEOUT_MS, buildReactionPayload, registerReactionRoute } from './reaction.js';
 
 function responseRecorder() {
   return {
     statusCode: 200,
     payload: null,
+    on() {},
     status(code) {
       this.statusCode = code;
       return this;
@@ -18,6 +19,24 @@ function responseRecorder() {
       this.payload = payload;
       return this;
     },
+  };
+}
+
+// Registers the route on a fake app and returns a function that posts to it.
+function reactRoute(overrides = {}) {
+  let handler;
+  registerReactionRoute({ post(path, fn) { assert.equal(path, '/react'); handler = fn; } }, {
+    getSocket: () => ({}),
+    getConnectionState: () => 'connected',
+    sendWithTimeout: async () => {},
+    trackReactionId: () => {},
+    newMessageId: () => 'reaction-id-1',
+    ...overrides,
+  });
+  return async (body) => {
+    const res = responseRecorder();
+    await handler({ body }, res);
+    return res;
   };
 }
 
@@ -104,149 +123,49 @@ test('fromMe survives bridge event extraction into the reaction key', async () =
   assert.equal(payload.react.key.fromMe, true);
 });
 
-test('registered /react route sends through the injected serialized send path', async () => {
-  let routePath;
-  let routeHandler;
-  const app = {
-    post(path, handler) {
-      routePath = path;
-      routeHandler = handler;
-    },
-  };
-  const sendCalls = [];
-  registerReactionRoute(app, {
-    getSocket: () => ({}),
-    getConnectionState: () => 'connected',
-    sendWithTimeout: async (...args) => {
-      sendCalls.push(args);
-    },
-    trackSentMessageId: () => {},
-    newMessageId: () => 'reaction-id-1',
-  });
+test('/react sends through the injected queue with its short deadline and its ceiling', async () => {
+  const calls = [];
+  const post = reactRoute({ sendWithTimeout: async (...args) => { calls.push(args); } });
 
-  assert.equal(routePath, '/react');
-  const res = responseRecorder();
-  await routeHandler({
-    body: {
-      chatId: '123@g.us',
-      messageId: 'msg-4',
-      emoji: '✅',
-      senderId: '456@s.whatsapp.net',
-      fromMe: true,
-    },
-  }, res);
+  const res = await post({
+    chatId: '123@g.us', messageId: 'msg-4', emoji: '✅', senderId: '456@s.whatsapp.net', fromMe: true,
+  });
 
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.payload, { success: true });
-  assert.equal(sendCalls.length, 1);
-  assert.equal(sendCalls[0][0], '123@g.us');
-  assert.equal(sendCalls[0][1].react.key.fromMe, true);
-  assert.equal(sendCalls[0][1].react.key.participant, '456@s.whatsapp.net');
+  const [[chatId, payload, options, { signal, ...limits }]] = calls;
+  assert.equal(chatId, '123@g.us');
+  assert.deepEqual(payload.react.key, {
+    remoteJid: '123@g.us', id: 'msg-4', fromMe: true, participant: '456@s.whatsapp.net',
+  });
+  assert.deepEqual(options, { messageId: 'reaction-id-1' });
+  assert.deepEqual(limits, { timeoutMs: REACTION_SEND_TIMEOUT_MS, ceilingMs: REACTION_CEILING_MS });
+  assert.ok(signal instanceof AbortSignal);
+  // The adapter waits 5 s for the reaction and 30 s for the reply queued behind it.
+  assert.ok(REACTION_SEND_TIMEOUT_MS < 5000);
+  assert.ok(REACTION_CEILING_MS < 30000);
 });
 
-test('registered /react route accepts empty emoji to remove a reaction', async () => {
-  let routeHandler;
-  const app = {
-    post(_path, handler) {
-      routeHandler = handler;
-    },
-  };
-  const sendCalls = [];
-  registerReactionRoute(app, {
-    getSocket: () => ({}),
-    getConnectionState: () => 'connected',
-    sendWithTimeout: async (...args) => {
-      sendCalls.push(args);
-    },
-    trackSentMessageId: () => {},
-    newMessageId: () => 'reaction-id-1',
-  });
+test('/react accepts an empty emoji, which removes a reaction', async () => {
+  const calls = [];
+  const post = reactRoute({ sendWithTimeout: async (...args) => { calls.push(args); } });
 
-  const res = responseRecorder();
-  await routeHandler({
-    body: {
-      chatId: '123@s.whatsapp.net',
-      messageId: 'msg-6',
-      emoji: '',
-      fromMe: false,
-    },
-  }, res);
+  const res = await post({ chatId: '123@s.whatsapp.net', messageId: 'msg-6', emoji: '', fromMe: false });
 
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.payload, { success: true });
-  assert.equal(sendCalls.length, 1);
-  assert.equal(sendCalls[0][1].react.text, '');
+  assert.equal(calls[0][1].react.text, '');
 });
 
-test('registerReactionRoute refuses to register without the sent-id tracker', () => {
-  assert.throws(() => registerReactionRoute({ post() {} }, {
-    getSocket: () => ({}),
-    getConnectionState: () => 'connected',
-    sendWithTimeout: async () => ({}),
-  }), TypeError);
-});
-
-test('registerReactionRoute refuses to register without a message id factory', () => {
-  assert.throws(() => registerReactionRoute({ post() {} }, {
-    getSocket: () => ({}),
-    getConnectionState: () => 'connected',
-    sendWithTimeout: async () => ({}),
-    trackSentMessageId: () => {},
-  }), TypeError);
-});
-
-test('a reaction that misses its deadline still has its echo recognized', async () => {
-  let routeHandler;
-  const app = { post(_path, handler) { routeHandler = handler; } };
-  const recentlySent = createOutboundIdTracker(16);
-  const sendCalls = [];
-  registerReactionRoute(app, {
-    getSocket: () => ({}),
-    getConnectionState: () => 'connected',
+test('the echo of our own reaction is dropped at intake, also when it landed after the deadline', async () => {
+  const reactions = createOutboundIdTracker(16);
+  const post = reactRoute({
     // The caller gives up at the short deadline while Baileys may still deliver.
-    sendWithTimeout: async (...args) => {
-      sendCalls.push(args);
-      throw new Error('sendMessage timed out after 4s');
-    },
-    trackSentMessageId: (sent) => recentlySent.remember(sent?.key?.id),
-    newMessageId: () => 'late-reaction-1',
-  });
-
-  const res = responseRecorder();
-  await routeHandler({ body: { chatId: '123@s.whatsapp.net', messageId: 'msg-10', emoji: '👀', fromMe: true } }, res);
-
-  assert.equal(res.statusCode, 500);
-  // Baileys sends under the id we chose, and that id was remembered before the send.
-  assert.deepEqual(sendCalls[0][2], { messageId: 'late-reaction-1' });
-  assert.equal(recentlySent.has('late-reaction-1'), true);
-});
-
-test('a sent reaction is recorded so its fromMe echo is dropped at intake', async () => {
-  let routeHandler;
-  const app = {
-    post(_path, handler) {
-      routeHandler = handler;
-    },
-  };
-  const recentlySent = createOutboundIdTracker(16);
-  registerReactionRoute(app, {
-    getSocket: () => ({}),
-    getConnectionState: () => 'connected',
-    // Baileys resolves sendMessage with the WAMessage it sent; its key id is the
-    // id the echo upsert carries.
-    sendWithTimeout: async (chatId, payload) => ({
-      key: { id: 'reaction-echo-1', remoteJid: chatId, fromMe: true },
-      message: { reactionMessage: payload.react },
-    }),
-    trackSentMessageId: (sent) => recentlySent.remember(sent?.key?.id),
+    sendWithTimeout: async () => { throw new Error('sendMessage timed out after 4s'); },
+    trackReactionId: (id) => reactions.remember(id),
     newMessageId: () => 'reaction-echo-1',
   });
-
-  const res = responseRecorder();
-  await routeHandler({
-    body: { chatId: '123@s.whatsapp.net', messageId: 'msg-8', emoji: '👀', fromMe: true },
-  }, res);
-  assert.equal(res.statusCode, 200);
+  const res = await post({ chatId: '123@s.whatsapp.net', messageId: 'msg-8', emoji: '👀', fromMe: true });
+  assert.equal(res.statusCode, 500);
 
   const echo = await extractBridgeEvent({
     msg: {
@@ -269,45 +188,15 @@ test('a sent reaction is recorded so its fromMe echo is dropped at intake', asyn
     messageId: echo.messageId,
     body: echo.body,
     replyPrefix: '☤ *Hermes Agent*\n────────────\n',
-    recentlySent,
+    recentlySent: reactions,
   }), true);
   // Bot mode with WHATSAPP_FORWARD_OWNER_MESSAGES: the owner gate drops it as an echo.
   assert.deepEqual(classifyOwnerMessageGate({
     fromMe: true,
     fromOwnerEnabled: true,
-    recentlySent,
+    recentlySent: reactions,
     allowlistMatches: () => true,
     messageId: echo.messageId,
     chatId: echo.chatId,
   }), { action: 'drop_echo' });
-});
-
-test('the /react route sends with a short deadline that is dropped once expired', async () => {
-  let routeHandler;
-  const app = {
-    post(_path, handler) {
-      routeHandler = handler;
-    },
-  };
-  const sendCalls = [];
-  registerReactionRoute(app, {
-    getSocket: () => ({}),
-    getConnectionState: () => 'connected',
-    sendWithTimeout: async (...args) => {
-      sendCalls.push(args);
-    },
-    trackSentMessageId: () => {},
-    newMessageId: () => 'reaction-id-1',
-  });
-
-  await routeHandler({
-    body: { chatId: '123@s.whatsapp.net', messageId: 'msg-9', emoji: '👀' },
-  }, responseRecorder());
-
-  // A stalled reaction may hold the shared send queue for this long at most,
-  // not for the 60 s default that real replies use.
-  assert.equal(sendCalls.length, 1);
-  assert.equal(sendCalls[0][3], REACTION_SEND_TIMEOUT_MS);
-  assert.ok(REACTION_SEND_TIMEOUT_MS < 5000);
-  assert.deepEqual(sendCalls[0][4], { skipIfExpired: true });
 });

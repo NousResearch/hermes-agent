@@ -565,6 +565,7 @@ export function useComposerDraft({
           if (held) {
             landLate(() => paintDraft(text))
           } else {
+            noteInsertedWords(draftScopeRef.current, text)
             paintDraft(text)
           }
 

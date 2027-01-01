@@ -17,7 +17,8 @@ const noteLanded = (scope: null | string, text: string, take: object) => {
 export const forgetLandedWords = (scope: null | string) => void landed.delete(draftKey(scope))
 
 /** Words another part of the app (a plugin, a card) put in the draft. */
-export const noteInsertedWords = (scope: null | string, text: string) => noteLanded(scope, text, {})
+export const noteInsertedWords = (scope: null | string, text: string) =>
+  text.trim() ? noteLanded(scope, text, {}) : undefined
 
 /** Whether `text` is, holds or is cut from words that were dictated into this draft or put there by
  *  another part of the app, so the person did not type it. */

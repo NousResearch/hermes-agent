@@ -6,9 +6,11 @@ import { translateNow } from '@/i18n'
 import restartPhrases from '@/lib/restart-phrases.json'
 import { agentPluginRestartTarget } from '@/store/agent-plugin-restart'
 import { isFreshDraftScope } from '@/store/composer'
+import { hasRegistryTopology } from '@/store/connection-registry-state'
 import { $activeConnectionId, $connectionsRegistry } from '@/store/connections'
 import { notify } from '@/store/notifications'
 import { $newChatProfile, resolveNewChatOwnerRoute } from '@/store/profile'
+import { primaryConnectionId } from '@/store/session-copy'
 import { ambientGatewayOwnsEverySession, sessionOwnerIsKnown } from '@/store/session-owner-resolution'
 import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
@@ -21,6 +23,13 @@ export const isRestartRequest = (text: string): boolean => PATTERNS.some(pattern
 
 const unknownMachine = () =>
   translateNow('promptNotices.desktopCommands.restartUnknownMachine', translateNow('commandCenter.restartGateway'))
+
+/** An agent name without a machine: a new chat's pin is one of this computer, a stored chat's is one of the
+ *  primary connection. Neither says anything about another machine the window shows. */
+const nameIsHere = (pinned: boolean, shown?: null | string): boolean =>
+  pinned
+    ? (shown || LOCAL_CONNECTION_ID) === LOCAL_CONNECTION_ID
+    : !hasRegistryTopology() || primaryConnectionId() === (shown || undefined)
 
 interface RestartingChat {
   sessionId?: null | string
@@ -57,9 +66,9 @@ async function restartScope({
   }
 
   const window = agentPluginRestartTarget()
-  const here = window.connection || $activeConnectionId.get() || LOCAL_CONNECTION_ID
+  const shown = window.connection || $activeConnectionId.get()
 
-  if (isSessionOwnerRoute(owner) && owner.connectionId !== here) {
+  if (isSessionOwnerRoute(owner) && owner.connectionId !== (shown || LOCAL_CONNECTION_ID)) {
     const machine = $connectionsRegistry.get()?.connections.find(entry => entry.id === owner.connectionId)?.label
 
     return {
@@ -67,8 +76,7 @@ async function restartScope({
     }
   }
 
-  // A pin without a machine is an agent of this computer, never of the machine the window shows.
-  if (typeof pinned === 'string' && here !== LOCAL_CONNECTION_ID) {
+  if (typeof owner === 'string' && !nameIsHere(Boolean(pinned), shown)) {
     return { refused: unknownMachine() }
   }
 

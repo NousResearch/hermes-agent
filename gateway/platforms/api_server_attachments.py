@@ -476,7 +476,7 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
         max_bytes = get_inbound_media_max_bytes()
     ref, raw = await _resolve_attachment(ref, files_store, fetch_url, max_bytes)
     digest = hashlib.sha256(raw).hexdigest()
-    cached = seen.get(digest) if seen is not None else None
+    entry = seen.get(digest) if seen is not None else None
     ext = ref.filename.rsplit(".", 1)[-1] if ref.filename and "." in ref.filename else ""
     kind, mime = classify_attachment(ext, ref.mime, raw[:512], kind_hint=ref.kind_hint)
     filename = ref.filename or f"attachment{_MIME_TO_EXT.get(mime, '')}"
@@ -488,7 +488,14 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
         cache_filename = f"{filename.rsplit('.', 1)[0]}{cache_ext}"
     elif cache_ext:
         cache_filename = f"{filename}{cache_ext}"
-    if cached is not None:
+    if entry is not None:
+        cached, image_mime = entry
+        # A new label cannot promote rejected or unvalidated bytes to an image.
+        if kind == "image":
+            if image_mime is None:
+                kind = "document"
+            else:
+                mime = image_mime
         if isinstance(cached, CachedMedia):
             cached = replace(cached, display_name=filename, kind=kind, media_type=mime)
         elif is_dataclass(cached) and hasattr(cached, "display_name"):
@@ -506,7 +513,7 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
             if not cached:
                 raise ValueError("invalid_content_part:Attachment could not be cached.")
         if seen is not None:
-            seen[digest] = cached
+            seen[digest] = (cached, mime if kind == "image" else None)
     if isinstance(cached, str):
         path, cached_obj = cached, None
     else:

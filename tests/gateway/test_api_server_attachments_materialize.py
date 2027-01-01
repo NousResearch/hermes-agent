@@ -1,7 +1,6 @@
 """Materialization behaviour for api_server attachments.
 
-All I/O is injected: fake ``cache_fn``/``fetch_url``/file stores and a fake
-``aiohttp`` for the default URL fetcher. No network, no real cache.
+Network I/O is injected. Real cache tests use the isolated HERMES_HOME.
 """
 import base64
 import socket
@@ -162,8 +161,23 @@ async def test_dedup_shared_seen_calls_cache_once():
         {"type": "text", "text": "[document 'second.bin' saved at: /cache/x]"},
         {"type": "text", "text": "[Content of second.txt]: same bytes"},
         {"type": "text", "text": "[audio 'sound.wav' saved at: /cache/x]"},
-        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_b64(b'same bytes')}"}},
+        {"type": "text", "text": "[document 'image.png' saved at: /cache/x]"},
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_name", ["broken.png", "original.bin"])
+async def test_dedup_real_cache_invalid_png_stays_document(first_name):
+    seen = {}
+    data = _b64(b"not a PNG")
+    first = await materialize_attachment(
+        AttachmentRef(kind_hint=None, source="base64", data=data, filename=first_name), seen=seen)
+    second = await materialize_attachment(
+        AttachmentRef(kind_hint=None, source="base64", data=data, filename="broken.png"), seen=seen)
+
+    assert (first.kind, first.data_url) == ("document", None)
+    assert (second.kind, second.data_url) == ("document", None)
+    assert first.path == second.path
 
 
 @pytest.mark.asyncio

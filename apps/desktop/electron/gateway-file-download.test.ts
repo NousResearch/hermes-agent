@@ -280,6 +280,7 @@ test('filenameFromContentDisposition prefers filename* and reduces to a basename
     filenameFromContentDisposition("attachment; filename*=UTF-8''report%20with%20spaces.pdf"),
     'report with spaces.pdf'
   )
+  assert.equal(filenameFromContentDisposition("attachment; filename*=UTF-8'en'%C3%A9tat.pdf"), 'état.pdf')
   assert.equal(filenameFromContentDisposition('attachment; filename="report.md"'), 'report.md')
   // A traversal attempt in the header cannot escape the chosen directory.
   assert.equal(filenameFromContentDisposition('attachment; filename="../../etc/passwd"'), 'passwd')
@@ -305,6 +306,41 @@ test('gatewayFileRequestPaths keeps streaming and fallback requests on the same 
   })
 })
 
+test('an explicit backup download route replaces the workspace route and has no data-URL twin', () => {
+  const archive = '/home/u/.hermes/backups/hermes backup.zip'
+  const downloadPath = `/api/ops/backup/download?archive=${encodeURIComponent(archive)}`
+
+  const paths = gatewayFileRequestPaths(
+    archive,
+    requestPath => pathForRegistryBackendRequest(requestPath, 'research', { sharedRemote: true }),
+    undefined,
+    downloadPath
+  )
+
+  const download = new URL(paths.download, 'http://hermes.local')
+  assert.equal(paths.dataUrl, undefined)
+  assert.equal(download.pathname, '/api/ops/backup/download')
+  assert.deepEqual(
+    [...download.searchParams],
+    [
+      ['archive', archive],
+      ['profile', 'research']
+    ]
+  )
+
+  for (const rejected of [
+    '/api/fs/download?path=%2Fetc%2Fpasswd',
+    '/api/ops/backup/download',
+    '/api/ops/backup/download?archive=a.zip&path=%2Fetc%2Fpasswd',
+    'https://evil.example/api/ops/backup/download?archive=a.zip'
+  ]) {
+    assert.throws(
+      () => gatewayFileRequestPaths(archive, requestPath => requestPath, undefined, rejected),
+      /Unsupported/
+    )
+  }
+})
+
 test('isNotFoundError matches only HTTP 404', () => {
   const notFound: any = new Error('404: missing')
 
@@ -318,7 +354,6 @@ test('isNotFoundError matches only HTTP 404', () => {
   assert.equal(isNotFoundError(new Error('plain')), false)
   assert.equal(isNotFoundError(null), false)
 })
-
 
 test('resolveGatewayFileBackend pins registered files to their owning connection', async () => {
   const calls: string[] = []
@@ -430,4 +465,3 @@ test('saveDialogFilters reads the basename, not a directory component', () => {
     extensions: ['pptx']
   })
 })
-

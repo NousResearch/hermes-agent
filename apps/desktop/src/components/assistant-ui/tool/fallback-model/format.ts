@@ -1,3 +1,5 @@
+import { clipUnits } from '@hermes/shared/text-clip'
+
 import { extractToolErrorMessage } from '@/lib/tool-result-summary'
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -22,7 +24,7 @@ export function browserExecStepLabel(code: string, maxChars = 80): null | string
     return null
   }
 
-  return label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label
+  return label.length > maxChars ? `${clipUnits(label, maxChars - 1)}…` : label
 }
 
 export function compactPreview(value: unknown, max = 72): string {
@@ -48,7 +50,7 @@ export function compactPreview(value: unknown, max = 72): string {
 
   const line = (raw as string).replace(/\s+/g, ' ').trim()
 
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+  return line.length > max ? `${clipUnits(line, max - 1)}…` : line
 }
 
 export function contextValue(value: unknown): string {
@@ -78,7 +80,7 @@ export function clampForDisplay(value: string, max = MAX_TOOL_RENDER_CHARS): str
 
   const omitted = value.length - max
 
-  return `${value.slice(0, max)}\n\n… ${omitted.toLocaleString()} more characters truncated — use Copy for the full output.`
+  return `${clipUnits(value, max)}\n\n… ${omitted.toLocaleString()} more characters truncated — use Copy for the full output.`
 }
 
 export function prettyJson(value: unknown): string {
@@ -105,16 +107,106 @@ export function parseMaybeObject(value: unknown): Record<string, unknown> {
   }
 }
 
+/** Tools whose refused calls are the agent's own retry loop (a skill write
+ *  refused by the size cap or a stale old_string), not something the user must
+ *  act on — except a batch whose rollback failed, which left partial changes.
+ *  Mirrors agent/display.py::is_neutral_failure. */
+const NEUTRAL_FAILURE_TOOLS: ReadonlySet<string> = new Set(['skill_manage'])
+
+export function isNeutralFailure(toolName: string | undefined, result: unknown): boolean {
+  if (!NEUTRAL_FAILURE_TOOLS.has(toolName ?? '')) {
+    return false
+  }
+
+  // Only the error text: a refused patch also returns a file_preview of the
+  // skill, whose own prose may mention the marker.
+  const error = parseMaybeObject(result).error ?? (typeof result === 'string' ? result : '')
+
+  return !String(error).includes('ROLLBACK FAILED')
+}
+
+/** A job the user left out on a batched schedule card (`declined: true`), alone or as every failing
+ *  call of a tool_call batch: an answer, not a failure. */
+export function isLeftOut(result: unknown): boolean {
+  const record = parseMaybeObject(result)
+
+  if (record.declined === true) {
+    return true
+  }
+
+  const failed = (Array.isArray(record.results) ? record.results : [])
+    .map(parseMaybeObject)
+    .filter(inner => inner.success === false || Boolean(inner.error))
+
+  return failed.length > 0 && failed.every(inner => inner.declined === true)
+}
+
+/** Tools whose refused call reads "Blocked" instead of "Ran" (the only rows
+ *  and summary clause that carry that verb). Elsewhere a refusal stays an
+ *  ordinary failure: a browser URL-policy "Blocked: …" is still a failed call. */
+const REFUSABLE_COMMAND_TOOLS: ReadonlySet<string> = new Set(['execute_code', 'terminal'])
+
+/** A command's result fields. From the second identical failure on, the agent
+ *  appends advice in a paragraph after the JSON line
+ *  (agent/tool_guardrails.py::append_tool_result_note). */
+function refusedCommandResult(result: unknown): Record<string, unknown> {
+  const whole = parseMaybeObject(result)
+
+  return typeof result === 'string' && !Object.keys(whole).length ? parseMaybeObject(result.split('\n', 1)[0]) : whole
+}
+
+/** A command an approval gate or command guard refused, so it never ran: a
+ *  denied, timed-out or undeliverable approval, a hardline/deny-rule block, a
+ *  supervised gateway's lifecycle guard. terminal marks approval refusals
+ *  `status: "blocked"` and a missing workdir `executed: false`; both tools open
+ *  the error with `BLOCKED` (approval) or `Blocked:` (lifecycle and workdir
+ *  guards); a human decision also carries `user_summary`
+ *  (tools/approval.py::_denied). */
+export function toolCallBlocked(part: { result?: unknown; toolName?: string }): boolean {
+  if (!REFUSABLE_COMMAND_TOOLS.has(part.toolName ?? '')) {
+    return false
+  }
+
+  const result = refusedCommandResult(part.result)
+
+  return (
+    result.status === 'blocked' ||
+    result.executed === false ||
+    (typeof result.user_summary === 'string' && Boolean(result.user_summary.trim())) ||
+    (typeof result.error === 'string' && /^(?:BLOCKED\b|Blocked:)/.test(result.error.trim()))
+  )
+}
+
+/** A refused call with its result as fields, without any advice that follows them. */
+export function withRefusalFields<T extends { result?: unknown; toolName?: string }>(part: T): T {
+  return toolCallBlocked(part) ? { ...part, result: refusedCommandResult(part.result) } : part
+}
+
 /** A call that reported failure, from the part's flag or its result body.
- *  Explicit success beats stale envelope errors, as in individual rows. */
-export function toolCallFailed(part: { isError?: boolean; result?: unknown }): boolean {
+ *  Explicit success beats stale envelope errors, as in individual rows. A
+ *  blocked call did not fail: it never ran (`toolCallBlocked`). */
+export function toolCallFailed(part: { isError?: boolean; result?: unknown; toolName?: string }): boolean {
   const result = parseMaybeObject(part.result)
 
   return (
+    !isNeutralFailure(part.toolName, part.result) &&
+    !isLeftOut(part.result) &&
+    !toolCallBlocked(part) &&
     result.success !== true &&
     result.ok !== true &&
     Boolean(part.isError || result.success === false || result.ok === false || extractToolErrorMessage(part.result))
   )
+}
+
+/**
+ * A failure or refusal the user still has to see. Gateway `tool.complete` carries
+ * failures inside `result` (including non-zero `exit_code`) rather than setting
+ * top-level `isError`, and a refused/blocked call never ran but still needs attention.
+ */
+export function failedCallNeedsUser(part: { isError?: boolean; result?: unknown; toolName?: string }): boolean {
+  const exitCode = parseMaybeObject(part.result).exit_code
+
+  return toolCallFailed(part) || toolCallBlocked(part) || (typeof exitCode === 'number' && exitCode !== 0)
 }
 
 export function unwrapToolPayload(value: unknown): unknown {
@@ -142,13 +234,14 @@ export function formatDurationSeconds(seconds: number): string {
     return ''
   }
 
-  if (seconds < 1) {
+  // Pick each unit from the value as displayed: 0.9996 s is not "1000ms", 59.7 s not "60s".
+  if (Math.round(seconds * 1000) < 1000) {
     const ms = Math.max(1, Math.round(seconds * 1000))
 
     return `${ms}ms`
   }
 
-  if (seconds < 60) {
+  if (Math.round(seconds) < 60) {
     return `${seconds.toFixed(seconds >= 10 ? 0 : 1)}s`
   }
 

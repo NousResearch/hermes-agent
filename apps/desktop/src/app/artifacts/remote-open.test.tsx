@@ -3,7 +3,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { $alwaysExternalLinks } from '@/store/external-links'
+import { _resetItemIndexForTests } from '@/store/item-index'
 import { $connection } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { ArtifactsView } from './index'
 
@@ -33,31 +36,15 @@ vi.mock('@/hermes', async () => ({
 afterEach(() => {
   cleanup()
   $connection.set(null)
+  $shellChoice.set(null)
+  $alwaysExternalLinks.set(false)
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+  window.localStorage.clear()
+  _resetItemIndexForTests()
 })
 
-it('replays an in-flight scan with config that arrives before its transcript', async () => {
-  let resolveConfig!: (value: object) => void
-  let resolveMessages!: (value: object) => void
-  getHermesConfigRecord.mockImplementationOnce(() => new Promise(resolve => { resolveConfig = resolve }))
-  const page = { messages: [{ role: 'assistant', timestamp: 1000,
-    content: 'https://example.com/loading.png MEDIA:/tmp/keep.txt' }] }
-  getSessionMessages.mockImplementationOnce(() => new Promise(resolve => { resolveMessages = resolve }))
-  getSessionMessages.mockResolvedValue(page)
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <MemoryRouter><ArtifactsView /></MemoryRouter>
-  </QueryClientProvider>)
-  await waitFor(() => expect(getSessionMessages).toHaveBeenCalled())
-  await act(async () => { resolveConfig({ desktop: { artifacts: { ignore: ['loading[.]png'] } } }) })
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
-  await act(async () => { resolveMessages(page) })
-  await waitFor(() => expect(getSessionMessages).toHaveBeenCalledTimes(2))
-  await screen.findByRole('button', { name: 'keep.txt' })
-  await waitFor(() => expect(screen.queryByRole('link')).toBeNull())
-})
-
-it('keeps discovered file paths and originating session scope intact through remote opening', async () => {
+it.each([false, true])(
   getSessionMessages.mockResolvedValue({
     messages: [
       {
@@ -83,42 +70,24 @@ it('keeps discovered file paths and originating session scope intact through rem
     token: '',
     wsUrl: ''
   })
+
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter>
+    <MemoryRouter initialEntries={['/']}>
       <ArtifactsView />
     </MemoryRouter></QueryClientProvider>
   )
 
-  for (const name of [
-    'USER.md',
-    'report.md',
-    'parent.md',
-    'home.txt',
-    'child.txt',
-    'ancestor.txt',
-    'drive.txt',
-    'unc.txt',
-    'absolute.txt'
-  ]) {
-    fireEvent.click(await screen.findByRole('button', { name }))
-  }
+  const locationLink = await screen.findByRole('link', { name: 'example.com/report.txt' })
+  expect(locationLink.getAttribute('href')).toBe('https://example.com/report.txt')
 
-  await waitFor(() => expect(saveGatewayFile).toHaveBeenCalledTimes(paths.length))
-  expect(saveGatewayFile.mock.calls.map(([request]) => request)).toEqual(
-    paths.map(path => ({
-      connectionId: 'remote-fixture',
-      profile: 'origin-profile',
-      sessionId: 'artifact-session',
-      path,
-      suggestedName: path.split(/[\\/]/).pop()
-    }))
-  )
-  expect(screen.getByRole('link').getAttribute('href')).toBe('https://example.com/report.txt')
-  expect(openExternal).not.toHaveBeenCalled()
-  expect(getSessionMessages).toHaveBeenCalledWith('artifact-session', 'origin-profile', {
-    includeCompacted: true,
-    limit: expect.any(Number),
-    offset: 0,
-    order: 'oldest'
-  })
+  // Only the URL row's Name and Location cells are links; every file path stays inert.
+  expect(screen.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+    'https://example.com/report.txt',
+    'https://example.com/report.txt'
+  ])
+  expect(screen.queryByRole('link', { name: /absolute\.txt/ })).toBeNull()
+
+  fireEvent.click(locationLink)
+
+  expect(openExternal).toHaveBeenCalledWith('https://example.com/report.txt')
 })

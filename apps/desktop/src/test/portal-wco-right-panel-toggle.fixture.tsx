@@ -3,12 +3,14 @@ import '@/app/redesign/tokens/index.css'
 import '@/app/redesign/overview-pane.css'
 import '@/app/redesign/portal-floating.css'
 import '@/app/redesign/portal-shell.css'
+import '@/app/chat/sidebar/portal/portal-sidebar.css'
 
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 
+import { PortalSidebarHead, usePortalSidebarSearch } from '@/app/chat/sidebar/portal/portal-sidebar-head'
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { isSidePanelZone } from '@/app/redesign/developer-tool-panel'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
@@ -46,7 +48,7 @@ export interface FixtureOptions {
   modal?: 'dialog' | 'sheet' | null
   rootFontSize?: number
   stackedChats?: boolean
-  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column' | 'minimized-right-stack'
+  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column' | 'minimized-right-stack' | 'right-chats'
   /** Show Files above the minimized zone of 'minimized-right-column'. */
   filesAbove?: boolean
 }
@@ -90,7 +92,27 @@ function applyThemeSeeds(theme: 'dark' | 'light') {
   root.style.setProperty('--theme-primary', palette.primary)
 }
 
+function ChatsHeader() {
+  const search = usePortalSidebarSearch(() => {})
+
+  return (
+    <div className="portal-sidebar">
+      <div className="portal-sidebar-content">
+        <PortalSidebarHead search={search} />
+      </div>
+    </div>
+  )
+}
+
 function registerFixturePanes() {
+  registry.register({
+    area: 'panes',
+    data: { collapsible: true, placement: 'left', width: '21rem' },
+    id: 'sessions',
+    render: () => <ChatsHeader />,
+    title: 'Chats'
+  })
+
   registry.register({
     area: 'panes',
     data: { placement: 'main', uncloseable: true },
@@ -162,6 +184,16 @@ const MINIMIZED_RIGHT_STACK_TREE = split(
       [1, 1],
       'right-col'
     )
+  ],
+  [1, 0.35],
+  'root-row'
+)
+
+const RIGHT_CHATS_TREE = split(
+  'row',
+  [
+    group(['workspace'], { active: 'workspace', id: 'main-zone' }),
+    group(['sessions'], { active: 'sessions', id: 'side-zone' })
   ],
   [1, 0.35],
   'root-row'
@@ -394,7 +426,9 @@ function setFixtureState(options: FixtureOptions) {
         ? MINIMIZED_RIGHT_COLUMN_TREE
         : layout === 'minimized-right-stack'
           ? MINIMIZED_RIGHT_STACK_TREE
-          : FIXTURE_TREE
+          : layout === 'right-chats'
+            ? RIGHT_CHATS_TREE
+            : FIXTURE_TREE
   )
 
   $connection.set({

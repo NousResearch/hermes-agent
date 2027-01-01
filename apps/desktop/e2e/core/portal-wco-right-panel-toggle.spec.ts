@@ -20,7 +20,7 @@ interface FixtureState {
   modal?: 'dialog' | 'sheet' | null
   rootFontSize?: number
   stackedChats?: boolean
-  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column' | 'minimized-right-stack'
+  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column' | 'minimized-right-stack' | 'right-chats'
   filesAbove?: boolean
 }
 
@@ -195,6 +195,33 @@ function expectClearOfCluster(geometry: FixtureGeometry, label: string, edgeRigh
   expect(gap, `${label}: tools must not overlap the cluster`).toBeGreaterThanOrEqual(0)
   expect(gap, `${label}: tools must not drift inboard`).toBeLessThanOrEqual(24)
 }
+
+test('right-docked Chats actions clear the maximized window controls', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    const actions = page.locator('[data-slot="portal-sidebar-head-actions"]')
+
+    for (const rootFontSize of [16, 24]) {
+      const state = { layout: 'right-chats', maximized: true, mode: 'simple', rootFontSize, wcoWidth: 144 } as const
+
+      await setState(page, state)
+      await expect(actions).toBeVisible()
+      const controls = await page.locator('[data-window-controls]').boundingBox()
+
+      expect(controls).not.toBeNull()
+      const row = await actions.boundingBox()
+
+      expect(row!.y).toBeGreaterThanOrEqual(controls!.y + controls!.height)
+      await actions.locator('button').last().click({ trial: true, timeout: 2000 })
+      await setState(page, { ...state, fullscreen: true })
+      expect((await actions.boundingBox())!.y).toBeLessThan(row!.y)
+    }
+  } finally {
+    await page.close()
+  }
+})
 
 async function controlClicks(page: Page) {
   return page.evaluate(() => (window as unknown as FixtureWindow).__controlClicks)

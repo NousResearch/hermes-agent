@@ -41,7 +41,7 @@ def _expand_tilde(path: str, task_id: str = "default") -> str:
     if not path or "~" not in path:
         return path
     from terminal_backends.hosted_scope import hosted_scope
-    if hosted_scope() is not None or (path.startswith("~") and _terminal_env_type_for_task(task_id) == "daytona"):
+    if hosted_scope() is not None:
         return _expand_sandbox_tilde(path, task_id)
     try:
         from hermes_constants import get_subprocess_home
@@ -170,7 +170,12 @@ def _configured_terminal_cwd(task_id: str = "default") -> str | None:
     if hosted_scope() is not None:
         return _container_default_cwd(task_id)
 
-    return _sentinel_free_abs_cwd(scope_terminal_cwd() or None, task_id)
+    cwd = scope_terminal_cwd()
+    if cwd and _tenv("TERMINAL_ENV") == "daytona" and _terminal_env_type_for_task(task_id) == "daytona":
+        if cwd == "~" or cwd.startswith("~/"):
+            return _expand_sandbox_tilde(cwd, task_id)
+        return cwd if posixpath.isabs(cwd) else None
+    return _sentinel_free_abs_cwd(cwd or None, task_id)
 
 
 def _registered_task_cwd_override(task_id: str = "default") -> str | None:
@@ -209,7 +214,7 @@ def _authoritative_workspace_root(task_id: str = "default") -> str | None:
     # A relative file operation may itself be the first call to open or resume the sandbox.
     if ((not root or DAYTONA_UPLOAD_ROOT.match(root)) and is_truthy_value(_tenv("TERMINAL_DAYTONA_SYNC_CWD"))
             and _terminal_env_type_for_task(task_id) == "daytona"):
-        return daytona_project_cwd(root, _live_or_started_env(task_id))
+        return daytona_project_cwd(root, _live_or_started_env(task_id, required=True))
     return root
 
 
@@ -261,10 +266,11 @@ def _ssh_remote_anchor(task_id: str) -> str:
     return "~"
 
 
-def _live_or_started_env(task_id: str):
+def _live_or_started_env(task_id: str, *, required: bool = False):
     """The task's live terminal environment, else one brought up through the file tools' own creator. A failed
     bring-up is remembered briefly, so one tool call's several path resolutions don't each wait out the
-    backend's connect timeout; the tool's own backend call reports the error."""
+    backend's connect timeout. If the path requires a completed project upload, fail immediately
+    instead of resolving the operation against a stale directory."""
     from tools.builtin.files.tool import _get_file_ops
     from tools.terminal_tool import _resolve_container_task_id
     from terminal_backends.lifecycle import get_active_env
@@ -272,11 +278,13 @@ def _live_or_started_env(task_id: str):
     key = _resolve_container_task_id(task_id)
     env = get_active_env(task_id)
     if env is None:
-        if time.monotonic() - _ssh_home_failed_at.get(key, float("-inf")) < _SSH_HOME_RETRY_AFTER:
+        if not required and time.monotonic() - _ssh_home_failed_at.get(key, float("-inf")) < _SSH_HOME_RETRY_AFTER:
             return None
         try:
             env = _get_file_ops(task_id).env
         except Exception:  # health: allow BLE001 -- any backend's connect failure; the tool's own call reports it
+            if required:
+                raise
             _ssh_home_failed_at[key] = time.monotonic()
             return None
     _ssh_home_failed_at.pop(key, None)

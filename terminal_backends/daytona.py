@@ -51,7 +51,10 @@ def project_source(source: str) -> Path:
     """The only upload authority is the configured local directory, never the terminal cwd."""
     if not source:
         raise DaytonaConfigError("terminal.daytona_sync_cwd requires terminal.daytona_sync_cwd_source")
-    root = Path(source).expanduser().resolve()
+    try:
+        root = Path(source).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        raise DaytonaConfigError("Cannot resolve terminal.daytona_sync_cwd_source on this host") from None
     if not root.is_dir():
         raise DaytonaConfigError("terminal.daytona_sync_cwd_source must be an existing directory")
     homes = (Path.home().resolve(), Path(get_real_home()).resolve(), get_hermes_home().resolve())
@@ -113,6 +116,11 @@ def _sandbox_identity(settings: DaytonaSettings, task_id: str) -> tuple[str, dic
     labels = {k: v for k, v in settings.labels.items() if not k.startswith("hermes_")}
     labels.update(hermes_task_id=task_id, hermes_profile_id=profile, hermes_backend="daytona")
     return name, labels
+
+
+def _check_workspace_mounts(sandbox: "Sandbox") -> None:
+    for mount in sandbox.volumes or ():
+        validate_daytona_mount_path(mount.mount_path, True)
 
 
 def _create_params(sdk: Any, settings: DaytonaSettings, name: str, labels: dict[str, str],
@@ -179,8 +187,7 @@ class DaytonaEnvironment(BaseEnvironment):
             if settings.sync_cwd:
                 # List results omit volumes. Never infer mount safety from the new config alone.
                 existing.refresh_data()
-                for mount in existing.volumes or ():
-                    validate_daytona_mount_path(mount.mount_path, True)
+                _check_workspace_mounts(existing)
             already_running = existing.state == daytona.SandboxState.STARTED
             if not already_running:
                 existing.start()
@@ -229,6 +236,8 @@ class DaytonaEnvironment(BaseEnvironment):
         if cwd == "~" or (cwd and cwd.startswith("~/")):
             self.cwd = self._remote_home + cwd[1:]
         if project:
+            # Both creation and start can return updated mount details.
+            _check_workspace_mounts(self._active_sandbox)
             destination = self._upload_project(project)
             if cwd is None:
                 self.cwd = destination

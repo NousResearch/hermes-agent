@@ -1,6 +1,8 @@
 """Unit tests for the Daytona cloud sandbox environment backend."""
 
+import subprocess
 import threading
+from pathlib import PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -458,6 +460,15 @@ class TestProjectUpload:
         existing.fs.upload_files.assert_not_called()
         existing.fs.delete_file.assert_not_called()
 
+    def test_mount_reported_by_a_new_sandbox_blocks_upload(self, make_env, project):
+        sandbox = _make_sandbox()
+        sandbox.volumes = [SimpleNamespace(mount_path="/workspace")]
+        with pytest.raises(ValueError, match="overlaps /workspace"):
+            make_env(sandbox=sandbox, settings=DaytonaSettings(sync_cwd=True, sync_cwd_source=str(project)))
+        sandbox.fs.upload_files.assert_not_called()
+        sandbox.fs.delete_file.assert_not_called()
+        sandbox.stop.assert_called_once()
+
     @pytest.mark.parametrize("excluded_only", [False, True])
     def test_empty_selection_preserves_resumed_workspace(self, make_env, tmp_path, excluded_only):
         source = tmp_path / "empty"
@@ -515,6 +526,41 @@ class TestProjectUpload:
         env = make_env(settings=DaytonaSettings(sync_cwd=True, sync_cwd_source=str(project)))
         upload, = env._sandbox.fs.upload_files.call_args.args[0]
         assert upload.source == b"local"
+
+    @pytest.mark.platforms("posix")
+    def test_real_directory_commands_preserve_remote_edits_across_uploads(self, make_env, tmp_path, project):
+        # Redirect the sandbox's directory commands to a disposable workspace. A successful SDK
+        # mock alone would miss a shell command that erased everything before the transfer.
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        (workspace / "remote-only").write_bytes(b"keep")
+        sandbox = _make_sandbox()
+
+        def execute(command, **kwargs):
+            if command.startswith("bash ") or command == "echo $HOME":
+                return _make_exec_response()
+            result = subprocess.run(["sh", "-c", command.replace("/workspace", "./workspace")],
+                                    cwd=tmp_path, capture_output=True, timeout=10, check=False)
+            return _make_exec_response(exit_code=result.returncode)
+
+        def upload(batch):
+            for file in batch:
+                path = PurePosixPath(file.destination).relative_to("/workspace")
+                (workspace / path).write_bytes(file.source)
+
+        sandbox.process.exec.side_effect = execute
+        sandbox.fs.upload_files.side_effect = upload
+        settings = DaytonaSettings(sync_cwd=True, sync_cwd_source=str(project))
+        first = make_env(get_side_effect=lambda name: sandbox, settings=settings)
+        filename = "src/nested folder/résumé.txt"
+        old_copy = workspace / PurePosixPath(first.cwd).name / filename
+        old_copy.write_bytes(b"remote edit")
+        first.cleanup()
+        (project / filename).write_bytes(b"new local content")
+        second = make_env(get_side_effect=lambda name: sandbox, settings=settings)
+        assert (workspace / PurePosixPath(second.cwd).name / filename).read_bytes() == b"new local content"
+        assert old_copy.read_bytes() == b"remote edit"
+        assert (workspace / "remote-only").read_bytes() == b"keep"
 
     @pytest.mark.parametrize("failure", ["root", "parent", "transfer"])
     def test_failed_resume_never_touches_existing_files(self, make_env, daytona_sdk, project, failure):

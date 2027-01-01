@@ -98,6 +98,13 @@ def test_doctor_checks_the_explicit_source_without_uploading(profile, tmp_path, 
     assert "Daytona image mode" in capsys.readouterr().out
 
 
+def test_doctor_reports_an_unresolvable_project_without_echoing_the_source(profile, capsys):
+    profile(daytona_sync_cwd=True, daytona_sync_cwd_source="~nonexistent-hermes-user/private-payload")
+    finding = doctor_tools._check_terminal_backend(False)
+    assert any("daytona_sync_cwd_source" in issue for issue in finding.issues)
+    assert "private-payload" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(("key", "value"), [
     ("labels", {"team": "agents", "env": "dev"}), ("env_vars", {"MODE": "test"}),
     ("volume_mounts", [{"volume_id": "vol-1", "mount_path": "/data", "subpath": "project"}]),

@@ -227,7 +227,8 @@ def test_relative_file_call_alone_starts_in_the_uploaded_project(client, monkeyp
     assert _create_with("execute_code").cwd == str(resolved.parent)
 
 
-def test_failed_upload_on_resume_cannot_execute_or_cache_a_stale_workspace(client, monkeypatch, tmp_path):
+@pytest.mark.parametrize("creator", ["terminal", "file_tools"])
+def test_failed_upload_on_resume_cannot_execute_or_cache_a_stale_workspace(client, monkeypatch, tmp_path, creator):
     project = tmp_path / "project"
     project.mkdir()
     (project / "file.txt").write_bytes(b"new")
@@ -239,8 +240,12 @@ def test_failed_upload_on_resume_cannot_execute_or_cache_a_stale_workspace(clien
     client.Daytona.return_value.get.return_value = sandbox
     sandbox.fs.upload_files.side_effect = RuntimeError("interrupted project upload")
     terminal_tool.record_session_cwd("default", "/workspace/hermes-" + "a" * 32)
-    result = json.loads(terminal_tool.terminal_tool("touch should-not-run"))
-    assert result["exit_code"] == -1 and "interrupted project upload" in result["error"]
+    if creator == "terminal":
+        result = json.loads(terminal_tool.terminal_tool("touch should-not-run"))
+        assert result["exit_code"] == -1
+    else:
+        result = json.loads(file_tools.read_file_tool("should-not-run"))
+    assert "interrupted project upload" in result["error"]
     assert all("should-not-run" not in call.args[0] for call in sandbox.process.exec.call_args_list)
     assert not terminal_tool._active_environments
     sandbox.stop.assert_not_called()

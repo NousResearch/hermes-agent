@@ -85,6 +85,29 @@ describe('flattenSessionsWithBranches', () => {
     ])
   })
 
+  it('nests a fork of an unlisted intermediate segment under the visible tip', () => {
+    const tip = session('tip', { _lineage_ids: ['root', 'middle', 'tip'], _lineage_root_id: 'root', last_active: 20 })
+    const branch = fork('branch', 'middle', { last_active: 10 })
+
+    expect(flattenSessionsWithBranches([branch, tip])).toEqual([
+      { session: tip },
+      { branchStem: '└─ ', session: branch }
+    ])
+  })
+
+  it('resolves intermediate parents only within the branch profile', () => {
+    const lineage = { _lineage_ids: ['root', 'middle', 'tip'], _lineage_root_id: 'root' }
+    const work = session('tip', { ...lineage, profile: 'work' })
+    const home = session('tip', { ...lineage, profile: 'home' })
+    const branch = fork('branch', 'middle', { profile: 'work' })
+
+    expect(flattenSessionsWithBranches([home, work, branch], { preserveOrder: true })).toEqual([
+      { session: home },
+      { session: work },
+      { branchStem: '└─ ', session: branch }
+    ])
+  })
+
   it('keeps same-lineage ids from different profiles apart', () => {
     const work = session('tip', { _lineage_root_id: 'root', last_active: 20, profile: 'work' })
     const home = session('tip-home', { _lineage_root_id: 'root', last_active: 10, profile: 'home' })

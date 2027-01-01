@@ -1,5 +1,6 @@
 """Environment values: truthy strings, numeric env vars, and proxy env var normalization."""
 
+import math
 import os
 import re
 from typing import Any
@@ -36,8 +37,9 @@ def env_int(key: str, default: int = 0) -> int:
 
 
 def env_float(key: str, default: float = 0.0) -> float:
-    """Read an environment variable as a float, with fallback."""
-    return _env_number(key, default, float)
+    """Read an environment variable as a finite float, with fallback."""
+    value = _env_number(key, default, float)
+    return value if math.isfinite(value) else default
 
 
 _PROXY_ENV_KEYS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")

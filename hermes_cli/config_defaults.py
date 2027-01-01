@@ -2816,7 +2816,7 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
         "ElevenLabs API key for premium text-to-speech voices and Scribe transcription",
         "ElevenLabs API key", "https://elevenlabs.io/",
         tools=["elevenlabs_tts", "voice_transcription"]),
-    "MISTRAL_API_KEY": _tool("Mistral API key for Voxtral TTS and transcription (STT)",
+    "MISTRAL_API_KEY": _tool("Mistral API key for chat models, Voxtral TTS and transcription (STT)",
         "Mistral API key", "https://console.mistral.ai/"),
     "PORCUPINE_ACCESS_KEY": _tool(
         "Picovoice access key for the Porcupine 'Hey Hermes' wake word engine (optional; "

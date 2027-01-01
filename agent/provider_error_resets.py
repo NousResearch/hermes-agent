@@ -75,9 +75,10 @@ def set_reset_from_retry_after(context: dict[str, Any], retry_after: Any) -> Non
 # OpenAI-style relative windows: "6m0s", "1.5s", "20ms", "1h2m3s" (also a bare number of seconds).
 _DURATION_COMPONENT_RE = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
 _DURATION_UNIT_SECONDS = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
-# Lowest-priority reset sources, after Retry-After and x-ratelimit-reset: OpenAI's per-bucket
-# durations and Anthropic's per-bucket ISO-8601 timestamps. Plain OpenAI/Anthropic 429s often
-# carry only these, and without them the retry status never names the reset window.
+# Lowest-priority reset sources, after Retry-After, x-ratelimit-reset and a delay the error message states:
+# OpenAI's per-bucket durations and Anthropic's per-bucket ISO-8601 timestamps. Plain OpenAI/Anthropic 429s often
+# carry only these, and without them the retry status never names the reset window. Each says when its own bucket
+# is full again, refused or not: "try again in 8s" next to a healthy bucket's "6m0s" means 8 seconds.
 _VENDOR_RESET_HEADERS = (
     "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens",
     "anthropic-ratelimit-requests-reset", "anthropic-ratelimit-tokens-reset",

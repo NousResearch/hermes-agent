@@ -2973,7 +2973,7 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
         if "reset_at" not in context and (ratelimit_reset := headers.get("x-ratelimit-reset")):
             context["reset_at"] = ratelimit_reset
         record_plan_window(context, headers)
-        if "reset_at" not in context:
+        if "reset_at" not in context and reset_delay_from_message(context.get("message") or "") is None:
             set_reset_from_vendor_headers(context, headers)
         # Always read unified account status, even if another header supplied the deadline.
         set_reset_from_unified_headers(context, headers)
@@ -2981,7 +2981,7 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
         context["message"] = str(error).strip()[:500]
     if "reset_at" not in context and isinstance(context.get("message") or "", str):
         if (delay := reset_delay_from_message(context.get("message") or "")) is not None:
-            context["reset_at"] = time.time() + delay
+            context["reset_at"] = time.time() + max(delay, 1.0)  # under 1 s counts as 1 s, as in Retry-After
     # Preserve the original timestamp for diagnostics only after all usable waits.
     if "reset_at" not in context and isinstance(payload, dict) and ("reset_at" in payload or "resets_at" in payload):
         if expired := body_reset(payload, keep_expired=True):

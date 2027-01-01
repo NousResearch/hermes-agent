@@ -25,8 +25,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "model": "",
     "providers": {},
     "fallback_providers": [],
-    # min_switch_reset_seconds: stay on a rate-limited primary if its reset is sooner
-    # than this threshold (0 = off), letting retry backoff ride out the window.
+    # min_switch_reset_seconds: stay on a rate-limited primary whose reset is sooner than this (0 = off).
+    # rate_limit_retries: ask a primary that reopens within 60 s this many more times, then switch (0 = off).
     # on_usage_window: opt in to fallback until a usage-window plan limit resets.
     "fallback": FallbackSection.defaults(),
     "credential_pool_strategies": {},

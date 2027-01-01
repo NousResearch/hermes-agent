@@ -19,6 +19,7 @@ from agent.codex_persistent_turn import (
 )
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
+from agent.fallback_cooldown import claim_primary_retry
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.provider_outage_budget import note_model_response
@@ -369,10 +370,16 @@ def retry_invalid_response(
             return _verdict("continue")
     retry_count += 1
 
-    # Eager fallback: empty/malformed responses often mean rate limiting.
+    # Eager fallback: empty/malformed responses often mean rate limiting. A rate limit the failed Response names
+    # (the Responses API's form of a 429) leaves the primary its opted-in retries first.
+    primary_wait = None
     if agent._fallback_index < len(agent._fallback_chain):
-        agent._buffer_diagnostic_status("⚠️ Empty/malformed response — switching to fallback...")
-    if (_switched := activate_fallback_transition(agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
+        if _soft is not None:
+            primary_wait = claim_primary_retry(agent, _retry, _soft, _soft_ctx.get("reset_at"))
+        if primary_wait is None:
+            agent._buffer_diagnostic_status("⚠️ Empty/malformed response — switching to fallback...")
+    if primary_wait is None and (_switched := activate_fallback_transition(
+            agent, FallbackResume.RESTART_ATTEMPT, retry=_retry)) is not None:
         # The buffered status above is dropped once the fallback answers: log the trigger (#152101).
         logger.warning("%sInvalid API response (%s) — switched to fallback", agent.log_prefix, ", ".join(error_details))
         retry_count, compression_attempts = _switched.restart_counters
@@ -415,7 +422,7 @@ def retry_invalid_response(
             "failed": True,
         }, invalid_response_failure_reason(response), True))
 
-    wait_time = jittered_backoff(retry_count, base_delay=5.0, max_delay=120.0)
+    wait_time = primary_wait or jittered_backoff(retry_count, base_delay=5.0, max_delay=120.0)
     agent._buffer_vprint(f"⏳ Retrying in {wait_time:.1f}s ({_failure_hint})...")
     logger.warning("Invalid API response (retry %d/%d): %s | Provider: %s", retry_count, max_retries, ', '.join(error_details), provider_name)
 

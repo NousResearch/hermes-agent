@@ -1,0 +1,9 @@
+name: slow-design
+title: Slow Design
+repo: https://github.com/mattobee/slow-down-design
+sha: c4aa27c79b7dd479be49d1a921a90731bba0157d
+description: Three skills for thinking before designing, spotting decisions, and critiquing designs.
+maintainer: mattobee
+tier: community
+category: general
+version: "0.9.0"

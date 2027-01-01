@@ -42,6 +42,34 @@ KANBAN_TERMINAL_TIMEOUT_GRACE_SECONDS = 30
 # (two default dispatch ticks).
 TERMINAL_WORKER_REAP_GRACE_SECONDS = 120
 
+
+@dataclass
+class CapacityHold:
+    """The concurrency cap that left a tick with no spawn budget.
+
+    ``0 workers spawned`` carries two opposite meanings: the host is already
+    running everything the caps allow (healthy, nothing to fix), or spawning is
+    broken. Only the second has an error to log, and the warning could not tell
+    them apart without this record — it named profile health either way, so a
+    full host read like a broken venv. ``board_running``/``other_running`` split
+    the host total per board, so one log line names the busy board and keeps the
+    host-wide figure needed to judge capacity.
+    """
+
+    scope: str
+    """``"host"`` = ``kanban.max_in_progress`` (every board draws one shared
+    budget); ``"board"`` = this board's own ``kanban.max_spawn``."""
+    running: int
+    """Workers counted against ``cap`` — the host total for a host hold."""
+    cap: int
+    """The cap that was reached. ``0`` is a deliberate ``max_spawn: 0`` pause."""
+    board_running: int = 0
+    """``running`` tasks on the board that ran this tick."""
+    other_running: int = 0
+    """``running`` tasks on every other board; always ``0`` for a board hold,
+    because ``max_spawn`` is per-board by design."""
+
+
 @dataclass
 class DispatchResult:
     """Outcome of a single ``dispatch`` pass.
@@ -107,6 +135,10 @@ class DispatchResult:
     """Memory pressure that restricted this tick: ``"critical"`` (no new
     workers), ``"elevated"`` (at most one), ``None`` (no restriction).
     Reclaim/promotion bookkeeping still ran; deferred tasks stay queued."""
+    capacity_hold: Optional[CapacityHold] = None
+    """The cap that zeroed this tick's spawn budget — set only when a cap, and
+    not a guard, a failure or an empty queue, is why nothing spawned. See
+    :class:`CapacityHold`."""
 
 
 def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
@@ -136,6 +168,161 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
     if pressure:
         parts.append(f"memory_pressure={pressure}")
     return ", ".join(parts)
+
+
+# Stuck-queue classifications. "ready queue non-empty, 0 workers spawned" used
+# to be answered with one guess — "check profile health (venv, PATH,
+# credentials)" — which is right for a broken venv and actively wrong for a full
+# host: a fleet at its caps looks identical in the log, so the warning sends
+# operators hunting credentials when nothing is broken. The kinds let the warning
+# (and anything alerting on it) branch; each carries the advice that fits its
+# own cause.
+STALL_HOST_SATURATED = "host_occupancy_saturated"
+STALL_BOARD_SATURATED = "board_occupancy_saturated"
+STALL_SPAWNING_PAUSED = "spawning_paused"
+STALL_PROFILE_SATURATED = "profile_occupancy_saturated"
+STALL_SPAWN_FAILURE = "spawn_failure"
+STALL_NO_SPAWNABLE_SUPPLY = "no_spawnable_supply"
+STALL_DEFERRED = "deferred_by_guard"
+STALL_PROFILE_HEALTH = "profile_health"
+
+_STALL_ADVICE = {
+    STALL_HOST_SATURATED: (
+        "Host capacity, not a fault: every slot is taken, so a zero-spawn tick "
+        "is expected. Wait for a worker to finish, raise kanban.max_in_progress, "
+        "or `hermes kanban list --status running` to see who holds the slots."
+    ),
+    STALL_BOARD_SATURATED: (
+        "Board capacity, not a fault: this board is at its own kanban.max_spawn, "
+        "so a zero-spawn tick is expected. Raise kanban.max_spawn or wait for a "
+        "worker to finish."
+    ),
+    STALL_SPAWNING_PAUSED: (
+        "Expected idle: spawning is paused by kanban.max_spawn: 0. Raise it "
+        "above 0 to resume."
+    ),
+    STALL_PROFILE_SATURATED: (
+        "Per-profile capacity, not a fault: the assignees are at "
+        "kanban.max_in_progress_per_profile, so a zero-spawn tick is expected. "
+        "Raise that cap or wait for the busy profile's workers to finish."
+    ),
+    STALL_SPAWN_FAILURE: (
+        "Check profile health (venv, PATH, credentials) and "
+        "`hermes kanban list --status blocked` for recent spawn_failed tasks."
+    ),
+    STALL_NO_SPAWNABLE_SUPPLY: (
+        "The ready queue holds cards this dispatcher never spawns for — assign a "
+        "real profile or they wait indefinitely. `hermes kanban list --status "
+        "ready`."
+    ),
+    STALL_DEFERRED: (
+        "Expected while the guard or the memory-pressure hold lasts; "
+        "`hermes kanban tail <task>` names the reason per card."
+    ),
+    STALL_PROFILE_HEALTH: (
+        "Check profile health (venv, PATH, credentials) and "
+        "`hermes kanban list --status ready`."
+    ),
+}
+
+
+def describe_stall(
+    board_results: Iterable[tuple[Optional[str], Optional[DispatchResult]]],
+) -> tuple[str, str, str]:
+    """``(kind, cause, advice)`` for a stuck queue — what the warning must say.
+
+    ``board_results`` are the last tick's ``(board_slug, DispatchResult)`` pairs
+    (``None`` = that board's tick failed, so it holds no evidence). The most
+    specific class wins, because each one explains the zero on its own: a cap
+    that bound (occupancy — healthy) outranks a spawn failure, which outranks
+    rows nothing spawns for, which outranks guard/pressure deferrals. With none
+    of them present, the profile-health guess is the honest fallback. ``cause``
+    carries the running counts — per board, plus the host total and the cap when
+    the host cap bound — so host-wide capacity stays diagnosable from the log
+    line alone, without implying anything is wrong.
+    """
+    pairs = [(slug, res) for slug, res in board_results if res is not None]
+    holds = [r.capacity_hold for _slug, r in pairs if r.capacity_hold is not None]
+    board_counts: dict[str, int] = {}
+    for slug, res in pairs:
+        if res.capacity_hold is None:
+            continue
+        # A slug-less pair is the standalone daemon's own board: still the
+        # relevant running count, just not nameable from here.
+        key = slug or "this_board"
+        board_counts[key] = max(board_counts.get(key, 0), res.capacity_hold.board_running)
+
+    host = next((h for h in holds if h.scope == "host"), None)
+    if host is not None:
+        boards = ", ".join(f"{s}={n}" for s, n in sorted(board_counts.items()))
+        # A multi-board tick list already carries the whole split, so restating
+        # one board's "elsewhere" figure would only add a second number for the
+        # same thing. A lone tick is the only source for the other boards' count.
+        elsewhere = f"; {host.other_running} on other boards" if len(pairs) == 1 else ""
+        return (
+            STALL_HOST_SATURATED,
+            f"host slots full: running={host.running}/{host.cap} of "
+            f"kanban.max_in_progress; per board: {boards}{elsewhere}",
+            _STALL_ADVICE[STALL_HOST_SATURATED],
+        )
+
+    board_hold = next((h for h in holds if h.scope == "board"), None)
+    if board_hold is not None:
+        if board_hold.cap <= 0:
+            return (
+                STALL_SPAWNING_PAUSED, "spawning is paused by kanban.max_spawn: 0",
+                _STALL_ADVICE[STALL_SPAWNING_PAUSED],
+            )
+        boards = ", ".join(f"{s}={n}" for s, n in sorted(board_counts.items()))
+        return (
+            STALL_BOARD_SATURATED,
+            f"board at its own cap: running={board_hold.running}/{board_hold.cap} "
+            f"of kanban.max_spawn; per board: {boards}",
+            _STALL_ADVICE[STALL_BOARD_SATURATED],
+        )
+
+    busy: dict[str, int] = {}
+    for _slug, res in pairs:
+        for _task_id, assignee, running in res.skipped_per_profile_capped:
+            busy[assignee] = max(busy.get(assignee, 0), running)
+    if busy:
+        return (
+            STALL_PROFILE_SATURATED,
+            "assignees at kanban.max_in_progress_per_profile: "
+            + ", ".join(f"{a}={n}" for a, n in sorted(busy.items())),
+            _STALL_ADVICE[STALL_PROFILE_SATURATED],
+        )
+
+    blocked = sum(len(res.auto_blocked) for _slug, res in pairs)
+    crashed = sum(len(res.crashed) for _slug, res in pairs)
+    if blocked or crashed:
+        return (
+            STALL_SPAWN_FAILURE,
+            f"workers failed to start or died: auto_blocked={blocked} crashed={crashed}",
+            _STALL_ADVICE[STALL_SPAWN_FAILURE],
+        )
+
+    unassigned = sum(len(res.skipped_unassigned) for _slug, res in pairs)
+    nonspawnable = sum(len(res.skipped_nonspawnable) for _slug, res in pairs)
+    if unassigned or nonspawnable:
+        return (
+            STALL_NO_SPAWNABLE_SUPPLY,
+            f"no spawnable supply: unassigned={unassigned} nonspawnable_lane={nonspawnable}",
+            _STALL_ADVICE[STALL_NO_SPAWNABLE_SUPPLY],
+        )
+
+    held = describe_suppression(res for _slug, res in pairs)
+    if held:
+        return (
+            STALL_DEFERRED, f"every spawnable card was deferred: {held}",
+            _STALL_ADVICE[STALL_DEFERRED],
+        )
+
+    return (
+        STALL_PROFILE_HEALTH,
+        "no cap, guard, failure or unroutable row explains the zero spawns",
+        _STALL_ADVICE[STALL_PROFILE_HEALTH],
+    )
 
 
 # Bounded registry of recently-reaped worker exits, filled by the reap loop in
@@ -2045,12 +2232,21 @@ def _tick_spawn_budget(
     # Both ready and review loops consume from the same budget.
     if max_spawn is not None:
         if running_count >= max_spawn:
+            result.capacity_hold = CapacityHold(
+                scope="board", running=running_count, cap=max_spawn,
+                board_running=running_count,
+            )
             return False, None
         spawn_budget = max_spawn - running_count
 
     if max_in_progress is not None:
-        total_running = running_count + count_running_tasks_other_boards(board)
+        other_running = count_running_tasks_other_boards(board)
+        total_running = running_count + other_running
         if total_running >= max_in_progress:
+            result.capacity_hold = CapacityHold(
+                scope="host", running=total_running, cap=max_in_progress,
+                board_running=running_count, other_running=other_running,
+            )
             return False, None
         remaining = max_in_progress - total_running
         if spawn_budget is None or spawn_budget > remaining:

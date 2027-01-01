@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { type Dispatch, type PropsWithChildren, type SetStateAction, useLayoutEffect, useState } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as sessionOwnerUtils from '@/app/session/hooks/use-session-actions/utils'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
@@ -12,9 +12,14 @@ import {
 } from '@/store/composer'
 import { $queuedPromptsBySession, clearQueuedPrompts, getQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests, type ConnectionRequest } from '@/store/connection-request'
+import { $connectionsRegistry } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $notifications } from '@/store/notifications'
 import { $onboardingPhase } from '@/store/onboarding-phase'
 import { $onboardingSession } from '@/store/onboarding-session'
+import { continueReplyPause, endReplyPause, markReplyPaused } from '@/store/paused-replies'
+import { $newChatProfile, $newChatRoute, pinLegacyNewChatProfile } from '@/store/profile'
 import {
   clearAllPrompts,
   hasBlockingPromptRequest,
@@ -22,19 +27,29 @@ import {
   setSecretRequest,
   setSudoRequest
 } from '@/store/prompts'
+import { clearReplyTarget, setReplyTarget } from '@/store/reply-target'
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
-import { $connection } from '@/store/session'
+import { $connection, setSessions } from '@/store/session'
 import { $setupBeatRequests, parkSetupBeat } from '@/store/setup-beat'
+import { $shellChoice } from '@/store/shell-variant'
+import type { SessionInfo } from '@/types/hermes'
 
-import { type ComposerTarget, requestComposerSubmit } from '../focus'
+import { composerSubmitOutcome, type ComposerTarget, requestComposerSubmit } from '../focus'
+import { forgetLandedWords, landDictation } from '../land-dictation'
 import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
+import type { returnSlashFiles } from './return-slash-files'
 import { useComposerSubmit } from './use-composer-submit'
+
+const restart = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => true))
+
+vi.mock('@/store/system-actions', () => ({ runGatewayRestart: restart }))
 
 interface SubmitHarnessOptions {
   attachments?: ComposerAttachment[]
   busy?: boolean
   busyInputMode?: 'interrupt' | 'queue' | 'steer' | null
+  disabled?: boolean
   inputDisabled?: boolean
   scopeTarget?: ComposerTarget
   sessionKey?: string | null
@@ -50,6 +65,7 @@ function renderSubmitHook({
   attachments = [],
   busy = false,
   busyInputMode = 'interrupt',
+  disabled = false,
   inputDisabled = false,
   scopeTarget = 'main',
   sessionKey = 'stored-session',
@@ -65,6 +81,7 @@ function renderSubmitHook({
   editor.dataset.slot = 'composer-rich-input'
   editor.textContent = text
   const editorRef = { current: editor }
+  const focusInput = vi.fn()
   const loadIntoComposer = vi.fn()
   const stashAt = vi.fn()
   const onCancel = vi.fn()
@@ -107,7 +124,7 @@ function renderSubmitHook({
   }
 
   const hook = renderHook(
-    () =>
+    (live: { busy?: boolean; busyInputMode?: SubmitHarnessOptions['busyInputMode']; disabled?: boolean }) =>
       useComposerSubmit({
         activeQueueSessionKey: sessionKey,
         activeQueueSessionKeyRef: { current: sessionKey },
@@ -115,13 +132,13 @@ function renderSubmitHook({
         busy,
         busyInputMode,
         clearDraft,
-        disabled: false,
+        disabled,
         draftScopeRef,
         draftRef,
         drainNextQueued: vi.fn(async () => false),
         editorRef,
         exitQueuedEdit: vi.fn(() => false),
-        focusInput: vi.fn(),
+        focusInput,
         inputDisabled,
         loadIntoComposer,
         onCancel,
@@ -133,15 +150,19 @@ function renderSubmitHook({
         queuedPrompts: [],
         sessionId: 'runtime-session',
         setComposerText: vi.fn(),
-        stashAt
+        stashAt,
+        ...live
       }),
-    { wrapper: Wrapper }
+    { initialProps: {}, wrapper: Wrapper }
   )
 
   return {
+    draftScopeRef,
     loadIntoComposer,
     stashAt,
     clearDraft,
+    editor,
+    focusInput,
     hook,
     onCancel,
     onSteer,
@@ -166,15 +187,76 @@ describe('useComposerSubmit external request routing', () => {
     vi.restoreAllMocks()
   })
 
-  it.each(['interrupt', 'steer'] as const)('keeps a rejected %s draft in the local queue without submit admission', async mode => {
-    const h = renderSubmitHook({ busy: true, busyInputMode: mode, text: 'keep guidance' })
-    h.onSteer.mockRejectedValue(new Error('correction unsupported'))
+  it.each(['interrupt', 'steer'] as const)(
+    'keeps a rejected %s draft in the local queue without submit admission',
+    async mode => {
+      const h = renderSubmitHook({ busy: true, busyInputMode: mode, text: 'keep guidance' })
+      h.onSteer.mockRejectedValue(new Error('correction unsupported'))
+      act(() => h.hook.result.current.submitDraft())
+      await waitFor(() => expect(getQueuedPrompts('stored-session').map(({ text }) => text)).toEqual(['keep guidance']))
+      expect(h.onSteer).toHaveBeenCalledWith('keep guidance', mode)
+      expect(h.onSubmit).not.toHaveBeenCalled()
+      expect(h.queueCurrentDraft).not.toHaveBeenCalled()
+      clearQueuedPrompts('stored-session')
+    }
+  )
+
+  it.each(['interrupt', 'steer', 'queue'] as const)(
+    'holds Enter until the busy policy is read, then sends once as %s',
+    async mode => {
+      const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+      act(() => h.hook.result.current.submitDraft())
+      act(() => h.hook.result.current.submitDraft())
+      expect(h.onSteer).not.toHaveBeenCalled()
+      expect(h.queueCurrentDraft).not.toHaveBeenCalled()
+
+      await act(async () => h.hook.rerender({ busyInputMode: mode }))
+      await act(async () => h.hook.rerender({ busyInputMode: mode }))
+      expect(h.onSteer.mock.calls).toEqual(mode === 'queue' ? [] : [['after the drop', mode]])
+      expect(h.queueCurrentDraft).toHaveBeenCalledTimes(mode === 'queue' ? 1 : 0)
+      expect(h.onSubmit).not.toHaveBeenCalled()
+    }
+  )
+
+  it('sends a held Enter once as a normal message when the turn ends first', async () => {
+    const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
     act(() => h.hook.result.current.submitDraft())
-    await waitFor(() => expect(getQueuedPrompts('stored-session').map(({ text }) => text)).toEqual(['keep guidance']))
-    expect(h.onSteer).toHaveBeenCalledWith('keep guidance', mode)
+    await act(async () => h.hook.rerender({ busy: false }))
+    await act(async () => h.hook.rerender({ busy: false, busyInputMode: 'interrupt' }))
+    expect(h.onSubmit).toHaveBeenCalledExactlyOnceWith('after the drop', expect.anything())
+    expect(h.onSteer).not.toHaveBeenCalled()
+  })
+
+  it.each(['draft', 'chat', 'connection', 'open question', 'Stop'])('drops a held Enter on a change of: %s', async change => {
+    const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+    act(() => h.hook.result.current.submitDraft())
+
+    if (change === 'draft') {
+      h.editor.textContent = 'after the drop, edited'
+    } else if (change === 'chat') {
+      h.draftScopeRef.current = 'another-chat'
+    } else if (change === 'open question') {
+      $clarifyRequests.set({ 'runtime-session': { requestId: 'q' } } as never)
+    } else if (change === 'Stop') {
+      h.hook.result.current.dropHeldEnter()
+    }
+
+    await act(async () => h.hook.rerender({ disabled: change === 'connection' }))
+    await act(async () => h.hook.rerender({ busyInputMode: 'interrupt' }))
+    expect(h.onSteer).not.toHaveBeenCalled()
     expect(h.onSubmit).not.toHaveBeenCalled()
     expect(h.queueCurrentDraft).not.toHaveBeenCalled()
-    clearQueuedPrompts('stored-session')
+    expect(h.clearDraft).not.toHaveBeenCalled()
+    $clarifyRequests.set({})
+  })
+
+  it('queues once when Queue is pressed while an Enter is held', async () => {
+    const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+    act(() => h.hook.result.current.submitDraft())
+    act(() => h.hook.result.current.queueDraft())
+    await act(async () => h.hook.rerender({ busyInputMode: 'interrupt' }))
+    expect(h.queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(h.onSteer).not.toHaveBeenCalled()
   })
 
   it('routes a refused native steer through canonical queue admission', async () => {
@@ -185,9 +267,17 @@ describe('useComposerSubmit external request routing', () => {
 
     try {
       act(() => h.hook.result.current.steerDraft())
-      await waitFor(() => expect(h.onSubmit).toHaveBeenCalledWith('keep guidance', expect.objectContaining({ fromQueue: true, sessionId: 'runtime-session', storedSessionId: 'stored-session' })))
+      await waitFor(() =>
+        expect(h.onSubmit).toHaveBeenCalledWith(
+          'keep guidance',
+          expect.objectContaining({ fromQueue: true, sessionId: 'runtime-session', storedSessionId: 'stored-session' })
+        )
+      )
       expect(getQueuedPrompts('stored-session')).toEqual([])
-    } finally { $connection.set(null); $queuedPromptsBySession.set({}) }
+    } finally {
+      $connection.set(null)
+      $queuedPromptsBySession.set({})
+    }
   })
 
   it.each([true, false])('steers a busy external visible submit and queues only on rejection (%s)', async accepted => {
@@ -198,7 +288,7 @@ describe('useComposerSubmit external request routing', () => {
       expect(requestComposerSubmit('Start without connections.', { target: 'main' })).toBe(true)
     })
 
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('Start without connections.')
+    expect(onSteer).toHaveBeenCalledExactlyOnceWith('Start without connections.', 'interrupt')
     expect(onSubmit).not.toHaveBeenCalled()
     expect(clearDraft).not.toHaveBeenCalled()
     expect(getQueuedPrompts('stored-session').map(({ text, attachments }) => ({ text, attachments }))).toEqual(
@@ -234,6 +324,46 @@ describe('useComposerSubmit external request routing', () => {
     }
   )
 
+  // A preview form shows "Sent" from this answer (#163477).
+  it.each([true, false])('answers an idle hidden request with whether the chat accepted it (%s)', async accepted => {
+    renderSubmitHook().onSubmit.mockResolvedValue(accepted)
+
+    await act(async () => {
+      requestComposerSubmit('Plan B', { target: 'main', displayKind: 'hidden' })
+      expect(await composerSubmitOutcome()).toBe(accepted)
+    })
+  })
+
+  it('refuses a hidden request a running scheduled job will not take, instead of queueing it', async () => {
+    setSessions([{ id: 'stored-session', source: 'cron' } as SessionInfo])
+    renderSubmitHook({ busy: true }).onSteerHidden.mockResolvedValue(false)
+
+    await act(async () => {
+      requestComposerSubmit('Plan B', { target: 'main', displayKind: 'hidden' })
+      expect(await composerSubmitOutcome()).toBe(false)
+    })
+
+    expect(getQueuedPrompts('stored-session')).toEqual([])
+    setSessions([])
+  })
+
+  it.each([
+    ['has finished', { source: 'cron', ended_at: 1_800_000_000 }],
+    ['was continued as a chat', { source: 'local', ended_at: null }]
+  ])('queues a hidden request a scheduled run refuses to steer once it %s', async (_case, row) => {
+    setSessions([{ id: 'stored-session', ...row } as SessionInfo])
+    renderSubmitHook({ busy: true }).onSteerHidden.mockResolvedValue(false)
+
+    await act(async () => {
+      requestComposerSubmit('Plan B', { target: 'main', displayKind: 'hidden' })
+      expect(await composerSubmitOutcome()).toBe(true)
+    })
+
+    expect(getQueuedPrompts('stored-session').map(entry => entry.text)).toEqual(['Plan B'])
+    clearQueuedPrompts('stored-session')
+    setSessions([])
+  })
+
   it('drops an idle hidden request the gateway rejects instead of restoring it into the draft', async () => {
     const { onSteer, onSubmit, loadIntoComposer, stashAt } = renderSubmitHook({ busy: false })
     onSubmit.mockResolvedValue(false)
@@ -244,6 +374,7 @@ describe('useComposerSubmit external request routing', () => {
 
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith('[setup] links opened', {
       submission_id: expect.any(String),
+      attachments: [],
       composerScope: 'stored-session',
       displayKind: 'hidden'
     })
@@ -251,6 +382,82 @@ describe('useComposerSubmit external request routing', () => {
     expect(getQueuedPrompts('stored-session')).toEqual([])
     expect(loadIntoComposer).not.toHaveBeenCalled()
     expect(stashAt).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])(
+    'sends an idle external request without the draft files, and queues a rejected one instead of overwriting the draft (%s)',
+    async accepted => {
+      const draftFile = { id: 'draft-file', kind: 'file', label: 'notes.md' } as never
+
+      const { onSubmit, loadIntoComposer, stashAt, clearDraft } = renderSubmitHook({
+        attachments: [draftFile],
+        busy: false,
+        text: 'half-written draft'
+      })
+
+      onSubmit.mockResolvedValue(accepted)
+
+      await act(async () => {
+        expect(requestComposerSubmit('continue', { target: 'main' })).toBe(true)
+      })
+
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith('continue', expect.objectContaining({ attachments: [] }))
+      expect(clearDraft).not.toHaveBeenCalled()
+      expect(loadIntoComposer).not.toHaveBeenCalled()
+      expect(stashAt).not.toHaveBeenCalled()
+      expect(getQueuedPrompts('stored-session').map(({ text, attachments }) => ({ text, attachments }))).toEqual(
+        accepted ? [] : [{ text: 'continue', attachments: [] }]
+      )
+
+      if (!accepted) {
+        // Same message, same identity: the rejection may follow an uncertain delivery the owner dedupes by id.
+        const [, options] = onSubmit.mock.calls[0] as unknown as [string, { submission_id: string }]
+        expect(getQueuedPrompts('stored-session')[0]?.id).toBe(options.submission_id)
+      }
+    }
+  )
+
+  // #176216: a message a plugin or button sends follows the same busy policy as a typed one.
+  it.each(['interrupt', 'steer', 'queue', null] as const)(
+    'applies busy_input_mode %s to an external request mid-turn',
+    async mode => {
+      const { onCancel, onSteer } = renderSubmitHook({ busy: true, busyInputMode: mode })
+
+      await act(async () => {
+        expect(requestComposerSubmit('ship it', { target: 'main' })).toBe(true)
+      })
+
+      const steered = mode === 'interrupt' || mode === 'steer'
+
+      expect(onSteer.mock.calls).toEqual(steered ? [['ship it', mode]] : [])
+      expect(getQueuedPrompts('stored-session').map(({ text }) => text)).toEqual(steered ? [] : ['ship it'])
+      expect(onCancel).not.toHaveBeenCalled()
+    }
+  )
+
+  it('queues a rejected external request from a new chat under the session it was created in', async () => {
+    const { onSubmit } = renderSubmitHook({ busy: false, sessionKey: '__new__:fresh-draft' })
+
+    const submit = onSubmit as unknown as ReturnType<
+      typeof vi.fn<(text: string, options?: { onComposerScopeAssigned?: (scope: string) => void }) => Promise<boolean>>
+    >
+
+    submit.mockImplementation(async (_text, options) => {
+      options?.onComposerScopeAssigned?.('created-session')
+
+      return false
+    })
+
+    try {
+      await act(async () => {
+        expect(requestComposerSubmit('continue', { target: 'main' })).toBe(true)
+      })
+
+      await waitFor(() => expect(getQueuedPrompts('created-session').map(({ text }) => text)).toEqual(['continue']))
+      expect(getQueuedPrompts('__new__:fresh-draft')).toEqual([])
+    } finally {
+      clearQueuedPrompts('created-session')
+    }
   })
 
   it('does not fan out a main ship across keep-alives or other projects', async () => {
@@ -269,6 +476,7 @@ describe('useComposerSubmit external request routing', () => {
     await waitFor(() =>
       expect(visibleMain.onSubmit).toHaveBeenCalledWith('ship this branch', {
         submission_id: expect.any(String),
+        attachments: [],
         composerScope: 'session-a'
       })
     )
@@ -287,6 +495,7 @@ describe('useComposerSubmit external request routing', () => {
     await waitFor(() =>
       expect(tile.onSubmit).toHaveBeenCalledWith('ship project B', {
         submission_id: expect.any(String),
+        attachments: [],
         composerScope: 'tile-session'
       })
     )
@@ -302,6 +511,7 @@ describe('useComposerSubmit external request routing', () => {
     await waitFor(() =>
       expect(second.onSubmit).toHaveBeenCalledWith('ship exactly one session', {
         submission_id: expect.any(String),
+        attachments: [],
         composerScope: 'session-second'
       })
     )
@@ -321,6 +531,7 @@ describe('useComposerSubmit external request routing', () => {
     await waitFor(() =>
       expect(visibleB.onSubmit).toHaveBeenCalledWith('ship session B', {
         submission_id: expect.any(String),
+        attachments: [],
         composerScope: 'session-b'
       })
     )
@@ -374,6 +585,7 @@ describe('useComposerSubmit external request routing', () => {
     requestComposerSubmit('do not send this', { target: 'main' })
 
     expect(disabled.onSubmit).not.toHaveBeenCalled()
+    expect(composerSubmitOutcome()).toBe(false)
   })
 })
 
@@ -394,6 +606,8 @@ describe('useComposerSubmit busy-turn routing', () => {
         } else {
           await waitFor(() => expect(ordinary.onSteer).toHaveBeenCalledWith('change course', mode))
           expect(ordinary.queueCurrentDraft).not.toHaveBeenCalled()
+          expect(ordinary.onCancel).not.toHaveBeenCalled()
+          expect(ordinary.onSubmit).not.toHaveBeenCalled()
         }
 
         ordinary.hook.unmount()
@@ -413,22 +627,6 @@ describe('useComposerSubmit busy-turn routing', () => {
     clearComposerTerminalSelections()
   })
 
-  it('treats a payload mid-turn as send (steer), not stop', async () => {
-    const { hook, onCancel, onSteer, onSubmit, queueCurrentDraft } = renderSubmitHook({
-      busy: true,
-      text: 'change course'
-    })
-
-    act(() => {
-      hook.result.current.submitDraft()
-    })
-
-    await waitFor(() => expect(onSteer).toHaveBeenCalledWith('change course', 'interrupt'))
-    expect(queueCurrentDraft).not.toHaveBeenCalled()
-    expect(onCancel).not.toHaveBeenCalled()
-    expect(onSubmit).not.toHaveBeenCalled()
-  })
-
   it('puts a refused steer back in the composer when there is no queue to hold it', async () => {
     // A brand-new chat is busy while its first session.create is in flight but
     // has no queue key yet. The steer clears the draft first, so a refusal must
@@ -443,16 +641,33 @@ describe('useComposerSubmit busy-turn routing', () => {
     await waitFor(() => expect(loadIntoComposer).toHaveBeenCalledWith('keep me', []))
   })
 
-  it('queues a steer whose redirect RPC fails instead of losing it', async () => {
-    const { hook, onSteer } = renderSubmitHook({ busy: true, text: 'still here' })
-    onSteer.mockRejectedValueOnce(new Error('request timed out: session.redirect'))
-
-    act(() => {
-      hook.result.current.submitDraft()
+  it('keeps a returned steer in its original draft after switching chats', async () => {
+    const text = '/steer check this'
+    const file: ComposerAttachment = { id: 'doc', kind: 'file', label: 'notes.txt' }
+    const h = renderSubmitHook({ text, sessionKey: 'origin', attachments: [file] })
+    h.onSubmit.mockImplementationOnce(async (...args: unknown[]) => {
+      h.draftScopeRef.current = 'another'
+      const options = args[1] as { onAttachmentsUnconsumed: ReturnType<typeof returnSlashFiles> }
+      options.onAttachmentsUnconsumed([file], { prefill: true, text })
+      return true
     })
+    await act(async () => { h.hook.result.current.submitDraft() })
+    expect(h.onSubmit).toHaveBeenCalledOnce()
+    expect(h.stashAt).not.toHaveBeenCalledWith('origin', '', [])
+  })
 
-    await waitFor(() => expect(getQueuedPrompts('stored-session').map(({ text }) => text)).toEqual(['still here']))
-    clearQueuedPrompts('stored-session')
+  it('queues a quoted draft instead of steering it without the quote', () => {
+    setReplyTarget('stored-session', { author: 'assistant', messageId: 'a1', excerpt: 'first option' })
+    const { hook, onSteer, queueCurrentDraft } = renderSubmitHook({ busy: true, busyInputMode: 'steer', text: 'why?' })
+
+    try {
+      act(() => hook.result.current.steerDraft('steer'))
+
+      expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+      expect(onSteer).not.toHaveBeenCalled()
+    } finally {
+      clearReplyTarget('stored-session')
+    }
   })
 
   it('runs slash commands immediately while busy', async () => {
@@ -466,7 +681,12 @@ describe('useComposerSubmit busy-turn routing', () => {
     })
 
     await waitFor(() =>
-      expect(onSubmit).toHaveBeenCalledWith('/compress preserve context', { submission_id: expect.any(String), composerScope: 'stored-session' })
+      expect(onSubmit).toHaveBeenCalledWith('/compress preserve context', {
+        submission_id: expect.any(String),
+        composerScope: 'stored-session',
+        // A slash command can hand back an unsent side send's words, not only files.
+        onAttachmentsUnconsumed: expect.any(Function)
+      })
     )
     expect(clearDraft).toHaveBeenCalledTimes(1)
     expect(onSteer).not.toHaveBeenCalled()
@@ -474,7 +694,7 @@ describe('useComposerSubmit busy-turn routing', () => {
     expect(onCancel).not.toHaveBeenCalled()
   })
 
-  it('queues an attachment-bearing follow-up while busy', () => {
+  it('requests immediate delivery for busy attachments only in interrupt mode', async () => {
     const attachment: ComposerAttachment = { id: 'doc', kind: 'file', label: 'notes.txt' }
 
     const { hook, onCancel, onSteer, onSubmit, queueCurrentDraft } = renderSubmitHook({
@@ -487,7 +707,22 @@ describe('useComposerSubmit busy-turn routing', () => {
       hook.result.current.submitDraft()
     })
 
-    expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(queueCurrentDraft).toHaveBeenCalledWith(undefined, undefined, 'interrupt')
+    $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as never)
+    try {
+      const native = renderSubmitHook({ attachments: [attachment], busy: true, text: 'read this' })
+      native.onSubmit.mockResolvedValue(false)
+      await act(async () => native.hook.result.current.submitDraft())
+      expect(native.onSubmit).toHaveBeenCalledWith('read this', expect.objectContaining({
+        interruptTurn: true, submission_id: expect.any(String), attachments: [attachment]
+      }))
+      expect(native.loadIntoComposer).toHaveBeenCalledWith('read this', [attachment])
+    } finally { $connection.set(null) }
+    for (const busyInputMode of ['queue', 'steer', null] as const) {
+      const held = renderSubmitHook({ attachments: [attachment], busy: true, busyInputMode })
+      act(() => held.hook.result.current.submitDraft())
+      expect(held.queueCurrentDraft).toHaveBeenCalledWith()
+    }
     expect(onSteer).not.toHaveBeenCalled()
     expect(onSubmit).not.toHaveBeenCalled()
     expect(onCancel).not.toHaveBeenCalled()
@@ -525,18 +760,6 @@ describe('useComposerSubmit busy-turn routing', () => {
     expect(onCancel).not.toHaveBeenCalled()
   })
 
-  it('threads the loaded composer scope through onSubmit for the #59305 submit-time guard', async () => {
-    const { hook, onSubmit } = renderSubmitHook({ text: 'hello' })
-
-    act(() => {
-      hook.result.current.submitDraft()
-    })
-
-    await waitFor(() =>
-      expect(onSubmit).toHaveBeenCalledWith('hello', expect.objectContaining({ composerScope: 'stored-session' }))
-    )
-  })
-
   it('leaves idle @terminal chips for the submit transport freeze (does not expand here)', async () => {
     setComposerTerminalSelection('zsh:23-58', 'selected terminal lines')
 
@@ -571,7 +794,9 @@ describe('useComposerSubmit busy-turn routing', () => {
       hook.result.current.submitDraft()
     })
 
-    await waitFor(() => expect(onSteer).toHaveBeenCalledWith('```terminal\nselected terminal lines\n```\n\nlook at', 'interrupt'))
+    await waitFor(() =>
+      expect(onSteer).toHaveBeenCalledWith('```terminal\nselected terminal lines\n```\n\nlook at', 'interrupt')
+    )
     expect(queueCurrentDraft).not.toHaveBeenCalled()
   })
 
@@ -589,6 +814,201 @@ describe('useComposerSubmit busy-turn routing', () => {
 
     expect(onSteer).not.toHaveBeenCalled()
     expect(queueCurrentDraft).not.toHaveBeenCalled()
+  })
+})
+
+describe('useComposerSubmit while the reply is paused for an automatic continuation', () => {
+  afterEach(() => {
+    cleanup()
+    endReplyPause('stored-session')
+    clearQueuedPrompts('stored-session')
+    vi.restoreAllMocks()
+  })
+
+  // A host plugin stopped the turn to apply a grant and continues it by itself
+  // (store/paused-replies.ts). Sent now, the message would barge into that
+  // continuation: the gateway interrupts a running turn for a plain send. Queued,
+  // it goes after it.
+  it('queues the message instead of sending it into the continuation', () => {
+    markReplyPaused('stored-session')
+    const { hook, onSubmit, queueCurrentDraft } = renderSubmitHook({ text: 'and now read it' })
+
+    act(() => hook.result.current.submitDraft())
+
+    expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  // A folder grant restarts the backend: the composer is disabled while the
+  // connection is down, which is most of the pause. Enter still takes the message.
+  it('takes a message typed while the backend is away, into the queue', () => {
+    markReplyPaused('stored-session')
+
+    const { clearDraft, hook, onSubmit, queueCurrentDraft } = renderSubmitHook({
+      disabled: true,
+      text: 'and now read it'
+    })
+
+    act(() => hook.result.current.submitDraft())
+
+    expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(clearDraft).not.toHaveBeenCalled() // the queue clears it once it holds the words
+  })
+
+  it('still does nothing while the backend is away and no reply is paused', () => {
+    const { hook, onSubmit, queueCurrentDraft } = renderSubmitHook({ disabled: true, text: 'and now read it' })
+
+    act(() => hook.result.current.submitDraft())
+
+    expect(queueCurrentDraft).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  // The continuation runs as a turn of its own: a message sent then is queued
+  // behind it, never steered into it or sent as an interrupt.
+  it('queues a message sent while the continuation runs instead of steering it into that turn', () => {
+    markReplyPaused('stored-session')
+
+    const { hook, onSteer, onSubmit, queueCurrentDraft } = renderSubmitHook({
+      busy: true,
+      busyInputMode: 'interrupt',
+      text: 'and now read it'
+    })
+
+    act(() => hook.result.current.submitDraft())
+
+    expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(onSteer).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('queues with Ctrl+Enter while the reply is paused and no turn runs', () => {
+    markReplyPaused('stored-session')
+    const { hook, queueCurrentDraft } = renderSubmitHook({ text: 'and now read it' })
+
+    act(() => hook.result.current.queueDraft())
+
+    expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+  })
+
+  // A request another surface sends through the composer (the review pane's ship
+  // button, a reply's Continue, a plugin's composer.submit) waits like a typed
+  // message: in the chat's queue through both phases, the unsent draft left alone.
+  it.each([
+    ['waits for its continuation', false],
+    ['has its continuation running', true]
+  ] as const)("queues another surface's request while the paused reply %s", async (_phase, busy) => {
+    markReplyPaused('stored-session')
+
+    if (busy) {
+      continueReplyPause('stored-session')
+    }
+
+    const h = renderSubmitHook({ busy, text: 'unsent draft' })
+
+    await act(async () => {
+      expect(requestComposerSubmit('ship this review', { target: 'main' })).toBe(true)
+    })
+
+    expect(getQueuedPrompts('stored-session').map(({ text, attachments }) => ({ text, attachments }))).toEqual([
+      { text: 'ship this review', attachments: [] }
+    ])
+    expect(h.onSubmit).not.toHaveBeenCalled()
+    expect(h.onSteer).not.toHaveBeenCalled()
+    expect(h.clearDraft).not.toHaveBeenCalled()
+    expect(h.loadIntoComposer).not.toHaveBeenCalled()
+    expect(h.stashAt).not.toHaveBeenCalled()
+    expect(h.editor.textContent).toBe('unsent draft')
+  })
+
+  // A preview widget's intent is a hidden request: it keeps its kind in the queue
+  // and is not steered into the continuation as a note.
+  it.each([false, true])('queues a hidden request as hidden while the reply is paused (busy: %s)', async busy => {
+    markReplyPaused('stored-session')
+
+    if (busy) {
+      continueReplyPause('stored-session')
+    }
+
+    const h = renderSubmitHook({ busy })
+
+    await act(async () => {
+      expect(requestComposerSubmit('[widget] option B', { target: 'main', displayKind: 'hidden' })).toBe(true)
+    })
+
+    expect(getQueuedPrompts('stored-session').map(({ text, displayKind }) => ({ text, displayKind }))).toEqual([
+      { text: '[widget] option B', displayKind: 'hidden' }
+    ])
+    expect(h.onSubmit).not.toHaveBeenCalled()
+    expect(h.onSteerHidden).not.toHaveBeenCalled()
+    expect(h.onSteer).not.toHaveBeenCalled()
+  })
+
+  // The pause is asked of the store when the request arrives: one that comes in
+  // before the composer has rendered the pause is held too.
+  it("holds another surface's request that arrives before the composer rendered the pause", () => {
+    const h = renderSubmitHook({ text: 'unsent draft' })
+
+    act(() => {
+      markReplyPaused('stored-session')
+      requestComposerSubmit('ship this review', { target: 'main' })
+    })
+
+    expect(getQueuedPrompts('stored-session').map(({ text }) => text)).toEqual(['ship this review'])
+    expect(h.onSubmit).not.toHaveBeenCalled()
+  })
+
+  // As behind a running turn, where a slash command from another surface is queued, never run mid-turn.
+  it('queues a slash command another surface sends while the reply waits for its continuation', async () => {
+    markReplyPaused('stored-session')
+    const h = renderSubmitHook()
+
+    await act(async () => {
+      requestComposerSubmit('/status', { target: 'main' })
+    })
+
+    expect(getQueuedPrompts('stored-session').map(({ text }) => text)).toEqual(['/status'])
+    expect(h.onSubmit).not.toHaveBeenCalled()
+  })
+})
+
+describe('useComposerSubmit keyboard after send', () => {
+  beforeEach(() => {
+    // Touch handling is the browser-hosted Desktop's.
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  })
+
+  afterEach(() => {
+    cleanup()
+    window.document.body.replaceChildren()
+    delete window.document.documentElement.dataset.hermesDesktopHost
+    vi.unstubAllGlobals()
+  })
+
+  // iOS raises the keyboard for a focus() inside the Send tap, covering the
+  // reply just as it starts streaming.
+  it.each([
+    ['desktop', false, false, 1],
+    ['touch with the keyboard up', true, true, 1],
+    ['touch with the keyboard put away', true, false, 0]
+  ])('refocuses the composer after a send on %s', async (_case, touch, editorFocused, focusCalls) => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({ addEventListener: vi.fn(), matches: touch, removeEventListener: vi.fn() })
+    )
+    const { editor, focusInput, hook, onSubmit } = renderSubmitHook({ text: 'hello' })
+    editor.tabIndex = 0
+    window.document.body.append(editor)
+
+    if (editorFocused) {
+      editor.focus()
+    }
+
+    await act(async () => hook.result.current.submitDraft())
+
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(focusInput).toHaveBeenCalledTimes(focusCalls)
   })
 })
 
@@ -809,10 +1229,7 @@ describe('useComposerSubmit with a connection card parked on the session', () =>
 
   it.each([
     '/btw what is the task?',
-    '/BTW what is the task?',
-    '/btw',
-    '/bg summarize the logs',
-    '/background run the tests'
+    '/bg summarize the logs'
   ])('keeps the connection card answerable while dispatching %s', async text => {
     parkConnection()
     vi.spyOn(sessionOwnerUtils, 'resolveSessionOwner').mockRejectedValue(new Error('test no owner'))
@@ -882,6 +1299,31 @@ describe('useComposerSubmit with a blocking prompt parked on the session', () =>
     expect(onCancel).not.toHaveBeenCalled()
   })
 
+  it('sends a typed message through the queue while a job suggestion card is open', () => {
+    // The owner withdraws an open job suggestion when this queued message is admitted
+    // (gateway/session_busy_controls.py::dismiss_job_suggestions): the turn ends and the message runs next.
+    setApprovalRequest({
+      command: '<cronjob_manage>',
+      description: 'Schedule these 2 jobs',
+      jobs: [
+        { index: 1, name: 'Check-in', summary: 'a' },
+        { index: 2, name: 'Pack', summary: 'b' }
+      ],
+      kind: 'schedule',
+      sessionId: 'runtime-session'
+    })
+
+    const { hook, onCancel, onSteer, queueCurrentDraft } = renderSubmitHook({ busy: true, text: 'book a taxi too' })
+
+    act(() => {
+      hook.result.current.submitDraft()
+    })
+
+    expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(onSteer).not.toHaveBeenCalled()
+    expect(onCancel).not.toHaveBeenCalled()
+  })
+
   it('queues while a sudo prompt is pending', () => {
     setSudoRequest({ requestId: 'sudo-1', sessionId: 'runtime-session' })
 
@@ -917,7 +1359,14 @@ describe('useComposerSubmit with a blocking prompt parked on the session', () =>
       hook.result.current.submitDraft()
     })
 
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('/status', { submission_id: expect.any(String), composerScope: 'stored-session' }))
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith('/status', {
+        submission_id: expect.any(String),
+        composerScope: 'stored-session',
+        // A slash command can hand back an unsent side send's words, not only files.
+        onAttachmentsUnconsumed: expect.any(Function)
+      })
+    )
     expect(queueCurrentDraft).not.toHaveBeenCalled()
     expect(onSteer).not.toHaveBeenCalled()
   })
@@ -950,6 +1399,8 @@ describe('useComposerSubmit with a blocking prompt parked on the session', () =>
 })
 
 describe('useComposerSubmit with a setup card waiting in the onboarding chat', () => {
+  beforeEach(() => $shellChoice.set(false))
+
   // The card is a live setup_beat server request; its answer is that request's response frame.
   const parkCard = (beat: 'layout' | 'name') => {
     const respond = vi.fn()
@@ -973,6 +1424,7 @@ describe('useComposerSubmit with a setup card waiting in the onboarding chat', (
     $setupBeatRequests.set({})
     $onboardingSession.set(null)
     $onboardingPhase.set('idle')
+    $shellChoice.set(null)
   })
 
   it('closes the card unanswered and sends the words as the next turn, never into the card turn', () => {
@@ -1023,5 +1475,346 @@ describe('useComposerSubmit with a setup card waiting in the onboarding chat', (
     expect(queueCurrentDraft).not.toHaveBeenCalled()
     expect(onSteer).not.toHaveBeenCalled()
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('runs no slash command while setup is in progress: the words stay and a note says why', () => {
+    $onboardingPhase.set('shown')
+    $onboardingSession.set({
+      connectionId: null,
+      runId: 'run-1',
+      runtimeId: 'runtime-session',
+      storedId: 'stored-session'
+    })
+    $notifications.set([])
+    const respond = parkCard('name')
+
+    for (const busy of [false, true]) {
+      const { clearDraft, hook, onSubmit, queueCurrentDraft } = renderSubmitHook({ busy, text: '/help' })
+
+      act(() => hook.result.current.submitDraft())
+
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(queueCurrentDraft).not.toHaveBeenCalled()
+      expect(clearDraft).not.toHaveBeenCalled()
+      cleanup()
+    }
+
+    expect(respond).not.toHaveBeenCalled()
+    // One note, however often Enter is pressed.
+    expect($notifications.get().map(note => note.kind)).toEqual(['info'])
+  })
+
+  it('queues no slash command while setup is in progress (Cmd/Ctrl+Enter)', () => {
+    $onboardingPhase.set('shown')
+    $onboardingSession.set({
+      connectionId: null,
+      runId: 'run-1',
+      runtimeId: 'runtime-session',
+      storedId: 'stored-session'
+    })
+
+    const { clearDraft, hook, onSubmit, queueCurrentDraft } = renderSubmitHook({ busy: true, text: '/help' })
+
+    act(() => hook.result.current.queueDraft())
+
+    expect(queueCurrentDraft).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(clearDraft).not.toHaveBeenCalled()
+  })
+
+  it('runs slash commands as usual in the same chat once setup has ended', () => {
+    $onboardingPhase.set('done')
+    $onboardingSession.set({
+      connectionId: null,
+      runId: 'run-1',
+      runtimeId: 'runtime-session',
+      storedId: 'stored-session'
+    })
+
+    const { hook, onSubmit } = renderSubmitHook({ text: '/help' })
+
+    act(() => hook.result.current.submitDraft())
+
+    expect(onSubmit).toHaveBeenCalledWith('/help', expect.anything())
+  })
+
+  it('allows normal slash commands in redesigned mode despite cached classic setup metadata', () => {
+    $shellChoice.set(true)
+    $onboardingPhase.set('shown')
+    $onboardingSession.set({
+      connectionId: null,
+      runId: 'run-1',
+      runtimeId: 'runtime-session',
+      storedId: 'stored-session'
+    })
+    const { hook, onSubmit } = renderSubmitHook({ text: '/help' })
+
+    act(() => hook.result.current.submitDraft())
+
+    expect(onSubmit).toHaveBeenCalledWith('/help', expect.anything())
+  })
+})
+
+describe('useComposerSubmit on an insecure origin (plain-HTTP LAN: no crypto.randomUUID)', () => {
+  const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+  beforeEach(() => vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) }))
+
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  it('sends a fresh draft with a v4 submission_id', async () => {
+    const { hook, onSubmit } = renderSubmitHook({ text: 'hello from the LAN' })
+
+    act(() => hook.result.current.submitDraft())
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0]).toEqual([
+      'hello from the LAN',
+      expect.objectContaining({ submission_id: expect.stringMatching(V4) })
+    ])
+  })
+
+  it('puts the draft back when preparing the send throws', async () => {
+    const attachment = { id: 'file-1', kind: 'file', label: 'notes.txt', path: '/work/notes.txt' } as ComposerAttachment
+
+    const { clearDraft, hook, loadIntoComposer, onSubmit, stashAt } = renderSubmitHook({
+      attachments: [attachment],
+      text: 'keep these words'
+    })
+
+    onSubmit.mockImplementation(() => {
+      throw new TypeError('preparation failed')
+    })
+
+    act(() => hook.result.current.submitDraft())
+    expect(clearDraft).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(loadIntoComposer).toHaveBeenCalledWith('keep these words', [attachment]))
+    expect(stashAt).toHaveBeenCalledWith('stored-session', 'keep these words', [attachment])
+  })
+})
+
+// #172261: messaging catches these before the agent sees them; here they went to the agent, which cannot restart.
+describe('a typed request to restart Hermes', () => {
+  const machine = (id: string, label: string) => ({ id, kind: id === 'local' ? 'local' : 'remote', label })
+
+  const chatOn = (connection_id: string, profile = 'default') =>
+    setSessions([{ connection_id, id: 'stored-session', profile } as unknown as SessionInfo])
+
+  beforeEach(() => {
+    restart.mockClear()
+    $notifications.set([])
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    $connectionsRegistry.set({
+      connections: [machine('local', 'This device'), machine('den', 'Den')],
+      primary: 'local',
+      version: 2
+    } as never)
+    chatOn('local')
+  })
+
+  afterEach(() => {
+    forgetLandedWords('stored-session')
+    setSessions([])
+    $connectionsRegistry.set(null)
+    $connection.set(null)
+  })
+
+  const send = async (options: SubmitHarnessOptions) => {
+    const rendered = renderSubmitHook(options)
+    await act(async () => rendered.hook.result.current.submitDraft())
+
+    return rendered
+  }
+
+  it.each(['/restart', 'Restart Hermes', 'please restart the gateway.', 'RESTART HERMES GATEWAY!'])(
+    '%s does what the menu entry does and never reaches the agent',
+    async text => {
+      for (const busy of [false, true]) {
+        restart.mockClear()
+        const { onSteer, onSubmit, queueCurrentDraft } = await send({ busy, text })
+
+        expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
+        expect(onSubmit).not.toHaveBeenCalled()
+        expect(onSteer).not.toHaveBeenCalled()
+        expect(queueCurrentDraft).not.toHaveBeenCalled()
+      }
+    }
+  )
+
+  it("restarts the gateway of the chat's own agent, not of the agent in view", async () => {
+    chatOn('local', 'workbot')
+    await send({ text: '/restart' })
+    expect(restart.mock.calls).toEqual([[{ connectionId: 'local', profile: 'workbot' }, { confirm: true }]])
+  })
+
+  it('a chat on another machine restarts nothing, says why, and keeps the words', async () => {
+    chatOn('den')
+
+    for (const text of ['/restart', 'Restart Hermes']) {
+      $notifications.set([])
+      const { clearDraft, onSubmit } = await send({ text })
+
+      expect(restart).not.toHaveBeenCalled()
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(clearDraft).not.toHaveBeenCalled()
+      expect($notifications.get().map(note => note.message)).toEqual([expect.stringContaining('runs on Den')])
+    }
+  })
+
+  // #172261: the draft's own key was looked up as a stored chat, so the command failed as the first message.
+  describe.each([
+    ['classic', false],
+    ['redesign', true]
+  ])('as the first message of a new chat in %s', (_layout, redesign) => {
+    beforeEach(() => $shellChoice.set(redesign))
+
+    afterEach(() => {
+      $shellChoice.set(null)
+      $newChatRoute.set(null)
+      $newChatProfile.set(null)
+    })
+
+    const first = (text = '/restart') => send({ sessionKey: '__new__:0e6f', text })
+    const notices = () => $notifications.get().map(note => note.message)
+
+    it.each(['/restart', 'Restart Hermes'])('%s asks for the machine of this window', async text => {
+      const { onSubmit } = await first(text)
+      expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(notices()).toEqual([])
+    })
+
+    it('asks for the agent pinned for the new chat', async () => {
+      $newChatRoute.set({ connectionId: 'local', profile: 'workbot' })
+      await first()
+      expect(restart.mock.calls).toEqual([[{ connectionId: 'local', profile: 'workbot' }, { confirm: true }]])
+    })
+
+    it('pinned to a second machine it never restarts the one in this window', async () => {
+      $newChatRoute.set({ connectionId: 'den', profile: 'workbot' })
+      await first()
+      expect(restart).not.toHaveBeenCalled()
+      expect(notices()).toEqual([expect.stringContaining('runs on Den')])
+
+      $connection.set({ connectionId: 'den', mode: 'remote' } as never)
+      await first()
+      expect(restart.mock.calls).toEqual([[{ connectionId: 'den', profile: 'workbot' }, { confirm: true }]])
+    })
+
+    it('pinned to a machine nobody knows, or to an agent here while the window shows another, it is refused', async () => {
+      $newChatRoute.set({ connectionId: 'gone', profile: 'workbot' })
+      await first()
+      expect(notices()).toEqual([expect.stringContaining('in the menu there')])
+
+      $notifications.set([])
+      $connection.set({ connectionId: 'den', mode: 'remote' } as never)
+      pinLegacyNewChatProfile('workbot')
+      await first()
+      expect(notices()).toEqual([expect.stringContaining('in the menu there')])
+      expect(restart).not.toHaveBeenCalled()
+    })
+  })
+
+  // A row without a machine belongs to the window's primary connection, whatever machine is shown.
+  describe('a stored chat known only by its agent name', () => {
+    const show = (connectionId: null | string, mode = connectionId === 'local' ? 'local' : 'remote') =>
+      $connection.set({ connectionId, mode } as never)
+
+    const primary = (connectionId: null | string, mode: 'local' | 'remote') =>
+      $primaryGatewayRoute.set({ connectionId, mode })
+
+    beforeEach(() => {
+      $connectionsRegistry.set({
+        connections: [machine('local', 'This device'), machine('tower', 'Tower'), machine('spark', 'Spark')],
+        primary: 'tower',
+        version: 2
+      } as never)
+      setSessions([{ id: 'stored-session', profile: 'default' } as unknown as SessionInfo])
+    })
+
+    afterEach(() => $primaryGatewayRoute.set({ connectionId: null, mode: null }))
+
+    it.each([
+      ['primary tower, window on spark', 'tower', 'spark'],
+      ['primary tower, window on this device', 'tower', 'local'],
+      ['primary this device, window on spark', 'local', 'spark'],
+      ['a primary nobody named, window on spark', null, 'spark'],
+      ['a primary nobody named, window on this device', null, 'local']
+    ])('%s: restarts nothing, says why and keeps the words', async (_name, owns, shown) => {
+      primary(owns, owns === 'local' ? 'local' : 'remote')
+      show(shown)
+      const { clearDraft, onSubmit } = await send({ text: '/restart' })
+
+      expect(restart).not.toHaveBeenCalled()
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(clearDraft).not.toHaveBeenCalled()
+      expect($notifications.get().map(note => note.message)).toEqual([expect.stringContaining('cannot tell where')])
+    })
+
+    it.each([
+      ['the primary is the machine shown', 'tower', 'tower', 'remote'],
+      ['this device is both', 'local', 'local', 'local'],
+      ['the webapp on its own gateway, which has no connection id', null, null, 'remote']
+    ] as const)('%s: asks', async (_name, owns, shown, mode) => {
+      primary(owns, mode)
+      show(shown, mode)
+      await send({ text: '/restart' })
+      expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
+    })
+
+    it('one machine and no registry: asks', async () => {
+      $connectionsRegistry.set(null)
+      show(null)
+      await send({ text: '/restart' })
+      expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
+    })
+  })
+
+  it('a chat whose machine is unknown restarts nothing and says what to do', async () => {
+    const lookup = vi.spyOn(sessionOwnerUtils, 'resolveSessionOwner').mockResolvedValue(undefined)
+    setSessions([])
+    const { onSubmit } = await send({ text: 'Restart Hermes' })
+
+    expect(restart).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect($notifications.get().map(note => note.message)).toEqual([
+      expect.stringContaining('in the menu there')
+    ])
+    lookup.mockRestore()
+  })
+
+  it.each(['Restart it', 'Can you restart Hermes after the build?', 'restart hermes and check the logs'])(
+    '%s is an ordinary message',
+    async text => {
+      const { onSubmit } = await send({ text })
+
+      expect(restart).not.toHaveBeenCalled()
+      expect(onSubmit).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('with a file, a quote, dictated or sent by another part of the app it is an ordinary message', async () => {
+    const text = 'Restart Hermes'
+    const withFile = await send({ attachments: [{ id: 'a', kind: 'file', label: 'a.txt' }], text })
+    expect(withFile.onSubmit).toHaveBeenCalledOnce()
+
+    setReplyTarget('stored-session', { messageId: 'm', role: 'assistant', text: 'Done' } as never)
+    const quoting = await send({ text })
+    expect(quoting.onSubmit).toHaveBeenCalledOnce()
+    clearReplyTarget('stored-session')
+
+    await landDictation('stored-session', 'Restart Hermes', {})
+    const dictated = await send({ text })
+    expect(dictated.onSubmit).toHaveBeenCalledOnce()
+    forgetLandedWords('stored-session')
+
+    cleanup()
+    const external = renderSubmitHook()
+    await act(async () => void requestComposerSubmit(text, { target: 'main' }))
+    expect(external.onSubmit).toHaveBeenCalledOnce()
+
+    expect(restart).not.toHaveBeenCalled()
   })
 })

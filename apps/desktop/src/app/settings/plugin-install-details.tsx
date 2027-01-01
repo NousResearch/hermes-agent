@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { displayProfilePath } from '@/lib/display-path'
 import { ExternalLink } from '@/lib/external-link'
 import { resolvePluginSourceLinks } from '@/lib/plugin-source-urls'
 import { cn } from '@/lib/utils'
@@ -14,7 +15,8 @@ import {
   desktopHalfFromPackage,
   installComponents,
   type InstallModalCopy,
-  type ProbeResult
+  type ProbeResult,
+  skipsDesktopHalf
 } from './plugin-install-run'
 
 const CAPTION = 'text-[length:var(--conversation-caption-font-size)]'
@@ -28,7 +30,7 @@ export interface PinState {
 export interface ProfileState {
   value: string
   label: string
-  options: Pick<ProfileInfo, 'display_name' | 'name'>[]
+  options: (Pick<ProfileInfo, 'display_name' | 'name'> & Partial<Pick<ProfileInfo, 'path'>>)[]
   onChange: (value: string) => void
 }
 
@@ -42,6 +44,8 @@ interface PluginInstallDetailsProps {
   pin: PinState
   force: boolean
   onForceChange: (value: boolean) => void
+  /** Offer Force for a catalog pick too: a partial install proceeds only by replacing both halves. */
+  offerForce?: boolean
 }
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -115,12 +119,14 @@ function ContentsRow({
   const components = installComponents(request, probe)
   const fromPackage = desktopHalfFromPackage(components, remote)
 
+  // The folder the backend itself reports: it differs on Windows and with a custom HERMES_HOME.
+  const folder = profile.options.find(option => normalizeProfileKey(option.name) === profile.value)?.path
+
   const agentTarget = remote
     ? copy.agentTargetRemote(profile.label)
-    : copy.agentTargetLocal(
-        profile.label,
-        profile.value === 'default' ? '~/.hermes/plugins/' : `~/.hermes/profiles/${profile.value}/plugins/`
-      )
+    : folder
+      ? copy.agentTargetLocal(profile.label, `${displayProfilePath(folder)}/plugins/`)
+      : copy.installsOnly(profile.label)
 
   const lines = [
     components.agent && {
@@ -130,6 +136,10 @@ function ContentsRow({
     components.desktop && {
       title: [copy.desktopLabel, fromPackage ? null : probe.desktopName].filter(Boolean).join(' · '),
       hint: fromPackage ? copy.desktopTargetFromPackage : copy.desktopTarget
+    },
+    skipsDesktopHalf(request, probe) && {
+      title: [copy.desktopLabel, probe.desktopName].filter(Boolean).join(' · '),
+      hint: copy.desktopUnavailable
     }
   ].filter(line => line !== false)
 
@@ -173,7 +183,7 @@ export function PluginInstallDetails(props: PluginInstallDetailsProps) {
           </SelectContent>
         </Select>
       </Row>
-      {!request.catalogName && (
+      {(!request.catalogName || props.offerForce) && (
         <div>
           <label className={cn(CAPTION, 'flex items-center justify-between gap-3 text-foreground')}>
             <span>{copy.forceReinstall}</span>

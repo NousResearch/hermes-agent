@@ -15,7 +15,6 @@ from starlette.responses import JSONResponse
 HEADER = 'x-hermes-gateway-ticket'
 
 
-@contextmanager
 def native_profile_scope(request):
     """Resolve the request's implicit selectors (omitted / '' / 'current') in the TICKET's home.
 
@@ -26,7 +25,12 @@ def native_profile_scope(request):
     binds its home override too, so it never inherits a foreign override that happens to be
     ambient in the request context.
     """
-    grant = getattr(request.state, 'native_http_principal', None)
+    return grant_home_scope(getattr(request.state, 'native_http_principal', None))
+
+
+@contextmanager
+def grant_home_scope(grant):
+    """Bind *grant*'s home as the task-local home override; no-op without a grant."""
     if grant is None:
         yield
         return
@@ -60,7 +64,8 @@ async def _check_profile_scope(request, profile_id):
     # including repeated query keys, rather than normalizing away a disagreement.
     path = request.url.path.rstrip('/')
     current = not path.startswith(('/api/profiles/', '/api/cron/jobs', '/api/sessions',
-                                   '/api/fs/download', '/api/fs/read-data-url'))
+                                   '/api/fs/download', '/api/fs/read-data-url', '/api/fs/stat',
+                                   '/api/fs/rename'))
     for value in request.query_params.getlist('profile'):
         _own_profile(value, profile_id, current=current)
     content_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
@@ -96,7 +101,7 @@ async def _check_profile_scope(request, profile_id):
                 _own_profile(value, profile_id, current=False)
         elif collection == 'active' and request.method == 'GET':
             return  # Discovery of sticky defaults does not switch this daemon.
-        elif collection in {'active', 'import'}:
+        elif collection in {'active', 'import', 'sessions/locate'}:  # locate reads every profile's store
             raise PermissionError('profile_scope_mismatch')
         else:
             _own_profile(suffix.split('/', 1)[0], profile_id, current=False)
@@ -113,6 +118,7 @@ async def _check_profile_scope(request, profile_id):
 PROFILE_COLLECTION_ROUTES = {
     'active': frozenset({'GET', 'POST'}), 'import': frozenset({'POST'}),
     'projects/tree': frozenset({'GET'}), 'sessions': frozenset({'GET'}),
+    'sessions/locate': frozenset({'POST'}),  # Webapp only: no profile grant covers it, so not in the mirror
     'sessions/pull-requests': frozenset({'POST'}), 'sessions/sidebar': frozenset({'GET'}),
 }
 
@@ -123,6 +129,10 @@ def profile_collection_route(path, method):
     if suffix == path.rstrip('/'):
         return None
     return suffix if method.upper() in PROFILE_COLLECTION_ROUTES.get(suffix, ()) else None
+
+
+# What ``native-profile-create`` covers: an import only ever creates (an existing name is refused).
+PROFILE_CREATE_PATHS = frozenset({'/api/profiles', '/api/profiles/import'})
 
 
 def _registry_target(request):
@@ -165,7 +175,7 @@ def _redeem_http_ticket(store, ticket, request):
         # Only these host-management operations accept a dedicated same-user grant.
         # Wrong-purpose redemption does not consume a ticket; ordinary profile grants
         # still reach _check_profile_scope and remain unable to create, move or delete profiles.
-        if request.method == 'POST' and request.url.path.rstrip('/') == '/api/profiles':
+        if request.method == 'POST' and request.url.path.rstrip('/') in PROFILE_CREATE_PATHS:
             grant = store.redeem(ticket, profile_id=None, purpose='native-profile-create')
         elif _registry_target(request) is not None:
             grant = store.redeem(ticket, profile_id=None, purpose='native-profile-registry')
@@ -187,6 +197,7 @@ def _launch_home(runner):
 def _native_store(conn, tickets):
     """The runner's ticket store when *conn* may redeem a private grant here, else None."""
     from gateway.drain_control import restart_wait_read
+    from gateway.early_attach import is_open as early_attach_open
     from gateway.session_authorities import all_authorities
     runner = getattr(conn.app.state, 'gateway_runner', None)
     descriptor = getattr(runner, 'session_runtime_descriptor', {})
@@ -195,7 +206,7 @@ def _native_store(conn, tickets):
     peer = conn.scope.get('hermes.gateway_socket_peer')
     if (len(tickets) != 1 or 'origin' in conn.headers or not peer
             or peer[0] not in {'127.0.0.1', '::1'}
-            or descriptor.get('state') != 'ready'
+            or (descriptor.get('state') != 'ready' and not early_attach_open(runner))
             # A restart's after-turn wait still serves the reads that open a parked prompt (#139041).
             # A websocket scope has no method, so a socket upgrade never matches that GET allowlist.
             or (getattr(runner, '_draining', True)
@@ -235,6 +246,34 @@ def redeem_native_ws(conn):
                 or authority_for_profile_id(runner, grant['profile_id']) is None):
             return None
         for value in conn.query_params.getlist('profile'):
+            _own_profile(value, grant['profile_id'])
+    except PermissionError:
+        return None
+    return grant
+
+
+AUDIO_STREAM_PATHS = frozenset({'/api/audio/speak-stream', '/api/audio/transcribe-stream'})
+
+
+def redeem_audio_ws(ws):
+    """Redeem the ``interactive`` grant a local Desktop's audio stream upgrade presents; None when refused.
+
+    The voice sockets are siblings of the Desktop's ``/api/ws`` dial and ride the same one-use
+    grant in the same gateway subprotocol (``gateway/run_api.py``), under the HTTP seam's
+    peer/Origin/served-profile rules. The upgrade's ``profile`` selectors must name the grant's home.
+    """
+    from hermes_cli.web_server_boundary import _gateway_ws_ticket_from_subprotocol
+    ticket, reason = _gateway_ws_ticket_from_subprotocol(ws)
+    gate = _native_store(ws, [ticket]) if reason == 'ok' and ws.url.path in AUDIO_STREAM_PATHS else None
+    if gate is None:
+        return None
+    runner, store = gate
+    from gateway.session_authorities import authority_for_profile_id
+    try:
+        grant = store.redeem(ticket, profile_id=None, purpose='interactive')
+        if authority_for_profile_id(runner, grant['profile_id']) is None:
+            return None
+        for value in ws.query_params.getlist('profile'):
             _own_profile(value, grant['profile_id'])
     except PermissionError:
         return None

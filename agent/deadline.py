@@ -6,6 +6,8 @@
 * :func:`run_bounded_async` / :func:`run_bounded_sync` — wall-clock deadlines driven by
   a daemon ``threading.Timer`` / worker thread, so a blocked event loop cannot disable them.
 * :func:`kill_process_tree` — portable whole-tree termination.
+* :func:`poll_until` — the one "check until it holds or the deadline passes" loop; use it
+  instead of hand-writing ``deadline = time.monotonic() + t; while ...: time.sleep(...)``.
 
 Invariants: operation exceptions propagate unchanged (only the *timeout* outcome is reified
 as :class:`BoundedResult`); a timeout here is OUR deadline, not the provider's (classify
@@ -25,7 +27,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Optional, Protocol
+from typing import Any, Awaitable, Callable, Optional, Protocol, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -35,10 +37,13 @@ __all__ = [
     "DeadlineExpired",
     "clamp_timeout",
     "kill_process_tree",
+    "poll_until",
     "resolve_timeout",
     "run_bounded_async",
     "run_bounded_sync",
 ]
+
+_T = TypeVar("_T")
 
 # Upper bound for any timeout handed to platform wait primitives.
 #
@@ -79,13 +84,11 @@ class DeadlineExpired(TimeoutError):
 
 class SuspectableBackend(Protocol):
     """A stateful backend (MCP connection, browser session, LSP client) ``run_bounded_*`` flags via
-    ``mark_suspect`` on timeout so the owner can health-check/recycle it before reuse. ``mark_suspect``
+    ``mark_suspect`` on timeout so the owner can recycle it before reuse. ``mark_suspect``
     MUST be cheap, non-blocking, and must not acquire locks the guarded operation may hold — it runs
     inline on the event loop / caller's thread while the wedged worker is still alive."""
 
     def mark_suspect(self, reason: str) -> None: ...
-
-    def ensure_healthy(self) -> bool: ...
 
 
 def _mark_backend_suspect(backend: object | None, label: str, timeout_s: float) -> None:
@@ -130,6 +133,26 @@ def clamp_timeout(timeout: Optional[float]) -> Optional[float]:
         logger.warning("clamp_timeout: NaN timeout; treating as unbounded")
         return None
     return None if value <= 0 else min(value, MAX_SAFE_TIMEOUT_S)
+
+
+def poll_until(predicate: Callable[[], _T], timeout: float, interval: float) -> _T:
+    """Call ``predicate`` every ``interval`` s until it returns something truthy or ``timeout`` s
+    pass; return its last result (falsy on timeout).
+
+    The first check runs at once and the last sleep is cut to the time left, so a condition that
+    holds when the deadline arrives still counts. ``timeout <= 0`` means exactly one check.
+    Only the sleeps are bounded: time spent inside ``predicate`` is not, so a predicate that blocks
+    (socket probes, subprocess calls) can carry the final check past the deadline.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        result = predicate()
+        if result:
+            return result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return result
+        time.sleep(min(interval, remaining))
 
 
 # --- Timeout resolution: config ``timeouts:`` > legacy env var > default ------
@@ -308,11 +331,13 @@ def run_bounded_sync(
     label: str = "operation",
     on_timeout: Optional[Callable[[], None]] = None,
     backend: object | None = None,
+    excluded_s: Optional[Callable[[], float]] = None,
 ) -> BoundedResult:
     """Run ``fn`` in a daemon worker thread under a wall-clock deadline; exceptions re-raise in
     the caller. On expiry the worker is **abandoned** (every timeout leaks one daemon thread, so
     do NOT use per-item in hot loops) and ``on_timeout`` runs best-effort in the caller's thread.
     The worker runs under ``contextvars.copy_context()`` so secret scope / session id survive.
+    ``excluded_s`` is the time so far that does not count (a wait on a person), read when the deadline is due.
 
     See #94285.
     """
@@ -337,6 +362,8 @@ def run_bounded_sync(
     deadline = start + timeout_s
     while not done.is_set():
         remaining = deadline - time.monotonic()
+        if remaining <= 0 and excluded_s is not None:
+            remaining += excluded_s()
         if remaining <= 0:
             break
         done.wait(min(_BOUNDED_SYNC_WAIT_SLICE_S, remaining))
@@ -435,8 +462,13 @@ def kill_process_tree(pid: int, *, sig: Optional[int] = None) -> bool:
         except Exception:
             creationflags = 0
         try:
+            try:
+                from hermes_platform.resolver.windows_system import system_tool
+                taskkill = system_tool("taskkill")
+            except ImportError:  # partly updated install without the resolver: run it by name
+                taskkill = None
             proc = subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                ["taskkill", "/F", "/T", "/PID", str(pid)], executable=taskkill,
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False, creationflags=creationflags,
             )
             # taskkill exits non-zero for not-found / access-denied (False = nothing terminated).

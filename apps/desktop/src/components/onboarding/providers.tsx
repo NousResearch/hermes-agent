@@ -34,7 +34,7 @@ export function FeaturedProviderRow({
 }) {
   const { t } = useI18n()
   const freeTier = provider.status?.free_tier === true
-  const loggedIn = provider.status?.logged_in && !freeTier
+  const loggedIn = providerSignedIn(provider)
 
   return (
     <button
@@ -129,6 +129,27 @@ export function OpenRouterProviderRow({ onClick }: { onClick: () => void }) {
   return <KeyProviderRow onClick={onClick} pitch={t.onboarding.openRouterPitch} title="OpenRouter" />
 }
 
+/** Signed-in account email for a provider row, from the status the backend
+ *  reports. Falls back to an email-shaped source label. */
+/** Signed in: a token that is no free-tier identity, and for an external CLI a login that is actually there. */
+export function providerSignedIn(provider: Pick<OAuthProvider, 'status'>): boolean {
+  const status = provider.status
+
+  return Boolean(status?.logged_in) && status?.free_tier !== true && status?.auth_verified !== false
+}
+
+export function connectedAccountEmail(provider: Pick<OAuthProvider, 'status'>): null | string {
+  const direct = provider.status?.email?.trim() || provider.status?.account_email?.trim()
+
+  if (direct) {
+    return direct
+  }
+
+  const label = provider.status?.source_label?.trim()
+
+  return label && label.includes('@') ? label : null
+}
+
 export function ProviderRow({
   onSelect,
   provider
@@ -138,19 +159,28 @@ export function ProviderRow({
 }) {
   const { t } = useI18n()
   const freeTier = provider.status?.free_tier === true
-  const loggedIn = provider.status?.logged_in && !freeTier
-  const Trail = provider.flow === 'external' ? Terminal : ChevronRight
+  const loggedIn = providerSignedIn(provider)
+  const Trail = provider.flow === 'external' && !provider.cli_login ? Terminal : ChevronRight
+  const email = connectedAccountEmail(provider)
 
   return (
     <RowButton className={PROVIDER_ROW_CLASS} onClick={() => onSelect(provider)}>
       <div className="min-w-0">
         <div className="flex items-center gap-2">
           <span className="text-[length:var(--conversation-text-font-size)] font-semibold">
-            {freeTier ? t.freeTier.providerRowTitle : providerTitle(provider)}
+            {freeTier
+              ? t.freeTier.providerRowTitle
+              : !loggedIn && provider.sign_in_label
+                ? provider.sign_in_label
+                : providerTitle(provider)}
           </span>
           {freeTier ? <FreeTierTag /> : loggedIn ? <ConnectedTag /> : null}
         </div>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">{t.onboarding.flowSubtitles[provider.flow]}</p>
+        {loggedIn && email ? <p className="mt-0.5 truncate text-xs font-medium text-foreground/85">{email}</p> : null}
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">
+          {(loggedIn && provider.subtitle) ||
+            (provider.cli_login ? t.onboarding.cliSignIn.rowSubtitle : t.onboarding.flowSubtitles[provider.flow])}
+        </p>
       </div>
       <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
     </RowButton>

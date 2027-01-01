@@ -47,9 +47,11 @@ def _model_section_has_credentials(config: dict) -> bool:
     # OpenRouter aggregator fallback (no provider declared in config).
     if any_openrouter_key:
         return True
-    # Skip copilot in auto-detect: GH_TOKEN / GITHUB_TOKEN are commonly set for git tooling.
-    # Mirrors resolve_provider in auth.py.
-    return any(_has_key(pconfig) for pid, pconfig in PROVIDER_REGISTRY.items() if pid != "copilot")
+    # Skip providers whose credentials are commonly ambient (a token exported for other tooling):
+    # auto-detect never selects them. Mirrors resolve_provider in auth.py.
+    from providers import get_provider_profile
+    return any(_has_key(pconfig) and not getattr(get_provider_profile(pid), "ambient_credentials", False)
+               for pid, pconfig in PROVIDER_REGISTRY.items())
 
 
 def _model_summary(config: dict) -> Optional[str]:
@@ -97,7 +99,7 @@ def _tools_summary(config: dict) -> Optional[str]:
 _SECTION_SUMMARIES = {
     "model": _model_summary,
     "terminal": partial(_cfg_summary, section="terminal", key="backend", default="local", prefix="backend: "),
-    "agent": partial(_cfg_summary, section="agent", key="max_turns", default=90, prefix="max turns: "),
+    "agent": partial(_cfg_summary, section="agent", key="max_turns", default=None, prefix="max turns: "),
     "gateway": _gateway_summary,
     "tools": _tools_summary,
 }

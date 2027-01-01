@@ -2,7 +2,7 @@
 
 Response-only: the agent calls ``browser_dialog(action=...)`` for a dialog the
 supervisor holds; with several queued, the error names the candidate ids. Gated on ``_browser_cdp_check`` so it
-appears together with ``browser_cdp``. Design: ``website/docs/developer-guide/browser-supervisor.md``.
+appears together with ``browser_cdp``. Design: ``apps/docs/content/en/developer-guide/browser-supervisor.md``.
 """
 
 from __future__ import annotations
@@ -10,14 +10,13 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
-from tools.browser_supervisor import SUPERVISOR_REGISTRY
+from browser.supervisor import SUPERVISOR_REGISTRY
 from tools.registry import registry
 
 BROWSER_DIALOG_SCHEMA: dict[str, Any] = {
     "name": "browser_dialog",
     "description": (
-        "Respond to a native JavaScript dialog (alert / confirm / prompt / "
-        "beforeunload) that is currently blocking the page.\n\n"
+        "Accept or dismiss a native JS dialog (alert/confirm/prompt) blocking the page.\n\n"
         "**Workflow:** when a page is blocked by a native dialog the CDP "
         "supervisor captured, call this tool with ``action='accept'`` or "
         "``action='dismiss'``.\n\n"
@@ -47,8 +46,9 @@ BROWSER_DIALOG_SCHEMA: dict[str, Any] = {
                 "type": "string",
                 "description": (
                     "Response string for a ``prompt()`` dialog. Ignored for "
-                    "other dialog types. Defaults to empty string."
+                    "other dialog types."
                 ),
+                "default": "",
             },
             "dialog_id": {
                 "type": "string",
@@ -71,7 +71,7 @@ def browser_dialog(
     task_id: Optional[str] = None,
 ) -> str:
     """Respond to a pending dialog on the active task's CDP supervisor."""
-    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
+    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default", touch=True)  # the tool is using it: not idle
     if supervisor is None:
         return json.dumps({
             "success": False,

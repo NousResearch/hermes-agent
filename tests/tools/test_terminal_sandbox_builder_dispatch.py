@@ -2,7 +2,7 @@
 
 import pytest
 
-from tools import terminal_tool_backends as backends
+from terminal_backends import backends
 
 
 @pytest.mark.parametrize(

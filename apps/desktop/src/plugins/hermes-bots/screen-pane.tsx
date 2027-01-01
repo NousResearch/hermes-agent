@@ -12,7 +12,16 @@
  * attaches is bounded to a few rapid retries before the error state.
  */
 
-import { Button, Codicon, EmptyState, GlyphSpinner, host, Tip, useValue } from '@hermes/plugin-sdk'
+import {
+  Button,
+  Codicon,
+  EmptyState,
+  GlyphSpinner,
+  host,
+  onBrowserZoomSettled,
+  Tip,
+  useValue
+} from '@hermes/plugin-sdk'
 import type { RpcEvent } from '@hermes/plugin-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -62,7 +71,9 @@ const CLOSE_CONTROL_TAKEN = 4000
 /** Evictions arriving this soon after dialing count toward the loop budget; slower ones reset it. */
 const EVICTION_LOOP_WINDOW_MS = 10_000
 const MAX_RAPID_EVICTIONS = 3
-/** Mirrors tools/bot_desktop/rfb_filter.py's _MAX_CUT_TEXT: the bridge closes the display
+/** "Connecting" ends in an error with a retry after this long, whatever step it waits on. */
+const ATTACH_TIMEOUT_MS = 30_000
+/** Mirrors bots/desktop/rfb_filter.py's _MAX_CUT_TEXT: the bridge closes the display
  *  socket on any ClientCutText over this, so an oversized paste must never reach the client. */
 const MAX_PASTE_CUT_TEXT = 256 * 1024
 
@@ -77,6 +88,120 @@ async function loadRfb(): Promise<
     options?: Record<string, unknown>
   ) => RfbLike
 }
+
+function markFallbackCursorCanvas(priorBodyChildren: ReadonlySet<Element>): void {
+  for (const child of Array.from(document.body.children)) {
+    if (
+      !priorBodyChildren.has(child) &&
+      child.tagName === 'CANVAS' &&
+      child instanceof HTMLElement &&
+      child.style.position === 'fixed' &&
+      child.style.zIndex === '65535' &&
+      child.style.pointerEvents === 'none'
+    ) {
+      child.setAttribute('data-remote-screen-cursor', '')
+    }
+  }
+}
+
+function bindClientDomHooks(
+  client: RfbLike,
+  pasteTarget: HTMLElement,
+  priorBodyChildren: ReadonlySet<Element> | null,
+  isCurrent: () => boolean
+): () => void {
+  if (priorBodyChildren) {
+    // noVNC appends its touch fallback cursor straight to document.body, outside [data-remote-screen].
+    markFallbackCursorCanvas(priorBodyChildren)
+  }
+
+  const handlePaste = (event: ClipboardEvent) => {
+    if (client.viewOnly) {
+      return
+    }
+
+    const text = event.clipboardData?.getData('text')
+
+    if (text && text.length <= MAX_PASTE_CUT_TEXT) {
+      event.preventDefault()
+      client.clipboardPasteFrom(text)
+    }
+  }
+
+  pasteTarget.addEventListener('paste', handlePaste)
+  const offZoom = priorBodyChildren
+    ? onBrowserZoomSettled(() => {
+        if (isCurrent()) {
+          client.scaleViewport = true
+        }
+      })
+    : null
+
+  return () => {
+    pasteTarget.removeEventListener('paste', handlePaste)
+    offZoom?.()
+  }
+}
+
+/** The viewer hashes its lease id with crypto.subtle and noVNC needs a secure context: over plain
+ *  HTTP from another machine there is neither, so the pane says why instead of a stream. */
+function ScreenNeedsHttps({ label }: { label: string }) {
+  return globalThis.crypto?.subtle ? null : (
+    <div className="absolute inset-0 grid place-items-center p-6 text-center text-xs text-white/70">{label}</div>
+  )
+}
+
+/** Why there is no live picture, with the way to try again. On the always-black remote screen, so fixed dark tints. */
+function ScreenFailure({ label, message, onRetry }: { label: string; message: null | string; onRetry: () => void }) {
+  return message ? (
+    <div
+      className="absolute inset-x-0 bottom-0 flex flex-wrap items-center gap-2 bg-red-950/80 px-3 py-1.5 text-xs text-red-200"
+      data-slot="bot-screen-banner"
+      data-tone="error"
+    >
+      <span className="min-w-0 grow basis-48">{message}</span>
+      <Button onClick={onRetry} size="sm" variant="secondary">
+        <Codicon name="refresh" /> {label}
+      </Button>
+    </div>
+  ) : null
+}
+
+function ScreenHolderBadge({
+  humanOther,
+  iHold,
+  labels
+}: {
+  humanOther: boolean
+  iHold: boolean
+  labels: { agentControls: string; otherControls: string; youControl: string }
+}) {
+  if (iHold) {
+    return (
+      <span
+        className="rounded bg-ds-danger/15 px-2 py-0.5 font-medium text-ds-danger"
+        data-slot="bot-screen-badge"
+        data-tone="human"
+      >
+        {labels.youControl}
+      </span>
+    )
+  }
+
+  return (
+    <span
+      className="rounded bg-muted px-2 py-0.5 text-muted-foreground"
+      data-slot="bot-screen-badge"
+      data-tone={humanOther ? 'other' : 'agent'}
+    >
+      {humanOther ? labels.otherControls : labels.agentControls}
+    </span>
+  )
+}
+
+/** What went wrong with the stream or a button comes first. A status check keeps its own error, so that its
+ *  answer, which can come late, never takes away the reason a connection failed. */
+const shownError = (failure: null | string, statusError: null | string) => failure ?? statusError
 
 export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const t = useBots()
@@ -95,11 +220,12 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   // Pins the bot's pooled gateway socket for the attach lifetime so display.lease
   // events keep arriving for an inactive registry-routed bot.
   const retention = useRef<(() => void) | null>(null)
-  // Removes the current attach's `paste` listener; torn down on every detach so a stale
-  // one never outlives its RFB client.
-  const pasteCleanup = useRef<(() => void) | null>(null)
+  // Removes the current attach's DOM listeners (paste + zoom settle); torn down on every detach/disconnect.
+  const domCleanup = useRef<(() => void) | null>(null)
   const [conn, setConn] = useState<ConnState>('idle')
-  const [error, setError] = useState<null | string>(null)
+  const [failure, setError] = useState<null | string>(null)
+  const [statusError, setStatusError] = useState<null | string>(null)
+  const error = shownError(failure, statusError)
   const [busy, setBusy] = useState(false)
   // Caption after a 4000 eviction; cleared once the watch-mode re-attach paints live frames.
   const [evicted, setEvicted] = useState(false)
@@ -115,13 +241,13 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
     try {
       const next = await displayRequest<DisplayStatus>(bot, 'display.status')
       setScreenStatus(bot, next, request)
-      setError(null)
+      setStatusError(null)
     } catch (err) {
       if (isDisplayUnavailable(err)) {
-        setScreenUnavailable(bot)
+        setScreenUnavailable(bot, request)
       }
 
-      setError(err instanceof Error ? err.message : String(err))
+      setStatusError(err instanceof Error ? err.message : String(err))
     }
   }, [bot])
 
@@ -168,8 +294,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
     socket.current = null
     retention.current?.()
     retention.current = null
-    pasteCleanup.current?.()
-    pasteCleanup.current = null
+    domCleanup.current?.()
+    domCleanup.current = null
   }, [])
 
   const attach = useCallback(
@@ -183,6 +309,16 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
       }
 
       detach()
+
+      // The viewer hashes its lease id with crypto.subtle, and noVNC needs a secure context too.
+      // A Webapp opened over plain HTTP from another machine has neither: never ask the bot for a
+      // viewer there (the pane says why) instead of failing on a missing digest afterwards.
+      if (!globalThis.crypto?.subtle) {
+        setConn('error')
+
+        return
+      }
+
       const generation = attachGeneration.current
       setConn('attaching')
       setError(null)
@@ -190,7 +326,11 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
       try {
         // Load the client BEFORE dialing: noVNC's Websock installs its own `onopen`, so a socket that
         // opened while the dynamic import was still in flight never hands it the open event.
-        const Rfb = await loadRfb()
+        const Rfb = await loadRfb().catch(() => {
+          // A page kept open across an update asks for a file that is gone; the raw text names only a URL.
+          throw new Error(t.screen.viewerLoadFailed)
+        })
+
         const retain = await retainBotScreen(bot)
 
         if (generation !== attachGeneration.current) {
@@ -232,6 +372,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         ws.addEventListener('close', event => {
           closeCode = event.code
         })
+        const priorBodyChildren =
+          document.documentElement.dataset.hermesDesktopHost === 'browser' ? new Set(document.body.children) : null
         const client = new Rfb(canvasHost.current, ws, { shared: true })
         client.scaleViewport = true
         client.resizeSession = false
@@ -250,6 +392,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           // disconnect() on a client that already closed itself (eviction, stream loss).
           if (rfb.current === client) {
             rfb.current = null
+            domCleanup.current?.()
+            domCleanup.current = null
           }
 
           if (generation !== attachGeneration.current) {
@@ -283,36 +427,39 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           void refresh()
         })
         rfb.current = client
-        // Explicit user paste only: a native `paste` event on the canvas (never polling, never
-        // logged) forwarded as noVNC ClientCutText. `viewOnly` is read live off `client`, so a
-        // paste after control changes hands mid-session is silently dropped, same as the gateway's
-        // own lease-gated RFB filter would drop it.
-        const pasteTarget = canvasHost.current
-
-        const handlePaste = (event: ClipboardEvent) => {
-          if (client.viewOnly) {
-            return
-          }
-
-          const text = event.clipboardData?.getData('text')
-
-          if (text && text.length <= MAX_PASTE_CUT_TEXT) {
-            event.preventDefault()
-            client.clipboardPasteFrom(text)
-          }
-        }
-
-        pasteTarget.addEventListener('paste', handlePaste)
-        pasteCleanup.current = () => pasteTarget.removeEventListener('paste', handlePaste)
+        // Explicit user paste (forwarded as noVNC ClientCutText while holding), fallback cursor tag, and zoom settle.
+        domCleanup.current = bindClientDomHooks(
+          client,
+          canvasHost.current,
+          priorBodyChildren,
+          () => rfb.current === client
+        )
       } catch (err) {
         if (generation === attachGeneration.current) {
           setConn('error')
           setError(err instanceof Error ? err.message : String(err))
+          // The usual reason is a screen that stopped meanwhile: its status brings the Start button.
+          void refresh()
         }
       }
     },
-    [bot, detach, refresh, t.screen.controlTaken, t.screen.streamLost]
+    [bot, detach, refresh, t.screen.controlTaken, t.screen.streamLost, t.screen.viewerLoadFailed]
   )
+
+  useEffect(() => {
+    if (conn !== 'attaching') {
+      return
+    }
+
+    const timer = setTimeout(() => {
+      // Drops the attempt without a hand-back: a person reconnecting to a screen they control keeps it.
+      detach()
+      setConn('error')
+      setError(t.screen.attachTimedOut)
+    }, ATTACH_TIMEOUT_MS)
+
+    return () => clearTimeout(timer)
+  }, [conn, detach, t.screen.attachTimedOut])
 
   // Visibility is not lifecycle: the stream stays attached while the pane is
   // hidden; only unmount tears it down (and hands control back server-side).
@@ -322,7 +469,13 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
     if (status?.running && conn === 'idle') {
       void attach(true)
     }
-  }, [attach, conn, status?.running])
+
+    // The screen the failure was about has stopped: whoever starts the next one, this pane joins it.
+    if (status && !status.running && conn === 'error') {
+      setConn('idle')
+      setError(null)
+    }
+  }, [attach, conn, status])
 
   useEffect(() => {
     if (rfb.current) {
@@ -432,10 +585,12 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
     const sw = status.image_switch
 
     return (
-      <div className="grid min-h-48 place-items-center p-6 text-center">
-        <div className="flex max-w-md flex-col items-center gap-2">
-          <div className="text-sm font-medium">{t.screen.imageSwitchTitle}</div>
-          <div className="text-xs text-muted-foreground">
+      <div className="grid min-h-48 place-items-center p-6 text-center" data-slot="bot-screen-state">
+        <div className="flex max-w-md flex-col items-center gap-2" data-slot="bot-screen-state-card">
+          <div className="text-sm font-medium" data-slot="bot-screen-state-title">
+            {t.screen.imageSwitchTitle}
+          </div>
+          <div className="text-xs text-muted-foreground" data-slot="bot-screen-state-body">
             {t.screen.imageSwitchBody(sw.current_image, sw.target_image)}
           </div>
           <div className="flex gap-2">
@@ -447,7 +602,11 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
               {t.screen.imageSwitchKeep}
             </Button>
           </div>
-          {error ? <div className="text-xs text-red-500">{error}</div> : null}
+          {error ? (
+            <div className="text-xs text-ds-danger" data-slot="bot-screen-state-error">
+              {error}
+            </div>
+          ) : null}
         </div>
       </div>
     )
@@ -455,15 +614,23 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
 
   if (status && !status.running) {
     return (
-      <div className="grid min-h-48 place-items-center p-6 text-center">
-        <div className="flex flex-col items-center gap-2">
-          <div className="text-sm font-medium">{t.screen.stoppedTitle}</div>
-          <div className="text-xs text-muted-foreground">{status.blocker ?? t.screen.stoppedBody}</div>
+      <div className="grid min-h-48 place-items-center p-6 text-center" data-slot="bot-screen-state">
+        <div className="flex flex-col items-center gap-2" data-slot="bot-screen-state-card">
+          <div className="text-sm font-medium" data-slot="bot-screen-state-title">
+            {t.screen.stoppedTitle}
+          </div>
+          <div className="text-xs text-muted-foreground" data-slot="bot-screen-state-body">
+            {status.blocker ?? t.screen.stoppedBody}
+          </div>
           <Button disabled={busy || Boolean(status.blocker)} onClick={() => void start()} size="sm">
             {busy ? <GlyphSpinner /> : <Codicon name="play" />}
             {t.screen.start}
           </Button>
-          {error ? <div className="text-xs text-red-500">{error}</div> : null}
+          {error ? (
+            <div className="text-xs text-ds-danger" data-slot="bot-screen-state-error">
+              {error}
+            </div>
+          ) : null}
         </div>
       </div>
     )
@@ -472,19 +639,25 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   const humanOther = lease?.holder === 'human' && !iHold
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs">
+    <div className="flex h-full min-h-0 flex-col" data-slot="bot-screen-pane">
+      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs" data-slot="bot-screen-header">
         <Codicon name="device-desktop" />
-        <span className="font-medium">{t.screen.title}</span>
+        <span className="font-medium" data-slot="bot-screen-title">
+          {t.screen.title}
+        </span>
         {status?.display ? (
-          <span className="text-muted-foreground">
+          <span className="text-muted-foreground" data-slot="bot-screen-meta">
             {status.display} · {status.geometry}
           </span>
         ) : null}
         {status?.placement?.startsWith('terminal:') ? (
           // Where the desktop lives matters for what a takeover can reach: inside the terminal's sandbox,
           // not on the gateway host.
-          <span className="rounded bg-(--ui-bg-tertiary) px-1.5 py-0.5 text-muted-foreground">
+          <span
+            className="rounded bg-(--ui-bg-tertiary) px-1.5 py-0.5 text-muted-foreground"
+            data-slot="bot-screen-badge"
+            data-tone="sandbox"
+          >
             {t.screen.placementSandbox(status.placement.slice('terminal:'.length))}
           </span>
         ) : null}
@@ -492,21 +665,15 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         {lease?.holder === 'human' && lease.reason ? (
           // Why control was taken stays readable while the human acts.
           <span
-            className="max-w-[40%] truncate rounded bg-amber-500/15 px-2 py-0.5 text-amber-600 dark:text-amber-400"
+            className="max-w-[40%] truncate rounded bg-ds-warning/15 px-2 py-0.5 text-ds-warning"
+            data-slot="bot-screen-badge"
+            data-tone="reason"
             title={lease.reason}
           >
             <Codicon name="bell" /> {lease.reason}
           </span>
         ) : null}
-        {iHold ? (
-          <span className="rounded bg-red-500/15 px-2 py-0.5 font-medium text-red-600 dark:text-red-400">
-            {t.screen.youControl}
-          </span>
-        ) : humanOther ? (
-          <span className="rounded bg-muted px-2 py-0.5 text-muted-foreground">{t.screen.otherControls}</span>
-        ) : (
-          <span className="rounded bg-muted px-2 py-0.5 text-muted-foreground">{t.screen.agentControls}</span>
-        )}
+        <ScreenHolderBadge humanOther={humanOther} iHold={iHold} labels={t.screen} />
         {iHold ? (
           <Button disabled={busy} onClick={() => void handBack()} size="sm" variant="secondary">
             <Codicon name="debug-continue" /> {t.screen.handBack}
@@ -540,10 +707,14 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           </Button>
         </Tip>
       </div>
+      {/* The inset ring sits on the always-black remote screen, not on a themed surface, so it keeps a
+          fixed bright red rather than the light/dark ds- status roles. */}
       <div
         className={
           iHold ? 'relative min-h-0 grow bg-black ring-2 ring-inset ring-red-500/70' : 'relative min-h-0 grow bg-black'
         }
+        data-holding={iHold || undefined}
+        data-slot="bot-screen-stage"
       >
         {/* data-terminal: the same keyboard-ownership marker the terminal pane uses, so the app's
             type-to-focus / bare-key shortcuts never steal keystrokes meant for the remote screen.
@@ -551,18 +722,31 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
             the chord belongs to the remote desktop, nothing local should close. */}
         <div className="absolute inset-0" data-remote-screen="" data-terminal="" ref={canvasHost} />
         {conn === 'attaching' ? (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/70">
+          <div
+            className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/70"
+            data-slot="bot-screen-attaching"
+          >
             <GlyphSpinner /> {t.screen.attaching}
           </div>
         ) : null}
+        {/* These banners sit on the always-black remote screen, not on a themed surface, so they keep
+            fixed dark tints rather than the light/dark ds- status roles. */}
         {evicted ? (
-          <div className="pointer-events-none absolute inset-x-0 top-0 bg-amber-950/80 px-3 py-1.5 text-center text-xs text-amber-100">
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 bg-amber-950/80 px-3 py-1.5 text-center text-xs text-amber-100"
+            data-slot="bot-screen-banner"
+            data-tone="warn"
+          >
             {t.screen.controlTaken}
           </div>
         ) : null}
-        {conn === 'error' && error ? (
-          <div className="absolute inset-x-0 bottom-0 bg-red-950/80 px-3 py-1.5 text-xs text-red-200">{error}</div>
-        ) : null}
+        <ScreenFailure
+          label={t.screen.reconnect}
+          message={conn === 'error' || !status ? error : null}
+          // Without a status there is nothing to attach to yet: the failed check is what gets retried.
+          onRetry={() => void (status ? attach() : refresh())}
+        />
+        <ScreenNeedsHttps label={t.screen.needsHttps} />
       </div>
     </div>
   )

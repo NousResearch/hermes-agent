@@ -9,10 +9,19 @@ import {
   normalizeBusyInputMode
 } from '@/store/busy-input-mode'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
+import { $connectionWires } from '@/store/connection-wire'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $agentRenamed, type AgentRename } from '@/store/profile-owner-rename'
 import { $connection, $gatewayState, knownSessionOwner, ownerLookupSessionRows } from '@/store/session'
 import { requestForSessionProfile } from '@/store/session-request-router'
 import { sessionTileOwnerRoute } from '@/store/session-states'
+
+// `_renamed`: the lookup reads stores the compiler cannot see, so the rename that moved the owner has to be an input.
+function chatOwner(storedSessionId: null | string, _renamed: AgentRename | null) {
+  return storedSessionId
+    ? (sessionTileOwnerRoute(storedSessionId) ?? knownSessionOwner(ownerLookupSessionRows(), storedSessionId))
+    : undefined
+}
 
 export function useBusyInputMode({
   sessionId,
@@ -27,10 +36,10 @@ export function useBusyInputMode({
   const connection = useStore($connection)
   const profile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
+  // A public connection's wire is known only at its gateway.ready; re-read ownership then.
+  useStore($connectionWires)
 
-  const route = storedSessionId
-    ? (sessionTileOwnerRoute(storedSessionId) ?? knownSessionOwner(ownerLookupSessionRows(), storedSessionId))
-    : undefined
+  const route = chatOwner(storedSessionId, useStore($agentRenamed))
 
   const connectionId = route && typeof route === 'object' ? route.connectionId : connection?.connectionId
   const ownerProfile = route && typeof route === 'object' ? route.profile : route || profile
@@ -67,7 +76,16 @@ export function useBusyInputMode({
         })
         .catch(() => {
           // A failed read must not strand busy Enter on an otherwise healthy socket.
-          if (!cancelled && attempts < 3) {retryTimer = setTimeout(load, 1000 * attempts)}
+          if (cancelled) {
+            return
+          }
+
+          if (attempts < 3) {
+            retryTimer = setTimeout(load, 1000 * attempts)
+          } else {
+            // Still unreadable: queue neither interrupts the turn nor drops the words.
+            setLoaded({ owner, connection, sessionId, mode: 'queue' })
+          }
         })
     }
 

@@ -6,6 +6,7 @@ import { type MouseEvent, useCallback } from 'react'
 import { useSessionView } from '@/app/chat/session-view'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
+import { isTouchInteraction } from '@/lib/touch-interaction'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { QUICK_REACTIONS, toggleMessageReaction } from '@/store/reactions'
@@ -90,6 +91,8 @@ export function useMessageReactions(
     return custom.rowId
   })
 
+  const reactionRowId = useAuiState(s => (s.message.metadata?.custom as { reactionRowId?: number })?.reactionRowId)
+
   const enabled = useStore($reactionsEnabled)
   const localAll = useStore($localReactions)
   const agentAll = useStore($agentReactions)
@@ -115,8 +118,8 @@ export function useMessageReactions(
   return {
     enabled,
     react: useCallback(
-      (emoji: null | string) => commitReaction(messageId, role, rowId, reactions, emoji, sessionId),
-      [messageId, reactions, role, rowId, sessionId]
+      (emoji: null | string) => commitReaction(messageId, role, reactionRowId ?? rowId, reactions, emoji, sessionId),
+      [messageId, reactionRowId, reactions, role, rowId, sessionId]
     ),
     reactions: mergeReactions(reactions, localAll[messageId], agentLive)
   }
@@ -144,7 +147,7 @@ export function useTapbackDoubleClick(
 
   const onDoubleClick = useCallback(
     (event: MouseEvent<HTMLElement>) => {
-      if (!isTapbackDoubleClick(event)) {
+      if (isTouchInteraction(event.nativeEvent) || !isTapbackDoubleClick(event)) {
         return
       }
 
@@ -154,6 +157,7 @@ export function useTapbackDoubleClick(
       triggerHaptic('selection')
 
       const custom = (messageRuntime.getState().metadata?.custom ?? {}) as {
+        reactionRowId?: number
         reactions?: MessageReaction[]
         rowId?: number
       }
@@ -168,7 +172,7 @@ export function useTapbackDoubleClick(
       commitReaction(
         messageId,
         role,
-        custom.rowId,
+        custom.reactionRowId ?? custom.rowId,
         reactions,
         mine?.emoji === DOUBLE_CLICK_REACTION ? null : DOUBLE_CLICK_REACTION,
         sessionId

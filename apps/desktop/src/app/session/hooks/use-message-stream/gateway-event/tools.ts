@@ -5,11 +5,14 @@ import { leaveIntroOnLayout } from '@/components/onboarding/first-run/intro'
 import { toolCallOwnerMessageId } from '@/lib/chat-messages'
 import { connectorText, recordOf } from '@/lib/connector-tools'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
+import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
+import { noteSkillManageComplete } from '@/store/ia-sticking'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
 import { recordPreviewArtifact, reofferPreviewArtifact } from '@/store/preview-status'
 import { $sessionStates, storedSessionIdForRuntimeId } from '@/store/session-states'
 import { setupBeatResult } from '@/store/setup-beat'
+import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { isTerminalSubagentCompletion, pruneDelegateFallbackSubagents, upsertSubagent } from '@/store/subagents'
 import { restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { setSessionDraftingTool } from '@/store/tool-drafting'
@@ -48,7 +51,7 @@ function noteToolOutcome(ctx: GatewayEventContext, sessionId: string, cwd: strin
     recordToolPreview(ctx, sessionId, cwd, pendingProduction)
   }
 
-  if (!ctx.event.replayed && appliedLayout(ctx.payload?.name, ctx.payload?.result)) {
+  if (!$setupGuideOnboarding.get() && !ctx.event.replayed && appliedLayout(ctx.payload?.name, ctx.payload?.result)) {
     leaveIntroOnLayout()
   }
 }
@@ -98,6 +101,21 @@ export function handleToolProgressEvent({ deps, event, payload, sessionId }: Gat
   return true
 }
 
+const BACKGROUND_PROCESS_TOOLS = new Set(['delegate_task', 'process', 'process_manage', 'terminal'])
+
+function toolMayAffectBackgroundProcesses(payload: GatewayEventContext['payload']): boolean {
+  const name = typeof payload?.name === 'string' ? payload.name.trim() : ''
+
+  // A deferred `tool_call` runs one inner tool; read it as the backend does
+  // (`calls` before the legacy `name`).
+  const ran =
+    name === 'tool_call'
+      ? effectiveToolCall({ args: payload?.args ?? payload?.arguments, toolName: name }).toolName
+      : name
+
+  return BACKGROUND_PROCESS_TOOLS.has(ran ?? '')
+}
+
 /** A finished turn retires its live tool progress even if a tool.complete went missing. Runs for every
  *  event (the dispatcher's finally), because message.complete is consumed by an earlier handler. */
 export function retireTurnToolProgress(eventType: string, sessionId: string): void {
@@ -106,10 +124,63 @@ export function retireTurnToolProgress(eventType: string, sessionId: string): vo
   }
 }
 
+/** The agent just created/deleted/renamed a skill, which adds or removes its `/name` command. Drop
+ *  the composer's cached `/` list so the new skill is offerable now rather than after the hour-long
+ *  TTL, and count a live call that saved Hermes' first skill. */
+function noteSkillManage({ event, fromActiveSource, payload }: GatewayEventContext): void {
+  if (payload?.name !== 'skill_manage') {
+    return
+  }
+
+  invalidateSlashCompletions()
+
+  // The count reads the focused profile's consent and skills: another profile's socket is not it.
+  if (!event.replayed && fromActiveSource()) {
+    void noteSkillManageComplete(payload.args, payload.result)
+  }
+}
+
+/** subagent.*: upsert the child's row, and re-sync background processes when one finishes. */
+function handleSubagentEvent({ deps, event, payload, sessionId }: GatewayEventContext): void {
+  const { nativeSubagentSessionsRef, sessionInterrupted } = deps
+
+  // A Stop interrupts the parent TURN, not the children: a delegation can
+  // still be finishing in the background, and its `subagent.complete` is the
+  // only thing that terminalizes the row. Dropping it leaves a permanently
+  // 'running' spinner (#75505). Terminal completions are accepted past the
+  // interrupt; only live progress keeps the guard, so a stopped turn's
+  // late mid-flight frames still can't repaint its stream. upsertSubagent's
+  // retired-id and terminal-status guards make a stale completion a no-op.
+  const acceptWhileInterrupted = isTerminalSubagentCompletion(event.type, payload)
+
+  if (sessionId && payload && (!sessionInterrupted(sessionId) || acceptWhileInterrupted)) {
+    if (!nativeSubagentSessionsRef.current.has(sessionId)) {
+      pruneDelegateFallbackSubagents(sessionId)
+    }
+
+    nativeSubagentSessionsRef.current.add(sessionId)
+    upsertSubagent(
+      sessionId,
+      payload as Record<string, unknown>,
+      // A terminal completion lands even when its row is gone (a waiting
+      // child a roster snapshot omitted, then cancelled): it is the only
+      // word on how that child ended. Retired ids still drop replays.
+      event.type === 'subagent.spawn_requested' || event.type === 'subagent.start' || acceptWhileInterrupted,
+      event.type
+    )
+
+    // A finished subagent may have handed off a running background process
+    // (or had its own background processes reaped at teardown).
+    if (acceptWhileInterrupted) {
+      void refreshBackgroundProcesses(sessionId)
+    }
+  }
+}
+
 /** tool.generating / tool.start / tool.complete / subagent.*. */
 export function handleToolEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
-  const { flushQueuedDeltas, nativeSubagentSessionsRef, sessionInterrupted, updateSessionState, upsertToolCall } = deps
+  const { flushQueuedDeltas, sessionInterrupted, updateSessionState, upsertToolCall } = deps
 
   if (event.type === 'todo.updated') {
     if (sessionId && !sessionInterrupted(sessionId)) {
@@ -162,10 +233,16 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
       flushQueuedDeltas(sessionId)
 
       const state = $sessionStates.get()[sessionId]
+
       // Read before the upsert seals the part: only a completion that resolves
       // a still-pending call is a fresh production; a duplicate or replayed
-      // completion may never re-offer a dismissed target.
-      const pendingProduction = !event.replayed && Boolean(toolCallOwnerMessageId(state?.messages ?? [], payload))
+      // completion may never re-offer a dismissed target. This call site only
+      // ever handles `tool.complete`, so the phase is always 'complete' — the
+      // running-phase restriction in `toolCallOwnerMessageId` is never
+      // evaluated here, and the #113035 late completion classification is
+      // unchanged.
+      const pendingProduction =
+        !event.replayed && Boolean(toolCallOwnerMessageId(state?.messages ?? [], payload, 'complete'))
 
       upsertToolCall(sessionId, toTodoPayload(payload) ?? payload, 'complete', event.type, occurredAt)
 
@@ -188,21 +265,17 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
       // message.complete.
       updateSessionState(sessionId, state => (state.needsInput ? { ...state, needsInput: false } : state))
 
-      // terminal/process tool calls are the only things that spawn or reap
-      // background processes — sync the composer status stack right after,
-      // even on an interrupted turn (idempotent re-sync; the 5s poll may be
-      // unarmed when no running row is on screen yet, #81114).
-      if (payload?.name === 'terminal' || payload?.name === 'process') {
+      // Tools that spawn, manage, or hand off background processes (terminal,
+      // process_manage, deferred tool_call wrappers, and delegate_task) — sync
+      // the composer status stack right after, even on an interrupted turn
+      // (idempotent re-sync; the 5s poll may be unarmed when no running row is
+      // on screen yet, #81114).
+      if (toolMayAffectBackgroundProcesses(payload)) {
         void refreshBackgroundProcesses(sessionId)
       }
     }
 
-    // The agent just created/deleted/renamed a skill, which adds or removes
-    // its `/name` command. Drop the composer's cached `/` list so the new
-    // skill is offerable now rather than after the hour-long TTL.
-    if (payload?.name === 'skill_manage') {
-      invalidateSlashCompletions()
-    }
+    noteSkillManage(ctx)
 
     // A file-mutating tool just finished — nudge the git-mirroring surfaces
     // (coding rail, review pane, file tree) to refresh. Event-driven, not
@@ -215,28 +288,7 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (SUBAGENT_EVENT_TYPES.has(event.type)) {
-    // A Stop interrupts the parent TURN, not the children: a delegation can
-    // still be finishing in the background, and its `subagent.complete` is the
-    // only thing that terminalizes the row. Dropping it leaves a permanently
-    // 'running' spinner (#75505). Terminal completions are accepted past the
-    // interrupt; only live progress keeps the guard, so a stopped turn's
-    // late mid-flight frames still can't repaint its stream. upsertSubagent's
-    // retired-id and terminal-status guards make a stale completion a no-op.
-    const acceptWhileInterrupted = isTerminalSubagentCompletion(event.type, payload)
-
-    if (sessionId && payload && (!sessionInterrupted(sessionId) || acceptWhileInterrupted)) {
-      if (!nativeSubagentSessionsRef.current.has(sessionId)) {
-        pruneDelegateFallbackSubagents(sessionId)
-      }
-
-      nativeSubagentSessionsRef.current.add(sessionId)
-      upsertSubagent(
-        sessionId,
-        payload as Record<string, unknown>,
-        event.type === 'subagent.spawn_requested' || event.type === 'subagent.start',
-        event.type
-      )
-    }
+    handleSubagentEvent(ctx)
 
     return true
   }

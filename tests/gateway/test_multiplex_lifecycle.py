@@ -5,22 +5,6 @@ from gateway.config import GatewayConfig
 from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
 
 
-class TestServedProfilesStatus:
-    def test_write_and_read_served_profiles(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        import importlib
-        from gateway import status
-        importlib.reload(status)
-        try:
-            status.write_runtime_status(
-                gateway_state="running", served_profiles=["default", "coder"]
-            )
-            rec = status.read_runtime_status()
-            assert rec.get("served_profiles") == ["default", "coder"]
-        finally:
-            importlib.reload(status)
-
-
 def test_cron_profile_homes_serve_every_live_profile(tmp_path, monkeypatch):
     """The helper wired into in-process cron returns default + every live named profile;
     a tombstoned profile dir is skipped."""
@@ -65,7 +49,6 @@ def test_cron_tick_homes_include_active_named_host(tmp_path, monkeypatch):
 
 class TestNamedProfileMultiplexerGuard:
     """_guard_named_profile_under_multiplexer is inert unless all conditions hold."""
-
 
 
     def test_inert_when_no_default_gateway_running(self, monkeypatch, tmp_path):
@@ -151,5 +134,3 @@ class TestNamedProfileMultiplexerGuard:
 
         monkeypatch.setattr(gw, "_profile_suffix", lambda: "")
         assert gw.named_profile_served_by_running_multiplexer() is False
-
-

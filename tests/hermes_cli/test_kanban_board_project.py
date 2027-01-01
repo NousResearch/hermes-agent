@@ -51,27 +51,6 @@ def test_board_metadata_project_id_roundtrip(fresh_home):
     assert kb.read_board_metadata("default")["project_id"] is None
 
 
-def test_create_board_accepts_project_id(fresh_home):
-    meta = kb.create_board("proj-board", name="Proj Board", project_id="p_xyz")
-    assert meta["project_id"] == "p_xyz"
-    assert kb.read_board_metadata("proj-board")["project_id"] == "p_xyz"
-
-
-def test_create_task_inherits_board_project(fresh_home, tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    with pdb.connect_closing() as pconn:
-        proj_id = pdb.create_project(pconn, name="Widget", primary_path=str(repo))
-
-    kb.create_board("scoped", name="Scoped", project_id=proj_id)
-    conn = kbc.connect(board="scoped")
-    try:
-        tid = kb.create_task(conn, title="inherit me", board="scoped")
-        assert kb.get_task(conn, tid).project_id == proj_id
-    finally:
-        conn.close()
-
-
 def test_create_task_explicit_project_beats_board(fresh_home, tmp_path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()

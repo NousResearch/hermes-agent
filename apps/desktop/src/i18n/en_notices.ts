@@ -8,6 +8,11 @@ export const enNotices = {
     message: reason =>
       `Software rendering active — remote display detected (${reason}). GPU acceleration is disabled to prevent flickering.`
   },
+  previewDraft: {
+    discardTitle: 'Discard unsaved changes?',
+    discardBody: label => `${label} has edits you haven't saved. Discarding them can't be undone.`,
+    discardConfirm: 'Discard changes'
+  },
   butterbar: {
     goTo: (index, total) => `Show notice ${index} of ${total}`,
     legal: {
@@ -21,6 +26,8 @@ export const enNotices = {
   promptNotices: {
     legacySendUnconfirmed:
       'This server could not confirm the earlier send of this message, so it may already have run. Check the conversation before sending it again.',
+    restoredDraftAttachmentsDropped:
+      "Attachments from your unsent message weren't restored. Attach them again before you send it.",
     mcpReloadDeferred:
       'This chat is busy: the MCP change applies once its turn finishes and MCP reloads again, or when you reopen the chat',
     mcpReloadUnavailable: servers => `Did not connect: ${servers}`,
@@ -42,5 +49,5 @@ export const enNotices = {
   }
 } satisfies Pick<
   Translations,
-  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'connectorOffer'
+  'remoteDisplayBanner' | 'previewDraft' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'connectorOffer'
 >

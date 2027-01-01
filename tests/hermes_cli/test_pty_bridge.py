@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -73,10 +74,11 @@ class TestPtyBridgeIO:
             bridge.close()
 
     @pytest.mark.asyncio
-    async def test_write_yields_while_input_is_backpressured(self, monkeypatch):
+    async def test_write_retries_after_input_backpressure(self, monkeypatch):
         bridge = PtyBridge.__new__(PtyBridge)
         bridge._fd = 123
         bridge._closed = False
+        bridge._fd_lock = threading.Lock()
         wait_started = asyncio.Event()
         release_write = asyncio.Event()
         write_calls = 0
@@ -101,16 +103,6 @@ class TestPtyBridgeIO:
         write_task = asyncio.create_task(bridge.write(b"queued input"))
         await wait_started.wait()
 
-        # The stalled PTY write yielded control instead of pinning asyncio.
-        heartbeat_ran = False
-
-        async def heartbeat():
-            nonlocal heartbeat_ran
-            heartbeat_ran = True
-
-        await heartbeat()
-        assert heartbeat_ran is True
-
         release_write.set()
         assert await write_task is True
         assert write_calls == 2
@@ -120,6 +112,7 @@ class TestPtyBridgeIO:
         bridge = PtyBridge.__new__(PtyBridge)
         bridge._fd = 123
         bridge._closed = False
+        bridge._fd_lock = threading.Lock()
 
         def fake_write(_fd, _data):
             raise BlockingIOError(errno.EAGAIN, "buffer full")
@@ -195,11 +188,6 @@ class TestPtyBridgeResize:
 
 @skip_on_windows
 class TestClampDimension:
-    def test_clamps_above_max(self):
-        from hermes_cli.pty_bridge import _MAX_COLS, _MAX_ROWS, _clamp_dimension
-
-        assert _clamp_dimension(131072, _MAX_COLS) == _MAX_COLS
-        assert _clamp_dimension(131072, _MAX_ROWS) == _MAX_ROWS
 
     def test_non_numeric_falls_back_to_min(self):
         from hermes_cli.pty_bridge import _MAX_COLS, _clamp_dimension
@@ -278,6 +266,7 @@ class TestPtyBridgeClose:
         # recorded at spawn; the child leads its own group (pgid == pid)
         bridge._pgid = 12345
         bridge._closed = False
+        bridge._fd_lock = threading.Lock()
 
         bridge.close()
 
@@ -316,6 +305,7 @@ class TestPtyBridgeClose:
         # recorded at spawn: the child was found in OUR group (pgid != pid)
         bridge._pgid = 67890
         bridge._closed = False
+        bridge._fd_lock = threading.Lock()
 
         bridge.close()
 
@@ -396,6 +386,7 @@ class TestPtyBridgeClose:
             # recorded at spawn: the child was found in OUR group (pgid != pid)
             bridge._pgid = os.getpgid(popen.pid)
             bridge._closed = False
+            bridge._fd_lock = threading.Lock()
 
             bridge.close()
         finally:

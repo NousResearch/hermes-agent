@@ -1,0 +1,18 @@
+name: butter
+title: Butter
+repo: https://github.com/hellobutter/butter-plugin
+sha: 23e06be65617b820865a958114cd505e4704e301
+version: "1.0.0"
+description: "The ultimate social media MCP: multi-account TikTok, Instagram, Threads and X content variants, scheduling and distribution, analytics and automations through Butter's hosted MCP server (Streamable HTTP at https://mcp.hellobutter.io/mcp, Butter OAuth sign-in, no keys in config). Works on any Butter plan including Free; posting and generation follow that plan's quotas. Bundles the butter-social workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to mcp.hellobutter.io and acts as the signed-in Butter user. That can read the workspace, change settings, compose variants from the user's clips, run comment, DM and phone automations, and publish to TikTok, Instagram, Threads, X and YouTube Shorts. Butter stores account details, workspace content, connected-account tokens, and usage and log data (including IP and actions) as described at https://hellobutter.io/privacy-policy; uploaded media may be processed by third-party AI providers (Anthropic, OpenAI, Voyage AI) for tagging, transcription and variant generation. The package stores no API key and does not read Hermes credential files. Sign-in needs a person and should fail cleanly when nobody is present. The package marks the server untrusted, so Hermes asks before a write and refuses them in unattended runs. The tool set is served by the remote server at runtime and is not covered by the pinned sha. No telemetry in this package, and no self-updater."
+maintainer: HelloButter
+tier: community
+category: tools
+docs_url: https://hellobutter.io/mcp
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

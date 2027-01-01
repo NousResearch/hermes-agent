@@ -1,6 +1,6 @@
 """Ink's Python helpers boot PM's committed dependency generation themselves (regression for #138878).
 
-Ink runs ``ui-tui/scripts/gateway_bootstrap.py`` (``gatewayClient.ts``) and
+Ink runs ``ui-tui/scripts/gateway_bootstrap.py`` (``localGatewayBootstrap.ts``) and
 ``ui-tui/scripts/clipboard_image.py`` (``imageAttachments.ts``) on ``HERMES_PYTHON`` with
 ``PYTHONPATH=<root>`` only. On a source install ``HERMES_PYTHON`` is PM's store Python, which owns no
 packages, so the launcher's own activation never reaches these children. Each child here runs with
@@ -41,12 +41,13 @@ def _commit_generation() -> None:
         json.dumps({"packages": {"venv": {"environment": str(venv)}}, "schema": 1}), encoding="utf-8")
 
 
-def _ink_child(script: str, *args: str, scripts: Path = _SCRIPTS, **env: str) -> subprocess.CompletedProcess:
-    """Exactly what gatewayClient.ts runs: PYTHONPATH and HERMES_PYTHON_SRC_ROOT name the Python root."""
+def _ink_child(script: str, *args: str, scripts: Path = _SCRIPTS, stdin: str | None = None,
+               **env: str) -> subprocess.CompletedProcess:
+    """Exactly what localGatewayBootstrap.ts runs: PYTHONPATH and HERMES_PYTHON_SRC_ROOT name the Python root."""
     child_env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
     child_env.update(PYTHONPATH=str(_ROOT), HERMES_PYTHON_SRC_ROOT=str(_ROOT), **env)
     return subprocess.run([sys.executable, "-S", str(scripts / script), *args], cwd=_ROOT,
-                          env=child_env, capture_output=True, text=True, timeout=60, check=False)
+                          env=child_env, input=stdin, capture_output=True, text=True, timeout=60, check=False)
 
 
 def test_gateway_bootstrap_reaches_a_verdict_on_the_store_python():
@@ -150,3 +151,16 @@ def test_clipboard_image_converts_wayland_jpeg_with_the_generations_pillow(tmp_p
     assert child.returncode == 0, child.stderr
     assert json.loads(child.stdout) is True
     assert Image.open(dest).format == "PNG"
+
+
+def test_save_prompts_keeps_ordinary_prompts_and_leaves_out_credentials(tmp_path):
+    """What the TUI runs for prompts its gateway did not save: the gateway's own check, on the same file."""
+    _commit_generation()
+    prompts = ["fix the tests", "use sk-proj-" + "A1b2C3d4" * 5, "password: str", "two lines\n+ caf\u00e9"]
+
+    child = _ink_child("gateway_bootstrap.py", "--save-prompts", stdin=json.dumps(prompts))
+
+    assert child.returncode == 0, child.stderr
+    saved = (Path(os.environ["HERMES_HOME"]) / ".hermes_history").read_text(encoding="utf-8")
+    assert [line for line in saved.splitlines() if line.startswith("+")] == [
+        "+fix the tests", "+password: str", "+two lines", "++ caf\u00e9"]

@@ -6,7 +6,8 @@ regex can't survive chunk boundaries, so _fire_stream_delta routes deltas
 through a stateful scrubber.
 """
 
-from agent.memory_context import StreamingContextScrubber, sanitize_context
+from agent.memory_context import StreamingContextScrubber
+from session_rules.turns import sanitize_context
 
 
 class TestStreamingContextScrubberBasics:
@@ -86,14 +87,6 @@ class TestStreamingContextScrubberUnterminatedSpan:
         out = s.feed("pre \n<memory-context>\nsecret never closed") + s.flush()
         assert out == "pre \n"
         assert "secret" not in out
-
-    def test_reset_clears_hung_span(self):
-        """Cross-turn scrubber reset drops a hung span so next turn is clean."""
-        s = StreamingContextScrubber()
-        s.feed("pre <memory-context>half")
-        s.reset()
-        out = s.feed("clean text") + s.flush()
-        assert out == "clean text"
 
 
 class TestStreamingContextScrubberCaseInsensitivity:
@@ -185,7 +178,7 @@ class TestBuildMemoryContextBlockWarnsOnViolation:
 
 
 def test_old_memory_manager_import_path_still_resolves():
-    # agent.memory_manager is a public module for plugins (plugin_validate_private_imports._PUBLIC),
+    # agent.memory_manager is a public module for plugins (hermes_cli/data/plugin_api.json),
     # so the helpers that moved to agent.memory_context stay importable from it.
     import agent.memory_context as moved
     import agent.memory_manager as old

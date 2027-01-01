@@ -989,6 +989,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     await admit_process_notice(self, authority, adapter, synth_event, evt)
                 except AuthorityRefusal as exc:
                     raise WakeNotAccepted(str(exc), reason=exc.reason) from exc
+            elif getattr(self, "session_authority", None) is not None:
+                # Its profile's authority is still being built or is already retired. The adapter path
+                # would start the turn outside that session's queue, where nothing judges it again.
+                raise WakeNotAccepted("the profile's session authority is not serving", reason="runtime_draining")
             else:
                 await admit_internal_event(adapter, synth_event)
             return True

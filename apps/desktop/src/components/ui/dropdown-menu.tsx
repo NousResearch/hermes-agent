@@ -788,7 +788,18 @@ function DropdownMenuSubTrigger({
       ref={triggerRef}
     >
       {children}
-      {!hideChevron && <Codicon className="ml-auto text-(--ui-text-tertiary)" name="chevron-right" size="1rem" />}
+      {!hideChevron && (
+        // The caret box is the row's tap target for its edit submenu: touch has
+        // no hover to open it with, and a row press commits + closes, so hosts
+        // watch for presses inside this box and open the sub instead (see
+        // ModelFamilyRow). The row's `[&_svg]:pointer-events-none` would make
+        // the glyph click-through, so the box re-enables pointer events;
+        // self-stretch makes the whole row height tappable, and the negative
+        // margin + padding keep the glyph pixel-identical to a bare caret.
+        <span className="-mx-1 ml-auto grid shrink-0 place-items-center self-stretch px-1" data-menu-sub-caret="">
+          <Codicon className="text-(--ui-text-tertiary)" name="chevron-right" size="1rem" />
+        </span>
+      )}
     </DropdownMenuPrimitive.SubTrigger>
   )
 }

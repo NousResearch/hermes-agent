@@ -18,8 +18,8 @@ import {
 import { type ReactNode, useEffect, useState } from 'react'
 
 import { fetchOrchestration, orchestrationKey, useKanbanScope } from './api'
-import { columnLabel, useKanban } from './i18n'
-import { columnMeta, type KanbanTask } from './types'
+import { columnLabel, type KanbanText, useKanban } from './i18n'
+import { columnMeta, type KanbanTask, type TaskDecomposeOutcome, type TaskSpecifyOutcome } from './types'
 
 // Plugin-scoped i18n lives in ./i18n; re-exported so components import strings
 // and chrome from one place (./ui).
@@ -75,6 +75,38 @@ export function errText(err: unknown): string {
 
 /** Backend timestamps are epoch SECONDS; the canonical formatter takes ms. */
 export const ago = (seconds?: null | number): null | string => (seconds ? relativeTime(seconds * 1000) : null)
+
+/** Toast for a specify/decompose verdict — shared by the drawer's triage
+ *  actions and the new-task dialog's create-and-run buttons, so both windows
+ *  report the outcome identically. `ok:false` carries the backend's
+ *  human-readable reason (not an HTTP error). */
+export function triageOutcomeMessage(
+  k: KanbanText,
+  kind: 'decompose' | 'specify',
+  outcome: TaskDecomposeOutcome | TaskSpecifyOutcome
+): { kind: 'success' | 'warning'; message: string } {
+  if (!outcome.ok) {
+    return {
+      kind: 'warning',
+      message: k.actionFailed(kind === 'specify' ? k.specify : k.decompose, outcome.reason ?? undefined)
+    }
+  }
+
+  if (kind === 'specify') {
+    return { kind: 'success', message: k.specified(outcome.new_title ?? null) }
+  }
+
+  // Narrow to the decompose outcome — `fanout` exists only there.
+  if (!('fanout' in outcome)) {
+    return { kind: 'success', message: k.singleTask(outcome.new_title ?? null) }
+  }
+
+  const childIds = outcome.child_ids ?? []
+
+  return outcome.fanout && childIds.length > 0
+    ? { kind: 'success', message: k.decomposed(childIds.length, childIds.join(', ')) }
+    : { kind: 'success', message: k.singleTask(outcome.new_title ?? null) }
+}
 
 const ELAPSED_SUFFIX = { day: 'd', hour: 'h', minute: 'm', second: 's' } as const
 

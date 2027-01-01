@@ -353,7 +353,7 @@ def geocode_single(query):
 # Overpass helpers
 # ---------------------------------------------------------------------------
 
-def build_overpass_nearby(tag_key, tag_val, lat, lon, radius, limit,
+def build_overpass_nearby(tag_key, tag_val, lat, lon, radius,
                           religion=None, tag_pairs=None):
     """Build an Overpass QL query for nearby POIs around a point.
 
@@ -361,6 +361,10 @@ def build_overpass_nearby(tag_key, tag_val, lat, lon, radius, limit,
     ``(key, value)`` pair (used for categories like ``bakery`` that are
     tagged under more than one OSM key). Otherwise falls back to the
     single ``tag_key``/``tag_val`` pair for back-compat.
+
+    No result cap in the query: Overpass cannot sort by distance, so its
+    ``out <N>`` keeps the lowest ids (nodes before ways) and can drop the
+    nearest place. The caller sorts by distance, then applies its limit.
     """
     pairs = tag_pairs if tag_pairs else [(tag_key, tag_val)]
     religion_filter = ""
@@ -382,15 +386,16 @@ def build_overpass_nearby(tag_key, tag_val, lat, lon, radius, limit,
         f'(\n'
         f'{body}\n'
         f');\n'
-        f'out center {limit};\n'
+        'out center;\n'
     )
 
 
-def build_overpass_bbox(tag_key, tag_val, south, west, north, east, limit,
+def build_overpass_bbox(tag_key, tag_val, south, west, north, east,
                         religion=None, tag_pairs=None):
     """Build an Overpass QL query for POIs within a bounding box.
 
-    See ``build_overpass_nearby`` for ``tag_pairs`` semantics.
+    See ``build_overpass_nearby`` for ``tag_pairs`` semantics and why
+    the query has no result cap.
     """
     pairs = tag_pairs if tag_pairs else [(tag_key, tag_val)]
     religion_filter = ""
@@ -412,7 +417,7 @@ def build_overpass_bbox(tag_key, tag_val, south, west, north, east, limit,
         f'(\n'
         f'{body}\n'
         f');\n'
-        f'out center {limit};\n'
+        'out center;\n'
     )
 
 
@@ -650,7 +655,7 @@ def cmd_nearby(args):
     for category in categories:
         tag_pairs = _tags_for(category)
         religion = RELIGION_FILTER.get(category)
-        query = build_overpass_nearby(None, None, lat, lon, radius, limit,
+        query = build_overpass_nearby(None, None, lat, lon, radius,
                                       religion=religion, tag_pairs=tag_pairs)
         raw = overpass_query(query)
         elements = raw.get("elements", [])
@@ -753,14 +758,13 @@ def cmd_distance(args):
 
 def _format_duration(seconds):
     """Format seconds into a human-readable string."""
-    if seconds < 60:
+    # Round before choosing the unit, so 59.7s is not "60s" and 7185s is not "1h 60min".
+    if round(seconds) < 60:
         return f"{round(seconds)}s"
-    minutes = seconds / 60
-    if minutes < 60:
-        return f"{round(minutes, 1)} min"
-    hours = int(minutes // 60)
-    remaining = round(minutes % 60)
-    return f"{hours}h {remaining}min"
+    if round(seconds / 60, 1) < 60:
+        return f"{round(seconds / 60, 1)} min"
+    hours, minutes = divmod(round(seconds / 60), 60)
+    return f"{hours}h {minutes}min"
 
 
 def _format_distance(metres):
@@ -886,6 +890,18 @@ def cmd_directions(args):
 # Command: timezone
 # ---------------------------------------------------------------------------
 
+def _format_utc_offset(offset):
+    """Format a TimeAPI offset object as "+05:30"; None when it has no offset.
+
+    ``seconds`` is the whole signed offset (19800 for +05:30), not a remainder.
+    """
+    if not isinstance(offset, dict) or offset.get("seconds") is None:
+        return None
+    total_minutes = int(offset["seconds"]) // 60
+    hours, minutes = divmod(abs(total_minutes), 60)
+    return f"{'-' if total_minutes < 0 else '+'}{hours:02d}:{minutes:02d}"
+
+
 def cmd_timezone(args):
     """
     Get timezone information for a lat/lon coordinate.
@@ -917,26 +933,8 @@ def cmd_timezone(args):
         if isinstance(tz_data, dict):
             timezone_str = tz_data.get("timeZone")
             current_time = tz_data.get("currentLocalTime")
-            # Build utc_offset from currentUtcOffset if available
-            offset_info = tz_data.get("currentUtcOffset", {})
-            if isinstance(offset_info, dict):
-                oh = offset_info.get("hours", 0)
-                om = abs(offset_info.get("minutes", 0))
-                os_ = offset_info.get("seconds", 0)
-                sign = "+" if oh >= 0 else "-"
-                utc_offset = f"{sign}{abs(oh):02d}:{om:02d}"
-                if os_:
-                    utc_offset = f"{utc_offset}:{os_:02d}"
-            elif tz_data.get("standardUtcOffset"):
-                offset_info2 = tz_data["standardUtcOffset"]
-                if isinstance(offset_info2, dict):
-                    oh = offset_info2.get("hours", 0)
-                    om = abs(offset_info2.get("minutes", 0))
-                    os_ = offset_info2.get("seconds", 0)
-                    sign = "+" if oh >= 0 else "-"
-                    utc_offset = f"{sign}{abs(oh):02d}:{om:02d}"
-                    if os_:
-                        utc_offset = f"{utc_offset}:{os_:02d}"
+            utc_offset = _format_utc_offset(
+                tz_data.get("currentUtcOffset") or tz_data.get("standardUtcOffset"))
             timezone_src = "timeapi.io"
     except (RuntimeError, KeyError, TypeError):
         pass  # API may be down; continue to fallback
@@ -996,7 +994,7 @@ def cmd_bbox(args):
     tag_pairs = _tags_for(category)
     religion = RELIGION_FILTER.get(category)
     query = build_overpass_bbox(None, None, south, west, north, east,
-                                limit, religion=religion, tag_pairs=tag_pairs)
+                                religion=religion, tag_pairs=tag_pairs)
 
     raw = overpass_query(query)
 
@@ -1006,7 +1004,7 @@ def cmd_bbox(args):
     center_lat = (south + north) / 2
     center_lon = (west + east) / 2
     places = parse_overpass_elements(elements, ref_lat=center_lat,
-                                     ref_lon=center_lon)
+                                     ref_lon=center_lon)[:limit]
 
     for p in places:
         p["category"] = category

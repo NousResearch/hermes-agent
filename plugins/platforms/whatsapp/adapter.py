@@ -10,6 +10,7 @@ import re
 import signal
 import subprocess
 import threading
+import time
 from contextlib import ExitStack, contextmanager, suppress
 from functools import wraps
 from pathlib import Path
@@ -372,7 +373,8 @@ from gateway.whatsapp_identity import normalize_whatsapp_mention_jid, to_whatsap
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, SUPPORTED_DOCUMENT_TYPES, cache_image_from_url, cache_audio_from_url,
 )
-from gateway.platforms.helpers import cancel_task, chat_ordered_work, spoken_mention_clips, voice_mention_gate_enabled
+from gateway.platforms.helpers import (
+    cancel_task, chat_ordered_work, spoken_mention_clips, tag_safe_display_name, voice_mention_gate_enabled)
 from gateway.platforms.helpers import bypasses_chat_order
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import caption_is_command
@@ -1589,6 +1591,51 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                                      user_id=data.get("senderId"), user_name=data.get("senderName"),
                                      message_id=data.get("messageId")))
 
+    _ROSTER_TTL_S = 10 * 60
+    _ROSTER_MAX_NAMES = 100
+
+    async def _group_roster(self, chat_id: str) -> list[dict[str, Any]]:
+        """``[{id, name}]`` members of a group, cached per chat; a failed fetch keeps the last good list."""
+        cache = self.__dict__.setdefault("_roster_cache", {})
+        now = time.monotonic()
+        cached = cache.get(chat_id)
+        if cached and now - cached[0] < self._ROSTER_TTL_S:
+            return cached[1]
+        info = await self.get_chat_info(chat_id)
+        # Older bridges return bare JID strings here; those carry no names, so they are skipped.
+        roster = [p for p in info.get("participants") or () if isinstance(p, dict) and p.get("id") and p.get("name")]
+        if not roster:
+            return cached[1] if cached else []
+        cache[chat_id] = (now, roster)
+        return roster
+
+    async def _with_group_roster(self, data: dict[str, Any], body: str) -> tuple[str, str | None]:
+        """``(body, member line)`` of a group message, readable like a human sees it.
+
+        WhatsApp puts ``@<number>`` (or ``@<lid>``) in the text for a mention; swap it for ``@<name>``.
+        The member line tells the model who it can tag by writing ``@<name>`` (the bridge turns that
+        back into a native mention). It stays out of the body, where it would hide a ``/command``.
+        """
+        roster = await self._group_roster(str(data.get("chatId") or ""))
+        bot_ids = self._bot_ids_from_message(data)
+        # Display names are user-controlled: one line, no tag delimiters, and never an ``@file:`` reference.
+        names = {
+            self._normalize_whatsapp_id(r["id"]).split("@", 1)[0]: tag_safe_display_name(r["name"])[:64]
+            for r in roster if self._normalize_whatsapp_id(r["id"]) not in bot_ids
+        }
+        for jid in data.get("mentionedIds") or ():
+            user = self._normalize_whatsapp_id(jid).split("@", 1)[0]
+            if names.get(user):
+                tag = inert_references(f"@{names[user]}")
+                body = re.sub(rf"(?<!\w)@{re.escape(user)}(?!\w)", lambda _m, tag=tag: tag, body)
+        listed = [n for n in names.values() if n]
+        if not listed:
+            return body, None
+        # shortcut: the whole list rides every group message; send it only on change if big groups cost too much.
+        more = len(listed) - self._ROSTER_MAX_NAMES
+        members = ", ".join(listed[: self._ROSTER_MAX_NAMES]) + (f" (+{more} more)" if more > 0 else "")
+        return body, f"[Group members: {members}]"
+
     async def _build_message_event(self, data: dict[str, Any]) -> Optional[MessageEvent]:
         """Build a MessageEvent from bridge message data, downloading images to cache."""
         try:
@@ -1601,9 +1648,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                                        message_id=data.get("messageId"))
             cached_urls, media_types = (clips, [data.get("mime") or "audio/ogg"] * len(clips)) if clips else (
                 await self._collect_bridge_media(data, msg_type))
-            body = data.get("body", "")
+            body, members = data.get("body", ""), None
             if data.get("isGroup"):
-                body = self._clean_bot_mention_text(body, data)
+                body, members = await self._with_group_roster(data, self._clean_bot_mention_text(body, data))
             if msg_type == MessageType.VOICE and cached_urls and str(body).strip().lower() == "[ptt received]":
                 body = ""  # Bridge placeholder for captionless voice notes; the audio is the payload.
             # Quoted message stays in structured fields only — GatewayRunner renders the "[Replying to: ...]" pointer.
@@ -1624,6 +1671,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             metadata: dict[str, Any] = {k: v for k, v in (
                 ("whatsapp_native_type", str(data.get("nativeType") or "").strip()),
                 ("whatsapp_native", native_metadata if isinstance(native_metadata, dict) else None),
+                # JIDs this message @mentions (bridge reads contextInfo.mentionedJid), so the agent sees who is addressed.
+                ("whatsapp_mentioned_ids", list(data.get("mentionedIds") or [])),
             ) if v}
             # ``fromOwner`` = owner-typed inbound fromMe (gated by WHATSAPP_FORWARD_OWNER_MESSAGES at the bridge); surfaced as
             # metadata AND a text prefix so the marker survives downstream failures before silent_ingest.
@@ -1634,7 +1683,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return MessageEvent(
                 text=body, message_type=msg_type, source=source, raw_message=data, message_id=data.get("messageId"),
                 media_urls=cached_urls, media_types=media_types, media_text_inlined=media_text_inlined, metadata=metadata,
-                typed_text=typed_text, media_origin=media_origin,
+                typed_text=typed_text, media_origin=media_origin, channel_context=members,
                 reply_to_message_id=str(raw_reply_id) if raw_reply_id is not None else None,
                 reply_to_text=str(data.get("quotedText") or "").strip() or None,
                 reply_to_author_id=(self._normalize_whatsapp_id(data.get("quotedParticipant")) or None) if quoted else None,
@@ -1825,7 +1874,10 @@ _PLATFORM_HINT = (
     "monospace) \u2014 write markdown freely, bullets included. No tables \u2014 use bullets or labeled lines. "
     "You can send files natively: write MEDIA:/absolute/path/to/file in your response. "
     "Images (.jpg, .png, .webp) send as photos, videos (.mp4, .mov) play "
-    "inline, other files arrive as documents; image URLs via ![alt](url) send as photos."
+    "inline, other files arrive as documents; image URLs via ![alt](url) send as photos. "
+    "In groups, a [Group members: ...] line lists who is there and mentions read as @Name. To tag someone, "
+    "write @ plus their name from that list (e.g. @John): it becomes a real WhatsApp mention that notifies "
+    "them. Tag only to get someone's attention; the person you are replying to is already notified."
 )
 
 

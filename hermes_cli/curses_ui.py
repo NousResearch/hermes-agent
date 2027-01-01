@@ -396,11 +396,11 @@ _ENHANCED_NAV = {
     # (_CSI_FINAL_NAV). Mirrors _decode_menu_key EXACTLY rather than inventing behaviour.
     # KP_Right, KP_PageUp/PageDown and KP_Home/End are deliberately absent because the
     # ordinary Right/PageUp/Home keys do nothing here either — the keypad should behave like
-    # the keys it stands in for, not gain navigation the arrow cluster lacks. KP_Enter is
-    # absent for the same reason: codepoint 13 above already covers Enter.
+    # the keys it stands in for, not gain navigation the arrow cluster lacks.
     57419: NAV_UP,    # KP_Up
     57420: NAV_DOWN,  # KP_Down
     57417: NAV_BACK,  # KP_Left, matching curses.KEY_LEFT
+    57414: NAV_SELECT,  # KP_Enter, matching curses.KEY_ENTER
 }
 
 

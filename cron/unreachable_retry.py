@@ -80,11 +80,18 @@ def retry_enabled(cfg: Optional[dict] = None) -> bool:
     return cron_cfg.get("retry_unreachable") is not False
 
 
+CUT_BY_SAFETY_FILTER = "content_policy_blocked: the provider's safety filter stopped the response before it finished"
+
+
 def failed_turn_error(result: dict[str, Any], final_response_text: str = "") -> RuntimeError:
     """The exception the scheduler raises for a failed turn: the same text as before, plus the
-    turn's classified ``failure_reason`` for ``is_model_unreachable_failure``."""
-    error = RuntimeError(result.get("error") or final_response_text or "agent reported failure")
+    turn's classified ``failure_reason`` for ``is_model_unreachable_failure``. Text the model wrote
+    before a safety filter stopped it is not an error message: it travels as ``refused_text``."""
+    refused_text = result.get("refused_text")
+    error = RuntimeError(CUT_BY_SAFETY_FILTER if refused_text
+                         else result.get("error") or final_response_text or "agent reported failure")
     error.__dict__["failure_reason"] = result.get("failure_reason")
+    error.__dict__["refused_text"] = refused_text
     return error
 
 

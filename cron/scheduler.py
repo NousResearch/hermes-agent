@@ -274,7 +274,7 @@ def _summarize_cron_failure_for_delivery(job: dict, error: str | None) -> str:
     and would otherwise be blamed on the model service); everything else goes through the shared
     ``classify_api_error`` verdict and the copy table in ``scheduler_failure_copy``."""
     from cron.scheduler_failure_copy import (
-        classify_cron_failure_reason, generic_failure_notice, inactivity_notice,
+        classify_cron_failure_reason, cron_output_dir_display, generic_failure_notice, inactivity_notice,
         provider_failure_notice, source_failure_notice)
 
     job_name = job.get("name") or job.get("id") or "cron job"
@@ -299,9 +299,13 @@ def _summarize_cron_failure_for_delivery(job: dict, error: str | None) -> str:
     # blame the wrong subsystem.
     if not job.get("no_agent"):
         notice = provider_failure_notice(
-            job_name, job_id, classify_cron_failure_reason(text),
+            job_name, job_id,
+            # The turn already named a refusal; the classifier would not read its own label back.
+            "content_policy_blocked" if "content_policy_blocked: " in text else classify_cron_failure_reason(text),
             backup_provider_phrase=_fallback_chain_phrase(job), provider=job.get("provider"))
         if notice is not None:
+            if _ur.CUT_BY_SAFETY_FILTER in text:
+                notice += f" The text received before that is saved as incomplete in {cron_output_dir_display(job_id)}."
             return notice
 
     # Strip exception wrappers; bound input first so a multi-KB blob can't slow the regexes.

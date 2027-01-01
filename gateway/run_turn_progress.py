@@ -18,9 +18,10 @@ from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.helpers import typing_metadata_for_turn
 from gateway.turn_context import TurnContext
+from gateway import run_turn_progress_full as full_progress
 from hermes_cli.config import cfg_get
 from utils import is_truthy_value
 
@@ -203,6 +204,7 @@ def tool_log_line(ts: str, tool_name: str, preview: str | None) -> str:
 
 
 class GatewayTurnProgressMixin:
+    _ctx: TurnContext
 
     def _skip_discord_voice_consult_text_progress(self) -> bool:
         """True when this turn is a Grok Voice hand-off whose text stays out of the bound channel
@@ -408,6 +410,9 @@ class GatewayTurnProgressMixin:
             adapter = self._runner._delivery_adapter_for(ctx.source)
         except Exception:
             adapter = None
+        if full_progress.enabled(ctx):
+            full_progress.enqueue_full(ctx, tool_name, args, emoji)
+            return None
         code_full, code_short = self._progress_terminal_blocks(adapter, tool_name, args, emoji)
         verbose = ctx.progress_mode == "verbose"
         code = code_full if verbose else code_short
@@ -717,39 +722,23 @@ class GatewayTurnProgressMixin:
         owed_tail: Any = None
         owed_tail_failures: int = 0
         unconfirmed_edits: int = 0  # edits in a row that may not have landed (``_owe_unconfirmed_edit``)
+        pending_full_edit: bool = False
+        full_pending_entries: list[str] = dataclasses.field(default_factory=list)
+        full_suppressed: bool = False
 
     def _progress_edit_state(self, adapter) -> TurnRunner._ProgressEditState:
-        ctx = self._ctx
-        len_fn = adapter.message_len_fn if isinstance(adapter, BasePlatformAdapter) else len
-        try:
-            raw_limit = int(getattr(adapter, "MAX_MESSAGE_LENGTH", 4000) or 4000)
-        except Exception:  # health: allow BLE001 -- moved unchanged from run_turn_runner.py (main has the same handler): a plugin adapter's odd MAX_MESSAGE_LENGTH falls back to 4000
-            raw_limit = 4000
-        # Per-chat resolution (relay adapter fronting N platforms): cap and length unit follow the
-        # chat's underlying platform; native adapters return their scalar/property unchanged.
-        if isinstance(adapter, BasePlatformAdapter):
-            with suppress(Exception):
-                raw_limit = int(adapter.max_message_length_for_chat(ctx.source.chat_id) or 4000)
-                len_fn = adapter.message_len_fn_for_chat(ctx.source.chat_id)
-        return self._ProgressEditState(
-            adapter=adapter, progress_lines=[], progress_msg_id=None,
-            # "separate" = one message per tool (pre-v0.9 behavior)
-            can_edit=ctx.progress_grouping != "separate",
-            _progress_len_fn=len_fn,
-            # Leave room for platform quirks / formatting; tiny test adapters keep a usable limit.
-            _PROGRESS_TEXT_LIMIT=max(1, raw_limit - (64 if raw_limit > 128 else 0)),
-            # Overflow edits pass metadata (Telegram topic/thread routing) only when edit_message takes it.
-            _edit_accepts_metadata=bool(ctx._progress_metadata) and _accepts_keyword(adapter.edit_message, "metadata"),
-        )
+        return full_progress.make_edit_state(self, adapter, _accepts_keyword)
 
     async def _edit_progress_message(self, st, message_id: str, content: str):
-        ctx = self._ctx
-        kwargs = {"chat_id": ctx.source.chat_id, "message_id": message_id, "content": content}
-        if getattr(st.adapter, "REQUIRES_EDIT_FINALIZE", False):
-            kwargs["finalize"] = True
-        if st._edit_accepts_metadata:
-            kwargs["metadata"] = ctx._progress_metadata
-        result = await st.adapter.edit_message(**kwargs)
+        literal = full_progress.enabled(self._ctx)
+        if literal and _in_flood_window(st):
+            # Keep appending to the same pending edit, including on reset/drain.
+            return SendResult(success=False, error="flood_control", retryable=True)
+        result = await full_progress.edit_progress_message(self, st, message_id, content)
+        if literal:
+            st.flood_pending = False
+            if not result.success and _note_flood(st, result):
+                result.retryable = True  # never fall back to a fresh post during a penalty
         if result.success:
             st.unconfirmed_edits, st.shown = 0, (message_id, content)
         return result
@@ -964,6 +953,9 @@ class GatewayTurnProgressMixin:
         if not ctx._run_still_current() or self._agent_interrupted():
             self._drain_progress_queue()  # as in the loop: nothing renders after a stop
             return
+        if full_progress.enabled(ctx):
+            await full_progress.drain(self, st)
+            return
         if not st.can_edit:
             await self._flush_unsent_lines(st)
             return
@@ -1073,6 +1065,10 @@ class GatewayTurnProgressMixin:
             return False
         if not self._ctx._run_still_current() or self._agent_interrupted():
             return False
+        if full_progress.enabled(self._ctx):
+            # The full controller owns the literal payload, receipts and pending edit.
+            await full_progress.flush_pending(self, st)
+            return True
         if st.owed_bubbles:
             pending = st.flood_pending
             result = await self._edit_progress_message(st, *st.owed_bubbles[0])
@@ -1128,6 +1124,7 @@ class GatewayTurnProgressMixin:
                 if not ctx._run_still_current():
                     self._drain_progress_queue()
                     return
+                await full_progress.retry_pending_entries(self, st)
                 try:
                     raw = ctx.progress_queue.get_nowait()
                 except queue.Empty:
@@ -1141,7 +1138,13 @@ class GatewayTurnProgressMixin:
                     await asyncio.sleep(0)
                     continue
                 if self._is_reset_marker(raw):
+                    if full_progress.enabled(ctx) and not await full_progress.reset_after_flush(self, st):
+                        continue
                     self._reset_progress_bubble(st)
+                    continue
+                if full_progress.enabled(ctx):
+                    # Opt-in thinking shares the bubble. Use the same literal path as the final drain.
+                    await full_progress.send_entry(self, st, full_progress.entry_text(raw))
                     continue
                 msg = self._progress_absorb(st, raw)
                 if _latest_only(ctx) and not ctx.progress_queue.empty():

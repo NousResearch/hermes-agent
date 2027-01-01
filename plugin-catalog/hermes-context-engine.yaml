@@ -1,0 +1,26 @@
+name: hermes-context-engine
+title: Hermes Context Engine
+repo: https://github.com/GASJW/hermes-context-engine
+sha: 31e51334e94d69847ee32aeb6b2d205f048325b4
+description: "Deterministic, zero-LLM-cost project-scoped working continuity for Hermes Agent: versioned CAS semantic checkpoints, turn-atomic staging, compaction survival, strict cross-project isolation, local BM25 Markdown context packs, pruned-archive metadata lookup, and Context Studio UI. Disclosure — 100% local-only with zero network calls, zero extra LLM calls, and zero credentials; opens the active profile's projects.db and state.db strictly read-only (PRAGMA query_only=ON) to resolve project folders, session lineage, and archive pointers; writes only to <HERMES_HOME>/context-engine/context.sqlite3 (0600) and operator-approved project packs; local token/budget counters never leave your machine."
+maintainer: GASJW
+tier: community
+category: memory
+requires_hermes: ">=1.1.0"
+version: "1.0.0"
+docs_url: https://github.com/GASJW/hermes-context-engine#readme
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+    - context_checkpoint
+    - context_packs
+    - context_status
+    - context_archives
+  provides_hooks:
+    - pre_llm_call
+    - post_llm_call
+    - post_api_request
+    - on_session_end
+    - post_compaction
+  provides_middleware: []
+  requires_env: []

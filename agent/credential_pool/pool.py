@@ -23,7 +23,6 @@ from agent.credential_pool.entries import (
     AUTH_TYPE_API_KEY,
     AUTH_TYPE_OAUTH,
     CREDENTIAL_PERSIST_FAILED_REASON,
-    DEAD_MANUAL_PRUNE_TTL_SECONDS,
     NO_AVAILABLE_ENTRIES_LOG_THROTTLE_SECONDS,
     STATUS_DEAD,
     STATUS_EXHAUSTED,
@@ -33,7 +32,7 @@ from agent.credential_pool.entries import (
     _exhausted_until,
     _is_manual_source,
 )
-from agent.credential_pool.providers import get_pool_strategy
+from agent.credential_pool.providers import dead_manual_prune_settings, get_pool_strategy
 from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_errors import (
     _normalize_error_context,
@@ -1497,6 +1496,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         entries_to_prune: list[str] = []
         available: list[PooledCredential] = []
         pending_refresh: list[PooledCredential] = []
+        prune_settings = None
         sole_credential = self._is_sole_credential()
         self._maybe_hydrate_claude_code_row(new_selection)
         for entry in self._usable_rows():
@@ -1512,14 +1512,17 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 entry = synced
                 cleared_any = True
             if entry.last_status == STATUS_DEAD:
-                # Manual DEAD credentials are pruned after a 24h quiet window;
+                # Manual DEAD credentials are pruned after a configurable quiet window;
                 # singleton-seeded ones stay (audit trail, and the seeder would
                 # re-create them anyway). DEAD never re-enters via TTL — only a
                 # write-side re-auth sync clears it. Agent-CLI logins stay: an emptied pool reads as
                 # "none configured" and the CLI would quietly run on its default login.
                 if _is_manual_source(entry.source) and not auth_mod.pool_is_per_profile(self.provider):
+                    if prune_settings is None:
+                        prune_settings = dead_manual_prune_settings()
+                    prune_enabled, prune_ttl = prune_settings
                     dead_at = entry.last_status_at or 0
-                    if dead_at and now - dead_at > DEAD_MANUAL_PRUNE_TTL_SECONDS:
+                    if prune_enabled and dead_at and now - dead_at > prune_ttl:
                         logger.warning(
                             "credential pool: pruning DEAD manual entry %s "
                             "(reason=%s, age=%.1fh) — re-add via `hermes auth add %s`",

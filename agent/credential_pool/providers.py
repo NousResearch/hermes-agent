@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 from agent.credential_pool.entries import (
     CUSTOM_POOL_PREFIX,
+    DEAD_MANUAL_PRUNE_TTL_SECONDS,
     STRATEGY_FILL_FIRST,
     SUPPORTED_POOL_STRATEGIES,
 )
@@ -23,6 +24,19 @@ def _load_config_safe() -> Optional[dict]:
         return _FROZEN_RUNTIME_CONFIG.get() or load_config_readonly()
     except Exception:
         return None
+
+
+def dead_manual_prune_settings() -> tuple[bool, float]:
+    """Resolve this profile's pruning policy, retaining historical defaults for bad values."""
+    settings = (_load_config_safe() or {}).get("credential_pool")
+    if not isinstance(settings, dict):
+        return True, DEAD_MANUAL_PRUNE_TTL_SECONDS
+    enabled = settings.get("prune_dead_manual_entries") is not False
+    hours = settings.get("dead_manual_prune_ttl_hours")
+    # Compare before multiplying or converting: YAML integers can exceed float range.
+    if type(hours) in (int, float) and 0 <= hours <= 24 * 365:
+        return enabled, hours * 3600.0
+    return enabled, DEAD_MANUAL_PRUNE_TTL_SECONDS
 
 
 # --- Custom (OpenAI-compatible) endpoint pool keys ---

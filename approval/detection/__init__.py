@@ -15,6 +15,7 @@
 - ``config_set``: the ``hermes config set|unset`` approval-policy pattern.
 - ``fetch_exec``: download-then-run detection.
 - ``pipe_launchers``: the launcher option table for the pipe-to-shell rule.
+- ``interpreter_in_place``: ``perl -i`` / ``ruby -i`` on a protected file, told apart from a later program's ``-i``.
 - ``git_options``: git global-option grammar for the destructive-git rules.
 - ``powershell_options``: the option walk that finds PowerShell's ``-EncodedCommand`` spellings.
 - ``self_repo_guard``: git operations that can rewrite the checkout backing this process.

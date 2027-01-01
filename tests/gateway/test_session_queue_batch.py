@@ -131,3 +131,47 @@ def test_a_joined_turn_without_images_gains_no_text():
 
     rows = [dict(_row(n, n), admission_id=n, seq=i) for i, n in enumerate(('a', 'b'))]
     assert compile_claim(rows[0], rows)['payload']['text'] == 'a\n\nb'
+
+
+@pytest.mark.asyncio
+async def test_the_owner_ends_every_batched_prompts_wait_with_the_one_completion(tmp_path, monkeypatch):
+    """The real drain: two prompts queued behind a running turn run as one, and an editor waiting on
+    the second (its frames carry the first's admission) is answered."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from acp.schema import TextContentBlock
+
+    from acp_adapter.gateway_server import GatewayACPAgent
+    from tests.gateway.test_prompt_queued_controls import Turn, interactive
+    from tests.gateway.test_session_authority_cancel_settlement import _authority, _submit
+
+    async def whole_queue(authority, ref, live, pending):  # which rows may share a turn is tested above
+        queued = [row for row in pending if row['status'] == 'queued']
+        return queued if len(queued) > 1 else []
+
+    monkeypatch.setattr('gateway.session_queue_batch.ready_batch', whole_queue)
+    db, authority = _authority(tmp_path, monkeypatch)
+    with db:
+        interactive(authority.persistence)
+        turn, frames = Turn(monkeypatch), []
+        authority.sessions['s'].event_stream.observers.add(frames.append)
+        await _submit(authority, 'running')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        first, second = [(await _submit(authority, text)).admission_id for text in ('first', 'second')]
+        turn.release.set()
+        await asyncio.wait_for(authority.sessions['s'].task, 30)
+
+    assert turn.ran == ['running', 'first\n\nsecond']
+    done = [f['params'] for f in frames if f['params']['type'] == 'message.complete']
+    assert [d['payload'].get('batch_admission_ids') for d in done] == [None, [second]]
+    assert done[1]['admission_id'] == first
+
+    agent = GatewayACPAgent()
+    agent._snapshots['s'] = {}
+    agent._gateway, agent._conn = AsyncMock(), AsyncMock()
+    agent._gateway.rpc.return_value = {'admission_id': second, 'status': 'queued'}
+    prompt = asyncio.create_task(agent.prompt([TextContentBlock(type='text', text='second')], 's'))
+    for frame in frames:
+        await agent._project(frame['params'])
+    assert (await asyncio.wait_for(prompt, 5)).stop_reason == 'end_turn'

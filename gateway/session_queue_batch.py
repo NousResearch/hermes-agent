@@ -205,6 +205,12 @@ async def unknown_group(store, ref, admission_id, generation):
     return [r for r in members if r.owner_epoch == requested.owner_epoch]
 
 
+def batch_stamp(row) -> dict:
+    """``message.complete``'s other batched admissions: the frame is stamped with the first row's, and
+    whoever submitted another row waits on its own."""
+    return {'batch_admission_ids': list(row['batch_ids'])} if row.get('batch_ids') else {}
+
+
 def _refresh_resumes(authority, store, ref, rows):
     """Rebuild only the execution copy, before combining it with unrelated viewer input."""
     from pathlib import Path

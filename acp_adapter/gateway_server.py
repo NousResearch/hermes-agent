@@ -1349,21 +1349,30 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                     await self._conn.session_update(session_id=editor_id, update=self._chunk(sid, text + "\n\n"))
                 self._end_message(sid)
         elif kind == "message.complete":
-            if aid in self._settling or aid in self._receipted:
-                # A retry's terminal receipt claimed this reply; it is shown once, from there.
-                self._streamed.pop(aid, None)
-                self._segments.pop(aid, None)
-                return
-            self._settling.add(aid)
-            try:
-                await self._finish_reply(sid, editor_id, aid, payload)
-                async with self._changed:
-                    self._terminals[aid] = payload
-                    if len(self._terminals) > 256:
-                        self._terminals.pop(next(iter(self._terminals)))
-                    self._changed.notify_all()
-            finally:
-                self._settling.discard(aid)
+            await self._settle_reply(sid, editor_id, aid, payload)
+            # One reply answers every prompt the owner batched into this turn: end their waits too.
+            await self._settle_waits(payload.get("batch_admission_ids") or (), payload)
+
+    async def _settle_reply(self, sid, editor_id, aid, payload):
+        if aid in self._settling or aid in self._receipted:
+            # A retry's terminal receipt claimed this reply; it is shown once, from there.
+            self._streamed.pop(aid, None)
+            self._segments.pop(aid, None)
+            return
+        self._settling.add(aid)
+        try:
+            await self._finish_reply(sid, editor_id, aid, payload)
+            await self._settle_waits((aid,), payload)
+        finally:
+            self._settling.discard(aid)
+
+    async def _settle_waits(self, admission_ids, payload):
+        async with self._changed:
+            for aid in admission_ids:
+                self._terminals[aid] = payload
+                if len(self._terminals) > 256:
+                    self._terminals.pop(next(iter(self._terminals)))
+            self._changed.notify_all()
 
     async def _gap_guard(self, kind, sid, aid):
         """What a replay gap changes in the projection; True when the frame is consumed here."""

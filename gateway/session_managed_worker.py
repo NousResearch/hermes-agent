@@ -1196,13 +1196,14 @@ async def _turn_lost(authority, ref, row, policy, worker, scope, exc):
         _record_lost_attempt(authority, policy, exc, reason, scope)  # nothing bound: a late note is dropped, never misbooked
         raise exc
     await _settle_lost(authority, row, scope, _record_lost_attempt(authority, policy, exc, reason, scope))
+    from gateway.session_queue_batch import batch_stamp
     live = authority.sessions[ref.session_id]
     authority._publish_pending(ref)  # reads storage: before the lock (persistence.core.io_guard)
     with live.event_stream.lock:
         live.controls.snapshot(ref.session_id, None)
         live.event_stream.publish(ref.session_id, {'text': 'Worker execution is unknown.',
             'content': 'Worker execution is unknown.', 'admission_id': row['admission_id'], 'outcome': 'unknown',
-            'status': 'error'})  # the message.complete TurnStatus: never painted as a normal finish
+            'status': 'error', **batch_stamp(row)})  # the message.complete TurnStatus: never painted as a normal finish
     waiter = authority.waiters.pop(row['admission_id'], None)
     if waiter is not None and not waiter.done():
         waiter.set_result('Worker execution is unknown.')

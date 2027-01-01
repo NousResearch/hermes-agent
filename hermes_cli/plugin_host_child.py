@@ -40,6 +40,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
+# The host starts without the parent's dependency environment (no hermes_bootstrap), so activate the
+# committed venv here before any third-party import: ruamel (hermes_yaml), plugins' own deps, etc.
+import sys as _sys
+from pathlib import Path as _Path
+
+_REPO_ROOT = _Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_REPO_ROOT))
+try:
+    from pm.environments import activate_dependencies as _activate_dependencies
+
+    _activate_dependencies(_REPO_ROOT)
+except Exception:  # never stop the host from starting because of this
+    pass
+
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent

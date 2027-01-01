@@ -522,7 +522,9 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
     provider stated. Returns the provider-reported limit or None, and records the recovery verdict on
     ``st.recovery_verdict`` for the caller to act on. Guessed probe tiers can turn a configured 1M window into
     256K/128K/64K, so the window shrinks only when the provider reports the real limit."""
+    from agent.compaction.host_views import agent_api_mode
     from agent.compaction.policy import stated_window
+    from agent.compaction.protocols import live_main_credential
     from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, save_provider_context_length
 
     agent = st.agent
@@ -546,7 +548,8 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
     usable = new_ctx >= MINIMUM_CONTEXT_LENGTH
     _shrink_engine_window(agent, new_ctx, persistable=usable)
     if usable:
-        save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider)
+        save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider,
+                                     api_key=live_main_credential(agent, agent_api_mode(agent)))
     agent._buffer_vprint(f"⚠️  Context length exceeded — using provider limit: {old_ctx:,} → {new_ctx:,} tokens")
     return new_ctx
 

@@ -903,6 +903,10 @@ def _poll_sequential_future(agent, future, function_name: str, deadline: float |
         if deadline is not None:
             remaining = deadline + authorization_gate.excluded_seconds() - time.monotonic()
             if remaining <= 0:
+                # Scheduler delay can push this check past the deadline after the worker
+                # already finished inside it: a settled future is a result, never a timeout.
+                if future.done():
+                    return "done", future.result()
                 return "timeout", None
             wait_slice = min(wait_slice, remaining)
         try:

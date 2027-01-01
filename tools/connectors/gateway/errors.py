@@ -115,7 +115,7 @@ def proven_unanswered(exc: BaseException) -> bool:
 # and a check of an answer's content (a staging manifest's storage address) is marked as following it.
 _LOCAL_FAILURES = frozenset({
     "NO_ORIGIN", NOT_SET_UP, "FILE_NOT_ALLOWED", "FILE_TOO_LARGE", "TREE_TOO_LARGE",
-    "FILE_TYPE_NOT_ALLOWED", "PULL_TARGET_NOT_ALLOWED", "PULL_TARGET_NOT_EMPTY",
+    "FILE_TYPE_NOT_ALLOWED", "PULL_TARGET_NOT_ALLOWED", "PULL_TARGET_NOT_EMPTY", "CHAT_NOT_SAVED",
 })
 
 

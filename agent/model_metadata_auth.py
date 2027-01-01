@@ -136,7 +136,24 @@ def probe_headers(api_key: object, base_url: str) -> dict[str, str]:
 
 
 def probe_memo_key(normalized: str, api_key: object) -> tuple[str, str]:
-    """``endpoint_memo_key`` for the auth a probe of *normalized* sends; configured headers get their own slot."""
+    """``endpoint_memo_key`` for the auth a probe of *normalized* sends; configured headers get their own slot.
+
+    A local client's ``no-key-required`` placeholder is the keyless identity, so it maps to the empty slot
+    exactly as ``""`` does: the two must share one probe memo and one disk row, or each re-probes (and can
+    never invalidate) the other's entry (#181569).
+    """
+    if api_key == "no-key-required":
+        api_key = ""
     url, slot = endpoint_memo_key(normalized, api_key)
     headers = _resolve(normalized)[1] if normalized else {}
     return (url, f"{slot}|h:{fingerprint_secret_value(repr(sorted(headers.items())))}") if headers else (url, slot)
+
+
+def local_probe_memo_key(kind: str, model: str, base_url: str, api_key: object = "") -> tuple[str, str, str, str]:
+    """In-process local-probe memo key: the probe it repeats plus the identity it authenticates as.
+
+    A local probe answers according to the credential *and* the headers configured for that endpoint,
+    so a second profile pointing at the same URL must not be served the first one's window without a
+    request. The keyless identity keeps the empty slot, shared exactly as before (#181569).
+    """
+    return kind, model, *probe_memo_key(base_url.rstrip("/"), api_key)

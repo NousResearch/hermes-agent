@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
+from pathlib import Path
+import re
 from typing import Any, Callable, Dict, List, Optional
 
 import acp
@@ -513,7 +516,7 @@ def _format_browser_result(tool_name: str, data: Args, args: Args) -> Optional[s
 def _format_media_or_cron_result(tool_name: str, data: Args, args: Args) -> Optional[str]:
     if failed := _failure(data, f"{tool_name} failed"):
         return failed
-    keys = ("file_path", "path", "url", "image_url", "job_id", "id", "status", "message", "next_run")
+    keys = ("file_path", "path", "image", "url", "image_url", "job_id", "id", "status", "message", "next_run")
     return "\n".join([f"✅ {tool_name} completed", *(f"- **{k}:** {data.get(k)}" for k in keys if data.get(k))])
 
 
@@ -690,6 +693,64 @@ def _build_tool_complete_content(
     else:
         text = _format_generic_structured_result(tool_name, result, fallback_to_text=tool_name in _POLISHED_TOOLS)
     return [_text(text)] if text else [_text(_truncate_text(result or ""))]
+
+
+# --- pictures a result names -------------------------------------------------
+
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # one file; inline, base64 adds a third
+_MCP_MEDIA_LINE = re.compile(r"^MEDIA:(.+)$", re.MULTILINE)
+
+
+def _named_images(tool_name: str, result: str) -> list[str]:
+    """The pictures a tool result itself names: paths and URLs, from the fields that mean one."""
+    if tool_name.startswith("mcp__"):  # how the MCP client writes an image block it cached
+        # A stored result is the same JSON line inside its external-content frame.
+        answers = (_json_loads_maybe(line) for line in result.splitlines() if line.startswith('{"result"'))
+        texts = [a["result"] for a in answers if isinstance(a, dict) and isinstance(a.get("result"), str)]
+        return list(dict.fromkeys(path.strip() for text in texts for path in _MCP_MEDIA_LINE.findall(text)))
+    data = _json_loads_maybe(result)
+    data = data if isinstance(data, dict) else {}
+    named = data.get("image") if tool_name == "image_generate" else data.get("screenshot_path")
+    return [named] if isinstance(named, str) and named else []
+
+
+def _cached_image(path: str, limit: int) -> Optional[tuple[bytes, str]]:
+    """``(bytes, mime)`` of a picture in the profile's own media cache, else None: any other folder (a server
+    writes its MCP text, so it could name any file), not an image, over *limit*, or not on this machine (a
+    remote gateway's file)."""
+    from gateway.session_ingress_media import sniff_image_mime
+    from hermes_cli.gateway_runtime import gateway_profile_home
+    from hermes_constants import get_hermes_home
+    try:
+        real = Path(path).resolve(strict=True)
+        home = gateway_profile_home(get_hermes_home())
+        folders = ("cache/images", "cache/generated/images", "cache/screenshots", "image_cache", "browser_screenshots")
+        if not any(real.is_relative_to((home / folder).resolve()) for folder in folders) or real.stat().st_size > limit:
+            return None
+        raw = real.read_bytes()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    mime = sniff_image_mime(raw)
+    return (raw, mime) if mime else None
+
+
+def add_result_images(update: ToolCallProgress, tool_name: str, result: Optional[str], *,
+                      budget: int = MAX_IMAGE_BYTES) -> int:
+    """Append the pictures *result* names to a completed *update* as ACP image blocks (a web address as a
+    resource link), and return the bytes of *budget* left. One that cannot be shown stays as its text."""
+    if update.status != "completed" or not isinstance(result, str):
+        return budget
+    blocks = []
+    for named in _named_images(tool_name, result):
+        if named.startswith(("http://", "https://")):
+            blocks.append(acp.tool_content(acp.resource_link_block(name="image", uri=named)))
+        elif (image := _cached_image(named, min(MAX_IMAGE_BYTES, budget))) is not None:
+            raw, mime = image
+            budget -= len(raw)
+            blocks.append(acp.tool_content(acp.image_block(base64.b64encode(raw).decode(), mime)))
+    if blocks:
+        update.content = [*(update.content or []), *blocks]
+    return budget
 
 
 # --- ToolCallStart / ToolCallProgress events ---------------------------------

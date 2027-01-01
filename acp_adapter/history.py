@@ -10,7 +10,7 @@ import acp
 from acp.schema import AgentMessageChunk, TextContentBlock, UserMessageChunk
 
 from acp_adapter.events import _build_plan_update_from_todo_result
-from acp_adapter.tools import build_tool_complete, build_tool_start, coerce_tool_args
+from acp_adapter.tools import MAX_IMAGE_BYTES, add_result_images, build_tool_complete, build_tool_start, coerce_tool_args
 from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.turn_failure_copy import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE)
@@ -131,10 +131,23 @@ def _user_history_updates(message: dict[str, Any]):
         yield chunk
 
 
-def _history_replay_updates(history: list[dict[str, Any]]):
+_MAX_REPLAYED_IMAGE_BYTES = MAX_IMAGE_BYTES * 4
+
+
+def _history_replay_updates(history: list[dict[str, Any]]) -> list[Any]:
+    """``_transcript_updates`` with the pictures of its tool results, newest first while the budget lasts."""
+    results: list[tuple[Any, str, str | None]] = []
+    updates = list(_transcript_updates(history, results))
+    budget = _MAX_REPLAYED_IMAGE_BYTES
+    for complete in reversed(results):
+        budget = add_result_images(*complete, budget=budget)
+    return updates
+
+
+def _transcript_updates(history: list[dict[str, Any]], results: list[tuple[Any, str, str | None]]):
     """Yield ACP session updates that reconstruct a persisted transcript, in order: user/assistant
     text (with compaction ``_meta``), assistant thoughts, and tool-call start/complete pairs
-    (``todo`` results also re-emit the plan).
+    (``todo`` results also re-emit the plan). Each completed call is noted in *results*.
 
     Every replayed user/assistant row carries its own ``messageId`` (thought and text of one
     assistant row share it, as the live ``AssistantMessageIdAllocator`` does), so a client never
@@ -175,7 +188,10 @@ def _history_replay_updates(history: list[dict[str, Any]]):
                 continue
             result = message.get("content")
             result_text = result if isinstance(result, str) else None
-            yield build_tool_complete(tool_call_id, tool_name, result=result_text, function_args=function_args)
+            complete = build_tool_complete(tool_call_id, tool_name, result=result_text, function_args=function_args)
+            # The row names the tool that ran; the call may name the ``tool_call`` wrapper.
+            results.append((complete, str(message.get("tool_name") or tool_name), result_text))
+            yield complete
             if tool_name == "todo":
                 plan_update = _build_plan_update_from_todo_result(result_text)
                 if plan_update is not None:

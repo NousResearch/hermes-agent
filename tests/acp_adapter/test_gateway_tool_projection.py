@@ -48,6 +48,61 @@ async def test_live_tool_events_project_exactly_like_replay():
     assert updates[1].status == 'completed'
 
 
+@pytest.mark.asyncio
+async def test_a_result_shows_only_the_pictures_it_names_in_the_media_cache(tmp_path, monkeypatch):
+    import json
+    from acp_adapter import history, tools
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    cache = tmp_path / 'cache' / 'generated' / 'images'
+    cache.mkdir(parents=True)
+    png = b'\x89PNG\r\n\x1a\n' + b'0' * 100
+
+    def saved(path, raw=png):
+        path.write_bytes(raw)
+        return str(path)
+
+    def generated(image):
+        return 'image_generate', json.dumps({'success': True, 'image': image})
+
+    shown = saved(cache / 'a.png')
+    mcp = json.dumps({'result': f'here\nMEDIA:{shown}'})
+    monkeypatch.setattr(tools, 'MAX_IMAGE_BYTES', 200, raising=False)
+    cases = {
+        'cached': (*generated(shown), ['text', 'image']),
+        'web': (*generated('https://example.com/cat.png'), ['text', 'resource_link']),
+        'outside': (*generated(saved(tmp_path / 'private.png')), ['text']),
+        'too_big': (*generated(saved(cache / 'big.png', png * 3)), ['text']),
+        'not_a_picture': (*generated(saved(cache / 'key.png', b'SECRET')), ['text']),
+        'gone': (*generated(str(cache / 'gone.png')), ['text']),
+        'mcp': ('mcp__cam__shot', f'<untrusted_tool_result source="mcp__cam__shot">\n{mcp}\n</untrusted_tool_result>',
+                ['text', 'image']),
+        'says_media': ('terminal', json.dumps({'output': f'MEDIA:{shown}'}), ['text']),
+    }
+
+    def kinds(update):
+        return [block.content.type for block in update.content]
+
+    editor = agent()
+    for call_id, (name, result, _) in cases.items():
+        await editor._project({'session_id': 's', 'type': 'tool.complete', 'admission_id': 'a', 'payload': {
+            'tool_call_id': call_id, 'tool_name': name, 'is_error': False, 'result': result}})
+    live_kinds = {u.tool_call_id: kinds(u) for u in (c.kwargs['update'] for c in editor._conn.session_update.await_args_list)}
+    assert live_kinds == {call_id: expected for call_id, (_, _, expected) in cases.items()}
+
+    # A reopened chat shows the same, newest first until the budget is spent. A tool found through the
+    # ``tool_call`` wrapper is stored under its own name.
+    def replayed():
+        rows = [{'role': 'assistant', 'content': None, 'tool_calls': [
+            {'id': call_id, 'function': {'name': 'tool_call', 'arguments': '{}'}} for call_id in cases]}]
+        rows += [{'role': 'tool', 'tool_call_id': call_id, 'tool_name': name, 'content': result}
+                 for call_id, (name, result, _) in cases.items()]
+        return {u.tool_call_id: kinds(u) for u in _history_replay_updates(rows) if isinstance(u, ToolCallProgress)}
+
+    assert replayed() == live_kinds
+    monkeypatch.setattr(history, '_MAX_REPLAYED_IMAGE_BYTES', len(png), raising=False)
+    assert replayed() == {**live_kinds, 'cached': ['text']}
+
+
 def test_replay_gives_each_stored_message_its_own_message_id():
     """Adjacent stored rows of one role must not share (or lack) a messageId, or the editor merges
     them into one bubble on reload; thought and text of one assistant row share theirs (live parity)."""

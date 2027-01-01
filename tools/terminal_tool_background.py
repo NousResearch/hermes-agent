@@ -18,7 +18,7 @@ logger = logging.getLogger("tools.terminal_tool")
 def effective_background(args: dict[str, Any]) -> Any:
     """``background`` as the terminal call will run it. A PTY is only useful as a tracked session, so
     ``pty=true`` with ``background`` omitted means background; an explicit foreground request stays."""
-    if args.get("pty", False) and "background" not in args:
+    if args.get("pty") is True and "background" not in args:
         return True
     return args.get("background", False)
 

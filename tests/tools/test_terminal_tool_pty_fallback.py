@@ -1,6 +1,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 import tools.terminal_tool as terminal_tool_module
 from terminal_backends import process_registry as process_registry_module
 
@@ -83,7 +85,11 @@ def test_terminal_handler_infers_background_when_pty_dependency_is_omitted(monke
     assert captured["timeout"] == 900
 
 
-def test_terminal_handler_rejects_explicit_foreground_pty(monkeypatch):
+@pytest.mark.parametrize("args", [
+    {"command": "python3", "background": False, "pty": True},
+    {"command": "python3", "pty": "false"},  # a malformed value is not a request for a session
+])
+def test_terminal_handler_rejects_foreground_pty(monkeypatch, args):
     called = False
 
     def fake_terminal_tool(**_kwargs):
@@ -95,7 +101,7 @@ def test_terminal_handler_rejects_explicit_foreground_pty(monkeypatch):
 
     result = json.loads(
         terminal_tool_module._handle_terminal(
-            {"command": "python3", "background": False, "pty": True},
+            args,
             task_id="test",
         )
     )

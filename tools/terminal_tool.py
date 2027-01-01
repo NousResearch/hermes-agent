@@ -1852,7 +1852,7 @@ TERMINAL_SCHEMA = {
             },
             "pty": {
                 "type": "boolean",
-                "description": "Implies background=true: pseudo-terminal for interactive CLIs (REPLs, coding agents); drive it with process_manage write/submit. Local backend only.",
+                "description": "Pseudo-terminal for interactive CLIs (REPLs, coding agents); runs in the background, so omit background or set it true; drive it with process_manage write/submit. Local backend only.",
                 "default": False
             },
             "notify": {

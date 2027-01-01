@@ -54266,7 +54266,7 @@
       },
       "ThinkingDeltaPayload": {
         "additionalProperties": false,
-        "description": "``thinking.delta``. ``wait``: the text explains a provider wait, retry or reconnect; it is not spinner text.",
+        "description": "``thinking.delta``. ``wait``: the text is not spinner text, it explains a pause before the next request\n(a rate limit, an outage, no network) that lasts at most this many seconds.",
         "properties": {
           "text": {
             "title": "Text",
@@ -54299,7 +54299,7 @@
           "wait": {
             "anyOf": [
               {
-                "type": "boolean"
+                "type": "number"
               },
               {
                 "type": "null"

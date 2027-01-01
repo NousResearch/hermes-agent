@@ -1490,6 +1490,7 @@ def compute_error_backoff(
         edge_error_page, in_flight_credit_hold, provider_retry_after_seconds,
     )
     from agent.session_source import is_attended
+    from gateway.warning_notifications import WaitText
     from hermes_cli.anon_auth import on_free_model
 
     # Respect Retry-After on every retryable provider error, not just 429s. Retryable
@@ -1537,9 +1538,9 @@ def compute_error_backoff(
         _live_reason = f"{_wait_reason if _credit_hold else _wait_reason.lower()} — resets in {_reset},"
     else:
         _live_reason = "the free model is busy —" if _free_busy else "waiting on provider —"
-    agent._emit_diagnostic_wait(
-        f"⏳ {_live_reason} retrying in {wait_time:.0f}s (attempt {retry_count}/{max_retries})"
-    )
+    agent._emit_diagnostic_wait(WaitText(
+        f"⏳ {_live_reason} retrying in {wait_time:.0f}s (attempt {retry_count}/{max_retries})", wait_time
+    ))
     logger.warning(
         "Retrying API call in %ss (attempt %s/%s) %s policy=%s error=%s",
         wait_time, retry_count, max_retries, agent._client_log_context(),

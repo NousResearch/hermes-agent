@@ -416,8 +416,8 @@ confirmed unwanted sessions with `hermes sessions delete <id>`.
 ### Waits, start failures and token figures
 
 **Waiting for the provider.** When a turn pauses because the provider limits
-requests, drops the connection or the network is down, Hermes tells the editor
-after 5 seconds, and again once a minute while the pause lasts. Clients that
+requests, has an outage or cannot be reached, Hermes tells the editor after 5
+seconds, and again once a minute until it tries again. Clients that
 advertise ACP session notices (`clientCapabilities.session.notices`) get a
 `notice`. All others get the line as a thought, separate from the answer. It is
 never saved in the conversation. Setting

@@ -61,6 +61,12 @@ _WAIT_ENDING_EVENT_TYPES = frozenset({
 })
 
 
+def ends_provider_wait(event_type: object, payload: dict) -> bool:
+    """Whether this frame ends the turn's wait line (a later ``thinking.delta`` replaces it instead)."""
+    return event_type in _WAIT_ENDING_EVENT_TYPES or (
+        event_type == 'status.update' and payload.get('kind') == 'lifecycle')
+
+
 def _is_ephemeral_event(event_type: object) -> bool:
     return isinstance(event_type, str) and (
         event_type in _EPHEMERAL_EVENT_TYPES or event_type.startswith('subagent.')
@@ -119,7 +125,7 @@ class SessionEvents:
         now = time.time()
         if event_type == 'thinking.delta':
             progress['wait'] = str(payload.get('text') or '')
-        elif event_type in _WAIT_ENDING_EVENT_TYPES or (event_type == 'status.update' and payload.get('kind') == 'lifecycle'):
+        elif ends_provider_wait(event_type, payload):
             progress['wait'] = ''
         if event_type == 'tool.start':
             progress['tools'][tool_id] = str(payload.get('name') or '') or 'tool'

@@ -66,12 +66,12 @@ def wire(turn, agent) -> dict:
 
 
 def _thinking_frame(turn, text) -> dict:
-    """``wait`` marks the agent's own explanation of a provider wait, retry or reconnect, for a viewer that
-    shows those but not the spinner text in the same event. ``suppress_warning_notifications`` leaves it off."""
-    from gateway.warning_notifications import DiagnosticText, render_notification
+    """``wait`` (the longest it can last, in seconds) marks the line of a pause before the next request, for a viewer
+    that shows those but not the spinner text in the same event. ``suppress_warning_notifications`` leaves it off."""
+    from gateway.warning_notifications import WaitText, render_notification
     frame: dict = {"text": str(text or "")}
-    if isinstance(text, DiagnosticText):
-        render_notification(lambda: frame.update(wait=True), platform=turn._ctx.source.platform,
+    if isinstance(text, WaitText):
+        render_notification(lambda: frame.update(wait=text.seconds), platform=turn._ctx.source.platform,
                             user_config=turn._ctx.user_config)
     return frame
 

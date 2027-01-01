@@ -207,9 +207,10 @@ class StreamDeltaPayload(Payload):
 
 
 class ThinkingDeltaPayload(StreamDeltaPayload):
-    """``thinking.delta``. ``wait``: the text explains a provider wait, retry or reconnect; it is not spinner text."""
+    """``thinking.delta``. ``wait``: the text is not spinner text, it explains a pause before the next request
+    (a rate limit, an outage, no network) that lasts at most this many seconds."""
 
-    wait: bool | None = None
+    wait: float | None = None
 
 
 class MessageDeltaPayload(StreamDeltaPayload):

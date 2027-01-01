@@ -1394,6 +1394,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             resume_gen = self._resumes.get(sid, 0) + 1
             self._resumes[sid] = resume_gen
             snapshot = await self._gateway.rpc("session.resume", session_id=sid, **params)
+            self._waits.resync(sid, snapshot.get("wait_notice"))
             if not await self._adopt(sid, snapshot, resume_gen):
                 return True
             if self._is_closed(sid):

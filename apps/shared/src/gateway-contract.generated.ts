@@ -6991,12 +6991,12 @@ export interface StreamDeltaPayload {
   verbose?: boolean | null
 }
 export type EmptyPayload = Record<string, never>
-/** ``thinking.delta``. ``wait``: the text explains a provider wait, retry or reconnect; it is not spinner text. */
+/** ``thinking.delta``. ``wait``: the text is not spinner text, it explains a pause before the next request (a rate limit, an outage, no network) that lasts at most this many seconds. */
 export interface ThinkingDeltaPayload {
   text: string
   rendered?: string | null
   verbose?: boolean | null
-  wait?: boolean | null
+  wait?: number | null
 }
 /** ``prompt_turn._interim_assistant_cb`` / ``agent_callbacks`` interim_assistant_callback. */
 export interface MessageInterimPayload {

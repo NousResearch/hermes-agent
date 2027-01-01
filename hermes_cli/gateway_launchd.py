@@ -6,6 +6,7 @@ intercepting the moved code.
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 from pathlib import Path
 import contextlib
 import json
@@ -375,7 +376,124 @@ def service_path_prefix_entries() -> list[str]:
     return list(dict.fromkeys(entries))
 
 
-def generate_launchd_plist() -> str:
+_LAUNCHD_PROXY_ENV_VARS = (
+    "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY",
+    "https_proxy", "http_proxy", "all_proxy",
+    "NO_PROXY", "no_proxy",
+)
+
+# Ordinary refreshes preserve installed proxy env vars when absent from the invoking shell.
+# Explicit reinstalls (`launchd_install(force=True)` / `force_unit_path=True`) set this to
+# False around `generate_launchd_plist()` so they snapshot only the current shell while
+# keeping the zero-arg `generate_launchd_plist()` call shape for callers and test stubs.
+_PRESERVE_EXISTING_LAUNCHD_PROXY: ContextVar[bool] = ContextVar(
+    "hermes_preserve_existing_launchd_proxy", default=True
+)
+
+
+@contextlib.contextmanager
+def _preserve_prior_proxy_env(preserve: bool):
+    token = _PRESERVE_EXISTING_LAUNCHD_PROXY.set(preserve)
+    try:
+        yield
+    finally:
+        _PRESERVE_EXISTING_LAUNCHD_PROXY.reset(token)
+
+
+def _invoking_proxy_env() -> dict[str, str]:
+    """Return proxy keys present in the invoking env, ignoring Desktop's transient update proxy."""
+    from hermes_cli.update_proxy_env import MARKER as _UPDATE_PROXY_MARKER
+
+    if _UPDATE_PROXY_MARKER in os.environ:
+        from hermes_cli.update_proxy_env import restore_user_proxy_env
+
+        env = dict(os.environ)
+        restore_user_proxy_env(env)
+    else:
+        env = os.environ
+    return {key: env[key] for key in _LAUNCHD_PROXY_ENV_VARS if key in env}
+
+
+def _prior_launchd_proxy_env(plist_path: Path) -> dict[str, str]:
+    """Read proxy env vars already baked into an installed launchd plist."""
+    import plistlib
+    from xml.parsers.expat import ExpatError
+
+    try:
+        data = plistlib.loads(plist_path.read_bytes())
+    except (OSError, plistlib.InvalidFileException, ValueError, ExpatError):
+        return {}
+    env = data.get("EnvironmentVariables") if isinstance(data, dict) else None
+    if not isinstance(env, dict):
+        return {}
+    return {
+        key: env[key]
+        for key in _LAUNCHD_PROXY_ENV_VARS
+        if isinstance(env.get(key), str) and env[key].strip()
+    }
+
+
+def _service_proxy_env(
+    plist_path: Path | None = None, *, preserve_existing: bool | None = None
+) -> dict[str, str]:
+    """Resolve proxy env vars to bake into the launchd plist.
+
+    - Non-empty proxy vars in the invoking shell take precedence (replacing any prior value).
+    - A proxy var explicitly set to empty/blank (e.g. ``HTTPS_PROXY= hermes gateway start``)
+      clears that key instead of falling back to the on-disk plist.
+    - Unset proxy vars are carried forward from ``plist_path`` during ordinary refreshes
+      (``preserve_existing=True``), so starting/restarting/updating from a proxy-free shell
+      keeps installed settings. Explicit reinstalls (``hermes gateway install --force`` /
+      ``--force-unit-path``) set ``preserve_existing=False`` to replace or clear all proxy vars
+      from the invoking environment.
+    """
+    if preserve_existing is None:
+        preserve_existing = _PRESERVE_EXISTING_LAUNCHD_PROXY.get()
+    invoking = _invoking_proxy_env()
+    prior = (
+        _prior_launchd_proxy_env(plist_path)
+        if (preserve_existing and plist_path is not None)
+        else {}
+    )
+    resolved: dict[str, str] = {}
+    for key in _LAUNCHD_PROXY_ENV_VARS:
+        if key in invoking:
+            if invoking[key].strip():
+                resolved[key] = invoking[key]
+        elif key in prior:
+            resolved[key] = prior[key]
+    return resolved
+
+
+def _launchd_env_entries_xml(env: dict[str, str]) -> str:
+    if not env:
+        return ""
+    return "".join(
+        f"\n        <key>{escape(key)}</key>\n        <string>{escape(value)}</string>"
+        for key, value in env.items()
+    )
+
+
+def _write_launchd_plist_securely(plist_path: Path, plist_text: str) -> None:
+    """Write a launchd plist with owner-only permissions (0600) so proxy credentials stay private."""
+    if plist_path.exists():
+        plist_path.chmod(0o600)
+    fd: int | None = os.open(
+        str(plist_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
+    )
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)  # windows-footgun: ok — guarded by hasattr; launchd is macOS-only
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            fd = None
+            stream.write(plist_text)
+        plist_path.chmod(0o600)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def generate_launchd_plist(*, preserve_existing_proxy: bool | None = None) -> str:
     from html import escape
     # Stable cwd anchor — never the volatile source checkout (same rot risk as systemd's WorkingDirectory).
     working_dir = _gw()._stable_service_working_dir()
@@ -400,8 +518,12 @@ def generate_launchd_plist() -> str:
         f"<string>{escape(part)}</string>" for part in launchd_program_arguments(command, stdout_log, stderr_log)
     )
 
+    plist_path = _gw().get_launchd_plist_path()
     from hermes_cli.gateway_bundled_env import launchd_bundled_env_xml
-    bundled_env_xml = launchd_bundled_env_xml(_gw().get_launchd_plist_path())  # #85357
+    bundled_env_xml = launchd_bundled_env_xml(plist_path)  # #85357
+    proxy_env_xml = _launchd_env_entries_xml(
+        _service_proxy_env(plist_path, preserve_existing=preserve_existing_proxy)
+    )
 
     # Persist the configured RLIMIT_NOFILE floor: launchd defaults to soft 256, and every plist
     # rewrite would otherwise strip a manual limit and reintroduce EMFILE crashes.
@@ -443,7 +565,7 @@ def generate_launchd_plist() -> str:
         <key>HERMES_HOME</key>
         <string>{hermes_home}</string>
         <key>HERMES_SUPERVISED_CHILD</key>
-        <string>1</string>{bundled_env_xml}
+        <string>1</string>{bundled_env_xml}{proxy_env_xml}
     </dict>
 
     <key>LimitLoadToSessionType</key>
@@ -632,7 +754,7 @@ def _rewrite_stale_launchd_plist() -> bool:
         return False
 
     _gw()._prepare_service_launcher()
-    plist_path.write_text(new_plist, encoding="utf-8")
+    _write_launchd_plist_securely(plist_path, new_plist)
     return True
 
 
@@ -745,12 +867,13 @@ def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_p
             return
 
     plist_path.parent.mkdir(parents=True, exist_ok=True)
-    new_plist = _gw().generate_launchd_plist()
+    with _preserve_prior_proxy_env(not (force or force_unit_path)):
+        new_plist = _gw().generate_launchd_plist()
     if gateway_service_owner.refuse_service_write(new_plist, "launchd plist"):
         sys.exit(1)
     print(f"Installing launchd service to: {plist_path}")
     _gw()._prepare_service_launcher()
-    plist_path.write_text(new_plist, encoding="utf-8")
+    _write_launchd_plist_securely(plist_path, new_plist)
 
     if not load:
         # A job left loaded but idle (a parked clean exit) keeps its old definition, and that is
@@ -830,7 +953,7 @@ def launchd_start():
         print("↻ launchd plist missing; regenerating service definition")
         plist_path.parent.mkdir(parents=True, exist_ok=True)
         _gw()._prepare_service_launcher()
-        plist_path.write_text(new_plist, encoding="utf-8")
+        _write_launchd_plist_securely(plist_path, new_plist)
         if _launchd_bootstrap_and_kickstart(plist_path, label):
             _launchd_ok("✓ Service started")
         return

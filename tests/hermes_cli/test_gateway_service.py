@@ -18,6 +18,7 @@ pwd = pytest.importorskip("pwd")
 grp = pytest.importorskip("grp")
 
 import hermes_cli.gateway as gateway_cli
+from hermes_cli import gateway_launchd
 from tests.module_clock import install_tick_clock
 from hermes_cli.gateway_launchd import launchd_program_arguments
 from gateway import status
@@ -499,6 +500,171 @@ class TestLaunchdServiceRecovery:
 
     def test_wait_for_pid_exit_ignores_nonpositive_pid(self):
         assert gateway_cli._wait_for_pid_exit(0, timeout=30) is True
+
+    @staticmethod
+    def _clear_proxy_env(monkeypatch):
+        for key in gateway_launchd._LAUNCHD_PROXY_ENV_VARS:
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.delenv("HERMES_UPDATE_SYSTEM_PROXY", raising=False)
+        monkeypatch.delenv("HERMES_UPDATE_USER_NO_PROXY", raising=False)
+        monkeypatch.delenv("HERMES_UPDATE_USER_no_proxy", raising=False)
+
+    @staticmethod
+    def _stub_launchd_lifecycle(tmp_path, monkeypatch):
+        plist_path = tmp_path / "ai.hermes.gateway.plist"
+        monkeypatch.setattr(gateway_cli, "get_launchd_plist_path", lambda: plist_path)
+        monkeypatch.setattr(gateway_cli, "get_launchd_label", lambda: "ai.hermes.gateway")
+        monkeypatch.setattr(gateway_cli, "_launchd_domain", lambda: "gui/501")
+        monkeypatch.setattr(gateway_cli, "_prepare_service_launcher", lambda: None)
+        monkeypatch.setattr(gateway_cli, "_launchctl_label_supervising_process", lambda _label: False)
+        monkeypatch.setattr(gateway_cli, "_launchctl_supervised_pid", lambda _label: None)
+        monkeypatch.setattr(gateway_cli, "_launchctl_bootstrap", lambda *_a, **_k: None)
+        monkeypatch.setattr(gateway_cli, "_clear_launchd_unsupported_marker", lambda: None)
+        monkeypatch.setattr(
+            gateway_cli, "_retry_launchctl_bootstrap_until_registered", lambda *_a, **_k: True
+        )
+        monkeypatch.setattr(
+            gateway_launchd.gateway_service_owner, "refuse_service_write", lambda *_a, **_k: False
+        )
+        monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: None)
+        monkeypatch.setattr(
+            gateway_launchd.subprocess,
+            "run",
+            lambda *_a, **_k: SimpleNamespace(returncode=0, stdout="", stderr=""),
+        )
+        return plist_path
+
+    @pytest.mark.platforms("posix")
+    def test_write_launchd_plist_securely_uses_owner_only_mode_with_permissive_umask(
+        self, tmp_path, monkeypatch
+    ):
+        self._clear_proxy_env(monkeypatch)
+        plist_path = self._stub_launchd_lifecycle(tmp_path, monkeypatch)
+        monkeypatch.setenv("http_proxy", "http://user:pa&ss@proxy.example:8080")
+        old_umask = os.umask(0)
+        try:
+            gateway_cli.launchd_install()
+            assert plist_path.stat().st_mode & 0o777 == 0o600
+            # Missing-plist recovery in launchd_start must also enforce 0600.
+            plist_path.unlink()
+            gateway_cli.launchd_start()
+            assert plist_path.stat().st_mode & 0o777 == 0o600
+        finally:
+            os.umask(old_umask)
+        assert plistlib.loads(plist_path.read_bytes())["EnvironmentVariables"]["http_proxy"] == (
+            "http://user:pa&ss@proxy.example:8080"
+        )
+
+    @pytest.mark.platforms("posix")
+    def test_write_launchd_plist_securely_repairs_existing_permissive_mode(
+        self, tmp_path, monkeypatch
+    ):
+        self._clear_proxy_env(monkeypatch)
+        plist_path = self._stub_launchd_lifecycle(tmp_path, monkeypatch)
+        plist_path.write_text(
+            gateway_cli.generate_launchd_plist().replace(
+                "<integer>30</integer>", "<integer>10</integer>", 1
+            ),
+            encoding="utf-8",
+        )
+        plist_path.chmod(0o644)
+        assert gateway_cli.refresh_launchd_plist_if_needed() is True
+        assert plist_path.stat().st_mode & 0o777 == 0o600
+
+    def test_launchd_plist_preserves_proxy_environment(self, tmp_path, monkeypatch):
+        self._clear_proxy_env(monkeypatch)
+        monkeypatch.setattr(gateway_cli, "get_launchd_plist_path", lambda: tmp_path / "gw.plist")
+
+        plain_env = plistlib.loads(gateway_cli.generate_launchd_plist().encode("utf-8"))[
+            "EnvironmentVariables"
+        ]
+        for key in gateway_launchd._LAUNCHD_PROXY_ENV_VARS:
+            assert key not in plain_env
+
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+        monkeypatch.setenv("NO_PROXY", "localhost,.internal.example")
+        monkeypatch.setenv("no_proxy", "oneapi.example.com,.corp.example")
+        monkeypatch.setenv("http_proxy", "http://user:pa&ss@proxy.example:8080")
+        raw_plist = gateway_cli.generate_launchd_plist()
+        assert "http://user:pa&amp;ss@proxy.example:8080" in raw_plist
+        env = plistlib.loads(raw_plist.encode("utf-8"))["EnvironmentVariables"]
+        assert env["HTTPS_PROXY"] == "http://proxy.example:8080"
+        assert env["NO_PROXY"] == "localhost,.internal.example"
+        assert env["no_proxy"] == "oneapi.example.com,.corp.example"
+        assert env["http_proxy"] == "http://user:pa&ss@proxy.example:8080"
+
+    def test_launchd_install_then_start_without_proxy_env_preserves_installed_proxy(
+        self, tmp_path, monkeypatch
+    ):
+        """An ordinary start or stale-plist refresh from a proxy-free shell must keep installed proxy vars."""
+        self._clear_proxy_env(monkeypatch)
+        plist_path = self._stub_launchd_lifecycle(tmp_path, monkeypatch)
+
+        monkeypatch.setenv("HTTPS_PROXY", "http://user:pa&ss@proxy.example:8080")
+        monkeypatch.setenv("NO_PROXY", "localhost,.internal.example")
+        gateway_cli.launchd_install()
+
+        # Ordinary start from a context with no proxy variables in os.environ.
+        self._clear_proxy_env(monkeypatch)
+        assert gateway_cli.launchd_plist_is_current() is True
+        gateway_cli.launchd_start()
+
+        env = plistlib.loads(plist_path.read_bytes())["EnvironmentVariables"]
+        assert env["HTTPS_PROXY"] == "http://user:pa&ss@proxy.example:8080"
+        assert env["NO_PROXY"] == "localhost,.internal.example"
+
+        # Even when an unrelated field drifts and forces a plist rewrite, installed proxy vars survive.
+        drifted = plist_path.read_text(encoding="utf-8-sig").replace(
+            "<integer>30</integer>", "<integer>10</integer>", 1
+        )
+        plist_path.write_text(drifted, encoding="utf-8")
+        assert gateway_cli.launchd_plist_is_current() is False
+        gateway_cli.launchd_start()
+
+        refreshed = plistlib.loads(plist_path.read_bytes())
+        assert refreshed["ThrottleInterval"] == 30
+        assert refreshed["EnvironmentVariables"]["HTTPS_PROXY"] == "http://user:pa&ss@proxy.example:8080"
+        assert refreshed["EnvironmentVariables"]["NO_PROXY"] == "localhost,.internal.example"
+
+    def test_launchd_proxy_env_explicit_replace_clear_and_update_proxy_exclusion(
+        self, tmp_path, monkeypatch
+    ):
+        """Users can replace/clear individual keys via env or clear all via `install --force`,
+        while Desktop's transient `HERMES_UPDATE_SYSTEM_PROXY` is never baked into the plist."""
+        self._clear_proxy_env(monkeypatch)
+        plist_path = self._stub_launchd_lifecycle(tmp_path, monkeypatch)
+
+        monkeypatch.setenv("HTTPS_PROXY", "http://old.example:8080")
+        monkeypatch.setenv("NO_PROXY", "localhost")
+        gateway_cli.launchd_install()
+
+        # Replace one key and explicitly clear another with an empty env value on refresh.
+        self._clear_proxy_env(monkeypatch)
+        monkeypatch.setenv("HTTPS_PROXY", "http://new.example:9090")
+        monkeypatch.setenv("NO_PROXY", "")
+        assert gateway_cli.launchd_plist_is_current() is False
+        assert gateway_cli.refresh_launchd_plist_if_needed() is True
+        env = plistlib.loads(plist_path.read_bytes())["EnvironmentVariables"]
+        assert env["HTTPS_PROXY"] == "http://new.example:9090"
+        assert "NO_PROXY" not in env
+
+        # Desktop updater's transient system proxy must not overwrite installed proxy settings.
+        self._clear_proxy_env(monkeypatch)
+        monkeypatch.setenv("HERMES_UPDATE_SYSTEM_PROXY", "HTTPS_PROXY,HTTP_PROXY")
+        monkeypatch.setenv("HTTPS_PROXY", "http://desktop-pac.example:3128")
+        monkeypatch.setenv("HTTP_PROXY", "http://desktop-pac.example:3128")
+        generated_env = plistlib.loads(gateway_cli.generate_launchd_plist().encode("utf-8"))[
+            "EnvironmentVariables"
+        ]
+        assert generated_env["HTTPS_PROXY"] == "http://new.example:9090"
+        assert "HTTP_PROXY" not in generated_env
+
+        # Explicit forced reinstall from a proxy-free shell clears all installed proxy vars.
+        self._clear_proxy_env(monkeypatch)
+        gateway_cli.launchd_install(force=True)
+        cleared_env = plistlib.loads(plist_path.read_bytes())["EnvironmentVariables"]
+        for key in gateway_launchd._LAUNCHD_PROXY_ENV_VARS:
+            assert key not in cleared_env
 
     def test_refresh_defers_reload_when_running_inside_gateway_tree(self, tmp_path, monkeypatch):
         """#43842: when the refresh runs inside the gateway's own process tree,

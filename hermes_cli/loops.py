@@ -1301,11 +1301,16 @@ def _fire_now_output(mgr: LoopManager) -> dict[str, Any]:
         return {"output": "No active loop — /loop again restarts the last loop.", "created": False}
     if getattr(s, "awaiting_response", False):
         return {"output": "Loop is already running.", "created": False}
+    held_for = float(s.next_due_at or 0) - time.time()
     state = mgr.fire_now()
     if state is None:
         return {"output": "No active loop — /loop again restarts the last loop.", "created": False}
-    return {"output": f"⚡ Firing now — cadence re-anchors from this wakeup ({state.cadence_label()}).",
-            "created": False}
+    out = f"⚡ Firing now — cadence re-anchors from this wakeup ({state.cadence_label()})."
+    if held_for > 60:  # a pending --later/--delay hold is consumed by firing early
+        wait = format_interval(held_for)
+        out += (f"\n⚠ The scheduled wake (in {wait}) is replaced — rearm with --later {wait} "
+                f"if you meant to keep it.")
+    return {"output": out, "created": False}
 
 
 def _realign_output(mgr: LoopManager) -> dict[str, Any]:

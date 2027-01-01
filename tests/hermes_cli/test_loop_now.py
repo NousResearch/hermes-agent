@@ -108,6 +108,25 @@ class TestNow:
         assert out["output"] == "No active loop — /loop again restarts the last loop."
         assert mgr.state.status == "done"
 
+    def test_firing_early_warns_that_a_hold_is_replaced(self, hermes_home):
+        from hermes_cli.loops import dispatch_loop_command
+
+        mgr = _mgr("hold-warn")
+        mgr.set("check", interval_seconds=1800)
+        mgr.state.next_due_at = time.time() + 7200  # a pending --later/--delay hold
+        out = dispatch_loop_command(mgr, "now")
+        assert "Firing now" in out["output"] and "in 2h" in out["output"]
+        assert "rearm with --later 2h" in out["output"]
+
+    def test_a_loop_already_due_gets_no_warning(self, hermes_home):
+        from hermes_cli.loops import dispatch_loop_command
+
+        mgr = _mgr("hold-quiet")
+        mgr.set("check", interval_seconds=1800)
+        mgr.state.next_due_at = time.time() - 5
+        out = dispatch_loop_command(mgr, "now")
+        assert "Firing now" in out["output"] and "⚠" not in out["output"]
+
     def test_paused_loop_is_refused(self, hermes_home):
         from hermes_cli.loops import dispatch_loop_command
 

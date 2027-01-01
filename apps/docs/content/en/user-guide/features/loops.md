@@ -139,7 +139,7 @@ cadence re-anchors from there.
 | `/loop save [--force] <name>` | Snapshot the running loop into `~/.hermes/loops/<name>.md` (see [Saved loop files](#saved-loop-files)). An existing file is only replaced with `--force`. |
 | `/loop load <name>` (or `/loop recall <name>`) | Start a saved loop file. `/loop load` alone lists them. |
 | `/loop list` | List the saved loop files. |
-| `/loop now` (or `/loop fire`) | Fire the next wakeup immediately — even inside a grace window; the cadence re-anchors from that tick. Refused while a wakeup is already running, while the loop is paused (`/loop resume`), or on a finished loop (`/loop again` restarts the last loop). |
+| `/loop now` (or `/loop fire`) | Fire the next wakeup immediately — even inside a grace window; the cadence re-anchors from that tick. Refused while a wakeup is already running, while the loop is paused (`/loop resume`), or on a finished loop (`/loop again` restarts the last loop). A pending `--later` / `--delay` hold is consumed by firing early and the reply says so, with the flag to rearm it. |
 | `/loop realign` | Move the next wakeup to `now + the cadence` — no tick fires. For when the schedule has drifted (a long pause, a clock jump) and you want to re-anchor it without firing. |
 
 Works on the CLI, the TUI (`hermes --tui`), the web dashboard chat, the desktop app, and every gateway platform (Telegram, Discord, Slack, WhatsApp, …). On messaging platforms the gateway fires wakeups even between your messages — the loop belongs to the chat's session, and its results arrive as ordinary replies — also when that session is open in the TUI / Desktop app, which leaves the routed wakeup to the gateway.

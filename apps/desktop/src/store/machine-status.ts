@@ -119,6 +119,21 @@ export function useMachineState(connectionId: null | string): MachineState {
   return machineState(row, selected, gatewayState, roster, machineRowFacts(row, registry, failures, sockets))
 }
 
+function liveLink(
+  row: string | null,
+  windowRow: string | null,
+  gatewayOpen: boolean,
+  openNow: ReadonlySet<string>
+): boolean {
+  return machineOrderKey(row) === machineOrderKey(windowRow) ? gatewayOpen : Boolean(row && openNow.has(row))
+}
+
+/** Event-time counterpart to useMachineLinkCheck({ liveOnly: true }), before React commits a disconnect. */
+export function machineLinkLiveNow(connectionId: string): boolean {
+  const windowRow = $activeConnectionId.get() ?? windowPrimaryRowId(null, $primaryGatewayRoute.get())
+  return liveLink(connectionId, windowRow, $gatewayState.get() === 'open', $openConnectionSockets.get())
+}
+
 /** `useMachineLinkOpen` as a lookup, for a reader that asks about several machines in one render.
  *  *liveOnly* is for a reader whose request would dial, and so wake, a machine: it does not count
  *  the remembered `open` of a torn-down socket, nor take the saved primary for the window's machine
@@ -135,11 +150,13 @@ export function useMachineLinkCheck({ liveOnly = false } = {}): (connectionId: n
   return connectionId => {
     const row = connectionId ?? windowRow
 
-    if (machineOrderKey(row) === machineOrderKey(windowRow)) {
-      return gatewayState === 'open'
+    if (liveOnly) {
+      return liveLink(row, windowRow, gatewayState === 'open', openNow)
     }
 
-    return Boolean(row && (liveOnly ? openNow.has(row) : sockets[row] === 'open'))
+    return machineOrderKey(row) === machineOrderKey(windowRow)
+      ? gatewayState === 'open'
+      : Boolean(row && sockets[row] === 'open')
   }
 }
 

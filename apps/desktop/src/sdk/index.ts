@@ -1580,10 +1580,13 @@ export {
 } from '@/app/overlays/panel'
 export { OVERVIEW_STATUS_LABELS, type OverviewStatus } from '@/app/redesign/overview-status'
 export {
+  type AgentDecoration,
+  type AgentDecorationContribution,
   type ProfileGroupHeaderContribution,
   type ProfileGroupRoute,
   type RouteContribution,
   ROUTES_AREA,
+  SIDEBAR_AGENT_DECORATION_AREA,
   SIDEBAR_NAV_AREA,
   SIDEBAR_PROFILE_GROUP_HEADER_AREA,
   type SidebarNavContribution,

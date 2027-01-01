@@ -105,6 +105,7 @@ moves is the place it lands:
 | `sidebarNav.prefs` | Hide/order the nav rows. | The same ids on the rail (`capabilities`, `artifacts`, `cron`, plugin pages). Chats and Agents lead and Settings stays at the foot; `new-session` and `messaging` have no rail button. |
 | `sessionRow.leading` / `.trailing` | After the row's status dot / before its actions. | Inside the row's one button: before the title / before the age. [Keep them decorations](#session-rows--decorations--the-session-list-api). |
 | `sidebar.profileGroup.header` | Top of an expanded profile group (Sessions grouped by profile). | Under each expanded agent's heading in the Agents section; `route.connectionId` is that agent's machine. |
+| `sidebar.agent.decoration` | Not mounted. | Non-interactive tint on an expanded agent's heading, driven by its canonical Bot Chat unread state. |
 | `titleBar.left` / `.center` / `.right`, `titleBar.tools.*` | The titlebar's clusters; unmounted while an overlay page (Settings, Agents, …) is open. | The band's clusters; kept mounted (hidden) while Agents, Routines or Settings is open, since those are everyday destinations. |
 | `workspace.pageHeader` | The workspace page header. | The same. |
 | `statusBar.left` / `.right` | The status bar (Advanced; Simple shows the bar only when it carries something that must stay reachable). | **Currently limited**: no status bar. Items are listed in the rail's **System** popover, under its collapsed System disclosure, in Advanced mode only. |
@@ -824,6 +825,70 @@ Call its `takeBackSend()` from your Escape handler: after ↑, words still being
 For your own key handlers, `OVERLAY_SURFACE_SELECTOR` is the selector the app uses to stand down
 while a dialog, menu, listbox or popper layer is open, `isEditableTarget` tells a text field from
 other targets, and `isImeComposing` flags a key that belongs to an IME composition.
+
+### Expanded agent decorations
+
+Register `SIDEBAR_AGENT_DECORATION_AREA` with `data` shaped like
+`AgentDecorationContribution`. Unlike a profile header this adds no content,
+controls or disclosure affordance. The host paints a layer on the heading.
+
+```js
+import * as sdk from '@hermes/plugin-sdk'
+
+export default {
+  id: 'unread-border',
+  name: 'Unread border',
+  register(ctx) {
+    // A named import would fail before register runs on older hosts.
+    const area = sdk.SIDEBAR_AGENT_DECORATION_AREA
+    if (!area) return
+    ctx.register({
+      id: 'border',
+      area,
+      data: {
+        attach({ connectionId, profile, unread }, paint) {
+          // Use [connectionId, profile] for per-agent preferences.
+          const steady = { target: 'border', tint: '#308e60' }
+          let timer
+          paint(unread ? steady : null)
+          return {
+            onChange(next) {
+              clearTimeout(timer)
+              paint(next ? { ...steady, pulseMs: 1200 } : null)
+              if (next) timer = setTimeout(() => paint(steady), 3600)
+            },
+            dispose() { clearTimeout(timer) }
+          }
+        }
+      }
+    })
+  }
+}
+```
+
+- `attach` receives a frozen **snapshot**, not a new reply. `profile` is the
+  backend profile, not a display name. Only a live machine and a unique
+  canonical roster binding matching the heading qualify while Bot Mode is loaded.
+  `onChange(boolean)` reports committed changes to the heading's Bot Chat
+  unread state, not message arrivals or clicks. A finish marker alone is
+  insufficient: the host must know there is an unseen reply. Repeated marks
+  do not restart a pulse. A restored state is not evidence of arrival time.
+- `paint(null)` clears this registration's layer. `AgentDecoration` accepts
+  `target` (`fill`, `border` or `avatar`), `tint` (`#RRGGBB`), optional
+  `intensity` (0–1, default 1; fill uses at most 12% tint), and optional
+  `pulseMs` (positive cycle period, clamped to 750–10000 ms). Omit the period
+  for steady paint. Reduced motion and a paused renderer use steady paint.
+- Paint is supplemental and hidden from assistive technology. It does not
+  replace native status labels or add an announcement to the heading. Never
+  rely on colour or motion alone to convey unread state. Prefer a border or
+  ring when fill could reduce legibility. Check both themes, selected and
+  hover states, and focus outlines. Aim for 4.5:1 contrast for normal text
+  and 3:1 for controls and focus indicators against adjacent colours.
+- Compression within the same root keeps the attachment. Root replacement,
+  owner loss, disconnect, collapse, unmount or plugin removal retires it.
+  Release timers and subscriptions in `dispose`. Late paint calls are ignored;
+  a later attachment starts from a new snapshot. No message, session id,
+  DOM node or acknowledgement callback is supplied.
 
 ### Session rows — decorations + the session list API
 

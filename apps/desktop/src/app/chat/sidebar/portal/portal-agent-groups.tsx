@@ -93,6 +93,7 @@ import {
 import { type AgentChatCount, agentChatCount } from './agent-chat-cap'
 import type { NewAgentOffer } from './new-agent-offers'
 import { SearchHeldTip } from './portal-agent-collapse-tip'
+import { AgentDecorations } from './portal-agent-decorations'
 import { PortalAgentContextMenu, PortalAgentMenu } from './portal-agent-menu'
 import { AgentScreenRow } from './portal-agent-screen'
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup, RollupLine } from './portal-collapsed-rollup'
@@ -291,10 +292,11 @@ function useAgentCardRollup(agent: SimplifiedAgent, open: boolean, collapsedSess
   if (!summary.dominant && botChat.state === 'unread') {
     const line = <RollupLine {...look} segments={[{ text: c.unread, tone: 'muted' }]} state="unread" />
 
-    return { line, spoken: c.unread, workingAttr }
+    return { botChat, line, spoken: c.unread, workingAttr }
   }
 
   return {
+    botChat,
     line: summary.dominant ? <PortalCollapsedRollup {...look} summary={summary} /> : undefined,
     spoken: formatCollapsedRollupSpoken(summary, t.sidebar.row),
     workingAttr
@@ -380,6 +382,14 @@ const AgentCardHeading = memo(function AgentCardHeading({
         <svg aria-hidden="true" className="portal-agent-outline">
           <rect pathLength={1} ref={outlineRef} rx={9} ry={9} />
         </svg>
+        {open && deviceOpen && !hidden && agent.connectionId && rollup.botChat.marker && (
+          <AgentDecorations
+            connectionId={agent.connectionId}
+            marker={rollup.botChat.marker}
+            profile={agentOwner(agent).profile}
+            unread={rollup.botChat.state === 'unread'}
+          />
+        )}
         <SimplifiedBotChatRow
           agent={agent}
           ariaLabel={rollup.spoken ? `${agent.label}, ${rollup.spoken}` : undefined}

@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import unquote, urlsplit
 
 from agent.memory_provider import spawn_context_thread
+from agent.redaction.url_display import mask_url_credentials
 from hermes_cli import plugin_catalog
 from home_retirement import per_home
 from hermes_constants import (get_hermes_home, mkdir_under_hermes_home, profile_name_for_home,
@@ -278,7 +279,7 @@ def refuse_install(identifier: str, source: str = "", metadata: Optional[Mapping
     """Raise :class:`SkillRevoked` when this source or content is listed. No flag skips it."""
     entry = _match(revocations(), source_repos(identifier, source, metadata), content_hash)
     if entry is not None:
-        raise SkillRevoked(f"'{identifier}' is on the revoked skills list: {entry.why()}. "
+        raise SkillRevoked(f"'{mask_url_credentials(identifier)}' is on the revoked skills list: {entry.why()}. "
                            "--force and --yes do not override this.")
 
 

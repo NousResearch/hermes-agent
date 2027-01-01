@@ -119,24 +119,24 @@
           "url": "https://ffmpeg.martin-riedl.de/download/macos/amd64/1787081194_9.0.1/ffmpeg.zip"
         },
         "linux-arm64": {
-          "sha256": "e2dd447c8a47849c5812d87e54a47b20ae0f3603d38989440f4a5fe1af8755b1",
-          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/ffmpeg-n9.0.1-11-ge47273f4d9-linuxarm64-gpl-9.0.tar.xz"
+          "sha256": "d4689b273822c77b985d441618aa433da4b9bda370484c63b7ac963686dc7da6",
+          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/ffmpeg-n9.0.1-11-ge47273f4d9-linuxarm64-gpl-shared-9.0.tar.xz"
         },
         "linux-arm64-bionic": {
           "sha256": "07c8f7d6afb11396aab3a67564415658ad761b5a7d67a9bc598bc2c734651e0a",
           "url": "https://packages.termux.dev/apt/termux-main/pool/main/f/ffmpeg/ffmpeg_8.1.3_aarch64.deb"
         },
         "linux-x64": {
-          "sha256": "182c1b509720e939bb47bfb47dc29cc0c298640401128e3dce8627d10707eb5a",
-          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/ffmpeg-n9.0.1-11-ge47273f4d9-linux64-gpl-9.0.tar.xz"
+          "sha256": "30801e00d25f823c6da339378ea63c38e5265f237741909e1d6164b6b5bd3d33",
+          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/ffmpeg-n9.0.1-11-ge47273f4d9-linux64-gpl-shared-9.0.tar.xz"
         },
         "win32-arm64": {
-          "sha256": "7e6142ae4d04b35123eba48d91bb2c559ef43b49a6b3857f7324bbcf7266d18b",
-          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/ffmpeg-n9.0.1-11-ge47273f4d9-winarm64-gpl-9.0.zip"
+          "sha256": "4419887ac2c5585d909d532944843756f67e430d4f3822e9062bff1455498abc",
+          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/ffmpeg-n9.0.1-11-ge47273f4d9-winarm64-gpl-shared-9.0.zip"
         },
         "win32-x64": {
-          "sha256": "ec9db2cda1f5894ab95446076ad8bf49379db4b53c02e778ad3b49adf91fec83",
-          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/ffmpeg-n9.0.1-11-ge47273f4d9-win64-gpl-9.0.zip"
+          "sha256": "00d78694632f17a1de325c639d0acf04a6b3ab8f20ce0a2e5bedd2d5e21e3adb",
+          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/ffmpeg-n9.0.1-11-ge47273f4d9-win64-gpl-shared-9.0.zip"
         }
       },
       "version": "9.0.1"
@@ -190,6 +190,47 @@
         }
       },
       "version": "2.56.1+1"
+    },
+    "hermes-asr": {
+      "artifacts": {
+        "darwin-arm64": {
+          "sha256": "92652833a0b5cbcf786c01470db4995a4d144ec1f2cc7acce0da306335a64275",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-aarch64-apple-darwin.tar.gz"
+        },
+        "darwin-x64": {
+          "sha256": "5113e224f56e354d70937bf5c739321d22b9e73cb27adf002ae3b5d2a146a269",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-x86_64-apple-darwin.tar.gz"
+        },
+        "linux-arm64": {
+          "sha256": "637d5e1211612e4e0adf37d9fd866cadcf00fef6c2494637a3328d2253b7a555",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-aarch64-unknown-linux-musl.tar.gz"
+        },
+        "linux-arm64-bionic": {
+          "sha256": "637d5e1211612e4e0adf37d9fd866cadcf00fef6c2494637a3328d2253b7a555",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-aarch64-unknown-linux-musl.tar.gz"
+        },
+        "linux-arm64-musl": {
+          "sha256": "637d5e1211612e4e0adf37d9fd866cadcf00fef6c2494637a3328d2253b7a555",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-aarch64-unknown-linux-musl.tar.gz"
+        },
+        "linux-x64": {
+          "sha256": "f7efdb6136d393e7aa10c6644c199c22484115dd0a5b0828a808db9f4137208c",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-x86_64-unknown-linux-musl.tar.gz"
+        },
+        "linux-x64-musl": {
+          "sha256": "f7efdb6136d393e7aa10c6644c199c22484115dd0a5b0828a808db9f4137208c",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-x86_64-unknown-linux-musl.tar.gz"
+        },
+        "win32-arm64": {
+          "sha256": "4527ce639ce37da817ef4a7e509b5c45687545fcbd3c24acae64cbb2f6220974",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-aarch64-pc-windows-msvc.zip"
+        },
+        "win32-x64": {
+          "sha256": "9124565bb64269a9178be6aebb104c34833167a356b3f6f9049bab0ec69b696b",
+          "url": "https://github.com/NousResearch/hermes-asr/releases/download/v0.1.0/hermes-asr-0.1.0-x86_64-pc-windows-msvc.zip"
+        }
+      },
+      "version": "0.1.0"
     },
     "iron-proxy": {
       "artifacts": {

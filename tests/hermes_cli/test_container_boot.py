@@ -10,6 +10,7 @@ tests/docker/test_container_restart.py.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -245,6 +246,58 @@ def test_profiles_default_subdir_is_skipped_with_warning(
     assert any(
         "profiles/default/" in record.message for record in caplog.records
     )
+
+
+def test_an_invalid_profile_dir_name_is_skipped_instead_of_aborting_the_pass(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A directory that *looks* like a profile but whose name cannot be an s6 unit is skipped,
+    not fatal (#179696): `_register_service` raises `ValueError` for a name that fails
+    `validate_profile_name`, and that exception used to escape the loop, leaving every profile
+    sorted after the stray dir with no slot at all — and no reconcile log, because the log line
+    is written after the loop. Here the stray dirs straddle the valid ones in `sorted()` order
+    (`Ops Team` < `amanda` < `amanda-scaffold-…` < `zebra`)."""
+    caplog.set_level(logging.WARNING)
+    hermes_home = tmp_path / "data"; hermes_home.mkdir()
+    scandir = tmp_path / "svc"
+    _seed_default_root(hermes_home, state="running")
+    _make_profile(hermes_home, "amanda", state=None, desired_state="running")
+    zebra = _make_profile(hermes_home, "zebra", state=None, desired_state="running")
+    (zebra / "config.yaml").write_text("gateway:\n  standalone: true\n")
+    for stray in ("Ops Team", "amanda-scaffold-20261113T003640Z"):
+        stray_dir = hermes_home / "profiles" / stray
+        stray_dir.mkdir()
+        (stray_dir / "SOUL.md").write_text("# archived copy\n")
+
+    actions = reconcile_profile_gateways(
+        hermes_home=hermes_home, scandir=scandir, dry_run=False, container_argv=(),
+    )
+
+    by_profile = {a.profile: a for a in actions}
+    assert set(by_profile) == {"default", "amanda", "zebra"}
+    # The container's one multiplexing gateway still boots; the standalone profile still boots
+    # its own slot; the multiplexed `amanda` is registered down like any other named slot.
+    assert by_profile["default"].action == "started"
+    assert by_profile["zebra"].action == "started" and by_profile["zebra"].folded_into_root is False
+    assert by_profile["amanda"].action == "registered" and by_profile["amanda"].folded_into_root is True
+    for name in ("default", "amanda", "zebra"):
+        assert (scandir / f"gateway-{name}" / "run").exists()
+    # Only the multiplexed profile is held down; the two slots asked to run really run.
+    assert (scandir / "gateway-amanda" / "down").exists()
+    assert not (scandir / "gateway-zebra" / "down").exists()
+    assert not (scandir / "gateway-default" / "down").exists()
+    assert not (scandir / "gateway-Ops Team").exists()
+    # Each stray dir is named by its `profiles/<name>/` path with the reason, so an operator can
+    # find and rename it instead of staring at a boot that "did nothing".
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    for stray in ("Ops Team", "amanda-scaffold-20261113T003640Z"):
+        assert any(f"profiles/{stray}/" in w and "must match" in w for w in warnings), warnings
+    # The pass completed, so the per-boot log names every valid profile (and only those).
+    boot_log = (hermes_home / "logs" / "container-boot.log").read_text(encoding="utf-8")
+    for name in ("default", "amanda", "zebra"):
+        assert f"profile={name} " in boot_log
+    assert "Ops Team" not in boot_log and "amanda-scaffold" not in boot_log
 
 
 # ---------------------------------------------------------------------------

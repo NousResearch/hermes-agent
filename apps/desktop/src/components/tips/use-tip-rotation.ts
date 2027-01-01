@@ -21,9 +21,9 @@
  */
 
 import { useEffect } from 'react'
-import { useNavigate } from 'react-router'
 
 import { SETTINGS_ROUTE } from '@/app/routes'
+import { useStableNavigateSource } from '@/app/stable-navigate'
 import type { Translations } from '@/i18n/types'
 import { resolveTipAnchor } from '@/lib/tips/anchor'
 import { TIP_CATALOG } from '@/lib/tips/catalog'
@@ -72,7 +72,8 @@ export function appIsQuiet(lastTypedAt: number): boolean {
 
 /** Drive the ambient rotation for as long as the host is mounted. */
 export function useTipRotation(copy: Translations['tips']) {
-  const navigate = useNavigate()
+  // Stable: a navigation must not restart the clock below, nor measure the page again on every chat switch.
+  const navigate = useStableNavigateSource()
 
   useEffect(() => {
     checkTutorialLifetime()

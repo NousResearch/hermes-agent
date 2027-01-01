@@ -9,7 +9,7 @@ so ``patch("agent.conversation_loop.X")`` sites keep intercepting.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import logging
 from typing import Any, Callable, Optional
 
@@ -94,18 +94,64 @@ def plan_request_cache(agent: Any, api_messages: Any, tools: Any) -> Any:
         ),
     )
 
+@dataclass(frozen=True, slots=True)
+class WireProjectionPolicy:
+    """The route facts :func:`project_wire_messages`' closing passes read, derived ONCE per
+    projection instead of re-read from the live agent by each pass. Every field is a real
+    ``bool`` (``1``/``0``/``None`` are rejected), so a policy can never be truthy junk.
+
+    ``cross_protocol``: off the Codex Responses wire, so Codex replay state and the Codex-only
+    continuation nudge are dropped. ``as_written``: tool-call arguments go back byte for byte
+    (official Codex route). ``mark_delegated_brief``: a delegated child on the Responses wire
+    marks its real brief apart from user-role prefills. The last three are fixed ``True``/``False``
+    in production and exist so each closing pass is an explicit, testable fact."""
+
+    cross_protocol: bool
+    as_written: bool
+    mark_delegated_brief: bool
+    keep_tool_images: bool = False
+    strip_whitespace: bool = True
+    shorten_attachment_notes: bool = True
+
+    def __post_init__(self) -> None:
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if type(value) is not bool:
+                raise TypeError(f"WireProjectionPolicy.{field.name} must be a bool, got {type(value).__name__}")
+        # Both are Responses-wire facts: replaying Codex bytes onto another protocol is incoherent.
+        if self.cross_protocol and (self.as_written or self.mark_delegated_brief):
+            raise ValueError("as_written / mark_delegated_brief require the Codex Responses wire (cross_protocol=False)")
+
+    @classmethod
+    def for_agent(cls, agent: Any) -> WireProjectionPolicy:
+        """The production policy for *agent*'s active route (no user-facing modes)."""
+        responses_wire = agent.api_mode == "codex_responses"
+        return cls(
+            cross_protocol=not responses_wire,
+            as_written=replays_arguments_as_written(agent),
+            mark_delegated_brief=responses_wire and is_delegated_child_context(),
+        )
+
+
 def project_wire_messages(
     agent: Any, messages: Any, *, current_turn_user_idx: Any, ext_prefetch_cache: Any,
     plugin_user_context: Any, active_system_prompt: Any, recall_state: Optional[TurnRecall] = None,
-    select: Optional[Callable[[list], list]] = None,
+    select: Optional[Callable[[list], list]] = None, policy: Optional[WireProjectionPolicy] = None,
 ) -> tuple[list, str]:
     """The one wire projection of history for a request: :func:`build_api_messages`, the
     prefills, an optional request-only ``select`` hook, then the closing send-time passes.
     The loop (``select`` = context-engine selection) and the iteration-limit summary both
     build here, so the summary's prefix is the loop's byte for byte (a diverging early row
     defeats prefix caching and replayed signed thinking). Returns ``(rows, effective_system)``.
+    ``policy`` (default :meth:`WireProjectionPolicy.for_agent`, derived once here) is the only
+    source of the closing passes' route flags.
     ORDER IS LOAD-BEARING: the closing passes run after the last replacement hook."""
     from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE, _canonicalize_api_tool_calls, _clone_message_for_send
+
+    if policy is None:
+        policy = WireProjectionPolicy.for_agent(agent)
+    elif not isinstance(policy, WireProjectionPolicy):
+        raise TypeError(f"policy must be a WireProjectionPolicy, got {type(policy).__name__}")
 
     api_messages, effective_system = build_api_messages(
         agent, messages, current_turn_user_idx=current_turn_user_idx,
@@ -116,7 +162,7 @@ def project_wire_messages(
     # Ephemeral prefill messages go right after the system prompt, API-call-time only.
     if agent.prefill_messages:
         # Responses replay must distinguish the real brief from user-role examples.
-        if agent.api_mode == "codex_responses" and is_delegated_child_context():
+        if policy.mark_delegated_brief:
             for row in api_messages:
                 if row.get("role") == "user":
                     row["_delegated_brief"] = True
@@ -143,7 +189,8 @@ def project_wire_messages(
     # when prune fires, and the Anthropic adapter's keep-window never sees
     # OpenAI-style tool-result image_url parts. The per-call clone is rewritten in
     # place; persisted history is untouched.
-    evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
+    if not policy.keep_tool_images:
+        evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
 
     # One-time repeated-heal notice goes out via the status/warning callback, NEVER
     # appended to messages: the cached prompt prefix stays byte-identical.
@@ -157,25 +204,26 @@ def project_wire_messages(
         logger.debug("sanitizer heal notice delivery failed", exc_info=True)
 
     # Pair each turn's own hints and media before merging destroys its part boundaries.
-    shorten_attachment_notes(api_messages)
+    if policy.shorten_attachment_notes:
+        shorten_attachment_notes(api_messages)
 
     # Drop thinking-only assistant turns + merge adjacent users, API copy only:
     # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.
     # Off the Codex wire (e.g. after a reasoning-only stall fell over to a Chat Completions
     # provider, #67321) the synthetic continuation nudge is Codex-only control text: drop it
     # alongside the opaque replay state.
-    _cross_protocol = agent.api_mode != "codex_responses"
     api_messages = agent._drop_thinking_only_and_merge_users(
-        api_messages, drop_codex_reasoning_items=_cross_protocol,
-        drop_nudge_marker=_CODEX_INCOMPLETE_NUDGE if _cross_protocol else None,
+        api_messages, drop_codex_reasoning_items=policy.cross_protocol,
+        drop_nudge_marker=_CODEX_INCOMPLETE_NUDGE if policy.cross_protocol else None,
     )
 
     # Normalize whitespace and tool-call JSON for bit-perfect prefixes across turns
     # (KV-cache reuse on local servers, better cloud cache hits); API copy only.
-    for am in api_messages:
-        if isinstance(am.get("content"), str):
-            am["content"] = am["content"].strip()
-    _canonicalize_api_tool_calls(api_messages, as_written=replays_arguments_as_written(agent))
+    if policy.strip_whitespace:
+        for am in api_messages:
+            if isinstance(am.get("content"), str):
+                am["content"] = am["content"].strip()
+    _canonicalize_api_tool_calls(api_messages, as_written=policy.as_written)
 
     # Strip lone surrogates (U+D800-U+DFFF) that some Ollama-served models emit;
     # they crash json.dumps() inside the OpenAI SDK and trigger the 3-retry cycle.

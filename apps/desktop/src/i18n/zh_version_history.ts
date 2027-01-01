@@ -32,5 +32,8 @@ export const zhVersionHistory: VersionHistoryTranslations = {
   restored: when => `已恢复 ${when} 的版本。`,
   conflict: '未恢复任何内容，因为打开此比较后文件发生了更改。比较现已更新：请检查后再次恢复。',
   restoreFailed: reason => `文件未恢复。${reason}`,
-  unsaved: '此文件的预览中有未保存的编辑。请先保存或取消，再恢复版本。'
+  unsaved: '此文件的预览中有未保存的编辑。请先保存或取消，再恢复版本。',
+  saveCopy: '保存副本',
+  copySaved: when => `已保存 ${when} 版本的副本。`,
+  copyFailed: reason => `副本未保存。${reason}`
 }

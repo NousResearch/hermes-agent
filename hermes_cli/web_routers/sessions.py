@@ -39,7 +39,7 @@ from hermes_cli.web_routers._common import (
     is_transient_store_error,
 )
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
-from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
+from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow, continues_by_compression
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from session_rules.activity import session_is_active
 from persistence.core.health import StorageState
@@ -478,16 +478,6 @@ def get_sessions(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-def _is_compression_edge(child, parent) -> bool:
-    parent_ended_at = parent.ended_at
-    started_at = child.started_at
-    return (
-        parent.end_reason == "compression"
-        and parent_ended_at is not None
-        and started_at is not None
-        and started_at >= parent_ended_at)
-
-
 @search_router.get("/api/sessions/search")
 async def search_sessions(
     q: str = "", limit: int = 20, profile: Optional[str] = None, source: str | None = None,
@@ -532,7 +522,7 @@ async def search_sessions(
                     s = get_session(cur)
                     parent = s.parent_session_id if s is not None else None
                     parent_session = get_session(parent) if parent else None
-                    if not parent_session or not _is_compression_edge(s, parent_session):
+                    if not parent_session or not continues_by_compression(s, parent_session):
                         root = cur
                         break
                     cur = parent
@@ -555,18 +545,24 @@ async def search_sessions(
                         tip_cache[session_id] = session_id
                 return tip_cache[session_id]
 
-            # One keyspace for id-hits and content-hits, keyed by lineage root;
-            # first hit wins, and ID matches run first.
+            # One keyspace for id-hits and content-hits, keyed by the tip that is shown: segments that reach
+            # another tip stay listed. First hit wins, and ID matches run first.
             seen: dict = {}
 
             def add_lineage_result(raw_sid: str, payload: dict) -> None:
                 if not raw_sid:
                     return
-                root = compression_root(raw_sid)
-                if root in seen or len(seen) >= safe_limit:
-                    return
-                payload = dict(payload)
                 sid = lineage_tip(raw_sid)
+                if sid in seen or len(seen) >= safe_limit:
+                    return
+                root = compression_root(raw_sid)
+                end = root
+                for _ in range(100):  # one walk is bounded; a deep chain takes several
+                    if end == sid or end == (end := lineage_tip(end)):
+                        break
+                if end != sid:
+                    root = sid  # clients key rows by it, so a segment the root does not reach is its own
+                payload = dict(payload)
                 payload["session_id"] = sid
                 payload["lineage_root"] = root
                 payload["profile"] = row_profile
@@ -598,7 +594,7 @@ async def search_sessions(
                         "archived": row.archived})
                 else:
                     payload["id"] = sid
-                seen[root] = payload
+                seen[sid] = payload
 
             def hit_payload(snippet: str, role, source, model, session_started, last_active=None) -> dict:
                 # `last_active` rides only on id-match rows (sessions table); FTS
@@ -621,10 +617,10 @@ async def search_sessions(
                     snippet, None, row.source, row.model, row.started_at, entry.last_active))
 
             # Prefix wildcards so partial words match ("nimb" -> "nimb*");
-            # quoted phrases and existing wildcards are kept as-is.
+            # quoted phrases and existing wildcards are kept as-is. The star would hide a closing full stop or backtick.
             prefix_query = " ".join(
                 tok if tok.startswith('"') or tok.endswith("*") else tok + "*"
-                for tok in re.findall(r'"[^"]*"|\S+', q.strip()))
+                for tok in re.findall(r'"[^"]*"|\S+', q.replace("`", " ").strip().rstrip(". ")))
             # Over-fetch so lineage dedup can still surface `limit` distinct
             # conversations when several hits collapse onto one root.
             matches = store.search.search_messages(
@@ -973,7 +969,9 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction.ui.display import project_compaction_message_for_display
+    from cron.bot_chat_provenance import declare_delivered_reports
     from session_rules.bot_chat_cron import cron_notice_view
+    from session_rules.reply_media import auto_media_lines
     from session_rules.typed_ask import typed_ask_view
     from session_rules.turns import (
         describe_skill_invocation, is_compaction_summary_message, is_compression_continuation_marker,
@@ -998,7 +996,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     from session_rules.voice_transcripts import without_voice_transcript
 
     projected_messages = []
-    for message in messages:
+    for message in declare_delivered_reports(messages, home):
         message = _with_tool_call_labels(without_voice_transcript(message))  # model-only speech stays off display
         # Unwrap compaction before cutting the image turn's injected context, while the
         # original parts are still available.
@@ -1038,6 +1036,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         # A pre_llm_call veto stores a placeholder; the transcript shows what the user typed.
         if message.get("role") == "user" and (typed := withheld_prompt_text(message)) is not None:
             message = {**message, "display_content": typed}
+        if (media := auto_media_lines(message)) and isinstance(message.get("content"), str):
+            message = {**message, "display_content": message["content"] + media}
         if not is_compaction_summary_message(message):
             projected_messages.append(message)
             continue
@@ -1331,9 +1331,18 @@ async def delete_session_endpoint(session_id: str, request: Request, profile: Op
         raise
     # The canonical delete retires rows only: scrub each deleted session's on-disk artifacts
     # (secret-bearing ``session_<id>.json`` snapshots, ``request_dump_<id>_*.json``) as the CLI
-    # delete path does (#60207). Idempotent, so an exact retry of the receipt repeats it safely.
+    # delete path does (#60207), and the Library items kept for it, which no later refresh may resurrect.
+    # Idempotent, so an exact retry of the receipt repeats it safely.
+    from hermes_cli.library_items_cache import remove_entries
     sessions_dir = _session_files_dir(profile)
-    await asyncio.to_thread(remove_session_files, sessions_dir, [str(sid) for sid in result.get('deleted_ids') or ()])
+    deleted = [str(sid) for sid in result.get('deleted_ids') or ()]
+
+    def _forget_session_artifacts() -> None:
+        remove_session_files(sessions_dir, deleted)
+        if deleted:
+            remove_entries(sessions_dir.parent, deleted)
+
+    await asyncio.to_thread(_forget_session_artifacts)
     return result
 
 

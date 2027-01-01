@@ -83,6 +83,17 @@ describe('⌃Tab and ⌘1…⌘9 serve every visible zone', () => {
     expect(activeOf('grp-main')).toBe('workspace')
   })
 
+  it('⌃Tab pressed in a page cycles the zone of that page, wherever the focus and the pointer were last', async () => {
+    const { activeOf, tabs, tree } = await setup()
+
+    tree.noteActiveTreeGroup('grp-main')
+    tree.noteHoveredTreeGroup('grp-tools')
+
+    expect(tabs.cycleTreeTabInFocusedZone(1, 'grp-right')).toBe('files')
+    expect(activeOf('grp-main')).toBe('workspace')
+    expect(activeOf('grp-tools')).toBe('terminal')
+  })
+
   it('⌃Tab keeps hideOnly sidebar chrome (sessions / Bots) out — it falls through to main', async () => {
     const { activeOf, tabs, tree } = await setup()
 

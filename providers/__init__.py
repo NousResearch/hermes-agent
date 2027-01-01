@@ -431,7 +431,7 @@ def bound_registry_key() -> tuple[str, int]:
     if not _discovered:
         _discover_providers()
     layer, home, key = _bound_home_layer()
-    _refresh_home_layer(layer, home, key)
+    _refresh_home_layer(layer, home, key, periodic=True)
     return key, _REGISTRY_GENERATION
 
 
@@ -558,9 +558,10 @@ def _bound_home_layer() -> tuple[_HomeLayer, Path | None, str]:
 
 
 def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force: bool = False,
-                        rescan: bool = False) -> bool:
+                        rescan: bool = False, periodic: bool = False) -> bool:
     """Re-stat the layer's plugin dirs when due (or *force*d); True when it stat'ed this call.
     *rescan* scans even when the dir stamps did not move (an update rewrites files inside a plugin).
+    *periodic* callers skip the whole check, config stat included, within the stamp TTL.
 
     Stamps are read before the scan: a plugin that lands mid-scan changes them and the next
     check picks it up. Checking on a short cadence keeps a newly installed plugin discoverable
@@ -572,13 +573,15 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
     # A safe worker loads no ``$HERMES_HOME`` provider plugins.
     if home is None or safe_worker_enabled():
         return False
-    config_stamp = _config_stamp(home) if layer.gates is not None else None
-    if not (
+    due = (
         force
-        or config_stamp != layer.config_stamp
         or layer.stamp_checked_at is None
         or now - layer.stamp_checked_at >= _PLUGIN_DIR_STAMP_TTL_SECONDS
-    ):
+    )
+    if periodic and not due:
+        return False
+    config_stamp = _config_stamp(home) if layer.gates is not None else None
+    if not (due or config_stamp != layer.config_stamp):
         return False
     stamps = _plugin_dir_stamps(home)
     layer.config_stamp = config_stamp

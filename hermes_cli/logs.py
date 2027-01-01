@@ -250,11 +250,16 @@ def tail_log(
 
 def _read_tail(path: Path, num_lines: int, *, has_filters: bool = False, **filters) -> list:
     """Return the last matching lines, including sparse matches outside the initial tail."""
+    if num_lines == 0:
+        return []
     needle = (filters.pop("search", None) or "").lower()
     if not has_filters and not needle:
         return _read_last_n_lines(path, num_lines)
 
     def matching(lines):
+        if not has_filters:
+            yield from (line for line in lines if needle in line.lower())
+            return
         keep = _LineFilter(**filters)
         for line in lines:
             # Update the record verdict even when only a continuation contains the needle.

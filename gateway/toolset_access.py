@@ -65,6 +65,11 @@ __all__ = [
     "is_owner_refusal",
     "load_policy_from_config",
     "load_toolset_policy",
+    "local_surface_entry",
+    "local_surface_permits",
+    "local_surface_policy",
+    "local_surface_subject",
+    "local_surface_toolsets",
     "login_subject_from_forward",
     "owner_only_http_detail",
     "peer_actor_subject",
@@ -923,6 +928,103 @@ def current_subject() -> AccessSubject:
     if subject is not None:
         return subject
     return AccessSubject("local", current_os_subject_id(), True, "os-process")
+
+
+# --- local OS-process surfaces (design §2: CLI/batch/Kanban) ----------------------
+# Local surfaces carry the OS process subject and take a role ONLY through an explicit
+# ``subjects.local`` entry (``local`` is in NO_DEFAULT_ROLE_SURFACES). These helpers keep
+# every local caller on the one policy core instead of rebuilding role checks (I2).
+
+def local_surface_subject() -> AccessSubject:
+    """Verified OS-process subject of a local surface (CLI/batch/Kanban, design §2)."""
+    return AccessSubject("local", current_os_subject_id(), True, "os-process")
+
+
+# Content signatures of rejected ``toolset_rbac`` blocks already warned about (I1: one WARN per cause).
+_rejected_local_policies: set = set()
+
+
+def _local_policy_signature(config: Any) -> str:
+    """Stable hash of the ``toolset_rbac`` block so a repeated read does not re-warn."""
+    try:
+        block = config.get("toolset_rbac") if isinstance(config, Mapping) else None
+        payload = json.dumps(block, sort_keys=True, default=str)
+    except Exception:
+        payload = repr(block)
+    return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def local_surface_policy() -> Optional[ToolsetPolicy]:
+    """Active policy of the running profile for a local surface; None = gating off.
+
+    An unreadable or unparseable profile config counts as ACTIVE gating (deny policy + one WARN,
+    I1), never as "switched off". An invalid ``toolset_rbac`` block yields the loader's deny policy
+    and warns once per distinct block content (``_warn_rejected``).
+    """
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config() or {}
+    except (Exception, SystemExit):  # ConfigBackendUnavailable is a SystemExit: deny, never "off"
+        _warn_deny("local policy unavailable", "local")
+        return _deny_policy()
+    from hermes_cli.config_read_errors import FailedConfigRead, get_active_config_parse_failure
+    failure = get_active_config_parse_failure()
+    if isinstance(cfg, FailedConfigRead) or failure is not None:
+        key = _local_policy_signature({"failure": failure or getattr(cfg, "fallback", "read-error")})
+        if key not in _rejected_local_policies:
+            _rejected_local_policies.add(key)
+            _warn_deny("local config unreadable or unparseable, gating stays active with deny", "local")
+        return _deny_policy()
+    signature = _local_policy_signature(cfg)
+    if signature in _rejected_local_policies:
+        return _deny_policy()  # this exact block was rejected and warned already
+    policy = load_policy_from_config(cfg)
+    if policy is not None and policy.invalid:
+        _rejected_local_policies.add(signature)
+    return policy
+
+
+def local_surface_entry(policy: Optional[ToolsetPolicy], subject: Any = None,
+                        *, warn: bool = True) -> Optional[tuple]:
+    """``(role, toolsets)`` of the EXPLICIT ``subjects.local`` entry for the OS process, else None.
+
+    ``default_role`` is never read (:func:`explicit_role_entry`). A miss inside an active policy is
+    a deny; it logs one WARN unless *warn* is False (caller already logged it) or the policy was
+    rejected on load (that rejection is the one WARN).
+    """
+    if policy is None:
+        return None
+    subject = subject if isinstance(subject, AccessSubject) else local_surface_subject()
+    entry = explicit_role_entry(policy, subject)
+    if entry is None and warn and not policy.invalid:
+        _warn_deny("no explicit subjects.local entry for the OS process", subject.surface, subject.subject_id)
+    return entry
+
+
+def local_surface_toolsets(policy: Optional[ToolsetPolicy], base_toolsets: Iterable[str],
+                           subject: Any = None) -> list:
+    """P1 for a local surface: the role-filtered toolset list; a role never widens *base*."""
+    if policy is None:
+        return list(base_toolsets or ())
+    subject = subject if isinstance(subject, AccessSubject) else local_surface_subject()
+    if local_surface_entry(policy, subject) is None:
+        return []
+    return apply_role(policy, subject, subject.surface, base_toolsets)
+
+
+def local_surface_permits(policy: Optional[ToolsetPolicy], toolset: str, subject: Any = None,
+                          *, warn: bool = True) -> bool:
+    """P2 for a local surface: may this OS-process subject use *toolset* under *policy*?"""
+    if policy is None:
+        return True
+    subject = subject if isinstance(subject, AccessSubject) else local_surface_subject()
+    if local_surface_entry(policy, subject, warn=warn) is None:
+        return False
+    if permits(policy, subject, toolset, surface=subject.surface):
+        return True
+    if warn:
+        _warn_deny(f"toolset {toolset} is not in the role of the OS process", subject.surface, subject.subject_id)
+    return False
 
 
 def bind_source_agent_rbac(owner: Any, agent: Any, source: Any) -> None:

@@ -232,6 +232,33 @@ def _prepare_container_image(
     return None
 
 
+def _batch_local_rbac() -> Optional[tuple]:
+    """``(policy, subject)`` for the batch surface, or None when gating is off; raises when denied.
+
+    Design §2/§7: a batch runs as the OS process user and takes a role only through an explicit
+    ``subjects.local`` entry; without one the batch aborts before any ``AIAgent`` exists.
+    """
+    from gateway.toolset_access import local_surface_entry, local_surface_policy, local_surface_subject
+    policy = local_surface_policy()
+    if policy is None:
+        return None
+    subject = local_surface_subject()
+    if local_surface_entry(policy, subject) is None:
+        raise RuntimeError(
+            f"toolset_rbac is active and {subject.subject_id} has no explicit subjects.local entry; "
+            "add subjects.local[<os-subject>] to config.yaml before running a batch")
+    return policy, subject
+
+
+def _batch_role_toolsets(selected_toolsets: list[str], rbac: Optional[tuple]) -> list[str]:
+    """P1 cut of the sampled distribution by the ``subjects.local`` role (never widens *selected*)."""
+    if rbac is None:
+        return selected_toolsets
+    from gateway.toolset_access import local_surface_toolsets
+    policy, subject = rbac
+    return local_surface_toolsets(policy, selected_toolsets, subject)
+
+
 def _process_single_prompt(
     prompt_index: int,
     prompt_data: dict[str, Any],
@@ -245,8 +272,10 @@ def _process_single_prompt(
     if failure is not None:
         return failure
 
+    rbac = _batch_local_rbac()  # outside the try: a deny aborts the batch, never one failed row
     try:
         selected_toolsets = sample_toolsets_from_distribution(config["distribution"])
+        selected_toolsets = _batch_role_toolsets(selected_toolsets, rbac)
 
         if config.get("verbose"):
             print(f"   Prompt {prompt_index}: Using toolsets {selected_toolsets}")
@@ -268,6 +297,8 @@ def _process_single_prompt(
             # even for callers that build a config without it.
             platform=config.get("platform") or "batch",
         )
+        if rbac is not None:
+            agent._toolset_policy, agent._rbac_subject = rbac
         try:
             # task_id ensures each task gets its own isolated VM
             result = agent.run_conversation(prompt, task_id=task_id)
@@ -321,6 +352,7 @@ def _process_batch_worker(args: tuple) -> dict[str, Any]:
     """
     batch_num, batch_data, output_dir, completed_prompts_set, config = args
     output_dir = Path(output_dir)
+    _batch_local_rbac()  # once per batch: gating without subjects.local aborts before any prompt
     print(f"\n🔄 Batch {batch_num}: Starting ({len(batch_data)} prompts)")
     batch_output_file = output_dir / f"batch_{batch_num}.jsonl"
     prompts_to_process = [(idx, data) for idx, data in batch_data if idx not in completed_prompts_set]
@@ -811,6 +843,7 @@ class BatchRunner:
         """Run the batch pipeline; with *resume*, skip prompts already present in batch files."""
         _banner("🚀 Starting Batch Processing")
 
+        _batch_local_rbac()  # once per run: gating without a subjects.local entry aborts here
         if resume and not self._apply_resume():
             return
 

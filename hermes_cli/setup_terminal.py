@@ -11,6 +11,7 @@ from tools import tool_backend_helpers
 logger = logging.getLogger("hermes_cli.setup")
 
 from hermes_cli.config_defaults import DEFAULT_SANDBOX_IMAGE as _SANDBOX_IMAGE, DEFAULT_VERCEL_IMAGE
+from hermes_cli.terminal_env import DAYTONA_LANGUAGES
 _RUN_KW = dict(capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
@@ -128,13 +129,13 @@ def _setup_backend_local(config: dict) -> None:
 
 
 def find_docker() -> str | None:
-    # Deferred: tools.environments.docker is heavy and this module loads on every hermes_cli.setup import.
-    from tools.environments.docker import find_docker as _find_docker
+    # Deferred: terminal_backends.docker is heavy and this module loads on every hermes_cli.setup import.
+    from terminal_backends.docker import find_docker as _find_docker
     return _find_docker()
 
 
 def _setup_backend_docker(config: dict) -> None:
-    from tools.environments.docker import docker_runtime_name
+    from terminal_backends.docker import docker_runtime_name
     _setup.print_success("Terminal backend: Docker / Podman")
     docker_exe = find_docker()
     _report_binary(docker_exe, "Docker or Podman not found in PATH!",
@@ -162,13 +163,13 @@ def _setup_backend_modal(config: dict) -> None:
     _setup.print_success("Terminal backend: Modal")
     _setup.print_info("Serverless cloud sandboxes. Each session gets its own container.")
     from tools.managed_tool_gateway import is_managed_tool_gateway_ready
-    from tools.tool_backend_helpers import normalize_modal_mode
+    from tools.tool_backend_helpers import coerce_modal_mode
     from hermes_cli import nous_subscription
     managed_modal_available = bool(
         tool_backend_helpers.managed_nous_tools_enabled()
         and nous_subscription.get_nous_subscription_features(config).nous_auth_present
         and is_managed_tool_gateway_ready("modal"))
-    modal_mode = normalize_modal_mode(_setup.cfg_get(config, "terminal", "modal_mode"))
+    modal_mode = coerce_modal_mode(_setup.cfg_get(config, "terminal", "modal_mode"))
     use_managed_modal = False
     if managed_modal_available:
         # Default to the configured mode; when unset, to "direct" only if Modal creds exist.
@@ -193,10 +194,45 @@ def _setup_backend_modal(config: dict) -> None:
     _prompt_secret_env("    Modal Token Secret", "MODAL_TOKEN_SECRET")
 
 
+def _prompt_daytona_number(terminal: dict, key: str, label: str, default: int) -> None:
+    current = terminal.get(key, default)
+    try:
+        value = int(_setup.prompt(f"  {label}", str(current)))
+        if value < (1 if key.startswith("container_") else 0):
+            raise ValueError
+    except ValueError:
+        _setup.print_warning(f"Invalid value for {key}. Keeping {current}.")
+        return
+    terminal[key] = value
+
+
+def _prompt_daytona_source(terminal: dict) -> None:
+    snapshot = _setup.prompt_choice(
+        "Create new Daytona sandboxes from", ["Docker image", "Existing Daytona snapshot"],
+        int(terminal.get("daytona_create_mode") == "snapshot")) == 1
+    terminal["daytona_create_mode"] = "snapshot" if snapshot else "image"
+    if snapshot:
+        name = _setup.prompt("  Snapshot name", terminal.get("daytona_snapshot", "")).strip()
+        while not name:
+            _setup.print_warning("Snapshot mode requires a Daytona snapshot name.")
+            name = _setup.prompt("  Snapshot name").strip()
+        terminal["daytona_snapshot"] = name
+        _setup.print_info("  The snapshot defines CPU, memory, disk and GPU resources.")
+        return
+    image = terminal.get("daytona_image") or _SANDBOX_IMAGE
+    terminal["daytona_image"] = _setup.prompt("  Sandbox image", image).strip() or image
+    for key, label, default in (
+        ("container_cpu", "CPU cores", 1), ("container_memory", "Memory in MiB", 5120),
+        ("container_disk", "Disk in MiB (maximum 10240)", 10240), ("daytona_gpu", "GPUs", 0),
+    ):
+        _prompt_daytona_number(terminal, key, label, default)
+    if terminal.get("daytona_gpu"):
+        _setup.print_warning("Daytona deletes GPU sandboxes when they stop.")
+
+
 def _setup_backend_daytona(config: dict) -> None:
     _setup.print_success("Terminal backend: Daytona")
-    _setup._info("Persistent cloud development environments.",
-                 "Each session gets a dedicated sandbox with filesystem persistence.",
+    _setup._info("Cloud sandboxes with optional filesystem persistence.",
                  "Sign up at: https://daytona.io")
     _ensure_sdk("daytona")
     print()
@@ -204,125 +240,34 @@ def _setup_backend_daytona(config: dict) -> None:
     if not _existing_secret_keeps("DAYTONA_API_KEY", "Daytona API key", "  Update API key?"):
         _prompt_secret_env("    Daytona API key", "DAYTONA_API_KEY",
                            confirm_msg="    Updated" if had_key else "    Configured")
-    # --- Create mode: image vs snapshot ---
-    print()
-    current_mode = _setup.cfg_get(config, "terminal", "daytona_create_mode", default="image")
-    mode_choices = [
-        "Image — create sandbox from a Docker image (default)",
-        "Snapshot — create sandbox from an existing Daytona snapshot",
-    ]
-    mode_default = 0 if current_mode == "image" else 1
-    mode_idx = _setup.prompt_choice("Sandbox create mode:", mode_choices, mode_default)
-    create_mode = "image" if mode_idx == 0 else "snapshot"
-    config["terminal"]["daytona_create_mode"] = create_mode
-
-    if create_mode == "image":
-        # Sandbox image (only relevant in image mode)
-        current_image = _setup.cfg_get(config, "terminal", "daytona_image", default=_SANDBOX_IMAGE)
-        image = _setup.prompt("  Sandbox image", current_image)
-        config["terminal"]["daytona_image"] = image
-    else:
-        # Snapshot name/ID (only relevant in snapshot mode)
-        current_snapshot = _setup.cfg_get(config, "terminal", "daytona_snapshot", default="")
-        snapshot = _setup.prompt("  Snapshot name or ID", current_snapshot or "my-snapshot")
-        config["terminal"]["daytona_snapshot"] = snapshot
-        # Image is still used as fallback; offer to set it but don't nag
-        current_image = _setup.cfg_get(config, "terminal", "daytona_image", default=_SANDBOX_IMAGE)
-        if _setup.prompt_yes_no("  Set fallback image for snapshot mode?", False):
-            image = _setup.prompt("    Fallback image", current_image)
-            config["terminal"]["daytona_image"] = image
-
-    # --- Language ---
-    print()
-    from tools.environments.daytona import get_supported_daytona_languages
-    supported_languages = get_supported_daytona_languages()
-    current_lang = str(_setup.cfg_get(config, "terminal", "daytona_language", default="") or "").lower()
-    language_choices = ["Default (SDK/image default)"] + [
-        f"{lang} — Daytona SDK supported" for lang in supported_languages
-    ]
-    language_default = 0
-    if current_lang in supported_languages:
-        language_default = supported_languages.index(current_lang) + 1
-    elif current_lang:
-        _setup.print_warning(
-            f"  Existing Daytona language {current_lang!r} is not supported by the installed SDK; clearing it."
-        )
-    lang_idx = _setup.prompt_choice("  Sandbox language:", language_choices, language_default)
-    lang = "" if lang_idx == 0 else supported_languages[lang_idx - 1]
-    config["terminal"]["daytona_language"] = lang
-
-    # --- Profile-scoped naming ---
-    print()
-    current_prefix = _setup.cfg_get(config, "terminal", "daytona_name_prefix", default="hermes")
-    prefix = _setup.prompt("  Sandbox name prefix", current_prefix)
-    config["terminal"]["daytona_name_prefix"] = prefix
-
-    current_scope = _setup.cfg_get(config, "terminal", "daytona_name_scope", default="task")
-    scope_choices = [
-        "task — {prefix}-{task_id} (default, one sandbox per task)",
-        "profile — {prefix}-{profile_id}-{task_id} (isolate by profile)",
-        "global — {prefix} (shared sandbox across all tasks)",
-    ]
-    scope_map = {0: "task", 1: "profile", 2: "global"}
-    scope_default = {"task": 0, "profile": 1, "global": 2}.get(current_scope, 0)
-    scope_idx = _setup.prompt_choice("  Name scope:", scope_choices, scope_default)
-    name_scope = scope_map.get(scope_idx, "task")
-    config["terminal"]["daytona_name_scope"] = name_scope
-
-    # --- Lifecycle intervals ---
-    print()
-    _setup.print_info("Lifecycle intervals (0 = disabled):")
-
-    current_stop = _setup.cfg_get(config, "terminal", "daytona_auto_stop_interval", default=0)
-    stop_str = _setup.prompt("  Auto-stop interval (minutes)", str(current_stop))
-    try:
-        config["terminal"]["daytona_auto_stop_interval"] = int(stop_str)
-    except ValueError:
-        pass
-
-    current_archive = _setup.cfg_get(config, "terminal", "daytona_auto_archive_interval", default=0)
-    archive_str = _setup.prompt("  Auto-archive interval (minutes)", str(current_archive))
-    try:
-        config["terminal"]["daytona_auto_archive_interval"] = int(archive_str)
-    except ValueError:
-        pass
-
-    current_delete = _setup.cfg_get(config, "terminal", "daytona_auto_delete_interval", default=0)
-    delete_str = _setup.prompt("  Auto-delete interval (minutes)", str(current_delete))
-    try:
-        config["terminal"]["daytona_auto_delete_interval"] = int(delete_str)
-    except ValueError:
-        pass
-
-    # --- Ephemeral ---
-    current_ephemeral = _setup.cfg_get(config, "terminal", "daytona_ephemeral", default=False)
-    ephemeral = _setup.prompt_yes_no("  Ephemeral mode? (short-lived sandboxes)", current_ephemeral)
-    config["terminal"]["daytona_ephemeral"] = ephemeral
-
-    # --- Network ---
-    print()
-    current_block = _setup.cfg_get(config, "terminal", "daytona_network_block_all", default=False)
-    block_all = _setup.prompt_yes_no("  Block all network access?", current_block)
-    config["terminal"]["daytona_network_block_all"] = block_all
-
-    current_allow = _setup.cfg_get(config, "terminal", "daytona_network_allow_list", default="")
-    if block_all:
-        allow_str = _setup.prompt("  Network allow list (comma-separated CIDR ranges, or empty)", current_allow)
-    else:
-        allow_str = ""
-    config["terminal"]["daytona_network_allow_list"] = allow_str
-
-    if create_mode == "image":
-        for key, label, default in (
-            ("container_cpu", "  CPU cores", 1),
-            ("container_memory", "  Memory in MB", 5120),
-            ("container_disk", "  Disk in MB (Daytona maximum: 10240)", 10240),
-        ):
-            try:
-                config["terminal"][key] = int(_setup.prompt(
-                    label, str(config["terminal"].get(key, default))))
-            except ValueError:
-                pass
+    terminal = config.setdefault("terminal", {})
+    _prompt_daytona_source(terminal)
+    languages = ("", *DAYTONA_LANGUAGES)
+    language = str(terminal.get("daytona_language", "")).lower()
+    terminal["daytona_language"] = languages[_setup.prompt_choice(
+        "  Sandbox language", ["SDK default", *DAYTONA_LANGUAGES],
+        languages.index(language) if language in languages else 0)]
+    scopes = ("task", "profile", "global", "legacy")
+    scope = terminal.get("daytona_name_scope")
+    terminal["daytona_name_scope"] = scopes[_setup.prompt_choice(
+        "  Sandbox name scope",
+        ["Task", "Profile and task", "Global (shared across tasks)", "Legacy (hermes-<task>)"],
+        scopes.index(scope) if scope in scopes else 0)]
+    if terminal["daytona_name_scope"] != "legacy":
+        terminal["daytona_name_prefix"] = _setup.prompt(
+            "  Sandbox name prefix", terminal.get("daytona_name_prefix") or "hermes")
+    _prompt_daytona_number(terminal, "daytona_auto_stop_interval", "Auto-stop after idle minutes (0 disables)", 0)
+    terminal["daytona_ephemeral"] = _setup.prompt_yes_no(
+        "  Delete the sandbox as soon as it stops?", terminal.get("daytona_ephemeral", False))
+    if not terminal["daytona_ephemeral"] and not (terminal["daytona_create_mode"] == "image" and terminal.get("daytona_gpu")):
+        for action in ("archive", "delete"):
+            _prompt_daytona_number(terminal, f"daytona_auto_{action}_interval",
+                                   f"Auto-{action} after stopped minutes (0 uses Daytona default)", 0)
+    terminal["daytona_network_block_all"] = _setup.prompt_yes_no(
+        "  Block all network access?", terminal.get("daytona_network_block_all", False))
+    terminal["daytona_network_allow_list"] = _setup.prompt(
+        "  Network allow list (comma-separated CIDR ranges)", terminal.get("daytona_network_allow_list", ""))
+    _setup.print_info("  Configure volume mounts and optional project upload in config.yaml under terminal.")
 
 
 def _setup_backend_vercel(config: dict) -> None:
@@ -356,9 +301,13 @@ def _setup_backend_ssh(config: dict) -> None:
     if host and _setup.prompt_yes_no("  Test SSH connection?", True):
         _setup.print_info("  Testing connection...")
         import subprocess
-        ssh_cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", *(["-i", ssh_key] if ssh_key else []),
-                   *(["-p", port] if port and port != "22" else []), f"{user}@{host}" if user else host, "echo ok"]
-        result = subprocess.run(ssh_cmd, timeout=10, **_RUN_KW, check=False)
+        from terminal_backends.remote_common import ssh_connect_timeout  # health: allow PLC0415 -- importing the backends writes to the home; only this test needs them
+        target = [*(["-i", ssh_key] if ssh_key else []), *(["-p", port] if port and port != "22" else []),
+                  # ``--``: a destination starting with a dash is a (bad) host name, never an ssh option.
+                  "--", f"{user}@{host}" if user else host]
+        connect_opts, connect_secs = ssh_connect_timeout(target, default=5)
+        ssh_cmd = ["ssh", "-o", "BatchMode=yes", *connect_opts, *target, "echo ok"]
+        result = subprocess.run(ssh_cmd, timeout=max(10, connect_secs + 5), **_RUN_KW, check=False)
         if result.returncode == 0:
             _setup.print_success("  SSH connection successful!")
         else:
@@ -373,7 +322,8 @@ def _setup_backend_plugin(config: dict, backend: str) -> None:
         _setup.print_success(f"Terminal backend: {provider.display_name}")
         for line in provider.setup_instructions():
             _setup.print_info(line)
-        provider.post_setup()
+        from hermes_cli.plugin_sdk.cli import terminal_ui
+        provider.post_setup_with_ui(terminal_ui())
     except Exception as exc:
         _setup.print_warning(f"Backend plugin setup hook failed: {exc}")
 

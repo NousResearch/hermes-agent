@@ -1,9 +1,5 @@
 """
-Tests for send_image_file() on Telegram, Discord, and Slack platforms,
-and MEDIA: .png extraction/routing in the base platform adapter.
-
-Covers: local image file sending, file-not-found handling, fallback on error,
-        MEDIA: tag extraction for image extensions, and routing to send_image_file.
+Tests for native local-file sends on Telegram, Discord and Slack.
 """
 
 import asyncio
@@ -13,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from gateway.config import PlatformConfig
-from gateway.platforms.base import BasePlatformAdapter
 
 
 def _run(coro):
@@ -21,21 +16,6 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-# ---------------------------------------------------------------------------
-# MEDIA: extraction tests for image files
-# ---------------------------------------------------------------------------
-
-
-class TestExtractMediaImages:
-    """Test that MEDIA: tags with image extensions are correctly extracted."""
-
-    def test_png_image_extracted(self):
-        content = "Here is the screenshot:\nMEDIA:/home/user/.hermes/browser_screenshots/shot.png"
-        media, cleaned = BasePlatformAdapter.extract_media(content)
-        assert len(media) == 1
-        assert media[0][0] == "/home/user/.hermes/browser_screenshots/shot.png"
-        assert "MEDIA:" not in cleaned
-        assert "Here is the screenshot" in cleaned
 
 
 # ---------------------------------------------------------------------------

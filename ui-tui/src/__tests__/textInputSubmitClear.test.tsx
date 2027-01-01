@@ -37,7 +37,10 @@ class FakeInput extends EventEmitter {
   unref = vi.fn()
 }
 
-const settle = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms))
+const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
+// Waits for the key to arrive, however busy the machine is. A key that is lost never arrives and fails here.
+const seen = (arrived: () => boolean) => vi.waitFor(() => expect(arrived()).toBe(true), { timeout: 4000 })
 
 function makeStreams() {
   const stdin = new FakeInput()
@@ -55,9 +58,11 @@ describe('TextInput submit clearing', () => {
     const streams = makeStreams()
     const changes: string[] = []
     const submits: string[] = []
+    let current = ''
 
     function Harness() {
       const [value, setValue] = useState('')
+      current = value
 
       return (
         <TextInput
@@ -77,28 +82,30 @@ describe('TextInput submit clearing', () => {
 
     const instance = renderSync(React.createElement(Harness), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
+      stderr: streams.stderr as unknown as NodeJS.WriteStream,
       stdin: streams.stdin as unknown as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stdout: streams.stdout as unknown as NodeJS.WriteStream
     })
-
-    await settle()
 
     const prefix = '한글을 사용하면 마지막 문자가 남아있는 버그가 있어 리포트해'
     const finalSyllable = '줘'
     const full = prefix + finalSyllable
 
-    streams.stdin.send(prefix)
-    await settle(25)
+    try {
+      await settle()
 
-    streams.stdin.send(finalSyllable, '\r')
-    await settle(25)
+      streams.stdin.send(prefix)
+      await seen(() => current === prefix)
 
-    streams.stdin.send('x')
-    await settle(25)
+      streams.stdin.send(finalSyllable, '\r')
+      await seen(() => submits.length === 1 && current === '')
 
-    instance.unmount()
-    instance.cleanup()
+      streams.stdin.send('x')
+      await seen(() => current.endsWith('x'))
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
 
     expect(submits).toEqual([full])
     expect(changes.at(-1)).toBe('x')
@@ -109,9 +116,11 @@ describe('TextInput submit clearing', () => {
     const streams = makeStreams()
     const changes: string[] = []
     const submits: string[] = []
+    let current = ''
 
     function Harness() {
       const [value, setValue] = useState('')
+      current = value
 
       return (
         <TextInput
@@ -131,23 +140,25 @@ describe('TextInput submit clearing', () => {
 
     const instance = renderSync(React.createElement(Harness), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
+      stderr: streams.stderr as unknown as NodeJS.WriteStream,
       stdin: streams.stdin as unknown as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stdout: streams.stdout as unknown as NodeJS.WriteStream
     })
 
-    await settle()
+    try {
+      await settle()
 
-    // Text and the Enter key share one read and one React batch, so the parent value ends
-    // where it started ('') and the draft only clears if TextInput re-syncs on submit.
-    streams.stdin.send('hello\x1b[13u')
-    await settle(25)
+      // Text and the Enter key share one read and one React batch, so the parent value ends
+      // where it started ('') and the draft only clears if TextInput re-syncs on submit.
+      streams.stdin.send('hello\x1b[13u')
+      await seen(() => submits.length === 1)
 
-    streams.stdin.send('x')
-    await settle(25)
-
-    instance.unmount()
-    instance.cleanup()
+      streams.stdin.send('x')
+      await seen(() => current.endsWith('x'))
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
 
     expect(submits).toEqual(['hello'])
     expect(changes.at(-1)).toBe('x')
@@ -208,19 +219,22 @@ describe('TextInput submit clearing', () => {
 
       const instance = renderSync(React.createElement(Harness), {
         patchConsole: false,
-        stderr: streams.stderr as NodeJS.WriteStream,
+        stderr: streams.stderr as unknown as NodeJS.WriteStream,
         stdin: streams.stdin as unknown as NodeJS.ReadStream,
-        stdout: streams.stdout as NodeJS.WriteStream
+        stdout: streams.stdout as unknown as NodeJS.WriteStream
       })
 
-      await settle()
-      streams.stdin.send(read)
-      await settle(50)
-      streams.stdin.send('y')
-      await settle(50)
-
-      instance.unmount()
-      instance.cleanup()
+      try {
+        await settle()
+        const lastKey = read.at(-1)!
+        streams.stdin.send(read)
+        await seen(() => current.endsWith(lastKey))
+        streams.stdin.send('y')
+        await seen(() => current.endsWith('y'))
+      } finally {
+        instance.unmount()
+        instance.cleanup()
+      }
 
       return { changes, current, echoed: echoed.join(''), submits }
     }

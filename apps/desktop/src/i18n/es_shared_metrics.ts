@@ -5,12 +5,12 @@ export const esSharedMetrics = {
     'Hermes puede contar cómo lo usas: duración de las sesiones, qué modelos y herramientas se ejecutan y cuándo algo falla. Nunca registra tus mensajes, archivos, rutas ni textos de error.',
   whatIsCollected: 'Qué se cuenta',
   collectedActivity: 'Sesiones: duración, resultado, tipo de error, tiempo activo por día',
-  collectedModels: 'Modelos: cuáles, totales de tokens',
-  collectedNames: 'Funciones: herramientas integradas, comandos, áreas de la app y ajustes usados o desactivados',
+  collectedModels: 'Modelos, totales de tokens, rutas de Welcome o Portal, reintentos y rutas alternativas. También: origen de las instalaciones, tareas interrumpidas y estado del envío de métricas',
+  collectedNames: 'Funciones: herramientas integradas, comandos y áreas de la app usados, ajustes cambiados o desactivados. Diseño diario: interfaz clásica o rediseñada, estilo guardado de la barra lateral y densidad de la interfaz y de la lista de sesiones (incluidos los valores predeterminados). Pruebas de funciones: una instalación nueva que comparte puede recibir una función nueva más tarde que otras, y se cuenta en qué mitad está',
   collectedMilestones:
     'Configuración: qué pasos se completaron, conexiones con proveedores, cuántos skills, plugins y tareas',
   collectedReliability:
-    'Estado de la app: fallos, velocidad de inicio y de respuesta, actualizaciones, conexiones de mensajería',
+    'Estado de la app: fallos, velocidad de inicio y de respuesta, actualizaciones, conexiones de mensajería, cuántos gateways de cada tipo conectas, cómo inician sesión y arrancan, y si la conexión funciona',
   collectedUsage:
     'Calidad del agente: ediciones fallidas, llamadas a herramientas rotas, bucles atascados, coste por tarea',
   collectedMachine: 'Equipo: sistema operativo, rango de RAM, tipo de GPU, versión de Hermes, uso de modelos locales',

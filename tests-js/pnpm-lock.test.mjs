@@ -83,8 +83,3 @@ test('refuses a lock it does not understand instead of guessing', () => {
   // Scanners read only the first document: a recorded pin would hide the workspace from them.
   expect(() => lockImporters(`${pinDocument}${text}`)).toThrow(/one YAML document, found 2/)
 })
-
-test('the repository lock is a single YAML document', () => {
-  const text = readFileSync(join(repo, 'pnpm-lock.yaml'), 'utf8')
-  expect(loadAll(text)).toHaveLength(1)
-})

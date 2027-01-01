@@ -54,7 +54,7 @@ def _mock_pool(*entries):
     pool = MagicMock()
     pool.has_credentials.return_value = bool(entries)
     pool.peek.return_value = entries[0] if entries else None
-    pool.entries.return_value = list(entries)
+    pool.candidates.return_value = list(entries)
     return pool
 
 

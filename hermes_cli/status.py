@@ -12,12 +12,14 @@ from hermes_cli._startup_fast import project_root_str
 
 PROJECT_ROOT = Path(project_root_str())
 
+from agent.secret_scope import get_secret
 from hermes_cli.auth import AuthError, resolve_provider
 from hermes_cli.colors import Colors, color
-from hermes_cli.config import read_raw_config, get_env_path, get_env_value, get_hermes_home, load_config
+from hermes_cli.config import get_env_path, get_env_value, get_hermes_home, load_config
 from hermes_cli.config_defaults import DEFAULT_SANDBOX_IMAGE, DEFAULT_VERCEL_IMAGE
 from hermes_cli.models import provider_label
 from hermes_cli.runtime_provider import resolve_requested_provider
+from hermes_cli.terminal_env import DaytonaConfigError, DaytonaSettings, configured_terminal_env
 from hermes_cli.vercel_auth import describe_vercel_auth
 from hermes_cli.status_auth import (  # renderers wired into _SECTIONS below
     _render_api_keys, _render_apikey_providers, _render_auth_providers, _render_nous_gateway)
@@ -68,7 +70,11 @@ def _configured_model_label(config: dict) -> str:
     model_cfg = config.get("model")
     if isinstance(model_cfg, dict):
         model_cfg = model_cfg.get("default") or model_cfg.get("name") or ""
-    return (model_cfg.strip() if isinstance(model_cfg, str) else "") or "(not set)"
+    if label := model_cfg.strip() if isinstance(model_cfg, str) else "":
+        return label
+    from hermes_cli.key_only_route import unset_model_route
+    default = unset_model_route(config)[1]
+    return f"{default} (default)" if default else "(not set)"
 
 
 def _effective_provider_label() -> str:
@@ -132,6 +138,9 @@ def _render_header(ctx):
     paused = _estop_status_line()
     if paused:
         _banner((paused,), Colors.YELLOW, Colors.BOLD)
+    from hermes_cli.profiles_run_elsewhere import keys_note_for_this_home
+    if note := keys_note_for_this_home():  # a profile a plugin runs elsewhere: why its keys show as not set
+        _banner((f"  {note}",), Colors.YELLOW)
 
 
 def _load_ctx_config(ctx) -> None:
@@ -152,98 +161,53 @@ def _render_environment(ctx):
     _kv("Provider:", _effective_provider_label())
 
 
-def _raw_terminal_config() -> dict:
-    """Return terminal keys explicitly present in config.yaml, excluding defaults."""
+def _render_daytona(values: dict[str, str]) -> None:
+    _kv("API key:", _configured(get_secret("DAYTONA_API_KEY")))
+    _kv_flag("SDK:", importlib.util.find_spec("daytona") is not None, "installed", "run hermes setup terminal")
     try:
-        raw = read_raw_config()
-    except Exception:
-        raw = {}
-    if not isinstance(raw, dict):
-        return {}
-    terminal = raw.get("terminal", {})
-    return terminal if isinstance(terminal, dict) else {}
+        settings = DaytonaSettings.from_env(values.get)
+    except DaytonaConfigError as exc:
+        _kv("Config error:", exc)
+        return
+    _kv("Mode:", settings.create_mode)
+    if settings.create_mode == "snapshot":
+        _kv("Snapshot:", settings.snapshot)
+    else:
+        _kv("Image:", values.get("TERMINAL_DAYTONA_IMAGE") or DEFAULT_SANDBOX_IMAGE)
+        if settings.gpu:
+            _kv("GPUs:", settings.gpu)
+    if settings.language:
+        _kv("Language:", settings.language)
+    _kv("Name scope:", settings.name_scope)
+    if settings.name_scope != "legacy":
+        _kv("Name prefix:", settings.name_prefix)
+    _kv("Auto-stop:", f"{settings.auto_stop_interval} min" if settings.auto_stop_interval else "disabled")
+    if settings.auto_archive_interval:
+        _kv("Auto-archive:", f"{settings.auto_archive_interval} min")
+    if settings.delete_on_stop:
+        _kv("Auto-delete:", "on stop")
+    elif settings.auto_delete_interval > 0:
+        _kv("Auto-delete:", f"{settings.auto_delete_interval} min after stop")
+    if settings.network_block_all:
+        _kv("Network:", "block all requested")
+    if settings.network_allow_list:
+        _kv("Allow list:", "configured")
+    _kv("Volumes:", len(settings.volume_mounts))
+    _kv("Sync CWD:", "enabled (fresh directory under /workspace)" if settings.sync_cwd else "disabled")
 
 
 def _render_terminal(ctx):
     _section("Terminal Backend")
     terminal_cfg = ctx.config.get("terminal", {}) if isinstance(ctx.config.get("terminal"), dict) else {}
-    terminal_env = os.getenv("TERMINAL_ENV", "") or terminal_cfg.get("backend", "local")
+    resolved = configured_terminal_env(terminal_cfg)
+    terminal_env = resolved.backend or "local"
     _kv("Backend:", terminal_env)
     if terminal_env in _TERMINAL_ENV_ROWS:
         for label, var, default, empty_is_unset in _TERMINAL_ENV_ROWS[terminal_env]:
             value = (os.getenv(var, "") or default) if empty_is_unset else os.getenv(var, default)
             print(f"  {label:<13} {value}")
     elif terminal_env == "daytona":
-        raw_terminal_cfg = _raw_terminal_config()
-        # --- Create mode & image/snapshot ---
-        create_mode = os.getenv("TERMINAL_DAYTONA_CREATE_MODE") or terminal_cfg.get("daytona_create_mode", "image")
-        if create_mode == "snapshot":
-            snapshot = os.getenv("TERMINAL_DAYTONA_SNAPSHOT") or terminal_cfg.get("daytona_snapshot", "")
-            print(f"  Mode:         snapshot")
-            print(f"  Snapshot:     {snapshot or '(not set)'}")
-            # Image is fallback in snapshot mode; show only if explicitly configured.
-            daytona_image = os.getenv("TERMINAL_DAYTONA_IMAGE")
-            if daytona_image is None and "daytona_image" in raw_terminal_cfg:
-                daytona_image = raw_terminal_cfg.get("daytona_image", "")
-            if daytona_image:
-                print(f"  Fallback image: {daytona_image}")
-        else:
-            daytona_image = (
-                os.getenv("TERMINAL_DAYTONA_IMAGE")
-                or terminal_cfg.get("daytona_image")
-                or DEFAULT_SANDBOX_IMAGE
-            )
-            print(f"  Mode:         image")
-            print(f"  Image:        {daytona_image}")
-
-        # --- Language ---
-        language = os.getenv("TERMINAL_DAYTONA_LANGUAGE") or terminal_cfg.get("daytona_language", "")
-        if language:
-            print(f"  Language:     {language}")
-
-        # --- Profile-scoped naming ---
-        name_prefix = os.getenv("TERMINAL_DAYTONA_NAME_PREFIX") or terminal_cfg.get("daytona_name_prefix", "hermes")
-        name_scope = os.getenv("TERMINAL_DAYTONA_NAME_SCOPE") or terminal_cfg.get("daytona_name_scope", "task")
-        print(f"  Name prefix:  {name_prefix}")
-        print(f"  Name scope:   {name_scope}")
-
-        # --- Lifecycle ---
-        auto_stop = os.getenv("TERMINAL_DAYTONA_AUTO_STOP_INTERVAL") or terminal_cfg.get("daytona_auto_stop_interval", 0)
-        auto_archive = os.getenv("TERMINAL_DAYTONA_AUTO_ARCHIVE_INTERVAL") or terminal_cfg.get("daytona_auto_archive_interval", 0)
-        auto_delete = os.getenv("TERMINAL_DAYTONA_AUTO_DELETE_INTERVAL") or terminal_cfg.get("daytona_auto_delete_interval", 0)
-        ephemeral = os.getenv("TERMINAL_DAYTONA_EPHEMERAL") or terminal_cfg.get("daytona_ephemeral", False)
-        ephemeral_str = str(ephemeral).lower() if isinstance(ephemeral, bool) else str(ephemeral)
-        print(f"  Ephemeral:    {ephemeral_str}")
-        if auto_stop not in (0, "0", ""):
-            print(f"  Auto-stop:    {auto_stop} min")
-        if auto_archive not in (0, "0", ""):
-            print(f"  Auto-archive: {auto_archive} min")
-        if auto_delete not in (0, "0", ""):
-            print(f"  Auto-delete:  {auto_delete} min")
-
-        # --- Network ---
-        block_all = str(os.getenv("TERMINAL_DAYTONA_NETWORK_BLOCK_ALL", "")).lower() or str(terminal_cfg.get("daytona_network_block_all", False)).lower()
-        if block_all in ("true", "1", "yes"):
-            print(f"  Network:      block requested (Daytona-enforced)")
-            allow_list = os.getenv("TERMINAL_DAYTONA_NETWORK_ALLOW_LIST") or terminal_cfg.get("daytona_network_allow_list", "")
-            if allow_list:
-                print(f"  Allow list:   {allow_list}")
-        else:
-            print(f"  Network:     open")
-
-        # --- SDK & Auth ---
-        sdk_ok = importlib.util.find_spec("daytona") is not None
-        sdk_label = "installed" if sdk_ok else "missing (run hermes setup terminal and select Daytona, then restart Hermes)"
-        print(f"  SDK:          {check_mark(sdk_ok)} {sdk_label}")
-        api_key_set = bool(os.getenv("DAYTONA_API_KEY"))
-        print(f"  API key:      {check_mark(api_key_set)} {('configured' if api_key_set else 'not set')}")
-
-        # --- CWD sync ---
-        sync_cwd = os.getenv("TERMINAL_DAYTONA_SYNC_CWD") or terminal_cfg.get("daytona_sync_cwd", False)
-        sync_cwd_bool = str(sync_cwd).lower() in ("true", "1", "yes") if isinstance(sync_cwd, str) else bool(sync_cwd)
-        if sync_cwd_bool:
-            print(f"  Sync CWD:    enabled (host project dir → /workspace)")
-
+        _render_daytona(resolved.values)
     elif terminal_env == "vercel_sandbox":
         persist = os.getenv("TERMINAL_CONTAINER_PERSISTENT")
         persist_enabled = (bool(terminal_cfg.get("container_persistent", True)) if persist is None
@@ -300,14 +264,16 @@ def _render_gateway(ctx):
         from hermes_cli.gateway import (
             get_gateway_runtime_snapshot, _format_gateway_pids, named_profile_served_by_running_multiplexer)
         from hermes_cli.gateway_multiplex_served import multiplexer_served_secondaries
+        from hermes_cli.gateway_status_notes import gateway_manager_label
         snapshot = get_gateway_runtime_snapshot()
         # A satellite profile has no gateway.pid of its own; the default multiplexer is its live process.
         if not snapshot.running and named_profile_served_by_running_multiplexer():
             _kv_flag("Status:", True, "running (via the default-profile multiplexer)", "stopped")
             _kv("Manage with:", "hermes gateway status   # from the default profile")
+            _render_web_row(ctx)
             return
         _kv_flag("Status:", snapshot.running, "running", "stopped")
-        _kv("Manager:", snapshot.manager)
+        _kv("Manager:", gateway_manager_label(snapshot))
         if snapshot.gateway_pids:
             _kv("PID(s):", _format_gateway_pids(snapshot.gateway_pids))
         if snapshot.running and (served := multiplexer_served_secondaries()):
@@ -320,11 +286,20 @@ def _render_gateway(ctx):
             _kv("Service:", "installed but not managing the current running gateway")
         elif snapshot.service_installed and not snapshot.service_running:
             _kv("Service:", "installed but stopped")
+        _render_web_row(ctx)
     except Exception:
         platform = "linux" if sys.platform.startswith("linux") else sys.platform
         status_text, manager = _GATEWAY_FALLBACK.get(platform, ("N/A", "(not supported on this platform)"))
         _kv("Status:", color(status_text, Colors.DIM))
         _kv("Manager:", manager)
+
+
+def _render_web_row(ctx) -> None:
+    """``Web:`` row on who owns this home's sessions, only where there is something to say (a Webapp, a
+    standalone serve/dashboard, ``dashboard.sessions: legacy``); never on Hermes Cloud. Read-only."""
+    from hermes_cli import serve_cutover
+    if line := serve_cutover.status_line(serve_cutover.collect(thorough=False)):
+        _kv("Web:", line)
 
 
 def _load_json(path: Path, encoding: str = "utf-8"):
@@ -356,18 +331,15 @@ def _render_sessions(ctx):
     # Gateway session count: state.db is the source of truth; fall back to sessions.json for
     # pre-migration installs.
     try:
-        from hermes_state import SessionDB
-        db = SessionDB(db_path=get_hermes_home() / "state.db", read_only=True)
-        try:
-            gateway_rows = db.list_gateway_sessions(active_only=True) or []
-        finally:
-            db.close()
+        from persistence_assembly import open_persistence_reader
+        with open_persistence_reader(get_hermes_home()) as store:
+            gateway_rows = store.sessions.list_gateway_sessions(active_only=True)
     except Exception:
         gateway_rows = []
 
     if gateway_rows:
         _kv("Active:", f"{len(gateway_rows)} session(s)")
-        freshest = max((float(r.get("last_active") or 0) for r in gateway_rows), default=0.0)
+        freshest = max((float(r.last_active or 0) for r in gateway_rows), default=0.0)
         if freshest > 0:
             from hermes_cli.timefmt import relative_time
             print(f"  Last activity:{relative_time(freshest):>13}")
@@ -485,6 +457,7 @@ def _render_summary(ctx):
         _kv_flag("Gateway:", running, text, text)
     except Exception:
         _kv("Gateway:", "unknown")
+    _render_web_row(ctx)
     _summary_row("Platforms:", _connected_platform_labels, "none configured")
     _kv("Jobs:", _cron_summary())
     _banner(("  Run 'hermes status --full' for every section",), Colors.DIM)

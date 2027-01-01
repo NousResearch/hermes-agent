@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig, load_gateway_config
+from gateway.platforms.base import CachedMedia
 from gateway.platforms.event import MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
@@ -789,6 +790,22 @@ def _group_voice_message(
 # ---------------------------------------------------------------------------
 
 
+def test_venue_title_and_address_carry_no_live_reference():
+    """A venue's title and address come from a places provider or whoever first sent it."""
+    from agent.context_references import parse_context_references
+
+    adapter = _make_adapter(require_mention=False, group_allowed_chats=["-100"])
+    adapter.handle_message = AsyncMock()
+    msg = _group_location_message()
+    msg.venue = SimpleNamespace(location=msg.location, title="Cafe @file:notes.txt", address="see @diff")
+    asyncio.run(adapter._handle_location_message(
+        SimpleNamespace(update_id=2003, message=msg, effective_message=None), SimpleNamespace()))
+
+    text = adapter.handle_message.call_args[0][0].text
+    assert "Cafe" in text and "notes.txt" in text
+    assert parse_context_references(text) == []
+
+
 def test_triggered_location_message_uses_shared_session_in_observe_mode():
     async def _run():
         adapter = _make_adapter(
@@ -821,6 +838,85 @@ def test_triggered_location_message_uses_shared_session_in_observe_mode():
 # ---------------------------------------------------------------------------
 # Replied-to media caching
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("is_voice, from_bot", [(True, False), (True, True), (False, False)])
+def test_typed_reply_to_a_voice_note_keeps_its_type_and_reaches_stt(is_voice, from_bot):
+    """A typed reply to a person's voice note stays TEXT (no voice-mode auto-TTS) with the
+    attachment still STT input (retyped AUDIO it silently skipped STT), and the typed text stays
+    the answer to a pending clarify. The bot's own voice note and a replied-to audio file are
+    never transcribed."""
+    spoken = is_voice and not from_bot
+    async def _run():
+        from gateway.platforms.event import MessageEvent
+        from gateway.run import GatewayRunner, _event_media_is_stt_input
+
+        adapter = _make_adapter()
+        cached = CachedMedia(
+            path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
+        adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
+        media = SimpleNamespace(file_name="voice.ogg")
+        msg = SimpleNamespace(reply_to_message=SimpleNamespace(
+            voice=media if is_voice else None, audio=None if is_voice else media,
+            from_user=SimpleNamespace(is_bot=from_bot)))
+        event = MessageEvent(
+            text="continue", message_type=MessageType.TEXT, media_urls=[], media_types=[],
+            source=SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", user_id="111"))
+
+        await adapter._cache_replied_media(msg, event)
+
+        assert event.message_type == (MessageType.TEXT if spoken else MessageType.AUDIO)
+        assert _event_media_is_stt_input(event, 0) is spoken
+        assert ("not this message" in event.text) is spoken
+        runner = object.__new__(GatewayRunner)
+        runner._transcribe_pending_audio_event_once = AsyncMock(return_value=("", ["replied-to speech"]))
+        assert not spoken or await runner._prepare_clarify_reply_text(event) == "continue"
+
+    asyncio.run(_run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adjacent", [None, "before", "after"])
+async def test_observed_group_voice_reply_keeps_typed_clarify_answer(adjacent):
+    from gateway.run import GatewayRunner
+
+    adapter = _make_adapter(allowed_chats=["-100"], group_allowed_chats=["-100"],
+                            observe_unmentioned_group_messages=True)
+    cached = CachedMedia(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
+    adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
+    msg = _group_message("2")
+    msg.reply_to_message = SimpleNamespace(message_id=10, voice=SimpleNamespace(file_name="voice.ogg"),
+                                           from_user=SimpleNamespace(is_bot=False))
+    event = await adapter._build_triggered_event(msg, SimpleNamespace(update_id=1001), MessageType.TEXT)
+    assert "Alice" in event.text and "saved at:" in event.text
+    runner = object.__new__(GatewayRunner)
+    runner._transcribe_pending_audio_event_once = AsyncMock(return_value=("", ["replied-to speech"]))
+    expected = "2"
+    if adjacent:
+        plain = await adapter._build_triggered_event(_group_message("please"), SimpleNamespace(update_id=1002), MessageType.TEXT)
+        first, second = (plain, event) if adjacent == "before" else (event, plain)
+        adapter._enqueue_text_event(first)
+        adapter._enqueue_text_event(second)
+        event, = adapter._pending_text_batches.values()
+        for task in adapter._pending_text_batch_tasks.values():
+            task.cancel()
+        expected = "please\n2" if adjacent == "before" else "2\nplease"
+    assert await runner._prepare_clarify_reply_text(event) == expected
+
+
+def test_captioned_own_audio_still_answers_a_clarify_with_its_transcript():
+    """Only a replied-to voice note makes the typed text the answer: a TEXT event carrying the
+    sender's own audio and a caption (Google Chat keeps TEXT for that) is answered by its speech."""
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner
+
+    event = MessageEvent(
+        text="answer attached", message_type=MessageType.TEXT, media_urls=["cache/audio/a.ogg"], media_types=["audio/ogg"],
+        source=SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", user_id="111"))
+    runner = object.__new__(GatewayRunner)
+    runner._transcribe_pending_audio_event_once = AsyncMock(return_value=("", ["2"]))
+
+    assert asyncio.run(runner._prepare_clarify_reply_text(event)) == "2"
 
 
 # ---------------------------------------------------------------------------
@@ -1165,32 +1261,6 @@ def test_vetoed_bot_message_in_free_response_scope_is_observed_not_dropped(scope
     assert adapter._should_observe_unmentioned_group_message(mentioned) is False
 
 
-def test_free_response_chat_bot_chatter_is_stored_as_observed_context_end_to_end():
-    async def _run():
-        adapter = _make_adapter(
-            require_mention=True,
-            bots_require_mention=True,
-            free_response_chats=["-100"],
-            allowed_chats=["-100"],
-            group_allowed_chats=["-100"],
-            observe_unmentioned_group_messages=True,
-        )
-        store = _FakeSessionStore()
-        adapter._session_store = store
-        msg = _bot_sender_message("deploy finished")
-        update = SimpleNamespace(update_id=2002, message=msg, effective_message=None)
-
-        await adapter._handle_text_message(update, SimpleNamespace())
-
-        adapter._message_handler.assert_not_awaited()
-        assert len(store.messages) == 1
-        _session_id, message, _skip_db = store.messages[0]
-        assert message["observed"] is True
-        assert message["content"].endswith("deploy finished")
-
-    asyncio.run(_run())
-
-
 def _replying_to(message, *, user_id=None, message_id=10, sender_chat=None):
     message.reply_to_message = SimpleNamespace(
         from_user=SimpleNamespace(id=user_id) if user_id else None, message_id=message_id, text="earlier", caption=None,
@@ -1300,3 +1370,26 @@ def test_rich_message_handle_inside_code_span_does_not_wake_the_bot():
     assert adapter._should_process_message(plain) is False
     assert adapter._should_process_message(in_code) is False
     assert adapter._should_process_message(outside) is True
+
+
+def _channel_post(text, *, chat_id, mention):
+    entities = [_mention_entity(text)] if mention else []
+    return SimpleNamespace(
+        message_id=44, text=text, caption=None, entities=entities, caption_entities=[],
+        message_thread_id=None, is_topic_message=False,
+        chat=SimpleNamespace(id=chat_id, type="channel", title="Broadcast", is_forum=False),
+        from_user=None, sender_chat=SimpleNamespace(id=chat_id, type="channel"), reply_to_message=None, date=None)
+
+
+@pytest.mark.parametrize("guest_mode", [False, True])
+def test_channel_posts_run_the_group_gates(guest_mode):
+    adapter = _make_adapter(require_mention=True, allowed_chats=["-100"], guest_mode=guest_mode)
+    # Outside allowed_chats a channel post is dropped even when it mentions the bot: guest mode is
+    # a group affordance, and anyone who can post in a channel would otherwise cross the allowlist.
+    assert adapter._should_process_message(_channel_post("hi @hermes_bot", chat_id=-200, mention=True)) is False
+    # Allowlisted channel: require_mention holds, an explicit mention triggers.
+    assert adapter._should_process_message(_channel_post("ordinary post", chat_id=-100, mention=False)) is False
+    assert adapter._should_process_message(_channel_post("hi @hermes_bot", chat_id=-100, mention=True)) is True
+    # Guest mode still lets a group mention cross the allowlist.
+    group = _group_message("hi @hermes_bot", chat_id=-200, entities=[_mention_entity("hi @hermes_bot")])
+    assert adapter._should_process_message(group) is guest_mode

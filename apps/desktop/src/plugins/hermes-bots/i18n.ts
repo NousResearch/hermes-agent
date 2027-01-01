@@ -32,6 +32,7 @@
 import { type PluginLocaleBundles, type PluginTranslate, usePluginI18n } from '@hermes/plugin-sdk'
 import { useMemo } from 'react'
 
+import { BOTS_RU } from './bots-ru'
 import { CANONICAL_GROUP_LOCALES } from './canonical-group-locales'
 import { CROSS_GATEWAY_GROUP_LOCALES } from './cross-gateway-locales'
 import { GROUP_CHAT_LOCALES } from './group-chat-locales'
@@ -39,7 +40,6 @@ import { GROUP_SURFACE_AR } from './group-surface-ar'
 import { GROUP_SURFACE_DE } from './group-surface-de'
 import { GROUP_SURFACE_ES } from './group-surface-es'
 import { GROUP_SURFACE_FR } from './group-surface-fr'
-import { GROUP_SURFACE_RU } from './group-surface-ru'
 import { bind, type Bound } from './i18n-bind'
 import { type BotsMessages } from './i18n-messages'
 import { ROSTER_CHROME } from './roster-chrome-locales'
@@ -72,6 +72,7 @@ const en: BotsMessages = {
     nameHint: 'Its @handle is made from this, e.g. inbox-triage.',
     title: 'Title',
     titleHint: 'Optional. Shown in chats instead of the name.',
+    titlePlaceholder: 'Inbox Triage',
     description: 'Description',
     createOn: 'Create on',
     general: 'General',
@@ -193,6 +194,9 @@ const en: BotsMessages = {
   },
   bot: {
     newTitle: 'New bot',
+    openInNewTab: 'Open in new tab',
+    openRecentSession: 'Open recent session',
+    activityNotifications: 'Activity notifications',
     editTitle: 'Edit profile',
     editMenu: 'Edit…',
     helpPromptPlaceholder: 'What should this bot help with?',
@@ -223,6 +227,12 @@ const en: BotsMessages = {
     duplicate: 'Duplicate',
     duplicateFailed: 'Duplicate failed',
     deleteTitle: 'Delete bot and profile?',
+    deleteBusy: 'Deleting…',
+    deleteDescPrefix: 'This will permanently delete the bot ',
+    deleteDescMid: ' and its associated Hermes profile at ',
+    deleteDescSuffix: '. This cannot be undone.',
+    deleteDone: 'Deleted',
+    profileDeleted: name => `Deleted profile ${name}`,
     removeFromAllGroups: 'Remove from all groups',
     createFirstHint: 'Open the Bots pane and hit “New bot”.',
     createFailed: 'Could not create the profile yet',
@@ -262,6 +272,8 @@ const en: BotsMessages = {
     matchTheName: 'Match the name',
     pickPet: 'Pick a pet as this bot’s profile picture.',
     petLoadFailed: 'Could not load that pet — try another.',
+    noPetsInGallery: 'No pets in the petdex gallery. Run `hermes pets` to explore.',
+    noPetsMatch: 'No pets match.',
     imageTooLarge: 'Image too large (max 15MB).',
     generationFailed: 'Avatar generation failed',
     savedLocally: 'Saved look locally; remote persistence failed',
@@ -507,6 +519,7 @@ const ja: BotsMessages = {
     nameHint: '@ハンドルはこの名前から作られます（例: inbox-triage）。',
     title: '表示名',
     titleHint: '任意。チャットでは名前の代わりにこれが表示されます。',
+    titlePlaceholder: '受信トレイのトリアージ',
     description: '説明',
     createOn: '作成先',
     general: '一般',
@@ -628,6 +641,9 @@ const ja: BotsMessages = {
   },
   bot: {
     newTitle: '新しいボット',
+    openInNewTab: '新しいタブで開く',
+    openRecentSession: '最近のセッションを開く',
+    activityNotifications: 'アクティビティ通知',
     editTitle: 'プロファイルを編集',
     editMenu: '編集…',
     helpPromptPlaceholder: 'このボットは何を手伝いますか？',
@@ -658,6 +674,12 @@ const ja: BotsMessages = {
     duplicate: '複製',
     duplicateFailed: '複製に失敗しました',
     deleteTitle: 'ボットとプロファイルを削除しますか？',
+    deleteBusy: '削除中…',
+    deleteDescPrefix: 'ボット ',
+    deleteDescMid: ' とそれに関連する Hermes プロファイル ',
+    deleteDescSuffix: ' を完全に削除します。この操作は取り消せません。',
+    deleteDone: '削除しました',
+    profileDeleted: name => `プロファイル「${name}」を削除しました`,
     removeFromAllGroups: 'すべてのグループから外す',
     createFirstHint: 'ボットパネルを開いて「新しいボット」を押してください。',
     createFailed: 'プロファイルをまだ作成できませんでした',
@@ -697,6 +719,8 @@ const ja: BotsMessages = {
     matchTheName: '名前に合わせる',
     pickPet: 'このボットのプロフィール画像としてペットを選びます。',
     petLoadFailed: 'そのペットを読み込めませんでした。別のペットを試してください。',
+    noPetsInGallery: 'petdex ギャラリーにペットがいません。`hermes pets` を実行して確認してください。',
+    noPetsMatch: '一致するペットがいません。',
     imageTooLarge: '画像が大きすぎます（最大 15MB）。',
     generationFailed: 'アバターの生成に失敗しました',
     savedLocally: '見た目はローカルに保存されましたが、リモートへの保存に失敗しました',
@@ -943,6 +967,7 @@ const zh: BotsMessages = {
     nameHint: '@标识由此生成，例如 inbox-triage。',
     title: '显示名称',
     titleHint: '可选。在聊天中代替名称显示。',
+    titlePlaceholder: '收件箱分类',
     description: '描述',
     createOn: '创建位置',
     general: '常规',
@@ -1056,6 +1081,9 @@ const zh: BotsMessages = {
   },
   bot: {
     newTitle: '新建机器人',
+    openInNewTab: '在新标签页中打开',
+    openRecentSession: '打开最近会话',
+    activityNotifications: '活动通知',
     editTitle: '编辑配置档案',
     editMenu: '编辑…',
     helpPromptPlaceholder: '这个机器人应该帮你做什么？',
@@ -1086,6 +1114,12 @@ const zh: BotsMessages = {
     duplicate: '复制',
     duplicateFailed: '复制失败',
     deleteTitle: '删除机器人和配置档案？',
+    deleteBusy: '删除中…',
+    deleteDescPrefix: '将永久删除机器人 ',
+    deleteDescMid: ' 及其关联的 Hermes 配置档案 ',
+    deleteDescSuffix: '。此操作无法撤销。',
+    deleteDone: '已删除',
+    profileDeleted: name => `配置档案 ${name} 已删除`,
     removeFromAllGroups: '从所有群组中移除',
     createFirstHint: '打开机器人面板，点击“新建机器人”。',
     createFailed: '暂时无法创建配置档案',
@@ -1125,6 +1159,8 @@ const zh: BotsMessages = {
     matchTheName: '匹配名称',
     pickPet: '选择一只宠物作为此机器人的头像。',
     petLoadFailed: '无法加载该宠物 — 请换一只试试。',
+    noPetsInGallery: 'petdex 图库中没有宠物。运行 `hermes pets` 进行探索。',
+    noPetsMatch: '没有匹配的宠物。',
     imageTooLarge: '图片过大（最大 15MB）。',
     generationFailed: '头像生成失败',
     savedLocally: '外观已保存在本地；远程持久化失败',
@@ -1364,6 +1400,7 @@ const zhHant: BotsMessages = {
     nameHint: '@代號由此產生，例如 inbox-triage。',
     title: '顯示名稱',
     titleHint: '選填。在聊天中取代名稱顯示。',
+    titlePlaceholder: '收件箱分類',
     description: '描述',
     createOn: '建立位置',
     general: '一般',
@@ -1477,6 +1514,9 @@ const zhHant: BotsMessages = {
   },
   bot: {
     newTitle: '新增機器人',
+    openInNewTab: '在新分頁中開啟',
+    openRecentSession: '開啟最近工作階段',
+    activityNotifications: '活動通知',
     editTitle: '編輯設定檔',
     editMenu: '編輯…',
     helpPromptPlaceholder: '這個機器人應該幫你做什麼？',
@@ -1507,6 +1547,12 @@ const zhHant: BotsMessages = {
     duplicate: '複製',
     duplicateFailed: '複製失敗',
     deleteTitle: '刪除機器人和設定檔？',
+    deleteBusy: '刪除中…',
+    deleteDescPrefix: '將永久刪除機器人 ',
+    deleteDescMid: ' 及其關聯的 Hermes 設定檔 ',
+    deleteDescSuffix: '。此操作無法復原。',
+    deleteDone: '已刪除',
+    profileDeleted: name => `設定檔 ${name} 已刪除`,
     removeFromAllGroups: '從所有群組中移除',
     createFirstHint: '開啟機器人面板，點「新增機器人」。',
     createFailed: '暫時無法建立設定檔',
@@ -1546,6 +1592,8 @@ const zhHant: BotsMessages = {
     matchTheName: '符合名稱',
     pickPet: '選擇一隻寵物作為此機器人的頭像。',
     petLoadFailed: '無法載入該寵物 — 請換一隻試試。',
+    noPetsInGallery: 'petdex 圖庫中沒有寵物。執行 `hermes pets` 進行探索。',
+    noPetsMatch: '沒有匹配的寵物。',
     imageTooLarge: '圖片過大（最大 15MB）。',
     generationFailed: '頭像產生失敗',
     savedLocally: '外觀已儲存在本機；遠端持久化失敗',
@@ -1767,7 +1815,7 @@ export const BOTS_LOCALES: PluginLocaleBundles = {
   zh,
   'zh-hant': zhHant,
   ar: { canonical: CANONICAL_GROUP_LOCALES.ar, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ar, ...GROUP_SURFACE_AR },
-  ru: { canonical: CANONICAL_GROUP_LOCALES.ru, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ru, ...GROUP_SURFACE_RU },
+  ru: BOTS_RU,
   fr: { canonical: CANONICAL_GROUP_LOCALES.fr, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.fr, ...GROUP_SURFACE_FR },
   de: { canonical: CANONICAL_GROUP_LOCALES.de, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.de, ...GROUP_SURFACE_DE },
   es: { canonical: CANONICAL_GROUP_LOCALES.es, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.es, ...GROUP_SURFACE_ES }

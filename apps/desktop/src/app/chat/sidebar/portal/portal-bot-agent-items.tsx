@@ -171,11 +171,11 @@ export function PortalBotAgentItems({ agent, kit }: { agent: SimplifiedAgent; ki
       <kit.Separator />
       <kit.Item onSelect={() => void openRosterBot(bot, { intent: 'tab', label: agent.label })}>
         <Codicon aria-hidden name="go-to-file" size="1rem" />
-        <span>Open in new tab</span>
+        <span>{b.bot.openInNewTab}</span>
       </kit.Item>
       <kit.Item disabled={!hasRecent} onSelect={() => void openBotRecentSession(bot)}>
         <Codicon aria-hidden name="history" size="1rem" />
-        <span>Open recent session</span>
+        <span>{b.bot.openRecentSession}</span>
       </kit.Item>
       <kit.Item onSelect={togglePin}>
         <Codicon aria-hidden name="pin" size="1rem" />
@@ -224,7 +224,7 @@ export function PortalBotAgentItems({ agent, kit }: { agent: SimplifiedAgent; ki
         className="portal-agent-menu-setting"
         onSelect={() => setActivityToasts(!activityToasts)}
       >
-        Activity notifications
+        {b.bot.activityNotifications}
       </kit.CheckboxItem>
     </>
   )

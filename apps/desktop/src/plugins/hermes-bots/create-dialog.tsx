@@ -1178,7 +1178,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
           {labeled(
             b.editor.title,
             <>
-              <Input onChange={event => setTitle(event.target.value)} placeholder="Inbox Triage" value={title} />
+              <Input onChange={event => setTitle(event.target.value)} placeholder={b.editor.titlePlaceholder} value={title} />
               <FieldHint>{b.editor.titleHint}</FieldHint>
             </>
           )}

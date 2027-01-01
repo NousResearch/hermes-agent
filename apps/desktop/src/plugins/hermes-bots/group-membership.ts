@@ -349,7 +349,7 @@ export function groupChatMemberBots(
   // A group name in an agent's metadata alone does not seat it next to stored members: another machine's
   // agent can be in a group chat of the same name. With such a group chat here, the name seats nobody.
   const local = (namesakes(group, rooms).length ? [] : roster || [])
-    .filter(bot => botGroups(botRosterMeta(bot, metaByName)).includes(sharedGroupName(group, room)))
+    .filter(bot => botGroups(botRosterMeta(bot, metaByName)).includes(sharedGroupName(group, room)) && !room?.unseated?.includes(botRosterKey(bot)))
     .map(bot => provenRow(bot, seats.get(botRosterKey(bot)), room))
     .filter(bot => !bot.unproven || bot.unproven.seat || !stored.length)
 

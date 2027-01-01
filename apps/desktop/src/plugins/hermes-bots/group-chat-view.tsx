@@ -80,6 +80,7 @@ import {
   $groupChatWorkspace,
   $groupClarify,
   $groupNeedsYou,
+  groupChatEdited,
   groupChatRoomKey,
   groupThreadOf,
   persistGroupChatRooms,
@@ -366,7 +367,7 @@ export async function renameGroupChat(oldName: string, newName: string, members:
   }
 
   // Persist the re-keyed map (updateGroupChat writes the whole durable map).
-  updateGroupChat(next, (r: GroupChatRoom) => r, {
+  updateGroupChat(next, (r: GroupChatRoom) => ({ ...r, syncRevision: groupChatEdited(r) }), {
     sync: false
   })
   // A rename is one revisioned state transition: the new identity is updated

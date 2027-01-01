@@ -41,7 +41,7 @@ import {
   saveBotMeta,
   setLocalBotMeta
 } from './data'
-import { $groupChats, GROUP_CHAT_MAX_MEMBERS, updateGroupChat } from './group-chat'
+import { $groupChats, GROUP_CHAT_MAX_MEMBERS, groupChatEdited, updateGroupChat } from './group-chat'
 import type { GroupChatRoom } from './group-chat'
 import { stickyGroupEngine } from './group-engine'
 import {
@@ -127,7 +127,10 @@ async function commitGroupChatRoster(group: string, previous: RosterRow[], chang
     sessions: without(room.sessions, groupSessionMemberKey),
     sessionOwners: without(room.sessionOwners, groupSessionMemberKey),
     watermarks: without(room.watermarks, watermarkMember),
-    syncRevision: Math.max(0, Number(room.syncRevision || 0)) + 1
+    // The machine of one that was not certain is not written to, so its own list may still name this group chat.
+    unseated: [...new Set([...(room.unseated || []), ...removed.filter(bot => bot.unproven).map(botRosterKey)])]
+      .filter(key => !changes.some(({ bot, enabled }) => enabled && botRosterKey(bot) === key)),
+    syncRevision: groupChatEdited(room)
   }))
 }
 

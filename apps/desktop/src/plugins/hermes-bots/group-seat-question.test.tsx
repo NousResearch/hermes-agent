@@ -30,7 +30,7 @@ vi.mock('./group-turns', async importOriginal => ({
 
 const { $botMeta, $lastRoster } = await import('./data')
 const { currentGroupActivity } = await import('./group-activity')
-const { $groupChats, pullGroupChatServerState, scheduleGroupChatServerSync, updateGroupChat } = await import('./group-chat')
+const { $groupChats, pullGroupChatServerState, scheduleGroupChatServerSync, setGroupChatHoldDetection, setGroupChatImage, updateGroupChat } = await import('./group-chat')
 const { groupDrivenByDesktop } = await import('./canonical-group-capabilities')
 const { disbandGroupChat, GroupChatWorkspace, renameGroupChat } = await import('./group-chat-view')
 const { groupChatMemberBots } = await import('./group-membership')
@@ -207,6 +207,7 @@ it('leaves the copy a machine already has alone when a group chat withheld from 
   setUp([HOME, noId(MINE)], [HOME, THEIRS])
   const copy = { 'id:r1': { log: [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'm0', text: 'old numbers' }], members: [{ name: 'support' }], name: 'Budget', revision: 3, roomId: 'r1' } }
   machines.get('work')!.meta = { 'hermes-bots-groups': { rooms: copy, version: 3 } }
+  await pullGroupChatServerState('work')
   await renameGroupChat('Budget', 'Plan', groupChatMemberBots('Budget', $lastRoster.get(), {}))
   await settle()
   const mirror = machines.get('work')!.meta['hermes-bots-groups'] as { deleted?: object; rooms: typeof copy }
@@ -259,7 +260,7 @@ describe('another group chat of the same name on a machine that is not certain',
   it('keeps its place when a certain machine renames ours to its name', async () => {
     setUp([HOME, noId(MINE)], [HOME, THEIRS], { syncRevision: 5 })
     const { Budget } = $groupChats.get()
-    $groupChats.set({ Budget: { ...Budget, log: [said('t1', 'their plan')], roomId: 'r2' }, Plan: { ...Budget, members: [HOME] } })
+    $groupChats.set({ Budget: { ...Budget, log: [said('t1', 'their plan')], roomId: 'r2', syncRevision: 60 }, Plan: { ...Budget, members: [HOME] } })
     const from = (key: string, name: string) => ({ 'hermes-bots-groups': { rooms: { [`id:${key}`]: { log: [], members: [{ connectionId: 'home', name: 'finance' }], name, revision: 60, roomId: key } }, version: 3 } })
     Object.assign(machines.get('home')!, { meta: from('r1', 'Budget'), revision: 70 })
     Object.assign(machines.get('work')!, { meta: from('r2', 'Old name'), revision: 70 })
@@ -312,24 +313,29 @@ describe('a copy that is withheld from a machine that is not certain', () => {
     ['after a flush', async name => { scheduleGroupChatServerSync($groupChats.get(), { changedRooms: [name] }); await settle() }]
   ]
 
-  const edits: [string, string, Partial<GroupChat>][] = [
-    ['a rename', 'Plan', {}],
-    ['a member change', 'Budget', { members: [HOME, noId(MINE), LEGAL_SEAT] }],
-    ['a setting', 'Budget', { holdDetection: false, image: 'data:image/png;base64,BB' }],
-    ['a message', 'Budget', { log: [user('m0', 'old numbers', 1), user('m1', 'new here', 3)] }]
+  const edits: [string, string, () => unknown][] = [
+    ['a rename', 'Plan', () => renameGroupChat('Budget', 'Plan', groupChatMemberBots('Budget', $lastRoster.get(), {}))],
+    ['a member change', 'Budget', () => setGroupChatMembers('Budget', [...groupChatMemberBots('Budget', $lastRoster.get(), {}), LEGAL_SEAT])],
+    ['a picture', 'Budget', () => setGroupChatImage('Budget', 'data:image/png;base64,BB')],
+    ['a setting', 'Budget', () => setGroupChatHoldDetection('Budget', false)],
+    ['a message', 'Budget', () => updateGroupChat('Budget', room => ({ ...room, log: [...room.log, user('m1', 'new here', 3)] }))]
   ]
 
   it.each(edits.flatMap(([edit, ...rest]) => readBack.map(([when, read]) => [edit, when, read, ...rest] as const)))('does not undo %s when it is read back %s', async (_edit, _when, read, name, change) => {
-    setUp([HOME, noId(MINE)], [HOME, THEIRS], { holdDetection: true, image: 'data:image/png;base64,CC', syncRevision: 5, ...change })
-    const local = $groupChats.get().Budget
-    $groupChats.set({ [name]: local })
-    Object.assign(machines.get('work')!, { meta: older(), revision: 40 })
+    setUp([HOME, noId(MINE)], [HOME, THEIRS, LEGAL_SEAT], { syncRevision: 5 })
+    const copy = older()
+    copy['hermes-bots-groups'].rooms['id:r1'].members = [HOME, noId(MINE)] as never
+    Object.assign(machines.get('work')!, { meta: copy, revision: 40 })
+    await pullGroupChatServerState('work')
+    await change()
+    const local = $groupChats.get()[name]
     await read(name)
     const all = $groupChats.get()
     const picture = (room: GroupChat) => [room.members!.map(member => `${member.name}@${member.connectionId}`), room.holdDetection, room.image]
     expect(Object.keys(all)).toEqual([name])
     expect(picture(all[name])).toEqual(picture(local))
-    expect(all[name].log.map(entry => entry.text)).toEqual([...new Set(['old numbers', 'only there', ...local.log.map(entry => entry.text)])])
+    expect(all[name].log.map(entry => entry.text)).toEqual(local.log.map(entry => entry.text))
+    expect(local.log.map(entry => entry.text)).toContain('only there')
     // And that machine still gets nothing of it.
     expect([copyOn('work').includes('new here'), copyOn('work').includes('Plan')]).toEqual([false, false])
   })
@@ -337,6 +343,7 @@ describe('a copy that is withheld from a machine that is not certain', () => {
   it('does not delete the group chat when it is renamed and gets its old name back', async () => {
     setUp([HOME, noId(MINE)], [HOME, THEIRS], { syncRevision: 5 })
     Object.assign(machines.get('work')!, { meta: older(), revision: 40 })
+    await pullGroupChatServerState('work')
 
     for (const [from, to] of [['Budget', 'Plan'], ['Plan', 'Budget']]) {
       await renameGroupChat(from, to, groupChatMemberBots(from, $lastRoster.get(), {}))
@@ -477,6 +484,21 @@ describe('a member the person did not touch', () => {
     }}}}
 
     expect(edits).toBe(28)
+  })
+})
+
+describe('a member removed while its machine is not certain', () => {
+  const HERE = row('support', 'local', 'i-new')
+  const list = () => groupChatMemberBots('Budget', $lastRoster.get(), $botMeta.get())
+
+  it('stays removed although its agent still names the group chat, until it is added again', async () => {
+    setUp([HOME, OFFICE, { ...HERE, installId: 'i-before' }], [HOME, OFFICE, HERE], {}, { 'local::support': named })
+    expect(uncertain()).toEqual(['support'])
+    await setGroupChatMembers('Budget', [HOME, OFFICE])
+    expect([list().map(bot => bot.connectionId), machines.get('local')!.writes ?? 0]).toEqual([['home', 'office'], 0])
+
+    await setGroupChatMembers('Budget', [HOME, OFFICE, HERE])
+    expect([list().map(bot => bot.connectionId).sort(), uncertain()]).toEqual([['home', 'local', 'office'], []])
   })
 })
 

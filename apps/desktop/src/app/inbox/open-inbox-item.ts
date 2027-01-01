@@ -4,7 +4,14 @@ import { useLocation } from 'react-router'
 import { translateNow } from '@/i18n'
 import { $activeConnectionId } from '@/store/connections'
 import { $frontedChat, frontPane, watchOpen } from '@/store/fronted-chat'
-import { findInboxResult, inboxAlertId, inboxResultFromSearch, inboxResultPath, type InboxRow, markInboxItemRead } from '@/store/inbox'
+import {
+  findInboxResult,
+  inboxAlertId,
+  inboxResultFromSearch,
+  inboxResultPath,
+  type InboxRow,
+  markInboxItemRead
+} from '@/store/inbox'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { requestRoute } from '@/store/recovery-requests'

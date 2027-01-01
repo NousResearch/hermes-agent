@@ -44,7 +44,11 @@ it('keeps an agent on its page while the user looks at another tab of the chat',
   expect($previewTabs.get().find(tab => tab.id === docs)?.target.url).toBe('https://docs.test/')
 
   // So does one after an HTML file: tabs never stack up.
-  openAgentPreview({ kind: 'file', label: 'a', path: '/a.html', previewKind: 'html', source: '/a.html', url: 'file:///a.html' }, agent.sessionId, agent.runtimeId)
+  openAgentPreview(
+    { kind: 'file', label: 'a', path: '/a.html', previewKind: 'html', source: '/a.html', url: 'file:///a.html' },
+    agent.sessionId,
+    agent.runtimeId
+  )
   agentOpens('https://work.test/3')
   expect($previewTabs.get().filter(tab => tab.target.kind === 'url')).toHaveLength(2)
 

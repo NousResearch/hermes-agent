@@ -75,8 +75,7 @@ export function useSimplifiedSessionSearch(query: string) {
   // scope, a roster agent's `connectionId`) must not be searched a second time: both answers would
   // be the same chats, and the duplicate rows then shared one stored id across two owner tags
   // (HADESK-608). One canonical owner per (machine, profile).
-  const ambientConnection =
-    useAmbientOwnerConnectionId() ?? owner ?? roster?.primaryConnectionId ?? undefined
+  const ambientConnection = useAmbientOwnerConnectionId() ?? owner ?? roster?.primaryConnectionId ?? undefined
   const scopes = new Map<string, SearchScope>()
 
   const addScope = (connectionId: string | undefined, profile: string) => {
@@ -108,9 +107,7 @@ export function useSimplifiedSessionSearch(query: string) {
 
   const ownerConnection = (owner ?? '').trim() || ambientConnection || ''
   const rosterAgentsForOwner = new Map(
-    (roster?.agents ?? [])
-      .filter(agent => agent.connectionId === ownerConnection)
-      .map(agent => [agent.profile, agent])
+    (roster?.agents ?? []).filter(agent => agent.connectionId === ownerConnection).map(agent => [agent.profile, agent])
   )
 
   if (!ownerConnection || !skippedSources.has(ownerConnection)) {

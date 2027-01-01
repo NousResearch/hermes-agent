@@ -57,7 +57,11 @@ export function installGuestPressReport(host: {
         const touch = event.pointerType === 'touch'
 
         // A finger going down may still be a scroll; its tap is the click.
-        if (event.isTrusted !== true || (event.button ?? 0) > 1 || (type !== 'keydown' && touch !== (type === 'click'))) {
+        if (
+          event.isTrusted !== true ||
+          (event.button ?? 0) > 1 ||
+          (type !== 'keydown' && touch !== (type === 'click'))
+        ) {
           return
         }
 

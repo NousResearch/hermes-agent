@@ -55,13 +55,19 @@ afterEach(() => {
 
 it.each([
   ['403: {"detail":"Path is outside the managed read boundary"}', 'outside'],
-  ["Error invoking remote method 'hermes:api': Error: 403: {\"detail\":\"Path outside managed files root\"}", 'outside'],
+  ['Error invoking remote method \'hermes:api\': Error: 403: {"detail":"Path outside managed files root"}', 'outside'],
   ['403: {"detail":"Access to sensitive files is not allowed"}', 'refused']
 ])('shows only the reason for a file the gateway refuses: %s', async (message, problem) => {
-  stubReview(vi.fn(async () => Promise.reject(new Error(message))), [file('a.ts')])
+  stubReview(
+    vi.fn(async () => Promise.reject(new Error(message))),
+    [file('a.ts')]
+  )
   $currentCwd.set('/repo-refused')
 
-  await openReviewForPath('/repo-refused/a.ts', null, 'main', { baseCwd: '/repo-refused', turnFiles: [turnFile('/repo-refused/a.ts')] })
+  await openReviewForPath('/repo-refused/a.ts', null, 'main', {
+    baseCwd: '/repo-refused',
+    turnFiles: [turnFile('/repo-refused/a.ts')]
+  })
   expect($reviewDiffProblem.get()).toBe(problem)
   expect($reviewDiff.get()).toBe('')
   expect($reviewDiffFromTurn.get()).toBe(false)
@@ -70,7 +76,10 @@ it.each([
 it.each(['500: {"detail":"boom"}', 'Request timed out', 'fetch failed'])(
   'falls back to what the chat changed when the read fails: %s',
   async message => {
-    stubReview(vi.fn(async () => Promise.reject(new Error(message))), [file('a.ts'), file('older.ts')])
+    stubReview(
+      vi.fn(async () => Promise.reject(new Error(message))),
+      [file('a.ts'), file('older.ts')]
+    )
     $currentCwd.set('/repo')
 
     await openReviewForPath('/repo/a.ts', null, 'main', { baseCwd: '/repo', turnFiles: [turnFile('/repo/a.ts')] })
@@ -84,7 +93,10 @@ it.each(['500: {"detail":"boom"}', 'Request timed out', 'fetch failed'])(
 )
 
 it('still shows the recorded change, or no diff, for a read that succeeds empty', async () => {
-  stubReview(vi.fn(async () => ''), [file('a.ts'), file('older.ts')])
+  stubReview(
+    vi.fn(async () => ''),
+    [file('a.ts'), file('older.ts')]
+  )
   $currentCwd.set('/repo')
 
   await openReviewForPath('/repo/a.ts', null, 'main', { baseCwd: '/repo', turnFiles: [turnFile('/repo/a.ts')] })
@@ -136,7 +148,10 @@ it.each([
   ['C:/Repo-dots', 'c:\\repo-dots\\src\\.\\A.ts']
 ])('knows a refused file by every spelling of its path: %s, %s', async (cwd, spelled) => {
   const files = [file('src/a.ts')]
-  stubReview(vi.fn(async () => Promise.reject(new Error('403: {"detail":"Path is outside the managed read boundary"}'))), files)
+  stubReview(
+    vi.fn(async () => Promise.reject(new Error('403: {"detail":"Path is outside the managed read boundary"}'))),
+    files
+  )
   $currentCwd.set(cwd)
 
   await openReviewForPath(`${cwd}/src/a.ts`, null, 'main', { baseCwd: cwd, turnFiles: [turnFile(spelled)] })

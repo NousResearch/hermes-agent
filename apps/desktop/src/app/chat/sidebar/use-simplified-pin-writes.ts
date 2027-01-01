@@ -269,7 +269,10 @@ export function useSimplifiedPinWrites(
         'local',
         installIdOfRef.current
       )
-    const matchingKeys = <T extends { row: SessionInfo }>(map: ReadonlyMap<string, T>, currentKey: string): string[] => {
+    const matchingKeys = <T extends { row: SessionInfo }>(
+      map: ReadonlyMap<string, T>,
+      currentKey: string
+    ): string[] => {
       const matches: string[] = []
 
       for (const [storedKey, entry] of map) {
@@ -314,12 +317,19 @@ export function useSimplifiedPinWrites(
       // newer Pin or Unpin of the chat is the user's latest word: another window's Pin can commit
       // before this older Unpin reaches the server, and a replay would flip it back to `false`. It
       // must not replay over an Archive either — the removal already owns the durable write.
-      await mutateSessionHttp(row.id, 'PATCH', { pinned: value }, pinScopeForRow(row), undefined, undefined, undefined, {
-        shouldRetry: () =>
-          !superseded.current.has(key) &&
-          !edits.superseded() &&
-          !pinRowWasRemoved({ removal, row: capturedRow })
-      })
+      await mutateSessionHttp(
+        row.id,
+        'PATCH',
+        { pinned: value },
+        pinScopeForRow(row),
+        undefined,
+        undefined,
+        undefined,
+        {
+          shouldRetry: () =>
+            !superseded.current.has(key) && !edits.superseded() && !pinRowWasRemoved({ removal, row: capturedRow })
+        }
+      )
       record(value ? 'ia.pin.pinned' : 'ia.pin.unpinned')
     } catch (error) {
       if (isSessionMutationSuperseded(error)) {

@@ -54,7 +54,10 @@ beforeEach(() => {
 
 describe('redesign tabs saved without an owner', () => {
   it('keeps a tab an older version saved on another machine when this machine does not know it', async () => {
-    window.localStorage.setItem(TILES_KEY, JSON.stringify({ 'conn:homelab::studio': [{ storedSessionId: 'studio-chat' }] }))
+    window.localStorage.setItem(
+      TILES_KEY,
+      JSON.stringify({ 'conn:homelab::studio': [{ storedSessionId: 'studio-chat' }] })
+    )
     const app = await launch()
     app.goTo(local, 'default')
     await retireDeadTabs(app)
@@ -119,7 +122,10 @@ describe('redesign tabs saved without an owner', () => {
 it("does not reopen a deleted agent's closed tab", async () => {
   const app = await launch()
   app.goTo(local, 'default')
-  const scope = (profile: string) => ({ ownerRoute: { connectionId: 'local', profile }, workspaceMode: 'sessions' as const })
+  const scope = (profile: string) => ({
+    ownerRoute: { connectionId: 'local', profile },
+    workspaceMode: 'sessions' as const
+  })
   app.tiles.openSessionTile('kept-chat', 'right', undefined, undefined, scope('default'))
   app.tiles.openSessionTile('worker-chat', 'right', undefined, undefined, scope('worker'))
   app.tiles.closeSessionTile('kept-chat')

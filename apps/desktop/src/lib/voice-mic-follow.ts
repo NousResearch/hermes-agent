@@ -111,7 +111,7 @@ export function followVoiceMicrophone({ adopt, audio, quiet, stream }: FollowedM
     watched.getAudioTracks().forEach(track => track.addEventListener('ended', onEnded))
 
   const waitForQuiet = async () => {
-    for (let waited = 0; waited < QUIET_WAIT_MS && !stopped && !captureEnded(current) && quiet?.() === false; ) {
+    for (let waited = 0; waited < QUIET_WAIT_MS && !stopped && !captureEnded(current) && quiet?.() === false;) {
       await new Promise(resolve => setTimeout(resolve, QUIET_POLL_MS))
       waited += QUIET_POLL_MS
     }

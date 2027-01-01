@@ -470,7 +470,11 @@ describe('ConnectionsRegistrySection', () => {
 
   it('a failed SSH test shows its reason in the notice, not folded behind Details', async () => {
     const g = en.settings.gateway
-    test.mockResolvedValueOnce({ error: `Tailscale SSH ${'x'.repeat(250)}`, reachable: false, sshError: 'interactive-auth' })
+    test.mockResolvedValueOnce({
+      error: `Tailscale SSH ${'x'.repeat(250)}`,
+      reachable: false,
+      sshError: 'interactive-auth'
+    })
     render(<ConnectionsRegistrySection />)
 
     const [, remoteTest] = await screen.findAllByRole('button', { name: en.settings.connections.testConnection })
@@ -671,9 +675,7 @@ describe.each([
     $shellChoice.set(redesign)
     $notifications.set([])
     checkHermesUpdate.mockImplementation((force, owner) =>
-      owner?.connectionId === 'homelab'
-        ? Promise.reject(new Error('ECONNREFUSED'))
-        : fleetCheck(force, owner)
+      owner?.connectionId === 'homelab' ? Promise.reject(new Error('ECONNREFUSED')) : fleetCheck(force, owner)
     )
     const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
     Object.assign(window.hermesDesktop.connections!, { updateAll })
@@ -789,7 +791,14 @@ describe.each([
     const updateAll = vi.fn().mockResolvedValue({
       ok: true,
       results: [
-        { connectionId: 'homelab', kind: 'remote', label: 'Homelab', ok: false, reason: 'target-changed', skipped: true }
+        {
+          connectionId: 'homelab',
+          kind: 'remote',
+          label: 'Homelab',
+          ok: false,
+          reason: 'target-changed',
+          skipped: true
+        }
       ]
     })
     Object.assign(window.hermesDesktop.connections!, { updateAll })

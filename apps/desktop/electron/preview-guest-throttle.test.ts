@@ -20,7 +20,10 @@ import { createStreamThrottle } from './stream-throttle'
 describe('applyPreviewGuestUserAgent', () => {
   it('reports the actual Chromium engine instead of custom application product tokens', () => {
     const session = {
-      getUserAgent: vi.fn(() => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Hermes/0.0.0 Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36'),
+      getUserAgent: vi.fn(
+        () =>
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Hermes/0.0.0 Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36'
+      ),
       setUserAgent: vi.fn()
     }
 
@@ -32,10 +35,19 @@ describe('applyPreviewGuestUserAgent', () => {
   })
 
   it.each([
-    ['Hermes', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Hermes/0.0.0 Chrome/152.0.7977.167 Safari/537.36'],
-    ['Electron', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36'],
+    [
+      'Hermes',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Hermes/0.0.0 Chrome/152.0.7977.167 Safari/537.36'
+    ],
+    [
+      'Electron',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36'
+    ],
     // The app token is the app's NAME, not a fixed word: dev, nightly and renamed builds differ.
-    ['renamed-app', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Hermes-Nightly/1.2.3-beta HermesHelper/9 Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36']
+    [
+      'renamed-app',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Hermes-Nightly/1.2.3-beta HermesHelper/9 Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36'
+    ]
   ])('normalizes when only the %s product token remains', (_token, userAgent) => {
     const session = {
       getUserAgent: vi.fn(() => userAgent),
@@ -62,7 +74,10 @@ describe('applyPreviewGuestUserAgent', () => {
   })
 
   it.each([
-    ['an already-normalized descriptor', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Safari/537.36'],
+    [
+      'an already-normalized descriptor',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Safari/537.36'
+    ],
     ['a descriptor without the expected Chromium engine', 'Mozilla/5.0 (compatible; Electron/44.9.3)']
   ])('leaves %s unchanged', (_description, userAgent) => {
     const session = {
@@ -171,13 +186,21 @@ describe('applyPreviewGuestAttachPrefs', () => {
 
   it('normalizes the native Chromium identity while admitting a per-profile preview jar', () => {
     const session = {
-      getUserAgent: vi.fn(() => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Hermes/0.0.0 Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36'),
+      getUserAgent: vi.fn(
+        () =>
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Hermes/0.0.0 Chrome/152.0.7977.167 Electron/44.9.3 Safari/537.36'
+      ),
       setUserAgent: vi.fn(),
       setPermissionRequestHandler: vi.fn(),
       setPermissionCheckHandler: vi.fn()
     }
 
-    applyPreviewGuestAttachPrefs({}, previewPartitionForProfile('work'), '/preload.js', () => session as unknown as Session)
+    applyPreviewGuestAttachPrefs(
+      {},
+      previewPartitionForProfile('work'),
+      '/preload.js',
+      () => session as unknown as Session
+    )
 
     expect(session.setUserAgent).toHaveBeenCalledExactlyOnceWith(
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.167 Safari/537.36'

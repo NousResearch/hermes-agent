@@ -55,7 +55,13 @@ export function ItemHistoryButton({ chat, item, size = 'icon' }: ItemActionProps
 
   return itemHasHistory(item, chat) ? (
     <Tip label={label}>
-      <Button aria-label={label} className="shrink-0" onClick={() => openItemHistory(item, chat)} size={size} variant="ghost">
+      <Button
+        aria-label={label}
+        className="shrink-0"
+        onClick={() => openItemHistory(item, chat)}
+        size={size}
+        variant="ghost"
+      >
         <Clock />
       </Button>
     </Tip>
@@ -70,7 +76,13 @@ export function ItemFileActions({ chat, item }: ItemActionProps) {
     <>
       <ItemHistoryButton chat={chat} item={item} size="icon-xs" />
       <Tip label={label}>
-        <Button aria-label={label} className="shrink-0" onClick={() => void downloadItem(item, chat)} size="icon-xs" variant="ghost">
+        <Button
+          aria-label={label}
+          className="shrink-0"
+          onClick={() => void downloadItem(item, chat)}
+          size="icon-xs"
+          variant="ghost"
+        >
           <Download />
         </Button>
       </Tip>

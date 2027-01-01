@@ -32,9 +32,7 @@ export function activePopoutVisit(
   const visit = $resumeVisit.get()
   const aliases = lineageAliases(routedId, $sessions.get())
   const request = pending && aliases.includes(pending.sessionId) ? pending : visit.request
-  const sameRuntime = Boolean(
-    request && request === visit.request && display && visit.runtimeId === display.runtimeId
-  )
+  const sameRuntime = Boolean(request && request === visit.request && display && visit.runtimeId === display.runtimeId)
   const inLineage = Boolean(
     request && (aliases.includes(request.sessionId) || (request === visit.request && visit.successorId === routedId))
   )

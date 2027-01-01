@@ -257,7 +257,13 @@ function BrowserHistoryControls({
         </>
       )}
       <Glyph
-        icon={stop ? <Codicon name="close" size="0.8125rem" /> : <Codicon name="refresh" size="0.8125rem" spinning={loading} />}
+        icon={
+          stop ? (
+            <Codicon name="close" size="0.8125rem" />
+          ) : (
+            <Codicon name="refresh" size="0.8125rem" spinning={loading} />
+          )
+        }
         label={stop ? copy.stopLoading : copy.reload}
         onSelect={stop ?? onReload}
       />

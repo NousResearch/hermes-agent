@@ -171,9 +171,8 @@ def bound_model_input_without_hygiene(history: list[Any], limit: int) -> list[An
 
     Keeps leading setup rows, the compaction summary/checkpoint the cut would drop (see
     ``_bound_with_handoff``) and the newest tail, total <= ``limit``. Without a summary the tail starts at
-    a ``user`` turn; when no user turn fits inside the window, the newest user turn is kept as an
-    anchor beside the newest rows so the model keeps the referent of the new message. Deterministic
-    and payload-only; returns ``history`` unchanged when nothing needs dropping.
+    a ``user`` turn; when none is inside the window, the newest user row before it opens the payload.
+    Deterministic and payload-only; returns ``history`` unchanged when nothing needs dropping.
     """
     if len(history) <= limit:
         return history
@@ -191,22 +190,15 @@ def bound_model_input_without_hygiene(history: list[Any], limit: int) -> list[An
         tail_start += 1
     if tail_start < len(history):
         return history[:head_end] + history[tail_start:]
-    # No user turn fits in the window (one long tool loop, no summary/checkpoint yet). Returning only
-    # the setup rows would hand the model a blank transcript with no referent for the new message.
-    # Keep the newest user turn as the anchor plus the newest rows that fit after it; the payload
-    # still opens on a user turn (#121880).
-    room = limit - head_end
-    newest_user = max((i for i, row in enumerate(history)
-                       if isinstance(row, dict) and row.get("role") == "user"), default=None)
-    if newest_user is None or room < 2:
-        return history[:head_end] + history[tail_start:]
-    for start in range(max(head_end, len(history) - (room - 1)), len(history)):
-        if isinstance(history[start], dict) and history[start].get("role") == "tool":
-            continue
-        keep = [newest_user] if newest_user < start else []
-        if len(keep) + len(history) - start <= room:
-            return history[:head_end] + [history[i] for i in keep] + history[start:]
-    return history[:head_end] + history[tail_start:]
+    # One long tool loop fills the window. Setup rows alone would blank the chat (#181366), so open on the
+    # newest user row before the window and resume at the first whole tool round that fits beside it.
+    anchor = [row for row in history[head_end:] if row.get("role") == "user"][-1:]
+    if not anchor:
+        return history[:head_end]
+    start = len(history) - (limit - head_end) + 1
+    while start < len(history) and history[start].get("role") == "tool":
+        start += 1
+    return history[:head_end] + anchor + history[start:]
 
 
 class GatewayTurnHygieneMixin:

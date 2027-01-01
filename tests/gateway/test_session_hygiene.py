@@ -1201,12 +1201,8 @@ def test_bound_model_input_without_hygiene_starts_at_user_after_tool_round(limit
 
 @pytest.mark.parametrize("limit", [3, 4])
 def test_bound_model_input_without_hygiene_anchors_on_user_outside_the_window(limit):
-    """When no user turn fits inside the bounded tail, keep the newest user turn as the anchor plus
-    the newest rows that fit — never collapse the conversation to setup rows only.
-
-    Zero conversation rows leaves the model with no referent for the new message (it then guesses
-    from other chats). A user-anchored payload still opens on a user turn, so the tool-call
-    ordering rule from #121880 holds."""
+    """No user turn inside the bounded tail: the newest one before it opens the payload, never setup rows
+    alone (#181366), so the ordering rule of #121880 still holds."""
     from gateway.run_turn_hygiene import bound_model_input_without_hygiene
 
     rows = [
@@ -1224,9 +1220,7 @@ def test_bound_model_input_without_hygiene_anchors_on_user_outside_the_window(li
 
 
 def test_bound_model_input_without_hygiene_keeps_context_across_a_long_tool_loop():
-    """The turn after one long tool loop (no user row in the last ``limit`` rows, no compaction
-    summary) must still reach the model with the newest user request and the final reply — the
-    referent of a short approval — instead of an empty transcript."""
+    """The turn after one long tool loop still carries the request and the final reply it answers (#181366)."""
     from gateway.run_turn_hygiene import bound_model_input_without_hygiene
 
     limit = 12

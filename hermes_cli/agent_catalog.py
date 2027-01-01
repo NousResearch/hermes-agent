@@ -280,7 +280,6 @@ def _reviewed_plugins(
         return []
     if len({p.name for p in plugins}) != len(plugins):
         raise ValueError("Duplicate plugin declaration")
-    # Live removals refresh the cache that the lookup below reads.
     removed = (
         plugin_catalog.resolved_removed_entries()
         if live
@@ -288,31 +287,28 @@ def _reviewed_plugins(
     )
     items = []
     cached = None
+    if live:
+        # The one catalog Setup reads. A saved copy can predate a plugin, so look once more.
+        cached = {p.name: p for p in plugin_catalog.load_catalog_live()}
+        if (
+            any(p.name not in cached for p in plugins)
+            and plugin_catalog.refresh_live_catalog_early()
+        ):
+            removed = plugin_catalog.resolved_removed_entries()
+            cached = {p.name: p for p in plugin_catalog.load_catalog_live()}
     for plugin in plugins:
         # Avoid loading thousands of unrelated entries on every offline card read.
         path = plugin_catalog.get_catalog_dir() / f"{plugin.name}.yaml"
         item = (
             plugin_catalog.entry_from_mapping(_read_yaml(path), path.name)
-            if path.is_file()
+            if not live and path.is_file()
             else None
         )
         if not item or item.name != plugin.name:
             if cached is None:
-                # A live read accepts the copy Setup reads, up to a day old after a failed refresh.
-                entries = (
-                    plugin_catalog.load_catalog_live()
-                    if live
-                    else plugin_catalog.load_catalog_cached()
-                )
-                cached = {p.name: p for p in entries or []}
+                cached = {p.name: p for p in plugin_catalog.load_catalog_cached() or []}
             item = cached.get(plugin.name)
         items.append(item)
-    if live and not all(items):
-        # A fresh copy can predate the plugin. Look once more, and judge every plugin by that copy.
-        plugin_catalog.fetch_live_catalog(force=True)
-        removed = plugin_catalog.resolved_removed_entries()
-        cached = {p.name: p for p in plugin_catalog.load_catalog_live()}
-        items = [item or cached.get(p.name) for p, item in zip(plugins, items)]
     result = []
     for plugin, item in zip(plugins, items):
         if not item and keep_unknown:
@@ -838,7 +834,9 @@ def _verify_distribution(
         raise ValueError("Unreviewed agent configuration outside the catalog")
 
 
-def read_market_package(root: Path, entry: AgentCatalogEntry) -> AgentPackage:
+def read_market_package(
+    root: Path, entry: AgentCatalogEntry, *, live: bool = True
+) -> AgentPackage:
     """Check already-staged, pinned content against the review without executing or installing it.
 
     The caller owns source selection, pin checkout, removal checks and consent. A
@@ -852,7 +850,7 @@ def read_market_package(root: Path, entry: AgentCatalogEntry) -> AgentPackage:
             package = _distribution_package(root)
             _verify_distribution(root, package, entry)
             package = package.model_copy(
-                update={"plugins": _reviewed_plugins(package.plugins, live=True)}
+                update={"plugins": _reviewed_plugins(package.plugins, live=live)}
             )
         else:
             package = _legacy_package(root, entry)

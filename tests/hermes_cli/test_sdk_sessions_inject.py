@@ -35,6 +35,10 @@ def save_route(ctx: CommandContext, args: str):
     saved_key = ctx.session.key
     return saved_key
 
+@plugin.command("forget")
+def forget(ctx: CommandContext, args: str):
+    return json.dumps(ctx.services.sessions.delete(args))
+
 @plugin.command("remind")
 def remind(ctx: CommandContext, args: str):
     assert ctx.session.key == ""
@@ -115,12 +119,59 @@ async def test_unknown_and_foreign_routes_leave_sessions_and_delivery_alone(load
     manager.set_gateway_message_injector(runner, runner._schedule_plugin_message_injection)
 
     assert await asyncio.to_thread(inject, foreign.session_key) is False
-    await asyncio.to_thread(inject, "agent:main:telegram:dm:999")
-    for future in pending:
-        await asyncio.wait_for(asyncio.wrap_future(future), timeout=5)
-
+    assert await asyncio.to_thread(inject, "agent:main:telegram:dm:999") is False
+    assert pending == []
     runner.adapters[Platform.TELEGRAM].handle_message.assert_not_awaited()
     assert {row.session_id for row in runner.session_store.list_sessions()} == {own.session_id, foreign.session_id}
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_chat_is_refused_and_a_restarted_gateway_still_knows_the_others(loaded, monkeypatch):
+    home, manager, inject = loaded
+    first = _gateway(home)
+    kept, gone, pruned = (_chat(first.session_store, chat_id).session_key for chat_id in ("42", "43", "44"))
+    runner = _gateway(home)
+    pending = _track_dispatch(monkeypatch)
+    manager.set_gateway_message_injector(runner, runner._schedule_plugin_message_injection)
+
+    assert await asyncio.to_thread(inject, gone) is True
+    await asyncio.wait_for(asyncio.wrap_future(pending.pop()), timeout=5)
+    store, forget = runner.session_store, plugins.get_plugin_command_handler("forget")
+    gone_id = store.peek_session_id(gone)
+    assert json.loads(await asyncio.to_thread(invoke_plugin_command, forget, gone_id)) == [gone_id]
+    assert store.peek_session_id(gone) == gone_id  # the running gateway still routes to it
+    assert await asyncio.to_thread(inject, gone) is False
+    # A call on the gateway loop itself must not wait for the store: dispatch asks it off the loop.
+    asked_on = []
+    with monkeypatch.context() as patched:
+        deleted = store.is_session_deleted
+        patched.setattr(store, "is_session_deleted", lambda *args: asked_on.append(threading.current_thread()) or deleted(*args))
+        assert runner._schedule_plugin_message_injection(
+            session_key=gone, content="Reminder", plugin_id="reminder", plugin_home=home, known_only=True) is True
+        assert asked_on == []
+        assert await asyncio.gather(*runner._background_tasks) == [False]
+    assert len(asked_on) == 1 and asked_on[0] is not threading.current_thread()
+    assert store.remove_by_session_id(store.peek_session_id(pruned)) == 1
+    assert await asyncio.to_thread(inject, pruned) is False
+    assert pending == []
+    # An ended chat is not a deleted one: its next message reopens or replaces the session.
+    store._persistence_for_key(kept).sessions.end(store.peek_session_id(kept), "agent_close")
+    assert await asyncio.to_thread(inject, kept) is True
+    await asyncio.wait_for(asyncio.wrap_future(pending.pop()), timeout=5)
+    assert runner.adapters[Platform.TELEGRAM].handle_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_ctx_inject_message_still_leaves_an_unknown_key_to_dispatch(tmp_path, monkeypatch):
+    manager = plugins.PluginManager()
+    context = plugins.PluginContext(plugins.PluginManifest(name="reminder"), manager)
+    monkeypatch.setattr(context, "_gateway_injection_allowed", lambda: True)
+    runner = _gateway(tmp_path)
+    pending = _track_dispatch(monkeypatch)
+    manager.set_gateway_message_injector(runner, runner._schedule_plugin_message_injection)
+
+    assert await asyncio.to_thread(context.inject_message, "Reminder", session_key="agent:main:telegram:dm:999") is True
+    assert await asyncio.wait_for(asyncio.wrap_future(pending.pop()), timeout=5) is False
 
 
 def _gateway(home, *, multiplex=False):
@@ -132,6 +183,7 @@ def _gateway(home, *, multiplex=False):
     runner._gateway_loop = asyncio.get_running_loop()
     runner._running = True
     runner._draining = False
+    runner._background_tasks = set()
     runner._is_user_authorized = Mock(return_value=True)
     return runner
 
@@ -167,12 +219,14 @@ def test_missing_permission_refuses_even_with_gateway(loaded):
     gateway.assert_not_called()
 
 
-def test_bad_keys_never_reach_gateway(loaded):
+def test_bad_keys_and_blank_text_never_reach_gateway(loaded):
     _, manager, inject = loaded
     gateway = Mock(return_value=True)
     manager.set_gateway_message_injector(object(), gateway)
     for key, error in (("", "ValueError"), ("   ", "ValueError"), (None, "TypeError"), (3, "TypeError")):
         assert inject(key) == error
+    for text in ("", " \n"):
+        assert inject(_KEY, text) == "ValueError"
     gateway.assert_not_called()
 
 
@@ -227,7 +281,7 @@ def test_desktop_chat_of_the_own_profile_only_and_messaging_beside_it(loaded, mo
         manager.set_gateway_message_injector(object(), gateway)
         assert inject(_KEY) is True
         gateway.assert_called_once_with(
-            session_key=_KEY, plugin_home=manager.home_path, content="Reminder", plugin_id="reminder")
+            session_key=_KEY, plugin_home=manager.home_path, known_only=True, content="Reminder", plugin_id="reminder")
     finally:
         server.clear_tui_message_injector(manager)
 

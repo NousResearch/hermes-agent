@@ -498,6 +498,8 @@ class HostSessions:
             raise TypeError("session_key must be a string")
         if not session_key or not session_key.strip():
             raise ValueError("session_key must not be empty")
+        if not str(text).strip():
+            raise ValueError("text must not be empty")
         from hermes_cli.plugins_injection import inject_plugin_message
 
         return inject_plugin_message(
@@ -601,6 +603,7 @@ class _Sessions:
         self._check()
         with _store_error():
             return _rebuilt(SessionInfo, self._ctx.sessions.record_delivery(text, title, scheduled, platform))
+
     def inject(self, session_key: str, text: str) -> bool:
         self._check()
         return bool(self._ctx.sessions.inject_targeted(session_key, text))

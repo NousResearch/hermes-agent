@@ -68,6 +68,8 @@ def inject_plugin_message(
                                   "plugin_home": manager.home_path}
     elif origin is None:
         target = {"session_key": session_key, "plugin_home": manager.home_path}
+        if owned_only:
+            target["known_only"] = True
     else:
         target = {"origin": dict(origin), "plugin_home": manager.home_path}
     try:

@@ -154,6 +154,16 @@ class SessionLifecycleMixin(SessionStoreHost):
         # the subagent captured the thread, #138210) is stale, so recovery hands the chat back to its owner.
         return row is None or row.end_reason is not None or is_delegate_child_row(row.as_session_row())
 
+    def is_session_deleted(self, session_id: str, session_key: str) -> bool:
+        """True when the owning profile's store answers and no longer has *session_id*'s row, while this
+        process may still route to it (a delete elsewhere retires only the durable route). An ended row
+        is not deleted: the next message reopens or replaces it. Pending row, no DB or a DB error -> False."""
+        with self._lock:
+            if session_id in self._rows_pending:
+                return False
+        answered, row = self._owned_row(session_id, session_key)
+        return answered and row is None
+
     def _is_delegate_child_in_db(self, session_id: str, session_key: Optional[str] = None) -> bool:
         """True when *session_id*'s row exists and is a subagent's row no chat owns (``is_delegate_child_row``).
         No DB, a DB error or a missing row -> False."""

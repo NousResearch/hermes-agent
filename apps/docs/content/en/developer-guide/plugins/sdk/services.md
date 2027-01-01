@@ -1545,13 +1545,14 @@ Queue *text* for an existing chat of this plugin's profile and start a turn ther
 
 Use a key saved from `ctx.session.key`. This works outside a call, for example from a timer, and
 requires `allow_gateway_injection: true` in the plugin's entry. A busy session queues the text.
-Slash commands and approval replies are plain text. A blank key raises `ValueError`; a non-string
-key raises `TypeError`.
+Slash commands and approval replies are plain text. A blank key or text raises `ValueError`; a
+non-string key raises `TypeError`.
 
 `True` means a host accepted the text, not that the turn ran: the gateway rechecks the route and
-user at dispatch and drops the text if the session is gone. `False` means nothing was queued: no
-permission, no live gateway, another profile's session, or a local chat (Desktop, CLI) that isn't
-open any more. It never creates a session or picks another chat.
+user at dispatch. `False` means nothing was queued: no permission, no live gateway, another
+profile's session, a deleted chat, a Desktop or TUI chat that isn't open, or any chat while the
+classic CLI is attached. It never creates a session or picks another chat. On the gateway's own
+event loop a chat deleted a moment ago returns `True` too, and the text is dropped.
 
 ```python
 SessionReader.inject(session_key: str, text: str) -> bool

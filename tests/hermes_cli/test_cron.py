@@ -224,6 +224,36 @@ class TestCronDoctor:
         assert "last run failed" not in out
         assert "unknown error" not in out
 
+    def test_doctor_ignores_stale_delivery_error_after_a_silent_ok_run(self, tmp_cron_dir, capsys):
+        """A watchdog's silent ok ticks supersede an older refused delivery (#168142)."""
+        create_job(prompt="Watchdog", schedule="every 5m")
+        jobs = load_jobs()
+        jobs[0]["last_status"] = "ok"
+        jobs[0]["last_run_silent"] = True
+        jobs[0]["last_delivery_error"] = "telegram timeout"
+        save_jobs(jobs)
+
+        rc = cron_command(Namespace(cron_command="doctor"))
+
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert "✓ Cron doctor found no issues" in out
+        assert "was not delivered" not in out
+
+    def test_doctor_still_reports_delivery_error_while_delivery_is_queued(self, tmp_cron_dir, capsys):
+        """A pending hand-off has not superseded the stored error yet."""
+        create_job(prompt="Daily digest", schedule="every 1h")
+        jobs = load_jobs()
+        jobs[0]["last_status"] = "delivery_queued"
+        jobs[0]["last_delivery_error"] = "telegram timeout"
+        save_jobs(jobs)
+
+        rc = cron_command(Namespace(cron_command="doctor"))
+
+        out = capsys.readouterr().out
+        assert rc == 1
+        assert "was not delivered (telegram timeout)" in out
+
     def test_doctor_flags_overdue_next_run(self, tmp_cron_dir, capsys):
         from datetime import datetime, timedelta
 

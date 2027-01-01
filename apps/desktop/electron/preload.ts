@@ -517,6 +517,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   capturePreview: payload => ipcRenderer.invoke('hermes:capturePreview', payload),
   savePastedText: text => ipcRenderer.invoke('hermes:savePastedText', { text }),
   saveClipboardImage: () => ipcRenderer.invoke('hermes:saveClipboardImage'),
+  clipboardHoldsPathlessFile: () => ipcRenderer.invoke('hermes:clipboardHoldsPathlessFile'),
   getPathForFile: file => {
     try {
       return webUtils.getPathForFile(file) || ''

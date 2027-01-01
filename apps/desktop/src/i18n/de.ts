@@ -6301,6 +6301,8 @@ export const deOverrides = {
     attachImages: 'Bilder anhängen',
     clipboard: 'Zwischenablage',
     noClipboardImage: 'Kein Bild in der Zwischenablage',
+    clipboardFileElsewhere:
+      'Die kopierte Datei ist nicht auf diesem Computer gespeichert (sie stammt vielleicht aus einer Remotedesktop-Verbindung) und kann hier deshalb nicht eingefügt werden. Füge sie zuerst in einen Ordner auf diesem Computer ein und hänge sie dann von dort an.',
     clipboardPasteFailed: 'Zwischenablage-Einfügen fehlgeschlagen',
     dropFiles: 'Dateien ablegen',
     dropFilesMore: (count: number) => `und ${count} weitere`,

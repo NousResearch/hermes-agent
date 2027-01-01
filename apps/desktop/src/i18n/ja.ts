@@ -4568,6 +4568,8 @@ export const jaOverrides = {
     attachImages: '画像を添付',
     clipboard: 'クリップボード',
     noClipboardImage: 'クリップボードに画像が見つかりません',
+    clipboardFileElsewhere:
+      'コピーしたファイルはこのコンピューターに保存されていないため（リモートデスクトップ経由でコピーされた可能性があります）、ここに貼り付けられません。先にこのコンピューターのフォルダーに貼り付けてから、そこから添付してください。',
     clipboardPasteFailed: 'クリップボードからの貼り付けに失敗しました',
     dropFiles: 'ファイルをドロップ',
     dropFilesMore: (count: number) => `ほか ${count} 件`,

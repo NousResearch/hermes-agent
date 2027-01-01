@@ -8,8 +8,21 @@ vi.mock('@hermes/plugin-sdk', async () => {
   const { relativeTime } = await import('@/lib/time')
 
   // The shell's shared message renderer; media marks whether MEDIA: paths would resolve locally.
-  const MessageTextContent = ({ media = true, previewOnly = false, text }: { media?: boolean; previewOnly?: boolean; text: string }) =>
-    <div data-media={String(media)} data-preview-only={String(previewOnly)} data-testid="message-text"><Streamdown>{text}</Streamdown></div>
+  // Like the shell, it applies decorateText to the paragraph-level containers' Markdown children.
+  const MessageTextContent = ({ decorateText, media = true, previewOnly = false, text }: {
+    decorateText?: (children: ReactNode) => ReactNode
+    media?: boolean
+    previewOnly?: boolean
+    text: string
+  }) => {
+    const components = decorateText ? {
+      p: ({ children, ...props }: ComponentProps<'p'>) => <p {...props}>{decorateText(children)}</p>,
+      li: ({ children, ...props }: ComponentProps<'li'>) => <li {...props}>{decorateText(children)}</li>,
+      td: ({ children, ...props }: ComponentProps<'td'>) => <td {...props}>{decorateText(children)}</td>
+    } : undefined
+
+    return <div data-media={String(media)} data-preview-only={String(previewOnly)} data-testid="message-text"><Streamdown components={components}>{text}</Streamdown></div>
+  }
 
   // The real one-to-one tool rows, so a group reply's tool record renders as a chat's would.
   const { ToolRecordRows } = await import('@/components/assistant-ui/tool/record-rows')
@@ -41,10 +54,14 @@ import { setToolViewMode } from '@/store/tool-view'
 
 import { CanonicalGroupHistory } from './canonical-group-history'
 import type { CanonicalGroupEvent } from './canonical-group-history'
+import { $lastRoster } from './data'
 
 const binding = { connectionId: 'local', profile: 'reviewer', roomId: 'room-one' }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  $lastRoster.set([])
+})
 
 // groups.log returns actor.kind/id and Unix-second created_at, including on replay.
 it('renders the canonical log actors, timestamps and Markdown without transport markers', () => {
@@ -85,6 +102,29 @@ it('renders the canonical log actors, timestamps and Markdown without transport 
     events.slice(0, 4).map(event => new Date(event.created_at * 1000).toISOString())
   )
   expect([...container.querySelectorAll('time')].every(node => node.textContent)).toBe(true)
+})
+
+it('colours **@handle** Markdown under the agent\'s display name and keeps code and link mentions literal', () => {
+  const events = [
+    { seq: 1, kind: 'message.user', actor: { kind: 'user', id: 'desktop' },
+      created_at: 1792152000, payload: { text: 'Ask **@review** here, but not `@review` or [@review](https://example.test).' } }
+  ]
+  const members = [{ member_id: 'reviewer', profile: 'reviewer', handle: 'review', display_name: 'Saved Label' }]
+  $lastRoster.set([{ name: 'reviewer', ui_meta: { 'hermes-bots': { title: 'Code Reviewer' } } }])
+  const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+
+  // Streamdown renders **strong** through its MarkdownStrong component; the mention walker must descend into it.
+  const nested = container.querySelector('[data-streamdown="strong"] [data-ref="agent"]')
+  expect(nested?.textContent).toBe('@Code Reviewer')
+  expect(nested?.getAttribute('title')).toContain('@review')
+  // The emphasized mention is the only reference: the code span and the link keep their text literal.
+  expect(container.querySelectorAll('[data-ref]')).toHaveLength(1)
+  const code = container.querySelector('code')
+  expect(code?.textContent).toBe('@review')
+  expect(code?.querySelector('[data-ref]')).toBeNull()
+  const link = container.querySelector('[data-streamdown="link"]')
+  expect(link?.textContent).toBe('@review')
+  expect(link?.querySelector('[data-ref]')).toBeNull()
 })
 
 it('keeps attachment-only messages and rows without optional display metadata readable', () => {

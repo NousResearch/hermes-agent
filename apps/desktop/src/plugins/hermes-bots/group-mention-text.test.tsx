@@ -64,7 +64,7 @@ describe('group mention rendering', () => {
 
   it('colours a mention nested in emphasis (bot markdown **@name**)', () => {
     const html = renderToStaticMarkup(
-      <p>{groupMentionText(members)(['Please ', <strong key="s">@planner</strong>, ' take this'])}</p>
+      <p>{groupMentionText(members, GROUP_CHAT_LOCALES.en)(['Please ', <strong key="s">@planner</strong>, ' take this'])}</p>
     )
 
     expect(html).toContain('<span class="ref font-medium" data-ref="agent"')
@@ -72,8 +72,19 @@ describe('group mention rendering', () => {
     expect(html.replace(/<[^>]+>/g, '')).toBe('Please @planner take this')
   })
 
+  it('carries agent display names into a mention nested in emphasis', () => {
+    const names = new Map([['planner', 'Planner Bot']])
+    const html = renderToStaticMarkup(
+      <p>{groupMentionText(members, GROUP_CHAT_LOCALES.en, names)(['Please ', <strong key="s">@planner</strong>, ' take this'])}</p>
+    )
+
+    expect(html).toContain(`title="${GROUP_CHAT_LOCALES.en.mentionBot} · @planner"`)
+    expect(html).toContain('>@Planner Bot</span>')
+    expect(html.replace(/<[^>]+>/g, '')).toBe('Please @Planner Bot take this')
+  })
+
   it('leaves a mention inside inline code as prose', () => {
-    const html = renderToStaticMarkup(<p>{groupMentionText(members)(['run ', <code key="c">@planner</code>])}</p>)
+    const html = renderToStaticMarkup(<p>{groupMentionText(members, GROUP_CHAT_LOCALES.en)(['run ', <code key="c">@planner</code>])}</p>)
 
     expect(html).not.toContain('data-ref')
     expect(html).toContain('@planner')

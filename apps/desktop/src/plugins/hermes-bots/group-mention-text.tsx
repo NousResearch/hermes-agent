@@ -26,6 +26,21 @@ const MENTION = /@([a-z0-9][a-z0-9._-]*)/gi
 /** Inline wrappers Streamdown emits around bot markdown (`**@bot**`, `_@bot_`). */
 const NESTED_INLINE = new Set(['b', 'del', 'em', 'i', 'mark', 'small', 'span', 'strong', 'u'])
 
+/** Streamdown renders some inline tags through its own components (`strong` becomes
+ *  `MarkdownStrong`) rather than a native element. Walk only those wrappers that are
+ *  plain emphasis; links and code keep their own components and stay literal. */
+const NESTED_INLINE_COMPONENTS = new Set(['MarkdownStrong'])
+
+function isNestedInline(type: unknown): boolean {
+  if (typeof type === 'string') {
+    return NESTED_INLINE.has(type)
+  }
+
+  const displayName = (type as { displayName?: unknown } | null)?.displayName
+
+  return typeof displayName === 'string' && NESTED_INLINE_COMPONENTS.has(displayName)
+}
+
 /** What a lone `@token` means in this room, or null when routing ignores it. */
 export function classifyGroupMention(token: string, members: GroupMember[]): GroupMentionKind | null {
   const handle = token.toLowerCase()
@@ -116,7 +131,7 @@ function mapTextChildren(children: ReactNode, members: GroupMember[], labels: Me
       return <Fragment>{mapTextChildren(element.props.children, members, labels, names)}</Fragment>
     }
 
-    if (typeof element.type === 'string' && NESTED_INLINE.has(element.type)) {
+    if (isNestedInline(element.type)) {
       return cloneElement(element, undefined, mapTextChildren(element.props.children, members, labels, names))
     }
 

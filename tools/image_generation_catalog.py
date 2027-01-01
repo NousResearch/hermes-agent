@@ -317,7 +317,7 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
     # fal bills up to 2.25 MP at the 1K price, so these sizes give ~2x the presets' pixels for the same $0.012.
     # Edits omit image_size: the result keeps the source framing, usually rendered at the 2K price.
     "alibaba/qwen-image-3.5/text-to-image": _model(
-        "Qwen Image 3.5", "~10s", "Cheap CN/EN text rendering, 10-reference edits, transparent backgrounds",
+        "Qwen Image 3.5", "~10s", "Cheap CN/EN text rendering, 10-reference edits",
         "$0.012/image; edits up to $0.024 + $0.008 per source",
         sizes={
             "landscape": {"width": 1920, "height": 1080}, "square": {"width": 1440, "height": 1440},

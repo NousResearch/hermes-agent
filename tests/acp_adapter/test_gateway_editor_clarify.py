@@ -101,4 +101,4 @@ async def test_dismissed_clarify_card_releases_the_turn_with_skip(daemon, tmp_pa
             assert reply.get("result", {}).get("stopReason") == "end_turn", reply
             assert (await ws.rpc("session.resume", session_id=sid))["prompts"] == []
     (result,) = {m["content"] for messages in model_peer.requests for m in messages if m["role"] == "tool"}
-    assert [r["user_response"] for r in json.loads(result)["responses"]] == [None], result
+    assert [r["user_response"] for r in json.loads(result.partition("\n")[2])["responses"]] == [None], result

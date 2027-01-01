@@ -1163,9 +1163,9 @@ def test_g2_pre_api_compaction_mid_turn_keeps_this_turns_tool_pair_on_the_wire(g
     [call] = tail[1]["tool_calls"]
     assert tail[2]["role"] == "tool" and tail[2]["tool_call_id"] == call["id"]
     assert call["function"]["name"] == "todo_list"
-    # The real tool result reached the wire intact.
+    # The real tool result reached the wire intact, after its ``Wall time`` line.
     [tool_row] = [m for m in result["messages"] if m["role"] == "tool"]
-    assert tail[2]["content"] == tool_row["content"] and "todos" in tail[2]["content"]
+    assert tail[2]["content"].partition("\n")[2] == tool_row["content"] and "todos" in tail[2]["content"]
 
 
 # -- 3. trigger labels -------------------------------------------------------------------------------------------

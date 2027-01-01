@@ -229,7 +229,7 @@ def test_overflow_resends_the_pruned_turn_without_a_summary(tmp_path: Path, prov
         first = provider.statuses.index(400)
         assert provider.statuses[first + 1] == 200  # the very next main request is the resend, and it is answered
         rejected, resent = provider.bodies[first], provider.bodies[first + 1]
-        originals = {m["tool_call_id"]: m["content"] for m in rejected if m.get("role") == "tool"}
+        originals = {m["tool_call_id"]: m["content"].partition("\n")[2] for m in rejected if m.get("role") == "tool"}
         assert len(originals) >= reads - 1  # the system prompt's bytes can move the crossing one read earlier
         assert len(json.dumps(resent)) < len(json.dumps(rejected)) // 2
         stored = {m["tool_call_id"]: m["content"] for m in _stored(db, "s") if m.get("role") == "tool"}
@@ -311,7 +311,7 @@ def test_the_prune_never_rewrites_history_under_another_compression_lock(tmp_pat
         assert "overflow" in provider.events, provider.events
         assert held.get("holder") == "other-writer", held  # the turn waited while the other writer held the lock
         rejected = provider.bodies[provider.statuses.index(400)]
-        originals = {m["tool_call_id"]: m["content"] for m in rejected if m.get("role") == "tool"}
+        originals = {m["tool_call_id"]: m["content"].partition("\n")[2] for m in rejected if m.get("role") == "tool"}
         assert {k: held["stored"].get(k) for k in originals} == originals
         assert held["archives"] == archives
         assert result.get("completed"), result.get("final_response")

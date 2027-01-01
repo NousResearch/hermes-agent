@@ -44,8 +44,6 @@ class _NoopTransport:
 def _stalled_publisher(monkeypatch) -> tuple[event_publisher.WsPublisherTransport, _StalledSocket]:
     sock = _StalledSocket()
     monkeypatch.setattr(event_publisher, "ws_connect", lambda *_a, **_k: sock)
-    # Shorten the grace period so the regression proves the bound without a multi-second wait.
-    monkeypatch.setattr(event_publisher, "_CLOSE_JOIN_TIMEOUT", 0.05)
     publisher = event_publisher.WsPublisherTransport("ws://127.0.0.1:9119/api/pub")
     assert publisher.write({"event": "x"}) is True
     assert sock.send_started.wait(5), "fake send never started"
@@ -151,7 +149,7 @@ async def test_loopback_sidecar_survives_stalled_dashboard_event_loop(monkeypatc
         assert not worker.is_alive()
 
 
-def _close_within(close, budget: float) -> float:
+def _close_within(close, budget: float = 10.0) -> float:
     """Run ``close`` on a thread and return how long it took; fail if it outlives ``budget``."""
     closer = threading.Thread(target=close, name="test-close", daemon=True)
     started = time.monotonic()
@@ -165,13 +163,14 @@ def test_close_returns_while_stalled_send_holds_the_publisher_lock(monkeypatch):
     """A wedged send must not extend close() past the join grace, and must stay idempotent."""
     publisher, sock = _stalled_publisher(monkeypatch)
     try:
-        assert _close_within(publisher.close, 5) < 2
+        # The 3 s sentinel grace plus scheduling slack; an unbounded lock wait never comes back.
+        assert _close_within(publisher.close) < 6
         assert sock.closed.is_set() is False, "socket close raced the in-flight send"
         assert publisher.write({"event": "y"}) is False
-        assert _close_within(publisher.close, 5) < 2  # a second close is a no-op, not a new wait
+        assert _close_within(publisher.close) < 1  # a second close is a no-op, not a new join
     finally:
         sock.release.set()
-    wait_until(sock.closed.is_set, timeout=5, what="socket closed once the stalled send returned")
+    wait_until(sock.closed.is_set, timeout=10, what="socket closed once the stalled send returned")
     assert publisher._ws is None
 
 
@@ -180,12 +179,30 @@ def test_tee_close_returns_while_secondary_send_is_stalled(monkeypatch):
     publisher, sock = _stalled_publisher(monkeypatch)
     tee = TeeTransport(_NoopTransport(), publisher)
     try:
-        assert _close_within(tee.close, 5) < 2
+        assert _close_within(tee.close) < 6
         assert sock.send_started.is_set()
         assert publisher.write({"event": "y"}) is False
     finally:
         sock.release.set()
-    wait_until(sock.closed.is_set, timeout=5, what="secondary socket closed after teardown")
+    wait_until(sock.closed.is_set, timeout=10, what="secondary socket closed after teardown")
+
+
+def test_full_queue_drops_the_stop_sentinel_without_leaking_worker_or_socket(monkeypatch):
+    """A stalled send fills the queue, so close() cannot enqueue _DRAIN_STOP; the drain must still
+    flush and exit instead of blocking on an empty queue with the socket open."""
+    publisher, sock = _stalled_publisher(monkeypatch)
+    worker = publisher._worker
+    assert worker is not None
+    try:
+        while publisher.write({"pad": True}):
+            pass
+        assert _close_within(publisher.close) < 6
+        assert worker.is_alive(), "the worker was no longer inside the stalled send"
+        assert sock.closed.is_set() is False
+    finally:
+        sock.release.set()
+    wait_until(lambda: not worker.is_alive(), timeout=10, what="drain worker exiting")
+    wait_until(sock.closed.is_set, timeout=10, what="socket closed after the queue drained")
 
 
 def test_write_failure_closes_dead_socket_and_stops_worker(monkeypatch):

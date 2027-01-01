@@ -26,7 +26,6 @@ _log = logging.getLogger(__name__)
 
 _DRAIN_STOP = object()
 _QUEUE_MAX = 256
-_CLOSE_JOIN_TIMEOUT = 3.0  # seconds a close waits for the send thread before writing it off
 
 
 class WsPublisherTransport:
@@ -62,7 +61,15 @@ class WsPublisherTransport:
 
     def _drain(self) -> None:
         while True:
-            item = self._q.get()
+            if self._closed:
+                # close() drops _DRAIN_STOP when the queue is full, so once the publisher is closed
+                # flush what is left and leave rather than block on an empty queue forever.
+                try:
+                    item = self._q.get_nowait()
+                except queue.Empty:
+                    break
+            else:
+                item = self._q.get()
             if item is _DRAIN_STOP:
                 break
             if not isinstance(item, str) or self._ws is None:
@@ -94,7 +101,7 @@ class WsPublisherTransport:
             # Best-effort: if the queue is wedged, the daemon thread dies with the process.
             with contextlib.suppress(queue.Full):
                 self._q.put_nowait(_DRAIN_STOP)
-            w.join(timeout=_CLOSE_JOIN_TIMEOUT)
+            w.join(timeout=3.0)
             if w.is_alive():
                 # A wedged send still owns the lock and the socket; it tears both down itself as
                 # soon as the send returns, so a close never waits past the sentinel grace.

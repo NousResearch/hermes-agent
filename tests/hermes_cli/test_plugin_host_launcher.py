@@ -778,3 +778,47 @@ def test_a_managed_launcher_that_expands_to_nothing_is_not_replaced_by_a_profile
         host.shutdown()
         reset_hermes_home_override(token)
         plugins_mod._reset_plugin_managers_for_tests()
+
+
+@pytest.mark.platforms("linux")
+def test_a_provider_loads_under_a_launcher_that_hides_hermes_runtime_directory(tmp_path, monkeypatch):
+    """The sandbox needs to expose the plugins directory only."""
+    import shutil
+    import subprocess
+
+    import providers
+    from hermes_constants import get_default_hermes_root
+    from providers.plugin_reload import PROVIDER_PLUGIN_SNAPSHOT_PARTS
+    from tests._fixtures.provider_registry_isolation import isolated_provider_registry
+
+    unshare = shutil.which("unshare")
+    if unshare is None or subprocess.run([unshare, "-rm", "mount", "-t", "tmpfs", "none", "/mnt"],
+                                         capture_output=True, check=False).returncode:
+        pytest.skip("needs user and mount namespaces")
+    home = _home_with_plugins(tmp_path, monkeypatch, {"acme": ""}, isolation="host")
+    package = home / "plugins" / "acme"
+    (package / "plugin.yaml").write_text("name: acme\nkind: model-provider\n", encoding="utf-8")
+    (package / "__init__.py").write_text(
+        "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+        "class Plan(ProviderProfile):\n"
+        "    def build_extra_body(self, **context):\n"
+        "        from .later import VALUE\n"
+        "        return {'value': VALUE, 'file': __file__}\n"
+        "register_provider(Plan(name='acme-plan', base_url='https://acme.invalid/v1'))\n", encoding="utf-8")
+    (package / "later.py").write_text("VALUE = 1\n", encoding="utf-8")
+    monkeypatch.setattr("providers.plugin_reload._snapshot_root", None)  # an earlier test's home holds it
+    copies = get_default_hermes_root().joinpath(*PROVIDER_PLUGIN_SNAPSHOT_PARTS)
+    copies.mkdir(parents=True)
+    config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    config["plugins"]["host"] = {"launcher": [unshare, "-rm", "sh", "-c", f"mount -t tmpfs none '{copies}' && exec \"$@\"", "sh"]}
+    (home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    plugins_mod._reset_plugin_managers_for_tests()
+    with isolated_provider_registry():
+        try:
+            profile = providers.get_provider_profile("acme-plan")
+            assert profile is not None, providers.plugin_load_errors()
+            assert profile.build_extra_body() == {"value": 1, "file": str(package / "__init__.py")}
+        finally:
+            if host := plugins_mod.get_plugin_manager()._running_plugin_host():
+                host.shutdown()
+            plugins_mod._reset_plugin_managers_for_tests()

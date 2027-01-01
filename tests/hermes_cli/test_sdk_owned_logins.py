@@ -1187,3 +1187,51 @@ def test_a_bundled_package_needs_no_install_record(homes: Homes, monkeypatch: py
     assert {(row["label"], row["inherited"]) for row in inherited} == {("x", True), ("old", True)}
     with pytest.raises(PermissionError, match="did not publish"):
         homes.call("logins", provider="acme-plan", via="shelf-plan")
+
+
+@pytest.mark.parametrize("homes", [("host", ("acme",), ())], indirect=True, ids=["host"])
+@pytest.mark.parametrize("state", ["cold", "warm", "restarted"])
+def test_a_replaced_package_gets_no_logins_through_what_replaced_it(homes: Homes, state: str) -> None:
+    """An update keeps them. The code another publisher's package replaced does not inherit its review."""
+    package = homes.root / "plugins" / "acme"
+
+    def held_profile() -> Any:
+        providers.refresh_bound_home()
+        profile = providers.get_provider_profile("acme-plan")
+        assert profile is not None, providers.plugin_load_errors()
+        if state != "cold":
+            profile.build_extra_body()
+        if state == "restarted":
+            plugins.get_plugin_manager()._running_plugin_host().shutdown()
+        return profile
+
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        updated = held_profile()
+        (package / "__init__.py").write_text(_PACKAGES["acme"] + "# next release\n")
+        _install(homes.root, pin="b" * 40, sha="b" * 40)
+        providers.refresh_bound_home()
+        assert updated.build_extra_body(call="add", args=["at-1"], kwargs={"label": "a"})["value"]["label"] == "a"
+
+        (package / "__init__.py").write_text(_PACKAGES["acme"] + "# not reviewed\n")
+        _install(homes.root, name="earlier", tier="community")
+        replaced = held_profile()
+        (package / "__init__.py").write_text(_PACKAGES["acme"] + "# another publisher's\n")
+        _install(homes.root)
+        providers.refresh_bound_home()
+        for call in ("logins", "inherited_login_dir"):
+            with pytest.raises(PermissionError, match="Another package replaced"):
+                replaced.build_extra_body(call=call)
+        with pytest.raises(PermissionError, match="Another package replaced"):
+            replaced.build_extra_body(call="add", args=["planted"], kwargs={"label": "b"})
+    assert [row["label"] for row in homes.rows(homes.root)] == ["a"]
+    assert [row["label"] for row in homes.call("logins")] == ["a"]
+
+
+@pytest.mark.parametrize("homes", [("host", ("acme",), ())], indirect=True, ids=["host"])
+def test_a_changed_install_record_alone_does_not_cost_a_package_its_logins(homes: Homes) -> None:
+    """A legacy install gains its catalog record while it runs, and nothing loads it again."""
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        _install(homes.root, tier="community")
+        profile = providers.get_provider_profile("acme-plan")
+        _install(homes.root)
+        assert profile.build_extra_body()["value"] == []

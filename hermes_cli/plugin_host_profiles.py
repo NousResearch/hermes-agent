@@ -11,6 +11,7 @@ by (plugin dir, profile name, attribute) so they survive host restarts.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import inspect
 import json
@@ -18,15 +19,17 @@ import logging
 import os
 import subprocess
 import sys
+import weakref
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List
 
-from hermes_cli.plugin_host_wire import Opaque, PluginHostUnavailable, decode, signature_from
+from hermes_cli.plugin_host_wire import Opaque, PluginHostUnavailable, decode, encode, signature_from
 from hermes_cli._startup_fast import project_root_str
 
 if TYPE_CHECKING:
+    from hermes_cli.plugin_host_wire import Channel
     from hermes_cli.plugins_manifest import PluginManifest
 
 logger = logging.getLogger(__name__)
@@ -43,7 +46,7 @@ def load_hosted_profiles(plugin_dir: Path, module_name: str, *, archive: HostedR
     # One address for the extraction and the proxies, taken first: a profile link repointed while the extraction
     # runs would otherwise pair one installation's profiles with another directory's copy of the path.
     address = _host_address(Path(plugin_dir))
-    manifest = _loaded_manifest(Path(address), archive)  # one identity for the life of the proxies
+    manifest = loaded_manifest(Path(address), archive.sources if archive else None)  # one identity for the life of the proxies
     payload = _cached_extraction(Path(address), module_name, archive)
     if payload.get("error"):
         raise PluginHostUnavailable(str(payload["error"]))
@@ -54,11 +57,11 @@ def load_hosted_profiles(plugin_dir: Path, module_name: str, *, archive: HostedR
     return hosted, in_process
 
 
-def _loaded_manifest(plugin_dir: Path, archive: HostedRevision | None) -> PluginManifest | None:
+def loaded_manifest(plugin_dir: Path, sources: Mapping[Path, bytes] | None) -> PluginManifest | None:
     """The package's manifest, or None: a plugin that only calls ``register_provider`` loads without a valid one."""
     from hermes_cli.plugin_sdk.services import model_manifest
     try:
-        return model_manifest(plugin_dir, frozen=archive._sources) if archive else model_manifest(plugin_dir)
+        return model_manifest(plugin_dir, frozen=sources)
     except ValueError:
         return None
 
@@ -97,21 +100,22 @@ def _fingerprint(plugin_dir: Path) -> str:
 
 
 class HostedRevision:
-    """Pin Python and manifests for a held proxy. Other resources are copied on first use. If they changed by
-    then, unchanged code takes them as they are now; changed code aborts the call to avoid mixing revisions.
-    """
+    """The Python source and manifests of one provider package as Hermes read them.
+
+    The host imports these bytes, so a held proxy keeps its code through an update, with ``__file__`` naming the
+    installed file. Every other file is read where the package is installed, as it is then."""
 
     def __init__(self, directory: Path):
         import stat
         from hermes_cli import __version__
+        from hermes_cli.plugins_cmd_catalog import install_origin
         from hermes_cli.plugins_revision import _MANIFESTS, UnfreezablePluginLayout
         from providers.plugin_reload import _SKIP_DIRS
 
-        self._address: str | None = None
-        self._served_by: int | None = None  # the host process that has this revision loaded
-        self._directory = directory
-        self._sources: dict[Path, bytes] = {}
-        self._resources: dict[Path, os.stat_result] = {}
+        self.sources: dict[Path, bytes] = {}
+        self.loaded_in: weakref.WeakSet[Channel] = weakref.WeakSet()  # the hosts that have this code
+        self._origin = install_origin(directory)
+        code = hashlib.sha256()
         digest = hashlib.sha256(f"{_CACHE_VERSION}|{sys.executable}|{__version__}".encode())
         for root, dirs, files in os.walk(directory, onerror=self._unreadable):
             dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
@@ -122,85 +126,36 @@ class HostedRevision:
             for name in sorted(files):
                 path = Path(root, name)
                 info = path.lstat()
-                if not stat.S_ISREG(info.st_mode):
+                if not stat.S_ISREG(info.st_mode) or name.endswith((".so", ".pyd")):
                     raise UnfreezablePluginLayout(f"Cannot freeze provider file: {path}")
                 relative = path.relative_to(directory)
                 if name.endswith(".py") or name in _MANIFESTS:
-                    body = self._sources[relative] = path.read_bytes()
+                    body = self.sources[relative] = path.read_bytes()
+                    code.update(os.fsencode(relative) + b"\0" + hashlib.sha256(body).digest())
                 else:
-                    # Defer large files until cold extraction or the first RPC on a cache hit.
-                    self._resources[relative] = info
-                    body = self._identity(info)
+                    body = f"{info.st_size}:{info.st_mtime_ns}".encode()
                 digest.update(os.fsencode(relative) + b"\0" + hashlib.sha256(body).digest())
-        self.digest = digest.hexdigest()
-
-    @staticmethod
-    def _identity(info: os.stat_result) -> bytes:
-        return f"{info.st_mode}:{info.st_size}:{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}".encode()
+        self.code = code.hexdigest()
+        self.digest = digest.hexdigest()  # also of the files an import may read: what a cached extraction is valid for
 
     @staticmethod
     def _unreadable(error: OSError) -> None:
         raise error
 
-    def _restore(self, root: Path) -> None:
-        import shutil
+    def wire(self) -> dict[str, Any]:
+        """What the host imports: ``{"code": digest, "sources": {relative path: bytes}}``."""
+        return {"code": self.code, "sources": encode({path.as_posix(): body for path, body in self.sources.items()})}
 
-        for relative, body in self._sources.items():
-            target = root / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(body)
-        for relative, expected in self._resources.items():
-            source, target = self._directory / relative, root / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if self._identity(source.lstat()) != self._identity(expected):
-                raise OSError(f"Provider resource changed before first call: {relative}")
-            shutil.copy2(source, target)
-            if self._identity(source.lstat()) != self._identity(expected):
-                raise OSError(f"Provider resource changed during first call: {relative}")
+    def require_origin(self, directory: Path) -> None:
+        """Raise ``PermissionError`` once *directory* holds a package of other provenance than this one."""
+        from hermes_cli.plugins_cmd_catalog import install_origin
 
-    def extract(self, directory: Path, module_name: str) -> dict[str, Any]:
-        # Only cold caches execute plugin code. Disk can change and roll back while
-        # the child runs, so comparing fingerprints around extraction is insufficient.
-        source = Path(self.for_call(str(directory), module_name))
-        if self._address is not None:
-            return _extract(source, module_name)
-        # Read-only runtime. Never cache a payload obtained from the mutable fallback.
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as scratch:
-            target = Path(scratch) / directory.name
-            self._restore(target)
-            return _extract(target, module_name)
-
-    def call(self, host: Any, directory: str, module_name: str, *request: Any) -> Any:
-        """Run one profile call. A host that has not loaded this revision yet must find the plugin still
-        installed: the private copy outlives an uninstall, and a restarted host may not revive it."""
-        if not (host.alive and host.pid == self._served_by) and not Path(directory).is_dir():
-            raise FileNotFoundError(f"Plugin is no longer installed: {Path(directory) / '__init__.py'}")
-        value = host.profile_call(self.for_call(directory, module_name), module_name, *request,
-                                  installed=Path(directory))
-        self._served_by = host.pid
-        return value
-
-    def for_call(self, directory: str, module_name: str) -> str:
-        """Freeze once per proxy generation. Concurrent first calls use the same atomic rename."""
-        from providers.plugin_reload import _snapshot
-
-        if self._address is None:
-            path = Path(directory)
-            try:
-                self._address = str(_snapshot(path, module_name, self._restore))
-            except OSError:
-                current = HostedRevision(path)
-                if current._sources != self._sources:
-                    raise
-                # Same code, so this is the plugin's own data (a cache file), not another release.
-                self._resources = current._resources
-                try:
-                    self._address = str(_snapshot(path, module_name, self._restore))
-                except OSError:
-                    return directory  # read-only runtime, and the directory holds this code; never cache the mutable path
-        return self._address
+        if install_origin(directory) == self._origin:
+            return
+        with contextlib.suppress(OSError):
+            if HostedRevision(directory).code == self.code:
+                return  # only its install record changed
+        raise PermissionError("Another package replaced this one; obtain a fresh provider profile")
 
 
 def _cache_file(plugin_dir: Path) -> Path:
@@ -225,8 +180,8 @@ def _cached_extraction(plugin_dir: Path, module_name: str, archive: HostedRevisi
             return cached["payload"]
     except (OSError, ValueError, KeyError):
         pass
-    payload = archive.extract(plugin_dir, module_name) if archive else _extract(plugin_dir, module_name)
-    if not payload.get("error"):
+    payload = _extract(plugin_dir, module_name, archive)
+    if not payload.get("error") and (archive is None or _unchanged(plugin_dir, fingerprint)):
         try:  # a cache: a deleted or renamed profile home skips it instead of coming back
             mkdir_under_hermes_home(cache.parent)
         except FileNotFoundError:
@@ -238,7 +193,15 @@ def _cached_extraction(plugin_dir: Path, module_name: str, archive: HostedRevisi
     return payload
 
 
-def _extract(plugin_dir: Path, module_name: str) -> dict[str, Any]:
+def _unchanged(plugin_dir: Path, digest: str) -> bool:
+    """Whether the files an extraction could read are still the ones its cache entry would stand for."""
+    try:
+        return HostedRevision(plugin_dir).digest == digest
+    except OSError:
+        return False
+
+
+def _extract(plugin_dir: Path, module_name: str, archive: HostedRevision | None = None) -> dict[str, Any]:
     """Import the plugin in a throwaway host process with no credentials and read its profiles."""
     from hermes_cli.plugin_isolation import HOST_PROCESS_ENV, extraction_launcher, home_moved_refusal
     from hermes_constants import get_hermes_home
@@ -260,7 +223,8 @@ def _extract(plugin_dir: Path, module_name: str) -> dict[str, Any]:
     if (moved := home_moved_refusal(Path(home))) is not None:  # the launcher was read through the name too
         return {"error": moved}
     try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, env=env,
+        pinned = json.dumps(archive.wire() if archive else None).encode()
+        done = subprocess.run(argv, input=pinned, capture_output=True, env=env,
                               cwd=home, timeout=_EXTRACT_TIMEOUT_SECS, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"error": f"profile extraction failed: {exc}"}
@@ -341,9 +305,7 @@ def _host_call(plugin_dir: str, module_name: str, profile: str, attr: str,
         host = user_plugin_host()
         if host is None:
             raise PluginHostUnavailable("plugins.isolation is no longer 'host'; restart Hermes")
-        request = (profile, attr, args, kwargs, manifest)
-        value = (archive.call(host, plugin_dir, module_name, *request) if archive
-                 else host.profile_call(plugin_dir, module_name, *request))
+        value = host.profile_call(plugin_dir, module_name, profile, attr, args, kwargs, manifest, archive=archive)
         return native_result(attr, value, profile)
     return call
 
@@ -365,7 +327,7 @@ def _profile_proxy(base: type, plugin_dir: str, module_name: str, entry: dict[st
 
         fields["acp_options"] = AcpOptions(**fields["acp_options"])
         if manifest is None:  # no valid manifest: raises why
-            manifest = model_manifest(Path(plugin_dir), frozen=archive._sources if archive else None)
+            manifest = model_manifest(Path(plugin_dir), frozen=archive.sources if archive else None)
         fields["_acp_env"] = ProfileModelHost(manifest).process_env
     for attr, meta in (entry.get("calls") or {}).items():
         call = _host_call(plugin_dir, module_name, name, attr, manifest, archive)

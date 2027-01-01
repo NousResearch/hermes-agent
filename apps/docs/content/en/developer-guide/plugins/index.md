@@ -3585,7 +3585,9 @@ takes effect at the next restart or forced reload. A failed replacement keeps th
 If the host cannot read the candidate during preflight, automatic checks retry after
 one minute and double the delay up to 15 minutes. Once import or registration fails,
 the running manager waits for an explicit activation request or another published
-version. Keep registration free of external side effects because the host cannot undo them.
+version. If an update changed the tools' interface, `register()` runs once to find that out and again in the full
+reload. Hermes runs the `on_unload` callbacks of the first run in between, so stop there what you start: it cannot
+undo any other side effect.
 
 An SDK `Plugin()` whose version and code did not change keeps its modules, and the state in them, when another
 plugin is enabled, disabled or updated. Reinstalling it starts it afresh. Any other plugin is imported again by
@@ -3608,7 +3610,7 @@ version. So can a background thread that outlives its handler. Isolation does no
 freeze a file reopened by path, an external service, a native extension or a process
 started by the plugin. Store version-dependent data separately when old calls need it.
 
-Hosted provider proxies pin Python source and manifests when discovered. Other resource files
-are copied on first use, as they are at that time. If an update changed the code as well, the old proxy
-fails its first call: obtain a fresh provider profile after the update. The copy is private to one process,
-so keep data that must survive a restart outside the plugin directory.
+Hosted provider proxies pin Python source and manifests when discovered, so a proxy held across an update keeps
+running the code it was created with: obtain a fresh provider profile after the update. Every other file is read
+from the plugin's directory as it is then. Once another publisher's package took that directory, an old proxy gets
+no saved logins and no values of the default profile.

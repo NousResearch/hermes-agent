@@ -64,7 +64,10 @@ def published_plugin_records(home: Path) -> dict:
 
     metadata = home / "plugins" / ".install-metadata.json"
     state = get_default_hermes_root(home=home) / "installs" / install_key(paths.repo_root())
-    data = read_bytes_or_none(metadata)
+    try:
+        data = read_bytes_or_none(metadata)
+    except OSError:
+        return {}  # another account's, say: as for a damaged index below, plugins load from disk unmanaged
     if not _publication_pending(state / "publication.json"):
         if data == read_bytes_or_none(metadata):
             try:

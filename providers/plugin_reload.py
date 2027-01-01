@@ -151,7 +151,7 @@ def _new_root() -> Path:
     return root
 
 
-def _snapshot(plugin_dir: Path, module_name: str, restore: Callable[[Path], None] | None = None) -> Path:
+def _snapshot(plugin_dir: Path, module_name: str) -> Path:
     """A frozen copy of *plugin_dir* for *module_name* (per home, plugin and tree), named like the original
     (load errors key on it). Copied into a private directory and published by one rename, so a concurrent scan
     never imports a half-written copy; a failed copy leaves nothing behind."""
@@ -171,19 +171,15 @@ def _snapshot(plugin_dir: Path, module_name: str, restore: Callable[[Path], None
     target_fs.parent.mkdir(parents=True, exist_ok=True)
     private = Path(tempfile.mkdtemp(prefix=".copy-", dir=target_fs.parent))
     try:
-        if restore is None:
-            shutil.copytree(long_root(plugin_dir), private / plugin_dir.name, ignore=_snapshot_ignore)
-        else:
-            restore(private / plugin_dir.name)
+        shutil.copytree(long_root(plugin_dir), private / plugin_dir.name, ignore=_snapshot_ignore)
         os.rename(private / plugin_dir.name, target_fs)
     except OSError:
         if not target_fs.is_dir():  # another scan publishing the same copy first is fine
             raise
     finally:
         shutil.rmtree(long_root(private), ignore_errors=True)
-    if restore is None:
-        # Include failed imports. A repair can have exactly the broken release's metadata.
-        _frozen_packages[module_name] = target_fs
+    # Include failed imports. A repair can have exactly the broken release's metadata.
+    _frozen_packages[module_name] = target_fs
     return target_fs
 
 
@@ -237,9 +233,8 @@ def _candidate(plugin_dir: Path, base_name: str, live: tuple[str, str] | None, v
             archive = HostedRevision(long_root(plugin_dir))
         except UnfreezablePluginLayout:  # a linked README is enough; serve it from its own directory
             return stamp, name, config, None
-        # With the folder, as in the fingerprint: the host still reads data files from the one it was given.
-        folder = hashlib.sha1("/".join(plugin_dir.parts[-2:]).encode("utf-8", "surrogatepass"), usedforsecurity=False)
-        name = f"{base_name}_{folder.hexdigest()[:12]}_{archive.digest}"
+        # With the stamp: an update may change only the data files a provider reads, and always moves the times.
+        name = f"{base_name}_{stamp}_{archive.code}"
     elif name in _frozen_packages:
         # Re-enabling or restoring a tree can reuse the same timestamps as a different release.
         try:

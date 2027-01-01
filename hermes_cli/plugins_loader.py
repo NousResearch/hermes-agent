@@ -19,7 +19,7 @@ import sys
 import threading
 import types
 import weakref
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Union
@@ -336,6 +336,9 @@ class _FrozenPackage:
         filename = init if package else relative + ".py"
         if filename in self.sources:
             path = self.directory / filename
+            if target is not None:  # importlib.reload(): the plugin asks for the file as it is now
+                with suppress(OSError):
+                    self.sources = {**self.sources, filename: path.read_bytes()}
             loader = _FrozenSource(fullname, path, self.sources[filename])
             # The directory itself second: resource loaders (importlib.resources, Jinja2) read the data files there.
             return importlib.util.spec_from_file_location(
@@ -431,6 +434,13 @@ class _EarlierName:
         self.resolved[name] = _stable_name(".".join(name.split(".", 2)[:2]))
 
 
+def imported_by_name(package: str) -> bool:
+    """Whether plugin code imported the running *package* as ``hermes_plugins.<name>``, which its own relative
+    imports do not: another plugin holds objects of this version. A pickle names the version that wrote it."""
+    stable = _stable_name(package)
+    return any(name == stable or name.startswith(stable + ".") for name in _EarlierName.resolved.copy())
+
+
 # Package names whose load timed out: that thread may still run their code, so no later load takes the name.
 _HUNG_LOADS: set[str] = set()
 
@@ -470,6 +480,15 @@ def _versioned_package(plugin_dir: Path, base_name: str, expected_revision: str 
     return _import_frozen(directory, revision_package_name(directory, base_name, revision), sources)
 
 
+def load_pinned_package(plugin_dir: Path, base_name: str, files: dict[str, bytes], revision: str) -> types.ModuleType:
+    """Import a package from *files*, its source as another process read it, in place of what *plugin_dir* holds now."""
+    directory = plugin_dir.absolute()
+    sources = {name: body for name, body in files.items() if name.endswith(".py")}
+    if "__init__.py" not in sources:
+        raise FileNotFoundError(f"No __init__.py in {plugin_dir}")
+    return _import_frozen(directory, revision_package_name(directory, base_name, revision), sources)
+
+
 def _import_frozen(directory: Path, name: str, sources: dict[str, bytes]) -> types.ModuleType:
     # The per-name import lock prevents another caller observing a half-initialized candidate.
     from importlib._bootstrap import _ModuleLockManager  # ty: ignore[missing-module-member] -- CPython import lock also detects cross-thread cycles
@@ -487,6 +506,8 @@ def _import_frozen(directory: Path, name: str, sources: dict[str, bytes]) -> typ
             vars(module)["__plugin_archive__"] = archive
             sys.modules[name] = module
             _EarlierName.record(name)
+            # A level or handler the user set on the plugin's own name applies to every version of it.
+            logging.getLogger(name).parent = logging.getLogger(_stable_name(name))
         except BaseException:
             # Until publication, _evict_modules cannot find the archive to release its paths.
             archive.discard()

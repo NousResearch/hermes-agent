@@ -24,8 +24,8 @@ from hermes_cli.plugins_context import PluginContext
 from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins, gate_manifest, resolve_manifest_winners
 from hermes_cli.plugins_ledger import PluginRegistration
 from hermes_cli.plugins_loader import (
-    _evict_modules, _load_error_text, _plugin_home_scope, hermes_fit_error, in_plugin_load_worker, load_package,
-    revision_package_name, run_with_load_deadline,
+    _evict_modules, _load_error_text, _plugin_home_scope, hermes_fit_error, imported_by_name, in_plugin_load_worker,
+    load_package, missing_python_dependencies, revision_package_name, run_with_load_deadline,
 )
 from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.plugins_revision import (
@@ -74,7 +74,8 @@ class _ToolReloadContext(PluginContext):
         super().__init__(manifest, manager)
         self.entries = entries
         self.pending: dict[str, PluginRegistration] = {}
-        self.refused = False  # a different tool contract
+        self.refused = False  # a different tool contract: register() still runs to its end, and nothing is published
+        self.cleanups: list[Callable[[], None]] = []
         self.broken = False  # a registration ordinary discovery would fail on too
         self.closed = False
         self.activated = False
@@ -88,9 +89,27 @@ class _ToolReloadContext(PluginContext):
                 return method(self, *args, **kwargs)
             raise ValueError("This version of the plugin was not activated")
         if method.__name__ != "register_tool":
-            self.refused = True
-            raise ValueError("Hot replacement requires a tool-only plugin")
+            if method.__name__ == "on_unload":
+                callback = args[0] if args else kwargs["callback"]
+                if not callable(callback):
+                    self.broken = True
+                    raise TypeError("on_unload callback must be callable")
+                self.cleanups.append(callback)
+            return self._refuse(method.__name__)
         return self._stage_tool(method, *args, **kwargs)
+
+    def _refuse(self, kind: str) -> PluginRegistration:
+        """Leave this version to a full load. Raising here would stop register() before it reached the on_unload()
+        that stops what it has started, and the full load would then run beside that."""
+        self.refused = True
+        return PluginRegistration(kind, "", lambda: None, plugin_key=self.plugin_id)
+
+    def clean_up(self) -> None:
+        while self.cleanups:
+            try:
+                self.cleanups.pop()()
+            except Exception:
+                logger.warning("Plugin %s: an on_unload callback failed", self.plugin_id, exc_info=True)
 
     def _stage_tool(self, method, name: str, toolset: str, schema: dict, handler: Callable,
                     check_fn: Callable | None = None, requires_env: list | None = None, is_async: bool = False,
@@ -115,8 +134,7 @@ class _ToolReloadContext(PluginContext):
                     previous.description, previous.strict_args, previous.default_platforms)
                 != (toolset, schema, is_async, requires_env, emoji,
                     description or schema.get("description", ""), strict_args, platforms)):
-            self.refused = True
-            raise ValueError("A changed tool interface requires a fresh activation")
+            return self._refuse("tool")
 
         def publish():
             actual = method(self, name, toolset, schema, handler, check_fn=check_fn, requires_env=requires_env,
@@ -135,6 +153,8 @@ class _ToolReloadContext(PluginContext):
 
 def can_reload_tools(manager: PluginManager, key: str) -> bool:
     """Memory-only eligibility check. Hosted and mixed registrations need a full activation."""
+    from tools.registry import registry
+
     with manager._discovery_lock:
         old = manager._plugins.get(key)
         if not old or not old.enabled or old.error or old.deferred or old.module is None or old.publication is None:
@@ -145,6 +165,16 @@ def can_reload_tools(manager: PluginManager, key: str) -> bool:
                 or manifest.requires_plugins or manifest.python_dependencies or manifest.provides_locales
                 or manifest.provides_model_providers):
             return False
+        if imported_by_name(old.module.__name__) or any(
+                other.enabled and dependency.get("id") == key
+                for other in manager._plugins.values() for dependency in other.manifest.requires_plugins):
+            return False  # other plugins hold this version's code and have to load again with it
+        for name in old.tools_registered:
+            entry = registry.snapshot_registration(name, scope=manager.scope_key)
+            # Its own callbacks are new objects in every version, so no replacement could match them.
+            if entry is not None and any(fn is not None and registry._plugin_owner_of(fn) == old.module.__name__
+                                         for fn in (entry.check_fn, entry.validate_args)):
+                return False
         # The slot an override holds would pass its replacement without asking for the grant again.
         return all(r.kind in {"tool", "tool_override_policy"} and not r.override
                    for r in manager._ownership_ledger.get(key, ()))
@@ -251,8 +281,8 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
     # Retry only I/O that failed before executing candidate code. Even an
     # OSError from import/register may follow an irreversible side effect.
     try:
-        if not approved():
-            return ReloadResult.INELIGIBLE
+        if not approved() or missing_python_dependencies(manifest):
+            return ReloadResult.INELIGIBLE  # a full load adopts the published environment, or names what is missing
         revision = reload_revision(root)
         _scan_plugin_tree(root, key, force=False)
     except (PluginScanBlocked, UnfreezablePluginLayout):
@@ -275,7 +305,10 @@ def _replace_tool_plugin(manager: PluginManager, key: str, manifests: dict, vers
             if not callable(getattr(module, "register", None)) and registration(module) is not None:
                 ctx.refused = True  # an SDK Plugin() owns services that only a full activation sets up
                 raise ValueError("Hot replacement requires a register() function")
-            module.register(ctx)
+            try:
+                module.register(ctx)
+            finally:
+                ctx.clean_up()
             return module
         except BaseException:
             _evict_modules(module.__name__)

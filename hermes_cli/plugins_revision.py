@@ -298,11 +298,13 @@ def _audit_publications(home: Path, active: dict, versions: dict) -> None:
             continue
         root = home / "plugins" / key
         try:
-            if root.is_symlink() or not root.is_dir() or tree_digest(root) != version[1]:
+            if (root.is_symlink() or not root.is_dir()
+                    or _cheap_to_hash(root) and tree_digest(root) != version[1]):
                 logger.warning("Plugin %s differs from the published version; retaining its loaded code", key)
                 plugin.drift_reported = True
         except OSError:
             logger.warning("Cannot verify plugin %s; retaining its loaded code", key, exc_info=True)
+            plugin.drift_reported = True
 
 
 def plugin_revision(loaded: Any) -> str:

@@ -52,6 +52,7 @@ from hermes_cli.plugin_sdk.adapters import DISPOSED_ERROR
 from hermes_cli.plugins_loader import PluginHomeMoved, _plugin_home_scope
 
 if TYPE_CHECKING:
+    from hermes_cli.plugin_host_profiles import HostedRevision
     from hermes_cli.plugin_sdk.services import ModelHost
     from hermes_cli.plugins_manifest import PluginManifest
 
@@ -502,11 +503,11 @@ class PluginHost:
 
     def profile_call(self, plugin_dir: str, module_name: str, profile: str, attr: str,
                      args: tuple, kwargs: dict, manifest: PluginManifest | None, *,
-                     installed: Path | None = None) -> Any:
+                     archive: HostedRevision | None = None) -> Any:
         """Run a model-provider profile's overridden method / callable field in the host. *manifest*: the
         package's as its proxy loaded (None: it had no valid one), so a later edit on disk never moves a held
-        profile to other settings, logins or data. *installed*: the package's installed directory when *plugin_dir* is
-        a copy of it. Who may use a login is decided by the installation."""
+        profile to other settings, logins or data. *archive*: the code the
+        proxy loaded, sent to a host process that does not have it. None: the host reads *plugin_dir*."""
         from agent.secret_scope import get_secret
         from hermes_cli.plugin_sdk.services import ModelSecrets, ProfileModelHost
 
@@ -519,7 +520,7 @@ class PluginHost:
             return ModelSecrets(loaded(), get_secret).get(name)
 
         def require_host() -> ModelHost:
-            return ProfileModelHost(loaded(), installed or Path(plugin_dir))
+            return ProfileModelHost(loaded(), Path(plugin_dir))
 
         entries = [] if manifest is None else [*manifest.requires_env, *manifest.optional_env]
         env_names = [entry.get("name") if isinstance(entry, dict) else entry for entry in entries]
@@ -528,16 +529,25 @@ class PluginHost:
             "key": "" if manifest.key is None else str(manifest.key),
             "optional_env": [str(name) for name in env_names if name]}
         channel = self.ensure_started()
+        pinned: dict[str, Any] = {}
+        if archive is not None and channel not in archive.loaded_in:
+            if not Path(plugin_dir).is_dir():  # a new host process must not bring an uninstalled plugin back
+                raise FileNotFoundError(f"Plugin is no longer installed: {Path(plugin_dir) / '__init__.py'}")
+            pinned["pinned"] = archive.wire()
         ref = -1 - secrets.randbits(128)
         self._host_callables[ref] = _ContinuationRef(read_secret, channel)
-        facts = _model_host_refs(require_host)
+        facts = _model_host_refs(
+            require_host, None if archive is None else functools.partial(archive.require_origin, Path(plugin_dir)))
         self._host_callables.update({fact_ref: _ContinuationRef(fn, channel) for fact_ref, fn in facts.values()})
         try:
-            return self._call("profile_call", {"path": plugin_dir, "module_name": module_name, "profile": profile,
-                                               "attr": attr, "args": encode(list(args)), "kwargs": encode(kwargs),
-                                               "secret_reader": ref, "manifest": identity,
-                                               "model_host": {name: fact_ref for name, (fact_ref, _) in facts.items()}},
-                              generation=self._generation)
+            result = self._call("profile_call", {"path": plugin_dir, "module_name": module_name, "profile": profile,
+                                                 "attr": attr, "args": encode(list(args)), "kwargs": encode(kwargs),
+                                                 "secret_reader": ref, "manifest": identity, **pinned,
+                                                 "model_host": {name: fact_ref for name, (fact_ref, _) in facts.items()}},
+                                generation=self._generation)
+            if archive is not None:
+                archive.loaded_in.add(channel)
+            return result
         finally:
             self._host_callables.pop(ref, None)
             for fact_ref, _ in facts.values():
@@ -1053,8 +1063,19 @@ class _StrongRef:
         return self._obj
 
 
-def _model_host_refs(host: Callable[[], ModelHost]) -> dict[str, tuple[int, Callable[..., object]]]:
+# Granted for what is installed, so never to the code of a package that another one replaced.
+_INSTALL_FACTS = ("inherited_login_dir", "logins", "owner_secret", "is_owner_path")
+
+
+def _model_host_refs(host: Callable[[], ModelHost], still_installed: Callable[[], None] | None = None,
+                     ) -> dict[str, tuple[int, Callable[..., object]]]:
     """A fresh ref for each fact a hosted model package reads from this process, resolved when asked."""
+    def installed_only(fact: Callable[..., object], check: Callable[[], None]) -> Callable[..., object]:
+        def read(*args: object) -> object:
+            check()
+            return fact(*args)
+        return read
+
     facts: dict[str, Callable[..., object]] = {
         "login_dir": lambda: host().login_dir(),
         "inherited_login_dir": lambda: host().inherited_login_dir(),
@@ -1068,6 +1089,8 @@ def _model_host_refs(host: Callable[[], ModelHost]) -> dict[str, tuple[int, Call
         "owner_secret": lambda name: host().owner_secret(name),
         "is_owner_path": lambda name, path: host().is_owner_path(name, path),
     }
+    if still_installed is not None:
+        facts.update({name: installed_only(facts[name], still_installed) for name in _INSTALL_FACTS})
     return {name: (-1 - secrets.randbits(128), fn) for name, fn in facts.items()}
 
 

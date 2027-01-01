@@ -649,7 +649,8 @@ class HostRuntime:
                 # Hermes' identity for the loaded package: the files may have changed since.
                 manifest = PluginManifest(**identity) if (identity := params.get("manifest")) else None
                 captured = capture_profiles(*key, read_secret=self._profile_secret,
-                                            host=_RelayedModelHost(self._profile_fact), manifest=manifest)
+                                            host=_RelayedModelHost(self._profile_fact), manifest=manifest,
+                                            pinned=params.get("pinned"))
                 profiles = self.profiles[key] = {p.name: p for p in captured}
         # Bind secret reader and model host AFTER capture_profiles so factories cannot capture caller secrets.
         self._profile_readers[request] = self._host_callable_proxy({"__callable__": params["secret_reader"]})
@@ -1089,8 +1090,11 @@ def _take_protocol_streams():
 
 
 def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str], str | None] = lambda name: None,
-                     host: ModelHost | None = None, manifest: PluginManifest | None = None) -> list[Any]:
-    """Import a model-provider plugin and return the profiles it passes to ``register_provider``."""
+                     host: ModelHost | None = None, manifest: PluginManifest | None = None,
+                     pinned: dict[str, Any] | None = None) -> list[Any]:
+    """Import a model-provider plugin and return the profiles it passes to ``register_provider``.
+
+    *pinned*: ``HostedRevision.wire()``, the code to run instead of what *path* holds now."""
     import providers
     providers.list_providers()  # bundled + known profiles register before the capture window
     captured: list[Any] = []
@@ -1098,7 +1102,13 @@ def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str]
     original = providers_mod.register_provider
     providers_mod.register_provider = captured.append
     try:
-        if module_name.startswith("_hermes_user_provider_"):
+        if pinned is not None:
+            from hermes_cli.plugin_host_profiles import loaded_manifest
+            from hermes_cli.plugins_loader import load_pinned_package
+            sources = decode(pinned["sources"])
+            manifest = manifest or loaded_manifest(Path(path), {Path(name): body for name, body in sources.items()})
+            module = load_pinned_package(Path(path), module_name, sources, str(pinned["code"]))
+        elif module_name.startswith("_hermes_user_provider_"):
             # A held provider may import a sibling for the first time after a replacement.
             module = _load_category_package(Path(path), module_name)
         else:
@@ -1237,9 +1247,10 @@ def extract_profiles_main(path: str, module_name: str) -> int:
     """``--extract-profiles``: one-shot, credential-free; prints the profiles as JSON on stdout."""
     import json
     reader, writer = _take_protocol_streams()
-    del reader
     try:
-        payload = {"profiles": [_extraction_entry(p) for p in capture_profiles(path, module_name)]}
+        with reader:
+            pinned = json.loads(reader.read() or b"null")
+        payload = {"profiles": [_extraction_entry(p) for p in capture_profiles(path, module_name, pinned=pinned)]}
     except Exception as exc:
         payload = {"error": f"{type(exc).__name__}: {exc}"}
     writer.write(json.dumps(payload).encode("utf-8"))

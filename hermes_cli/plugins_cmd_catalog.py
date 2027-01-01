@@ -113,6 +113,19 @@ def _install_record(plugin_dir: Path) -> Optional[dict]:
     return record if isinstance(record, dict) else None
 
 
+def install_origin(plugin_dir: Path) -> tuple[object, ...] | None:
+    """Who published what is installed in *plugin_dir* (a plugin, or a package inside one) and how it was reviewed.
+
+    An ordinary update keeps it. None without an install record in the bound home."""
+    record = _install_record(plugin_dir) or _install_record(plugin_dir.parent)
+    if record is None:
+        return None
+    block = record.get("catalog")
+    block = block if isinstance(block, dict) else {}
+    return (str(record.get("source") or "").split("#", 1)[0], block.get("name"), block.get("repo"), block.get("tier"),
+            bool(block.get("pin")), bool(record.get("allow_removed")))
+
+
 def _write_catalog_block(plugin_dir: Path, record: dict, block: dict) -> dict:
     """Migrate one trusted installer record to the nested catalog contract."""
     from hermes_cli.plugins_cmd import _update_install_record

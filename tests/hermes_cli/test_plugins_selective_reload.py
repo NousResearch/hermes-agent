@@ -2,6 +2,7 @@
 
 import gc
 import json
+import socket
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -41,6 +42,12 @@ def _publish(root: Path, name: str, version: int, extra: str = "", options: str 
     records = json.loads(index.read_bytes()) if index.exists() else {}
     records[name] = {"generation": version, "published_digest": tree_digest(directory)}
     index.write_text(json.dumps(records), encoding="utf-8")
+
+
+@pytest.fixture
+def first_profile(monkeypatch):
+    """The plugins get the names a process with one profile gives them. An earlier test's home has taken those."""
+    monkeypatch.setattr(plugins_loader, "_BARE_MODULE_SCOPE", {})
 
 
 @pytest.fixture
@@ -400,6 +407,146 @@ def test_an_update_that_moves_to_the_sdk_goes_live(active):
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("declared", [
+    ("pyproject.toml", "[project]\nname = 'x'\nversion = '2'\ndependencies = ['reload-proof-missing']\n"),
+    ("plugin.yaml", "name: reload_alpha\nversion: '1.2'\npip_dependencies: [reload-proof-missing]\n"),
+    ("plugin.yaml", "name: reload_alpha\nversion: '1.2'\npython_dependencies: [reload-proof-missing]\n"),
+], ids=["pyproject", "pip_dependencies", "python_dependencies"])
+def test_an_update_that_needs_a_new_package_goes_live_through_full_discovery(active, monkeypatch, declared):
+    """Only that adopts the environment the update published. Before it the new code cannot be imported."""
+    manager, root = active
+    adopted = []
+    monkeypatch.setattr(plugins_loader, "installed_in_selected_environment", lambda missing: True)
+
+    def adopt() -> bool:
+        adopted.append(True)
+        monkeypatch.setitem(sys.modules, "reload_proof_missing", SimpleNamespace(VALUE=2))
+        monkeypatch.setattr(plugins_loader, "missing_python_dependencies", lambda manifest: [])
+        return True
+
+    monkeypatch.setattr(plugins_loader, "adopt_published_dependencies", adopt)
+    _publish(root, "reload_alpha", 2, before="    import reload_proof_missing\n")
+    (root / "reload_alpha" / declared[0]).write_text(declared[1], encoding="utf-8")
+    index = json.loads((root / ".install-metadata.json").read_bytes())
+    index["reload_alpha"]["published_digest"] = tree_digest(root / "reload_alpha")
+    (root / ".install-metadata.json").write_text(json.dumps(index), encoding="utf-8")
+    assert activate_published(manager, "reload_alpha") is None and not adopted
+    manager.discover_and_load(force=True)
+    assert adopted and registry.get_entry("reload_alpha_one").handler({}) == 2
+
+
+def test_an_unreadable_install_index_does_not_keep_plugins_from_loading(active, monkeypatch):
+    """Another account's, after an install with sudo."""
+    manager, _root = active
+
+    def read(path: Path) -> bytes:
+        raise PermissionError(f"[Errno 13] Permission denied: {path}")
+
+    monkeypatch.setattr("pm.filesystem.read_bytes_or_none", read)
+    fresh = plugins.PluginManager()
+    try:
+        manager.unload()
+        fresh.discover_and_load()
+        assert registry.get_entry("reload_alpha_one").handler({}) == 1
+        fresh.discover_and_load(force=True)
+        assert registry.get_entry("reload_alpha_one").handler({}) == 1
+    finally:
+        fresh.unload()
+
+
+def _activate(manager, key: str) -> None:
+    """As an update does: the hot replacement if possible, else a full discovery."""
+    if activate_published(manager, key) is None:
+        manager.discover_and_load(force=True)
+
+
+@pytest.mark.parametrize("declared", ["", "requires_plugins: [reload_alpha]\n"], ids=["undeclared", "declared"])
+def test_a_plugin_that_imports_an_updated_one_moves_to_its_new_version(first_profile, active, declared):
+    manager, root = active
+    _publish(root, "reload_beta", 2, before="    from hermes_plugins.reload_alpha import handler\n"
+                                            "    from hermes_plugins import reload_alpha\n"
+                                            "    reload_alpha.handles.append('beta')\n")
+    if declared:
+        manifest = root / "reload_beta" / "plugin.yaml"
+        manifest.write_text(manifest.read_text() + declared, encoding="utf-8")
+        _write_receipt(root, "reload_beta", 2)
+    _activate(manager, "reload_beta")
+    _publish(root, "reload_alpha", 2)
+    _activate(manager, "reload_alpha")
+    assert registry.get_entry("reload_beta_one").handler({}) == 2
+    assert "beta" in manager._plugins["reload_alpha"].module.handles
+
+
+@pytest.mark.parametrize("order", ["server_first", "tool_first"])
+def test_an_update_that_opens_a_port_and_changes_a_tool_goes_live(active, order):
+    """register() runs once to see whether the tools may be replaced, and again in the full load."""
+    manager, root = active
+    server = ("    import socket\n    server = socket.create_server(('127.0.0.1', PORT))\n"
+              "    ctx.on_unload(server.close)\n")
+    with socket.create_server(("127.0.0.1", 0)) as probe:
+        server = server.replace("PORT", str(probe.getsockname()[1]))
+    _publish(root, "reload_alpha", 2, schema="{'name': name, 'description': 'new'}",
+             **{"before" if order == "server_first" else "extra": server})
+    _activate(manager, "reload_alpha")
+    assert not manager._plugins["reload_alpha"].error
+    assert registry.get_entry("reload_alpha_one").handler({}) == 2
+
+
+def test_an_update_of_a_plugin_with_its_own_availability_check_registers_once(active, tmp_path):
+    manager, root = active
+    log = tmp_path / "log"
+    options = ", check_fn=lambda: True"
+    for version in (2, 3):
+        _publish(root, "reload_alpha", version, options=options,
+                 before=f"    open({str(log)!r}, 'a').write('{version}')\n")
+        if version == 2:
+            _activate(manager, "reload_alpha")
+            log.unlink()
+    _activate(manager, "reload_alpha")
+    assert log.read_text() == "3"
+    assert registry.get_entry("reload_alpha_one").handler({}) == 3
+
+
+def test_a_plugin_can_reload_a_module_it_rewrote(active):
+    import importlib
+
+    manager, root = active
+    handler = registry.get_entry("reload_alpha_one").handler
+    assert handler({}) == 1
+    module = sys.modules[manager._plugins["reload_alpha"].module.__name__ + ".lazy"]
+    (root / "reload_alpha" / "lazy.py").write_text("VALUE = 77\n", encoding="utf-8")
+    assert importlib.reload(module).VALUE == handler({}) == 77
+
+
+def test_a_log_level_set_on_the_plugins_name_applies_to_its_versions(first_profile, active):
+    import logging
+
+    manager, root = active
+    logger = logging.getLogger("hermes_plugins.reload_alpha")
+    logger.setLevel(logging.ERROR)
+    try:
+        for version in (1, 2):
+            if version == 2:
+                _publish(root, "reload_alpha", 2)
+                _activate(manager, "reload_alpha")
+            name = manager._plugins["reload_alpha"].module.__name__
+            assert logging.getLogger(name + ".lazy").getEffectiveLevel() == logging.ERROR
+    finally:
+        logger.setLevel(logging.NOTSET)
+
+
+@pytest.mark.platforms("posix")
+def test_a_pipe_in_a_plugin_folder_does_not_hang_the_audit(active):
+    import os
+
+    manager, root = active
+    os.mkfifo(root / "reload_alpha" / "control")
+    audit = threading.Thread(target=reconcile_publications, args=(manager,), kwargs={"audit": True}, daemon=True)
+    audit.start()
+    audit.join(20)
+    assert not audit.is_alive()
+
+
 def test_an_update_that_adds_a_link_goes_live(active):
     """A linked file needs the ordinary importer. That is a reason for full discovery, not a read error to retry."""
     manager, root = active

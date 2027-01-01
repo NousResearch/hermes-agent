@@ -893,30 +893,61 @@ def test_the_update_watch_refreshes_each_profiles_own_provider(tmp_path, monkeyp
         _reset_providers()
 
 
-@pytest.mark.parametrize("code_changed", [False, True])
-def test_a_held_hosted_revision_takes_changed_resources_only_with_the_same_code(tmp_path, code_changed):
-    from hermes_cli.plugin_host_profiles import HostedRevision
+@pytest.fixture
+def hosted(plugin):
+    """Installs a release of the demo provider whose code runs in the plugin host; returns its live profile."""
+    from hermes_cli.plugins import get_plugin_manager
+    from providers import get_provider_profile, refresh_bound_home
 
-    directory = tmp_path / "demo"
-    directory.mkdir()
-    (directory / "__init__.py").write_text("VERSION = 1")
-    resource = directory / "data.json"
-    resource.write_bytes(b"[]")
-    held = HostedRevision(directory)
-    resource.write_bytes(b"[2]")
-    if code_changed:
-        (directory / "__init__.py").write_text("VERSION = 2")
-        with pytest.raises(OSError, match="resource changed before first call"):
-            held.for_call(str(directory), held.digest)
-    else:
-        assert (Path(held.for_call(str(directory), held.digest)) / "data.json").read_bytes() == b"[2]"
-    current = HostedRevision(directory)
-    restored = Path(current.for_call(str(directory), current.digest))
-    assert (restored / "data.json").read_bytes() == b"[2]"
+    (plugin.parents[1] / "config.yaml").write_text("plugins:\n  isolation: host\n")
+
+    def install(init: str, **files: str):
+        plugin.mkdir(parents=True, exist_ok=True)
+        (plugin / "plugin.yaml").write_text("name: demo-provider\nkind: model-provider\n")
+        (plugin / "__init__.py").write_text(
+            "from pathlib import Path\nfrom providers import register_provider\n"
+            "from providers.base import ProviderProfile\nHERE = Path(__file__).parent\n" + init)
+        for name, text in files.items():
+            (plugin / f"{name}.py").write_text(text)
+        refresh_bound_home()
+        return get_provider_profile("demo-provider")
+
+    install.host = lambda: get_plugin_manager()._running_plugin_host()
+    yield install
+    if host := install.host():
+        host.shutdown()
 
 
-@pytest.mark.parametrize("read_only", [False, True])
-def test_hosted_extraction_during_replacement_cannot_cache_another_release(plugin, monkeypatch, read_only):
+_HOSTED = """
+class Demo(ProviderProfile):
+    def build_extra_body(self, **context):
+        from .later import VALUE
+        data = HERE / "node_modules" / "bridge.js"
+        return {"code": VALUE, "data": data.read_text(), "file": __file__}
+register_provider(Demo(name="demo-provider", base_url=(HERE / "server.py").as_uri()))
+"""
+
+
+def test_a_held_hosted_provider_keeps_its_code_and_reads_files_where_it_is_installed(plugin, hosted):
+    """Also once its host process was replaced. Nothing it stores or writes may name a place that goes away."""
+    (plugin / "node_modules").mkdir(parents=True)
+    data = plugin / "node_modules" / "bridge.js"
+    data.write_text("first")
+    held = hosted(_HOSTED, later="VALUE = 1")
+    here = str(plugin / "__init__.py")
+    current = hosted(_HOSTED, later="VALUE = 2")
+    data.write_text("second")
+    for _ in range(2):
+        assert held.build_extra_body() == {"code": 1, "data": "second", "file": here}
+        assert current.build_extra_body() == {"code": 2, "data": "second", "file": here}
+        assert held.base_url == current.base_url == (plugin / "server.py").as_uri()
+        hosted.host().shutdown()
+    shutil.rmtree(plugin)
+    with pytest.raises(FileNotFoundError, match="no longer installed"):
+        held.build_extra_body()
+
+
+def test_hosted_extraction_during_replacement_cannot_cache_another_release(plugin, monkeypatch):
     from hermes_cli import plugin_host_profiles as profiles
 
     _write(plugin, 1)
@@ -928,27 +959,38 @@ def test_hosted_extraction_during_replacement_cannot_cache_another_release(plugi
     )
     init.write_text(original)
     revision = profiles.HostedRevision(plugin)
-    name = "_hermes_user_provider_demo_" + revision.digest
+    name = "_hermes_user_provider_demo_" + revision.code
     extract = profiles._extract
 
-    def replace_then_rollback(directory, module_name):
+    def replace_then_rollback(*args):
         init.write_text(original.replace("/one", "/two"))
         try:
-            return extract(directory, module_name)
+            return extract(*args)
         finally:
             init.write_text(original)
 
-    if read_only:
-        def unavailable(*args):
-            raise PermissionError("no writable runtime")
-
-        monkeypatch.setattr("providers.plugin_reload._snapshot", unavailable)
     with monkeypatch.context() as patch:
         patch.setattr(profiles, "_extract", replace_then_rollback)
         first, _ = profiles.load_hosted_profiles(plugin, name, archive=revision)
     monkeypatch.setattr(profiles, "_extract", lambda *_: pytest.fail("cache miss on rollback"))
     cached, _ = profiles.load_hosted_profiles(plugin, name, archive=profiles.HostedRevision(plugin))
     assert cached[0].base_url == first[0].base_url == "https://demo.example/one"
+
+
+def test_an_extraction_that_read_changing_data_is_not_cached(plugin, monkeypatch):
+    from hermes_cli import plugin_host_profiles as profiles
+
+    _write(plugin, 1)
+    (plugin / "models.json").write_text("one")
+    revision = profiles.HostedRevision(plugin)
+
+    def extract(*_):
+        (plugin / "models.json").write_text("other")
+        return {"profiles": []}
+
+    monkeypatch.setattr(profiles, "_extract", extract)
+    profiles.load_hosted_profiles(plugin, revision.code, archive=revision)
+    assert not profiles._cache_file(plugin).exists()
 
 
 def test_hosted_proxy_reads_its_captured_manifest_during_rollback(plugin, monkeypatch):
@@ -989,8 +1031,8 @@ def test_invalid_frozen_manifest_never_borrows_a_later_valid_one(plugin, manifes
     revision = profiles.HostedRevision(plugin)
     (plugin / "plugin.yml").unlink(missing_ok=True)
     path.write_bytes(original)
-    assert profiles._loaded_manifest(plugin, None) is not None
-    assert profiles._loaded_manifest(plugin, revision) is None
+    assert profiles.loaded_manifest(plugin, None) is not None
+    assert profiles.loaded_manifest(plugin, revision.sources) is None
 
 
 @pytest.mark.parametrize("loaded, install", [(False, "pending"), (False, "committed"), (True, "committed")],

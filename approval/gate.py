@@ -52,6 +52,7 @@ from approval.expired_rules import forget_session as _forget_expired_rules, rule
 from approval.floors import (
     _SCAN_INCOMPLETE_BLOCK_MESSAGE, _disk_wipe_block,
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
+    _ask_rule_finding, _match_user_ask_rules, _user_ask_block_result,
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _mirror_push_keys, _sudo_stdin_block_result, _user_deny_block_result,
     _allowlist_advice,
 )
@@ -1388,7 +1389,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # A job card (kind != command) asks whatever approvals.mode says, so no mode line fits it either.
     layer = (None if kind != "command" else "smart_denied" if smart_denied else "one_run" if one_shot
              else "smart_escalated" if smart
-             else None if approval_context._get_approval_mode() == "smart" else "manual")
+             else "manual" if approval_context._get_approval_mode() == "manual" else None)
     why_text = prompt_reason(layer, pending=description, **(why() if why else {})) if layer else None
 
     def deny(template: str, outcome: str, **fmt) -> dict:
@@ -1807,30 +1808,43 @@ def check_all_command_guards(command: str, env_type: str,
 
 def _command_guards(command: str, env_type: str, approval_callback, has_host_access: bool, *,
                     use_prepared: bool) -> dict:
-    if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
+    floor = _floor_verdict(command, env_type, has_host_access)
+    if floor is not None and not floor["approved"]:
+        return floor
+    # ``approvals.ask`` sits between deny and the bypasses: like deny it states what the agent may DO (so an
+    # isolated container does not waive it), unlike deny a match prompts. Yolo, mode=off, the permanent
+    # allowlist, unattended approve-modes and the guardian LLM never answer for the human it was written to reach.
+    ask_rules = _match_user_ask_rules(command)
+    if floor is not None and not ask_rules:
         return floor
 
     if use_prepared:
         # health: allow PLC0415 -- moved as-is from check_all_command_guards; the batch module reaches back into approval.gate
         from agent.terminal_approval_batch import consume_prepared_guard
         prepared = consume_prepared_guard(command, env_type, has_host_access)
-        if prepared is not None:
+        # A guardian verdict prepared before the rule was saved is not the human the rule asks for.
+        if prepared is not None and not (ask_rules and prepared.get("smart_approved")):
             return prepared
 
     approval_mode = approval_context._get_approval_mode()
     # A command the hardline scan could not finish is human-only: no bypass, allowlist glob,
     # unattended approve-mode or guardian LLM approves it (see _human_decision).
-    unread = hardline_scan_incomplete(command)
+    unread = floor is None and hardline_scan_incomplete(command)
     # Erasing a disk is asked every time, whatever the mode, and refused where nobody can answer.
-    wiped = disk_wipe(command)
-    if _bypass_honoured(approval_mode) and (unread or not wiped):
-        return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
-    if not unread and not wiped and _command_matches_permanent_allowlist(command):
-        return _allowlisted(command)
+    wiped = disk_wipe(command) if floor is None else None
+    # Where another setting already waives the heuristic prompt, an ask rule adds only its own question.
+    waived = floor is not None or (not wiped and (_bypass_honoured(approval_mode) or (
+        not unread and _command_matches_permanent_allowlist(command))))
+    if unread and _bypass_honoured(approval_mode):
+        return _scan_incomplete_block(_NO_REVIEWER_BYPASS)
+    if waived and not ask_rules:
+        return _approved() if _bypass_honoured(approval_mode) else _allowlisted(command)
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
-    if wiped and (getattr(approval_callback, "_is_auto_approve", False) or not (is_cli or is_gateway or is_ask)):
-        return _disk_wipe_block(": ".join(wiped))
+    # An automated answerer (``delegation.subagent_auto_approve``'s callback) is no human either.
+    if (wiped or ask_rules) and (getattr(approval_callback, "_is_auto_approve", False)
+                                 or not (is_cli or is_gateway or is_ask)):
+        return _disk_wipe_block(": ".join(wiped)) if wiped else _user_ask_block_result(ask_rules[0])
     # Outside CLI/gateway/ask flows we never block on approvals: each
     # unattended context applies its configured deny/approve mode, else allow.
     if not is_cli and not is_gateway and not is_ask:
@@ -1843,7 +1857,10 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         return _approved()
 
     session_key = get_current_session_key()
-    findings = _command_findings(command)
+    findings = [] if waived else _command_findings(command)
+    if ask_rules:
+        asked = [_ask_rule_finding(rule) for rule in ask_rules]
+        findings = asked + [finding for finding in findings if finding not in asked]
     scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
     pending = _pending_findings(findings, lambda key: scopes[key] is not None)
     if pending is None:
@@ -1862,7 +1879,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         # Key on the finding too (as _approval_scope does), so a detection-budget trip on a command the
         # hardline scan finished still reaches a human.
         is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
-        smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
+        smart=approval_mode == "smart" and not ask_rules and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
         once_only=wiped is not None,  # two identical wipes asked at once are two answers
         runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
     )

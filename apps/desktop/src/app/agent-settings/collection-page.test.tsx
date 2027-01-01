@@ -288,8 +288,7 @@ describe('collection page states', () => {
     expect(view.container.querySelectorAll('[role="switch"]')).toHaveLength(1)
   })
 
-  it('retries the failed memory write from the banner', async () => {
-    saveFields.mockRejectedValueOnce(new Error('gateway down'))
+  function renderMemory() {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
     render(
@@ -299,6 +298,27 @@ describe('collection page states', () => {
         </MemoryRouter>
       </QueryClientProvider>
     )
+  }
+
+  it('keeps a memory switch locked until its own save settles, even when the other one saves faster', async () => {
+    let finish = () => {}
+    saveFields.mockReturnValueOnce(new Promise(resolve => (finish = () => resolve({}))))
+    renderMemory()
+    const memory = screen.getByRole<HTMLButtonElement>('switch', { name: 'Memory: On' })
+    const userFile = screen.getByRole<HTMLButtonElement>('switch', { name: 'USER.md: On' })
+
+    fireEvent.click(memory)
+    fireEvent.click(userFile)
+    await waitFor(() => expect(userFile.disabled).toBe(false))
+    expect(memory.disabled).toBe(true)
+
+    finish()
+    await waitFor(() => expect(memory.disabled).toBe(false))
+  })
+
+  it('retries the failed memory write from the banner', async () => {
+    saveFields.mockRejectedValueOnce(new Error('gateway down'))
+    renderMemory()
 
     fireEvent.click(screen.getByRole('switch', { name: 'Memory: On' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))

@@ -23,6 +23,8 @@ class ReadResult:
     file_size: int = 0
     truncated: bool = False
     truncated_lines: Optional[bool] = None
+    # {line: {"shown", "length"}} in characters for each clamped line; length is None when only its start was read.
+    clipped_lines: Optional[dict[int, dict[str, Optional[int]]]] = None
     hint: Optional[str] = None
     is_binary: bool = False
     is_image: bool = False
@@ -476,6 +478,19 @@ def _strip_bom(text: str) -> tuple[str, bool]:
     if _has_bom(text):
         return text[len(_UTF8_BOM):], True
     return text, False
+
+
+def clean_page(page: str, clamp: int, first: bool) -> tuple[str, set[str]]:
+    """Strip terminal wrappers, and the BOM of a file's *first* page. Also return the cleaned rows that
+    filled the *clamp* bytes a read keeps of a line: the line may go on, so its length is unknown."""
+    # Measured before cleaning, which shortens a row. A character is at most 4 bytes.
+    partial = {_strip_terminal_fence_leaks(row) for row in page.split("\n")
+               if len(row) * 4 >= clamp and len(row.encode("utf-8", "replace")) >= clamp}
+    page = _strip_terminal_fence_leaks(page)
+    if first:  # only the page's first row loses a BOM; a later row keeps its own
+        page = _strip_bom(page)[0]
+        partial |= {_strip_bom(row)[0] for row in partial}
+    return page, partial
 
 
 def _has_bom(text: Optional[str]) -> bool:

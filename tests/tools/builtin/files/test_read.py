@@ -74,6 +74,7 @@ def test_read_budget_distinguishes_clipping_from_paging(monkeypatch, tmp_path, w
     result = _j(read_file_tool(str(path), task_id=tmp_path.name))
     assert result["content"] == "1|" + "x" * 58
     assert bool(result.get("truncated_lines")) == (width > 58)
+    assert result.get("clipped_lines") == ({"1": {"shown": 58, "length": width}} if width > 58 else None)
     assert result.get("next_offset") == (2 if tail else None)
     assert ("Use offset=" in result["hint"]) == bool(tail)
 
@@ -116,7 +117,59 @@ def test_extracted_notebook_pages_keep_blank_rows_and_flag_clipped_lines(monkeyp
     long_nb = tmp_path / "long.ipynb"
     long_nb.write_text(json.dumps({"nbformat": 4, "cells": [
         {"cell_type": "markdown", "source": ["x" * (get_max_line_length() + 10)]}]}))
-    assert _j(read_file_tool(str(long_nb)))["truncated_lines"] is True
+    clipped = _j(read_file_tool(str(long_nb)))
+    assert clipped["truncated_lines"] is True
+    cap = get_max_line_length()
+    assert list(clipped["clipped_lines"].values()) == [{"shown": cap, "length": cap + 10}]
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("line, length", [
+    (b"x" * 2000, 0), (b"x" * 2001, 2001), (b"x" * 16189, 16189), ("é".encode() * 2001, 2001),
+    # Only the start of these is read. Cleaning then shortens what was read, which must not pass for the length.
+    (b"x" * 20000, None), ("😀".encode() * 6000, None), (b"\x1b]8;;http://e.x\x1b\\" + b"x" * 20000, None),
+    (b"\x07" * 10 + b"x" * 20000, None),
+], ids=["at-cap", "over-cap", "longest-known", "multibyte", "huge", "huge-emoji", "huge-link", "huge-bells"])
+def test_clipped_lines_report_shown_and_full_length(monkeypatch, tmp_path, native, line, length):
+    from tools.builtin.files.operations import ShellFileOperations
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setattr(ShellFileOperations, "_native_read_enabled", lambda self: native)
+    path = tmp_path / "long.txt"
+    for start, data in ((1, b"\xef\xbb\xbf" + line), (12, b"s\n" * 11 + line)):  # first line after a BOM; a later page
+        path.write_bytes(data + b"\nend\n")
+        result = _j(read_file_tool(str(path), offset=start, task_id=f"{tmp_path.name}-{start}"))
+        assert result.get("clipped_lines") == (None if length == 0 else {str(start): {"shown": 2000, "length": length}})
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("data, want", [
+    (b"\xef\xbb\xbfs\n\xef\xbb\xbf" + b"x" * 20000, {"2": {"shown": 2000, "length": None}}),  # two BOM files joined
+    (("s\n" + "x" * 2500 + "\n").encode("utf-16"), {"2": {"shown": 2000, "length": 2500}}),
+], ids=["second-bom", "utf-16"])
+def test_clipped_lines_with_a_later_bom_or_utf16(monkeypatch, tmp_path, native, data, want):
+    from tools.builtin.files.operations import ShellFileOperations
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setattr(ShellFileOperations, "_native_read_enabled", lambda self: native)
+    path = tmp_path / "bom.txt"
+    path.write_bytes(data)
+    assert _j(read_file_tool(str(path), task_id=tmp_path.name))["clipped_lines"] == want
+
+
+@pytest.mark.parametrize("budget, rows, offset, want", [
+    (1500, ["s"] * 11 + ["x" * 1800], 12, {"12": {"shown": 1497, "length": 1800}}),
+    (1500, ["s"] * 11 + ["x" * 3000], 12, {"12": {"shown": 1497, "length": 3000}}),
+    (2010, ["s"] * 11 + ["x" * 3000], 12, {"12": {"shown": 2000, "length": 3000}}),  # cut inside the marker
+    (1, ["s"] * 11 + ["x" * 3000], 12, {"12": {"shown": 0, "length": 3000}}),  # cut inside the line number
+    (1500, ["s", "x" * 3000], 1, None),  # the budget dropped the clamped line from the page
+])
+def test_clipped_lines_follow_the_char_budget(monkeypatch, tmp_path, budget, rows, offset, want):
+    _bind_local(monkeypatch, tmp_path)
+    (tmp_path / ".hermes").mkdir(exist_ok=True)
+    (tmp_path / ".hermes" / "config.yaml").write_text(f"file_read_max_chars: {budget}\n")
+    path = tmp_path / "rows.txt"
+    path.write_text("\n".join(rows) + "\n")
+    result = _j(read_file_tool(str(path), offset=offset, task_id=tmp_path.name))
+    assert result.get("clipped_lines") == want and ("clipped_lines" in result) == (want is not None)
 
 
 @settings(max_examples=12)

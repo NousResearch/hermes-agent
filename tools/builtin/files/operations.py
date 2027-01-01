@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import secrets
 import time
 from abc import ABC, abstractmethod
-from typing import Optional, Dict
+from typing import Collection, Optional, Dict
 from pathlib import Path
 
 from pm import paths as pm_paths, user_facing
@@ -33,7 +33,7 @@ from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult, past_eof_note,
     _UTF8_BOM, _decode_utf16_bom, _detect_line_ending, _has_bom, _normalize_line_endings,
-    _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
+    _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, clean_page, filename_match_key, normalize_read_pagination,
     page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.masks import shown_diff
@@ -801,7 +801,8 @@ class ShellFileOperations(FileOperations):
         return ShellFileOperations._numbered_page(content, start_line)[0]
 
     @staticmethod
-    def _numbered_page(content: str, start_line: int, cut_lines: Optional[dict[int, str]] = None) -> tuple[str, bool]:
+    def _numbered_page(content: str, start_line: int, cut_lines: Optional[dict[int, str]] = None,
+                       partial: Collection[str] = ()) -> tuple[str, dict]:
         """Prefix each line with a compact ``<n>|`` gutter, clamping long lines. Not
         fixed-width: padding cost ~16% more tokens per line for no accuracy gain in
         A/B, while dropping numbers regressed line-referencing."""
@@ -811,23 +812,24 @@ class ShellFileOperations(FileOperations):
         # Exactly ONE terminator is dropped, so a genuinely selected trailing
         # blank line in a page keeps its own number.
         lines = content.removesuffix('\n').split('\n')
-        return ShellFileOperations._number_lines(lines, start_line, cut_lines)
+        return ShellFileOperations._number_lines(lines, start_line, cut_lines, partial)
 
     @staticmethod
     def _number_lines(lines: list[str], start_line: int,
-                      cut_lines: Optional[dict[int, str]] = None) -> tuple[str, bool]:
+                      cut_lines: Optional[dict[int, str]] = None, partial: Collection[str] = ()) -> tuple[str, dict]:
         """Number a private page list in place, retaining even the last selected blank row. *cut_lines*
-        collects what followed each clamped line, so the caller can find a secret the clamp split."""
+        collects what followed each clamped line, so the caller can find a secret the clamp split.
+        Also returns ``clipped_lines``; a row in *partial* has an unknown length."""
         max_line_length = _results.get_max_line_length()
-        truncated = False
+        clipped: dict[int, dict[str, Optional[int]]] = {}
         for index, line in enumerate(lines):
             if len(line) > max_line_length:
                 if cut_lines is not None:
                     cut_lines[index + start_line] = line[max_line_length:max_line_length + CONTEXT_CHARS]
+                clipped[index + start_line] = {"shown": max_line_length, "length": None if line in partial else len(line)}
                 line = line[:max_line_length] + CUT_LINE_MARK
-                truncated = True
             lines[index] = f"{index + start_line}|{line}"
-        return '\n'.join(lines), truncated
+        return '\n'.join(lines), clipped
 
     def _expand_path(self, path: str) -> str:
         return self.shell.expand_path(path)
@@ -1059,12 +1061,12 @@ class ShellFileOperations(FileOperations):
                 f"Use offset={end_line + 1} to continue reading "
                 f"(showing {offset}-{end_line} of {total_lines} lines)")
         cut_lines: dict[int, str] = {}
-        numbered, truncated_lines = self._number_lines(page_lines, offset, cut_lines)
+        numbered, clipped = self._number_lines(page_lines, offset, cut_lines)
         return PageResult(
             _cut_lines=cut_lines,
             content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=" ".join(hint_parts),
-            truncated_lines=True if truncated_lines else None)
+            truncated_lines=True if clipped else None, clipped_lines=clipped or None)
 
     def read_file(self, path: str, offset: int = 1, limit: int = 2000) -> ReadResult:
         """Read a file with pagination, binary detection, and line numbers.
@@ -1146,7 +1148,7 @@ class ShellFileOperations(FileOperations):
 
         if read_rc != 0:
             return ReadResult(error=f"Failed to read file: {_strip_terminal_fence_leaks(page_seg)}")
-        read_output = _strip_terminal_fence_leaks(page_seg)
+        read_output = page_seg
         try:
             total_lines = int(_strip_terminal_fence_leaks(wc_seg).strip())
         except ValueError:
@@ -1277,10 +1279,9 @@ class ShellFileOperations(FileOperations):
             # ``sed`` prints a final line that lacks a newline; ``cut`` adds one.
             page.append(bytes(kept) + b"\n")
 
-        read_output = _strip_terminal_fence_leaks(b"".join(page).decode("utf-8", errors="replace"))
         result = self._assemble_read_result(
-            read_output, offset=offset, end_line=end_line, total_lines=total_lines,
-            file_size=file_size,
+            b"".join(page).decode("utf-8", errors="replace"), offset=offset, end_line=end_line,
+            total_lines=total_lines, file_size=file_size,
             file_ends_with_newline=(last_byte == b"\n") if file_size else None)
         if tail is not None and tail_start(result.total_lines, tail, 1) != offset:
             return ReadResult()  # Line count changed after locating the suffix; retry via the counted path.
@@ -1386,7 +1387,7 @@ class ShellFileOperations(FileOperations):
             f" | cut -b1-{line_clamp_bytes}")
         if read_result.exit_code != 0:
             return ReadResult(error=f"Failed to read file: {read_result.stdout}")
-        read_output = _strip_terminal_fence_leaks(read_result.stdout)
+        read_output = read_result.stdout
 
         wc_result = self._exec(f"wc -l < {self._escape_shell_arg(path)}")
         try:
@@ -1397,7 +1398,7 @@ class ShellFileOperations(FileOperations):
         # Only the page reaching the file's final line can carry the ``cut`` newline
         # artifact (see _assemble_read_result); probe the last byte just for that case.
         file_ends_with_newline: Optional[bool] = None
-        if not total_lines > end_line and read_output.endswith('\n'):
+        if not total_lines > end_line and _strip_terminal_fence_leaks(read_output).endswith('\n'):
             tail_result = self._exec(f"tail -c 1 {self._escape_shell_arg(path)} | wc -l")
             if tail_result.exit_code == 0:
                 file_ends_with_newline = _strip_terminal_fence_leaks(tail_result.stdout).strip() != "0"
@@ -1418,8 +1419,7 @@ class ShellFileOperations(FileOperations):
         # past-EOF guard agree on every read path (compound, sequential, native).
         if file_size > 0 and file_ends_with_newline is False:
             total_lines += 1
-        if offset == 1:  # only the first chunk can carry a BOM (byte 0)
-            read_output, _ = _strip_bom(read_output)
+        read_output, partial = clean_page(read_output, 4 * _results.get_max_line_length() + 1 + CONTEXT_CHARS, offset == 1)
         truncated = total_lines > end_line
         hint = None
         if truncated:
@@ -1438,12 +1438,12 @@ class ShellFileOperations(FileOperations):
                 content="", total_lines=total_lines, file_size=file_size,
                 hint=past_eof_note(offset, total_lines))
         cut_lines: dict[int, str] = {}
-        numbered, truncated_lines = self._numbered_page(read_output, offset, cut_lines)
+        numbered, clipped = self._numbered_page(read_output, offset, cut_lines, partial)
         return PageResult(
             _cut_lines=cut_lines,
             content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=hint,
-            truncated_lines=True if truncated_lines else None)
+            truncated_lines=True if clipped else None, clipped_lines=clipped or None)
 
     def _unicode_variant_match(self, path: str) -> Optional[str]:
         """On-disk spelling of a file whose name is unicode-equivalent to ``path``

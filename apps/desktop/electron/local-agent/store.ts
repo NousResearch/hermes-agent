@@ -116,6 +116,20 @@ export function readRecord(root: string): AgentRecord | null {
   }
 }
 
+export function readLeftRemote(file: string): string {
+  const id = readJson(file)?.id
+
+  return typeof id === 'string' ? id : ''
+}
+
+export function writeLeftRemote(file: string, id: string): void {
+  if (id) {
+    writeSettingFile(file, { id })
+  } else {
+    fs.rmSync(file, { force: true })
+  }
+}
+
 /** False only when there is no record, not when it cannot be read. */
 export function recordExists(root: string): boolean {
   try {

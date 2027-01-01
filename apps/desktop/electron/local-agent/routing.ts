@@ -18,6 +18,8 @@ export interface LocalAgentRouting {
   assertCanChange: () => void
   announce: (change: ConnectionsChange) => void
   resumeSetup: () => boolean
+  /** Saves, for Light only, the remote to open while the shared list names local. */
+  keepRemote: (id: string) => void
   clearFailure: () => void
   /** Whether the live primary is remote. Null when none is connected. */
   primaryIsRemote: () => boolean | null
@@ -93,33 +95,37 @@ async function makePrimary(io: LocalAgentRouting): Promise<void> {
 
 /** Call once the agent no longer counts as added. Windows on it move to a saved remote, or to setup. */
 export async function leaveRemoved(io: LocalAgentRouting, fallback: string): Promise<void> {
-  const registry = io.readRegistry()
-  const view = availableConnections(registry)
-  const wasLocal = !(
-    io.primaryIsRemote() ??
-    (Boolean(fallback && view.connections.length) || Boolean(dialed(io, registry)))
-  )
-  const saved = (id: string) => view.connections.find(connection => connection.id === id)?.id
-  const next = view.primary || saved(fallback) || saved(view.lastUsed) || view.connections[0]?.id
+  let wasLocal = true
 
-  // Without this the next launch would open setup although a remote is saved.
-  if (next && !view.primary) {
-    io.writeRegistry({ ...registry, primary: next, lastUsed: next }, registry)
-  }
+  try {
+    const registry = io.readRegistry()
+    const view = availableConnections(registry)
+    const route = dialed(io, registry)
+    wasLocal = !(io.primaryIsRemote() ?? (Boolean(fallback && view.connections.length) || Boolean(route)))
+    const saved = (id: string) => view.connections.find(connection => connection.id === id)?.id
+    const next = saved(route?.connectionId ?? '') || saved(fallback) || saved(view.lastUsed) || view.connections[0]?.id
 
-  const prefix = backendScopePrefix(LOCAL_CONNECTION_ID)
+    // Without this the next launch would open setup although a remote is saved.
+    if (next && !view.primary) {
+      io.keepRemote(next)
+    }
+  } finally {
+    const prefix = backendScopePrefix(LOCAL_CONNECTION_ID)
 
-  for (const [key, entry] of io.pool) {
-    if (key.startsWith(prefix) || (!key.startsWith('conn:') && !entry.remote && !entry.remoteBaseUrl)) {
-      io.pool.delete(key)
+    for (const [key, entry] of io.pool) {
+      if (key.startsWith(prefix) || (!key.startsWith('conn:') && !entry.remote && !entry.remoteBaseUrl)) {
+        io.pool.delete(key)
+      }
+    }
+
+    evictConnectionCaches(LOCAL_CONNECTION_ID)
+
+    try {
+      if (wasLocal) {
+        await io.resetPrimary()
+      }
+    } finally {
+      io.announce({ connectionId: LOCAL_CONNECTION_ID, reason: 'removed' })
     }
   }
-
-  evictConnectionCaches(LOCAL_CONNECTION_ID)
-
-  if (wasLocal) {
-    await io.resetPrimary()
-  }
-
-  io.announce({ connectionId: LOCAL_CONNECTION_ID, reason: 'removed' })
 }

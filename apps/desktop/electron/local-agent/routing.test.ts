@@ -45,6 +45,7 @@ async function light(primary: string, remotes = ['lab', 'home']) {
     assertCanChange: () => undefined,
     announce: vi.fn(),
     resumeSetup: gate.openAddedAgent,
+    keepRemote: id => routes.keepLeftRemote(id),
     clearFailure: vi.fn(),
     primaryIsRemote: () => null,
     teardownPrimary: vi.fn(async () => undefined),
@@ -134,6 +135,36 @@ test('removing an agent that was never primary leaves the live remote alone', as
 
   expect(app.io.resetPrimary).not.toHaveBeenCalled()
   expect(app.boots()).toBe('lab')
+})
+
+test('removing leaves full Desktop’s choice alone and keeps Light on a remote across launches', async () => {
+  const app = await light('local')
+  const before = app.disk.registry
+  app.disk.config = { mode: 'remote', remote: { url: 'https://home.example', authMode: 'token' } }
+  await app.remove(app.add())
+  expect(app.disk.registry).toBe(before)
+  expect(app.io.route(before)).toMatchObject({ url: 'https://home.example' })
+
+  app.disk.config = { mode: 'local' }
+  app.routes.keepLeftRemote('')
+  app.add()
+  await app.remove('home')
+  expect(app.disk.registry).toBe(before)
+  expect(app.boots()).toBe('home')
+  app.disk.registry = { ...before, connections: before.connections.filter(row => row.id !== 'home') }
+  expect(app.boots()).toBe('lab')
+})
+
+test('windows leave a removed agent even when its replacement cannot be saved', async () => {
+  const app = await light('local')
+  app.io.keepRemote = () => {
+    throw new Error('disk full')
+  }
+
+  await expect(app.remove('')).rejects.toThrow('disk full')
+  expect([...app.io.pool.keys()]).toEqual(['conn:lab::work'])
+  expect(app.io.resetPrimary).toHaveBeenCalledOnce()
+  expect(app.io.announce).toHaveBeenLastCalledWith({ connectionId: 'local', reason: 'removed' })
 })
 
 test('setup starts the agent that replaced a lost install while it waited', async () => {

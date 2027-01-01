@@ -19,6 +19,7 @@ import { createInstalledRuntimeGate, resolvePublishedLauncherInstall } from '../
 import { ensureBundledCliLinks } from '../bundle-launch-handoff'
 import { provisionCliLinks, removeBundleCliLinks } from '../cli-provision'
 import { type ConnectionRegistry, LOCAL_CONNECTION_ID } from '../connection-registry'
+import { keepLeftRemote } from '../desktop-remote-route'
 import { createGatewayService, gatewayServiceRunner } from '../gateway-service'
 import { INSTALL_STAMP, localAgentSupported, setAddedLocalAgent } from '../install-stamp'
 import { runGatewayEnsure } from '../local-gateway'
@@ -37,7 +38,7 @@ import { readUpdatesFeedBaseFromConfig } from '../updater/feed-config'
 import { DAMAGED, type LifecycleResult, LocalAgent } from './manager'
 import { fetchAgentRelease, findAgentRelease, LocalAgentFailure, releaseOrigin } from './release'
 import { announceAdded, currentRemote, leaveRemoved, type LocalAgentRouting, openAsPrimary } from './routing'
-import { agentStoreRoot, linkedPayloads, readPayload } from './store'
+import { agentStoreRoot, linkedPayloads, readLeftRemote, readPayload, writeLeftRemote } from './store'
 import type { LocalAgentAction, LocalAgentAutostart } from './types'
 
 const ACTIONS: readonly LocalAgentAction[] = ['cancel', 'install', 'remove', 'repair', 'start', 'state']
@@ -51,12 +52,13 @@ export interface LocalAgentDeps {
   hermesHome: string
   cwd: () => string
   log: (line: string) => void
-  routing: LocalAgentRouting
+  routing: Omit<LocalAgentRouting, 'keepRemote'>
 }
 
 interface Active {
   agent: LocalAgent
   held: boolean
+  keepRemote: (id: string) => void
 }
 
 let active: Active | null = null
@@ -114,7 +116,16 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
     return
   }
 
-  const { hermesHome, log, routing } = deps
+  const { hermesHome, log } = deps
+  const leftFile = path.join(app.getPath('userData'), 'local-agent-left-for.json')
+  keepLeftRemote(readLeftRemote(leftFile))
+
+  const keepRemote = (id: string) => {
+    // This run moves on even when the next launch cannot be told.
+    keepLeftRemote(id)
+    writeLeftRemote(leftFile, id)
+  }
+  const routing = { ...deps.routing, keepRemote }
   const home = os.homedir()
   const root = agentStoreRoot(process.env, home, hermesHome)
   const binDir = path.join(home, '.local', 'bin')
@@ -220,7 +231,7 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
     changed: next => sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:local-agent:changed', next),
     log
   })
-  const state: Active = { agent, held: false }
+  const state: Active = { agent, held: false, keepRemote }
   active = state
 
   const service = createGatewayService({
@@ -313,7 +324,10 @@ export async function runnablePayload(
 }
 
 export function localAgentPrimaryChosen(write: (onCommitted: () => void) => unknown): void {
-  write(() => active?.agent.forgetFallback())
+  write(() => {
+    active?.agent.forgetFallback()
+    active?.keepRemote('')
+  })
 }
 
 export function localAgentUsed(registry: ConnectionRegistry): ConnectionRegistry {

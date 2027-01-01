@@ -32,7 +32,7 @@ What you see in the conversation flow while the agent works.
 
 ## Status-bar symbols
 
-The single line at the bottom of the TUI (toggle with `/statusbar`). Segments appear only when relevant and drop off first on narrow terminals; a session-title badge is pinned to the far-right edge once the session has a name. Which segments render can be restricted with the `display.status_bar.fields` config list. In the Ink TUI, the cache hit, latency, and throughput segments are width-budgeted tail segments that appear from 96, 104, and 110 columns.
+The single line at the bottom of the TUI (toggle with `/statusbar`). Segments appear only when relevant and drop off first on narrow terminals; a session-title badge is pinned to the far-right edge once the session has a name. Which segments render can be restricted with the `display.status_bar.fields` config list. In the Ink TUI, the cache live/cold state appears from 76 columns, and the cache hit, latency, and throughput segments are width-budgeted tail segments that appear from 96, 104, and 110 columns.
 
 | Symbol | Meaning |
 |--------|---------|
@@ -44,7 +44,7 @@ The single line at the bottom of the TUI (toggle with `/statusbar`). Segments ap
 | `[█░░░] N%` | Context fill as a bar plus percentage. Color (Classic CLI and Ink TUI): green < 50%, yellow 50-80% inclusive (exactly 80% is still yellow), orange above 80% and below 95%, red >= 95%. |
 | `~` prefix | The context number is a local estimate (reasoning models replay thinking, so the last request's count can overshoot); provider-exact readings have no `~`. |
 | `◎ N%` | Prompt cache hit rate since the last baseline reset (a model switch or compression resets it). >= 70% is good, 40-69% is a warning, < 40% is bad (muted in the Ink TUI). |
-| `● live <countdown>` / `○ cold` | Prompt cache lifetime, separate from the hit rate. `● live 4m` is the time left while the provider's prompt cache is still warm (whole minutes, dropping to `<1m` in the final minute); `○ cold` once it has expired or the next message must rewrite it after a compaction or model switch. Hidden while the cache lifetime is unknown. |
+| `● live <countdown>` / `○ cold` | Prompt cache lifetime, separate from the hit rate (Classic CLI and Ink TUI). `● live 4m` is the time left while the provider's prompt cache is still warm (whole minutes, dropping to `<1m` in the final minute); `○ cold` once it has expired or the next message must rewrite it after a compaction or model switch. Hidden while the cache lifetime is unknown. |
 | `◷ Ns` | Rolling average API latency per request over the last 10 calls (Classic CLI and Ink TUI). |
 | `↑ N t/s` | Rolling average output throughput, tokens per second, over the last 10 calls (Classic CLI and Ink TUI). |
 | `🗜️ N` / `cmp N` | The session has been auto-compressed N times (`🗜️` in the Classic CLI, `cmp N` in the TUI). |

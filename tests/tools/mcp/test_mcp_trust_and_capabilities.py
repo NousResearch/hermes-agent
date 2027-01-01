@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -159,19 +160,22 @@ def test_lazy_server_starts_for_an_event_subscription_only_after_validation_and_
     )
     hermes_home.write_config({"mcp_servers": {"lazy_events": cfg}})
     discover_mcp_tools()
-    answer = "decline"
-    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *_a, **_k: answer)
+    consent = Mock(return_value="decline")
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", consent)
 
     invalid = _call("mcp__lazy_events__subscribe_event", {"name": "issue.opened", "arguments": []})
     assert "'arguments' must be an object" in invalid["error"]
+    assert consent.call_count == 0
     assert not boot_marker.exists()
 
     declined = _call("mcp__lazy_events__subscribe_event", {"name": "issue.opened"})
     assert "did not approve" in declined["error"]
+    assert consent.call_count == 1
     assert not boot_marker.exists()
 
-    answer = "accept"
+    consent.return_value = "accept"
     _call("mcp__lazy_events__subscribe_event", {"name": "issue.opened"})
+    assert consent.call_count == 2
     assert boot_marker.exists()
 
 

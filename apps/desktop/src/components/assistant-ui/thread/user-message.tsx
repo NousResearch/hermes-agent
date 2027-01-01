@@ -775,8 +775,8 @@ export const UserMessage: FC<{
   const pinnable = usePromptPinOffered()
 
   const startReply = useCallback(
-    () => startReplyToMessage({ author: 'user', messageId, readOnly, rowId: rootRowId, scopeKey: scope.sessionKey, target: scope.target, text: messageText }),
-    [messageId, messageText, readOnly, rootRowId, scope.sessionKey, scope.target]
+    () => startReplyToMessage({ readOnly, scopeKey: scope.sessionKey, target: scope.target, text: messageText }),
+    [messageText, readOnly, scope.sessionKey, scope.target]
   )
   const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)
 

@@ -1601,7 +1601,6 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   // Read lazily at action time; the same gate decides whether Reply is offered
   // at all (an empty/tool-only reply has no quotable line).
   const canReply = !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(getMessageText()))
-  const replyRowId = useAuiState(state => state.message.metadata?.custom?.rowId as number | undefined)
   const surface = useErrorSurface()
   const { reload: reloadMessage, disabled: actionBarReloadDisabled } = useActionBarReload()
   const canRerun = useCanRerunTurn()
@@ -1610,10 +1609,7 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
 
   const startReply = () => {
     startReplyToMessage({
-      author: 'assistant',
-      messageId,
       readOnly,
-      rowId: replyRowId,
       scopeKey: scope.sessionKey,
       target: scope.target,
       text: getMessageText()

@@ -1,13 +1,14 @@
 import { type FC } from 'react'
 
 import { requestComposerFocus } from '@/app/chat/composer/focus'
+import { insertMessageReply } from '@/app/chat/composer/message-reply'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import type { Translations } from '@/i18n/types'
 import { triggerHaptic } from '@/lib/haptics'
 import { jumpToReplyTarget } from '@/lib/reply-jump'
 import { cn } from '@/lib/utils'
-import { replyExcerpt, type ReplyTarget, setReplyTarget } from '@/store/reply-target'
+import { replyExcerpt, type ReplyTarget } from '@/store/reply-target'
 
 type ThreadCopy = Translations['assistant']['thread']
 
@@ -16,7 +17,7 @@ export const USER_ACTION_ICON_BUTTON_CLASS =
 
 export const USER_ACTION_ICON_SIZE = '0.6875rem'
 
-/** Attributes marking this bubble as a quote target for `setReplyTarget`/the thread's jump. The
+/** Attributes marking this bubble as a quote target for the context menu/the thread's jump. The
  *  row anchor is unconditional: a persisted quote header in a watch window must still jump. */
 export function replyTargetAttrs(
   enabled: boolean,
@@ -54,20 +55,18 @@ export function replyGate(
   }
 }
 
-/** Install a message as the composer's pending quote; shared by user and assistant actions. */
+/**
+ * Quote a whole message into the composer that owns it, as one atomic chip
+ * carrying the full body; shared by the user and assistant Reply actions.
+ * Several quotes can sit in one draft, and they persist with it.
+ */
 export function startReplyToMessage({
-  author,
-  messageId,
   readOnly,
-  rowId,
   scopeKey,
   target,
   text
 }: {
-  author: ReplyTarget['author']
-  messageId: string
   readOnly: boolean
-  rowId: number | undefined
   scopeKey: null | string | undefined
   target: Parameters<typeof requestComposerFocus>[0]
   text: string
@@ -76,19 +75,11 @@ export function startReplyToMessage({
     return false
   }
 
-  const excerpt = replyExcerpt(text)
-
-  if (!excerpt) {
+  if (!insertMessageReply(text, { target })) {
     return false
   }
 
   triggerHaptic('selection')
-  setReplyTarget(scopeKey, {
-    messageId,
-    author,
-    excerpt,
-    ...(rowId !== undefined ? { rowId } : {})
-  })
   requestComposerFocus(target)
 
   return true

@@ -234,7 +234,7 @@ ExternalLogins(provider: str)
 
 ### ExternalLogins.logins [#external-logins-logins]
 
-Every pooled login with its current state.
+Every pooled login with its current state, without those saved by another plugin package.
 
 ```python
 ExternalLogins.logins() -> tuple[ExternalLogin, ...]

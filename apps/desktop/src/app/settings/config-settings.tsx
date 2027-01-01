@@ -1086,9 +1086,7 @@ function ConfigSettingsInner({
               ? agentCopy.voiceModeDescription
               : agentRowCopy(key).descriptionOverride)
           }
-          enumOptions={
-            enumOptionsFor(key, getNested(config, key), config, liveOptions(key, route), field.options)
-          }
+          enumOptions={enumOptionsFor(key, getNested(config, key), config, liveOptions(key, route), field.options)}
           labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
           onChange={value => updateConfig(setConfigField(config, key, value))}
           onOwnedSave={runOwnedSave}

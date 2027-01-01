@@ -31,7 +31,11 @@ const IN_WORD = `(?![${UNSPACED_CHARS}])[\\p{L}\\p{M}\\p{N}]`
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 /** Longest first, so "do that for me" is never read as "do that" and an unknown "for me". */
-const longestFirst = (words: string) => words.split('|').sort((a, b) => b.length - a.length).join('|')
+const longestFirst = (words: string) =>
+  words
+    .split('|')
+    .sort((a, b) => b.length - a.length)
+    .join('|')
 /** `words` where they stand as whole words; `unspaced` ones anywhere. */
 const matcher = (words: string, unspaced = '') =>
   new RegExp(`(?<!${IN_WORD})(?:${words})(?!${IN_WORD})${unspaced && `|${unspaced}`}`, 'gu')
@@ -63,7 +67,9 @@ const ASKS = /[?？؟]/
 const COMMON = new Set('the it that this one option i to for me do die der das den es la le el lo il les'.split(' '))
 /** Words that add nothing to a bare refusal ("no, don't do that", "non merci"). */
 const FILLERS = new Set(
-  'do it that this so please thanks thank you i um uh well oh okay ok hermes danke bitte das merci ça gracias eso grazie'.split(' ')
+  'do it that this so please thanks thank you i um uh well oh okay ok hermes danke bitte das merci ça gracias eso grazie'.split(
+    ' '
+  )
 )
 /** A share of a label too short to say the label was meant ("the", "for"). */
 const LABEL_WORD_MIN_CHARS = 4
@@ -159,12 +165,15 @@ function onlyPicks({ marked, options }: Named, choices: readonly string[]): null
   const follows = PLAIN_NO.test(label) ? KNOWN_AFTER_NO : KNOWN_AFTER
 
   const unknown =
-    lead.replace(KNOWN_BEFORE, ' ').trim() || after.some(piece => piece.replace(follows, ' ').replace(KNOWN_BEFORE, ' ').trim())
+    lead.replace(KNOWN_BEFORE, ' ').trim() ||
+    after.some(piece => piece.replace(follows, ' ').replace(KNOWN_BEFORE, ' ').trim())
 
   // "Send it now" of Send / Send now: a word only another option has.
   const own = new Set(wordsOf(label))
   const theirs = new Set(choices.flatMap((choice, other) => (other === index ? [] : wordsOf(plain(choice)))))
-  const otherWord = [lead, ...after].flatMap(wordsOf).some(word => theirs.has(word) && !own.has(word) && !COMMON.has(word))
+  const otherWord = [lead, ...after]
+    .flatMap(wordsOf)
+    .some(word => theirs.has(word) && !own.has(word) && !COMMON.has(word))
 
   return unknown || otherWord ? null : choices[index]
 }
@@ -199,7 +208,9 @@ export function spokenChoice(transcript: string, choices: readonly string[]): nu
   const rest = transcript.replace(NO_THEN, '')
   const afterNo = rest.trim() ? spokenChoice(rest, choices) : null
 
-  return afterNo !== null && refuses(plain(afterNo)) && !choices.some(choice => PLAIN_NO.test(plain(choice))) ? afterNo : null
+  return afterNo !== null && refuses(plain(afterNo)) && !choices.some(choice => PLAIN_NO.test(plain(choice)))
+    ? afterNo
+    : null
 }
 
 /** For an answer that picked nothing: whether it is about the options (it names one, or is a bare
@@ -226,7 +237,9 @@ export function unclearChoice(transcript: string, choices: readonly string[]): b
   }
 
   const words = wordsOf(said)
-  const labelWords = choices.flatMap(choice => wordsOf(plain(choice))).filter(word => word.length >= LABEL_WORD_MIN_CHARS)
+  const labelWords = choices
+    .flatMap(choice => wordsOf(plain(choice)))
+    .filter(word => word.length >= LABEL_WORD_MIN_CHARS)
 
   return (
     words.every(word => FILLERS.has(word) || refuses(word)) ||
@@ -277,8 +290,5 @@ export function repeatsCard(transcript: string, read: string, choices: readonly 
   const words = split(text)
   const long = heard.length >= (unspaced ? 2 * ECHO_MIN_WORDS : ECHO_MIN_WORDS)
 
-  return (
-    long &&
-    words.some((_, at) => inOrder(heard, words.slice(at, at + heard.length)) >= heard.length * ECHO_SHARE)
-  )
+  return long && words.some((_, at) => inOrder(heard, words.slice(at, at + heard.length)) >= heard.length * ECHO_SHARE)
 }

@@ -67,7 +67,11 @@ export async function sourceUpdateEnvironment(
   hermesHome: string,
   note?: (message: string) => void
 ): Promise<NodeJS.ProcessEnv> {
-  return installationEnvironment(updateRoot, hermesHome, await updateProxyEnv(process.env, note, updateRoot, hermesHome))
+  return installationEnvironment(
+    updateRoot,
+    hermesHome,
+    await updateProxyEnv(process.env, note, updateRoot, hermesHome)
+  )
 }
 
 /** The same without the proxy, for a child that only reads this machine: finding one can wait on the network. */
@@ -129,7 +133,9 @@ export async function readSourceActiveWork(
 
     return { work: Array.isArray(answer.active_work) ? answer.active_work : [], canStop: answer.can_stop === true }
   } catch (error) {
-    log(`[updates] could not tell what this device is running: ${error instanceof Error ? error.message : String(error)}`)
+    log(
+      `[updates] could not tell what this device is running: ${error instanceof Error ? error.message : String(error)}`
+    )
 
     return { work: [], canStop: false }
   }

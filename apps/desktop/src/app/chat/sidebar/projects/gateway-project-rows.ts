@@ -41,7 +41,9 @@ export function takenOffTree(
   isHidden: (s: SessionInfo) => boolean
 ): (session: SessionInfo) => boolean {
   const identity = (session: SessionInfo) => sessionIdentityKey(ownerOf(session), session)
-  const carried = new Set(tree.flatMap(node => [...(node.previewSessions ?? []), ...(node.shelfSessions ?? [])]).map(identity))
+  const carried = new Set(
+    tree.flatMap(node => [...(node.previewSessions ?? []), ...(node.shelfSessions ?? [])]).map(identity)
+  )
 
   return session => isHidden(session) && carried.has(identity(session))
 }

@@ -41,12 +41,7 @@ function ownWordsAt(scope: null | string, draft: string, preview: string, take: 
  * after what the draft holds, or, with `preview`, in place of those earlier words of this take:
  * false when it is not certain that they still stand there.
  */
-export async function landDictation(
-  scope: null | string,
-  words: string,
-  take: object,
-  preview = ''
-): Promise<boolean> {
+export async function landDictation(scope: null | string, words: string, take: object, preview = ''): Promise<boolean> {
   const text = words.trim()
 
   if (!text) {

@@ -293,12 +293,7 @@ async function pendingOwnerSaysGone(id: string, pass: null | WebappPass): Promis
   }
 }
 
-function addUncovered(
-  candidates: Set<string>,
-  covered: Set<string>,
-  ids: Iterable<string>,
-  skipFresh = false,
-): void {
+function addUncovered(candidates: Set<string>, covered: Set<string>, ids: Iterable<string>, skipFresh = false): void {
   for (const id of ids) {
     if (!covered.has(id) && !(skipFresh && isFreshDraftScope(id))) {
       candidates.add(id)

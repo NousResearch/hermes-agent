@@ -23,13 +23,21 @@ const url = (name: string) => `https://${name}.test/`
 const page = (name: string) => ({ kind: 'url', label: name, source: url(name), url: url(name) }) as const
 const name = (address: string) => new URL(address).host.replace('.test', '')
 const pages = () => $previewTabs.get().map(tab => name(tab.target.url))
-const selected = () => $previewTabs.get().filter(tab => tab.id === $rightRailActiveTabId.get()).map(tab => name(tab.target.url))[0]
+const selected = () =>
+  $previewTabs
+    .get()
+    .filter(tab => tab.id === $rightRailActiveTabId.get())
+    .map(tab => name(tab.target.url))[0]
 const stops: (() => void)[] = []
 
 let emit: (event: GatewayEvent) => void = () => undefined
 
 function Harness() {
-  emit = usePreviewRouting({ baseHandleGatewayEvent: vi.fn(), currentCwd: '/work', requestGateway: vi.fn() }).handleDesktopGatewayEvent
+  emit = usePreviewRouting({
+    baseHandleGatewayEvent: vi.fn(),
+    currentCwd: '/work',
+    requestGateway: vi.fn()
+  }).handleDesktopGatewayEvent
 
   return null
 }
@@ -40,7 +48,9 @@ const send = (type: 'preview.close' | 'preview.open', runtimeId: string, target:
 const settle = () => act(() => new Promise<void>(resolve => setTimeout(resolve, 30)))
 
 function typeInto(target: string) {
-  const guest = Object.assign(globalThis.document.createElement('div'), { executeJavaScript: async () => true }) as HoldableGuest
+  const guest = Object.assign(globalThis.document.createElement('div'), {
+    executeJavaScript: async () => true
+  }) as HoldableGuest
   stops.push(watchPreviewPageUse(guest, $previewTabs.get().find(tab => tab.target.url === url(target))!.id))
 }
 

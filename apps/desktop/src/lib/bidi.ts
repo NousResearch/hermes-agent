@@ -21,8 +21,7 @@ const STRONG_LETTER_RE = /\p{L}/u
 // Thaana, NKo, Samaritan, Mandaic and their presentation/extension blocks,
 // Imperial Aramaic through Elymaic, Mende Kikakui and Adlam. Anything else
 // that is a letter reads as L.
-const RTL_LETTER_RE =
-  /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10840}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u
+const RTL_LETTER_RE = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10840}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u
 
 const CODE_TAG: Record<string, true> = { code: true, kbd: true, pre: true, samp: true }
 const CHIP_SLOT: Record<string, true> = { 'aui_directive-chip': true, 'aui_slash-chip': true }

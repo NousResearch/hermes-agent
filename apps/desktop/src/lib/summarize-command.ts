@@ -24,8 +24,7 @@ interface HeredocDelimiter {
 
 // `\` + newline (LF or CRLF) joins two lines into one logical line.
 const isLineContinuation = (input: string, index: number): boolean =>
-  input[index] === '\\' &&
-  (input[index + 1] === '\n' || (input[index + 1] === '\r' && input[index + 2] === '\n'))
+  input[index] === '\\' && (input[index + 1] === '\n' || (input[index + 1] === '\r' && input[index + 2] === '\n'))
 
 const continuationLength = (input: string, index: number): number => (input[index + 1] === '\r' ? 3 : 2)
 

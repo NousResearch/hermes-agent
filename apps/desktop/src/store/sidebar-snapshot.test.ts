@@ -513,7 +513,10 @@ describe('sidebar snapshot write deduplication', () => {
     })
 
     try {
-      const initial = [row('a', { last_active: 2_000, title: 'Alpha' }), row('b', { last_active: 1_000, title: 'Beta' })]
+      const initial = [
+        row('a', { last_active: 2_000, title: 'Alpha' }),
+        row('b', { last_active: 1_000, title: 'Beta' })
+      ]
 
       markSidebarSnapshotLive(localScope, initial)
       expect(writes).toEqual([localScope, `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`])
@@ -672,10 +675,7 @@ describe('sidebar snapshot write deduplication', () => {
         nowSpy.mockReturnValue(2_000 + index)
         writeKey(scope, JSON.stringify({ v: 1, savedAt: 2_000 + index, rows: [row(`other-${index}`)] }))
       }
-      writeKey(
-        indexKey,
-        JSON.stringify(otherScopes.map((scope, index) => ({ key: scope, at: 2_000 + index })))
-      )
+      writeKey(indexKey, JSON.stringify(otherScopes.map((scope, index) => ({ key: scope, at: 2_000 + index }))))
       for (const scope of [...otherScopes, indexKey]) {
         window.dispatchEvent(new StorageEvent('storage', { key: scope }))
       }

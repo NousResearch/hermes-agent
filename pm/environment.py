@@ -345,7 +345,7 @@ class PythonEnvironment:
         with tempfile.TemporaryDirectory(prefix="pm-uv-config-") as config:
             env.update(XDG_CONFIG_HOME=config, XDG_CONFIG_DIRS=config)
             if self.no_config:
-                env.update(APPDATA=config, LOCALAPPDATA=config)
+                env.update(APPDATA=config, LOCALAPPDATA=config, PROGRAMDATA=config)
             command = [native(self.uv), *map(native, args)]
             if self.offline:
                 command.append("--offline")

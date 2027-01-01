@@ -805,8 +805,11 @@ def test_no_config_drops_bridged_index_settings_from_child_env(tmp_path):
     from pm.environment import PythonEnvironment
 
     ambient = dict(os.environ, UV_INDEX_URL="https://fixture-mirror.invalid/simple",
-                   UV_HTTP_TIMEOUT="99")
+                   UV_HTTP_TIMEOUT="99", PROGRAMDATA="machine-config")
     child = ("import os, sys\n"
+             "expected = 'machine-config' if 'UV_INDEX_URL' in os.environ else os.environ['XDG_CONFIG_HOME']\n"
+             "if os.environ.get('PROGRAMDATA') != expected:\n"
+             "    sys.exit('unexpected machine config path')\n"
              "if 'UV_INDEX_URL' in os.environ:\n"
              "    sys.exit('leaked index redirect: UV_INDEX_URL')\n"
              "if 'UV_HTTP_TIMEOUT' not in os.environ:\n"

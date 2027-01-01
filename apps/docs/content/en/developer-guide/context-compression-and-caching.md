@@ -25,7 +25,10 @@ Bedrock context resolution in `agent/model_metadata.py` uses this precedence:
 The cache remains at `context_length_cache.yaml` under the active Hermes home.
 `context_lengths` retains scalar values for older readers. An additive
 `bedrock_confirmed_v1` map binds each confirmed key to its exact value in the
-same atomic write. Generic writes clear that key's provenance. Older writers
+same atomic write. Despite the name, it marks limits learned from any provider's
+errors: on other routes, a marked limit is exempt from the rule that drops family
+defaults saved by older builds (`_PRE_CATALOG_STALE_KEYS`).
+Generic writes clear that key's provenance. Older writers
 may drop the additive map, which causes revalidation after upgrading again.
 Downgrading remains readable but restores the older runtime's resolution rules.
 

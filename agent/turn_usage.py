@@ -589,12 +589,12 @@ def record_response_usage(
 
         # Persist only provider-confirmed context lengths, not probe tiers.
         if getattr(compressor, "_context_probed", False):
-            ctx = compressor.context_length
-            if getattr(compressor, "_context_probe_persistable", False):
+            learned = getattr(compressor, "_context_probe_persistable", False)
+            if isinstance(learned, tuple):  # (model, base_url, window, provider) as the provider stated it
                 from agent.model_metadata import save_provider_context_length
 
-                save_provider_context_length(agent.model, agent.base_url, ctx, agent.provider)
-                agent._safe_print(f"{agent.log_prefix}💾 Cached context length: {ctx:,} tokens for {agent.model}")
+                save_provider_context_length(*learned)
+                agent._safe_print(f"{agent.log_prefix}💾 Cached context length: {learned[2]:,} tokens for {learned[0]}")
             compressor._context_probed = False
             compressor._context_probe_persistable = False
 

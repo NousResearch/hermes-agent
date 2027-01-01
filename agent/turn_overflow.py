@@ -467,7 +467,7 @@ def _overflow_decision(
 
 def _shrink_engine_window(agent: Any, window: int, *, persistable: bool) -> None:
     """Hand the engine the clamped *window*, with the probe flags on any engine that keeps them (the built-in, or a
-    plugin reusing them)."""
+    plugin reusing them). A persistable window is kept with its route: the session may run another one by the next answer."""
     compressor = agent.context_compressor
     compressor.update_model(
         model=agent.model, context_length=window, base_url=agent.base_url,
@@ -475,7 +475,7 @@ def _shrink_engine_window(agent: Any, window: int, *, persistable: bool) -> None
     )
     if hasattr(compressor, "_context_probed"):
         compressor._context_probed = True
-        compressor._context_probe_persistable = persistable
+        compressor._context_probe_persistable = persistable and (agent.model, agent.base_url, window, agent.provider)
 
 
 def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int, old_ctx: int) -> OverflowVerdict:
@@ -539,13 +539,12 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
         agent._buffer_vprint(_unstated_limit_notice(agent, error_msg, old_ctx))
         return None
     agent._buffer_vprint(f"Context limit detected from API: {new_ctx:,} tokens (was {old_ctx:,})")
-    # Saved BEFORE compression/retry: rate limit, missing usage, or restart must not lose confirmed metadata; the
-    # probe flags remain a fallback if this write fails. A window under the minimum (LM Studio pinned below it)
-    # serves this session only: saved, it would refuse the model once the pin is gone.
+    # Saved BEFORE compression/retry: rate limit, missing usage, or restart must not lose confirmed metadata. Only if
+    # this write fails do the probe flags retry it after the next answer. A window under the minimum (LM Studio
+    # pinned below it) serves this session only: saved, it would refuse the model once the pin is gone.
     usable = new_ctx >= MINIMUM_CONTEXT_LENGTH
-    _shrink_engine_window(agent, new_ctx, persistable=usable)
-    if usable:
-        save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider)
+    saved = usable and save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider)
+    _shrink_engine_window(agent, new_ctx, persistable=usable and not saved)
     agent._buffer_vprint(f"⚠️  Context length exceeded — using provider limit: {old_ctx:,} → {new_ctx:,} tokens")
     return new_ctx
 

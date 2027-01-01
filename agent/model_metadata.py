@@ -1106,12 +1106,12 @@ def _context_cache_key(model: str, base_url: str) -> str:
 
 
 @locked_context_cache
-def save_context_length(model: str, base_url: str, length: int, *, source: str = "") -> None:
-    """Persist a discovered context length under ``model@base_url`` (same model, different providers, different limits)."""
+def save_context_length(model: str, base_url: str, length: int, *, provider_confirmed: bool = False) -> bool:
+    """Persist a context length under ``model@base_url`` (limits differ per provider); True once it is on disk."""
     # 0/negative is always a bug and would make get_model_context_length() return 0 (`0 is not None`).
     if length <= 0:
         logger.warning("Refusing to cache non-positive context length %s -> %s tokens", f"{model}@{base_url}", length)
-        return
+        return False
     key = _context_cache_key(model, base_url)
     document = _load_context_cache_document()
     cache = document.get("context_lengths") or {}
@@ -1122,27 +1122,27 @@ def save_context_length(model: str, base_url: str, length: int, *, source: str =
     # binds to the value, so an older writer cannot leave mismatched evidence.
     for alias in (key, f"{model}@{base_url}", f"{key}/"):
         confirmed.pop(alias, None)
-    if source == "bedrock-confirmed-v1":
+    if provider_confirmed:
         confirmed[key] = length
     if cache.get(key) == length and confirmed == old_confirmed:
-        return  # already stored
+        return True  # already stored
     cache[key] = length
     try:
         _write_context_cache(cache, confirmed)
-        logger.info("Cached context length %s -> %s tokens", key, f"{length:,}")
     except Exception as e:
         logger.debug("Failed to save context length cache: %s", e)
+        return False
+    logger.info("Cached context length %s -> %s tokens", key, f"{length:,}")
+    return True
 
 
-def save_provider_context_length(model: str, base_url: str, length: int, provider: str = "") -> None:
-    """Persist a provider-confirmed window, distinguishing it from legacy Bedrock fallbacks."""
-    if _is_bedrock_context(base_url, provider):
-        save_context_length(model, base_url or "bedrock://", length, source="bedrock-confirmed-v1")
-    else:
-        save_context_length(model, base_url, length)
+def save_provider_context_length(model: str, base_url: str, length: int, provider: str = "") -> bool:
+    """Persist a window the provider itself reported, marked apart from values older builds guessed."""
+    base_url = base_url or ("bedrock://" if _is_bedrock_context(base_url, provider) else "")
+    return bool(save_context_length(model, base_url, length, provider_confirmed=True))
 
 
-def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: bool = False) -> Optional[int]:
+def get_cached_context_length(model: str, base_url: str, *, provider_confirmed: bool = False) -> Optional[int]:
     """Look up a previously discovered context length for model+provider."""
     key = _context_cache_key(model, base_url)
     document = _load_context_cache_document()
@@ -1154,7 +1154,7 @@ def get_cached_context_length(model: str, base_url: str, *, bedrock_confirmed: b
     length = cache.get(matched_key)
     if type(length) is not int:
         return None
-    if bedrock_confirmed:
+    if provider_confirmed:
         confirmed = document.get("bedrock_confirmed_v1")
         marker = confirmed.get(matched_key) if isinstance(confirmed, dict) else None
         if type(marker) is not int or marker != length:
@@ -1930,7 +1930,7 @@ def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
     except ImportError:
         return None  # boto3 not installed — fall through to generic resolution
     cache_key_url = base_url or "bedrock://"
-    cached = get_cached_context_length(model, cache_key_url, bedrock_confirmed=True)
+    cached = get_cached_context_length(model, cache_key_url, provider_confirmed=True)
     if cached is not None and cached > 0:
         return cached
     if model_metadata_http.is_offline():  # the ARN lookup and the probe are AWS calls

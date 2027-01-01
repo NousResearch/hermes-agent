@@ -57,7 +57,7 @@ def test_bedrock_resolution_migrates_ambiguous_cache_and_preserves_probe(
     assert compressor.threshold_tokens == expected_threshold
     assert mm.get_model_context_length(model, provider="bedrock", base_url=base_url) == expected
     probe.assert_called_once_with(model, "us-east-1")
-    assert mm.get_cached_context_length(model, cache_url, bedrock_confirmed=True) == probed
+    assert mm.get_cached_context_length(model, cache_url, provider_confirmed=True) == probed
     # Ordinary cache updates must not erase another entry's provenance.
     mm.save_context_length("other-model", "https://other.example/v1", 64_000)
     mm._invalidate_cached_context_length("other-model", "https://other.example/v1")
@@ -157,7 +157,7 @@ def test_provider_confirmed_writers_survive_restart(monkeypatch, base_url, write
             "maximum context length is 96000 tokens", 500_000) == 96_000
     else:
         compressor.context_length = 96_000
-        compressor._context_probed = compressor._context_probe_persistable = True
+        compressor._context_probed, compressor._context_probe_persistable = True, (model, base_url, 96_000, "bedrock")
         for name in ("prompt", "completion", "total", "input", "output", "cache_read", "cache_write", "reasoning"):
             setattr(agent, f"session_{name}_tokens", 0)
         response = SimpleNamespace(usage={"input_tokens": 100, "output_tokens": 5})

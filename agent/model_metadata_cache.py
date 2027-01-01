@@ -20,13 +20,14 @@ _CONTEXT_CACHE_LOCK_HOLDER = threading.local()
 _CONTEXT_CACHE_LOCK_TIMEOUT_SECONDS = 5.0
 
 
-def _write_context_cache(cache: dict[str, int], bedrock_confirmed: dict | None = None) -> None:
+def _write_context_cache(cache: dict[str, int], provider_confirmed: dict | None = None) -> None:
     """Atomic write (a truncating write killed mid-dump leaves a partial file that
     _load_context_cache() swallows as {}, wiping EVERY cached length). Raises on failure."""
     from agent.model_metadata import _get_context_cache_path  # facade seam: tests patch the path there
     document = {"context_lengths": cache}
-    if bedrock_confirmed:
-        document["bedrock_confirmed_v1"] = bedrock_confirmed
+    if provider_confirmed:
+        # Holds every provider's confirmed rows; released versions carry only this section name through a rewrite.
+        document["bedrock_confirmed_v1"] = provider_confirmed
     atomic_yaml_write(_get_context_cache_path(), document)
 
 
@@ -89,13 +90,14 @@ def validate_cached_context_length(model: str, base_url: str, cached: int, *, ap
     from agent.model_metadata import (  # facade seam: tests patch these there
         DEFAULT_CONTEXT_LENGTHS, _infer_provider_from_url, _invalidate_cached_context_length, _longest_key_match,
         _model_name_suggests_stale_32k_underreport, _reconcile_local_cached_context_length,
-        _stale_pre_catalog_cache_entry, base_url_host_matches, is_local_endpoint)
+        _stale_pre_catalog_cache_entry, base_url_host_matches, get_cached_context_length, is_local_endpoint)
     # Drop invalid rows, known 32K underreports, pre-catalog leftovers, and xAI's old 2M Grok 4.20.
     drop_rules = (
         (cached <= 0, logger.warning, "Dropping non-positive cache entry %s@%s -> %s; re-resolving", cached),
         (cached <= 32768 and _model_name_suggests_stale_32k_underreport(model), logger.info,
          "Dropping stale cached context entry %s@%s -> %s (known 32K underreport); re-resolving via hardcoded defaults", f"{cached:,}"),
-        (_stale_pre_catalog_cache_entry(model, cached), logger.info,
+        (_stale_pre_catalog_cache_entry(model, cached)
+         and get_cached_context_length(model, base_url, provider_confirmed=True) != cached, logger.info,
          "Dropping stale pre-catalog cache entry %s@%s -> %s; re-resolving via hardcoded defaults", f"{cached:,}"),
         (cached == 2_000_000 and base_url_host_matches(base_url, "api.x.ai")
          and _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower()) == ("grok-4.20", 1_000_000),

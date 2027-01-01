@@ -237,6 +237,38 @@ describe('GatewaySettings', () => {
     expect($newChatRoute.get()).toBeNull()
   })
 
+  it('offers to repair a local agent that could not be opened', async () => {
+    $connection.set({ connectionId: 'saved-b', mode: 'remote' } as any)
+    onTestFinished(() => {
+      _resetLocalAgentForTests()
+      $connection.set(null)
+    })
+    const saved = {
+      connections: [{ headerNames: [], id: 'local', kind: 'local', label: 'This device' }],
+      launchMode: 'primary',
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 1
+    }
+    const agent = fakeLocalAgent({ status: 'ready' })
+    registry.value = saved
+    Object.assign(window.hermesDesktop, {
+      connections: { list: vi.fn().mockResolvedValue(saved), onChanged: vi.fn(() => () => {}) },
+      localAgent: agent.bridge,
+      remoteOnlyBackend: true
+    })
+    selectConnection.mockRejectedValue(new Error('no module named hermes_cli'))
+    followLocalAgent()
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+
+    render(<GatewaySettings subpage="connection" />)
+    const row = (await screen.findByText('This computer is ready')).closest('[data-slot="settings-row"]') as HTMLElement
+    expect(within(row).queryByRole('button', { name: 'Repair' })).toBeNull()
+    fireEvent.click(within(row).getByRole('button', { name: 'Open' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Repair' }))
+    await waitFor(() => expect(agent.calls('repair')).toBe(1))
+  })
+
   it('keeps Saved connections and Advanced on the redesign overview and links Web access', async () => {
     $shellChoice.set(true)
     machineRegistry.render = true

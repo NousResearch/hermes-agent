@@ -29,6 +29,7 @@ interface ViewInput {
   t: Translations
   surface: LocalAgentSurface
   canOpen: boolean
+  unopened?: boolean
 }
 
 const sentences = (...parts: (false | null | string)[]) =>
@@ -50,6 +51,11 @@ const READY: Record<LocalAgentSurface, (copy: LocalAgentCopy) => { title: string
   settings: copy => ({ title: copy.readyTitle, body: copy.ready }),
   welcome: copy => ({ title: copy.readyTitle, body: copy.readyWelcome })
 }
+
+const readyView = (input: ViewInput) =>
+  input.unopened
+    ? { title: input.copy.recoveryTitle, body: input.copy.recovery }
+    : READY[input.surface](input.copy)
 
 const VIEWS: Record<ShownStatus, (input: ViewInput) => LocalAgentView> = {
   available: ({ copy, state, t }) =>
@@ -82,10 +88,10 @@ const VIEWS: Record<ShownStatus, (input: ViewInput) => LocalAgentView> = {
   },
   installing: ({ copy }) => ({ title: copy.installingTitle, progress: null, buttons: [] }),
   ready: input => ({
-    ...READY[input.surface](input.copy),
+    ...readyView(input),
     buttons: [
       ...(input.canOpen ? [{ control: 'open', label: input.copy.open, variant: 'default' } as const] : []),
-      ...(input.surface === 'recovery' && !input.state.borrowed
+      ...((input.surface === 'recovery' || input.unopened) && !input.state.borrowed
         ? [{ control: 'repair', label: input.copy.repair, variant: 'secondary' } as const]
         : []),
       ...(input.surface === 'welcome' ? [] : [askToRemove(input)])

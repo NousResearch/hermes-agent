@@ -10,6 +10,19 @@ import {
 describe('connection sockets', () => {
   beforeEach(() => _resetConnectionSocketsForTests())
 
+  it('shows a pending dial ahead of a retired open socket, then restores its state on cancellation', () => {
+    const previous = {}
+    const dialing = {}
+
+    reportConnectionSocket(previous, 'box', 'open')
+    retireConnectionSocket(previous)
+    reportConnectionSocket(dialing, 'box', 'connecting')
+    expect($connectionSockets.get().box).toBe('connecting')
+
+    retireConnectionSocket(dialing)
+    expect($connectionSockets.get().box).toBe('open')
+  })
+
   it('publishes connections whose ids match Object.prototype keys', () => {
     reportConnectionSocket({}, 'constructor', 'open')
     reportConnectionSocket({}, 'tostring', 'connecting')

@@ -5,8 +5,10 @@ import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/uti
 import { translateNow } from '@/i18n'
 import restartPhrases from '@/lib/restart-phrases.json'
 import { agentPluginRestartTarget } from '@/store/agent-plugin-restart'
+import { isFreshDraftScope } from '@/store/composer'
 import { $activeConnectionId, $connectionsRegistry } from '@/store/connections'
 import { notify } from '@/store/notifications'
+import { $newChatProfile, resolveNewChatOwnerRoute } from '@/store/profile'
 import { ambientGatewayOwnsEverySession, sessionOwnerIsKnown } from '@/store/session-owner-resolution'
 import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
@@ -33,18 +35,22 @@ async function restartScope({
 }: RestartingChat): Promise<{ refused: string } | { scope: ProfileScope }> {
   const chat = storedSessionId ?? sessionId
 
-  // A chat not started yet runs where this window is, as does every chat when there is one gateway.
-  if (!chat) {
+  // A chat not started yet runs where its first message would go: the agent pinned for it, else this window.
+  const fresh = !chat || isFreshDraftScope(chat)
+  const pinned = fresh ? (resolveNewChatOwnerRoute() ?? $newChatProfile.get()) : null
+
+  if (fresh && !pinned) {
     return { scope: undefined }
   }
 
-  const known = [knownOwnerForSession(storedSessionId), knownOwnerForSession(sessionId)].find(sessionOwnerIsKnown)
+  const known =
+    pinned || [knownOwnerForSession(storedSessionId), knownOwnerForSession(sessionId)].find(sessionOwnerIsKnown)
 
   if (!known && ambientGatewayOwnsEverySession()) {
     return { scope: undefined }
   }
 
-  const owner = known ?? (await resolveSessionOwner(chat).catch(() => undefined))
+  const owner = known ?? (await resolveSessionOwner(chat!).catch(() => undefined))
 
   if (!sessionOwnerIsKnown(owner)) {
     return { refused: unknownMachine() }
@@ -59,6 +65,11 @@ async function restartScope({
     return {
       refused: machine ? translateNow('promptNotices.desktopCommands.restartOtherMachine', machine) : unknownMachine()
     }
+  }
+
+  // A pin without a machine is an agent of this computer, never of the machine the window shows.
+  if (typeof pinned === 'string' && here !== LOCAL_CONNECTION_ID) {
+    return { refused: unknownMachine() }
   }
 
   const scope = profileScopeForSessionOwner(owner)

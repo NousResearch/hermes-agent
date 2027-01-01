@@ -18,6 +18,7 @@ import { $notifications } from '@/store/notifications'
 import { $onboardingPhase } from '@/store/onboarding-phase'
 import { $onboardingSession } from '@/store/onboarding-session'
 import { continueReplyPause, endReplyPause, markReplyPaused } from '@/store/paused-replies'
+import { $newChatProfile, $newChatRoute, pinLegacyNewChatProfile } from '@/store/profile'
 import {
   clearAllPrompts,
   hasBlockingPromptRequest,
@@ -1659,6 +1660,60 @@ describe('a typed request to restart Hermes', () => {
       expect(clearDraft).not.toHaveBeenCalled()
       expect($notifications.get().map(note => note.message)).toEqual([expect.stringContaining('runs on Den')])
     }
+  })
+
+  // #172261: the draft's own key was looked up as a stored chat, so the command failed as the first message.
+  describe.each([
+    ['classic', false],
+    ['redesign', true]
+  ])('as the first message of a new chat in %s', (_layout, redesign) => {
+    beforeEach(() => $shellChoice.set(redesign))
+
+    afterEach(() => {
+      $shellChoice.set(null)
+      $newChatRoute.set(null)
+      $newChatProfile.set(null)
+    })
+
+    const first = (text = '/restart') => send({ sessionKey: '__new__:0e6f', text })
+    const notices = () => $notifications.get().map(note => note.message)
+
+    it.each(['/restart', 'Restart Hermes'])('%s asks for the machine of this window', async text => {
+      const { onSubmit } = await first(text)
+      expect(restart.mock.calls).toEqual([[undefined, { confirm: true }]])
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(notices()).toEqual([])
+    })
+
+    it('asks for the agent pinned for the new chat', async () => {
+      $newChatRoute.set({ connectionId: 'local', profile: 'workbot' })
+      await first()
+      expect(restart.mock.calls).toEqual([[{ connectionId: 'local', profile: 'workbot' }, { confirm: true }]])
+    })
+
+    it('pinned to a second machine it never restarts the one in this window', async () => {
+      $newChatRoute.set({ connectionId: 'den', profile: 'workbot' })
+      await first()
+      expect(restart).not.toHaveBeenCalled()
+      expect(notices()).toEqual([expect.stringContaining('runs on Den')])
+
+      $connection.set({ connectionId: 'den', mode: 'remote' } as never)
+      await first()
+      expect(restart.mock.calls).toEqual([[{ connectionId: 'den', profile: 'workbot' }, { confirm: true }]])
+    })
+
+    it('pinned to a machine nobody knows, or to an agent here while the window shows another, it is refused', async () => {
+      $newChatRoute.set({ connectionId: 'gone', profile: 'workbot' })
+      await first()
+      expect(notices()).toEqual([expect.stringContaining('in the menu there')])
+
+      $notifications.set([])
+      $connection.set({ connectionId: 'den', mode: 'remote' } as never)
+      pinLegacyNewChatProfile('workbot')
+      await first()
+      expect(notices()).toEqual([expect.stringContaining('in the menu there')])
+      expect(restart).not.toHaveBeenCalled()
+    })
   })
 
   it('a chat whose machine is unknown restarts nothing and says what to do', async () => {

@@ -620,6 +620,15 @@ def _take_live_session(wav_path: str) -> Any:
         return _LIVE_SESSIONS.pop(wav_path, None)
 
 
+def discard_recording(wav_path: Optional[str]) -> None:
+    """Drop a finished take that must not be transcribed: its live STT session and its file."""
+    if wav_path:
+        session = _take_live_session(wav_path)
+        if session is not None:
+            session.cancel()
+        _unlink_quietly(wav_path)
+
+
 class _RecorderBase:
     """Lock, recording flag, start time and live RMS shared by both recorder backends."""
 

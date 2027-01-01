@@ -598,6 +598,8 @@ Manage providers, models, tools, and credentials from a real UI instead of editi
 
 The [setup guide](#setup-guide) can be skipped and resumed without creating a chat. With **Redesigned interface** off, the classic conversational setup remains available.
 
+On Linux with GNOME or KDE Plasma, the sound that marks a finished turn stays quiet while the desktop's Do Not Disturb is on. **Preview** in the sound settings still plays.
+
 #### Where your display preferences live
 
 Display preferences (theme and light/dark mode, session-list density and sidebar layout, agents hidden from the chat list, status-bar readouts, transcript and tool display, sounds, keybinds, saved layouts, model-picker favourites, and which tips, tours and first-run onboarding you already saw or skipped) are stored once per computer, in `ui-preferences.json` in the root Hermes home (`~/.hermes/ui-preferences.json` by default; with a custom `HERMES_HOME`, the root of that home, never an agent folder). The desktop app on that computer and every browser that opens the [Webapp](#use-the-desktop-workspace-from-a-browser) it serves read and write the same file. A change in one reaches the others: the desktop app's windows get it within a couple of seconds and Webapp tabs when they regain focus or within about ten seconds. Theme, mode, density and the other settings an open window already follows across windows repaint at once; the rest apply the next time a window or tab loads. This includes another device, a private window, and another address for the same Webapp (`127.0.0.1`, the LAN address, `webapp.public_url`).

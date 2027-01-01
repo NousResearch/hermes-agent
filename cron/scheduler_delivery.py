@@ -1415,7 +1415,8 @@ def _live_send_text(
         _warn_live_lane_failure(job, msg, t.is_relay)
         target_errors.append(msg)
         return False, False, None
-    if send_raw_response and t.thread_id and send_raw_response.get("thread_fallback"):
+    # An SDK response object (Feishu) has no .get(): raising here, after the send, would resend standalone.
+    if t.thread_id and isinstance(send_raw_response, dict) and send_raw_response.get("thread_fallback"):
         _origin._note_thread_fallback(t, send_raw_response, delivery_errors, delivered=not _evidence_gap)
     return True, False, delivered_message_id
 

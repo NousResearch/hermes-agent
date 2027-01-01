@@ -17,9 +17,11 @@ every notice is a full agent turn, so each process gets at most :data:`MAX_NOTIC
 watch was disabled: the agent was then promised only the exit notice. Non-interactive one-shot runs (``-q``/``-z``) do not deliver
 it, like heartbeats: their exit linger waits on completions only.
 
-A notice is only true while the process still waits at that output: it is dropped at delivery
-(:meth:`ProcessInputWaitMixin.input_wait_current`, through ``should_surface_notification``) once the
-process printed more, took input or exited. It promises an exit notice only to a
+A notice is only true while the process still waits at that output: once the process printed more, took
+input or exited it is dropped (:meth:`ProcessInputWaitMixin.input_wait_current`), when a surface takes it
+off the queue and again when its turn starts, since a busy session holds it behind the turn that may answer
+it. Its ``event_id`` starts with :data:`EVENT_ID_PREFIX`, so a session's stored queue still knows it as one
+after a restart, when the process it asks about is gone. It promises an exit notice only to a
 ``notify_on_complete`` process: a ``watch_patterns``-only one publishes no completion.
 
 Inspired by Muse Code 1.5.0: "Background commands that go quiet or stop at a prompt such as
@@ -29,6 +31,7 @@ Inspired by Muse Code 1.5.0: "Background commands that go quiet or stop at a pro
 import queue
 import re
 import threading
+import uuid
 from dataclasses import dataclass
 
 from utils.text import strip_ansi
@@ -37,6 +40,7 @@ PROMPT_QUIET_SECONDS = 60
 QUIET_SECONDS = 300
 MAX_NOTICES = 8
 COOLDOWN_SECONDS = 300
+EVENT_ID_PREFIX = "input-wait:"
 _TAIL_CHARS = 1500
 _PROMPT_LINE = re.compile(
     r"(\[\s*(y|yes)\s*/\s*(n|no)\b[^\]]*\]|\(\s*(y|yes)\s*/\s*(n|no)\b[^)]*\)|\byes/no\b"
@@ -110,6 +114,7 @@ class ProcessInputWaitMixin:
             # delivers it unchanged; ``input_wait`` picks the wording.
             "type": "watch_match",
             "input_wait": True,
+            "event_id": EVENT_ID_PREFIX + uuid.uuid4().hex,
             "pattern": "waiting for input",
             "prompt": prompt,
             "quiet_seconds": int(quiet),

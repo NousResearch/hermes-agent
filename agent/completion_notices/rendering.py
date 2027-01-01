@@ -20,6 +20,14 @@ _DONE = ("completed", "success")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
 
 
+def notice_is_moot(event: dict, registry) -> bool:
+    """Whether nothing is left to tell: the agent read this exit already, or the prompt of this input-wait
+    notice was answered, printed past or exited from since it was queued."""
+    if event.get("input_wait"):
+        return not registry.input_wait_current(event)
+    return event.get("type", "completion") == "completion" and registry.is_completion_consumed(event.get("session_id", ""))
+
+
 @dataclass(frozen=True, slots=True)
 class ProcessNotificationBatch:
     """Keep completion identity until the owning surface starts its turn."""
@@ -27,9 +35,7 @@ class ProcessNotificationBatch:
     notifications: tuple[tuple[dict, str], ...]
 
     def _live(self, registry) -> list:
-        return [(event, text) for event, text in self.notifications
-                if event.get("type", "completion") != "completion"
-                or not registry.is_completion_consumed(event.get("session_id", ""))]
+        return [(event, text) for event, text in self.notifications if not notice_is_moot(event, registry)]
 
     def render(self, registry) -> str | None:
         live = self._live(registry)

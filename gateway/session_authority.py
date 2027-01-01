@@ -1592,8 +1592,8 @@ class SessionAuthority:
             first = session_queue_hold.next_queued(pending)
             if await session_queue_hold.drain_holds_head(self, ref, live, first):
                 return 'held', first
-            from gateway.session_automation import withdraw_read_completions
-            if await withdraw_read_completions(self, records):
+            from gateway.session_automation import withdraw_moot_notices
+            if await withdraw_moot_notices(self, records):
                 return False, first
             from gateway.config import Platform
             if live.source.platform == Platform.LOCAL:

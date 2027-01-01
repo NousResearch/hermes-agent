@@ -218,7 +218,8 @@ def test_claim_next_lists_and_claims_on_the_store_pool_while_default_is_saturate
 
         def claim(self, **kwargs):
             threads.append(("claim", threading.current_thread().name))
-            return types.SimpleNamespace(admission_id="adm-1", request_id="req-1", status="claimed")
+            return types.SimpleNamespace(admission_id="adm-1", request_id="req-1", status="claimed",
+                                         payload={"text": "x"}, batch=())
 
     store = _store(admissions=_Admissions())
     stamped = []

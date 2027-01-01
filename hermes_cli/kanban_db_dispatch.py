@@ -2536,7 +2536,7 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
     with (_worker_profile_scope(profile_home) if profile_home
           else contextlib.nullcontext()):
         env = build_subprocess_env(
-            scrub_secrets=is_multiplex_active() or routed,
+            scrub_secrets=is_multiplex_active() or routed or profile_home is None,
             inherit_profile_home=True,
         )
 

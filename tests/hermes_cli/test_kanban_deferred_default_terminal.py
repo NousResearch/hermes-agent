@@ -45,6 +45,7 @@ def test_disappearing_named_assignee_refuses_inherited_owner_then_selects_real_o
     (dispatcher / "config.yaml").write_text(
         "terminal:\n  backend: docker\n" + ("  home_mode: profile\n" if not managed_mode else "")
     )
+    (dispatcher / ".env").write_text("DISPATCHER_ONLY_SETTING=leak\nOPENAI_API_KEY=sk-dispatcher-secret\n")
     (assignee / "config.yaml").write_text("terminal:\n  backend: local\n")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -56,6 +57,8 @@ def test_disappearing_named_assignee_refuses_inherited_owner_then_selects_real_o
         "HERMES_REAL_HOME": str(real_home),
         "HERMES_HOME": str(dispatcher),
         "HERMES_KANBAN_HOME": str(root),
+        "DISPATCHER_ONLY_SETTING": "leak",
+        "OPENAI_API_KEY": "sk-dispatcher-secret",
         "TERMINAL_ENV": "docker",
         "TERMINAL_DOCKER_IMAGE": "stale",
         "terminal_home_mode": "profile",
@@ -116,6 +119,11 @@ def test_disappearing_named_assignee_refuses_inherited_owner_then_selects_real_o
         assert env["TERMINAL_HOME_MODE"] == managed_mode
     assert not {key for key in env if key.upper() in canonical}
     assert "HERMES_HOME" not in env
+    assert "OPENAI_API_KEY" not in env
+    assert "DISPATCHER_ONLY_SETTING" not in env
+    for scratch_key in ("TMPDIR", "TMP", "TEMP", "HERMES_SCRATCH_DIR"):
+        if scratch_key in env:
+            assert not Path(env[scratch_key]).resolve().is_relative_to(dispatcher.resolve())
     assert env["HOME"] == str(real_home)
     assert env["TERMINAL_CWD"] == captured["cwd"] == str(workspace)
     assert env["HERMES_PROFILE"] == "worker" and env["HERMES_KANBAN_TASK"] == task_id
@@ -168,3 +176,17 @@ def test_disappearing_named_assignee_refuses_inherited_owner_then_selects_real_o
     assert rc == 0
     assert dialed_homes == [assignee]
     assert dict(os.environ) == before
+
+
+@pytest.mark.parametrize("bad_profile", ["..", "../other", "/etc/passwd", "a/b"])
+def test_resolve_profile_owner_home_rejects_traversal_and_abs_paths(tmp_path, monkeypatch, bad_profile):
+    from hermes_cli import kanban_worker_client
+
+    root = tmp_path / ".hermes"
+    root.mkdir()
+    (root / "config.yaml").write_text("{}\n")
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(root))
+    monkeypatch.setenv("HERMES_HOME", "   ")
+    monkeypatch.setenv("HERMES_PROFILE", bad_profile)
+    with pytest.raises(ValueError):
+        kanban_worker_client._resolve_profile_owner_home()

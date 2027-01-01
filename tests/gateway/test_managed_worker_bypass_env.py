@@ -195,7 +195,9 @@ def test_ordinary_managed_session_launch_home_follows_saved_terminal_policy(
     from agent import secret_scope
     from gateway.session_policy import build_policy
     from terminal_backends.terminal_scope import default_terminal_scope
+    from tui_gateway import launch_profile_policy
 
+    monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
     secret_scope.set_multiplex_active(multiplex)
     launch, real = worker_owner
     target = launch / "profiles" / "worker" if routed else launch
@@ -225,3 +227,8 @@ def test_ordinary_managed_session_launch_home_follows_saved_terminal_policy(
     expected_home = str(target / "home") if saved_mode == "profile" else str(real)
     assert child["HOME"] == expected_home
     assert child["HERMES_HOME"] == str(target)
+    if not multiplex and not routed:
+        # Single-profile launch worker must not freeze the global launch snapshot early or drop
+        # inherited process-only internal secrets.
+        assert launch_profile_policy._snapshot is None
+        assert child["AUXILIARY_VISION_API_KEY"] == "internal-never-forward"

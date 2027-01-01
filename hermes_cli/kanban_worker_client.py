@@ -69,9 +69,11 @@ def _resolve_profile_owner_home() -> Optional[str]:
         normalize_profile_name,
         profile_root_for_env_home,
         resolve_profile_env,
+        validate_profile_name,
     )
     canon = normalize_profile_name(profile)
-    if os.environ.get('HERMES_HOME'):
+    validate_profile_name(canon)
+    if os.environ.get('HERMES_HOME', '').strip():
         return resolve_profile_env(canon)
     anchor = os.environ.get('HERMES_KANBAN_HOME', '').strip()
     if not anchor:

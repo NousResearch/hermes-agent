@@ -1262,9 +1262,10 @@ class MatrixAdapter(BasePlatformAdapter):
         if not content:
             return SendResult(success=True)
         last_event_id = None
-        for chunk in self.truncate_message(
-                self.format_message(content), self.max_message_length, len_fn=self.message_len_fn):
-            msg_content = self._build_text_message_content(chunk)
+        literal = bool((metadata or {}).get("_literal_text"))
+        formatted = content if literal else self.format_message(content)
+        for chunk in self.truncate_message(formatted, self.max_message_length, len_fn=self.message_len_fn):
+            msg_content = self._build_text_message_content(chunk, literal=literal)
             self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata)
             try:
                 last_event_id = await self._send_room_message(chat_id, msg_content)
@@ -1346,9 +1347,11 @@ class MatrixAdapter(BasePlatformAdapter):
     async def stop_typing(self, chat_id: str) -> None:
         await self._set_typing(chat_id, 0)
 
-    async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
-        formatted = self.format_message(content)
-        new_content = self._build_text_message_content(formatted)
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False,
+                           metadata: Optional[dict[str, Any]] = None) -> SendResult:
+        literal = bool((metadata or {}).get("_literal_text"))
+        formatted = content if literal else self.format_message(content)
+        new_content = self._build_text_message_content(formatted, literal=literal)
         msg_content: dict[str, Any] = {"msgtype": "m.text", "body": f"* {formatted}", "m.new_content": new_content}
         if "m.mentions" in new_content:
             msg_content["m.mentions"] = new_content["m.mentions"]
@@ -2760,8 +2763,10 @@ class MatrixAdapter(BasePlatformAdapter):
         self._dm_rooms[room_id] = True
         self._invalidate_room_identities(room_id)
 
-    def _build_text_message_content(self, text: str, msgtype: str = "m.text") -> dict[str, Any]:
+    def _build_text_message_content(self, text: str, msgtype: str = "m.text", *, literal: bool = False) -> dict[str, Any]:
         """Build Matrix text content with HTML and outbound mention metadata."""
+        if literal:
+            return {"msgtype": msgtype, "body": text, "m.mentions": {}}
         msg_content: dict[str, Any] = {"msgtype": msgtype, "body": text}
         mention_user_ids = self._extract_outbound_mentions(text)
         if mention_user_ids:

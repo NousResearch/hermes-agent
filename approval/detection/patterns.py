@@ -31,6 +31,7 @@ from approval.detection.find_exec import FIND_EXEC_RM_DESCRIPTION, find_exec_rm_
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
+from approval.detection.inplace_edit import IN_PLACE_HERMES_EDIT_DESCRIPTION, InPlaceHermesEditMatcher
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.raw_disk import (
     DISK_WIPE_DESCRIPTIONS, FORMAT_DESCRIPTION, WIPE_DESCRIPTION, disk_copy_findings, text_rule_wipe, tool_wipes)
@@ -862,18 +863,14 @@ DANGEROUS_PATTERNS = [
     (rf'\b(?:perl|ruby)\b.*(?:^|\s)-[^\s]*i\b.*(?:{_USER_SENSITIVE_WRITE_TARGET})[^\s"\']*', "in-place edit of sensitive credential/SSH/shell-rc path (perl/ruby)"),
     (rf'\bsed\s+-[^\s]*i.*\s{_SYSTEM_CONFIG_PATH}', "in-place edit of system config"),
     (rf'\bsed\s+--in-place\b.*\s{_SYSTEM_CONFIG_PATH}', "in-place edit of system config (long flag)"),
-    # sed -i on Hermes config/.env bypasses the redirection/tee rules; pairs the file_tools
-    # write_file/patch deny so the terminal side is not an open door.
-    # In-place edit of a Hermes-managed security file (~/.hermes/config.yaml or .env). sed -i bypasses the
-    # redirection/tee patterns above because it mutates the file directly. See #14639.
-    (rf'\bsed\s+-[^\s]*i.*(?:{_HERMES_CONFIG_PATH}|{_HERMES_ENV_PATH})', "in-place edit of Hermes config/env"),
-    (rf'\bsed\s+--in-place\b.*(?:{_HERMES_CONFIG_PATH}|{_HERMES_ENV_PATH})', "in-place edit of Hermes config/env (long flag)"),
-    # perl/ruby -i: the flag may be its own token after other flags (`-p -i -e`), combined (`-pi`), or carry a backup
-    # suffix (`-i.bak`), so match any flag token containing `i` anywhere; `perl -e '...'` (no -i) does not trip.
-    # perl -i and ruby -i perform the same in-place mutation as sed -i but are not caught by the -e/-c
-    # script-execution pattern above (which targets code evaluation, not file mutation). Pairs the sed -i
-    # coverage from #14639.
-    (rf'\b(?:perl|ruby)\b.*(?:^|\s)-[^\s]*i\b.*(?:{_HERMES_CONFIG_PATH}|{_HERMES_ENV_PATH})', "in-place edit of Hermes config/env (perl/ruby)"),
+    # sed -i / perl -i / ruby -i on a Hermes-managed security file (~/.hermes/config.yaml or .env)
+    # bypasses the redirection/tee rules because it mutates the file directly (#14639). Not compiled:
+    # DANGEROUS_PATTERNS_COMPILED swaps in InPlaceHermesEditMatcher (approval/detection/inplace_edit.py),
+    # which reads the option grammar and resolves the FILE operands only — so the operand of
+    # `cd ~/.hermes && sed -i s/a/b/ config.yaml` is gated, while a quoted replacement program or a
+    # `.bak` sibling is not. The string only feeds the legacy approval-key alias below, so editing it
+    # changes no verdict.
+    (rf'\bsed\s+-[^\s]*i.*(?:{_HERMES_CONFIG_PATH}|{_HERMES_ENV_PATH})', IN_PLACE_HERMES_EDIT_DESCRIPTION),
     # Interpreter heredocs are handled by _execution_flag_findings(); only shell heredocs stay
     # regex-based. `bash <<'EOF'` runs arbitrary commands without triggering the `bash -c` path.
     (rf'\b(?:{_SHELL_NAMES_RE})\s+<<', "shell execution via heredoc"),
@@ -950,6 +947,7 @@ _CUSTOM_MATCHERS = {
     _SSH_REMOTE_POWER_DESCRIPTION: SshRemotePowerMatcher,
     _DEV_TCP_REDIRECT_DESCRIPTION: _DevSocketRedirectMatcher,
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
+    IN_PLACE_HERMES_EDIT_DESCRIPTION: InPlaceHermesEditMatcher,
 }
 DANGEROUS_PATTERNS_COMPILED = [
     (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)
@@ -988,6 +986,10 @@ SMART_MANUAL_ONLY_DESCRIPTIONS = frozenset({OSASCRIPT_RISKY_DESCRIPTION, OSASCRI
 _REMOVED_PATTERN_KEY_ALIASES = {
     "script execution via -e/-c flag": "(python[23]?|perl|ruby|node)\\s+-[ec]\\s+",
     "script execution via heredoc": "(python[23]?|perl|ruby|node)\\s+<<",
+    # The sed --in-place and perl/ruby rows folded into that one matcher; an approval saved under
+    # either description still covers the surviving rule.
+    "in-place edit of Hermes config/env (long flag)": IN_PLACE_HERMES_EDIT_DESCRIPTION,
+    "in-place edit of Hermes config/env (perl/ruby)": IN_PLACE_HERMES_EDIT_DESCRIPTION,
 }
 # description <-> legacy regex-derived key (the old approval key, kept for backwards compatibility
 # with stored allowlist/session entries), both ways.

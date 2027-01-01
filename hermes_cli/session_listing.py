@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from agent.i18n import t
+from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
 from utils import is_truthy_value
 
 _LIST_WORDS = {"list", "ls", "browse"}
@@ -47,6 +48,19 @@ def subagent_listing_scope(
     if not show_subagent_sessions(hermes_home):
         return False, exclude_sources
     return True, [s for s in excluded if s != SUBAGENT_SOURCE] or None
+
+
+def default_listing_exclusions(
+    source: str | None, sources: list[str] | None, exclude_sources: list[str] | None,
+) -> list[str] | None:
+    """``sorted(INTERNAL_LISTING_SOURCES)`` for a request with no non-empty source scope, else ``None``.
+
+    A bare dashboard list hides the internal sources every picker hides (kanban, tool, oneshot);
+    a caller that passes a non-empty ``source``/``sources``/``exclude_sources`` keeps its own shape.
+    """
+    if source or sources or exclude_sources:
+        return None
+    return sorted(INTERNAL_LISTING_SOURCES)
 
 
 def parse_session_listing_parts(parts: list[str]) -> tuple[bool, bool, str, str | None]:

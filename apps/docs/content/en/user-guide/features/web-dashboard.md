@@ -854,7 +854,7 @@ Directories a fresh Chat-tab session may start in: the agent's projects (with fo
 
 ### GET /api/sessions
 
-Returns the 20 most recent sessions with metadata (model, token counts, timestamps, preview).
+Returns the 20 most recent sessions with metadata (model, token counts, timestamps, preview). A request that names no source scope (non-empty `source`, `sources` or `exclude_sources`) hides the internal session sources (`kanban`, `tool`, `oneshot`) — the same set every picker hides; name one of them to list those runs.
 
 ### GET /api/config
 
@@ -894,7 +894,7 @@ Returns a bounded page of message history, including tool calls and timestamps. 
 
 ### GET /api/sessions/search
 
-Full-text search across message content. Query parameter: `q`. Returns matching session IDs with highlighted snippets.
+Full-text search across message content. Query parameter: `q`. Returns matching session IDs with highlighted snippets. Like `/api/sessions`, a request that names no source scope (non-empty `source`, `sources` or `exclude_sources`) hides the internal session sources (`kanban`, `tool`, `oneshot`); pass `source` or `sources` to search them.
 
 ### GET /api/profiles/sessions
 

@@ -258,6 +258,20 @@ def _build_anchor_index(turns: list[Message], *, searchable: bool = True) -> str
 _SKILL_PRUNE_RECENT_WINDOW = 10
 
 
+def _skill_mentioned(skill: str, tail_user_texts: list[str]) -> bool:
+    """Whether a tail user message names ``skill`` (already lower-cased) as a whole.
+
+    The name must not be flanked by a skill-name character (letter,
+    digit, ``_`` or ``-``), so "digital" does not mention "git",
+    "pdfs" does not mention "pdf", and "git-workflow" mentions
+    neither "git" nor "workflow" — while "use GIT again", "PDF,
+    please" and "/git" still count. Non-name characters (including
+    scripts written without spaces) are boundaries.
+    """
+    pattern = re.compile(rf"(?<![a-z0-9_-]){re.escape(skill)}(?![a-z0-9_-])")
+    return any(pattern.search(text) for text in tail_user_texts)
+
+
 def _collect_protected_skill_names(messages: list[Message], prune_boundary: int) -> set[str]:
     """Skill names (lower-cased) whose skill_view bodies must survive Phase-1 demotion.
     Recently loaded, loaded inside the protected tail, or named by a tail user message. Applies to
@@ -273,5 +287,5 @@ def _collect_protected_skill_names(messages: list[Message], prune_boundary: int)
     ]
     return {
         skill.lower() for idx, skill in _skill_view_call_sites(messages)
-        if idx >= min(recent_start, tail_start) or any(skill.lower() in text for text in tail_user_texts)
+        if idx >= min(recent_start, tail_start) or _skill_mentioned(skill.lower(), tail_user_texts)
     }

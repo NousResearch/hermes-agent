@@ -10,6 +10,7 @@ replace the slice with one summary row.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -224,7 +225,14 @@ def test_protected_skills_follow_the_recent_or_tail_rule(evts: list[Event], data
 
     protected = _collect_protected_skill_names(conv.messages, boundary)
 
-    expected = {name for idx, name in sites if idx >= threshold or any(name in t for t in tail_user_texts)}
+    def mentioned(name: str) -> bool:
+        # A mention is the whole skill name, not a substring of a longer
+        # word: "digital" does not mention "git", "pdfs" does not
+        # mention "pdf", and "git-workflow" does not mention "git".
+        pattern = re.compile(rf"(?<![a-z0-9_-]){re.escape(name)}(?![a-z0-9_-])")
+        return any(pattern.search(t) for t in tail_user_texts)
+
+    expected = {name for idx, name in sites if idx >= threshold or mentioned(name)}
     assert protected == expected
     # Anything loaded inside the recent window survives whatever the token boundary says.
     assert {name for idx, name in sites if idx >= total - _SKILL_PRUNE_RECENT_WINDOW} <= protected
@@ -232,13 +240,31 @@ def test_protected_skills_follow_the_recent_or_tail_rule(evts: list[Event], data
 
 @given(name=_SKILL_NAMES, filler=st.integers(min_value=_SKILL_PRUNE_RECENT_WINDOW, max_value=30))
 def test_old_unmentioned_skill_is_not_protected_but_a_tail_mention_protects_it(name: str, filler: int) -> None:
-    chat = [Event("chat_user", text="go on"), Event("chat_assistant", text="done")] * filler
+    chat = [Event("chat_user", text="…"), Event("chat_assistant", text="…")] * filler
     old = build([Event("load", name), *chat])
     boundary = len(old.messages) - 2
     assert _collect_protected_skill_names(old.messages, boundary) == set()
 
     mentioned = build([Event("load", name), *chat, Event("chat_user", text=f"use {name.upper()} again")])
     assert _collect_protected_skill_names(mentioned.messages, len(mentioned.messages) - 1) == {name.lower()}
+
+
+def test_tail_mention_must_be_the_whole_skill_name() -> None:
+    chat = [Event("chat_user", text="continue"), Event("chat_assistant", text="done")] * 10
+    cases = [
+        ("git", "digital notes", False),
+        ("git", "use GIT again", True),
+        ("pdf", "export pdfs", False),
+        ("pdf", "PDF, please", True),
+        ("git", "use git-workflow again", False),
+        ("git-workflow", "use git-workflow again", True),
+        ("my_skill", "run my_skill2 please", False),
+        ("git", "/git please", True),
+    ]
+    for name, text, keep in cases:
+        rows = build([Event("load", name), *chat, Event("chat_user", text=text)]).messages
+        protected = _collect_protected_skill_names(rows, len(rows) - 1)
+        assert (name in protected) == keep, (name, text, protected)
 
 
 def test_protected_skills_of_empty_transcript_is_empty() -> None:

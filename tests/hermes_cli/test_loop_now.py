@@ -41,6 +41,8 @@ class TestNow:
 
         mgr = _mgr()
         state = mgr.set("check the deploy", interval_seconds=1800, grace=900)
+        state.ticks_fired = 1  # grace only applies after the first wakeup
+        state.created_at = time.time() - 100000
         state.next_due_at = time.time()
         now = time.time()
         assert mgr.apply_activity_grace(last_user_at=now - 5, now=now) is True
@@ -57,6 +59,8 @@ class TestNow:
 
         mgr = _mgr()
         mgr.set("check the deploy", interval_seconds=1800, grace=900)
+        mgr.state.ticks_fired = 1
+        mgr.state.created_at = time.time() - 100000
         mgr.state.next_due_at = time.time() + 1800
         dispatch_loop_command(mgr, "now")
 
@@ -75,21 +79,50 @@ class TestNow:
         out = dispatch_loop_command(mgr, word)
         assert "Firing now" in out["output"] and mgr.is_due() is True
 
-    def test_paused_loop_is_un_paused(self, hermes_home):
+    def test_a_running_wakeup_is_refused(self, hermes_home):
+        """A tick awaiting its reply IS the wakeup being asked for — never fire a second one."""
+        from hermes_cli.loops import dispatch_loop_command
+
+        mgr = _mgr("inflight")
+        mgr.set("check", interval_seconds=300)
+        mgr.state.next_due_at = time.time() - 1
+        assert mgr.fire_tick()  # claims the tick and sets awaiting_response
+        due_before = mgr.state.next_due_at
+
+        out = dispatch_loop_command(mgr, "now")
+        assert out["output"] == "Loop is already running."
+        assert mgr.state.awaiting_response is True and mgr.state.next_due_at == due_before
+        assert mgr.state.grace_skip_once is False
+
+    def test_a_finished_loop_is_refused(self, hermes_home):
+        from hermes_cli.loops import dispatch_loop_command
+
+        mgr = _mgr("done-cap")
+        mgr.set("check", interval_seconds=300, times=1)
+        mgr.state.next_due_at = time.time() - 1
+        assert mgr.fire_tick()
+        mgr.complete_tick("all done")
+        assert mgr.state.status == "done"
+
+        out = dispatch_loop_command(mgr, "now")
+        assert out["output"] == "No active loop — /loop again restarts the last loop."
+        assert mgr.state.status == "done"
+
+    def test_paused_loop_is_refused(self, hermes_home):
         from hermes_cli.loops import dispatch_loop_command
 
         mgr = _mgr("paused")
         mgr.set("y", interval_seconds=300)
         mgr.pause()
         out = dispatch_loop_command(mgr, "now")
-        assert "Firing now" in out["output"]
-        assert mgr.state.status == "active" and mgr.is_due() is True
+        assert out["output"] == "Loop is paused — /loop resume first."
+        assert mgr.state.status == "paused" and mgr.is_due() is False
 
     def test_no_loop_is_a_message(self, hermes_home):
         from hermes_cli.loops import dispatch_loop_command
 
         out = dispatch_loop_command(_mgr("none"), "now")
-        assert "No loop to fire." in out["output"]
+        assert out["output"] == "No active loop — /loop again restarts the last loop."
 
     def test_self_paced_delay_is_untouched(self, hermes_home):
         from hermes_cli.loops import dispatch_loop_command

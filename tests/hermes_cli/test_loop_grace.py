@@ -38,6 +38,8 @@ def _mgr(grace, wait=1800, self_paced=False):
     mgr = LoopManager(session_id=f"grace-{grace}-{wait}-{self_paced}")
     state = mgr.set("check the deploy", interval_seconds=None if self_paced else wait, grace=grace)
     state.next_due_at = TestActivityGrace.NOW
+    state.ticks_fired = 1  # grace only applies after the first wakeup
+    state.created_at = TestActivityGrace.NOW - 100_000
     if self_paced:
         state.current_delay = float(wait)
     return mgr
@@ -143,6 +145,25 @@ class TestActivityGrace:
     def test_self_paced_longer_delay(self, hermes_home, age, expected):
         mgr = _mgr(300, wait=600, self_paced=True)
         assert mgr.apply_activity_grace(self.NOW - age, self.NOW) is expected
+
+
+    def test_the_first_wakeup_is_never_deferred(self, hermes_home):
+        mgr = _mgr(900)
+        mgr.state.ticks_fired = 0
+        assert mgr.apply_activity_grace(self.NOW - 10, self.NOW) is False
+        assert mgr.state.next_due_at == self.NOW
+
+    def test_the_arming_command_is_not_a_human_message(self, hermes_home):
+        mgr = _mgr(900)
+        mgr.state.ticks_fired = 3
+        mgr.state.created_at = self.NOW - 100
+        assert mgr.apply_activity_grace(self.NOW - 100, self.NOW) is False
+        assert mgr.state.next_due_at == self.NOW
+
+    def test_the_hold_never_exceeds_one_wait_past_the_due(self, hermes_home):
+        mgr = _mgr(-1)
+        assert mgr.apply_activity_grace(self.NOW + 5000, self.NOW) is True
+        assert mgr.state.next_due_at == self.NOW + 1800
 
 
 class TestDurableActivityStamp:

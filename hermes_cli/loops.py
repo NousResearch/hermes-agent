@@ -103,6 +103,40 @@ def parse_interval_token(token: str) -> Optional[int]:
     return total if total > 0 else None
 
 
+def _parse_delay_token(tok: str) -> Optional[int]:
+    """A ``--later``/``--delay`` value -> seconds from now: a duration (``3h``) or a clock time.
+
+    A clock time may carry an explicit zone — ``22:00Z`` (UTC) or ``22:00+02:00`` / ``22:00-0500``; with
+    none it is this machine's local time. A clock time at or before now means its next occurrence.
+    """
+    s = (tok or "").strip()
+    if not s:
+        return None
+    secs = parse_interval_token(s)
+    if secs is not None:
+        return int(secs)
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})(Z|[+-]\d{2}:?\d{2})?", s)
+    if not m:
+        return None
+    hh, mm, tz = int(m.group(1)), int(m.group(2)), m.group(3)
+    if hh > 23 or mm > 59:
+        return None
+    now = time.time()
+    if tz:
+        off = 0 if tz == "Z" else (int(tz[1:3]) * 3600 + int(tz[-2:]) * 60) * (1 if tz[0] == "+" else -1)
+        secs_today = hh * 3600 + mm * 60
+        day = int((now + off) // 86400)
+        tgt = day * 86400 + secs_today - off
+        if tgt <= now:
+            tgt += 86400
+        return max(int(tgt - now), 1)
+    n = time.localtime()
+    tgt = time.mktime((n.tm_year, n.tm_mon, n.tm_mday, hh, mm, 0, 0, 0, n.tm_isdst))
+    if tgt <= now:
+        tgt += 86400
+    return max(int(tgt - now), 1)
+
+
 def parse_loop_args(text: str) -> dict[str, Any]:
     """Parse ``/loop [interval] <prompt> [--times N] [--until ...]`` (and ``/loop file <interval> [path]``).
 
@@ -116,8 +150,8 @@ def parse_loop_args(text: str) -> dict[str, Any]:
     if not raw:
         return {**result, "error": "empty"}
 
-    # --forever (no run cap) and --later (first run after one interval) are standalone words anywhere.
-    for flag in ("forever", "later"):
+    # --forever (no run cap) is a standalone word anywhere.
+    for flag in ("forever",):
         stripped = re.sub(rf"(?:^|\s)--{flag}(?=\s|$)", " ", raw).strip()
         result[flag], raw = stripped != raw, stripped
 
@@ -150,31 +184,25 @@ def parse_loop_args(text: str) -> dict[str, Any]:
                 return {**result, "error": f"--grace expects a duration (e.g. 10m), got {_gtok!r}"}
             result["grace"] = int(_gsecs)
         raw = (raw[: m_grace.start()] + raw[m_grace.end():]).strip()
-    # --delay [<duration>|HH:MM]: hold the first fire. Bare = --later.
-    m_delay = re.search(r"(?:^|\s)--delay(?:\s+(\S+))?", raw)
-    if m_delay:
-        _dtok = (m_delay.group(1) or "").strip()
-        if _dtok.startswith("--"):  # the value belongs to another flag: bare --delay
-            m_delay = re.search(r"(?:^|\s)--delay(?=\s|$)", raw)
-            _dtok = ""
-        if not _dtok:
+    # --later / --delay [<duration>|HH:MM]: hold the first fire. Two spellings of one flag — bare (either
+    # name) waits one interval; with a value the first wakeup lands that duration out or at that clock time.
+    for _hold in ("later", "delay"):
+        m_hold = re.search(rf"(?:^|\s)--{_hold}(?:\s+(\S+))?", raw)
+        if not m_hold:
+            continue
+        _htok = (m_hold.group(1) or "").strip()
+        if _htok.startswith("--"):  # the value belongs to another flag: bare
+            m_hold = re.search(rf"(?:^|\s)--{_hold}(?=\s|$)", raw)
+            _htok = ""
+        if not _htok:
             result["later"] = True
         else:
-            _dsecs = parse_interval_token(_dtok)
-            if _dsecs is None:
-                _md = re.fullmatch(r"(\d{1,2}):(\d{2})", _dtok)
-                if _md and int(_md.group(1)) < 24 and int(_md.group(2)) < 60:
-                    _n = time.localtime()
-                    _tgt = time.mktime((_n.tm_year, _n.tm_mon, _n.tm_mday, int(_md.group(1)),
-                                        int(_md.group(2)), 0, 0, 0, _n.tm_isdst))
-                    _tnow = time.time()
-                    if _tgt <= _tnow:
-                        _tgt += 86400
-                    _dsecs = max(int(_tgt - _tnow), 1)
-            if _dsecs is None:
-                return {**result, "error": f"--delay expects a duration (3h) or a clock time (22:00), got {_dtok!r}"}
-            result["delay"] = int(_dsecs)
-        raw = (raw[: m_delay.start()] + raw[m_delay.end():]).strip()
+            _hsecs = _parse_delay_token(_htok)
+            if _hsecs is None:
+                return {**result, "error": f"--{_hold} expects a duration (3h) or a clock time "
+                                           f"(22:00, 22:00Z, 22:00+02:00), got {_htok!r}"}
+            result["delay"] = int(_hsecs)
+        raw = (raw[: m_hold.start()] + raw[m_hold.end():]).strip()
     m_until = re.search(r"\s--until\s+(.+)$", raw, re.DOTALL)
     if m_until:
         until = m_until.group(1).strip()
@@ -993,14 +1021,16 @@ class LoopManager:
         return True
 
     def fire_now(self) -> Optional[LoopState]:
-        """``/loop now`` — make the next tick due immediately (grace bypassed one-shot)."""
+        """``/loop now`` — make the next tick due immediately (grace bypassed one-shot).
+
+        Only an ACTIVE loop that is not mid-wakeup: a finished or cleared loop has nothing to run
+        (``/loop again`` restarts it), a paused one is held by its backstop (``/loop resume``), and a
+        tick already awaiting its reply IS the wakeup being asked for. Clearing the claim here would
+        drop the running tick's result and let a second wakeup out behind it.
+        """
         s = self._state
-        if not s or s.status == "cleared":
+        if not s or s.status != "active" or getattr(s, "awaiting_response", False):
             return None
-        s.status = "active"
-        s.paused_reason = None
-        s.awaiting_response = False
-        s.queued_turn = ""
         s.next_due_at = time.time()
         s.grace_skip_once = True
         return self._save()
@@ -1037,8 +1067,12 @@ class LoopManager:
             s.grace_skip_once = False
             self._save()
             return False
+        if int(getattr(s, "ticks_fired", 0) or 0) == 0:
+            return False  # a loop's FIRST wakeup is never deferred — --delay / --later stay absolute
         if not last_user_at:
             return False
+        if last_user_at <= float(getattr(s, "created_at", 0) or 0):
+            return False  # the arming command itself is not a message spoken while the loop runs
         g = int(getattr(s, "grace_seconds", 0) or 0)
         if g == 0:
             return False
@@ -1049,8 +1083,9 @@ class LoopManager:
         if last_user_at <= (s.next_due_at - window):
             return False
         now = time.time() if now is None else now
-        new_due = max(last_user_at + wait, now + 1.0)
-        if new_due <= s.next_due_at:
+        # The hold never puts the next wakeup more than one wait past the due it is deferring.
+        new_due = min(max(last_user_at + wait, now + 1.0), s.next_due_at + wait)
+        if new_due <= s.next_due_at or new_due <= now:
             return False
         s.next_due_at = new_due
         self._save()
@@ -1211,8 +1246,8 @@ def goal_blocks_loop_tick(session_id: str) -> bool:
 
 
 LOOP_HELP = (
-    "Usage: /loop [interval] <prompt> [--times N] [--forever] [--later] [--until <condition>] "
-    "[--grace [<duration>]] [--delay [<duration>|HH:MM]]\n"
+    "Usage: /loop [interval] <prompt> [--times N] [--forever] [--until <condition>] "
+    "[--later [<duration>|HH:MM]] [--grace [<duration>]]  (--delay = --later)\n"
     "  /loop 5m check the deploy status      — first run now, then every 5m\n"
     "  /loop every 10m /recap                — loop a slash command\n"
     "  /loop keep fixing tests until green   — self-paced (backs off while output is unchanged)\n"
@@ -1227,7 +1262,7 @@ LOOP_HELP = (
     "  /loop 30m watch the deploy --grace 15m  — only a message in the last 15m before a wakeup\n"
     "        restarts it\n"
     "  /loop 30m check --delay 3h           — first wakeup three hours out\n"
-    "  /loop 30m check --delay 22:00        — first wakeup at 22:00 (bare --delay = --later)\n"
+    "  /loop 30m check --delay 22:00        — first wakeup at 22:00 (--delay = --later)\n"
     "  /loop again                            — restore the last loop set in this profile\n"
     "  /loop save <name>                      — write the running loop to $HERMES_HOME/loops/<name>.md\n"
     "  /loop load <name>  (or recall)         — start a saved loop file (live: body re-read each tick)\n"
@@ -1253,10 +1288,22 @@ def _resume_output(mgr: LoopManager) -> str:
 
 
 def _fire_now_output(mgr: LoopManager) -> dict[str, Any]:
-    """``/loop now`` — fire the next wakeup immediately, grace ignored."""
+    """``/loop now`` — fire the next wakeup immediately, grace ignored.
+
+    Refuses rather than nudging: a wakeup already running, a paused loop, or a finished one.
+    """
+    s = mgr.state
+    if s is None or s.status == "cleared":
+        return {"output": "No active loop — /loop again restarts the last loop.", "created": False}
+    if s.status == "paused":
+        return {"output": "Loop is paused — /loop resume first.", "created": False}
+    if s.status != "active":
+        return {"output": "No active loop — /loop again restarts the last loop.", "created": False}
+    if getattr(s, "awaiting_response", False):
+        return {"output": "Loop is already running.", "created": False}
     state = mgr.fire_now()
     if state is None:
-        return {"output": "No loop to fire.", "created": False}
+        return {"output": "No active loop — /loop again restarts the last loop.", "created": False}
     return {"output": f"⚡ Firing now — cadence re-anchors from this wakeup ({state.cadence_label()}).",
             "created": False}
 

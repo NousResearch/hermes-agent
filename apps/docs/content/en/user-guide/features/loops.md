@@ -93,14 +93,15 @@ Examples:
 
 ## Pacing a loop
 
-**`--delay`** holds the first wakeup. Bare `--delay` is the same as `--later` (one interval out); with a
-value the first fire is that far away — a duration (`--delay 3h`) or a clock time (`--delay 22:00`,
-today or tomorrow, whichever comes first). Later wakeups follow the normal cadence; the delay only moves
-the first one.
+**`--later` / `--delay`** hold the first wakeup — two spellings of one flag. Bare (either one) waits one
+interval; with a value the first fire is that far away — a duration (`--delay 3h`) or a clock time
+(`--delay 22:00`, today or tomorrow, whichever comes first; add a zone with `22:00Z` for UTC or an
+offset like `22:00+02:00`, otherwise it is the machine's local time). Later wakeups follow the normal
+cadence; the delay only moves the first one, and `--grace` never defers it.
 
 ```
 /loop 30m check the deploy --delay 3h      # first look three hours from now
-/loop 30m check the deploy --delay 22:00   # first look at 22:00
+/loop 30m check the deploy --later 22:00   # first look at 22:00
 ```
 
 **`--grace`** makes the loop yield to you. When a due tick comes up and a human message landed inside
@@ -113,9 +114,15 @@ waits for you to finish, then resumes on the same cadence.
 | `--grace 15m` | Only messages in the last 15 minutes before the due time. |
 | no `--grace` | Off — the tick fires on schedule, as without the flag. |
 
-Grace never cancels a tick, it only defers it (and it never defers past one full wait, so a chatty
-window cannot starve the loop forever). `/loop now` ignores it for one tick: the next wakeup fires
-immediately and the cadence re-anchors from there.
+Grace never cancels a tick, it only defers it (never past one full wait from the due time, so a chatty
+window cannot starve the loop forever), and it never defers a loop's **first** wakeup — `--later` /
+`--delay` stay absolute. `/loop now` ignores it for one tick: the next wakeup fires immediately and the
+cadence re-anchors from there.
+
+> **Flags go last.** `--later` / `--delay`, `--grace`, `--times` and `--until` are read out of the line
+> wherever they appear, so a prompt that itself contains one is silently eaten:
+> `/loop 30m write a --grace 15m note` becomes the prompt "write a note" with a 15-minute grace.
+> Put the flags at the end and keep flag-shaped text out of the prompt.
 
 ## Commands
 
@@ -127,12 +134,12 @@ immediately and the cadence re-anchors from there.
 | `/loop resume` | Pick it back up. In a chat with an [admin list](../messaging/index.md), a loop over a slash command is resumed only by the member who set it or by an admin. |
 | `/loop stop` (or `/loop off`) | End the loop. |
 | `/loop file <interval> [path]` | Run the loop's orders from a file, re-read **fresh on every wakeup** (see [Standing orders from a file](#standing-orders-from-a-file)). |
-| `/loop … [--grace [<duration>]] [--delay [<duration>\|HH:MM]]` | Pace the wakeups: `--grace` restarts the wait when a human message lands just before a due tick; `--delay` holds the first wakeup (see [Pacing a loop](#pacing-a-loop)). |
+| `/loop … [--grace [<duration>]] [--later [<duration>\|HH:MM]]` | Pace the wakeups: `--grace` restarts the wait when a human message lands just before a due tick; `--later`/`--delay` holds the first wakeup (see [Pacing a loop](#pacing-a-loop)). |
 | `/loop again` (or `/loop last`) | Restore the last loop set in this profile — every field, in another session too. |
-| `/loop save <name>` | Snapshot the running loop into `~/.hermes/loops/<name>.md` (see [Saved loop files](#saved-loop-files)). |
+| `/loop save [--force] <name>` | Snapshot the running loop into `~/.hermes/loops/<name>.md` (see [Saved loop files](#saved-loop-files)). An existing file is only replaced with `--force`. |
 | `/loop load <name>` (or `/loop recall <name>`) | Start a saved loop file. `/loop load` alone lists them. |
 | `/loop list` | List the saved loop files. |
-| `/loop now` (or `/loop fire`) | Fire the next wakeup immediately — even a paused loop, even inside a grace window. The cadence re-anchors from that tick. |
+| `/loop now` (or `/loop fire`) | Fire the next wakeup immediately — even inside a grace window; the cadence re-anchors from that tick. Refused while a wakeup is already running, while the loop is paused (`/loop resume`), or on a finished loop (`/loop again` restarts the last loop). |
 | `/loop realign` | Move the next wakeup to `now + the cadence` — no tick fires. For when the schedule has drifted (a long pause, a clock jump) and you want to re-anchor it without firing. |
 
 Works on the CLI, the TUI (`hermes --tui`), the web dashboard chat, the desktop app, and every gateway platform (Telegram, Discord, Slack, WhatsApp, …). On messaging platforms the gateway fires wakeups even between your messages — the loop belongs to the chat's session, and its results arrive as ordinary replies — also when that session is open in the TUI / Desktop app, which leaves the routed wakeup to the gateway.
@@ -210,6 +217,14 @@ Check the deploy queue and report anything new.
 | `grace`, `delay` | See [Pacing a loop](#pacing-a-loop). `grace: on` is the bare form. |
 | `live` | `true` (default): the loop's prompt is `file:<this file>` and the **body is re-read on every wakeup** — edit the file and the next tick obeys it. `false`: the body is frozen into the loop at load time. |
 | `orders` | Path to an **external** orders file instead of the body (anything `file:` accepts). |
+
+A header is only a header when every non-blank line above the `---` is a known `key: value` — a plain
+orders file that happens to contain a `---` rule is read whole, heading and all. The body may begin
+with `/` (a saved slash-command loop). Attached files are not part of a saved spec: a loop loaded from
+a file starts without attachments. `/loop save` refuses an existing name unless you add `--force`
+(`/loop save --force deploy`). A value the loader cannot read is reported and nothing starts:
+`Loop file 'deploy' is broken: interval 'banana' is not a duration like 30m (or 'self-paced') — nothing
+started, the running loop was left alone.`
 
 ## Heartbeats are loops now
 

@@ -89,3 +89,55 @@ class TestSetAppliesDelay:
     def test_delay_wins_over_later(self, hermes_home):
         state = self._state(later=True, delay=7200)
         assert abs((state.next_due_at - state.created_at) - 7200) < 2
+
+
+class TestLaterIsTheSameFlag:
+    def test_bare_later(self):
+        from hermes_cli.loops import parse_loop_args
+
+        parsed = parse_loop_args("30m check --later")
+        assert parsed["later"] is True and parsed["delay"] is None
+
+    def test_later_takes_a_duration(self):
+        from hermes_cli.loops import parse_loop_args
+
+        parsed = parse_loop_args("30m check --later 3h")
+        assert parsed["delay"] == 10800 and parsed["prompt"] == "check"
+
+    def test_later_takes_a_clock_time(self):
+        from hermes_cli.loops import parse_loop_args
+
+        parsed = parse_loop_args("30m check --later 22:00")
+        assert isinstance(parsed["delay"], int) and 0 < parsed["delay"] <= 86400
+
+    def test_a_bad_value_names_later(self):
+        from hermes_cli.loops import parse_loop_args
+
+        parsed = parse_loop_args("30m check --later 10x")
+        assert parsed["error"] and "--later" in parsed["error"]
+
+
+class TestClockTimeZones:
+    def _until(self, now_tz, hour, minute):
+        target = now_tz.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if target <= now_tz:
+            target += datetime.timedelta(days=1)
+        return (target - now_tz).total_seconds()
+
+    def test_utc_suffix(self):
+        from hermes_cli.loops import _parse_delay_token
+
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        assert abs(_parse_delay_token("22:00Z") - self._until(now_utc, 22, 0)) < 3
+
+    def test_offset_suffix(self):
+        from hermes_cli.loops import _parse_delay_token
+
+        now_plus2 = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)
+        assert abs(_parse_delay_token("22:00+02:00") - self._until(now_plus2, 22, 0)) < 3
+
+    def test_no_suffix_is_local_time(self):
+        from hermes_cli.loops import _parse_delay_token
+
+        now_local = datetime.datetime.now()
+        assert abs(_parse_delay_token("22:00") - self._until(now_local, 22, 0)) < 3

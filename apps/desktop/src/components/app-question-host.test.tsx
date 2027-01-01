@@ -68,6 +68,22 @@ it('opens on the safe answer, where Enter does not throw anything away', async (
   expect(answers()).toEqual(['1 shown'])
 })
 
+it('says that the question is still up when asked again, without opening another', async () => {
+  ask({ id: 1, prompt: PROMPT })
+  const dialog = await screen.findByRole('dialog')
+  ask({ id: 1, prompt: PROMPT })
+  expect(answers()).toEqual(['1 shown', '1 shown'])
+  expect(screen.getByRole('dialog')).toBe(dialog)
+})
+
+it('stays closed when asked again just after the answer', async () => {
+  ask({ id: 1, prompt: PROMPT })
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+  ask({ id: 1, prompt: PROMPT })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(answers().filter(one => one === '1 shown')).toHaveLength(1)
+})
+
 it('says that the dialog is gone when the shell goes away without an answer', () => {
   ask({ id: 1, prompt: PROMPT })
   host.unmount()

@@ -35,7 +35,15 @@ export function AppQuestionHost() {
           return
         }
 
-        setQuestion({ id, isOpen: true, prompt })
+        // Main asks again when the window seems to hang.
+        if ($appQuestion.get()?.id === id) {
+          reply(id, 'shown')
+
+          return
+        }
+
+        // Nor does one that was just answered open again.
+        setQuestion(current => (current?.id === id ? current : { id, isOpen: true, prompt }))
       }),
     []
   )
@@ -50,7 +58,7 @@ export function AppQuestionHost() {
       void document.exitFullscreen()
     }
 
-    $appQuestion.set({ keep: () => keep(openId) })
+    $appQuestion.set({ id: openId, keep: () => keep(openId) })
     reply(openId, 'shown')
 
     // A tour covers everything and takes every click, whenever it starts.

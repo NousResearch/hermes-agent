@@ -219,6 +219,9 @@ test('closing one of two windows asks about its own edit and leaves the other op
 
     const question = page.getByRole('dialog').filter({ hasText: 'You have unsaved changes in 1 file.' })
     await closeWindow(app, page)
+    await expect(question).toBeVisible()
+    // Electron calls a window that has not closed after 5 s unresponsive, also when it waits for an answer.
+    await page.waitForTimeout(8_000)
     await question.getByRole('button', { name: 'Keep Editing' }).click()
     await expect(question).toHaveCount(0)
     expect(page.isClosed()).toBe(false)

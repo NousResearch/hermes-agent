@@ -3,7 +3,7 @@ import { atom } from 'nanostores'
 import { useState } from 'react'
 
 /** The question whether to quit, close or update, while it is up (AppQuestionHost). */
-export const $appQuestion = atom<null | { keep: () => void }>(null)
+export const $appQuestion = atom<null | { id: number; keep: () => void }>(null)
 
 /**
  * `open` for a dialog that can come up by itself, such as a running chat's password prompt. While the app asks

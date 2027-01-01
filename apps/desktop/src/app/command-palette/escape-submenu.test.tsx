@@ -97,7 +97,7 @@ it('steps back again once Back has left the page it was opened on', async () => 
 })
 
 it('waits for the question whether to quit when something opens it meanwhile', async () => {
-  $appQuestion.set({ keep: () => undefined })
+  $appQuestion.set({ id: 1, keep: () => undefined })
   renderPalette()
   act(() => openCommandPalette())
   expect(screen.queryByRole('combobox')).toBeNull()

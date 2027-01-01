@@ -102,7 +102,13 @@ it('takes the question back and uses the native box when the window never shows 
 })
 
 it.each<[string, (one: ReturnType<typeof ask>) => void]>([
-  ['hangs', one => one.win.emit('unresponsive')],
+  [
+    'hangs',
+    one => {
+      one.win.emit('unresponsive')
+      vi.advanceTimersByTime(SHOWN_MS)
+    }
+  ],
   ['loses its shell', one => void one.reply('gone')],
   ['crashes', one => one.webContents.emit('render-process-gone')],
   ['reloads', one => one.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })]
@@ -132,6 +138,19 @@ it('asks nothing more once the window or the app is going', async () => {
 
   expect(closed.showMessageBox).not.toHaveBeenCalled()
   expect(leaving.showMessageBox).not.toHaveBeenCalled()
+})
+
+it('stays in the app when the user takes longer over a close than Electron waits for one', async () => {
+  const one = ask()
+  one.reply('shown')
+  one.win.emit('unresponsive')
+  expect(one.sent.at(-1)).toEqual([APP_QUESTION_CHANNEL, { id: one.sent[0][1].id, prompt: PROMPT }])
+  one.reply('shown')
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(one.showMessageBox).not.toHaveBeenCalled()
+
+  one.reply('confirm')
+  expect(await one.answer).toBe(true)
 })
 
 it.each(['hide', 'minimize'])('takes %s for staying, and the next request asks again', async event => {

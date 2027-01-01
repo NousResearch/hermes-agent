@@ -94,7 +94,13 @@ export function createAppPrompts({ dialog, ipc, isLeaving }: AppPromptsOptions) 
     }
 
     const onClosed = () => resolve(false)
-    const timer = setTimeout(giveUp, SHOWN_MS)
+    let timer: NodeJS.Timeout | undefined
+
+    const send = () => {
+      clearTimeout(timer)
+      timer = setTimeout(giveUp, SHOWN_MS)
+      webContents.send(APP_QUESTION_CHANNEL, { id, prompt } satisfies AppQuestionEvent)
+    }
 
     // The window shows one question: the later one, as when a quit comes while an update asks.
     pending.get(win)?.()
@@ -102,14 +108,16 @@ export function createAppPrompts({ dialog, ipc, isLeaving }: AppPromptsOptions) 
     askingContents.add(webContents)
 
     ipc.on(APP_QUESTION_REPLY_CHANNEL, onReply)
-    win.on('unresponsive', giveUp)
+    // Electron says so of any window that has not closed 5 s after it was told to, also while it waits for the
+    // user here. One that really hangs does not say "shown" again.
+    win.on('unresponsive', send)
     win.on('closed', onClosed)
     win.on('hide', onPutAway)
     win.on('minimize', onPutAway)
     webContents.on('render-process-gone', giveUp)
     webContents.on('did-start-navigation', onNavigation)
     win.focus()
-    webContents.send(APP_QUESTION_CHANNEL, { id, prompt } satisfies AppQuestionEvent)
+    send()
 
     return promise.finally(() => {
       clearTimeout(timer)
@@ -121,7 +129,7 @@ export function createAppPrompts({ dialog, ipc, isLeaving }: AppPromptsOptions) 
       }
 
       if (!win.isDestroyed()) {
-        win.off('unresponsive', giveUp)
+        win.off('unresponsive', send)
         win.off('closed', onClosed)
         win.off('hide', onPutAway)
         win.off('minimize', onPutAway)

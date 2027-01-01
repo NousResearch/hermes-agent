@@ -32,7 +32,7 @@ it('records no Tab as a shortcut while it moves between the answers to the quit 
 
   const before = $bindings.get()
   beginCapture('composer.cancel')
-  $appQuestion.set({ keep: () => undefined })
+  $appQuestion.set({ id: 1, keep: () => undefined })
   expect(fireEvent.keyDown(window, { code: 'Tab', key: 'Tab' })).toBe(true)
   expect($bindings.get()).toBe(before)
   expect($capture.get()).not.toBeNull()

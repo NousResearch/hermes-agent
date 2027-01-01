@@ -1015,7 +1015,8 @@ class ToolRegistry:
                     "dynamic_schema_overrides for tool %s raised %s; using static schema",
                     entry.name, exc, exc_info=True)
             if isinstance(overrides, dict):
-                schema_with_name.update(overrides)
+                # Dispatch resolves by the registered name, so an override may not rename the tool.
+                schema_with_name.update(overrides, name=entry.name)
         return {"type": "function", "function": schema_with_name}
 
     # ---- Dispatch ----------------------------------------------------

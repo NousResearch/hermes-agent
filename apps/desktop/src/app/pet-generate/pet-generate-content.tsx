@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { SETTINGS_ROUTE } from '@/app/routes'
@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { Egg, ImageIcon } from '@/lib/icons'
+import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 import {
   $petGenAvailable,
@@ -26,7 +27,6 @@ import {
   $petGenStage,
   $petGenStatus,
   adoptHatched,
-  cancelGenerate,
   checkPetGenAvailable,
   cleanPetName,
   closePetGenerate,
@@ -166,16 +166,11 @@ export function PetGenerateContent() {
     setRemixPending(draft)
   }
 
-  // Hatch the selected draft. The user can pick one before the rest stream in —
-  // if so, abort the remaining generations first (keeping the drafts we have).
+  // Hatch the selected draft. The user can pick one before the rest stream in.
   // The prompt is grounding text, not a label; the user names it on reveal.
   const hatch = () => {
     if (selected === null) {
       return
-    }
-
-    if (generating) {
-      cancelGenerate()
     }
 
     void hatchSelected(requestGateway, { name: cleanPetName(prompt), prompt: prompt.trim() })
@@ -223,7 +218,7 @@ export function PetGenerateContent() {
                 className="pr-9"
                 onChange={event => $petGenInput.set(event.target.value)}
                 onKeyDown={event => {
-                  if (event.key === 'Enter') {
+                  if (isSubmitEnter(event)) {
                     event.preventDefault()
                     generate()
                   }
@@ -275,13 +270,7 @@ export function PetGenerateContent() {
           </div>
         )}
 
-        {/* Hatch failed but the drafts are still here — show why above the grid so
-            the user can re-pick and retry without losing their options. */}
-        {status === 'error' && hasDrafts && (
-          <Alert variant="destructive">
-            <AlertDescription>{error || copy.genericError}</AlertDescription>
-          </Alert>
-        )}
+        {hasDrafts && <DraftsAlert />}
 
         {unavailable ? (
           <GenerateUnavailable onSetup={setupImageGen} />
@@ -332,5 +321,23 @@ export function PetGenerateContent() {
         title={copy.remixConfirmTitle}
       />
     </>
+  )
+}
+
+/** Hatch failed or was refused but the drafts are still here: show why above the grid so the user can re-pick
+ *  and retry without losing their options. */
+function DraftsAlert() {
+  const { t } = useI18n()
+  const status = useStore($petGenStatus)
+  const error = useStore($petGenError)
+
+  if (status !== 'error' && !(status === 'generating' && error)) {
+    return null
+  }
+
+  return (
+    <Alert variant="destructive">
+      <AlertDescription>{error || t.commandCenter.generatePet.genericError}</AlertDescription>
+    </Alert>
   )
 }

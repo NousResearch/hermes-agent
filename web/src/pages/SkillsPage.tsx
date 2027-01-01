@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState, useMemo, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import {
   Package,
   Search,
@@ -30,6 +30,7 @@ import {
   Plus,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { buildLearnNavigationState } from "@/lib/learn-handoff";
 import type {
   SkillInfo,
   ToolsetInfo,
@@ -42,6 +43,7 @@ import type {
 import { useProfileScope } from "@/contexts/useProfileScope";
 import { ToolsetConfigDrawer } from "@/components/ToolsetConfigDrawer";
 import { SkillEditorDialog } from "@/components/SkillEditorDialog";
+import { LoadErrorNotice } from "@/components/LoadErrorNotice";
 import { useToast } from "@nous-research/ui/hooks/use-toast";
 import { Toast } from "@nous-research/ui/ui/components/toast";
 import { Card, CardContent, CardHeader, CardTitle } from "@nous-research/ui/ui/components/card";
@@ -60,8 +62,11 @@ import {
 import { cn } from "@/lib/utils";
 import { Input } from "@nous-research/ui/ui/components/input";
 import { useI18n } from "@/i18n";
+import { en } from "@/i18n/en";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { PluginSlot } from "@/plugins";
+import { errorMessage } from "@/lib/api-error";
+import { installedHubEntry } from "@/lib/skill-hub-installed";
 
 /* ------------------------------------------------------------------ */
 /*  Types & helpers                                                    */
@@ -121,6 +126,23 @@ function toolsetIcon(
   return Wrench;
 }
 
+function skillKey(skill: SkillInfo): string {
+  return skill.path ?? skill.name;
+}
+
+function skillEditorProps(target: { name: string; path?: string } | null) {
+  return { editName: target?.name ?? null, editPath: target?.path };
+}
+
+function matchesSkillQuery(skill: SkillInfo, lowerQuery: string): boolean {
+  return (
+    skill.name.toLowerCase().includes(lowerQuery) ||
+    skill.description.toLowerCase().includes(lowerQuery) ||
+    (skill.revoked ?? "").toLowerCase().includes(lowerQuery) ||
+    (skill.category ?? "").toLowerCase().includes(lowerQuery)
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /*  Component                                                          */
 /* ------------------------------------------------------------------ */
@@ -129,6 +151,10 @@ export default function SkillsPage() {
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [toolsets, setToolsets] = useState<ToolsetInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  // Humanized error from the last skills/toolsets load; drives a persistent
+  // Retry notice. `loadNonce` re-runs the load effect on Retry.
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadNonce, setLoadNonce] = useState(0);
   const [search, setSearch] = useState("");
   const [view, setView] = useState<"skills" | "toolsets" | "hub">("skills");
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
@@ -136,7 +162,7 @@ export default function SkillsPage() {
   const [configToolset, setConfigToolset] = useState<ToolsetInfo | null>(null);
   // Skill editor dialog: open + which skill is being edited (null = create).
   const [editorOpen, setEditorOpen] = useState(false);
-  const [editorSkill, setEditorSkill] = useState<string | null>(null);
+  const [editorTarget, setEditorTarget] = useState<{ name: string; path?: string } | null>(null);
   const { toast, showToast } = useToast();
   const { t } = useI18n();
   const { setAfterTitle, setEnd } = usePageHeader();
@@ -165,24 +191,22 @@ export default function SkillsPage() {
         if (cancelled) return;
         setSkills(s);
         setToolsets(tsets);
+        setLoadError(null);
       })
-      .catch(() => !cancelled && showToast(t.common.loading, "error"))
+      .catch((e: unknown) => !cancelled && setLoadError(errorMessage(e)))
       .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;
     };
-  }, [selectedProfile]);
+  }, [selectedProfile, loadNonce]);
 
   /* ---- Toggle skill ---- */
   const handleToggleSkill = async (skill: SkillInfo) => {
-    setTogglingSkills((prev) => new Set(prev).add(skill.name));
+    const key = skillKey(skill);
+    setTogglingSkills((prev) => new Set(prev).add(key));
     try {
-      await api.toggleSkill(skill.name, !skill.enabled, selectedProfile || undefined);
-      setSkills((prev) =>
-        prev.map((s) =>
-          s.name === skill.name ? { ...s, enabled: !s.enabled } : s,
-        ),
-      );
+      await api.toggleSkill(skill.name, !skill.enabled, selectedProfile || undefined, skill.path);
+      setSkills((prev) => prev.map((s) => (skillKey(s) === key ? { ...s, enabled: !s.enabled } : s)));
       showToast(
         `${skill.name} ${skill.enabled ? t.common.disabled : t.common.enabled}`,
         "success",
@@ -192,7 +216,7 @@ export default function SkillsPage() {
     } finally {
       setTogglingSkills((prev) => {
         const next = new Set(prev);
-        next.delete(skill.name);
+        next.delete(key);
         return next;
       });
     }
@@ -201,7 +225,7 @@ export default function SkillsPage() {
   /* ---- Refresh toolsets after a config change ---- */
   const refreshToolsets = async () => {
     try {
-      const tsets = await api.getToolsets();
+      const tsets = await api.getToolsets(selectedProfile || undefined);
       setToolsets(tsets);
     } catch {
       /* non-fatal: the drawer already toasted on the failing write */
@@ -210,7 +234,7 @@ export default function SkillsPage() {
 
   /* ---- Skill editor (create / edit SKILL.md) ---- */
   const openCreateEditor = useCallback(() => {
-    setEditorSkill(null);
+    setEditorTarget(null);
     setEditorOpen(true);
   }, []);
   // ── "Learn a skill" panel ──────────────────────────────────────────────
@@ -238,14 +262,16 @@ export default function SkillsPage() {
     if (dir) segs.push(`local source: ${dir}`);
     if (url) segs.push(`URL: ${url}`);
     if (text) segs.push(text);
-    // Flatten to a single line — the chat composer submits on the first Enter.
-    const composed = segs.join("; ").replace(/\s*\n\s*/g, " ").trim();
-    if (!composed) return;
+    const learnState = buildLearnNavigationState(segs.join("; "));
+    if (!learnState) return;
     setLearnOpen(false);
-    navigate(`/chat?learn=${encodeURIComponent(composed)}`);
-  }, [learnDir, learnUrl, learnText, navigate]);
-  const openEditEditor = useCallback((skillName: string) => {
-    setEditorSkill(skillName);
+    const target = selectedProfile
+      ? `/chat?profile=${encodeURIComponent(selectedProfile)}`
+      : "/chat";
+    navigate(target, { state: learnState });
+  }, [learnDir, learnUrl, learnText, navigate, selectedProfile]);
+  const openEditEditor = useCallback((skill: SkillInfo) => {
+    setEditorTarget({ name: skill.name, path: skill.path });
     setEditorOpen(true);
   }, []);
   const handleEditorSaved = useCallback(
@@ -267,12 +293,7 @@ export default function SkillsPage() {
 
   const searchMatchedSkills = useMemo(() => {
     if (!isSearching) return [];
-    return skills.filter(
-      (s) =>
-        s.name.toLowerCase().includes(lowerSearch) ||
-        s.description.toLowerCase().includes(lowerSearch) ||
-        (s.category ?? "").toLowerCase().includes(lowerSearch),
-    );
+    return skills.filter((s) => matchesSkillQuery(s, lowerSearch));
   }, [skills, isSearching, lowerSearch]);
 
   const activeSkills = useMemo(() => {
@@ -381,6 +402,17 @@ export default function SkillsPage() {
     <div className="flex flex-col gap-4">
       <PluginSlot name="skills:top" />
       <Toast toast={toast} />
+
+      {loadError && (
+        <LoadErrorNotice
+          what={t.skills.loadWhat ?? en.skills.loadWhat!}
+          detail={loadError}
+          onRetry={() => {
+            setLoading(true);
+            setLoadNonce((n) => n + 1);
+          }}
+        />
+      )}
 
       <div className="flex flex-col sm:flex-row sm:items-start gap-4">
         <aside aria-label={t.skills.title} className="sm:w-56 sm:shrink-0">
@@ -492,11 +524,11 @@ export default function SkillsPage() {
                   <div className="grid gap-1">
                     {searchMatchedSkills.map((skill) => (
                       <SkillRow
-                        key={skill.name}
+                        key={skillKey(skill)}
                         skill={skill}
-                        toggling={togglingSkills.has(skill.name)}
+                        toggling={togglingSkills.has(skillKey(skill))}
                         onToggle={() => handleToggleSkill(skill)}
-                        onEdit={() => openEditEditor(skill.name)}
+                        onEdit={() => openEditEditor(skill)}
                         noDescriptionLabel={t.skills.noDescription}
                       />
                     ))}
@@ -544,21 +576,33 @@ export default function SkillsPage() {
                 </div>
               </CardHeader>
               <CardContent className="px-4 pb-4">
-                {activeSkills.length === 0 ? (
-                  <p className="text-sm text-muted-foreground text-center py-8">
-                    {skills.length === 0
-                      ? t.skills.noSkills
-                      : t.skills.noSkillsMatch}
-                  </p>
+                {loadError ? null : activeSkills.length === 0 ? (
+                  <div className="flex flex-col items-center gap-3 py-8 text-center">
+                    <p className="text-sm text-muted-foreground">
+                      {skills.length === 0
+                        ? t.skills.noSkills
+                        : t.skills.noSkillsMatch}
+                    </p>
+                    {skills.length === 0 && (
+                      <div className="flex flex-wrap justify-center gap-2">
+                        <Button size="sm" onClick={() => setView("hub")}>
+                          {t.skills.browseHub ?? en.skills.browseHub}
+                        </Button>
+                        <Button size="sm" outlined onClick={openCreateEditor}>
+                          {t.skills.createSkill ?? en.skills.createSkill}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <div className="grid gap-1">
                     {activeSkills.map((skill) => (
                       <SkillRow
-                        key={skill.name}
+                        key={skillKey(skill)}
                         skill={skill}
-                        toggling={togglingSkills.has(skill.name)}
+                        toggling={togglingSkills.has(skillKey(skill))}
                         onToggle={() => handleToggleSkill(skill)}
-                        onEdit={() => openEditEditor(skill.name)}
+                        onEdit={() => openEditEditor(skill)}
                         noDescriptionLabel={t.skills.noDescription}
                       />
                     ))}
@@ -665,7 +709,7 @@ export default function SkillsPage() {
       )}
       <SkillEditorDialog
         open={editorOpen}
-        editName={editorSkill}
+        {...skillEditorProps(editorTarget)}
         profile={selectedProfile || undefined}
         onClose={() => setEditorOpen(false)}
         onSaved={handleEditorSaved}
@@ -759,8 +803,15 @@ function SkillRow({
             {skill.name}
           </span>
         </div>
-        <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
-          {skill.description || noDescriptionLabel}
+        <p
+          className={cn(
+            "text-xs leading-relaxed",
+            skill.revoked
+              ? "text-destructive wrap-break-word"
+              : "text-muted-foreground line-clamp-2",
+          )}
+        >
+          {skill.revoked || skill.description || noDescriptionLabel}
         </p>
       </div>
       <Button
@@ -923,7 +974,7 @@ function HubBrowser({
       setTimedOut(r.timed_out || []);
       setInstalled((prev) => ({ ...prev, ...(r.installed || {}) }));
     } catch (e) {
-      showToast(`Hub search failed: ${e}`, "error");
+      showToast(`Hub search failed: ${errorMessage(e)}`, "error");
       setResults([]);
       setSourceCounts({});
       setTimedOut([]);
@@ -974,7 +1025,7 @@ function HubBrowser({
         setAction(res.name);
         setDetail(null);
       } catch (e) {
-        showToast(`Install failed: ${e}`, "error");
+        showToast(`Install failed: ${errorMessage(e)}`, "error");
       }
     },
     [showToast, profile],
@@ -988,12 +1039,12 @@ function HubBrowser({
       setActionRunning(true);
       setAction(res.name);
     } catch (e) {
-      showToast(`Update failed: ${e}`, "error");
+      showToast(`Update failed: ${errorMessage(e)}`, "error");
     }
   }, [showToast, profile]);
 
   const isInstalled = useCallback(
-    (identifier: string) => Boolean(installed[identifier]),
+    (hit: SkillHubResult) => Boolean(installedHubEntry(installed, hit)),
     [installed],
   );
 
@@ -1093,7 +1144,7 @@ function HubBrowser({
                 <HubResultCard
                   key={r.identifier}
                   result={r}
-                  installed={isInstalled(r.identifier)}
+                  installed={isInstalled(r)}
                   onOpen={() => setDetail(r)}
                   onInstall={() => void install(r.identifier)}
                 />
@@ -1137,7 +1188,7 @@ function HubBrowser({
               <HubResultCard
                 key={r.identifier}
                 result={r}
-                installed={isInstalled(r.identifier)}
+                installed={isInstalled(r)}
                 onOpen={() => setDetail(r)}
                 onInstall={() => void install(r.identifier)}
               />
@@ -1150,7 +1201,7 @@ function HubBrowser({
       {detail && (
         <SkillDetailDialog
           result={detail}
-          installed={isInstalled(detail.identifier)}
+          installed={isInstalled(detail)}
           onClose={() => setDetail(null)}
           onInstall={() => void install(detail.identifier)}
           showToast={showToast}
@@ -1362,7 +1413,7 @@ function SkillDetailDialog({
       .previewSkillFromHub(result.identifier)
       .then((p) => !cancelled && setPreview(p))
       .catch((e) => {
-        if (!cancelled) showToast(`Preview failed: ${e}`, "error");
+        if (!cancelled) showToast(`Preview failed: ${errorMessage(e)}`, "error");
       })
       .finally(() => !cancelled && setPreviewLoading(false));
     return () => {
@@ -1377,7 +1428,7 @@ function SkillDetailDialog({
       const s = await api.scanSkillFromHub(result.identifier);
       setScan(s);
     } catch (e) {
-      showToast(`Scan failed: ${e}`, "error");
+      showToast(`Scan failed: ${errorMessage(e)}`, "error");
     } finally {
       setScanning(false);
     }

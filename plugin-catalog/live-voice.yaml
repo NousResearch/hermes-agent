@@ -1,0 +1,25 @@
+name: live-voice
+repo: https://github.com/bielcarpi/hermes-live-voice
+sha: 2f325131d88cbed7d77934f1a56264e9825a58aa
+subdir: plugins/live-voice
+description: "Talk to Hermes while it works, with speech on your own Mac or through OpenAI or Gemini. Longer requests run as background tasks that you can follow and stop above the composer. Disclosure: the plugin is the button and a relay; the audio runs in a separate gateway that you install yourself with npm (hermes-live-voice) and that stays on as a launchd or systemd user service on 127.0.0.1:8788. Its setup command turns on Hermes's local API server in ~/.hermes/.env. With OpenAI or Gemini, your microphone and Hermes's answers go to that provider while voice is on, with your own API key. Local speech downloads about 3 GB of models from Hugging Face. Background tasks are normal Hermes runs, and one that asks for approval is stopped. No telemetry."
+maintainer: bielcarpi
+tier: community
+category: voice
+requires_hermes: ">=1.1.0"
+version: "2.0.0"
+title: "Live Voice"
+image: https://raw.githubusercontent.com/bielcarpi/hermes-live-voice/2f325131d88cbed7d77934f1a56264e9825a58aa/assets/live-voice-desktop.jpg
+screenshots:
+  - https://raw.githubusercontent.com/bielcarpi/hermes-live-voice/2f325131d88cbed7d77934f1a56264e9825a58aa/assets/live-voice-desktop.jpg
+docs_url: https://github.com/bielcarpi/hermes-live-voice/blob/2f325131d88cbed7d77934f1a56264e9825a58aa/plugins/live-voice/README.md
+readme: true
+platforms: [linux, macos, windows]
+known_issues:
+  - "Needs Node.js 20.3 or newer and the hermes-live-voice npm package. Until its gateway runs, the button says what is missing."
+  - "The one-command local speech setup is for Apple Silicon with 12 GB of memory. On Linux and Windows you run the speech server yourself, or use OpenAI or Gemini."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

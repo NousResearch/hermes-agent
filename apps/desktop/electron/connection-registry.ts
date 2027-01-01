@@ -1781,7 +1781,13 @@ export function reconcileAppliedGlobalConnection(
       url,
       authMode: block.authMode,
       token: block.token,
-      headers: block.headers,
+      // The global block omitting headers is not a clear: a machine's headers
+      // may live only on this registry entry (the global probe borrows them),
+      // and replacing the entry without them would delete the saved set on
+      // Save-and-reconnect. Preserve the matching entry's stored headers in
+      // place — never copy them into the global config. An explicit header
+      // map (including {} for a clear) is authoritative and replaces them.
+      headers: block.headers === undefined ? existing?.headers : block.headers,
       org: block.org,
       name
     },

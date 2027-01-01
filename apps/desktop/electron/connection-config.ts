@@ -108,8 +108,10 @@ function normalizeRemoteBaseUrl(rawUrl) {
  * Test remote / Save-and-reconnect probe fails with 403, because it mints the ws ticket from the
  * global block's (empty) headers. Only an entry whose normalized endpoint equals the probed one
  * exactly qualifies — headers never travel to a different machine or base path. The store's
- * primary connection wins; otherwise the single registered machine that names this endpoint.
- * Returns null when nothing matches; a registry entry with a broken URL is skipped, not fatal.
+ * primary connection wins when it is among the matches; otherwise the match must be unique —
+ * several non-primary machines naming the same endpoint are ambiguous, so none of their headers
+ * are borrowed. Returns null when nothing (unambiguously) matches; a registry entry with a
+ * broken URL is skipped, not fatal.
  */
 export function matchingRegistryEntry(baseUrl: string, registry: unknown): { id: string; headers: unknown } | null {
   const connections = (registry as { connections?: any[]; primary?: string } | null)?.connections
@@ -126,10 +128,11 @@ export function matchingRegistryEntry(baseUrl: string, registry: unknown): { id:
       return false
     }
   })
-  if (!remote.length) {
-    return null
+  const primary = remote.find((entry) => entry.id === (registry as any)?.primary)
+  if (primary) {
+    return primary
   }
-  return remote.find((entry) => entry.id === (registry as any)?.primary) || remote[0]
+  return remote.length === 1 ? remote[0] : null
 }
 
 function buildGatewayWsUrl(baseUrl, token) {

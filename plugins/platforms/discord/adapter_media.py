@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.context_references import inert_references
 from agent.i18n import t
 from gateway.platforms.base import SendResult
 
@@ -45,12 +44,6 @@ async def collect_media_by_origin(collect: Any, message: Any, forwarded: list, q
         injections += [injection] if injection else []
         origins.update(dict.fromkeys(got_urls, origin) if origin else {})
     return urls, types, inlined, "\n\n".join(injections) or None, origins
-
-
-def snapshot_text(parts: list[str]) -> str:
-    """A forward's text, which stands in for the sender's empty message. The original's author wrote it
-    (a snapshot names none), so its ``@`` references stay literal."""
-    return inert_references("\n".join(parts))
 
 
 def replied_files_for_turn(client: Any, replied_to: Any) -> tuple[list, bool]:

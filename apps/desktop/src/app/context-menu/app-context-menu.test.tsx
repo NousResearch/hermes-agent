@@ -487,6 +487,23 @@ describe('AppContextMenu', () => {
       fireEvent.contextMenu(host.querySelector('p')!)
       fireEvent.click(await screen.findByText('Toggle tabs'))
       expect(($layoutTree.get() as GroupNode).tabStrip).toBe('always')
+
+      // Classic counts the revealed tool the same way, and offers nothing once it is closed again.
+      act(() => {
+        $shellChoice.set(false)
+        $layoutTree.set(group(['workspace', 'plugin-a'], { active: 'workspace', id: 'main' }))
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      fireEvent.click(await screen.findByText('Toggle tabs'))
+      expect(($layoutTree.get() as GroupNode).tabStrip).toBe('never')
+
+      act(() => {
+        $contextMenu.set(null)
+        $layoutEditMode.set(false)
+      })
+      fireEvent.contextMenu(host.querySelector('p')!)
+      expect(await screen.findByText('Settings')).toBeTruthy()
+      expect(screen.queryByText('Toggle tabs')).toBeNull()
     } finally {
       act(() => {
         $layoutEditMode.set(false)
@@ -896,6 +913,34 @@ describe('AppContextMenu guest (in-app browser)', () => {
     expect(await screen.findByText('Open in in-app browser')).toBeTruthy()
     expect(screen.getByText('Copy URL')).toBeTruthy()
     expect(screen.getByText('Inspect element')).toBeTruthy()
+  })
+
+  it('offers the page verbs on the page itself, greyed when there is nowhere to go', async () => {
+    installBridge()
+    mountMenu()
+    const page = { forward: vi.fn(), print: vi.fn(), reload: vi.fn(), save: vi.fn() }
+
+    openGuestContextMenu(10, 10, guestParams(), guestHandle({ page }))
+
+    const item = (label: string) => screen.getByText(label).closest('[data-slot="dropdown-menu-item"]') as HTMLElement
+    await screen.findByText('Save page as…')
+    expect(item('Back').getAttribute('data-disabled')).not.toBeNull()
+    expect(item('Forward').getAttribute('data-disabled')).toBeNull()
+
+    fireEvent.click(screen.getByText('Print to PDF…'))
+    expect(page.print).toHaveBeenCalledOnce()
+  })
+
+  it('searches the selected text in a new Browser tab', async () => {
+    installBridge()
+    mountMenu()
+
+    openGuestContextMenu(10, 10, guestParams({ selectionText: ' tomato  seedlings in a cold spring ' }), guestHandle())
+    fireEvent.click(await screen.findByText('Search the web for “tomato seedlings in a co…”'))
+
+    expect($previewTabs.get().at(-1)?.target.url).toBe(
+      'https://duckduckgo.com/?q=tomato%20seedlings%20in%20a%20cold%20spring'
+    )
   })
 
   it('opens a localhost link of a pinned note on the machine of its chat, and one inside a page as it is', async () => {

@@ -825,6 +825,7 @@ class TestTranscribeXAI:
             "success": True,
             "transcript": "fleet speech transcription proof",
             "provider": "xai",
+            "language": "en",
         }
         assert mock_post.call_count == 2
         assert mock_post.call_args_list[0].kwargs["headers"]["Authorization"] == (
@@ -1508,7 +1509,7 @@ class TestTranscribeCredentialReadGuard:
         from agent.file_safety import get_read_block_error
 
         env_file = tmp_path / ".env"
-        env_file.write_text("OPENAI_API_KEY=sk-secret\n")
+        env_file.write_text("OPENAI_API_KEY=sk-secret\n", encoding="utf-8")
 
         expected = get_read_block_error(str(env_file))
         assert expected, "test setup: a .env file should be read-blocked"
@@ -1632,6 +1633,63 @@ class TestExplicitOpenaiSelectionError:
         assert result["success"] is False
         assert "No STT provider available" in result["error"]
 
+# _transcribe_openai — OpenAI's Feb 2027 shutdown of the whisper-1 generation
+# ============================================================================
+
+
+class TestTranscribeOpenaiModelShutdown:
+    """OpenAI answers 404 for a model it has shut down."""
+
+    @pytest.fixture
+    def server(self, monkeypatch):
+        """Fake transcription endpoint that has shut every model but gpt-transcribe down."""
+        import httpx
+        import openai
+        from speech.transcription import cloud
+        monkeypatch.setattr(cloud, "_refused_openai_models", set())
+        sent = []
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            body = request.read().decode("latin-1")
+            model = body.split('name="model"')[1].split("\r\n\r\n")[1].split("\r\n")[0]
+            sent.append(model)
+            if model == "refuses-ogg":
+                return httpx.Response(400, json={"error": {"message": "Unsupported file format"}})
+            if model != "gpt-transcribe":
+                return httpx.Response(404, json={"error": {"message": f"The model `{model}` has been deprecated",
+                                                           "code": "model_not_found"}})
+            return httpx.Response(200, json={"text": "hello there"})
+
+        real = openai.OpenAI
+        monkeypatch.setattr(openai, "OpenAI", lambda **kw: real(
+            **kw, http_client=httpx.Client(transport=httpx.MockTransport(handle))))
+        return sent
+
+    @pytest.mark.parametrize("base_url", [None, "https://openai-audio-gateway.nousresearch.com/v1"])
+    def test_a_shut_down_model_is_replaced_and_not_uploaded_to_again(self, server, sample_wav, base_url):
+        from speech.transcription.cloud import _transcribe_openai
+        for _ in range(2):
+            result = _transcribe_openai(sample_wav, "whisper-1", api_key="sk-test", base_url=base_url)
+            assert result == {"success": True, "transcript": "hello there", "provider": "openai"}
+        assert server == ["whisper-1", "gpt-transcribe", "gpt-transcribe"]
+
+    def test_a_failed_replacement_is_not_remembered(self, server, sample_wav, monkeypatch):
+        from speech.transcription import cloud
+        monkeypatch.setattr(cloud, "OPENAI_SUCCESSOR_MODEL", "refuses-ogg")
+        monkeypatch.setattr(cloud, "_transcode_audio_for_stt", lambda *_a: (None, "ffmpeg not installed"))
+        for _ in range(2):
+            assert cloud._transcribe_openai(sample_wav, "whisper-1", api_key="sk-test")["success"] is False
+        assert server == ["whisper-1", "refuses-ogg"] * 2
+
+    @pytest.mark.parametrize("model,base_url", [("whisper-1", "http://speech.example/v1"), ("my-typo", None)])
+    def test_other_404s_are_reported_unchanged(self, server, sample_wav, model, base_url):
+        from speech.transcription.cloud import _transcribe_openai
+        result = _transcribe_openai(sample_wav, model, api_key="sk-test", base_url=base_url)
+        assert result["success"] is False and "404" in result["error"]
+        assert server == [model]
+
+
+# ============================================================================
 # _transcribe_openai — 5xx transcode-and-retry (#81644)
 # ============================================================================
 

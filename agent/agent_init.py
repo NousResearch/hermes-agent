@@ -24,8 +24,7 @@ from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.output_reservation import route_output_reservation as _compressor_max_tokens
 from agent.context_engine.host import _callable_tool_names, bind_engine_host, build_stock_compressor, current_context_length
 from agent.agent_init_fallback import (
-    bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved,
-    walk_init_fallback_chain)
+    bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved, walk_init_fallback_chain)
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.child_identity import ChildIdentity, bind_child_identity
 from agent.iteration_budget import IterationBudget, normalize_budget_warning_ratio
@@ -42,6 +41,7 @@ from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.agent_init_memory_provider import _memory_provider_init_kwargs, resolve_memory_provider
 from agent.agent_init_session import _publish_session_id, stand_in_interface
+from agent.dsml_markup import StreamingDsmlScrubber
 from agent.think_scrubber import StreamingThinkScrubber
 from agent.tool_guardrails import ToolCallGuardrailConfig, ToolCallGuardrailController
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
@@ -531,7 +531,7 @@ _STREAM_STATE: dict[str, Any] = {
     # Stateful scrubbers: <memory-context> / thinking spans split across deltas defeat
     # per-delta regexes (both tags must be in one string).
     "_stream_context_scrubber": StreamingContextScrubber,
-    "_stream_think_scrubber": StreamingThinkScrubber,
+    "_stream_think_scrubber": StreamingThinkScrubber, "_stream_dsml_scrubber": StreamingDsmlScrubber,
     "_current_streamed_assistant_text": "",  # so a later completed interim isn't re-sent
     "_delivered_interim_texts": set,  # interims this user turn (spans Codex continuations)
     # Single-writer guard for the delta sink: each attempt claims a monotonic writer token and
@@ -1099,8 +1099,8 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     agent._memory_enabled = False
     agent._user_profile_enabled = False
     agent._memory_nudge_interval = 10
-    agent._turns_since_memory = 0
-    agent._iters_since_skill = 0
+    agent._skip_memory = bool(skip_memory)
+    agent._turns_since_memory = agent._iters_since_skill = 0
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
     if safe_worker_enabled() or not host_feature_enabled("builtin_memory"):  # hosted: not the agent's memory
@@ -1969,7 +1969,7 @@ def init_agent(
     load_soul_identity: bool = False, skip_memory: bool = False, skip_memory_prompt: bool = False,
     skip_background_review: bool = False, session_db=None, persistence=None, parent_session_id: str | None = None,
     iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
-    fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
+    fallback_model: dict[str, Any] | None = None, credential_pool=None, credential_source: str | None = None, checkpoints_enabled: bool = False,
     checkpoint_max_snapshots: int = 20, checkpoint_max_total_size_mb: int = 500,
     checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,

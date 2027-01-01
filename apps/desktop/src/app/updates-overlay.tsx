@@ -198,7 +198,7 @@ function OverlayBody({
       behind={behind}
       checking={checking}
       commits={status?.commits ?? []}
-      onForceInstall={isBackend ? onForceInstall : undefined}
+      onForceInstall={onForceInstall}
       onInstall={onInstall}
       onLater={onClose}
       onRetryCheck={onCheck}
@@ -296,6 +296,12 @@ export function UpdatesOverlay() {
   }
 
   const handleForceInstall = () => {
+    if (!isBackend) {
+      void applyUpdates({ confirmActiveWork: true, stopActiveWork: true })
+
+      return
+    }
+
     void forceBackendUpdate()
   }
 

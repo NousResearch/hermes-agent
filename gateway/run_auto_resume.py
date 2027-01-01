@@ -85,6 +85,8 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
                      # the route's user.
                      child_identity=ChildIdentity(sender_id=record.get("sender_id", route["user_id"]) or ""))
     parent._end_session_on_close = False
+    # The continue binds the transport (``local``) with no source: a Daybreak child needs the verdict on the chat itself.
+    parent.daybreak_surface = runner._daybreak_surface(source)
     parent._oneshot_session = False  # a background continue, never the joined one-shot variant
     return parent
 

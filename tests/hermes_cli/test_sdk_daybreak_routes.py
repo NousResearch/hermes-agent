@@ -3,12 +3,14 @@
 Both SDK loaders, the real installer record, sign-in file, resolver and child build; only the Codex catalog
 response and the child's `AIAgent` are stand-ins."""
 
+import asyncio
 import base64
 import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -230,3 +232,68 @@ def test_an_ungated_plugin_can_neither_ask_nor_run(home: Path, catalog: dict[str
     assert json.loads(handle_function_call("offered", ask)) == [False] * 5
     assert "tier verified or official" in (_route(_SOL).error or "")
     assert _route({**_SOL, "daybreak": False}).error is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["cli", "tui", "gui", "tool", "telegram"])
+async def test_a_limited_daybreak_child_resumes_only_for_the_owners_own_chat(
+    home: Path, monkeypatch: pytest.MonkeyPatch, surface: str,
+) -> None:
+    """The scheduler's tick after a provider limit, on a real gateway and its session's own launch policy: a
+    CLI, TUI or Desktop chat's transport is `local` with no source, so only the gateway's verdict tells whose chat it is."""
+    from agent.subagents.auto_resume import tick
+    from gateway.run_auto_resume import _start_continue
+    from gateway.runtime_ownership import process_ownership
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from gateway.session_local import create_local_session
+    from persistence_assembly import close_stores_under
+    from run_agent import AIAgent
+    from tests.gateway.test_session_end_delegations import _local
+    from tests.tools.test_delegate_auto_resume import _AlwaysLimited, _settled
+    from tests.tools.test_delegate_continue import _parent as chat_parent
+    from tests.tools.test_delegate_resumable import _db_rows
+
+    _config(home, delegation={"backend": "routes", "auto_resume": True})
+    process_ownership.reserve([home])  # the process whose scheduler may promise a resume
+    runner, authority, _ref, actor = await _local(home, monkeypatch)
+    endpoint = {"model": "parent-model", "provider": "custom", "base_url": "http://127.0.0.1:9/v1", "api_key": "k"}
+    if surface == "telegram":
+        platform, chat, key, session_id = surface, "42", "agent:main:telegram:dm:42", "messaging-chat"
+        runner._session_model_overrides[key] = {**endpoint, "api_mode": "chat_completions"}
+    else:
+        ref = create_local_session(authority, actor, {"request_id": "chat", "source": surface, "toolsets": [], **endpoint})
+        platform, chat, key = "local", ref.session_id, authority.sessions[ref.session_id].route
+        session_id = runner.session_store.lookup_by_session_key(key).session_id
+    parent = chat_parent(session_id)
+    parent.daybreak_surface = True
+    model, children = _AlwaysLimited(), []
+
+    def agent(**kwargs: Any) -> Any:
+        if kwargs.get("platform") == "gateway":
+            return AIAgent(**kwargs)  # the scheduler's stand-in for the chat
+        children.append(model(**kwargs))
+        return children[-1]
+
+    def start_child() -> str:
+        tokens = set_session_vars(platform=platform, chat_id=chat, session_key=key, session_id=session_id)
+        try:
+            out = json.loads(spawn.delegate_task(tasks=[{"goal": "g", "route": _SOL}], background=True,
+                                                 parent_agent=parent))
+            _settled(out["delegation_id"])
+            return out["subagent_ids"][0]
+        finally:
+            clear_session_vars(tokens)
+
+    try:
+        with patch("run_agent.AIAgent", side_effect=agent):
+            sid = await asyncio.to_thread(start_child)
+            resumed = await asyncio.to_thread(tick, lambda *args: _start_continue(runner, *args), capacity=3)
+        record = _db_rows(parent)[sid][2]
+        if surface in ("tool", "telegram"):  # another program's session and a messaging chat are not the owner's
+            assert resumed == [] and len(model.turns) == 1
+            assert "this chat is not the owner's" in record["auto_off"]
+        else:
+            assert resumed == [sid], record.get("auto_note")
+            assert children[-1].daybreak is children[-1].daybreak_surface is True
+    finally:
+        close_stores_under(home)

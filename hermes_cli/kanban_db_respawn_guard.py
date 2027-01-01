@@ -22,6 +22,7 @@ releases the hold; an unknown state keeps it.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -134,7 +135,8 @@ _RESPAWN_GUARD_PR_STATE_TTL = 60  # seconds
 _respawn_guard_pr_state_cache: dict[tuple[str, str, str, int], tuple[float, Optional[str]]] = {}
 
 # Monotonic deadline for the current dispatch pass's PR lookups, or None when
-# no pass is open. Direct ``check_respawn_guard`` callers open a pass lazily.
+# no pass is open. A direct ``check_respawn_guard`` call outside a pass uses
+# the per-lookup timeout and does not leave a deadline behind.
 _pr_lookup_pass_deadline: Optional[float] = None
 
 
@@ -536,20 +538,31 @@ def begin_respawn_guard_pr_lookup_pass(budget: Optional[float] = None) -> None:
 
 
 def end_respawn_guard_pr_lookup_pass() -> None:
-    """Close the current pass so a later direct guard check starts its own budget."""
+    """Close the current pass so a later direct guard check is not bound by it."""
     global _pr_lookup_pass_deadline
     _pr_lookup_pass_deadline = None
 
 
-def _ensure_pr_lookup_pass() -> None:
-    if _pr_lookup_pass_deadline is None:
-        begin_respawn_guard_pr_lookup_pass()
+@contextlib.contextmanager
+def respawn_guard_pr_lookup_pass(budget: Optional[float] = None) -> Iterator[None]:
+    """Hold one PR-lookup budget for the duration of a dispatch pass."""
+    begin_respawn_guard_pr_lookup_pass(budget)
+    try:
+        yield
+    finally:
+        end_respawn_guard_pr_lookup_pass()
 
 
 def _pr_lookup_timeout() -> Optional[float]:
-    """Seconds left for the next lookup, or None when this pass is out of budget."""
-    _ensure_pr_lookup_pass()
-    remaining = (_pr_lookup_pass_deadline or 0.0) - time.monotonic()
+    """Seconds left for the next lookup, or None when this pass is out of budget.
+
+    Outside a dispatch pass the caller gets the per-lookup timeout. The pass
+    budget is opened and closed by the dispatcher, so a direct guard check
+    cannot leave an expired deadline that would pin later cards.
+    """
+    if _pr_lookup_pass_deadline is None:
+        return float(_RESPAWN_GUARD_PR_LOOKUP_TIMEOUT)
+    remaining = _pr_lookup_pass_deadline - time.monotonic()
     if remaining <= 0:
         return None
     return min(float(_RESPAWN_GUARD_PR_LOOKUP_TIMEOUT), remaining)

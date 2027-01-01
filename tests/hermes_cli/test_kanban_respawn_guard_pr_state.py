@@ -345,3 +345,21 @@ def test_dispatch_pass_opens_and_closes_the_lookup_budget(
         kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: None, dry_run=True)
     assert seen and seen[0] is not None
     assert guard._pr_lookup_pass_deadline is None
+
+
+def test_direct_guard_check_does_not_leave_a_pass_deadline(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A guard check outside dispatch uses the per-lookup timeout and leaves no deadline."""
+    timeouts: list[float | None] = []
+
+    def _lookup(owner: str, repo: str, number: int, **kwargs) -> str:
+        timeouts.append(kwargs.get("timeout"))
+        return "MERGED"
+
+    monkeypatch.setattr(guard, "_lookup_pr_state", _lookup)
+    with kbc.connect() as conn:
+        tid = _card_with_comment(conn, f"Opened {PR_URL}")
+        assert kbd.check_respawn_guard(conn, tid) is None
+    assert timeouts == [float(guard._RESPAWN_GUARD_PR_LOOKUP_TIMEOUT)]
+    assert guard._pr_lookup_pass_deadline is None

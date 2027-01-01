@@ -21,11 +21,14 @@ _live_overrides_lock = threading.Lock()
 _live_generations: dict[str, int] = {}
 
 
-def resolve_cdp_override(cdp_url: str) -> str:
+def resolve_cdp_override(cdp_url: str, *, raise_on_timeout: bool = False) -> str:
     """Normalize a CDP endpoint into a concrete websocket URL.
 
     Full ``ws://.../devtools/browser/...`` endpoints pass through; HTTP discovery roots and bare
     ``ws://host:port`` resolve via ``/json/version`` → ``webSocketDebuggerUrl`` (falls back to the raw value).
+    ``raise_on_timeout`` re-raises a discovery timeout as ``TimeoutError`` instead of that fallback: a slow
+    browser is not a changed endpoint, and callers comparing the result to a saved URL must not read the raw
+    value as "a different browser".
     """
     raw = (cdp_url or "").strip()
     if not raw:
@@ -41,10 +44,15 @@ def resolve_cdp_override(cdp_url: str) -> str:
     version_url = discovery_url if discovery_url.lower().endswith("/json/version") else discovery_url.rstrip("/") + "/json/version"
     try:
         import requests  # lazy: shared module object, so test patches still apply
+    except ImportError:  # no verifiable endpoint in this build: the raw value is the best answer
+        return raw
+    try:
         response = requests.get(version_url, timeout=10, **loopback_request_kwargs(version_url))
         response.raise_for_status()
         payload = response.json()
     except Exception as exc:  # health: allow BLE001 -- any discovery failure falls back to the raw endpoint
+        if raise_on_timeout and isinstance(exc, requests.Timeout):
+            raise TimeoutError("CDP discovery timed out") from exc
         logger.warning("Failed to resolve CDP endpoint %s via %s: %s", redact_cdp_url(raw),
                        redact_cdp_url(version_url), redact_cdp_url(str(exc)))
         return raw

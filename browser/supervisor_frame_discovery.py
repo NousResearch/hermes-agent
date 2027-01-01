@@ -71,7 +71,9 @@ class FrameAttacher:
 
             page_targets = [t for t in targets if t.get("type") == "page"]
             page_ids = {t["targetId"] for t in page_targets}
-            iframe_ids = {t["targetId"] for t in targets if t.get("type") == "iframe"}
+            iframe_targets = [t for t in targets if t.get("type") == "iframe"]
+            iframe_ids = {t["targetId"] for t in iframe_targets}
+            by_id = {t["targetId"]: t for t in targets if t.get("targetId")}
 
             async def _parent_of(session_id: str) -> Optional[str]:
                 """``frameTree.frame.parentId`` on an attached session; None when that probe fails."""
@@ -82,25 +84,31 @@ class FrameAttacher:
                     return None
                 return str((tree.get("frame") or {}).get("parentId") or "") or None
 
-            async def _parent_of_iframe(target_id: str) -> Optional[str]:
-                """Walk up through a nested OOPIF: reuse the session we already hold (or the parent we
-                already know); only an untracked one is attached to read its own parentId and released.
-                A probe's attach/detach events must never rewrite the frame we track (see
-                ``_probing_targets``)."""
+            _iframe_trees: dict[str, dict[str, Any]] = {}
+
+            def _tracked(target_id: str) -> Optional[FrameInfo]:
                 with sup._state_lock:
-                    tracked = sup._frames.get(target_id)
-                if tracked is not None and tracked.cdp_session_id:
-                    if parent := await _parent_of(tracked.cdp_session_id):
-                        return parent
-                if tracked is not None and tracked.parent_frame_id:
-                    return tracked.parent_frame_id
+                    return sup._frames.get(target_id)
+
+            async def _tree_of_iframe(target_id: str) -> Optional[dict[str, Any]]:
+                """One OOPIF's own frame tree: reuse the session the supervisor already holds, otherwise
+                attach around the tracked-frame guard and release again. Probed at most once per lookup
+                (an outer OOPIF is read to find a wrapper AND to find its own parent). A probe's
+                attach/detach events must never rewrite the frame we track (``_probing_targets``)."""
+                if (cached := _iframe_trees.get(target_id)) is not None:
+                    return cached
+                session_id = getattr(_tracked(target_id), "cdp_session_id", None)
                 probe = None
+                held = False
                 try:
-                    sup._hold_probe(target_id)
-                    attach = await sup._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True},
-                                            timeout=timeout)
-                    probe = attach["result"]["sessionId"]
-                    return await _parent_of(probe)
+                    if not session_id:
+                        sup._hold_probe(target_id)
+                        held = True
+                        attach = await sup._cdp("Target.attachToTarget",
+                                                {"targetId": target_id, "flatten": True}, timeout=timeout)
+                        probe = session_id = attach["result"]["sessionId"]
+                    tree = (await sup._cdp("Page.getFrameTree", session_id=session_id, timeout=timeout)).get(
+                        "result", {}).get("frameTree") or {}
                 except Exception:  # health: allow BLE001 -- a probe must never discard the attached OOPIF
                     return None
                 finally:
@@ -109,7 +117,29 @@ class FrameAttacher:
                             await sup._cdp("Target.detachFromTarget", {"sessionId": probe}, timeout=timeout)
                         except Exception:  # health: allow BLE001 -- releasing a probe is best effort
                             logger.debug("CDP supervisor %s: probe detach failed", sup.task_id)
-                    sup._release_probe(target_id)
+                    if held:
+                        sup._release_probe(target_id)
+                _iframe_trees[target_id] = tree
+                return tree
+
+            async def _parent_of_iframe(target_id: str) -> Optional[str]:
+                """Walk up through a nested OOPIF: reuse the session we already hold (or the parent we
+                already know); only an untracked one is attached to read its own parentId and released."""
+                tree = await _tree_of_iframe(target_id)
+                if tree is not None and (parent := str((tree.get("frame") or {}).get("parentId") or "")):
+                    return parent
+                return getattr(_tracked(target_id), "parent_frame_id", None)
+
+            async def _iframe_holding(frame_in_tree: str, skip: str) -> Optional[str]:
+                """The OOPIF whose own frame tree holds ``frame_in_tree``: a same-process wrapper frame
+                inside an outer OOPIF never appears in any page's tree, only in that outer OOPIF's."""
+                for target in iframe_targets:
+                    if target["targetId"] == skip:
+                        continue
+                    tree = await _tree_of_iframe(target["targetId"])
+                    if tree is not None and _frame_in_tree(tree, frame_in_tree) is not None:
+                        return target["targetId"]
+                return None
 
             async def _probe_page_for(parent_frame_id: str) -> Optional[str]:
                 """The page target holding a non-OOPIF frame id (probe only: every attach is released)."""
@@ -133,21 +163,28 @@ class FrameAttacher:
                                 logger.debug("CDP supervisor %s: probe detach failed", sup.task_id)
                 return None
 
-            async def _owner_of(session_id: str) -> Optional[str]:
+            async def _owner_of(session_id: str, target: dict[str, Any]) -> Optional[str]:
                 """The page target owning the OOPIF attached as ``session_id``. Chromium's page frame trees
                 skip OOPIF children, so the OOPIF's OWN tree gives the parent: a page's main frame id IS its
                 target id (returned with no extra attach), a nested OOPIF is walked up, and a same-origin
-                child frame is located by probing page frame trees."""
-                parent = await _parent_of(session_id)
-                seen: set[str] = set()
+                child frame is located by probing page frame trees. ``TargetInfo.parentId`` names the outer
+                OOPIF (or page) directly, skipping a same-process wrapper frame, so that chain is followed
+                first — with no probe at all when the endpoint reports it."""
+                target_id = str(target.get("targetId") or "")
+                seen = {target_id}
+                parent = str(target.get("parentId") or "") or await _parent_of(session_id)
                 while parent and parent not in seen:
                     seen.add(parent)
                     if parent in page_ids:
                         return parent
                     if parent in iframe_ids:
-                        parent = await _parent_of_iframe(parent)
+                        parent = (str((by_id.get(parent) or {}).get("parentId") or "")
+                                  or await _parent_of_iframe(parent))
                         continue
-                    return await _probe_page_for(parent)
+                    # A same-process frame: its page's tree holds it, or an outer OOPIF wraps it.
+                    if (page := await _probe_page_for(parent)) is not None:
+                        return page
+                    parent = await _iframe_holding(parent, target_id)
                 return None
 
             if (iframe := next((t for t in targets if t.get("targetId") == frame_id and t.get("type") == "iframe"),
@@ -178,7 +215,7 @@ class FrameAttacher:
                     parent_frame_id=getattr(old, "parent_frame_id", None) or getattr(fresh, "parent_frame_id", None),
                     is_oopif=True, cdp_session_id=sid,
                     name=getattr(old, "name", "") or str(iframe.get("title") or ""),
-                    page_target_id=await _owner_of(sid) or getattr(old, "page_target_id", None),
+                    page_target_id=await _owner_of(sid, iframe) or getattr(old, "page_target_id", None),
                 )
                 sup._set_frame(frame)
                 # Page domains enable nested auto-attach: a nested OOPIF attached on this session must

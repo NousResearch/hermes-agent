@@ -273,3 +273,61 @@ def test_focus_page_attributes_a_preexisting_oopif_to_the_focused_tab(loop):
     with supervisor._state_lock:
         oopif = supervisor._frames["oopif-1"]
     assert oopif.page_target_id == "tab-1"
+
+_CHAIN_TABS = [
+    {"targetId": "tab-1", "type": "page", "url": "https://first.test/"},
+    {"targetId": "tab-2", "type": "page", "url": "https://second.test/"},
+    {"targetId": "outer-oopif", "type": "iframe", "url": "https://frame.test/", "parentId": "tab-2"},
+    {"targetId": "inner-oopif", "type": "iframe", "url": "https://frame.test/nested", "parentId": "outer-oopif"},
+]
+_CHAIN_TREES = {
+    "S-tab-1": {"frame": {"id": "tab-1", "url": "https://first.test/"}},
+    "S-tab-2": {"frame": {"id": "tab-2", "url": "https://second.test/"}},
+    "S-outer-oopif": {"frame": {"id": "outer-oopif", "parentId": "tab-2"}},
+    # The local wrapper is only reachable through the outer OOPIF; the TargetInfo chain skips it.
+    "S-inner-oopif": {"frame": {"id": "inner-oopif", "parentId": "local-wrap"}},
+}
+
+
+def test_target_info_parent_chain_resolves_the_tab_without_probing(loop):
+    """``TargetInfo.parentId`` names the outer OOPIF (then the page) directly, skipping the frame in
+    between: a nested OOPIF's owning tab resolves from the target list alone, with no probe."""
+    calls: list = []
+    supervisor = _supervisor(loop, calls, trees=_CHAIN_TREES, tabs=_CHAIN_TABS)
+
+    frame = supervisor.attach_frame("inner-oopif")
+
+    assert frame is not None and frame["page_target_id"] == "tab-2"
+    with supervisor._state_lock:
+        assert supervisor._frames["inner-oopif"].page_target_id == "tab-2"
+    assert [c for c in calls if c[0] == "Page.getFrameTree"] == []
+    assert [c for c in calls if c[0] == "Target.attachToTarget"] == [("Target.attachToTarget", "")]
+
+
+def test_local_wrapper_inside_an_outer_oopif_still_resolves_the_tab(loop):
+    """A same-process wrapper frame inside an outer OOPIF appears in no page's tree (and an endpoint that
+    omits ``TargetInfo.parentId`` cannot shortcut it): the outer OOPIF's own tree names the wrapper, and
+    the walk continues from that OOPIF up to its page instead of reporting the frame ownerless."""
+    tabs = [{"targetId": "tab-1", "type": "page", "url": "https://first.test/"},
+            {"targetId": "tab-2", "type": "page", "url": "https://second.test/"},
+            {"targetId": "outer-oopif", "type": "iframe", "url": "https://frame.test/"},
+            {"targetId": "inner-oopif", "type": "iframe", "url": "https://frame.test/nested"}]
+    trees = {
+        "S-tab-1": {"frame": {"id": "tab-1", "url": "https://first.test/"}},
+        "S-tab-2": {"frame": {"id": "tab-2", "url": "https://second.test/"}},
+        "S-outer-oopif": {"frame": {"id": "outer-oopif", "parentId": "tab-2"},
+                          "childFrames": [{"frame": {"id": "local-wrap", "url": "https://frame.test/wrap"}}]},
+        "S-inner-oopif": {"frame": {"id": "inner-oopif", "parentId": "local-wrap"}},
+    }
+    calls: list = []
+    supervisor = _supervisor(loop, calls, trees=trees, tabs=tabs)
+
+    frame = supervisor.attach_frame("inner-oopif")
+
+    assert frame is not None and frame["page_target_id"] == "tab-2"
+    with supervisor._state_lock:
+        assert supervisor._frames["inner-oopif"].page_target_id == "tab-2"
+    # The frame itself plus the two page probes and the outer OOPIF, each probe released again.
+    assert len([c for c in calls if c[0] == "Target.attachToTarget"]) == 4
+    assert sorted(c[1] for c in calls if c[0] == "Target.detachFromTarget") == [
+        "S-outer-oopif", "S-tab-1", "S-tab-2"]

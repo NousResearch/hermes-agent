@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
 
+from browser import session_cdp
 from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
     DialogSupervisionMixin, PendingDialog,
@@ -738,13 +739,16 @@ class _SupervisorRegistry:
             saved = self._idle_tabs.get(task_id)
         if saved is None or saved[0] != hermes_home_key():
             return False
-        # health: allow PLC0415 -- the config helper; keeps this low-level module off the session layer
-        from browser.session_cdp import get_cdp_override
-        if get_cdp_override() != saved[1]:
+        raw = session_cdp.get_cdp_override_raw()
+        if not raw:
             return self._drop_idle_tab(task_id, saved)
         # health: allow PLC0415 -- tools.browser_cdp_tool imports this module, so this is call-time only
         from tools.browser_cdp_tool import _cdp_call, _run_async
         try:
+            # A slow /json/version probe is not a changed endpoint: raise instead of falling back to the raw
+            # value below, which would read as another browser and drop the tab the user is looking at.
+            if session_cdp.resolve_cdp_override(raw, raise_on_timeout=True) != saved[1]:
+                return self._drop_idle_tab(task_id, saved)
             infos = _run_async(_cdp_call(saved[1], "Target.getTargets", {}, None, 1.0)).get("targetInfos") or []
         except TimeoutError:  # incl. asyncio.TimeoutError, and BEFORE OSError: TimeoutError subclasses it
             # A slow browser is not a closed one: dropping the selection would erase the user's tab AND

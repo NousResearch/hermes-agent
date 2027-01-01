@@ -5,7 +5,7 @@ import json
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from browser import session as bs
 from browser import session_lifecycle as lifecycle
@@ -528,3 +528,54 @@ def test_payment_confirmation_pins_the_standalone_supervisor(monkeypatch):
     clock.now += 61
     lifecycle.cleanup_inactive_sessions()
     assert stopped == [True] and "t" not in bs._session_last_activity
+
+
+def test_http_discovery_timeout_preserves_the_idle_tab(monkeypatch):
+    """An HTTP override resolves through ``/json/version``, a network probe. A slow one is inconclusive,
+    not "the override changed" (the raw URL never equals the saved websocket URL), so it must keep the
+    tab browser_exec drove — otherwise the fill silently falls back to the Desktop preview. A closed
+    browser still drops it: there the endpoint really is gone."""
+    import requests
+
+    from agent import inline_tool_executors as executors
+    from browser import session_cdp
+    from browser import supervisor as supervisor_mod
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    from tools import browser_cdp_tool
+
+    saved = "ws://127.0.0.1:9333/devtools/browser/abc"
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    monkeypatch.setattr("browser.session.session_for_task", lambda task_id: {})
+    monkeypatch.setattr("agent.browser_page_registry.backend_for_task", lambda task_id: None)
+    monkeypatch.setattr(session_cdp, "get_cdp_override_raw", lambda: "http://127.0.0.1:9333")  # the user's browser
+    monkeypatch.setattr(supervisor_mod, "hermes_home_key", lambda: "/profile/home")
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_idle_tabs",
+                        {"task": ("/profile/home", saved, "T-own", "T-own")})
+    agent = SimpleNamespace(valid_tool_names=("drive_preview",))
+
+    # Discovery times out: unknown is not gone, so the tab is kept and the fill stays off preview.
+    monkeypatch.setattr(requests, "get", Mock(side_effect=requests.exceptions.ReadTimeout("slow")))
+    assert SUPERVISOR_REGISTRY.has_live_idle_tab("task") is True
+    assert executors._preview_is_default_vault_target(agent, "task") is False
+    assert "task" in SUPERVISOR_REGISTRY._idle_tabs
+
+    # Discovery recovers and still names this browser, and the tab it saved is still open.
+    monkeypatch.setattr(requests, "get",
+                        Mock(return_value=Mock(json=lambda: {"webSocketDebuggerUrl": saved})))
+
+    async def _targets(*_args, **_kwargs):
+        return {"targetInfos": [{"targetId": "T-own", "type": "page"}]}
+
+    monkeypatch.setattr(browser_cdp_tool, "_cdp_call", _targets)
+    assert SUPERVISOR_REGISTRY.has_live_idle_tab("task") is True
+    assert executors._preview_is_default_vault_target(agent, "task") is False
+
+    # The browser is gone: the probe fails, so preview takes the fill and the stale entry goes away.
+    monkeypatch.setattr(requests, "get", Mock(side_effect=requests.exceptions.ConnectionError("closed")))
+    assert executors._preview_is_default_vault_target(agent, "task") is True
+    assert "task" not in SUPERVISOR_REGISTRY._idle_tabs

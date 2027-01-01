@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +31,22 @@ def _http_routes(adapter) -> list[tuple[str, str, Any]]:
         ("GET", "/v1/files/{file_id}/content", authenticated(_handle_get_file_content)),
         ("DELETE", "/v1/files/{file_id}", authenticated(_handle_delete_file)),
     ]
+
+
+def _file_object(record: dict) -> dict:
+    """OpenAI ``FileObject`` presentation of an internal store record."""
+    created_at = datetime.fromisoformat(record["created_at"])
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    return {
+        "id": record["id"],
+        "object": "file",
+        "bytes": record["size"],
+        "filename": record["filename"],
+        "purpose": record.get("purpose") or "assistants",
+        "created_at": int(created_at.timestamp()),
+        "status": "processed",
+    }
 
 
 def _normalize_mime_type(value: Any) -> str:
@@ -186,7 +203,7 @@ async def _handle_upload_file(adapter, request: web.Request) -> web.Response:
             # in case a failure path left it behind.
             await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
             return _error_response("Could not store file.", 500, code="storage_error")
-        return web.json_response(record)
+        return web.json_response(_file_object(record))
     except asyncio.CancelledError:
         # Cancelling a to_thread wrapper cannot stop the underlying thread.
         cleanup = asyncio.create_task(_abort_upload(producer, worker, chunks, storage))
@@ -201,7 +218,7 @@ async def _handle_list_files(adapter, request: web.Request) -> web.Response:
     """GET /v1/files — stored file records."""
     from aiohttp import web
     from gateway.platforms.api_server_files_store import FilesStore
-    return web.json_response({"data": FilesStore().list_files()})
+    return web.json_response({"data": [_file_object(r) for r in FilesStore().list_files()]})
 
 
 async def _handle_get_file(adapter, request: web.Request) -> web.Response:
@@ -212,7 +229,7 @@ async def _handle_get_file(adapter, request: web.Request) -> web.Response:
     record = FilesStore().get(request.match_info["file_id"])
     if record is None:
         return _error_response("File not found.", 404, code="file_not_found")
-    return web.json_response(record)
+    return web.json_response(_file_object(record))
 
 
 async def _handle_get_file_content(adapter, request: web.Request) -> web.Response:

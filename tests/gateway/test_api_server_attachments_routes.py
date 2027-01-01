@@ -315,6 +315,65 @@ async def test_files_upload_list_content_delete_then_404():
 
 
 @pytest.mark.asyncio
+async def test_files_file_object_shape_upload_list_and_get_by_id():
+    payload = b"hello file object"
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        resp = await cli.post("/v1/files?filename=note.txt", data=payload,
+                              headers={"Content-Type": "text/plain"})
+        assert resp.status == 200
+        uploaded_text = await resp.text()
+        uploaded = json.loads(uploaded_text)
+        file_id = uploaded["id"]
+        assert uploaded == {
+            "id": file_id,
+            "object": "file",
+            "bytes": len(payload),
+            "filename": "note.txt",
+            "purpose": "assistants",
+            "created_at": uploaded["created_at"],
+            "status": "processed",
+        }
+        assert isinstance(uploaded["created_at"], int)
+        assert "sha256" not in uploaded_text
+
+        resp = await cli.get("/v1/files")
+        assert resp.status == 200
+        listed_text = await resp.text()
+        entries = json.loads(listed_text)["data"]
+        assert any(entry["id"] == file_id for entry in entries)
+        listed = next(entry for entry in entries if entry["id"] == file_id)
+        assert listed["object"] == "file"
+        assert listed["bytes"] == len(payload)
+        assert listed["filename"] == "note.txt"
+        assert listed["purpose"] == "assistants"
+        assert isinstance(listed["created_at"], int)
+        assert listed["status"] == "processed"
+        assert "sha256" not in listed_text
+
+        resp = await cli.get(f"/v1/files/{file_id}")
+        assert resp.status == 200
+        fetched_text = await resp.text()
+        fetched = json.loads(fetched_text)
+        assert fetched == listed
+        assert "sha256" not in fetched_text
+
+
+def test_file_object_uses_record_purpose_and_epoch_created_at():
+    from gateway.platforms.api_server_files_routes import _file_object
+
+    obj = _file_object({
+        "id": "file_abc", "filename": "a.txt", "mime_type": "text/plain",
+        "size": 3, "sha256": "deadbeef",
+        "created_at": "2026-12-31T12:00:00+00:00", "purpose": "vision",
+    })
+    assert obj == {
+        "id": "file_abc", "object": "file", "bytes": 3, "filename": "a.txt",
+        "purpose": "vision", "created_at": 1798718400, "status": "processed",
+    }
+
+
+@pytest.mark.asyncio
 async def test_files_upload_corrupt_index_is_storage_error():
     adapter = APIServerAdapter(PlatformConfig(enabled=True))
     async with TestClient(TestServer(_files_app(adapter))) as cli:
@@ -357,7 +416,7 @@ async def test_files_upload_spools_and_persists_valid_upload(tmp_path, monkeypat
         assert resp.status == 200
         record = await resp.json()
         assert record["filename"] == "note.txt"
-        assert record["size"] == len(b"hello spool")
+        assert record["bytes"] == len(b"hello spool")
         resp = await cli.get(f"/v1/files/{record['id']}/content")
         assert resp.status == 200
         assert await resp.read() == b"hello spool"
@@ -455,7 +514,7 @@ async def test_files_upload_spool_unlimited_mode_succeeds(tmp_path, monkeypatch)
                               headers={"Content-Type": "application/octet-stream"})
         assert resp.status == 200
         record = await resp.json()
-        assert record["size"] == len(payload)
+        assert record["bytes"] == len(payload)
         resp = await cli.get(f"/v1/files/{record['id']}/content")
         assert await resp.read() == payload
     _assert_no_spool_leftovers(_store_root(home))

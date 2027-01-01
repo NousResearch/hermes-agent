@@ -649,3 +649,171 @@ class TestAuxInheritsCustomProviderExtraBody:
         # A custom endpoint no entry describes gets nothing.
         stray = _build_call_kwargs("custom", "some-model", msgs, base_url="https://stray.example/v1")
         assert "user" not in (stray.get("extra_body") or {})
+
+
+class TestNamedCustomProviderCollidingWithPluginAlias:
+    """Named custom providers whose name collides with a plugin/local alias (e.g. 'local')."""
+
+    def test_custom_local_resolves_named_provider_for_vision_without_base_url(self, tmp_path):
+        _write_config(tmp_path, {
+            "model": {"default": "gemini-4-hydrogen", "provider": "custom:local"},
+            "providers": {
+                "local": {
+                    "name": "local",
+                    "base_url": "http://127.0.0.1:8317/v1",
+                    "api_key": "test-local-key",
+                    "model": "gemini-4-hydrogen",
+                },
+            },
+            "auxiliary": {
+                "vision": {
+                    "provider": "custom:local",
+                    "model": "gemini-3.8-flash",
+                    "base_url": "",
+                },
+            },
+        })
+        from agent.auxiliary_client import _client_cache, resolve_provider_client, resolve_vision_provider_client
+
+        _client_cache.clear()
+        try:
+            client, model = resolve_provider_client("custom:local", "gemini-3.8-flash", is_vision=True)
+            assert client is not None
+            assert model == "gemini-3.8-flash"
+            assert client.api_key == "test-local-key"
+            assert str(client.base_url).rstrip("/") == "http://127.0.0.1:8317/v1"
+
+            _prov, vclient, vmodel = resolve_vision_provider_client()
+            assert vclient is not None
+            assert vmodel == "gemini-3.8-flash"
+            assert vclient.api_key == "test-local-key"
+        finally:
+            _client_cache.clear()
+
+    def test_bare_local_resolves_named_provider_over_main_runtime(self, tmp_path):
+        """#166661: ``provider: local`` must resolve ``providers.local`` instead of falling back to main."""
+        _write_config(tmp_path, {
+            "model": {"default": "main-model", "provider": "openrouter"},
+            "providers": {
+                "local": {
+                    "name": "My Local Ollama",
+                    "base_url": "http://127.0.0.1:11434/v1",
+                    "api_key": "ollama",
+                    "default_model": "qwen-local",
+                },
+            },
+        })
+        from agent.auxiliary_client import _client_cache, resolve_provider_client
+
+        _client_cache.clear()
+        try:
+            client, model = resolve_provider_client(
+                "local",
+                "qwen-local",
+                main_runtime={
+                    "provider": "openrouter",
+                    "model": "main-model",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "api_key": "or-main-key",
+                },
+            )
+            assert client is not None
+            assert model == "qwen-local"
+            assert client.api_key == "ollama"
+            assert str(client.base_url).rstrip("/") == "http://127.0.0.1:11434/v1"
+        finally:
+            _client_cache.clear()
+
+    @pytest.mark.parametrize("layout", ["providers_dict", "custom_providers_list"])
+    @pytest.mark.parametrize("aux_provider", ["local", "custom:local"])
+    def test_compression_resolves_named_local_provider_without_base_url(
+        self, tmp_path, layout, aux_provider
+    ):
+        """Both ``providers.local`` and legacy ``custom_providers`` resolve for compression tasks."""
+        config = {
+            "model": {"default": "main-model", "provider": "openrouter"},
+            "auxiliary": {
+                "compression": {
+                    "provider": aux_provider,
+                    "model": "compression-local-model",
+                },
+            },
+        }
+        if layout == "providers_dict":
+            config["providers"] = {
+                "local": {
+                    "name": "Local",
+                    "base_url": "http://127.0.0.1:11434/v1",
+                    "api_key": "local-key",
+                    "model": "main-local-model",
+                },
+            }
+        else:
+            config["custom_providers"] = [
+                {
+                    "name": "Local",
+                    "base_url": "http://127.0.0.1:11434/v1",
+                    "api_key": "local-key",
+                    "model": "main-local-model",
+                },
+            ]
+            # Model metadata without an endpoint must not mask the legacy custom_providers entry.
+            config["providers"] = {
+                "custom:local": {
+                    "models": {"compression-local-model": {"context_length": 32768}},
+                },
+            }
+        _write_config(tmp_path, config)
+
+        from agent.auxiliary_client import _client_cache, _prepare_aux_request
+
+        _client_cache.clear()
+        try:
+            prepared = _prepare_aux_request(
+                "compression",
+                provider=None,
+                model=None,
+                base_url=None,
+                api_key=None,
+                main_runtime={},
+                messages=[{"role": "user", "content": "summarize"}],
+                temperature=None,
+                max_tokens=None,
+                tools=None,
+                timeout=None,
+                extra_body=None,
+                reasoning_config=None,
+                extra_headers=None,
+                api_mode=None,
+                route_info=None,
+                async_mode=False,
+            )
+            assert prepared.client is not None
+            assert str(prepared.client.base_url).rstrip("/") == "http://127.0.0.1:11434/v1"
+            assert prepared.client.api_key == "local-key"
+            assert prepared.final_model == "compression-local-model"
+            assert prepared.kwargs["model"] == "compression-local-model"
+        finally:
+            _client_cache.clear()
+
+    def test_unconfigured_local_falls_through_to_generic_custom_branch(self, tmp_path):
+        """When no named 'local' entry exists, explicit base_url/api_key still routes via generic custom."""
+        _write_config(tmp_path, {
+            "model": {"default": "main-model", "provider": "openrouter"},
+        })
+        from agent.auxiliary_client import _client_cache, resolve_provider_client
+
+        _client_cache.clear()
+        try:
+            client, model = resolve_provider_client(
+                "local",
+                "local-model",
+                explicit_base_url="http://127.0.0.1:8080/v1",
+                explicit_api_key="explicit-key",
+            )
+            assert client is not None
+            assert model == "local-model"
+            assert client.api_key == "explicit-key"
+            assert str(client.base_url).rstrip("/") == "http://127.0.0.1:8080/v1"
+        finally:
+            _client_cache.clear()

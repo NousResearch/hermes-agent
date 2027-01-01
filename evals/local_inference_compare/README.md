@@ -126,6 +126,25 @@ Copy `example_spec.json`, set the ports, model ids and PIDs of the servers you
 are running, fill in your hardware, and point the vision case at an image you
 have (paths are relative to the spec file).
 
+### Servers that require authentication
+
+Add `api_key_env` only to backends that need it. This example reads
+`LOCAL_MODEL_KEY` from the harness environment.
+
+```json
+{"name": "local", "base_url": "http://127.0.0.1:8090/v1", "model_id": "my-model", "api_key_env": "LOCAL_MODEL_KEY"}
+```
+
+Use a name matching `[A-Za-z_][A-Za-z0-9_]*` without a `$` prefix. Set
+the variable to the bare bearer token without `Bearer ` or whitespace. Both `plan` and
+`run` check every reference before any request or restart. The harness
+sends the bearer header on completions, `/props` and `/models`, including
+restart readiness checks. Omitting `api_key_env` sends no credentials.
+
+Use only trusted specs and local servers. Keep the token out of the spec,
+URL and `restart_argv`. Neither the token nor the variable name is part of
+the results or backend fingerprint.
+
 ## Interpreting a result
 
 The speed threshold compares warm time to the first nonempty content or tool

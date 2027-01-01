@@ -2,13 +2,13 @@
 name: agent-learning-loop
 description: "Curate agent traces into reviewed learning artifacts."
 version: 1.0.0
-author: lamenting-hawthorn
+author: Hawthorn (lamenting-hawthorn), Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [agent-learning, trace-curation, memory, skills, sft, dpo, evaluation]
-    related_skills: [fine-tuning-with-trl, axolotl, requesting-code-review]
+    related_skills: [unsloth, axolotl, requesting-code-review]
 ---
 
 # Agent Learning Loop Skill
@@ -34,9 +34,11 @@ successful session as training data.
 - Completed trajectories; Hermes can save ShareGPT-compatible JSONL.
 - A project-local sidecar directory outside live Hermes state.
 - An explicit reviewer for memory, skill, and dataset proposals.
-- Access to `$HERMES_HOME` when locating profile-scoped Hermes state. Never
-  assume the default home directory; custom homes and named profiles keep
-  separate state.
+- The path of each trajectory file. Hermes writes these relative
+  to the working directory, not `$HERMES_HOME`; see step 1.
+- Access to `$HERMES_HOME` only when importing into profile-scoped memory or
+  skills. Never assume the default home directory; custom homes and named
+  profiles keep separate state.
 
 Use native Hermes tools such as `read_file`, `search_files`, `patch`, and
 `terminal` to inspect traces and build the sidecar. If an independent verifier
@@ -69,7 +71,7 @@ Importing an approved artifact into `$HERMES_HOME/memories` or
 
 | Stage | Input | Output | Required boundary |
 |---|---|---|---|
-| Ingest | trajectory JSON/JSONL | normalized trace | preserve provenance |
+| Ingest | trajectory JSON/JSONL | normalized trace | redact before writing; keep provenance |
 | Evaluate | normalized trace | score, tags, notes | deterministic checks first |
 | Distill | trace and evaluation | proposals | no live-state writes |
 | Review | pending proposals | decisions | explicit approval |
@@ -82,9 +84,20 @@ See `references/skillloop-architecture.md` for the detailed reference design.
 
 ### 1. Select and isolate inputs
 
-Locate the requested Hermes profile through `$HERMES_HOME`, or accept traces
-exported by the user. Copy or stream the selected completed traces into the
-sidecar boundary; do not edit the originals.
+Trajectory files are not profile state. Hermes writes them relative to the
+working directory of the process that saved them:
+
+| Source | Location |
+|---|---|
+| Completed conversations | `trajectory_samples.jsonl` |
+| Failed or interrupted conversations | `failed_trajectories.jsonl` |
+| Batch runner | `data/<run_name>/batch_<n>.jsonl`, merged into `trajectories.jsonl` |
+
+Use these files, or accept traces exported by the user. Read each selected trace
+in memory and redact credentials and PII before the first write to the sidecar,
+including staging copies and `learning.db`. Hermes redacts credential patterns
+when it saves a trajectory, but that does not cover PII or traces from other
+tools. Do not edit the originals.
 
 Record source, timestamp, model, completion state, and available tool metadata.
 Add a stable trace ID so every proposal and export can be traced back.
@@ -107,8 +120,8 @@ Map each runtime into a small internal shape:
 }
 ```
 
-Retain tool calls and results only when evaluation needs them. Redact secrets
-before persistence or export, not after publication.
+Normalize only redacted input. Retain tool calls and results only when
+evaluation needs them.
 
 ### 3. Evaluate
 
@@ -140,8 +153,10 @@ Use declarative wording, for example: `User prefers final verification at the
 pre-push gate.` Do not turn a personal preference into a global imperative.
 
 Propose a skill only when a trace contains a reusable procedure. Include its
-trigger, sequence, pitfalls, verification, and safety boundaries. Keep every
-proposal pending until review.
+trigger, sequence, pitfalls, verification, and safety boundaries.
+
+Propose SFT and DPO records through the same queue. Keep every proposal pending
+until review.
 
 ### 5. Review
 
@@ -154,7 +169,10 @@ Approval authorizes export only. It does not authorize an automatic write to
 
 ### 6. Export
 
-For SFT, export only curated, high-quality instruction-following records:
+Export only records that a reviewer approved. A quality score can exclude an
+approved record, but it never replaces approval.
+
+For SFT, export instruction-following records:
 
 ```json
 {"messages": [{"role": "user", "content": "..."}, {"role": "assistant", "content": "..."}]}
@@ -202,6 +220,7 @@ Hermes memory or skill mechanisms, and preserve a rollback path.
 - [ ] Generated state is ignored by version control.
 - [ ] Tests cover the sidecar implementation's ingestion, evaluation, review,
       and export behavior.
+- [ ] Every exported record has a recorded approval.
 - [ ] Every SFT/DPO JSONL line parses independently.
 - [ ] Credential and PII scans pass.
 - [ ] Only approved artifacts proceed to import or training.

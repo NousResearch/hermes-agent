@@ -2,6 +2,7 @@
   "title": "mlops",
   "pages": [
     "mlops-accelerate",
+    "mlops-agent-learning-loop",
     "mlops-training-axolotl",
     "mlops-chroma",
     "mlops-research-dspy",

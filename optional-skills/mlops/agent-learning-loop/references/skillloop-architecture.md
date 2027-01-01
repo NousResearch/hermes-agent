@@ -30,7 +30,8 @@ Recommended adapters:
 - Codex/Claude/OpenCode transcripts
 - custom application logs
 
-Adapters should be tolerant of unknown fields and preserve source metadata.
+Adapters should be tolerant of unknown fields and preserve source metadata. They
+redact credentials and PII in memory, before anything reaches the local store.
 
 ### 2. Local store
 
@@ -58,10 +59,11 @@ Add LLM judges later as optional evaluators, not as the only source of truth.
 
 ### 4. Distillation engine
 
-Distill two proposal types first:
+Distill these proposal types first:
 
 - memory proposals for durable preferences/facts
 - skill proposals for reusable procedures
+- SFT/DPO record proposals for training data
 
 Store proposed content plus reason/provenance. Do not apply directly.
 
@@ -73,11 +75,11 @@ Every proposal should have a status:
 - approved
 - rejected
 
-Approval can be manual, reviewer-agent-assisted, or policy-based, but the reviewed state should be explicit.
+Approval is an explicit, recorded decision by the reviewer. A reviewer agent or a quality policy can recommend or reject, but neither can approve on its own.
 
 ### 6. Exporters
 
-Export approved or high-quality traces into:
+Export only approved records. A quality threshold can narrow that set, never widen it. Formats:
 
 - SFT JSONL
 - DPO JSONL
@@ -127,7 +129,7 @@ The exporter should be deterministic and repeatable.
 ## Review-first flow
 
 ```text
-trace -> eval -> proposal -> review -> approved export -> optional import/train
+trace -> redact -> eval -> proposal -> review -> approved export -> optional import/train
 ```
 
 This keeps experimental learning artifacts separate from live agent behavior.
@@ -153,10 +155,10 @@ Avoid as first integrations:
 A sidecar implementation is useful when it can:
 
 1. Ingest a sample trace.
-2. Store it locally.
+2. Redact it, then store it locally.
 3. Evaluate it deterministically.
 4. Produce at least one reviewable proposal from a learning signal.
-5. Export valid SFT JSONL.
+5. Export valid SFT JSONL from approved records only.
 6. Leave no generated artifacts in source control.
 7. Pass tests for schema, store, adapters, evaluation, review, and export.
 

@@ -1,6 +1,6 @@
 ---
 title: "Agent Learning Loop"
-sidebar_label: "Agent Learning Loop"
+description: "Curate Hermes trajectories into reviewed memory, skill, and training-data proposals"
 ---
 
 # Agent Learning Loop
@@ -36,6 +36,7 @@ reading from or importing into a live profile.
 
 ```text
 Hermes trajectory JSONL
+  -> redact
   -> normalize and validate
   -> evaluate
   -> distill proposals
@@ -62,10 +63,23 @@ requests import of reviewed output into the selected profile.
 
 ## Inputs: Hermes trajectories
 
-Hermes trajectories are documented in [Trajectory Format](/developer-guide/trajectory-format).
+Hermes trajectories are documented in [Trajectory Format](./trajectory-format.md).
 Each JSONL record contains a conversation plus metadata such as timestamp,
 model, and completion state. Batch trajectories can also include `tool_stats`,
 `tool_error_counts`, `metadata`, and `partial`. Preserve these as provenance.
+
+Trajectory files are not profile state. They are written relative to the working
+directory of the process that saved them, not to `$HERMES_HOME`:
+
+| Source | Location |
+|---|---|
+| Completed conversations | `trajectory_samples.jsonl` |
+| Failed or interrupted conversations | `failed_trajectories.jsonl` |
+| Batch runner | `data/<run_name>/batch_<n>.jsonl`, merged into `trajectories.jsonl` |
+
+Redact credentials and PII in memory before the first write to sidecar storage.
+Hermes redacts credential patterns when it saves a trajectory, but that does not
+cover PII or traces from other tools.
 
 ## Evaluation signals
 
@@ -100,7 +114,10 @@ Keep generated proposals in the review queue; do not write them directly into
 
 ## Exporting datasets
 
-SFT records should come from verified, high-quality traces:
+Every exported record needs an explicit approval. A quality score can exclude an
+approved record, but it never replaces approval.
+
+SFT records should come from verified traces:
 
 ```json
 {"messages": [{"role": "user", "content": "..."}, {"role": "assistant", "content": "..."}]}
@@ -119,12 +136,13 @@ responses or train on failed traces as if they were successful.
 ## Privacy and security checklist
 
 - [ ] No `.env`, API keys, tokens, cookies, SSH keys, or OAuth JSON included.
+- [ ] Inputs redacted before the first write to sidecar storage.
 - [ ] Tool output scanned for credential-like strings and sensitive PII.
 - [ ] Private third-party messages removed unless consent exists.
 - [ ] Irrelevant local file paths sanitized.
 - [ ] Failed traces labeled as failures.
 - [ ] Proposals remain pending until reviewed.
-- [ ] Approved exports retain provenance.
+- [ ] Every exported record is approved and retains provenance.
 - [ ] Generated sidecar and export directories are ignored by version control.
 
 ## Importing approved artifacts

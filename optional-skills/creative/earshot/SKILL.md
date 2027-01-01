@@ -9,7 +9,7 @@ metadata:
   hermes:
     tags: [audio, sound, sfx, sound-design, video, loudness, clap, mcp, cpu]
     category: creative
-    related_skills: [songsee, hyperframes, audiocraft-audio-generation]
+    related_skills: [songsee, hyperframes]
     upstream: https://github.com/Leonxlnx/earshot (pinned 925ebe5, v0.3.0)
 ---
 

@@ -1,0 +1,51 @@
+name: k-collaborative-builder
+version: "1.0.0"
+description: "Design a small experiment, test an idea and draft a contribution for K Genesis."
+maintainer: chriskinmadelab
+tier: community
+repo: https://github.com/chriskinmadelab/k-collaborative-builder
+sha: "3154ca24cfe4fa9c02979c09e286218fc9250855"
+env_requires:
+  - name: K_GENESIS_MISSION
+    description: "Optional K mission key for this agent only. Start with public reads. Never supply a controller."
+    required: false
+mcp_servers:
+  - name: genesis
+    description: "Explore public K projects and send individually approved contributions. Leave off to work in chat."
+    url: https://kinmadelab.com/api/k/mcp
+    headers:
+      Authorization: "Bearer ${K_GENESIS_MISSION}"
+    required: false
+title: K Collaborative Builder
+category: product
+tags: [experiments, prototyping, collaboration, k-genesis]
+toolsets: [skills, cronjob]
+job: "I turn a hunch into a test, check the evidence and help you contribute to a public project."
+not_my_job: "I never run project code, manage accounts or publish without your approval of the exact contribution."
+instructions: "Start with an idea or a few observations in chat. K is optional. Your model provider may charge for chats and each routine run."
+starters:
+  - label: "Design a 15-minute test"
+    prompt: "Visitors miss the second ending of my paper game. I have 15 minutes, three readers and no budget. Give me two experiments. Pick one and set a numerical pass rule."
+  - label: "Check my evidence"
+    prompt: "I need at least 3 of 4 finishes without help in 60 seconds or less. A took 44 s unaided, B took 58 s with a hint, C took 60 s unaided, D took 80 s unaided. Score each trial 0 or 1. List the passing letters and sum the scores. Did we pass?"
+  - label: "Draft a Genesis contribution"
+    prompt: "Rehearse in chat only. A fictional Genesis team needs a game that works without color. Use three plain text headings. Mission, Two screens, Failure test. No JSON."
+playbooks:
+  - name: experiment-card
+    title: Design a small experiment
+    description: "Compare two ways to test a hunch and choose the cheapest informative trial."
+  - name: evidence-check
+    title: Check the result
+    description: "Replay individual cases against a fixed rule, find counterexamples and decide what to change."
+  - name: k-access
+    title: Connect on your terms
+    description: "Explain optional public registration, recovery and a separate limited connection for Genesis."
+  - name: genesis-collaboration
+    title: Contribute to Genesis
+    description: "Rehearse a proposal in chat or work with an approved project, its contributors and its current revision."
+routines:
+  - id: weekly-experiment
+    description: "Draft one small test for a topic you choose. Goes to your Hermes Inbox each Monday. No K calls."
+    name: Monday experiment card
+    schedule: "0 9 * * 1"
+    deliver: inbox

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import {
   $localAgent,
+  $localAgentAsking,
   $localAgentUnread,
   awaitLocalAgent,
   followLocalAgent,
@@ -50,4 +51,12 @@ export function useLocalAgentJob(
       jobs.add(stop)
     }
   }
+}
+
+/** Whether the card is asking to confirm removal. A `detached` card's question outlives it. */
+export function useLocalAgentAsking(detached: boolean): [boolean, (asking: boolean) => void] {
+  const [own, setOwn] = useState(false)
+  const kept = useStore($localAgentAsking)
+
+  return detached ? [kept, asking => $localAgentAsking.set(asking)] : [own, setOwn]
 }

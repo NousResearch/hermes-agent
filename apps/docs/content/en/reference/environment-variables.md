@@ -676,17 +676,19 @@ See [the ntfy messaging guide](../user-guide/messaging/ntfy.md) — particularly
 
 ### IRC
 
-Connect Hermes to an IRC server. No external dependencies. See [the IRC messaging guide](../user-guide/messaging/irc.md).
+Connect Hermes to an IRC server. Read by the `irc` Hermes Labs plugin; see [IRC](../user-guide/messaging/irc.md).
 
 | Variable | Description |
 |----------|-------------|
-| `IRC_SERVER` | IRC server hostname (e.g. `irc.libera.chat`). Required. |
+| `IRC_SERVER` | IRC server hostname (e.g. `irc.example.org`). Required. |
 | `IRC_CHANNEL` | Channel(s) to join (e.g. `#hermes`); comma-separate for multiple. Required. |
 | `IRC_NICKNAME` | Bot nickname (default: `hermes-bot`). Required. |
 | `IRC_PORT` | Server port (default: `6697` with TLS, `6667` without). |
 | `IRC_USE_TLS` | Use TLS (`true`/`false`; default `true` on port 6697). |
 | `IRC_SERVER_PASSWORD` | Server password for the `PASS` command (optional). |
 | `IRC_NICKSERV_PASSWORD` | NickServ password for automatic IDENTIFY on connect (optional). |
+| `IRC_SASL_USERNAME` | Account for SASL PLAIN login (default: the nickname). |
+| `IRC_SASL_PASSWORD` | Password for SASL PLAIN login before registration (optional). |
 | `IRC_ALLOWED_USERS` | Comma-separated nicks allowed to talk to the bot. |
 | `IRC_ALLOW_ALL_USERS` | Allow anyone in the channel to talk to the bot (dev only). |
 | `IRC_HOME_CHANNEL` | Channel for cron / notification delivery (defaults to `IRC_CHANNEL`). |
@@ -844,7 +846,7 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `HERMES_API_TIMEOUT` | LLM API call timeout in seconds (default: `1800`) |
 | `HERMES_API_CALL_STALE_TIMEOUT` | Non-streaming stale-call timeout in seconds (default: `90`). Auto-disabled for local providers when left unset, and may scale upward for very large contexts. Also configurable via `providers.<id>.stale_timeout_seconds` or `providers.<id>.models.<model>.stale_timeout_seconds` in `config.yaml`. |
 | `HERMES_STREAM_READ_TIMEOUT` | Streaming socket read timeout in seconds (default: `120`). Auto-increased to `HERMES_API_TIMEOUT` for local providers. Increase if local LLMs time out during long code generation. |
-| `HERMES_STREAM_STALE_TIMEOUT` | Stale stream detection timeout in seconds (default: `180`). Auto-disabled for local providers. Triggers connection kill if no chunks arrive within this window. |
+| `HERMES_STREAM_STALE_TIMEOUT` | Stale stream detection timeout in seconds (default: `180`). Auto-disabled for local providers. Triggers connection kill if no chunks arrive within this window. When unset, the default waits four times as long while the server sends keep-alive pings; a value you set is used as is. |
 | `HERMES_LOCAL_STREAM_STALE_TIMEOUT` | Stale stream ceiling for local providers (Ollama, oMLX, llama-cpp) in seconds (default: `900`). When the base stale timeout is at its default and a local endpoint is detected, this finite ceiling replaces the former infinite disable so a wedged local server eventually trips the detector instead of hanging forever. Also configurable via `agent.local_stream_stale_timeout` in `config.yaml`. |
 | `HERMES_STREAM_RETRIES` | Number of mid-stream reconnect attempts on transient network errors (default: `3`). |
 | `HERMES_STREAM_STALE_GIVEUP` | Cross-turn circuit breaker: after this many consecutive stale kills (streaming or non-streaming) with no completed response, abort each call immediately with an actionable error instead of re-waiting out the stale timeout (default: `5`, `0` disables). Resets on any completed response, `/model` switch, fallback activation, or turn-start primary restore. |
@@ -1026,6 +1028,6 @@ These entries depend on the installed plugin or service. For ordinary setup, use
 | `META_API_KEY`, `META_MODEL_API_KEY`, `MODEL_API_KEY` | Alternative credential names for the Meta Model API. Use one, not three. |
 | `META_BASE_URL` | Override the Meta Model API endpoint. |
 | `KEENABLE_API_KEY` | Optional credential for Keenable web search and page retrieval. |
-| `CONNECTOR_GATEWAY_URL`, `TOOL_GATEWAY_URL` | Override the trusted origins for hosted connectors and the shared tool gateway, respectively. Leave unset for normal installations. |
+| `CONNECTOR_GATEWAY_URL`, `EVENTS_GATEWAY_URL`, `TOOL_GATEWAY_URL` | Override the trusted origins for hosted connectors, events from connected apps and the shared tool gateway, respectively. Leave unset for normal installations. |
 | `HERMES_ANON_API_SECRET` | Deployment-only credential for gated free-tier registration. Not needed for ordinary sign-in. |
 | `HERMES_MOBILE_PUSH_INSTALL_KEY`, `HERMES_MOBILE_PUSH_RELAY_URL` | Mobile connector pairing credential and push relay address. Normally supplied by the app; do not share the key. |

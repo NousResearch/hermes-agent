@@ -875,7 +875,7 @@ def _user_summary(outcome: str, noun: str = "command") -> str:
     from approval.context import _get_approval_timeout, format_approval_window
     window = format_approval_window(_get_approval_timeout())
     key = f"approval.summary.{outcome}" if outcome in _USER_SUMMARY_OUTCOMES else "approval.summary.default"
-    noun_text = t(f"approval.noun.{noun}") if noun in _USER_SUMMARY_NOUNS else noun
+    noun_text = t(f"approval.noun.{noun if noun in _USER_SUMMARY_NOUNS else 'action'}")
     return t(key, noun=noun_text, window=window)
 
 

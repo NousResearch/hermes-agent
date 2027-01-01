@@ -5130,12 +5130,10 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         waiting agent thread — same mechanism as the text ``/approve`` flow."""
 
         def _build() -> tuple[str, list]:
-            actions = [
-                self._button(label, self._EA_ACTION_IDS[choice], prompt.session_key, style=style)
-                for label, choice, style in prompt.actions]
-            blocks = [
-                {"type": "section", "text": {"type": "mrkdwn", "text": prompt.text}},
-                {"type": "actions", "elements": actions}]
+            actions = [self._button(label, self._EA_ACTION_IDS[choice], prompt.session_key, style=style)
+                       for label, choice, style in prompt.actions]
+            blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": prompt.text}},
+                      {"type": "actions", "elements": actions}]
             return ea_t("platform.slack.approval.fallback_text", command=prompt.command[:100]), blocks
 
         result = await self._send_interactive_prompt(
@@ -5147,6 +5145,8 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
                 if value:
                     store[key] = value
                     self._trim_oldest_dict_entries(store, self._APPROVAL_RESOLVED_MAX)
+            prompt.watch(self, (result.raw_response or {}).get("channel") or prompt.chat_id, result.message_id,
+                       lambda: self._approval_resolved.get(key) is False)
         return result
 
     async def send_slash_confirm(
@@ -5814,15 +5814,14 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
         try:
             from approval.gate import resolve_gateway_approval_card
             count = resolve_gateway_approval_card(session_key, choice, request_id, actor_id=user_id, extra=self.config.extra)
-            logger.info("Slack button resolved %d approval(s) for session %s (choice=%s, user=%s)", count,
-                        session_key, choice, user_id)
+            logger.info("Slack button resolved %d approval(s) for session %s (choice=%s, user=%s)", count, session_key, choice, user_id)
         except Exception as exc:
             logger.error("Failed to resolve gateway approval from Slack button: %s", exc)
             count = 0
         # The click runs outside the send's binding: rebuild the card as it was sent.
         with approval_kind_scope(self._approval_kinds.pop(approval_key, "command")):
             decision_text = (t(self._APPROVAL_DECISION_KEYS[choice], user=user_name) if count
-                             else approval_expired_text("platform.shared.approval_expired"))
+                             else approval_expired_text("platform.shared.approval_expired", request_id=request_id))
             body = self._section_text(message).replace(self._ea_deadline_line(), "")
         await self._finalize_interactive_message(
             channel_id, msg_ts, body, decision_text, "Command approval request", "approval", team_id or None)

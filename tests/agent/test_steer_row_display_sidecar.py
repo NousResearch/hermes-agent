@@ -90,9 +90,9 @@ def _typed_rows(db, session_id, *words):
     """Each user-visible read's typed rows: the ones showing the request (also inside a frame) or a steer. No read
     shows the model-facing steer marker."""
     from agent.prompt_builder import STEER_MARKER_OPEN
-    from tests.agent.test_compaction_inflight_restatement_display import _surface_texts
+    from tests.fixtures.transcript_surfaces import surface_texts
 
-    surfaces = _surface_texts(db, session_id)
+    surfaces = surface_texts(db, session_id)
     assert not [(name, text) for name, texts in surfaces.items() for text in texts if STEER_MARKER_OPEN[:25] in text]
     return {name: [text for text in texts if words[0][:40] in text or text in words[1:]]
             for name, texts in surfaces.items()}

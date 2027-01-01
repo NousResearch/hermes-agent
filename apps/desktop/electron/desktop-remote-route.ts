@@ -6,7 +6,7 @@ import {
   profileRemoteOverride,
   profileSshOverride
 } from './connection-config'
-import { backendScopeKey, type ConnectionKind, type ConnectionRegistry, LOCAL_CONNECTION_ID } from './connection-registry'
+import { type ConnectionKind, type ConnectionRegistry, LOCAL_CONNECTION_ID } from './connection-registry'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
 import { assertLocalBackendAllowed, isLightVariant } from './install-stamp'
 
@@ -73,14 +73,6 @@ export function requestedConnectionMode(mode: unknown): ConnectionKind {
   assertLocalBackendAllowed()
 
   return 'local'
-}
-
-// A bare profile and This device share a legacy pool key. Reject the latter
-// BEFORE joining a pending dial: the former can resolve to a remote.
-export function backendDialKey(connectionId: null | string | undefined, profile: null | string | undefined): string {
-  assertConnectionAllowed(connectionId)
-
-  return backendScopeKey(connectionId, profile)
 }
 
 type RouteSource = 'env' | 'profile' | 'registry' | 'settings'

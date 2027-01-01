@@ -418,6 +418,12 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             prepare = prepare or {'model': prepare_model, 'compress': prepare_compress, **PREPARE,
                        'editor_mcp': partial(prepare_editor_mcp, servers=editor_servers, found=editor_found)}[operation]
             prepared = await prepare(authority, live, params['payload'], prepared)
+            if operation == 'model' and prepared.get('status') == 'noop' and live is not None and live.local_pick:
+                # ``/model reset`` onto the model the chat still runs: the user's choice replaces the local pick.
+                stored = await store.aio.runtime.deferred_pick(ref.session_id)
+                if stored is not None:
+                    await store.aio.runtime.forget_deferred_pick(ref.session_id, stored=stored.stored)
+                live.local_pick = None
             if prepared.get('status') in {'preview', 'noop', 'confirmation_required'}:
                 # ``--preview`` and a compress that removes nothing are read-only reports, and a
                 # guarded model target awaits the user's confirmation: no receipt, no publication,
@@ -553,6 +559,8 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
 
 def _project_committed(authority, ref, operation, result):
     """Publish a committed receipt's runtime projections (safe to repeat on exact retry)."""
+    if operation == 'model' and ref.session_id in authority.sessions:
+        authority.sessions[ref.session_id].local_pick = None  # this commit replaced (or is) the waiting pick
     if operation in _POLICY:
         from gateway.session_local import publish_local_policy
         # The edit policy is read per edit, never by the built agent: it keeps its agent (and prompt cache).

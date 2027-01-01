@@ -35,14 +35,17 @@ import { hasBlockingPromptRequest } from '@/store/prompts'
 import type { ReplyTarget } from '@/store/reply-target'
 import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
+import { $signUpRequired } from '@/store/visitor-access'
 
 import { interruptAttachment } from '../busy-submit-state'
 import { cloneAttachments, liveComposerDraft, type QueueEditState } from '../composer-utils'
 import { onComposerSubmitRequest } from '../focus'
+import { holdsLandedWords } from '../land-dictation'
 import { pathifyRefs } from '../path-refs'
 import { queueableReplyPause } from '../paused-reply'
 import { composerPlainText } from '../rich-editor'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
+import { isRestartRequest, restartFromChat } from '../typed-restart'
 import type { ChatBarProps } from '../types'
 
 import { refuseLibraryChipsInQueue } from './library-chip-queue'
@@ -754,6 +757,32 @@ export function useComposerSubmit({
     return pathifyRefs(draftRef.current)
   }
 
+  // `/restart`, or a phrase that means it, typed by the person as the whole message: the "Restart
+  // Hermes" entry, never a message. Only a typed draft comes through here; a voice chat, the queue,
+  // a plugin and another agent send on their own paths. Where it cannot restart, the words stay.
+  const restartTyped = (text: string): boolean => {
+    const scopeKey = draftScopeRef.current
+
+    if (
+      !isRestartRequest(text) ||
+      attachments.length ||
+      queueEdit ||
+      $signUpRequired.get() ||
+      replyTargetFor(scope.sessionKey ?? activeQueueSessionKeyRef.current) ||
+      holdsLandedWords(scopeKey, text.trim())
+    ) {
+      return false
+    }
+
+    void restartFromChat({ sessionId, storedSessionId: activeQueueSessionKey }).then(asked => {
+      if (asked && draftScopeRef.current === scopeKey && isRestartRequest(draftRef.current)) {
+        clearDraft()
+      }
+    })
+
+    return true
+  }
+
   const submitDraft = () => {
     if (sessionLoading || (disabled && !replyPaused)) {
       return
@@ -766,6 +795,12 @@ export function useComposerSubmit({
     // An attached `/queue` goes before the hold: it queues while the reply is paused, like the
     // plain words it carries (the guard above lets a disabled composer through only then).
     if (refusedDuringSetup(text) || staysInComposer(text, payloadPresent) || queuedTypedPrompt(text, editorHadFocus)) {
+      return
+    }
+
+    if (restartTyped(text)) {
+      refocusAfterSend(editorHadFocus)
+
       return
     }
 
@@ -909,6 +944,11 @@ export function useComposerSubmit({
     }
 
     const text = draftRef.current.trim()
+
+    if (restartTyped(text)) {
+      return
+    }
+
     // The Steer action on a restored send: queued under its id like a busy Enter (see queueRetry).
     const retry = attachments.length ? undefined : takeDraftRetry?.(draftRef.current, [])
 

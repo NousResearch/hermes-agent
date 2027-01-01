@@ -46,5 +46,11 @@ export const enDesktopCommands: DesktopCommandNotices = {
   timestampsOn: 'Timestamps: on (this window; set display.timestamps in config.yaml to keep it)',
   timestampsOff: 'Timestamps: off (this window; set display.timestamps in config.yaml to keep it)',
   voiceChat: (button, shortcuts) =>
-    `To start a voice chat, click “${button}” at the end of the empty message box, or use the voice shortcut from Settings → ${shortcuts}.`
+    `To start a voice chat, click “${button}” at the end of the empty message box, or use the voice shortcut from Settings → ${shortcuts}.`,
+  restartNotTyped:
+    '/restart only works when you type it yourself as the whole message, without files. Nothing was restarted.',
+  restartOtherMachine: machine =>
+    `This chat runs on ${machine}, but this window is connected elsewhere. Nothing was restarted. Switch to ${machine} first, then send this again.`,
+  restartUnknownMachine: entry =>
+    `Hermes cannot tell where this chat runs, so nothing was restarted. Switch to where it runs, then choose “${entry}” in the menu there.`
 }

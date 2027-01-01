@@ -673,6 +673,40 @@ describe('AppContextMenu', () => {
     expect(document.activeElement).toBe(textarea)
   })
 
+  it.each([
+    ['Cut', 'cut', 6, 10, 'alpha  gamma'],
+    ['Copy', 'copy', 6, 10, 'alpha beta gamma'],
+    ['Paste', 'paste', 6, 6, 'alpha new beta gamma']
+  ] as const)('runs %s at the original rich-text selection', async (label, verb, start, end, expected) => {
+    const selection = window.getSelection()!
+    let copied = ''
+    const contextMenuEdit = vi.fn(async (command: string) => {
+      const range = selection.getRangeAt(0)
+
+      if (command === 'cut' || command === 'copy') copied = range.toString()
+      if (command === 'cut' || command === 'paste') range.deleteContents()
+      if (command === 'paste') range.insertNode(window.document.createTextNode('new '))
+    })
+
+    installBridge({ contextMenuEdit })
+    mountMenu()
+    const host = attach('<div contenteditable="true" data-slot="composer-rich-input">alpha beta gamma</div>')
+    const editor = host.firstElementChild as HTMLElement
+    Object.defineProperty(editor, 'isContentEditable', { value: true })
+    editor.focus()
+    selection.setBaseAndExtent(editor.firstChild!, start, editor.firstChild!, end)
+
+    fireEvent.contextMenu(editor)
+    const item = await screen.findByText(label)
+    // Menu focus displaces the document selection in Chromium.
+    selection.collapse(editor, 0)
+    fireEvent.click(item)
+
+    await waitFor(() => expect(contextMenuEdit).toHaveBeenCalledExactlyOnceWith(verb))
+    if (verb !== 'paste') expect(copied).toBe('beta')
+    await waitFor(() => expect(editor.textContent).toBe(expected))
+  })
+
   it('keeps a modal textarea paste menu inside its dialog and restores focus', async () => {
     const contextMenuEdit = vi.fn().mockResolvedValue(undefined)
 

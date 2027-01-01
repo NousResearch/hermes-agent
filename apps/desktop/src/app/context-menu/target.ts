@@ -21,6 +21,8 @@ export interface ContextMenuDomTarget {
   dialogPortalContainer: HTMLElement | null
   /** The clicked editable, when the click landed in one. */
   editable: HTMLElement | null
+  /** Selection or insertion point inside a contenteditable before the menu takes focus. */
+  editableRange: Range | null
   /** `href` of the enclosing anchor, as written (never absolutized). */
   linkUrl: string
   /** The chat the link or image belongs to, when that is not the one in front. */
@@ -103,11 +105,16 @@ export function resolveDomTarget(element: Element | null): ContextMenuDomTarget 
   const image = element?.closest('img')
   const linkUrl = anchor?.getAttribute('href')?.trim() ?? ''
   const editable = editableFrom(element)
+  const selection = window.getSelection()
+  const selectionText = selection?.toString().trim() ?? ''
+  const range = editable?.isContentEditable && selection?.rangeCount ? selection.getRangeAt(0) : null
+  const editableRange = range && editable?.contains(range.commonAncestorContainer) ? range.cloneRange() : null
 
   return {
-    composer: captureComposerMenuTarget(editable),
+    composer: captureComposerMenuTarget(editable, editableRange),
     dialogPortalContainer: dialogContent instanceof HTMLElement ? dialogContent : null,
     editable,
+    editableRange,
     // A placeholder anchor is not a link the menu can act on.
     linkUrl: linkUrl === '#' ? '' : linkUrl,
     linkChat: linkSource(element),
@@ -115,8 +122,8 @@ export function resolveDomTarget(element: Element | null): ContextMenuDomTarget 
     onImage: Boolean(image),
     // An intact select-all of a windowed file preview copies its whole buffer,
     // not the rendered rows the DOM selection holds.
-    selectionText: previewSelectAllText() ?? window.getSelection()?.toString().trim() ?? '',
-    reply: replyMenuTarget(element, window.getSelection()?.toString().trim() ?? '')
+    selectionText: previewSelectAllText() ?? selectionText,
+    reply: replyMenuTarget(element, selectionText)
   }
 }
 

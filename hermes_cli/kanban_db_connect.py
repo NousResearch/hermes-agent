@@ -1288,6 +1288,16 @@ def _main_db_file(conn: sqlite3.Connection) -> Optional[str]:
     return None
 
 
+def promote_before_listing(conn: sqlite3.Connection) -> int:
+    """``recompute_ready`` for a listing, so it shows dependencies cleared since the last tick. On a
+    board this process is fenced from it does nothing: the listing shows what the owner last wrote."""
+    from agent.delegation_context import kanban_path_is_fenced
+    db_file = _main_db_file(conn)
+    if db_file and kanban_path_is_fenced(db_file):
+        return 0
+    return _kb.recompute_ready(conn)
+
+
 @contextlib.contextmanager
 def write_txn(conn: sqlite3.Connection, *, allow_nested: bool = False):
     """IMMEDIATE write transaction; a claim CAS inside is atomic — at most one

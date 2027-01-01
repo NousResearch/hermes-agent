@@ -176,3 +176,37 @@ def test_child_shell_can_write_a_kanban_board_outside_its_lineage_root(tmp_path,
     scratch_conn = connect(scratch_home / "kanban.db")
     assert kb.get_task(scratch_conn, row["scratch"]).title == "scratch"
     scratch_conn.close()
+
+
+def test_fenced_process_lists_the_board_but_cannot_write_it(tmp_path, monkeypatch):
+    """A listing promotes ready tasks before it reads, so a fenced process could not list at all. The card
+    whose parent is done stays ``todo`` there: waking it is a write, which the board's owner does."""
+    db = tmp_path / "kanban.db"
+    conn = connect(db)
+    parent = kb.create_task(conn, title="parent")
+    child = kb.create_task(conn, title="child", parents=[parent])
+    conn.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (parent,))
+    for key in ("HERMES_KANBAN_TASK", "HERMES_KANBAN_BOARD", "HERMES_DELEGATED_CHILD_CONTEXT"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db))
+
+    def cli(*arguments):
+        return subprocess.run([sys.executable, "-m", "hermes_cli.main", "kanban", *arguments],
+                              cwd=ROOT, env=dict(os.environ), stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=45, check=False)
+
+    with monkeypatch.context() as fenced:
+        fenced.setenv("HERMES_DELEGATED_CHILD_CONTEXT", str(tmp_path))
+        before = list(conn.iterdump())
+        listed = cli("list", "--json")
+        assert listed.returncode == 0, listed.stderr
+        assert {t["id"]: t["status"] for t in json.loads(listed.stdout)} == {parent: "done", child: "todo"}
+        tool = json.loads(kanban_tools._handle_list({}))
+        assert {t["id"]: t["status"] for t in tool["tasks"]} == {parent: "done", child: "todo"}, tool
+        assert tool["promoted"] == 0
+        assert cli("promote", child).returncode != 0
+        assert cli("comment", child, "no").returncode != 0
+        assert list(conn.iterdump()) == before
+
+    assert {t["id"]: t["status"] for t in json.loads(cli("list", "--json").stdout)}[child] == "ready"
+    conn.close()

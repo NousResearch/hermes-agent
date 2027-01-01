@@ -8,13 +8,14 @@ values; :func:`materialize_attachment` resolves those refs to cached files
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
 import inspect
 from dataclasses import dataclass, is_dataclass, replace
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 
@@ -28,7 +29,6 @@ from gateway.platforms.base import (
     read_httpx_body_with_limit,
     validate_inbound_media_size,
 )
-from gateway.platforms.helpers import ssrf_checked_aiohttp_get
 
 __all__ = [
     "AttachmentRef",
@@ -499,6 +499,10 @@ async def materialize_content(content, *, role, files_store=None, fetch_url=None
     return out
 
 
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECTS = 10
+
+
 async def _fetch_url_bytes(url, max_bytes) -> bytes:
     """Fetch an https URL under the media cap, using the gateway SSRF policy."""
     parsed = urlparse(url or "")
@@ -506,20 +510,35 @@ async def _fetch_url_bytes(url, max_bytes) -> bytes:
         raise ValueError(f"ssrf_blocked:{url}")
     if max_bytes is None:
         max_bytes = get_inbound_media_max_bytes()
+    # Import at call time so tests can monkeypatch utils.url_safety.
+    from utils.url_safety import async_is_safe_url
+
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-            async with ssrf_checked_aiohttp_get(session, url) as resp:
-                if not 200 <= resp.status < 300:
-                    raise ValueError(f"file_download_failed:HTTP {resp.status}")
-                try:
-                    return await read_httpx_body_with_limit(
-                        resp, media_type="attachment",
-                        body=resp.content.iter_chunked(64 * 1024), max_bytes=max_bytes)
-                except ValueError as exc:
-                    raise ValueError(f"file_too_large:{exc}") from None
+        async with asyncio.timeout(30):
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+                current = url
+                for _ in range(_MAX_REDIRECTS + 1):
+                    hop = urlparse(current)
+                    if (hop.scheme != "https" or not hop.hostname
+                            or not await async_is_safe_url(current)):
+                        raise ValueError("Blocked URL targeting a private or internal address")
+                    async with session.get(current, allow_redirects=False) as resp:
+                        location = resp.headers.get("Location")
+                        if resp.status in _REDIRECT_STATUSES and location:
+                            current = urljoin(current, location)
+                            continue
+                        if not 200 <= resp.status < 300:
+                            raise ValueError(f"file_download_failed:HTTP {resp.status}")
+                        try:
+                            return await read_httpx_body_with_limit(
+                                resp, media_type="attachment",
+                                body=resp.content.iter_chunked(64 * 1024), max_bytes=max_bytes)
+                        except ValueError as exc:
+                            raise ValueError(f"file_too_large:{exc}") from None
+                raise ValueError("Too many redirects")
     except ValueError as exc:
-        # ssrf_checked_aiohttp_get blocks unsafe hops with ValueError; the
-        # file_* errors raised above pass through unchanged.
+        # Blocked hops raise ValueError; the file_* errors raised above pass
+        # through unchanged.
         if str(exc).startswith(("file_too_large:", "file_download_failed:")):
             raise
         raise ValueError(f"ssrf_blocked:{url}") from None

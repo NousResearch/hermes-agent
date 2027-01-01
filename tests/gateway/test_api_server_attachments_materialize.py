@@ -394,6 +394,28 @@ async def test_fetch_url_bytes_redirect_to_private_address_blocked(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_fetch_url_bytes_redirect_to_http_blocked(monkeypatch):
+    calls = []
+
+    class RedirectSession(_FakeAioSession):
+        def get(self, url, allow_redirects=True):
+            calls.append(url)
+            response = _FakeAioResponse([])
+            response.status = 302
+            response.headers = {"Location": "http://example.com/plain"}
+            return response
+
+    async def allow_all(_url):
+        return True
+
+    monkeypatch.setattr("utils.url_safety.async_is_safe_url", allow_all)
+    monkeypatch.setattr(mod.aiohttp, "ClientSession", RedirectSession)
+    with pytest.raises(ValueError, match=r"^ssrf_blocked:"):
+        await mod._fetch_url_bytes("https://example.com/start", 1024)
+    assert calls == ["https://example.com/start"]
+
+
+@pytest.mark.asyncio
 async def test_url_streaming_cap_via_default_fetch(monkeypatch):
     # 6 + 6 bytes across chunks, cap 10: each chunk passes on its own, so only
     # the cumulative total exceeds the cap. The streaming read must reject it

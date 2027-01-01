@@ -84,13 +84,21 @@ def test_current_modules_beside_another_builds_archive_are_rebuilt(package, newe
     assert _needed(root)
 
 
-def test_native_binary_changed_after_packing_keeps_the_app(package):
+@pytest.mark.parametrize("name", [NATIVE, "._electron-main.mjs"], ids=["signed-binary", "appledouble"])
+def test_file_changed_after_packing_outside_the_modules_keeps_the_app(package, name):
     root, _resources, dist = package
-    (dist / NATIVE).write_bytes(b"signed after packing")
+    (dist / name).write_bytes(b"written after packing")
     assert not _needed(root)
 
 
-@pytest.mark.parametrize("header", [[], {"files": None}, {"files": {"dist": {"files": {"electron-main.mjs": 1}}}}])
+def _header(entry):
+    return {"files": {"dist": {"files": {"electron-main.mjs": entry}}}}
+
+
+@pytest.mark.parametrize("header", [
+    [], {"files": None}, _header(1),
+    _header({"unpacked": True, "integrity": {"algorithm": "SHA256", "hash": None}}),
+])
 def test_unreadable_archive_index_does_not_force_a_rebuild(package, header):
     root, resources, _dist = package
     _write_header(resources, header)

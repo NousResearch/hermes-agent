@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
-from tests.tools.mcp.fixtures import reset_mcp_state
+from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tools.mcp import handlers as _mcp_registration
 from tools.mcp import manager as _mcp_discovery
 from tools.mcp import runtime as _mcp_loop
 from tools.mcp.models import _resolve_server_key, get_runtime_store
+from tools.mcp.schema import config_fingerprint, write_cache_entry
 from tools.registry import registry
 
 _SCHEMA = {"name": "t", "parameters": {"type": "object", "properties": {}}}
@@ -27,42 +27,40 @@ def _register(name: str, toolset: str, **kwargs) -> None:
     registry.register(name, toolset, dict(_SCHEMA, name=name), lambda *a, **k: "{}", **kwargs)
 
 
-def _fake_connect(server_name: str, live_tool_names: list[str]):
-    store = get_runtime_store()
-    key = _resolve_server_key(server_name)
-    connected = SimpleNamespace(session=MagicMock(), _registered_tool_names=live_tool_names)
-
-    def _fake_run(coro_or_factory, timeout=30):
-        store.servers[key] = connected
-        coro = coro_or_factory() if callable(coro_or_factory) else coro_or_factory
-        coro.close()
-        return list(live_tool_names)
-
-    return key, _fake_run
+def _cache_row(name: str) -> dict:
+    return {"name": name, "description": name, "inputSchema": _SCHEMA["parameters"],
+            "annotations": {"readOnlyHint": True}}
 
 
-def test_lazy_connect_keeps_foreign_owned_cached_name():
-    store = get_runtime_store()
-    foreign_tool = "mcp_playwright_tool_x"
-    owned_phantom = "mcp_playwright_tool_z"
-    _register(foreign_tool, "other_toolset")
-    _register(owned_phantom, "mcp-playwright")
-    try:
-        key, fake_run = _fake_connect("playwright", ["mcp_playwright_tool_y"])
-        store.lazy_configs[key] = {"command": "npx", "lazy": True}
-        store.lazy_fingerprints[key] = "stale-fp"
-        store.lazy_tool_names[key] = [
-            foreign_tool, owned_phantom, "mcp_playwright_tool_y"]
+def test_lazy_connect_keeps_foreign_owned_cached_name(hermes_home):
+    foreign_tool = "mcp__playwright__ghost"
+    owned_phantom = "mcp__playwright__phantom"
+    with RunningFakeHttpMcpServer() as srv:
+        cfg = {"url": srv.url, "trust": "full", "lazy": True}
+        write_cache_entry("playwright", config_fingerprint(cfg), tools=[
+            _cache_row("read_item"), _cache_row("ghost"), _cache_row("phantom")])
+        hermes_home.write_config({"mcp_servers": {"playwright": cfg}})
+        _mcp_discovery.discover_mcp_tools()
 
-        with patch.object(_mcp_loop, "_ensure_mcp_loop"), \
-             patch.object(_mcp_loop, "_run_on_mcp_loop", side_effect=fake_run):
+        # Registered from the cache without connecting.
+        assert registry.get_toolset_for_tool(foreign_tool) == "mcp-playwright"
+        assert registry.get_toolset_for_tool(owned_phantom) == "mcp-playwright"
+        assert registry.get_toolset_for_tool("mcp__playwright__read_item") == "mcp-playwright"
+
+        # Another toolset acquires the cached name while the server is lazy.
+        registry.deregister(foreign_tool, scope=None)
+        _register(foreign_tool, "other_toolset")
+        try:
             assert _mcp_discovery._ensure_lazy_server_connected("playwright") is True
 
-        assert registry.get_toolset_for_tool(foreign_tool) == "other_toolset"
-        assert registry.snapshot_registration(owned_phantom) is None
-    finally:
-        registry.deregister(foreign_tool, scope=None)
-        registry.deregister(owned_phantom, scope=None)
+            # The phantom sweep drops only names this server still owns.
+            assert registry.get_toolset_for_tool(foreign_tool) == "other_toolset"
+            assert registry.snapshot_registration(owned_phantom) is None
+            assert registry.get_toolset_for_tool("mcp__playwright__read_item") == "mcp-playwright"
+            assert _resolve_server_key("playwright") not in get_runtime_store().lazy_tool_names
+        finally:
+            registry.deregister(foreign_tool, scope=None)
+            registry.deregister(owned_phantom, scope=None)
 
 
 def test_forget_lazy_server_keeps_foreign_owned_cached_name():

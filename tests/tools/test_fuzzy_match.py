@@ -5,6 +5,14 @@ import pytest
 from tools.builtin.files.fuzzy import IDENTICAL_STRINGS_ERROR, fuzzy_find_and_replace
 
 
+def test_repeated_trimmed_windows_with_unicode_and_no_final_newline():
+    text = "π\n  one\n  two\n----\n  one\n  two"
+    new, count, _, error = fuzzy_find_and_replace(text, "one\ntwo", "done", replace_all=True)
+    assert error is None
+    assert count == 2
+    assert new == "π\n  done\n----\n  done"
+
+
 class TestExactMatch:
     def test_single_replacement(self):
         content = "hello world"

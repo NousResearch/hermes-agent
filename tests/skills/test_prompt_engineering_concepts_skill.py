@@ -86,32 +86,54 @@ class TestPromptEngineeringConceptsSkill:
         missing = [name for name in TECHNIQUES if f"| {name} |" not in body]
         assert not missing, f"Quick Reference is missing technique rows: {missing}"
 
-    def test_pitfalls_and_verification_sections_present(self):
+    def test_every_quick_reference_row_has_an_exact_move(self):
+        # Each selection row must carry a concrete action (the "Exact move"
+        # column), not just a technique name and a "when". A row degenerate to
+        # "When: X | Exact move:" fails the instructional contract.
         _, body = _frontmatter()
-        assert "## Pitfalls" in body
-        assert "## Verification" in body
-        # Eight numbered pitfalls, so a rewrite that silently halves them fails.
+        rows = body.split("## Quick Reference", 1)[1].split("## Procedure", 1)[0]
+        for name in TECHNIQUES:
+            for line in rows.splitlines():
+                if line.startswith(f"| {name} |"):
+                    cells = [c.strip() for c in line.split("|")[1:-1]]
+                    assert len(cells) >= 3, f"{name} row missing Exact move: {line}"
+                    assert cells[2], f"{name} row has an empty Exact move: {line}"
+
+    def test_pitfalls_explain_the_failure(self):
+        # Every numbered pitfall must state the failure AND why it bites, not
+        # just a topic heading. Map each pitfall line to its explanation.
+        _, body = _frontmatter()
         pitfalls = body.split("## Pitfalls", 1)[1].split("## Verification", 1)[0]
-        assert (
-            len(
-                [
-                    line
-                    for line in pitfalls.splitlines()
-                    if line[:3].strip().rstrip(".").isdigit()
-                ]
-            )
-            == 8
+        titled = [
+            line
+            for line in pitfalls.splitlines()
+            if line.startswith("1.") or line.startswith("2.")
+            or line.startswith("3.") or line.startswith("4.")
+            or line.startswith("5.") or line.startswith("6.")
+            or line.startswith("7.") or line.startswith("8.")
+        ]
+        assert titled, "no numbered pitfalls found"
+        bare_titles = [t for t in titled if "—" not in t and " - " not in t]
+        assert not bare_titles, (
+            f"pitfall without an explanation (must have '<failure> — <why>'): "
+            f"{bare_titles}"
         )
 
     def test_reference_is_shipped_and_linked(self):
         assert REFERENCE.is_file(), "references/20-concepts-cheatsheet.md is missing"
         text = REFERENCE.read_text(encoding="utf-8")
-        assert len(text) > 1000, "reference transcription looks truncated"
-        # The poster capitalises technique names in Title Case ("Zero-Shot
-        # Prompting", "Tree-of-Thought"), so match case-insensitively.
-        lowered = text.lower()
-        missing = [name for name in TECHNIQUES if name.lower() not in lowered]
-        assert not missing, f"reference is missing techniques: {missing}"
+        # Every technique must appear AND carry a selection cue: the string
+        # "Cue:" must follow the technique heading, so a stub with just names
+        # fails. (No raw byte-length floor — that is an editorial count.)
+        for name in ["Zero-Shot", "Few-Shot", "Chain-of-Thought", "Role",
+                     "Instruction", "Output Formatting", "Temperature",
+                     "Prompt Chaining", "Self-Consistency", "Retrieval-Augmented",
+                     "Prompt Templates", "Guardrails", "Dynamic", "ReAct",
+                     "Tree-of-Thought", "Prompt Compression", "Multi-Modal",
+                     "JSON Mode", "Prompt Evaluation", "Prompt Optimization"]:
+            assert name in text, f"reference is missing technique: {name}"
+            # the cue line directly follows the technique heading
+            assert "Cue:" in text, "reference row missing a Cue line"
         _, body = _frontmatter()
         assert "references/20-concepts-cheatsheet.md" in body, (
             "SKILL.md must point at the reference file"

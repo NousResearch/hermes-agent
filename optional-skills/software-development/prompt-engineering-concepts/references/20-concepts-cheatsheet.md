@@ -1,88 +1,83 @@
-# Source poster — "20 Prompt Engineering Concepts"
+# Prompt Engineering Concepts — cheatsheet summary
 
-Akhil Meesala, *A Compact Cheatsheet with Ideas, Use Cases and Visualizations*
-(Learn · Build · Grow). Transcribed verbatim below; the selection table in
-`../SKILL.md` is the operational version of this list.
+An **original, paraphrased summary** of the prompting-technique landscape,
+written in our own words (it is not a transcription of any single source).
+It pairs with the selection table in `../SKILL.md`, which is the operational
+version: each technique is listed with a one-line idea and the selection cue
+that matters. Techniques 1–20 below mirror the widely-taught canonical list
+(e.g. the compact cheatsheets from Akhil Meesala / Learn·Build·Grow and the
+OpenAI prompting guides — see Sources).
 
 ---
 
-**1. Zero-Shot Prompting** — *Get results without examples.*
-Visual: "Explain quantum computing simply."
-★ Simple & direct prompts · ★ Best for common tasks · ★ Use clear instructions
+1. **Zero-Shot Prompting** — get a result without examples.
+   *Cue:* common, unambiguous tasks; clear one-sentence instructions.
 
-**2. Few-Shot Prompting** — *Show examples for better results.*
-Visual: Q: ...? A: ... / Q: ...? A: ...
-★ Provide 1–5 examples · ★ Follow the pattern · ★ Helps with complex tasks
+2. **Few-Shot Prompting** — show examples for a better result.
+   *Cue:* the target format or judgment is easier to show than describe; 1–5
+   pairs that match the requested shape exactly.
 
-**3. Chain-of-Thought** — *Ask for step-by-step reasoning.*
-Visual: "Let's think step by step…" → Plan → Reason → Answer
-★ Break down the problem · ★ Improve reasoning · ★ Useful for math & logic
+3. **Chain-of-Thought** — ask for step-by-step reasoning.
+   *Cue:* math, logic, planning, multi-step reasoning; break the problem down.
 
-**4. Role Prompting** — *Assign a role for better tone.*
-Visual: robot → "You are a senior data scientist…"
-★ Set a role or persona · ★ Get expert responses · ★ Use domain expertise
+4. **Role Prompting** — assign a role for better tone.
+   *Cue:* persona or domain expertise matters; opens with the role.
 
-**5. Instruction Prompting** — *Give clear, specific instructions.*
-Visual: "Summarize this article in 3 bullet points."
-★ Be explicit & detailed · ★ Specify format & tone · ★ Avoid ambiguity
+5. **Instruction Prompting** — give clear, specific instructions.
+   *Cue:* output is vague because the ask is vague; state requirements explicitly.
 
-**6. Output Formatting** — *Request structured output.*
-Visual: `{"summary": "...", "key_points": [...]}`
-★ Ask for JSON/structured · ★ Use schema if possible · ★ Improve consistency
+6. **Output Formatting** — request structured output.
+   *Cue:* output is parsed or must be consistent; declare shape and give an example.
 
-**7. Temperature Control** — *Control randomness.*
-Visual: slider 0.0 ——●—— 1.0
-★ Lower for consistency · ★ Higher for creativity · ★ Tune per use case
+7. **Temperature Control** — control randomness.
+   *Cue:* consistency vs. creativity; not a prompt fix on its own.
 
-**8. Prompt Chaining** — *Break tasks into steps.*
-Visual: Plan → Research → Write
-★ Split complex tasks · ★ Use intermediate steps · ★ Improve quality
+8. **Prompt Chaining** — break the task into stages.
+   *Cue:* distinct phases with different goals; define each stage's output shape.
 
-**9. Self-Consistency** — *Get multiple answers.*
-Visual: A1 / A2 / A3 → ✓ Final Answer
-★ Run multiple prompts · ★ Select best response · ★ Reduce errors
+9. **Self-Consistency** — sample many, majority-vote.
+   *Cue:* one sample is unreliable on reasoning tasks.
 
-**10. Retrieval-Augmented Generation (RAG)** — *Use external knowledge.*
-Visual: document + magnifier + question → ✓
-★ Retrieve relevant info · ★ Ground responses · ★ Reduce hallucinations
+10. **Retrieval-Augmented Generation (RAG)** — ground on external documents.
+    *Cue:* the answer must come from specific sources.
 
-**11. Prompt Templates** — *Reuse proven templates.*
-Visual: "You are a helpful assistant. Answer: {question}"
-★ Create reusable templates · ★ Keep consistent style · ★ Save time
+11. **Prompt Templates** — reuse a proven scaffold.
+    *Cue:* the same shape is reused across inputs; only the variable parts change.
 
-**12. Guardrails** — *Keep outputs safe & aligned.*
-Visual: shield with ✓
-★ Set safety rules · ★ Filter harmful content · ★ Ensure compliance
-(badges: ✓ No hate · ✓ No harm · ✓ No PII)
+12. **Guardrails** — constrain output for safety and alignment.
+    *Cue:* user-facing untrusted input, or side effects; rules go before the task.
 
-**13. Dynamic Prompting** — *Adapt based on context.*
-Visual: User Type? → Beginner / Expert / Pro
-★ Personalize prompts · ★ Adjust complexity · ★ Improve engagement
+13. **Dynamic Prompting** — adapt to the audience.
+    *Cue:* one prompt must serve beginner/expert/pro, or changing context.
 
-**14. ReAct Prompting** — *Reason + Act for real tasks.*
-Visual: Thought → Observation → Action
-★ Think, take action · ★ Use tools effectively · ★ Solve real problems
+14. **ReAct Prompting** — reason, then act, observing in a loop.
+    *Cue:* real tasks that need tools or environment feedback.
 
-**15. Tree-of-Thought** — *Explore multiple reasoning paths.*
-Visual: Problem → Path 1 / Path 2 / Path 3
-★ Explore options · ★ Choose best path · ★ Handle complex problems
+15. **Tree-of-Thought** — explore several reasoning paths.
+    *Cue:* many plausible paths; one-shot reasoning stalls.
 
-**16. Prompt Compression** — *Reduce token usage.*
-Visual: long doc → short doc
-★ Remove redundancy · ★ Condense context · ★ Save costs
+16. **Prompt Compression** — cut tokens.
+    *Cue:* long context, repeated calls, token bills.
 
-**17. Multi-Modal Prompts** — *Use text + images.*
-Visual: [image] + "What is this?"
-★ Combine text & images · ★ Get richer insights · ★ Build smarter apps
+17. **Multi-Modal Prompts** — combine text and image/audio.
+    *Cue:* the answer depends on an image or diagram.
 
-**18. JSON Mode** — *Get reliable JSON output.*
-Visual: `{"answer": "..."}` ✓
-★ Enable JSON mode · ★ Parse safely · ★ Use in workflows
+18. **JSON Mode** — force reliable JSON.
+    *Cue:* output feeds code; validates shape and types afterward.
 
-**19. Prompt Evaluation** — *Measure and improve prompts.*
-Visual: rising bar chart
-★ Check quality & relevance · ★ Track success rate · ★ Iterate and improve
+19. **Prompt Evaluation** — measure whether a change helped.
+    *Cue:* you cannot tell if an edit improved output.
 
-**20. Prompt Optimization** — *Iterate for best results.*
-Visual: circular refresh arrows
-★ Test variations · ★ Use metrics · ★ Optimize regularly
+20. **Prompt Optimization** — iterate toward the best result.
+    *Cue:* it works but is not good enough; change one variable at a time.
+
+---
+
+## Sources
+
+- Akhil Meesala, *A Compact Cheatsheet with Ideas, Use Cases and
+  Visualizations* (Learn · Build · Grow) — structure of the 20-item list.
+- OpenAI, *Prompt engineering* guide — canonical technique definitions.
+
+This file is an original summary for reference; it does not reproduce source
+text verbatim.

@@ -62,28 +62,31 @@ execute: the deliverable is the revised prompt and the evidence from running it.
 
 ## Quick Reference
 
-| Reach for | When |
-|---|---|
-| Zero-shot | Common, unambiguous, one-shot task |
-| Few-shot | Format or judgment is easier to show than describe (1–5 pairs) |
-| Chain-of-thought | Math, logic, multi-step reasoning, planning |
-| Role prompting | Tone, register, or domain expertise matters |
-| Instruction prompting | Output is vague because the ask is vague |
-| Output formatting | Output is parsed, or must be consistent |
-| Temperature control | Consistency vs. creativity — not a prompt fix |
-| Prompt chaining | Distinct phases with different goals |
-| Self-consistency | One sample is unreliable on reasoning |
-| RAG | Answer must come from specific documents |
-| Prompt templates | Same shape reused across inputs |
-| Guardrails | User-facing, untrusted input, or side effects |
-| Dynamic prompting | One prompt must serve beginner/expert/pro |
-| ReAct | Real tasks needing tools or environment feedback |
-| Tree-of-thought | Many plausible paths, one-shot reasoning stalls |
-| Prompt compression | Long context, repeated calls, token bills |
-| Multi-modal | The answer depends on an image or diagram |
-| JSON mode | Output feeds code |
-| Prompt evaluation | You cannot tell whether a change helped |
-| Prompt optimization | It works but is not good enough |
+Pick a row by its When clause; apply the Exact move verbatim, then keep reading
+for the ordered procedure below.
+
+| Reach for | When | Exact move |
+|---|---|---|
+| Zero-shot | Common, unambiguous, one-shot task | State the task plainly, one sentence, no extra scaffolding |
+| Few-shot | Format or judgment is easier to show than describe (1–5 pairs) | Paste 1–5 real input→output pairs that match the target format exactly |
+| Chain-of-thought | Math, logic, multi-step reasoning, planning | Append "reason step by step, then give the final answer" |
+| Role prompting | Tone, register, or domain expertise matters | Open with the persona ("You are a senior data scientist…") |
+| Instruction prompting | Output is vague because the ask is vague | Rewrite the ask as explicit, imperative requirements (what/format/constraints) |
+| Output formatting | Output is parsed, or must be consistent | Declare the exact shape and give one concrete example |
+| Temperature control | Consistency vs. creativity — not a prompt fix | Set low (≤0.2) for deterministic, higher for varied; don't raise to fix vagueness |
+| Prompt chaining | Distinct phases with different goals | Split into stages; define each stage's input and output shape |
+| Self-consistency | One sample is unreliable on reasoning | Run the same question N times, majority-vote the answer |
+| RAG | Answer must come from specific documents | Say "answer only from the sources, cite the chunk" and pass the documents |
+| Prompt templates | Same shape reused across inputs | Parameterize the variable parts; keep the fixed instructions constant |
+| Guardrails | User-facing, untrusted input, or side effects | Put refusal/allowed-policy rules before the task instructions |
+| Dynamic prompting | One prompt must serve beginner/expert/pro | Branch on the audience with explicit difficulty tiers |
+| ReAct | Real tasks needing tools or environment feedback | Define a thought→action→observation loop with an action schema |
+| Tree-of-thought | Many plausible paths, one-shot reasoning stalls | Generate several partial solutions, evaluate each, expand the best |
+| Prompt compression | Long context, repeated calls, token bills | Summarize/elide redundancy; keep only lines the output depends on |
+| Multi-modal | The answer depends on an image or diagram | Pass the image and ground the ask in what it shows |
+| JSON mode | Output feeds code | Enable JSON mode and validate shape + types in code afterwards |
+| Prompt evaluation | You cannot tell whether a change helped | Define a rubric, run A/B on fixed inputs, record the scores |
+| Prompt optimization | It works but is not good enough | Change one variable, re-run, keep whichever scores better |
 
 ## Procedure
 
@@ -97,9 +100,11 @@ execute: the deliverable is the revised prompt and the evidence from running it.
    criterion: three inputs, three inspected outputs.
 5. **Change one variable at a time**, re-run, keep the better version. Completion
    criterion: one recorded change per iteration, with the reason.
-6. **Lock the shape** of anything machine-read by validating it in code — schema
-   check or parse-and-catch — never by eye. Completion criterion: the validator
-   accepts the output or the prompt is rejected.
+6. **Lock the shape** of anything machine-read by validating fields and types in
+   code — parse, then assert the required keys and their types against a schema
+   or a validator (e.g. a Pydantic/JSON-schema model), not just that it is valid
+   JSON or survived a parse-and-catch. Completion criterion: the validator accepts
+   the output or the prompt is rejected.
 
 ## Pitfalls
 

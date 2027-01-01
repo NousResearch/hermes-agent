@@ -1,6 +1,3 @@
-# DRAFT listing — NOT submitted. Prepared for Adrian's review.
-# were made locally after that push, so re-push first and update sha to the
-# new full 40-char commit before opening the catalog PR.
 name: my-bookkeeper
 version: "1.0.0"
 description: Keeps small-business books organized and current, flags what needs your eyes.

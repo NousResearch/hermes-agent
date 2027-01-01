@@ -16,6 +16,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -277,6 +278,23 @@ def _ty_analysis_python(ty_python: Path | None) -> Generator[Path]:
         yield env_dir
 
 
+TY_TIMEOUT_SECONDS = 300
+
+
+def _ty_timeout() -> float:
+    """Seconds to give one ty pass: ``HERMES_TY_TIMEOUT`` when set, else the default."""
+    raw = os.environ.get("HERMES_TY_TIMEOUT", "").strip()
+    if not raw:
+        return TY_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"HERMES_TY_TIMEOUT must be a number of seconds, got {raw!r}") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise RuntimeError(f"HERMES_TY_TIMEOUT must be a finite positive number, got {raw!r}")
+    return value
+
+
 def _run_ty(
     cwd: Path,
     files: list[str] | None,
@@ -302,7 +320,7 @@ def _run_ty(
         encoding="utf-8",
         errors="replace",
         stdin=subprocess.DEVNULL,
-        timeout=300,
+        timeout=_ty_timeout(),
         check=False,
     )
     if proc.returncode != 0:

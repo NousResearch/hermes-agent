@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Optional, Protocol, runtime_checkable
 
 from ..core.artifacts import SessionArtifacts
@@ -149,6 +149,8 @@ class GatewayRuntime:
     provider: Optional[str] = None
     base_url: Optional[str] = None
     api_mode: Optional[str] = None
+    #: Who supplied ``base_url``: ``managed``, ``typed``, or ``None`` (config, or a row saved before this was recorded).
+    origin: Optional[str] = None
 
     @property
     def is_empty(self) -> bool:
@@ -173,11 +175,22 @@ def gateway_runtime(
     billing_provider: Optional[str] = None,
     billing_base_url: Optional[str] = None,
 ) -> GatewayRuntime:
+    """The stored route (:func:`_stored_route`) with the origin saved beside its address, by a pick or by the last answered call. A ``managed`` route is the local runtime's, whose address is a new one after each start: it reads as ``llamacpp`` without the saved address."""
+    raw: Mapping[str, JsonValue] = model_config or {}
+    route = _stored_route(raw, billing_provider, billing_base_url)
+    for record in (raw, raw.get("_context_route")):
+        if (route.base_url and route.provider in ("custom", "llamacpp") and isinstance(record, Mapping)
+                and record.get("base_url") == route.base_url and record.get("route_origin") in ("managed", "typed")):
+            origin = str(record["route_origin"])
+            return GatewayRuntime("llamacpp", None, route.api_mode, origin) if origin == "managed" else replace(route, origin=origin)
+    return route
+
+
+def _stored_route(raw: Mapping[str, JsonValue], billing_provider: Optional[str], billing_base_url: Optional[str]) -> GatewayRuntime:
     """Project the runtime route persisted on a session row.
 
     A nested ``gateway_runtime`` object with a truthy ``provider`` wins whole (its ``None`` members dropped). Otherwise the truthy top-level ``provider`` / ``base_url`` / ``api_mode``, with ``billing_provider`` (stripped) filling a missing provider unless it is a bare bucket of :data:`BARE_BILLING_PROVIDERS`; a bare ``custom`` bucket with no top-level provider surfaces as ``provider='custom'`` with ``billing_base_url`` when that endpoint is stored. When nothing above is set, a provider-less nested object's non-``None`` members; else the empty route. Members that are not strings read ``None``.
     """
-    raw: Mapping[str, JsonValue] = model_config or {}
     nested = raw.get("gateway_runtime")
     runtime = nested if isinstance(nested, Mapping) else None
     if runtime is not None and runtime.get("provider"):

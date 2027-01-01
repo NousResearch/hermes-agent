@@ -222,7 +222,7 @@ def sanitize_prompt_pin(pin: Any) -> Optional[dict[str, Any]]:
 
 
 # /model override keys safe to persist; ``api_key``/``api_mode`` must NEVER reach sessions.json.
-PERSISTABLE_MODEL_OVERRIDE_KEYS = ("model", "provider", "base_url")
+PERSISTABLE_MODEL_OVERRIDE_KEYS = ("model", "provider", "base_url", "route_origin")
 
 
 def sanitize_model_override(override: Optional[dict[str, Any]]) -> Optional[dict[str, str]]:

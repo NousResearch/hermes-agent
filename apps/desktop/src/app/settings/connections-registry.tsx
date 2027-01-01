@@ -34,6 +34,7 @@ import { SettingsPageHeaderActions } from './page-header-slot'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import { sshFailureCopy } from './ssh-failure-copy'
 
 const NO_CONNECTIONS: readonly DesktopRegistryConnection[] = []
 
@@ -557,7 +558,13 @@ export function ConnectionsRegistrySection({
           // roster missed; explicit recovery should bypass its cache window.
           void refreshFleetRoster({ force: true })
         } else {
-          notifyError(new Error(result.error || conn.label), s.testFailed)
+          const reason = sshFailureCopy(t.settings.gateway, result.sshError)
+
+          if (reason) {
+            notify({ kind: 'error', title: s.testFailed, message: reason, detail: result.error ?? undefined })
+          } else {
+            notifyError(new Error(result.error || conn.label), s.testFailed)
+          }
         }
       } catch (err) {
         notifyError(err, s.testFailed)
@@ -565,7 +572,7 @@ export function ConnectionsRegistrySection({
         setTestingId(null)
       }
     },
-    [bridge, s.testFailed, s.testOk]
+    [bridge, s.testFailed, s.testOk, t.settings.gateway]
   )
 
   const kindMeta = useMemo<ConnectionKindMeta>(

@@ -122,6 +122,8 @@ interface PaneChrome extends PaneSizing {
   headerVeto?: boolean
   /** Page-owned controls in the panel's normal tab-header space. */
   headerContent?: () => React.ReactNode
+  /** A chat (a plugin's group room): its tab closes at the end, as a chat tab does. */
+  conversation?: boolean
   /** A lead NODE for this pane's TAB, rendered before the label. A session
    *  pane (main workspace + tiles) passes its live `SessionStatusDot` here so
    *  the tab and the sidebar row render status/color from the ONE primitive

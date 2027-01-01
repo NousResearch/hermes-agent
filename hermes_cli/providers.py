@@ -668,19 +668,80 @@ def _llamacpp_pdef() -> Optional[ProviderDef]:
                        base_url=(endpoint or {}).get("base_url", ""), source="local-runtime")
 
 
+def on_managed_local_route(requested: Any, base_url: Any) -> bool:
+    """A route asked for by the local alias, on this machine (an explicit ``--base-url`` elsewhere is its own route)."""
+    from agent.proxy_bypass import is_loopback_host
+    from utils import base_url_hostname
+    return (isinstance(requested, str) and requested.strip().lower() in LLAMACPP_ALIASES
+            and is_loopback_host(base_url_hostname(str(base_url or ""))))
+
+
+def moves_to_managed_local(current: str, target: str, user_providers: Optional[dict[str, Any]] = None,
+                           custom_providers: Optional[list[dict[str, Any]]] = None) -> bool:
+    """Whether a switch leaves another route for the local server Hermes runs (not an entry the user gave that name)."""
+    def managed(name: str) -> bool:
+        raw = name.strip().lower()
+        return (raw in LLAMACPP_ALIASES and resolve_custom_provider(name, custom_providers) is None
+                and (not user_providers or resolve_user_provider(raw, user_providers) is None))
+    return managed(target) and not managed(current)
+
+
+def pick_moves_to_local(model: str, provider: str, current: str, config: dict[str, Any]) -> bool:
+    """``moves_to_managed_local`` for a pick as it was made, before (or without) resolving it: a direct alias
+    (its name or its model id, matched as the switch does) stands for its own provider, ``reset`` for the configured one."""
+    from hermes_cli.config import get_compatible_custom_providers
+    from hermes_cli.model_switch import MODEL_SWITCH_RESET_TOKEN, _load_direct_aliases, match_direct_alias
+    providers, custom_providers = config.get("providers"), get_compatible_custom_providers(config)
+    name = model.strip().lower()
+    if name == MODEL_SWITCH_RESET_TOKEN:
+        block = config.get("model")
+        provider = str(block.get("provider") or "") if isinstance(block, dict) else ""
+    elif not provider:
+        match = match_direct_alias(name, current, _load_direct_aliases(config), providers, custom_providers)
+        provider = match[1].provider if match and not match[1].base_url else ""
+    return moves_to_managed_local(current, provider, providers, custom_providers)
+
+
+def managed_local_identity(provider: str, base_url: str, requested: Any = None) -> str:
+    """*provider*, or the name a bare ``custom`` route really runs on when the alias table folded it away:
+    ``llamacpp`` for the managed local server, ``custom:<name>`` for the user's own entry called ``llama-cpp``,
+    ``ollama``, ``vllm``... Read by name, ``custom`` is the ``providers.custom`` entry, so a model typed in the
+    chat went to that endpoint. *requested* is the chat's own record of the provider it runs on: it still answers
+    once the managed server stopped or came back on another port, or the entry it names got a new address."""
+    if (provider or "").strip().lower() != "custom" or not base_url:
+        return provider
+    from hermes_cli.runtime_provider_custom import _endpoint_identity, _get_named_custom_provider, named_entry_serving
+    name = requested.strip().lower() if isinstance(requested, str) else ""
+    if name.startswith("custom:") and normalize_provider(name[7:]) == "custom" and _get_named_custom_provider(
+            name, resolve_credentials=False):
+        return name
+    if name not in ("", "custom") and normalize_provider(name) == "custom":
+        entry = named_entry_serving(name, base_url)
+        if entry is not None:
+            return custom_provider_slug(entry["name"], entry.get("provider_key", ""))
+    if on_managed_local_route(requested, base_url):
+        return LLAMACPP_PROVIDER_ID
+    return LLAMACPP_PROVIDER_ID if _endpoint_identity(base_url) == LLAMACPP_PROVIDER_ID else provider
+
+
 def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = None,
                           custom_providers: Optional[list[dict[str, Any]]] = None) -> Optional[ProviderDef]:
-    """Full resolution chain: user ``providers.<raw name>`` -> lossy-alias registry id -> built-in
-    (models.dev + overlays) -> user providers (canonical, then raw) -> ``custom_providers`` ->
-    managed llamacpp -> models.dev directly. User-defined ``providers.<name>`` is tried FIRST on
-    the raw (pre-alias) name: a configured ``providers.openai`` pointing at api.openai.com must not
-    be hijacked by the legacy "openai" -> "openrouter" alias."""
+    """Full resolution chain: user ``providers.<raw name>`` -> llamacpp aliases (a ``custom_providers``
+    entry of that name, else the managed server, and nothing after) -> lossy-alias registry id ->
+    built-in (models.dev + overlays) -> user providers (canonical, then raw) -> ``custom_providers`` ->
+    models.dev directly. User-defined ``providers.<name>`` is tried FIRST on the raw (pre-alias) name:
+    a configured ``providers.openai`` pointing at api.openai.com must not be hijacked by the legacy
+    "openai" -> "openrouter" alias."""
     canonical = normalize_provider(name)
     raw = name.strip().lower()
     if user_providers:
         user_pdef = resolve_user_provider(raw, user_providers)
         if user_pdef is not None:
             return user_pdef
+    if raw in LLAMACPP_ALIASES:
+        # The alias table folds these into "custom" for legacy configs. They mean the local server Hermes runs, or
+        # an entry the user gave that very name: never ``providers.custom``, which would receive the chat (#173185).
+        return resolve_custom_provider(name, custom_providers) or _llamacpp_pdef()
     if canonical != raw:
         pdef = _lossy_alias_registry_pdef(raw, canonical)
         if pdef is not None:
@@ -700,10 +761,6 @@ def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = 
     custom_pdef = resolve_custom_provider(name, custom_providers)
     if custom_pdef is not None:
         return custom_pdef
-    if raw in LLAMACPP_ALIASES:
-        pdef = _llamacpp_pdef()
-        if pdef is not None:
-            return pdef
     try:
         mdev_info = _models_dev_info(canonical)
         if mdev_info is not None:

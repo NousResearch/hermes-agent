@@ -286,7 +286,10 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     silenceTriggeredRef.current = false
   }
 
-  useEffect(() => () => cleanup(), [])
+  // A take being stopped for its owner (stop() is waiting) still reaches onstop, which cleans up.
+  const unmountRef = useRef(cleanup)
+  unmountRef.current = () => void (stopResolverRef.current ?? cleanup())
+  useEffect(() => () => unmountRef.current(), [])
 
   /** Speech/silence tracking for one take's level frames. `isLive` fences a
    *  replaced meter; `meterStartedAt` anchors the idle (no speech) timer. */

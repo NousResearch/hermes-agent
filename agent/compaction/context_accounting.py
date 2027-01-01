@@ -267,30 +267,12 @@ def _known_window(agent: Any) -> Optional[int]:
     return None if agent_context_marker(agent) else window
 
 
-def _measured_route(agent: Any) -> Optional[_Mapping]:
-    """The route a provider reading was taken on, or None for a host that does not carry a whole one."""
-    from agent.compaction import host_views
-
-    if not (isinstance(agent, host_views.ModelBound) and isinstance(agent, host_views.ProviderBound)
-            and isinstance(agent, host_views.BaseUrlBound)):
-        return None
-    route: _Mapping = {"model": agent.model, "provider": agent.provider, "base_url": agent.base_url}
-    if not route["model"] or not all(isinstance(value, str) for value in route.values()):
-        return None
-    if window := _known_window(agent):
-        route["context_length"] = window
-    # Named providers and local servers run as a bare ``custom``: keep the name the turn asked for beside it.
-    requested = _text(agent.requested_provider) if isinstance(agent, host_views.RequestedProviderBound) else None
-    if requested not in (None, "", route["provider"]):
-        route["requested_provider"] = requested
-    return route
-
-
 def persist_usage_anchor(agent: Any, anchor: Optional[_Mapping], *, reading: bool = True) -> None:
     """Write (or clear, ``None``) the session row's anchor blob. Best-effort: the row may not exist yet.
     ``reading=False`` (a re-priced anchor, not a new provider reading) leaves the row's route as it was."""
     from agent.agent_init_session import agent_interface
     from agent.compaction import host_views
+    from agent.compaction.measured_route import measured_route
     from agent.compaction.protocols import ModelConfigPatcher
 
     session_id = host_views.agent_session_id(agent)
@@ -306,7 +288,7 @@ def persist_usage_anchor(agent: Any, anchor: Optional[_Mapping], *, reading: boo
     patch = {_vocabulary_key("USAGE_ANCHOR_MODEL_CONFIG_KEY"): _serialize(anchor)}
     # Only beside a new provider reading: a clear (compaction, rewind) or a prompt-only rewrite of an earlier
     # reading (possibly after a fallback switched the route) leaves the row as it was.
-    if reading and anchor is not None and not anchor.get("prompt_only") and (route := _measured_route(agent)):
+    if reading and anchor is not None and not anchor.get("prompt_only") and (route := measured_route(agent)):
         patch[_vocabulary_key("CONTEXT_ROUTE_MODEL_CONFIG_KEY")] = route
     try:
         patcher(session_id, patch)

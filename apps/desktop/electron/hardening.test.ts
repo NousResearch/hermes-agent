@@ -1543,14 +1543,12 @@ test('missingFileResult builds the structured missing-file IPC answer', () => {
   assert.equal(missingFileResult(url, { code: 'ENOTDIR' }).path, url)
 })
 
-test.skipIf(path.sep !== '/')('decoded preview retries cannot add a second leading separator', () => {
-  const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => {
-    throw new Error('missing')
-  })
+test.skipIf(path.sep !== '/')('decoded preview retries cannot add a second leading separator', async () => {
+  const stat = vi.spyOn(fs.promises, 'stat').mockRejectedValue(new Error('missing'))
 
   try {
     const raw = '/%2Fnas/share/notes.txt'
-    resolvePreviewFilePath(raw, raw, '/', '/', '/', true)
+    await resolvePreviewFilePath(raw, raw, '/', '/', '/', true)
     assert.ok(stat.mock.calls.length > 0)
     assert.ok(stat.mock.calls.every(([name]) => name === raw))
   } finally {
@@ -1558,23 +1556,27 @@ test.skipIf(path.sep !== '/')('decoded preview retries cannot add a second leadi
   }
 })
 
-test('a path:line link opens the file, unless a file really has that name', () => {
-  withTempDir(dir => {
+test('a path:line link opens the file, unless a file really has that name', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-line-link-'))
+
+  try {
     const file = path.join(dir, 'main.py')
     fs.writeFileSync(file, 'x')
     const open = (raw: string) => resolvePreviewFilePath(raw, raw, dir, dir, dir, true)
 
     for (const ref of [`${file}:42`, `${file}:42:3`, `${file}#L42-L58`, 'main.py:42']) {
-      assert.equal(open(ref), file, ref)
+      assert.equal(await open(ref), file, ref)
     }
 
-    assert.equal(open(path.join(dir, 'gone.py:42')), path.join(dir, 'gone.py:42'))
+    assert.equal(await open(path.join(dir, 'gone.py:42')), path.join(dir, 'gone.py:42'))
 
     // ':' is not legal in Windows file names, so the literal-name half is '#' only.
     const literal = path.join(dir, 'main.py#L1')
     fs.writeFileSync(literal, 'y')
-    assert.equal(open(literal), literal)
-  })
+    assert.equal(await open(literal), literal)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('readFileDataUrlForIpc decodes percent-encoded filenames on ENOENT without allowing traversal', async () => {

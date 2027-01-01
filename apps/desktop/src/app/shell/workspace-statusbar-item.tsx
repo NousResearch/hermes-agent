@@ -11,6 +11,7 @@ import { FolderOpen } from '@/lib/icons'
 import { isSamePath } from '@/lib/path-compare'
 import { copyFilePath, revealFile } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
+import { withoutArchivedProjects } from '@/store/project-cwd-match'
 import {
   $projectTree,
   getProjectTreeConnectionId,
@@ -97,14 +98,20 @@ export function useWorkspaceStatusbarItem({
     room
   })
 
-  const pickableProjects = useMemo(
-    () =>
-      projectTree
-        .filter(project => !project.isNoProject)
-        .map(project => ({ cwd: projectRootCwd(project), project }))
-        .filter(entry => Boolean(entry.cwd)),
-    [projectTree]
-  )
+  const pickableProjects = useMemo(() => {
+    // A group chat can pick from its own machine's and agent's projects only.
+    const onMachine = projectTree.filter(
+      project => !room || (project.connectionId || getProjectTreeConnectionId() || 'local') === room.connectionId
+    )
+    const offered = onMachine.filter(
+      project => !project.isNoProject && (!room || !project.profile || project.profile === room.profile)
+    )
+
+    // An archived project's folder goes, except the one the chat in front (group chat too) works in.
+    return withoutArchivedProjects(offered, currentCwd, onMachine)
+      .map(project => ({ cwd: projectRootCwd(project), project }))
+      .filter(entry => Boolean(entry.cwd))
+  }, [currentCwd, projectTree, room])
 
   const handleMenuOpenChange = useCallback((open: boolean) => {
     if (open && $gatewayState.get() === 'open' && $projectTree.get().length === 0) {
@@ -161,20 +168,12 @@ export function useWorkspaceStatusbarItem({
     }
 
     // The chat's own project is always listed, with its checkmark, even past the first eight.
-    const available = room
-      ? pickableProjects.filter(
-          ({ project }) =>
-            (project.connectionId || getProjectTreeConnectionId() || 'local') === room.connectionId &&
-            (!project.profile || project.profile === room.profile)
-        )
-      : pickableProjects
-
-    const listed = available.filter(
+    const listed = pickableProjects.filter(
       ({ cwd, project }, i) =>
         i < MAX_LISTED_PROJECTS || (!isHome && (room ? isSamePath(cwd, currentCwd) : project.id === activeProjectId))
     )
 
-    const more = available.filter(entry => !listed.includes(entry))
+    const more = pickableProjects.filter(entry => !listed.includes(entry))
 
     const projectItems: StatusbarMenuItem[] = canChangeWorkspace
       ? [

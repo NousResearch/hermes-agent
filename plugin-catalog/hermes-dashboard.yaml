@@ -1,0 +1,23 @@
+name: hermes-dashboard
+repo: https://github.com/irregular6612/hermes-dashboard
+sha: cfe96b88703605d69a23220c8196763e5bd4725e
+title: Hermes Dashboard
+description: "A Today page for Hermes Desktop. It shows a day ruler and schedule from Google Calendar, a Notion task list and board, a knowledge graph of your Markdown note folders (a gbrain-style brain and a wiki such as an Obsidian folder) with a reader and editor, a board of video/podcast notes, and Today sections filled by programs you list in a YAML file. English by default, Korean with language: ko. Every data source is optional. Disclosure: it reads .md files under the brain_root and wiki_root folders you set (top-level _ folders and hidden folders skipped), .base files under <wiki_root>/../_wiki/bases and the wiki, your sources YAML file, and a small lookup cache in plugin-data/hermes-dashboard/notion.json. It writes only on your action in the page: it overwrites an existing wiki note you edited (hash-checked, never creates files), its frontmatter, or one media note's Reading-Status value; it creates, edits, archives and restores pages and edits task bodies in your Notion Tasks database; and it saves edited brain pages through your gbrain server's put_page (revision-checked). Network: Google Calendar read-only (www.googleapis.com, scope calendar.readonly) through Hermes credentialed_provider_request; api.notion.com with your Notion token; and your gbrain URL (default 127.0.0.1:3131) through open_credentialed_url. No other hosts and no telemetry. Shell commands: only the programs in your sources file, run with argv and no shell, no stdin, cwd = the sources folder, inheriting the Hermes environment, killed after timeout_s, run only when the page asks for data and the cache is older than refresh_minutes (no background timer); the bundled example uses only the Python standard library and touches no file. Credentials: Google through plugin OAuth (hermes auth add hermes-dashboard:google, your own OAuth client); Notion token, gbrain token, Google client ID/secret and an optional people-area password are Hermes secrets read with get_secret; the plugin stores no credential. No tools, hooks or cron jobs; nothing waits for a person."
+maintainer: irregular6612
+tier: community
+category: desktop
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/irregular6612/hermes-dashboard#readme
+version: "0.1.0"
+screenshots:
+  - https://raw.githubusercontent.com/irregular6612/hermes-dashboard/cfe96b88703605d69a23220c8196763e5bd4725e/docs/overview-dark.png
+  - https://raw.githubusercontent.com/irregular6612/hermes-dashboard/cfe96b88703605d69a23220c8196763e5bd4725e/docs/light-wiki.png
+  - https://raw.githubusercontent.com/irregular6612/hermes-dashboard/cfe96b88703605d69a23220c8196763e5bd4725e/docs/board.png
+  - https://raw.githubusercontent.com/irregular6612/hermes-dashboard/cfe96b88703605d69a23220c8196763e5bd4725e/docs/media.png
+  - https://raw.githubusercontent.com/irregular6612/hermes-dashboard/cfe96b88703605d69a23220c8196763e5bd4725e/docs/korean.png
+platforms: [macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

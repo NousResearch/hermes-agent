@@ -457,9 +457,13 @@ def _mirror_voice_sections(path: Path) -> bool:
     from hermes_cli.config import read_user_config_raw, save_config
     from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
     from tui_gateway.launch_profile_policy import profile_config_scope
+    from hermes_cli.config_migrations import drop_seeded_whisper
+    from hermes_cli.config_version_stamp import holds_seeded_whisper, record_whisper_choice
     # RAW reads: the launch side keeps its ${VAR} refs (never its secrets), and load_config() on the
     # profile side would merge DEFAULT_CONFIG so every section would look present.
     launch_raw = read_user_config_raw()
+    if holds_seeded_whisper(launch_raw):  # under the new profile's stamp it would read as a choice
+        drop_seeded_whisper(launch_raw)
     sections = {k: launch_raw[k] for k in ("stt", "tts", "voice") if launch_raw.get(k)}
     if not sections:
         return False
@@ -467,6 +471,7 @@ def _mirror_voice_sections(path: Path) -> bool:
         profile_raw = read_user_config_raw()
         missing = {k: v for k, v in sections.items() if k not in profile_raw}
         if missing:
+            record_whisper_choice(profile_raw, missing, profile_raw)
             profile_raw.update(missing)
             save_config(profile_raw)
     return bool(missing)

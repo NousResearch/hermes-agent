@@ -1,7 +1,8 @@
 """LaTeX macros in prose become the Unicode symbols they name.
 
 Models such as gemma-4 write ``A \\rightarrow B`` or ``$x \\leq y$`` in ordinary chat replies.
-MarkdownV2 has no math, so Telegram showed the raw backslash macro. Macros outside code are mapped
+MarkdownV2 has no math, so Telegram showed the raw backslash macro. (The classic CLI maps ``$...$`` only:
+``math_row_as_unicode``.) Macros outside code are mapped
 to their symbol, and an inline ``$...$`` span that held one loses its now-pointless dollar signs
 once no macro is left in it. Rich messages typeset math themselves, so there only macros outside
 every math span are mapped. Unknown macros, code, paths (``C:\\in``, ``a/\\to``, ``.\\to\\x``,
@@ -112,3 +113,29 @@ def replace_macros_outside(prose: str, kept_spans) -> str:
         pos = end
     out.append(_replace_macros(prose[pos:]))
     return "".join(out)
+
+
+# A terminal answer is copied from, so only text that cannot be a command, a path or a price counts as math:
+# ``$...$`` tight against its content, no quote, backtick, ``:`` or second ``$`` in it, no word around it.
+_ROW_MATH_RE = re.compile(r"(?<![\\$\w'\"])\$(?![\s\d]*\$)([^\s$'\"`:](?:[^$'\"`:\n]{0,118}[^\s$'\"`:])?)\$(?![\w$'\"\\/])")
+_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+
+
+def math_row_as_unicode(row: str) -> str:
+    """One prose row of a terminal answer with ``$x \\leq y$`` as ``x ≤ y``. A span holding anything the
+    table cannot name stays whole, and so does everything outside ``$...$``."""
+    if "\\" not in row or "$" not in row:
+        return row
+
+    def convert(m: re.Match) -> str:
+        shown = _inline_math(m)
+        return m.group(0) if shown.startswith("$") else shown
+
+    def outside_code(part: str) -> str:
+        return part if "`" in part else _outside_urls(part, lambda text: _ROW_MATH_RE.sub(convert, text))
+
+    out, pos = [], 0
+    for span in _CODE_SPAN_RE.finditer(row):
+        out += [outside_code(row[pos:span.start()]), span.group()]
+        pos = span.end()
+    return "".join(out) + outside_code(row[pos:])

@@ -17,6 +17,7 @@ from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
 from agent import terminal_image
 from contextlib import suppress
+from hermes_cli.paste_files import remove_old_paste_files
 from hermes_constants import get_hermes_home
 from prompt_toolkit.application import Application
 from rich.markup import escape as _escape
@@ -500,6 +501,8 @@ class CLITuiRuntimeMixin:
         threading.Thread(target=self._run_startup_maintenance, name="startup-maintenance", daemon=True).start()
 
     def _run_startup_maintenance(self):
+        from cli import _hermes_home
+        remove_old_paste_files(_hermes_home)  # first: the idle jobs below can run for minutes
         with suppress(Exception):
             from hermes_cli.plugins_idle_tasks import run_idle_jobs
             run_idle_jobs(

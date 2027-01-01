@@ -1032,15 +1032,15 @@ class CLITuiMixin:
     def _tui_handle_double_escape(self, event):
         """Double ESC discards the draft and attached images (Claude Code / Gemini CLI gesture).
 
-        Works while the agent streams — the gap Ctrl+C leaves (it interrupts the turn and only
-        clears the draft when idle). The draft is appended to history first so Up recalls it,
-        which is what makes a reflex key safe. Single ESC is the Alt-sequence prefix
-        (escape+enter/g/v) so the escape-timeout keeps those distinct; modal prompts bind ESC
-        eagerly and are excluded so cancel still wins.
+        Works while the agent streams — the gap Ctrl+C leaves (it interrupts the turn and only clears the
+        draft when idle). The draft goes to history first, pastes in full, so Up recalls it, which is what
+        makes a reflex key safe. Single ESC is the Alt-sequence prefix (escape+enter/g/v) so the escape-timeout
+        keeps those distinct; modal prompts bind ESC eagerly and are excluded so cancel still wins.
         """
         buf = event.app.current_buffer
         if not (buf.text or self._attached_images):
             return
+        self._inline_pastes(buf)  # ty: ignore[missing-attribute] -- CLIModalMixin
         buf.reset(append_to_history=bool(buf.text))
         self._attached_images.clear()
         event.app.invalidate()

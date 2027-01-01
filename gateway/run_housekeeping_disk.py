@@ -15,6 +15,8 @@ import contextlib
 import logging
 from pathlib import Path
 
+from hermes_cli.paste_files import remove_old_paste_files
+
 logger = logging.getLogger(__name__)
 
 
@@ -43,9 +45,24 @@ def housekeeping_media_caches() -> None:
         _housekeeping_chore(f"{cache_name} cache cleanup", _one)
 
 
-def housekeeping_paste_sweep() -> None:
-    """Sweep paste files past their expiry; the retention rule stays in ``hermes_cli.debug``."""
+def _served_homes(runner) -> list[Path]:
+    """The launch home and each served profile home, by path: this thread carries no profile scope."""
+    from gateway.run import _multiplex_profile_homes
+    from hermes_constants import get_routing_process_hermes_home
+
+    homes = [get_routing_process_hermes_home()]
+    config = getattr(runner, "config", None)
+    if getattr(config, "multiplex_profiles", False):
+        homes += [Path(home) for _name, home in _multiplex_profile_homes(config)]
+    return list(dict.fromkeys(homes))
+
+
+def housekeeping_paste_sweep(runner=None) -> None:
+    """Remove week-old collapsed pastes from every served home (``hermes_cli.paste_files``), then sweep
+    shared debug pastes past their expiry; that retention rule stays in ``hermes_cli.debug``."""
     from hermes_cli.debug import _sweep_expired_pastes
+    for home in _served_homes(runner):
+        remove_old_paste_files(home)
     deleted, remaining = _sweep_expired_pastes()
     if deleted:
         logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
@@ -76,14 +93,9 @@ def housekeeping_scratch_prune(runner) -> None:
     on Windows a running pass holds a file in the home, which makes a rename or delete of that
     profile fail for as long as the pass lasts.
     """
-    from gateway.run import _multiplex_profile_homes
-    from hermes_constants import get_routing_process_hermes_home, prune_scratch_dir_if_due
+    from hermes_constants import prune_scratch_dir_if_due
 
-    homes = [get_routing_process_hermes_home()]
-    config = getattr(runner, "config", None)
-    if getattr(config, "multiplex_profiles", False):
-        homes += [Path(home) for _name, home in _multiplex_profile_homes(config)]
-    for home in dict.fromkeys(homes):
+    for home in _served_homes(runner):
         scratch = home / "cache" / "scratch"
         if scratch.is_dir() and prune_scratch_dir_if_due(scratch, running_service=True):
             logger.info("Scratch prune: started the idle pass for %s", home)

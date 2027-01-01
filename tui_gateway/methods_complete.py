@@ -58,6 +58,9 @@ def _(rid, params: dict) -> dict:
     from tui_gateway.ws_legacy_fallback import connection_profile_home
     paste_dir = Path(connection_profile_home() or _hermes_home) / "pastes"
     paste_dir.mkdir(parents=True, exist_ok=True)
+    # The owner this runs in may end by its idle exit before its hourly sweep comes round.
+    from hermes_cli.paste_files import remove_old_paste_files
+    remove_old_paste_files(paste_dir.parent)
     from datetime import datetime
     # The classic CLI writes here too, with its own counter: counter and second alone can name one file twice.
     paste_file = paste_dir / f"paste_{_paste_counter}_{datetime.now().strftime('%H%M%S')}_{os.urandom(4).hex()}.txt"  # ty: ignore[unresolved-reference]

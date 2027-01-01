@@ -4042,7 +4042,7 @@ def _start_gateway_housekeeping(
     chores += [
         (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
         (60, "Media cache cleanup", housekeeping_media_caches),
-        (60, "Paste sweep", housekeeping_paste_sweep), (1, "Disk reserve", tend_reserve)]
+        (60, "Paste sweep", lambda: housekeeping_paste_sweep(runner)), (1, "Disk reserve", tend_reserve)]
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:

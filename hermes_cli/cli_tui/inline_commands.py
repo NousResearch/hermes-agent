@@ -47,6 +47,8 @@ def enter_inline_command(cli, event, text: str, has_images: bool) -> bool:
     if run is None:
         return False
     run(cli, event, text)
-    event.app.current_buffer.reset(append_to_history=True)
+    buf = event.app.current_buffer
+    cli._inline_pastes(buf)  # history keeps the pasted text: the placeholder's file is deleted after a week
+    buf.reset(append_to_history=True)
     event.app.invalidate()
     return True

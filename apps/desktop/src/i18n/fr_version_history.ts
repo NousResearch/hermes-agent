@@ -32,5 +32,8 @@ export const frVersionHistory: VersionHistoryTranslations = {
   restored: when => `Version du ${when} restaurée.`,
   conflict: 'Rien n’a été restauré, car le fichier a changé après l’ouverture de cette comparaison. La comparaison est maintenant à jour : vérifiez-la, puis restaurez à nouveau.',
   restoreFailed: reason => `Le fichier n’a pas été restauré. ${reason}`,
-  unsaved: 'Ce fichier a des modifications non enregistrées dans son aperçu. Enregistrez-les ou annulez-les avant de restaurer une version.'
+  unsaved: 'Ce fichier a des modifications non enregistrées dans son aperçu. Enregistrez-les ou annulez-les avant de restaurer une version.',
+  saveCopy: 'Enregistrer une copie',
+  copySaved: when => `Copie de la version du ${when} enregistrée.`,
+  copyFailed: reason => `La copie n’a pas été enregistrée. ${reason}`
 }

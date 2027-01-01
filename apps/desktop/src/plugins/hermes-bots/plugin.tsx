@@ -74,7 +74,7 @@ import { hydrateDurableGroupChatRoom } from './group-chat-record'
 import { groupWorkspaceOwnerKey } from './group-membership'
 import { annotateOrphanedGroupChatMembers } from './hygiene'
 import { BOTS_LOCALES, botsText } from './i18n'
-import { displayName } from './labels'
+import { displayName, heldOrRowTitle } from './labels'
 import { buildOfferMentionTags, isRemoteMention, ownMentionForms } from './mention-match'
 import { BOTS_REDESIGN_WORDING } from './redesign-wording'
 import { startBotRelay, stopBotRelay } from './relay'
@@ -872,14 +872,22 @@ export default {
             // server-side by name), matching either the durable row id or
             // the compression-lineage tip currently on screen.
             const roster = $lastRoster.get()
-            const row = Array.isArray(roster) ? roster.find(bot => botSelectionKey(bot) === activeBot) : null
 
             // The STORED id, which is the id space canonical_session is keyed
             // in. `host.state.activeSessionId` is the runtime id and could
             // never match, so the guard read `host.activeSessionId` — no such
             // property — and silently resolved to null on every turn: /new
             // reset the forever-chat instead of compacting it.
-            if (activeBot && isCanonicalChatOnScreen(row, host.state.focusedStoredSessionId.get())) {
+            const onScreen = host.state.focusedStoredSessionId.get()
+            const claimants = Array.isArray(roster) ? roster.filter(bot => isCanonicalChatOnScreen(bot, onScreen)) : []
+            const owner = focusedRosterOwner($focusedBotOwner.get())
+
+            // After a relaunch the chat is restored with no agent clicked and, being
+            // hidden, no owner on record: the one agent whose chat it is answers.
+            if (
+              claimants.some(bot => botSelectionKey(bot) === activeBot || isActiveRosterBot(bot, owner)) ||
+              (!owner && claimants.length === 1)
+            ) {
               host.notify({
                 kind: 'info',
                 title: 'This chat never resets',
@@ -947,9 +955,7 @@ export default {
           const lines = mentionedBots.map(bot => {
             const handle = botHandle(bot.name, bot)
 
-            const title = String(
-              botRosterMeta(bot, $botMeta.get())?.title || bot.ui_meta?.['hermes-bots']?.title || bot.title || ''
-            ).trim()
+            const title = heldOrRowTitle(bot, botRosterMeta(bot, $botMeta.get()))
 
             // message_agent only resolves canonical identities: the relay
             // matches a roster row's handle/profile (± @connection-id), the

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
-import type { DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
+import type { DesktopUpdateProgress, DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
 import { en } from '@/i18n/en'
 
 const notifySpy = vi.fn()
@@ -1633,6 +1633,18 @@ describe('startUpdatePoller', () => {
     stopUpdatePoller()
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
     vi.useRealTimers()
+  })
+
+  it('lets go of the dialog in a window that only followed an install another one stopped', async () => {
+    startUpdatePoller()
+    await vi.advanceTimersByTimeAsync(0)
+    const progress = onProgressMock.mock.calls[0][0] as (event: DesktopUpdateProgress) => void
+
+    progress({ at: 1, error: null, message: 'Downloading', percent: 40, stage: 'fetch' })
+    expect($updateApply.get().applying).toBe(true)
+    progress({ at: 2, error: null, message: '', percent: null, stage: 'activeWork' })
+
+    expect($updateApply.get()).toMatchObject({ applying: false, log: [], percent: null })
   })
 
   it('calls checkUpdates() on startup so the version pill populates immediately', async () => {

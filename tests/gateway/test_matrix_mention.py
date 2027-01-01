@@ -220,6 +220,24 @@ async def test_dm_strips_full_mxid(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_mention_strip_keeps_code_indentation(monkeypatch):
+    """Removing the mention leaves a pasted snippet's indentation and blank lines alone."""
+    monkeypatch.delenv("MATRIX_REQUIRE_MENTION", raising=False)
+    monkeypatch.setenv("MATRIX_AUTO_THREAD", "false")
+
+    code = "def f(x):\n    if x:\n        return 1\n\n    return 2"
+    for body, expected in (
+        (f"@hermes:example.org fix:\n{code}", f"fix:\n{code}"),
+        ("hello @hermes, how are you", "hello, how are you"),
+        ("ask @hermes about it", "ask about it"),
+        ("thanks,@hermes please", "thanks, please"),
+    ):
+        adapter = _make_adapter()
+        await adapter._on_room_message(_make_event(body))
+        assert adapter.handle_message.await_args.args[0].text == expected
+
+
+@pytest.mark.asyncio
 async def test_bare_mention_passes_empty_string(monkeypatch):
     """A message that is only a mention should pass through as empty, not be dropped."""
     monkeypatch.delenv("MATRIX_REQUIRE_MENTION", raising=False)
@@ -398,3 +416,39 @@ def test_yaml_bridge_respects_scope_and_existing_env(monkeypatch, existing, seco
         if token is not None:
             reset_secret_scope(token)
         set_multiplex_active(False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body, label, user, expected", [
+    ("Hermes Bot (dev): !stop", "Hermes Bot (dev)", "@hermes:example.org", "/stop"),
+    ("Hermes Bot !stop", "Hermes Bot", "%40hermes%3Aexample.org", "/stop"),
+    ("Hermes & Co: what's new?", "Hermes &amp; Co", "@hermes:example.org", "what's new?"),
+    # The label is only an address at the start, and only for a pill that links to us.
+    ("Will /stop end my jobs, Will?", None, "@hermes:example.org", "Will /stop end my jobs, Will?"),
+    ("Hermes Bot: hi", "Hermes Bot", "@other:example.org", "Hermes Bot: hi"),
+    ("Hermes Bot's replies are slow", "Hermes Bot", "@hermes:example.org", "Hermes Bot's replies are slow"),
+    ("Hermes Bot", "Hermes Bot", "@hermes:example.org", "Hermes Bot"),
+])
+async def test_leading_display_name_pill_is_stripped(monkeypatch, body, label, user, expected):
+    """Element writes a pill into ``body`` as the bare display name; the command behind it must run."""
+    monkeypatch.setenv("MATRIX_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("MATRIX_AUTO_THREAD", "false")
+    adapter = _make_adapter()
+    _set_dm(adapter, is_dm=False)
+    pill = '<a href="https://matrix.to/#/{}">{}</a>'
+    formatted = pill.format(user, label) if label else f"Will /stop end my jobs, {pill.format(user, 'Will')}?"
+    await adapter._on_room_message(_make_event(
+        body, formatted_body=formatted,
+        mention_user_ids=["@hermes:example.org"]))
+    assert adapter.handle_message.await_args.args[0].text == expected
+
+
+def test_pill_parsing_stays_linear_on_hostile_markup():
+    """Any room member's message reaches this parser before authorization: it must not backtrack."""
+    adapter = _make_adapter()
+    link = '<a href="https://matrix.to/#/@hermes:example.org">'
+    started = time.process_time()
+    for body, formatted in (("x", " " * 60_000), ("x", link + "<" * 60_000 + "</a>"),
+                            (" " * 60_000, link + "@" + " " * 60_000 + "x</a>")):
+        assert adapter._strip_leading_pill(body, formatted) == body
+    assert time.process_time() - started < 2

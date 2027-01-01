@@ -1,10 +1,17 @@
-"""CSP for the browser-hosted Desktop, independently of its preview documents."""
+"""CSP for the browser-hosted Desktop, independently of its preview documents, and the framing rule
+of every other page this server renders."""
 
 import base64
 import hashlib
 from html.parser import HTMLParser
 
 from fastapi import Request
+
+#: No page of another origin may show ours in a frame: a site on another port of this host, or on a
+#: sibling domain, would get the signed-in page there and could steer clicks into it. ``'self'``, not
+#: ``'none'``: a proxy that serves the dashboard under a path of its own site (Home Assistant ingress)
+#: frames it from the same origin.
+FRAME_POLICY = {"Content-Security-Policy": "frame-ancestors 'self'"}
 
 
 class _ScriptHashes(HTMLParser):
@@ -32,9 +39,10 @@ class _ScriptHashes(HTMLParser):
 
 
 def page_headers(request: Request, html: str, headers: dict) -> dict:
-    """Only gateway-served Webapp HTML gets this policy; native Desktop is not served here."""
+    """Only gateway-served Webapp HTML gets the full policy (native Desktop is not served here); the
+    dashboard's pages, whose plugins and themes load what they like, get :data:`FRAME_POLICY`."""
     if getattr(request.app.state, "ui_surface", None) != "webapp":
-        return headers
+        return {**headers, **FRAME_POLICY}
     hashes = " ".join(_ScriptHashes(html).hashes)
     # Keep fetch and media sources open for voice, catalogs, Radio, update notes,
     # and local servers or sockets behind a Host-rewriting proxy.

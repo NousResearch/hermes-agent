@@ -5,10 +5,14 @@ target, the goal judge runs here (patched), a manager refusal comes back as main
 session driven this way is skipped by the gateway's own post-turn goal hook (never judged twice).
 """
 import json
+from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+
+from persistence.core.errors import AuthorityRefusal
 
 
 @pytest_asyncio.fixture
@@ -25,7 +29,8 @@ async def owner(tmp_path, monkeypatch):
     monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'cli': []}})
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
-                             _cached_agent_for=lambda route: None)
+                             _cached_agent_for=lambda route: None,
+                             _goal_judge_runtime=lambda source, session_key: nullcontext())
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
     authority = await initialize_session_authority(runner, profile_id=str(tmp_path / 'fixture'), instance_id='owner')
     owner_store = open_persistence(authority.persistence.scope)
@@ -99,6 +104,23 @@ async def test_loop_and_heartbeat_ticks_are_claimed_on_the_owner(owner):
     assert json.loads(reply['state'])['interval_seconds'] == 60
     assert (await owner.call('heartbeat', 'clear'))['value'] is True
     assert json.loads(owner.db.state_meta.get('heartbeat:' + owner.target))['status'] == 'cleared'
+
+
+@pytest.mark.asyncio
+async def test_a_cli_loop_keeps_its_uploads_and_names_no_path_itself(owner):
+    # A chat's uploads are staged in its own profile, not the one the gateway started in.
+    shot = Path(owner.authority.profile_id) / 'cache' / 'images' / 'upload.png'
+    shot.parent.mkdir(parents=True, exist_ok=True)
+    shot.write_bytes(b'\x89PNG\r\n\x1a\nmockup')
+    await owner.call('loop', 'set', 'compare', interval_seconds=60,
+                     attachments=[{'path': str(shot), 'mime': 'image/png'}])
+    shot.unlink()
+    [kept] = json.loads(owner.db.state_meta.get('loop:' + owner.target))['files']
+    assert Path(kept['path']).is_relative_to(owner.authority.profile_id)
+    assert Path(kept['path']).read_bytes().endswith(b'mockup')
+    assert kept['path'] in (await owner.call('loop', 'fire_tick'))['value']
+    refused = await owner.call('loop', 'set', 'compare', files=[{'path': '/etc/passwd', 'mime': 'text/plain'}])
+    assert refused['message'] == 'invalid_params'
 
 
 @pytest.mark.asyncio
@@ -254,3 +276,18 @@ async def test_control_read_uses_committed_state_while_a_writer_is_held(owner):
     assert later['goal']['title'] == 'B'
     assert later['loop']['prompt'] == 'B'
     assert later['heartbeat']['prompt'] == 'B'
+
+
+@pytest.mark.asyncio
+async def test_a_tick_with_no_reply_completes_without_a_model_route(owner):
+    def unavailable(source, session_key):
+        raise AuthorityRefusal('launch_credentials_unavailable')
+
+    await owner.call('loop', 'set', '/recap', interval_seconds=60, until='tests pass')
+    await owner.call('loop', 'fire_tick')
+    owner.authority.runner._goal_judge_runtime = unavailable
+
+    reply = await owner.call('loop', 'complete_tick', '')  # a slash-command tick has no reply to judge
+
+    state = json.loads(reply['state'])
+    assert state['awaiting_response'] is False and not state['queued_turn']

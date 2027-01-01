@@ -97,7 +97,7 @@ def test_a_steered_child_keeps_its_brief_through_a_second_compaction():
     """After a steer, compaction restates the steer as the in-flight turn; the brief must not go into the summary."""
     from unittest.mock import patch
 
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.prompt_builder import steer_user_row
 
     brief = "CONTEXT:\nRULE-IN-THE-MIDDLE " + "detail " * 300 + "\n\nTASK:\ncount the files"
@@ -114,11 +114,11 @@ def test_a_steered_child_keeps_its_brief_through_a_second_compaction():
     messages += [{"role": "user", "content": _CODEX_INCOMPLETE_NUDGE}] + rounds[22:24]
     messages += [{"role": "assistant", "content": "Still working"}] + rounds[24:26]
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         child = ContextCompressor(model="test", quiet_mode=True, protect_first_n=3, protect_last_n=6)
     child.pin_task_turn = True
     child.tail_token_budget = 1
-    with patch("agent.context_compressor.call_llm", side_effect=RuntimeError("no provider")):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=RuntimeError("no provider")):
         first = child.compress(messages)
         out = child.compress(first + [steer_user_row("also check the tests")] + rounds[26:])
 

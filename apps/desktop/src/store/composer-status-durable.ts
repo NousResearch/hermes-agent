@@ -19,6 +19,7 @@ import {
   hasAmbiguousRosterRoute,
   type LiveWorkRoster,
   type LiveWorkRosterRoutes,
+  noteBackgroundSettledAt,
   noteEventFed,
   rosterLiveEntries,
   rosterSaysIdle,
@@ -277,6 +278,7 @@ export const $durableStatusItemsByStoredSession = computed(
       claimRows(rowsByAlias, held.aliases, held.items)
     }
 
+    noteBackgroundSettledAt(eventFedAt, settledAt, bindings, lineageRows)
     addRosterPlaceholders(rowsByAlias, roster, eventFedAt, lineageRows, routes)
 
     const projected: Record<string, ComposerStatusItem[]> = {}

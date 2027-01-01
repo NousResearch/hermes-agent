@@ -10,7 +10,7 @@ from persistence.core.errors import AuthorityRefusal
 from persistence.workers.executions import (
     UNVERIFIED_CHECK_OFFSETS_S, DetachedHoldVerdict, DetachedWorkerHold, DetachedWorkerReservation,
 )
-from persistence.workers.vocabulary import CHILD_SEPARATOR
+from persistence.workers.vocabulary import ADMISSION_WORKER_PREFIX, CHILD_SEPARATOR, admission_worker_execution_id
 
 from ..authority._runtime import _epoch, _execution_rows
 from ..conversation._store.turn_clock import sync_turn_clock
@@ -55,7 +55,7 @@ def _valid_base_record(key, prefix, record, expected_keys):
         isinstance(record[field], str) and record[field] for field in ('session_id', 'socket', 'admission_id')
     ):
         return None
-    execution_id = 'admission-worker:' + record['admission_id']
+    execution_id = admission_worker_execution_id(record['admission_id'])
     if record['execution_id'] != execution_id or key != prefix + execution_id:
         return None
     return execution_id
@@ -174,7 +174,7 @@ def read_detached_holds(conn, epoch) -> tuple[DetachedWorkerHold, ...]:
 
 def detached_hold_for_admission(conn, admission_id) -> DetachedWorkerHold | None:
     """Return the active durable hold for *admission_id*, or None if unheld."""
-    key = DETACHED_HOLD_PREFIX + 'admission-worker:' + str(admission_id)
+    key = DETACHED_HOLD_PREFIX + admission_worker_execution_id(str(admission_id))
     row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
     if row is None:
         return None
@@ -409,7 +409,7 @@ def discard_orphan_workers_on_reset(conn, session_ids):
     """
     for sid in session_ids:
         orphans = conn.execute("SELECT execution_id FROM worker_executions WHERE session_id=? AND status='unknown' "
-                               "AND execution_id NOT LIKE 'admission-worker:%'", (sid,)).fetchall()
+                               "AND execution_id NOT LIKE ?", (sid, ADMISSION_WORKER_PREFIX + '%')).fetchall()
         for (execution_id,) in orphans:
             conn.execute("UPDATE worker_executions SET status='terminal' WHERE execution_id=?", (execution_id,))
             compact_terminal_receipts(conn, execution_id)

@@ -119,12 +119,14 @@ const fmtDuration = (seconds: number | undefined, a: Translations['agents']) => 
     return ''
   }
 
-  if (seconds < 60) {
+  // Pick the unit from the value as displayed, so 59.97 never reads "60.0s" and 119.7 never "1m 60s".
+  if (Number(seconds.toFixed(1)) < 60) {
     return a.durationSeconds(seconds.toFixed(1))
   }
 
-  const m = Math.floor(seconds / 60)
-  const s = Math.round(seconds % 60)
+  const total = Math.round(seconds)
+  const m = Math.floor(total / 60)
+  const s = total % 60
 
   return a.durationMinutes(m, s)
 }
@@ -227,7 +229,6 @@ function SubagentTree({ tree }: { tree: SubagentNode[] }) {
   const tools = flat.reduce((sum, n) => sum + (n.toolCount ?? 0), 0)
   const files = flat.reduce((sum, n) => sum + n.filesRead.length + n.filesWritten.length, 0)
   const tokens = flat.reduce((sum, n) => sum + (n.inputTokens ?? 0) + (n.outputTokens ?? 0), 0)
-  const cost = flat.reduce((sum, n) => sum + (n.costUsd ?? 0), 0)
 
   const visible = usePaneVisible()
 
@@ -259,8 +260,7 @@ function SubagentTree({ tree }: { tree: SubagentNode[] }) {
     failedLabel,
     tools > 0 ? t.agents.toolsCount(tools) : '',
     files > 0 ? t.agents.filesCount(files) : '',
-    tokens > 0 ? fmtTokens(tokens, t.agents) : '',
-    cost > 0 ? `$${cost.toFixed(2)}` : ''
+    tokens > 0 ? fmtTokens(tokens, t.agents) : ''
   ].filter(Boolean)
 
   return (

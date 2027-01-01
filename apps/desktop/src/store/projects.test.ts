@@ -3,6 +3,7 @@ import { waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection } from '@/api/client'
 import { NO_PROJECT_ID, type SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import { $sidebarAgentsGrouped, setSidebarAgentsGrouped } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, $profileScope, ALL_PROFILES, setShowAllProfiles } from '@/store/profile'
@@ -55,6 +56,7 @@ vi.mock('@/store/notifications', () => ({
 
 vi.mock('@/lib/desktop-fs', () => ({
   desktopDefaultCwd: vi.fn(),
+  desktopFsProfile: vi.fn(),
   isDesktopFsRemoteMode: vi.fn(),
   selectDesktopPaths: vi.fn(),
   writeDesktopFileText: vi.fn()
@@ -577,6 +579,47 @@ describe('startWorkInRepo remote capability gate (#81724)', () => {
     } as never)
 
     await expect(startWorkInRepo('/srv/repo', { branch: 'x' })).rejects.toThrow('not a commit')
+  })
+})
+
+describe('startWorkInRepo asking to make a folder a Git repository', () => {
+  const refusal = `409: ${JSON.stringify({ detail: { code: 'worktree_needs_git_init', path: '/srv/plain' } })}`
+
+  afterEach(() => {
+    setApiRequestConnection(null)
+    settleConfirm(false)
+  })
+
+  it('retries through the route it asked about, and drops the answer once the route moved', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+
+    const asked = vi.fn(async (_repo: string, options?: { initGit?: boolean }) => {
+      if (!options?.initGit) {
+        throw new Error(refusal)
+      }
+
+      return { branch: 'x', path: '/srv/plain/.worktrees/x', repoRoot: '/srv/plain' }
+    })
+
+    const elsewhere = vi.fn(async () => ({ branch: 'x', path: '/other/.worktrees/x', repoRoot: '/other' }))
+    desktopGit.mockReturnValueOnce({ worktreeAdd: asked } as never).mockReturnValue({ worktreeAdd: elsewhere } as never)
+
+    const kept = startWorkInRepo('/srv/plain', { branch: 'x' })
+    await waitFor(() => expect($confirmRequest.get()?.title).toBe('sidebar.projects.gitInitTitle'))
+    settleConfirm(true)
+    await expect(kept).resolves.toEqual({ branch: 'x', path: '/srv/plain/.worktrees/x' })
+    expect(asked).toHaveBeenLastCalledWith('/srv/plain', { branch: 'x', initGit: true })
+    expect(elsewhere).not.toHaveBeenCalled()
+
+    asked.mockClear()
+    desktopGit.mockReturnValueOnce({ worktreeAdd: asked } as never)
+    const moved = startWorkInRepo('/srv/plain', { branch: 'x' })
+    await waitFor(() => expect($confirmRequest.get()?.title).toBe('sidebar.projects.gitInitTitle'))
+    setApiRequestConnection('another-gateway')
+    settleConfirm(true)
+    await expect(moved).resolves.toBeNull()
+    expect(asked).toHaveBeenCalledTimes(1)
+    expect(elsewhere).not.toHaveBeenCalled()
   })
 })
 
@@ -1462,6 +1505,30 @@ describe('repository discovery policy', () => {
     })
     expect(request).not.toHaveBeenCalledWith('projects.record_repos', expect.objectContaining({ profile: 'coder' }))
     expect($projectTree.get()).toEqual([])
+  })
+})
+
+describe('switching agents while the gateway is not answering (#178977)', () => {
+  it('drops the previous agent’s projects, and keeps this agent’s own on a failed refresh', async () => {
+    const project = { id: 'p_default', name: 'Default project' } as unknown as ProjectInfo
+
+    const request = vi.fn(async (method: string) =>
+      method === 'projects.tree' ? { projects: [{ id: 'p_default', repos: [] }] } : { projects: [project] }
+    )
+
+    activeGateway.mockReturnValue({ connectionState: 'open', request } as unknown as ReturnType<typeof activeGateway>)
+    setShowAllProfiles(false)
+    $activeGatewayProfile.set('default')
+    await Promise.all([refreshProjects(), refreshProjectTree()])
+
+    request.mockRejectedValue(new Error('gateway restarting'))
+    await Promise.all([refreshProjects(), refreshProjectTree()])
+    expect([$projects.get().length, $projectTree.get().length]).toEqual([1, 1])
+
+    $activeGatewayProfile.set('plato')
+    await Promise.all([refreshProjects(), refreshProjectTree()])
+    expect([$projects.get(), $projectTree.get()]).toEqual([[], []])
+    $activeGatewayProfile.set('default')
   })
 })
 

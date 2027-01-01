@@ -28,7 +28,7 @@ TOGGLES = frozenset({"fast", "reasoning", "yolo", "footer", "personality", "busy
 # Why a command with a gateway handler is NOT a read for a local session (probe: the real handler
 # run through slash.exec against a local session, tests/gateway/test_session_read_commands.py).
 NOT_A_LOCAL_READ = {
-    "agents": "gateway-wide: lists every chat's running agents and the process's async jobs",
+    "agents": "messaging chats: lists the caller's own session; `--all` (every chat of the receiving bot's profile, and the async jobs) needs a messaging admin",
     "platform": "messaging adapters; `pause`/`resume` mutate them",
     "debug": "`/debug upload` uploads a summary to a public paste (bare `/debug` is the privacy notice)",
     "save": "the gateway handler writes its file on the gateway host; Desktop saves `session.export` text "

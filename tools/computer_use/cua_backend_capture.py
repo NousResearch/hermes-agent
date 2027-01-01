@@ -168,6 +168,7 @@ class _CaptureMixin:
     capture_listing: list[dict[str, Any]] = []
     # The page its frame shows. Read before and after the frame, to notice a page that loads meanwhile.
     capture_page: Optional[Page] = None
+    _walk_truncated = False  # the last window read said the driver stopped its walk early
 
     def page_shown(self, target: dict[str, int]) -> Optional[Page]:
         return None  # Only a backend with a local accessibility bus can tell pages apart.
@@ -291,10 +292,12 @@ class _CaptureMixin:
                     exact_pids.add(pid)
                 elif any(app_lower in alias for alias in aliases):
                     partial_pids.add(pid)
+        if exact_pids:
+            # The named app is running: with no window of its own, a substring or title hit is another app's window.
+            return [w for w in windows if w.get("pid") in exact_pids]
         # Some X11 backends expose a title but no app name. Restrict the final fallback to nameless rows so
         # a localized app name is not overridden merely because its title happens to be in the caller's language.
-        tiers = ([w for w in windows if w.get("pid") in exact_pids],
-                 [w for w in windows if app_lower in _name(w)],
+        tiers = ([w for w in windows if app_lower in _name(w)],
                  [w for w in windows if w.get("pid") in partial_pids],
                  [w for w in windows if not _name(w).strip() and app_lower in str(w.get("title", "")).lower()])
         return next((matched for matched in tiers if matched), [])
@@ -502,7 +505,8 @@ class _CaptureMixin:
         # Tokens are tied to this snapshot: overwrite the whole map (and clear it when the new capture carries none).
         self._snapshot_tokens = {e.index: e.element_token for e in elements if e.element_token}
         self._snapshot_elements = {e.index: e for e in elements}
-        self._snapshot_read = gws_args, (gws_out.get("structuredContent") or {}).get("window_bounds")
+        sc = gws_out.get("structuredContent") or {}
+        self._snapshot_read, self._walk_truncated = (gws_args, sc.get("window_bounds")), sc.get("truncated") is True
         return *_image_from_tool_result(gws_out), elements, window_title
 
     def capture(self, mode: str = "som", app: Optional[str] = None, pid: Optional[int] = None,
@@ -540,6 +544,7 @@ class _CaptureMixin:
         return CaptureResult(mode=mode, width=width, height=height, png_b64=png_b64, elements=elements, app=app_name,
                              window_title=window_title, png_bytes_len=png_bytes_len, image_mime_type=image_mime_type,
                              ax_max_elements=0 if mode == "vision" else self._gws_args().get("max_elements", 0),
+                             ax_truncated=mode != "vision" and self._walk_truncated,
                              note=MAC_EMPTY_CAPTURE_HINT if not (png_b64 or elements) and self._local_mac() else "")
 
     def _capture_full_screen(self, mode: str) -> CaptureResult:

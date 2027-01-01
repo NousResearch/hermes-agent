@@ -33,6 +33,8 @@ RESTART_COMMAND = "hermes gateway restart"
 # The gateway reads the Webapp's settings and sign-in providers only when it starts.
 RETRY_AFTER_FIX = f"The gateway reads these settings when it starts: after fixing them, run {RESTART_COMMAND}."
 STARTED_BEFORE_ON = f"The gateway started before the Webapp was turned on. Restart it to serve the Webapp: {RESTART_COMMAND}"
+RESTART_PENDING = ("The gateway is waiting for running work to finish before it restarts, usually for an update. Your Webapp "
+                   "settings are saved and apply after that restart. Run this command again then.")
 # A gateway answers a verb it does not know this way; the Webapp's are registered before its control
 # socket answers, so the gateway running predates them (an upgrade it has not restarted onto).
 OLDER_GATEWAY = ("The running gateway is older than the Webapp and does not know its commands. Restart it "
@@ -80,12 +82,14 @@ def _build(args):
         explicit=args.force_build or args.build_only)
 
 
-def _ensure(home) -> None:
+def _ensure(home) -> bool:
+    """Start or find *home*'s gateway; True when it is already waiting to restart (an update waits for it)."""
     from hermes_cli.gateway_runtime import attachable, ensure_gateway_runtime
     result = ensure_gateway_runtime(home, idle_exit=False)
     if not attachable(result):
         cause = ": ".join(part for part in (result.state, result.detail or result.reason_code) if part)
         raise GatewayUnreachable(f"The gateway did not start ({cause}).")
+    return result.state == "draining"
 
 
 def _control(home, verb: str, params: dict | None = None) -> dict:
@@ -566,9 +570,12 @@ def _launch(target: Path, home: Path, *, moved: bool, asked: bool = False) -> di
     from gateway.webapp_listener import webapp_settings
     try:
         was_running = (moved or asked) and _gateway_state(target) != "absent"  # read before _ensure starts one
-        _ensure(target)
+        restart_pending = _ensure(target)
         restarted = False
         if was_running and (moved or _bound_elsewhere(target)):
+            if restart_pending:  # a second restart could start a gateway while the update moves files
+                print(RESTART_PENDING)
+                return None
             print("The gateway reads webapp.host and webapp.port when it starts. Restarting it to apply them...")
             if (why := _restart_once(target)) is not None:
                 print(f"The restart failed ({why}). Run {_restart_hint(target)} to serve the Webapp at the new address.")
@@ -578,6 +585,9 @@ def _launch(target: Path, home: Path, *, moved: bool, asked: bool = False) -> di
         if (response.get("ok") or restarted or not webapp_settings(target).enabled
                 or _settled_status(target).get("state") != "off"):
             return response
+        if restart_pending:
+            print(RESTART_PENDING)
+            return None
         print("The gateway started before the Webapp was turned on. Restarting it to serve the Webapp...")
         if (why := _restart_once(target)) is not None:
             print(f"The restart failed ({why}).")

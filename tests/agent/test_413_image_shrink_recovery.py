@@ -466,7 +466,7 @@ class TestEndToEnd413ImageShrinkRecovery:
         replace api_messages with fresh clones of canonical conversation_messages; cached
         route-scoped image shrinks must still be re-applied before send."""
         import logging
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         from agent.compaction.media import record_shrunk_image_replacements
         from agent.turn_request_assembly import assemble_api_request
 
@@ -792,6 +792,8 @@ class Test413ByteProgressAndNoSessionWipe:
             _compress_context=lambda msgs, *_a, **_k: (msgs, "sys"),
             _try_strip_image_parts_from_tool_messages=lambda *a, **k: False,
             tools=None, _interrupt_requested=False, context_compressor=None,
+            _compression_skipped_due_to_lock=None, _compression_blocked_transient=None,
+            _last_compression_timed_out=None,
         )
         msgs = [
             {"role": "user", "content": "H" * 200_000},

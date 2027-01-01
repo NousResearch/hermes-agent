@@ -658,6 +658,8 @@ _SNAPSHOT_IGNORES = (
     "OnDeviceHeadSuggestModel", "segmentation_platform", "Sync Data", "Shared Dictionary",
     "History*",         # large; not needed for auth
     "Favicons*",
+    "Sessions", "Sessions_Encrypted",  # restore lists: the user's window/tab layout; never in a copy
+    "Current Session", "Current Tabs", "Last Session", "Last Tabs",  # older Chrome restore files
     "Singleton*",       # live-instance symlinks; never valid in a copy
     "RunningChromeVersion", "SingletonSocket", "*.tmp",
     "*-journal",         # SQLite rollback journals — sidecars of the auth DBs,

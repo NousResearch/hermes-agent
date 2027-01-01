@@ -781,15 +781,30 @@ describe('applyEverythingUpdate', () => {
     expect(applyClientMock).toHaveBeenCalledTimes(1)
   })
 
-  it('remote mode: skips the client apply when the client is already current', async () => {
+  it.each([
+    ['is already current', { behind: 0, updateAvailable: false }],
+    ['is offered a version that did not start', { behind: 1, updateAvailable: true, failedStart: true }]
+  ])('remote mode: skips the client apply when the client %s', async (_case, client) => {
     setRemote(true)
     $backendUpdateStatus.set(status({ behind: 3 }))
-    checkClientMock.mockResolvedValue(status({ behind: 0, updateAvailable: false }))
+    checkClientMock.mockResolvedValue(status(client))
 
     await applyEverythingUpdate()
 
     expect(updateHermesSpy).toHaveBeenCalledTimes(1)
     expect(applyClientMock).not.toHaveBeenCalled()
+
+    // The palette's Update row does not start it either, with one machine or several.
+    $backendUpdateStatus.set(status({ behind: 0, updateAvailable: false }))
+    $updateStatus.set(status(client))
+    requestActiveUpdate()
+    expect($updateEverything.get().running).toBe(false)
+    setRemote(false)
+    requestActiveUpdate()
+    expect(applyClientMock).not.toHaveBeenCalled()
+
+    startActiveUpdate('client')
+    await vi.waitFor(() => expect(applyClientMock).toHaveBeenCalledTimes(1))
   })
 
   it('fans out to other registered connections, excluding local and the active backend', async () => {

@@ -8,6 +8,7 @@ import re
 from typing import Any, Callable, Sequence
 
 from agent.skill_utils import parse_frontmatter
+from tools.toolsets import _HERMES_CORE_TOOLS
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,7 @@ def validate_bundled_skills(
     bundled_dir: str | Path,
     *,
     checks: Sequence[str] | None = None,
+    optional_dir: Path | None = None,
 ) -> list[SkillValidationIssue]:
     """Return deterministic integrity issues for bundled skill markdown.
 
@@ -65,13 +67,19 @@ def validate_bundled_skills(
     references, and Hermes tool calls mistakenly presented as shell commands.
     """
     root = Path(bundled_dir)
+    active_checks = _resolve_checks(checks)
+    if not root.is_dir():
+        raise ValueError(f"Bundled skills directory missing or not a directory: {root}")
     records = tuple(_discover_skills(root))
+    # Shipped optional skills are valid targets, never validation subjects.
+    names = {record.name for record in records}
+    if optional_dir is not None and optional_dir.is_dir():
+        names.update(record.name for record in _discover_skills(optional_dir))
     context = SkillValidationContext(
         root=root,
         records=records,
-        known_names=frozenset(record.name for record in records),
+        known_names=frozenset(names),
     )
-    active_checks = _resolve_checks(checks)
     issues: list[SkillValidationIssue] = []
 
     for record in records:
@@ -106,14 +114,12 @@ def _resolve_checks(checks: Sequence[str] | None) -> tuple[SkillValidationCheck,
 
 def _discover_skills(root: Path) -> list[_SkillRecord]:
     records: list[_SkillRecord] = []
-    if not root.exists():
-        return records
 
     for skill_md in sorted(root.rglob("SKILL.md")):
         parts = set(skill_md.parts)
         if ".git" in parts or ".github" in parts or ".hub" in parts:
             continue
-        text = skill_md.read_text(encoding="utf-8", errors="replace")
+        text = skill_md.read_text(encoding="utf-8-sig", errors="replace")
         frontmatter = parse_frontmatter(text)[0]
         name = str(frontmatter.get("name") or skill_md.parent.name).strip()
         records.append(
@@ -171,7 +177,7 @@ def _validate_related_skills(
                     path=record.skill_md,
                     line=_frontmatter_line(record.text, "related_skills"),
                     target=target,
-                    message=f"related_skills references unknown bundled skill '{target}'.",
+                    message=f"related_skills references unknown shipped skill '{target}'.",
                 )
             )
     return issues
@@ -218,7 +224,7 @@ def _validate_skill_tool_refs(
                     path=record.skill_md,
                     line=_line_for_match(record.text, match.start(1)),
                     target=target,
-                    message=f"skill_view references unknown bundled skill '{target}'.",
+                    message=f"skill_view references unknown shipped skill '{target}'.",
                 )
             )
 
@@ -233,7 +239,7 @@ def _validate_skill_tool_refs(
                     path=record.skill_md,
                     line=_line_for_match(record.text, match.start(1)),
                     target=target,
-                    message=f"skill_manage references unknown bundled skill '{target}'.",
+                    message=f"skill_manage references unknown shipped skill '{target}'.",
                 )
             )
     return issues
@@ -243,7 +249,6 @@ def _validate_bash_fences(
     record: _SkillRecord, context: SkillValidationContext
 ) -> list[SkillValidationIssue]:
     issues: list[SkillValidationIssue] = []
-    from tools.toolsets import _HERMES_CORE_TOOLS
 
     for fence in _BASH_FENCE_RE.finditer(record.text):
         body = fence.group(1)

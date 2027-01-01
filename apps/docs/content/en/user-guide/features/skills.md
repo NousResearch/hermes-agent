@@ -1138,7 +1138,10 @@ Without `--restore` the command only repairs metadata. With `--restore` it repla
 
 Run `hermes skills validate --bundled` to check local file references, related skills,
 skill tool calls and shell examples. The report leaves files unchanged and runs offline.
-Use `--json` for machine-readable output or repeat `--check` to select checks.
+References can point to bundled or optional skills. Only bundled skills are checked.
+Repeat `--check` to select checks. With `--json`, a completed scan returns a list of
+findings (empty for a clean scan) and exits successfully. Invalid options such as an
+unknown check or an unavailable bundled directory return an error object and exit 1.
 
 ```bash
 hermes skills validate --bundled --json

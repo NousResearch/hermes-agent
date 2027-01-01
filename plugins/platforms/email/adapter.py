@@ -19,6 +19,7 @@ from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email.parser import BytesHeaderParser
 from email.utils import formatdate, getaddresses, parseaddr
+from html import unescape as _html_unescape
 from email import encoders
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -287,6 +288,82 @@ def _forwarded_text(part: email_lib.message.Message) -> str:
     return "\n".join(f"> {line}" for line in "\n".join(["Forwarded message", *heads, "", text]).splitlines())
 
 
+# A whole HTML page and nothing else, so code pasted into a message with a question around it is not one.
+_HTML_PAGE_RE = re.compile(r"\ufeff?\s*(?:<\?xml[^>]*>\s*)?<(?:!doctype\s+html|html)[\s>]", re.IGNORECASE)
+_URL_RE = re.compile(r"(?:https?://|www\.|mailto:)[!-~]+", re.IGNORECASE)
+_LINK_RE = re.compile(r"<a\s[^<>]*>([^<]*+(?:<(?!/?a[\s>])[^<]*+)*+)</a", re.IGNORECASE)
+# The link a newsletter shows to its web version ("View in browser"), compared with letters only. The bare word is not one.
+_BROWSER = ("(?:browser|navegador|navigateur|przeglądar|webbläsar|nettleser|selaime|tarayıcı|браузер|浏览器|瀏覽器|ブラウザ|브라우저"
+            "|online|enligne|enlínea)")
+_WEB_VERSION_RE = re.compile(f".{_BROWSER}|{_BROWSER}.|webversion|versionweb|versiónweb")
+_MAX_STUB_LETTERS, _MAX_STUB_LINKS, _MIN_RICH_LETTERS = 300, 10, 80
+# Earlier mail in an HTML body: the containers mail apps put it in (``border-top:solid`` is Outlook's, in every language),
+# then "-----Original Message-----" and "From: ... Sent: ..." in its text.
+_QUOTE_TAG_RE = re.compile(r"<[^<>]*(?:quote|moz-cite|rplyfwd|appendonsend|reference-message|border-top:\s*solid)", re.IGNORECASE)
+_QUOTE_TEXT_RE = re.compile(r"-{5}[^\n-]+-{5}|\bwrote\s?:|\bfrom:(?:(?!from:).){0,300}?\b(?:sent|subject):", re.IGNORECASE | re.DOTALL)
+
+
+def _decoded_text(part: email_lib.message.Message) -> str:
+    payload = part.get_payload(decode=True)
+    return _safe_decode(payload, part.get_content_charset()) if isinstance(payload, bytes) else ""
+
+
+def _quotes_mail(markup: str, text: str) -> bool:
+    """Whether an HTML body (*text* is what it shows) may hold another person's words, which lose their quote marks with
+    the tags. Any line like "<date>, <name> <address> wrote:" counts, whatever its language."""
+    return bool(_QUOTE_TAG_RE.search(markup) or _QUOTE_TEXT_RE.search(text)) or any(
+        line.rstrip().endswith((":", "：")) and re.search(r"@|\d:\d\d", line) for line in text.splitlines())
+
+
+def _readable_text(part: email_lib.message.Message) -> str:
+    """The text of a leaf part, without markup when it is HTML or an HTML page mislabelled as plain text
+    (``format=flowed`` marks text a person typed)."""
+    text = _decoded_text(part)
+    if part.get_content_type() == "text/html":
+        return _strip_html(text)
+    if _HTML_PAGE_RE.match(text) and text[-200:].rstrip().lower().endswith("</html>") and part.get_param("format") is None:
+        return text if _quotes_mail(text, shown := _strip_html(text)) else shown
+    return text
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[\W\d_]+", "", _html_unescape(text)).casefold()
+
+
+def _is_stub(plain: str, rich: str, markup: str) -> bool:
+    """Whether *plain* only points at the HTML version ("view this email in your browser: <link>").
+
+    What a person types is also in the HTML their mail app builds, however much signature that adds, so *plain* is a
+    stub only when none of its lines are there, or when all of it is the HTML's own link to its web version. Never when
+    the HTML quotes earlier mail."""
+    urls = _URL_RE.findall(plain)
+    # Split at links, whose address the HTML may or may not show. ``[cid:logo.png]`` / ``[Acme logo]`` stand for
+    # images, which the HTML text does not have.
+    lines = list(filter(None, map(_letters, re.sub(r"\[[^\[\]]*\]", "", _URL_RE.sub("\n", plain)).splitlines())))
+    said, shown = "".join(lines), _letters(rich)
+    if (not said or len(said) > _MAX_STUB_LETTERS or len(urls) > _MAX_STUB_LINKS
+            or len(shown) < max(_MIN_RICH_LETTERS, 2 * len(said))):
+        return False
+    visible = "".join(rich.split()).lower()
+    if any(re.sub(r"^(?:https?://)?(?:www\.)?|[/.,;:)>\]]+$", "", url.lower()) in visible for url in urls):
+        return False  # a link the reader sees is one the sender typed
+    if not any(line in shown for line in lines):
+        return bool(urls) or "html" in said
+    return bool(urls and _WEB_VERSION_RE.search(said)) and said in map(_letters, map(_strip_html, _LINK_RE.findall(markup)))
+
+
+def _plain_or_rich(part: email_lib.message.Message, text: str, others: list[email_lib.message.Message]) -> str:
+    """The plain version of an ``alternative``, plus the HTML version's text when the plain one is a stub."""
+    plain = _decoded_text(part)
+    if text == plain and (len(plain) > 8000 or not (_URL_RE.search(plain) or "html" in plain.lower())):
+        return text
+    rich = next(filter(str.strip, map(_body_text, others)), "")
+    if text != plain:  # an HTML page as the plain version, unless the reader sees its tags too: pasted code
+        return plain if "</html" in rich.lower() else text
+    markup = "".join(_decoded_text(leaf) for other in others for leaf in other.walk() if leaf.get_content_type() == "text/html")
+    return f"{text.strip()}\n\n{rich}" if not _quotes_mail(markup, rich) and _is_stub(plain, rich, markup) else text
+
+
 def _body_text(part: email_lib.message.Message) -> str:
     """What the sender wrote in *part*: one version of an ``alternative``, the root of a ``related``, every
     text of a ``mixed`` (Apple Mail splits the text around an inline photo)."""
@@ -295,15 +372,15 @@ def _body_text(part: email_lib.message.Message) -> str:
     if _is_attached_file(part):
         return ""
     if not part.is_multipart():
-        payload = part.get_payload(decode=True) if part.get_content_type() in {"text/plain", "text/html"} else None
-        text = _safe_decode(payload, part.get_content_charset()) if isinstance(payload, bytes) else ""
-        return _strip_html(text) if part.get_content_type() == "text/html" else text
+        return _readable_text(part) if part.get_content_type() in {"text/plain", "text/html"} else ""
     children = [child for child in part.get_payload() if isinstance(child, email_lib.message.Message)]
     if part.get_content_subtype() in {"alternative", "related"}:
         if part.get_content_subtype() == "alternative":
             children.sort(key=lambda child: child.get_content_type() != "text/plain")
         for child in children:
             if (text := _body_text(child)).strip():
+                if part.get_content_subtype() == "alternative" and child.get_content_type() == "text/plain":
+                    return _plain_or_rich(child, text, [other for other in children if other.get_content_type() != "text/plain"])
                 return text
         return ""
     texts: dict[str, str] = {}  # keyed by its words: some senders put the plain and HTML versions side by side
@@ -315,14 +392,20 @@ def _body_text(part: email_lib.message.Message) -> str:
 
 def _extract_text_body(msg: email_lib.message.Message) -> str:
     """Extract the plain-text body from a potentially multipart email."""
-    if msg.is_multipart():
-        return _body_text(msg)
-    text = _safe_decode(payload, msg.get_content_charset()) if (payload := msg.get_payload(decode=True)) else ""
-    return _strip_html(text) if msg.get_content_type() == "text/html" else text
+    return _body_text(msg) if msg.is_multipart() else _readable_text(msg)
+
+
+# What a mail client never shows: comments, and style/script/title with their content. An unclosed one runs to the end, as
+# in a browser, which also keeps the scan linear.
+_HTML_UNSEEN_RE = re.compile(r"<!--(?:-?>|.*?(?:--!?>|\Z))"
+                             r"|<(style|script|title)(?=[\s/>])[^>]*(?:(?<=/)>|>.*?(?:</\1\s*>|\Z)|\Z)", re.IGNORECASE | re.DOTALL)
 
 
 def _strip_html(html: str) -> str:
     """Naive HTML tag stripper for fallback text extraction."""
+    html = _HTML_UNSEEN_RE.sub("", html)
+    # A "<" after the last ">" opens no tag; left in, each one would be searched to the end of the text.
+    html = html[:(end := html.rfind(">") + 1)] + html[end:].replace("<", "&lt;")
     for pattern, repl in _HTML_SUBS:
         html = pattern.sub(repl, html)
     return html.strip()

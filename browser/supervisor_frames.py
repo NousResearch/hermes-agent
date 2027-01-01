@@ -53,7 +53,7 @@ class FrameTrackingMixin:
     _frames: dict[str, FrameInfo]
     _documents: dict[str, int]
     _page_sessions: dict[str, str]
-    _probing_targets: set[str]
+    _probing_targets: dict[str, int]
     _state_lock: Any
 
     async def _enable_page_domains(self, session_id: Optional[str], *, timeout: float) -> None:
@@ -93,6 +93,7 @@ class FrameTrackingMixin:
         frame_id = frame.get("id")
         if not frame_id:
             return
+        page = self._page_for_session(session_id)  # before the lock: _page_for_session takes it
         with self._state_lock:
             old = self._frames.get(frame_id) or FrameInfo(frame_id, "", "", None, False, session_id)
             self._frames[frame_id] = FrameInfo(
@@ -100,7 +101,7 @@ class FrameTrackingMixin:
                 origin=str(frame.get("securityOrigin") or frame.get("origin") or ""),
                 parent_frame_id=frame.get("parentId") or old.parent_frame_id, is_oopif=old.is_oopif,
                 cdp_session_id=old.cdp_session_id, name=str(frame.get("name") or old.name),
-                page_target_id=old.page_target_id,
+                page_target_id=page or old.page_target_id,
             )
             if session_id and not frame.get("parentId"):
                 # A new top-level document on this session: a check made on the previous one no

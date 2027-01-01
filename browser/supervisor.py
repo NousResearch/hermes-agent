@@ -169,7 +169,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._page_sessions: dict[str, str] = {}
         # Targets an owner probe is temporarily attached to: their attach/detach events must not
         # rewrite the frames we already track (``attach_frame``'s nested-OOPIF walk).
-        self._probing_targets: set[str] = set()
+        self._probing_targets: dict[str, int] = {}  # ref-counted: concurrent probes share one target
         # Per page session: how many top-level documents it has committed (``Page.frameNavigated``).
         # ``evaluate_runtime`` reports the count its script was sent under; ``insert_text`` refuses
         # once it moved, so a keystroke checked on one document never lands in the next one.
@@ -434,8 +434,15 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         async def _attach(target_id: str) -> str:
             attach = await self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True}, timeout=timeout)
             sid = attach["result"]["sessionId"]
-            await self._enable_page_domains(sid, timeout=timeout)
-            await self._install_dialog_bridge(sid)
+            # Record the page BEFORE enabling domains: setAutoAttach then reports the tab's
+            # pre-existing OOPIFs on this session, and their events must find their page.
+            self._page_sessions[sid] = target_id
+            try:
+                await self._enable_page_domains(sid, timeout=timeout)
+                await self._install_dialog_bridge(sid)
+            except BaseException:
+                self._page_sessions.pop(sid, None)
+                raise
             return sid
 
         async def _focus() -> dict[str, Any]:
@@ -464,11 +471,11 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     probed = await self._cdp("Runtime.evaluate", {"expression": probe, "returnByValue": True},
                                              session_id=sid, timeout=timeout)
                     if not probed.get("result", {}).get("result", {}).get("value"):
+                        self._page_sessions.pop(sid, None)
                         await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=timeout)
                         continue
                 with self._state_lock:
                     self._page_session_id = sid
-                    self._page_sessions[sid] = target_id
                 return {"ok": True, "url": url, "session_id": sid}
             return _fail(f"no open page on {', '.join(o for o in wanted if o) or 'any site'}" + (" with the expected form" if accept and candidates else ""))
 
@@ -487,6 +494,17 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         with self._state_lock:
             for fid, info in self._frames.items():
                 self._frames[fid] = replace(info, cdp_session_id=None)
+
+    def _hold_probe(self, target_id: str) -> None:
+        """Ref-count a probe attach: concurrent probes on one target must never clear each other's
+        guard early (``_on_target_attached`` skips targets held here)."""
+        self._probing_targets[target_id] = self._probing_targets.get(target_id, 0) + 1
+
+    def _release_probe(self, target_id: str) -> None:
+        if (count := self._probing_targets.get(target_id, 0) - 1) > 0:
+            self._probing_targets[target_id] = count
+        else:
+            self._probing_targets.pop(target_id, None)
 
     def attach_frame(self, frame_id: str, *, timeout: float = 10.0) -> Optional[dict[str, Any]]:
         """Discover and attach the target holding ``frame_id`` when it is not one the supervisor tracks:
@@ -528,7 +546,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     return tracked.parent_frame_id
                 probe = None
                 try:
-                    self._probing_targets.add(target_id)
+                    self._hold_probe(target_id)
                     attach = await self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True},
                                              timeout=timeout)
                     probe = attach["result"]["sessionId"]
@@ -541,7 +559,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                             await self._cdp("Target.detachFromTarget", {"sessionId": probe}, timeout=timeout)
                         except Exception:  # health: allow BLE001 -- releasing a probe is best effort
                             logger.debug("CDP supervisor %s: probe detach failed", self.task_id)
-                    self._probing_targets.discard(target_id)
+                    self._release_probe(target_id)
 
             async def _probe_page_for(parent_frame_id: str) -> Optional[str]:
                 """The page target holding a non-OOPIF frame id (probe only: every attach is released)."""
@@ -584,15 +602,19 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
 
             if (iframe := next((t for t in targets if t.get("targetId") == frame_id and t.get("type") == "iframe"),
                                None)) is not None:
-                # Chrome emits Target.attachedToTarget for this target BEFORE the call's reply, and that
-                # handler rewrites the entry (origin "", title as name): read what we knew first.
                 with self._state_lock:
                     old = self._frames.get(frame_id)
-                attach = await self._cdp("Target.attachToTarget", {"targetId": frame_id, "flatten": True},
-                                         timeout=timeout)
+                # Chrome emits Target.attachedToTarget for this target BEFORE the call's reply: hold
+                # the probe guard so that event cannot record a stub frame while _owner_of yields.
+                self._hold_probe(frame_id)
+                try:
+                    attach = await self._cdp("Target.attachToTarget", {"targetId": frame_id, "flatten": True},
+                                             timeout=timeout)
+                finally:
+                    self._release_probe(frame_id)
                 sid = attach["result"]["sessionId"]
                 with self._state_lock:
-                    fresh = self._frames.get(frame_id)  # the attach event's version, when it arrived
+                    fresh = self._frames.get(frame_id)  # an already-tracked version, when one exists
                 # The iframe may have navigated while detached: prefer the target's current URL.
                 frame_url = str(iframe.get("url") or "") or getattr(fresh, "url", "") or getattr(old, "url", "")
                 known_origin = getattr(old, "origin", "")
@@ -605,7 +627,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     or getattr(fresh, "origin", ""),
                     parent_frame_id=getattr(old, "parent_frame_id", None) or getattr(fresh, "parent_frame_id", None),
                     is_oopif=True, cdp_session_id=sid,
-                    name=getattr(old, "name", "") or getattr(fresh, "name", ""),
+                    name=getattr(old, "name", "") or str(iframe.get("title") or ""),
                     page_target_id=await _owner_of(sid) or getattr(old, "page_target_id", None),
                 )
                 self._set_frame(frame)

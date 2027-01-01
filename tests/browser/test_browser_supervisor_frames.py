@@ -54,6 +54,7 @@ def _supervisor(loop, calls, trees=_TREES, tabs=_TWO_TABS):
                     "targetId": target["targetId"], "type": "iframe", "url": target["url"], "title": "Title"}})
             return {"result": {"sessionId": sid}}
         if method == "Page.getFrameTree":
+            await asyncio.sleep(0)  # a real socket reply yields: prove the ordering holds across it
             return {"result": {"frameTree": trees[session_id]}}
         return {"result": {}}
 
@@ -242,3 +243,33 @@ def test_child_oopif_under_a_second_tab_oopif_inherits_that_page(loop):
     with supervisor._state_lock:
         child = supervisor._frames["nested-2"]
     assert child.page_target_id == "tab-2"  # the tab it was attached under, never the initial tab-1
+    # A page's main frame never arrives as Page.frameAttached: it first shows up as frameNavigated,
+    # which must attribute it to the tab the session was established for.
+    supervisor._on_frame_navigated({"frame": {"id": "tab-1-top", "url": "https://first.test/"}}, "S-tab-1")
+    with supervisor._state_lock:
+        top = supervisor._frames["tab-1-top"]
+    assert top.page_target_id == "tab-1"
+
+
+def test_focus_page_attributes_a_preexisting_oopif_to_the_focused_tab(loop):
+    """focus_page enables auto-attach on the tab it attached, so the OOPIFs Chrome reports during that
+    call must already resolve their page through the session it registered."""
+    tabs = [{"targetId": "tab-1", "type": "page", "url": "https://first.test/"},
+            {"targetId": "oopif-1", "type": "iframe", "url": "https://frame.test/"}]
+    supervisor = _supervisor(loop, [], tabs=tabs)
+    original = supervisor._cdp
+
+    async def cdp(method, params=None, *, session_id=None, timeout=None):
+        reply = await original(method, params, session_id=session_id, timeout=timeout)
+        if method == "Target.setAutoAttach" and session_id == "S-tab-1":
+            # Chrome reports the tab's pre-existing OOPIF on the session it auto-attached under.
+            await supervisor._on_target_attached({"sessionId": "S-oopif-1", "targetInfo": {
+                "targetId": "oopif-1", "type": "iframe", "url": "https://frame.test/"}}, "S-tab-1")
+        return reply
+
+    supervisor._cdp = cdp
+
+    assert supervisor.focus_page("https://first.test")["ok"] is True
+    with supervisor._state_lock:
+        oopif = supervisor._frames["oopif-1"]
+    assert oopif.page_target_id == "tab-1"

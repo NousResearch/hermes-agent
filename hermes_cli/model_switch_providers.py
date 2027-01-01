@@ -1191,6 +1191,16 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
                 if _src in ("built-in", "canonical"):
                     b.results.pop(_idx)
                     b.seen_slugs.discard(slug_lower)
+                else:
+                    # Unknown source: fail closed instead of emitting a second
+                    # row with the same slug.
+                    continue
+            else:
+                # Seen only as an alias (e.g. an overlay's models.dev pid, or an
+                # offer_reauth alias) or already claimed by a user row: the
+                # owning row stands under a different slug and must not be
+                # duplicated by a fall-through add_endpoint_row.
+                continue
         display_name = coerce_provider_id(ep_cfg.get("name")) or ep_name
         api_url = _entry_base_url(ep_cfg, ("base_url", "api", "url"))
         inline_api_key, key_env, cred_identity = _entry_credentials(ep_cfg, "key_env", "api_key_env")

@@ -665,3 +665,69 @@ def test_cli_picker_provider_select_reads_the_disk_cached_catalog(monkeypatch):
     assert seen == ["azure-foundry"]
     assert self_._model_picker_state["stage"] == "model"
     assert self_._model_picker_state["model_list"] == ["gpt-5.4"]
+
+
+# =============================================================================
+# _lap_user_provider_rows: seen-slug handling (overlay alias / unknown source)
+# =============================================================================
+
+def _picker_build_with_row(row, seen):
+    """Seed a _PickerBuild as sections 1/2 would leave it, with discovery stubbed out."""
+    from hermes_cli import model_switch_providers as picker
+
+    b = picker._PickerBuild("", "", "", None, False, False, False, False, False, set(), {})
+    b.results.append(row)
+    b.seen_slugs.update(seen)
+    b.discover_endpoint = lambda *args, **kwargs: (None, False, False)
+    return b, picker
+
+
+def _user_entry():
+    return {"base_url": "https://example.invalid/v1", "models": ["user/model-1"]}
+
+
+def test_user_provider_replaces_canonical_row():
+    """A user ``providers:`` entry wins over a same-slug canonical skeleton row."""
+    row = {"slug": "openrouter", "name": "OpenRouter", "is_current": False,
+           "is_user_defined": False, "models": [], "total_models": 0, "source": "canonical"}
+    b, picker = _picker_build_with_row(row, {"openrouter"})
+    picker._lap_user_provider_rows(b, {"openrouter": _user_entry()})
+
+    assert len(b.results) == 1
+    assert b.results[0]["is_user_defined"] is True
+    assert b.results[0]["source"] == "user-config"
+    assert b.results[0]["models"] == ["user/model-1"]
+
+
+def test_user_provider_keeps_hermes_overlay_row_exact_slug():
+    """A same-slug user entry must not replace a Hermes overlay row (#27989 merge)."""
+    row = {"slug": "azure-foundry", "name": "Azure Foundry", "is_current": False,
+           "is_user_defined": False, "models": ["gpt-5.5"], "total_models": 1, "source": "hermes"}
+    b, picker = _picker_build_with_row(row, {"azure-foundry"})
+    picker._lap_user_provider_rows(b, {"azure-foundry": _user_entry()})
+
+    assert b.results == [row]
+
+
+def test_user_provider_keeps_hermes_overlay_row_via_pid_alias():
+    """A user entry keyed by the overlay's models.dev pid (not its hermes slug) is
+    already merged into the overlay row; section 3 must not add a duplicate.
+
+    Mirrors _lap_overlay_rows: row under hermes_slug, pid.lower() in seen_slugs.
+    """
+    row = {"slug": "ai-gateway", "name": "Vercel AI Gateway", "is_current": False,
+           "is_user_defined": False, "models": ["merged/model"], "total_models": 1, "source": "hermes"}
+    b, picker = _picker_build_with_row(row, {"ai-gateway", "vercel"})
+    picker._lap_user_provider_rows(b, {"vercel": _user_entry()})
+
+    assert b.results == [row]
+
+
+def test_user_provider_skips_row_with_unknown_source():
+    """A seen exact-slug row with an unrecognised source fails closed (no duplicate)."""
+    row = {"slug": "mystery", "name": "Mystery", "is_current": False,
+           "is_user_defined": False, "models": ["m/1"], "total_models": 1, "source": "plugin"}
+    b, picker = _picker_build_with_row(row, {"mystery"})
+    picker._lap_user_provider_rows(b, {"mystery": _user_entry()})
+
+    assert b.results == [row]

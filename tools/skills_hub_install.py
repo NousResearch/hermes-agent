@@ -361,12 +361,13 @@ def has_local_edits(installed: dict) -> bool:
             d in _TOOL_WRITTEN_DIRS and (d not in _VENV_DIRS or (skill_path.joinpath(*dirs[:i + 1]) / "pyvenv.cfg").is_file())
             for i, d in enumerate(dirs))
 
-    try:
-        # The plain hash first: an entry recorded after the skill had run includes its caches.
-        return (bool(recorded_hash) and skill_path.is_dir()
-                and recorded_hash not in (content_hash(skill_path), content_hash(skill_path, tool_written)))
-    except OSError:
+    if not recorded_hash or not skill_path.is_dir():
         return False
+    try:
+        # An entry recorded after the skill had run includes its caches, so the plain hash counts too.
+        return recorded_hash not in (content_hash(skill_path, tool_written), content_hash(skill_path))
+    except OSError:
+        return True  # unreadable: never replace what could not be checked
 
 
 def has_installed_deps(installed: dict) -> bool:

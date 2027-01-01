@@ -30,6 +30,7 @@ from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
     settle_child_cost,
 )
+from agent.subagents.sessions import SUBAGENT_ID_KEY
 from tools.terminal_tool import set_approval_callback
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -70,15 +71,16 @@ def _reserve_child_transcript(child: Any) -> None:
         # children retain their existing no-transcript behavior.
         return
     try:
-        # Only the lineage marker: every marker-keyed reader (pickers, resume tip
-        # walk, FTS, cascade delete) must see a subagent, not a continuation, from
-        # the moment its id is published. The first turn merges the rest of the
-        # constructor config in (``AIAgent._ensure_db_session``); the prompt stays unset.
+        # Only the identity markers: every marker-keyed reader (pickers, resume tip
+        # walk, FTS, cascade delete) must see a subagent, not a continuation, and
+        # ``stored_child_session`` must find it, from the moment its id is published.
+        # The first turn merges the rest of the constructor config in
+        # (``AIAgent._ensure_db_session``); the prompt stays unset.
         parent_sid = child._parent_session_id
         from persistence.conversation.sessions import NewSession
         child.persistence.sessions.create(NewSession(
             session_id=child.session_id, source="subagent", parent_session_id=parent_sid,
-            model_config={"_delegate_from": parent_sid} if parent_sid else None))
+            model_config={"_delegate_from": parent_sid, SUBAGENT_ID_KEY: child._subagent_id} if parent_sid else None))
         child._session_db_reserved = True
     except BaseException:
         # Ownership has transferred, but the child is not attached or published yet.

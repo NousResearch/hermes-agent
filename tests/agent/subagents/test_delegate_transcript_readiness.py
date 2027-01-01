@@ -8,11 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from gateway.session_contract import SessionRef
 from persistence.conversation.messages import NewMessage
 from tests.fixtures.storage_read import session_row
 from tests.gateway.test_stored_history_mount import _connect
 from agent.prompt_refresh import stamp_prompt_epoch
 from agent.turn_facade_lease import admit_durable_turn_lease
+from agent.subagents.sessions import stored_child_session
 from agent.subagents.spawn import _build_child_agent
 
 
@@ -67,7 +69,17 @@ def offline_children(monkeypatch):
 async def test_published_children_open_before_any_child_starts(
     tmp_path, monkeypatch, offline_children, child_count
 ):
-    connection, parent_ref = await _connect(tmp_path, monkeypatch, "sub-1")
+    connection, _ = await _connect(tmp_path, monkeypatch, "sub-1")
+    # A live parent: session.transcript refuses a read-only history mount's subagents.
+    created = await connection.dispatch(
+        {
+            "id": 8,
+            "method": "session.create",
+            "params": {"request_id": "parent", "source": "gui", "cwd": str(tmp_path), "toolsets": []},
+        }
+    )
+    assert "result" in created, created
+    parent_ref = SessionRef(connection.authority.profile_id, created["result"]["session_id"])
     published = []
 
     def on_progress(event, *args, **payload):
@@ -75,7 +87,9 @@ async def test_published_children_open_before_any_child_starts(
             sid = payload["child_session_id"]
             assert payload["status"] == "queued"  # announced, not running until subagent.start
             # Check at publication, not just after the constructor returns.
-            published.append((sid, session_row(connection.authority.persistence, sid)))
+            db = connection.authority.persistence
+            found = stored_child_session(db, payload["subagent_id"], [parent_ref.session_id])
+            published.append((sid, session_row(db, sid), payload["subagent_id"], found))
 
     parent = _parent(connection.authority.persistence, parent_ref.session_id, on_progress)
     children = []
@@ -96,13 +110,28 @@ async def test_published_children_open_before_any_child_starts(
                 )
             )
         assert len(published) == child_count
-        for child, (sid, row) in zip(children, published, strict=True):
+        for child, (sid, row, subagent_id, found) in zip(children, published, strict=True):
             assert row is not None
+            assert found == sid  # the announced id alone finds the row
             assert row["source"] == "subagent"
             assert row["parent_session_id"] == parent_ref.session_id
-            # Only the lineage marker: the rest of the constructor config lands on the first turn.
-            assert json.loads(row["model_config"]) == {"_delegate_from": parent_ref.session_id}
+            # Only the identity markers: the rest of the constructor config lands on the first turn.
+            assert json.loads(row["model_config"]) == {
+                "_delegate_from": parent_ref.session_id,
+                "_subagent_id": subagent_id,
+            }
             assert not child._session_db_created
+            transcript = await connection.dispatch(
+                {
+                    "id": 9,
+                    "method": "session.transcript",
+                    "params": {"session_id": parent_ref.session_id, "subagent_id": subagent_id},
+                }
+            )
+            assert "result" in transcript, transcript
+            assert transcript["result"]["available"] is True, transcript
+            assert transcript["result"]["child_session_id"] == sid
+            assert transcript["result"]["rows"] == []
             reply = await connection.dispatch(
                 {
                     "id": 10,
@@ -141,6 +170,7 @@ async def test_published_children_open_before_any_child_starts(
                 ready = session_row(connection.authority.persistence, sid)
                 config = json.loads(ready["model_config"])
                 assert config["_delegate_from"] == parent_ref.session_id
+                assert config["_subagent_id"] == child._subagent_id == subagent_id
                 assert config["synthetic_startup_setting"] == "ready"
                 assert config["max_iterations"] == 2
                 assert config["prompt_refresh_epoch"] == 17

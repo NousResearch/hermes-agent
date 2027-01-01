@@ -813,6 +813,23 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
   const [pending, setPending] = useState<null | string>(null)
   const [banner, setBanner] = useState<null | { key: string; next: boolean }>(null)
   const enabled = (key: string) => get(key) !== false
+  const switches = useRef(new Map<string, HTMLButtonElement | null>())
+  const keyboardFlip = useRef<null | string>(null)
+
+  // A flipped row remounts in the other group, which drops keyboard focus. Give it back once the
+  // switch is enabled again, unless the user has moved on to another control.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot latch, not an atom mirror
+  useEffect(() => {
+    if (pending || !keyboardFlip.current) {
+      return
+    }
+
+    if (document.activeElement === document.body) {
+      switches.current.get(keyboardFlip.current)?.focus()
+    }
+
+    keyboardFlip.current = null
+  }, [pending])
 
   const items = [
     {
@@ -853,24 +870,39 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
           retryLabel={copy.retry}
         />
       )}
-      <PageSection heading="h3" title={copy.on}>
-        <PageCard className="agent-overview-card">
-          {items.map(item => (
-            <div className="agent-collection-row" key={item.id}>
-              <span className="agent-collection-row-text">
-                <span className="agent-collection-row-title">{item.name}</span>
-                {item.description && <span className="agent-collection-row-description">{item.description}</span>}
-              </span>
-              <Switch
-                aria-label={`${item.name}: ${enabled(item.id) ? copy.on : copy.off}`}
-                checked={enabled(item.id)}
-                disabled={pending === item.id || !config.data}
-                onCheckedChange={checked => void flip(item.id, checked)}
-              />
-            </div>
-          ))}
-        </PageCard>
-      </PageSection>
+      {[true, false].map(state => {
+        const rows = items.filter(item => enabled(item.id) === state)
+
+        return (
+          rows.length > 0 && (
+            <PageSection heading="h3" key={String(state)} title={state ? copy.on : copy.off}>
+              <PageCard className="agent-overview-card">
+                {rows.map(item => (
+                  <div className="agent-collection-row" key={item.id}>
+                    <span className="agent-collection-row-text">
+                      <span className="agent-collection-row-title">{item.name}</span>
+                      {item.description && <span className="agent-collection-row-description">{item.description}</span>}
+                    </span>
+                    <Switch
+                      aria-label={`${item.name}: ${state ? copy.on : copy.off}`}
+                      checked={state}
+                      disabled={pending === item.id || !config.data}
+                      onCheckedChange={checked => void flip(item.id, checked)}
+                      onClick={event => {
+                        // Enter and Space arrive as a click with detail 0.
+                        keyboardFlip.current = event.detail === 0 ? item.id : null
+                      }}
+                      ref={element => {
+                        switches.current.set(item.id, element)
+                      }}
+                    />
+                  </div>
+                ))}
+              </PageCard>
+            </PageSection>
+          )
+        )
+      })}
       <button className="agent-sheet-more" onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))} type="button">
         {copy.moreSettings}
         <Codicon aria-hidden name="chevron-right" />

@@ -38,12 +38,13 @@ const { envApi, request, toolsetsState } = vi.hoisted(() => ({
   toolsetsState: { configured: false, visible: false }
 }))
 
+const configValues = new Map<string, unknown>()
 const saveFields = vi.fn(async (_writes: { key: string; value: unknown }[]) => ({}))
 
 vi.mock('./use-config-field-save', () => ({
   useConfigFieldSave: () => ({
     config: { data: {} },
-    get: () => true,
+    get: (key: string) => configValues.get(key) ?? true,
     saveFields
   })
 }))
@@ -305,6 +306,78 @@ describe('collection page states', () => {
 
     await waitFor(() => expect(saveFields).toHaveBeenCalledTimes(2))
     expect(saveFields.mock.calls[1]?.[0]).toEqual([{ key: 'memory.memory_enabled', value: false }])
+  })
+
+  it.each([
+    { memory: true, user: true, on: ['Memory', 'USER.md'], off: [] },
+    { memory: false, user: true, on: ['USER.md'], off: ['Memory'] },
+    { memory: false, user: false, on: [], off: ['Memory', 'USER.md'] }
+  ])('groups the memory rows by state (memory $memory, USER.md $user)', ({ memory, user, on, off }) => {
+    configValues.set('memory.memory_enabled', memory)
+    configValues.set('memory.user_profile_enabled', user)
+
+    try {
+      render(
+        <MemoryRouter>
+          <MemoryCollection owner={owner} />
+        </MemoryRouter>
+      )
+
+      const rowsUnder = (title: string) => {
+        const section = screen.queryByRole('heading', { name: title })?.closest('section')
+
+        return section
+          ? within(section)
+              .getAllByRole('switch')
+              .map(control => control.getAttribute('aria-label'))
+          : []
+      }
+
+      expect(rowsUnder('On')).toEqual(on.map(name => `${name}: On`))
+      expect(rowsUnder('Off')).toEqual(off.map(name => `${name}: Off`))
+    } finally {
+      configValues.clear()
+    }
+  })
+
+  it.each([
+    { how: 'keyboard', detail: 0, moveOn: false, focused: 'Memory: Off' },
+    { how: 'keyboard, then moving on', detail: 0, moveOn: true, focused: 'USER.md: On' },
+    { how: 'mouse', detail: 1, moveOn: false, focused: null }
+  ])('returns focus to a memory switch that changes group only after a keyboard flip ($how)', async ({ detail, moveOn, focused }) => {
+    let finishSave: () => void = () => undefined
+    saveFields.mockImplementationOnce(async writes => {
+      writes.forEach(write => configValues.set(write.key, write.value))
+      await new Promise<void>(resolve => (finishSave = resolve))
+
+      return {}
+    })
+
+    try {
+      render(
+        <MemoryRouter>
+          <MemoryCollection owner={owner} />
+        </MemoryRouter>
+      )
+
+      const memory = screen.getByRole('switch', { name: 'Memory: On' })
+      memory.focus()
+      // Enter and Space reach a button as a click with detail 0.
+      fireEvent.click(memory, { detail })
+
+      const moved = await screen.findByRole<HTMLButtonElement>('switch', { name: 'Memory: Off' })
+      expect(moved.disabled).toBe(true)
+
+      if (moveOn) {
+        screen.getByRole('switch', { name: 'USER.md: On' }).focus()
+      }
+
+      finishSave()
+      await waitFor(() => expect(moved.disabled).toBe(false))
+      expect(window.document.activeElement?.getAttribute('aria-label') ?? null).toBe(focused)
+    } finally {
+      configValues.clear()
+    }
   })
 })
 

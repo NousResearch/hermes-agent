@@ -406,7 +406,7 @@ class GatewayGoalsMixin:
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,
         run_generation: int | None = None, turn_received_at: float | None = None, stop_epoch: int | None = None,
-        user_message: str | tuple[tuple[int, str], ...] = "", no_reply: bool = False,
+        user_message: str | tuple[tuple[int, str], ...] = "", no_reply: bool = False, failure: str = "",
     ) -> None:
         """Run the goal judge after a gateway turn (AFTER delivery) and, if still active, enqueue a
         continuation through the adapter FIFO so a simultaneous real user message takes priority.
@@ -423,7 +423,7 @@ class GatewayGoalsMixin:
             return
         if turn_received_at is not None and turn_received_at < mgr.state.created_at:
             return
-        if no_reply and mgr.is_active():
+        if (no_reply or failure) and mgr.is_active():
             final_response = ""  # what it says is our own notice: the manager pauses the goal instead of judging
         elif not final_response.strip():
             return
@@ -443,7 +443,7 @@ class GatewayGoalsMixin:
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
             with self._goal_judge_runtime(source, getattr(session_entry, "session_key", None)), mgr.unless_replaced():
                 result = mgr.evaluate_after_turn(
-                    final_response or "", user_initiated=bool(user_message), user_message=user_message,
+                    final_response or "", user_initiated=bool(user_message), user_message=user_message, failure=failure,
                 )
                 if mgr.superseded:
                     return mgr.continue_after_edit(result) or result
@@ -608,12 +608,13 @@ class GatewayGoalsMixin:
         tick = loop_tick_id(event) or (None if is_internal and unnamed else "")
         hooks = [("loop completion", functools.partial(self._post_turn_loop_completion, turn_id=tick))]
         from gateway.session_automation import goal_wake_round
-        from hermes_cli.goals.no_reply import ended_without_reply
+        from hermes_cli.goals.no_reply import ended_without_reply, failed_turn_reason
         goal_wake = bool(getattr(event, "_goal_round", None)) or goal_wake_round(getattr(event, "message_id", None))[0]
         no_reply = not setup_ended and ended_without_reply(self._captured_turn_result(), goal_wake=goal_wake)
-        if (no_reply or final_text.strip()) and not no_evidence:
+        failure = "" if setup_ended else failed_turn_reason(self._captured_turn_result())
+        if failure or ((no_reply or final_text.strip()) and not no_evidence):
             hooks.insert(0, ("goal continuation", functools.partial(
-                self._post_turn_goal_continuation, stop_epoch=stop_epoch, no_reply=no_reply, user_message=_goal_reply(event, is_internal),
+                self._post_turn_goal_continuation, stop_epoch=stop_epoch, no_reply=no_reply, failure=failure, user_message=_goal_reply(event, is_internal),
                 turn_received_at=getattr(event, "_received_at", None))))
         for label, hook in hooks:
             try:

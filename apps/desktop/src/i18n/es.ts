@@ -546,6 +546,7 @@ export const esOverrides = {
       microphoneNeedsHttps:
         'El micrófono necesita una conexión segura. Abre la Webapp por HTTPS, o mediante un túnel SSH a 127.0.0.1, para usarlo.',
       microphonePermissionDenied: 'Se denegó el permiso del micrófono.',
+      microphoneBlockedByWindows: 'Windows bloquea el micrófono. Activa Hermes Agent (o las aplicaciones de escritorio) en Configuración > Privacidad y seguridad > Micrófono.',
       microphoneStartFailed: 'No se pudo iniciar la grabación del micrófono.',
       microphoneUnsupported: 'Este runtime no admite grabación de micrófono.',
       noMicrophone: 'No se encontró ningún micrófono.',

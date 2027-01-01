@@ -28920,6 +28920,22 @@
             ],
             "default": null,
             "title": "Runtime Footer"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "max_tokens",
+                  "max_turn_requests"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Reason"
           }
         },
         "title": "MessageCompletePayload",

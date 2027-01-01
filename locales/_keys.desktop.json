@@ -2932,6 +2932,7 @@
     "notifications.voice.liveError",
     "notifications.voice.liveUnavailable",
     "notifications.voice.microphoneAccessDenied",
+    "notifications.voice.microphoneBlockedByWindows",
     "notifications.voice.microphoneConstraintsUnsupported",
     "notifications.voice.microphoneFailed",
     "notifications.voice.microphoneInUse",

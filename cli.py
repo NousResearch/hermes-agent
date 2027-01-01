@@ -241,6 +241,7 @@ except Exception:
 import threading
 import queue
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.duration_format import format_duration_compact
 
 
 def _lazy_shim(module: str, name: str, alias: str | None = None):
@@ -252,21 +253,6 @@ def _lazy_shim(module: str, name: str, alias: str | None = None):
 
     shim.__name__ = shim.__qualname__ = alias or name
     return shim
-
-
-def format_duration_compact(*args, **kwargs):
-    seconds = float(args[0] if args else kwargs.get("seconds", 0.0))
-    if seconds < 60:
-        return f"{seconds:.0f}s"
-    minutes = seconds / 60
-    if minutes < 60:
-        return f"{minutes:.0f}m"
-    hours = minutes / 60
-    if hours < 24:
-        remaining_min = int(minutes % 60)
-        return f"{int(hours)}h {remaining_min}m" if remaining_min else f"{int(hours)}h"
-    days = hours / 24
-    return f"{days:.1f}d"
 
 
 # model id -> shortest configured alias (process-lifetime cache; config is read once).

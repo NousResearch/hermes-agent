@@ -259,18 +259,22 @@ def _normalize_json_input(value: object, depth: int = 0) -> object:
     if isinstance(value, str):
         return str.__str__(value)
     if isinstance(value, Mapping):
-        normalized: dict[str, object] = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise TypeError(f"object keys must be strings; got {_received(key)}")
-            plain = str.__str__(key)
-            if plain in normalized:
-                raise ValueError(f"duplicate key {plain!r}")
-            normalized[plain] = _normalize_json_input(item, depth + 1)
-        return normalized
+        return _normalize_json_object(value, depth)
     if isinstance(value, (list, tuple)):
         return [_normalize_json_input(item, depth + 1) for item in value]
     return value
+
+
+def _normalize_json_object(value: Mapping[Any, object], depth: int = 0) -> dict[str, object]:
+    normalized: dict[str, object] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise TypeError(f"object keys must be strings; got {_received(key)}")
+        plain = str.__str__(key)
+        if plain in normalized:
+            raise ValueError(f"duplicate key {plain!r}")
+        normalized[plain] = _normalize_json_input(item, depth + 1)
+    return normalized
 
 
 def _narrow_whole_floats(arguments: object, refused: ValidationError) -> bool:
@@ -384,8 +388,8 @@ class Tool:
             field.pop("title", None)
         return {"description": self.description, "parameters": schema}
 
-    def parse(self, arguments: Mapping[str, object]) -> ToolParams:
-        """Validate the model's arguments. Field descriptions explain each refusal."""
+    def _plain(self, arguments: Mapping[str, object]) -> dict[str, object]:
+        """A copy of *arguments* as plain JSON containers."""
         if not isinstance(arguments, Mapping):
             raise ArgumentError(
                 self.name,
@@ -394,16 +398,24 @@ class Tool:
                 ),
             )
         try:
-            normalized = _normalize_json_input(arguments)
+            return _normalize_json_object(arguments)
         except (TypeError, ValueError) as exc:
             raise ArgumentError(self.name, (f"arguments: {exc}",)) from exc
-        if isinstance(normalized, dict) and "ctx" in normalized:
+
+    def _encoded(self, arguments: dict[str, object]) -> str:
+        """*arguments* as finite JSON text."""
+        try:
+            return json.dumps(arguments, allow_nan=False)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ArgumentError(self.name, (f"arguments: {exc}",)) from exc
+
+    def parse(self, arguments: Mapping[str, object]) -> ToolParams:
+        """Validate the model's arguments. Field descriptions explain each refusal."""
+        normalized = self._plain(arguments)
+        if "ctx" in normalized:
             raise ArgumentError(self.name, ("ctx: supplied by Hermes",))
         while True:
-            try:
-                encoded = json.dumps(normalized, allow_nan=False)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise ArgumentError(self.name, (f"arguments: {exc}",)) from exc
+            encoded = self._encoded(normalized)
             try:
                 return self.params.model_validate_json(encoded)
             except ValidationError as exc:
@@ -437,6 +449,15 @@ class Tool:
         return self.function(*((call,) if self.context else ()), **kwargs)
 
 
+def _takes_call(name: str, fields: list[Parameter]) -> bool:
+    """Whether the first input is the `ToolCall`. It is removed from *fields*, which leaves the model's inputs."""
+    if not fields or fields[0].annotation is not ToolCall:
+        return False
+    if fields.pop(0).kind not in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD):
+        raise TypeError(f"{name}: ToolCall must be the first positional parameter")
+    return True
+
+
 def declare_tool(
     fn: Callable[..., object],
     available: Callable[[Services], bool] | None,
@@ -450,12 +471,7 @@ def declare_tool(
     function = fn.__func__ if isinstance(fn, MethodType) else fn
     assert isinstance(function, FunctionType)  # parameters() refused anything else
     localns = _caller_locals(function)
-    context = bool(fields and fields[0].annotation is ToolCall)
-    if context and fields.pop(0).kind not in (
-        Parameter.POSITIONAL_ONLY,
-        Parameter.POSITIONAL_OR_KEYWORD,
-    ):
-        raise TypeError(f"{name}: ToolCall must be the first positional parameter")
+    context = _takes_call(name, fields)
     inputs: dict[str, Any] = {}
     grouped = None
     for field in fields:

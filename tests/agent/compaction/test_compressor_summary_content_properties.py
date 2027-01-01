@@ -9,7 +9,7 @@ converters that build the next request.
 
 Stand-ins: only the model server (loopback HTTP, the network boundary). Configuration (timezone, auxiliary
 route, retries) is written to the test's isolated ``config.yaml`` through the ``hermes_home`` fixture, and an
-archive write failure is a real read-only directory.
+archive write failure is a real file blocking creation of the archive directory.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -154,15 +153,14 @@ def _pointer_paths(text: str) -> list[Path]:
 
 
 @contextmanager
-def _read_only(folder: Path) -> Iterator[None]:
-    """A real write failure: the archive folder exists but cannot take new files."""
-    folder.mkdir(parents=True, exist_ok=True)
-    mode = folder.stat().st_mode
-    folder.chmod(stat.S_IRUSR | stat.S_IXUSR)
+def _blocked_archive(folder: Path) -> Iterator[None]:
+    """Block mkdir with a real file, even on Windows or when running as root."""
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.touch(exist_ok=False)
     try:
         yield
     finally:
-        folder.chmod(mode)
+        folder.unlink()
 
 
 # ---- the summarizer's input: role typing, input cap, alternation --------------------------------------------
@@ -673,16 +671,17 @@ def test_unwritable_archives_keep_results_unpointed_and_the_compaction_still_com
     _script(llm)
     compressor = _compressor(llm)
     folder = Path(hermes_home) / "cache" / "pruned"
-    with _read_only(folder):
-        before = _archives(Path(hermes_home))
+    before = _archives(Path(hermes_home))
+    with _blocked_archive(folder):
         compressed = compressor.compress(msgs, current_tokens=compressor.threshold_tokens + 1)
-        assert _archives(Path(hermes_home)) == before
+    assert _archives(Path(hermes_home)) == before
     assert _flagged(compressed)
     assert not any(ARCHIVE_POINTER_SEP in str(r.get("content")) for r in compressed if r.get("role") == "tool")
 
 
+@pytest.mark.parametrize("writable", [True, False])  # separate homes for successful archives and the blocker
 @_SOME
-@given(text=_SENTENCE, chars=st.integers(min_value=300, max_value=6_000), structured=st.booleans(), writable=st.booleans())
+@given(text=_SENTENCE, chars=st.integers(min_value=300, max_value=6_000), structured=st.booleans())
 def test_window_offload_archives_or_reports_every_result(llm, hermes_home, text, chars, structured, writable):
     """A structured text result becomes a string stub naming a byte-exact JSON archive with no stale ``api_content``;
     an unwritable archive leaves the row whole and is counted as failed, never stubbed without a file."""
@@ -694,7 +693,7 @@ def test_window_offload_archives_or_reports_every_result(llm, hermes_home, text,
     if writable:
         projected, count, written, failed = _compressor(llm)._offload_window_results(msgs, 0, len(msgs))
     else:
-        with _read_only(folder):
+        with _blocked_archive(folder):
             projected, count, written, failed = _compressor(llm)._offload_window_results(msgs, 0, len(msgs))
     assert msgs[1]["content"] == body  # the source transcript stays untouched
     if not writable:

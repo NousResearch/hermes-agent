@@ -1316,8 +1316,6 @@ def build_skills_system_prompt(
     else:
         skills_dir = get_skills_dir()
     try:
-        # Every non-local root as (tier, dir) in the shared precedence order: trusted project dirs (cwd/trust
-        # are session-stable, so byte-stable), skills.create_dir, skills.external_dirs.
         roots = get_skill_search_roots(skills_dir)
         extra_roots = [(t, d) for t, d in roots if t != TIER_LOCAL]
         local_enabled = (TIER_LOCAL, skills_dir) in roots
@@ -1533,10 +1531,8 @@ def _build_skills_system_prompt_inner(
     # Skill files are part of the key: another process (a hub install in a second terminal, the curator
     # inside the gateway, a git pull of an external dir) never clears this process's LRU, so a key of
     # config alone served the pre-change index to every running session until restart (#92313).
-    roots = list(extra_roots)
-    if local_enabled:
-        roots.append((TIER_LOCAL, skills_dir))
-        roots.sort(key=lambda root: root[0])
+    local_roots = [(TIER_LOCAL, skills_dir)] if local_enabled else []
+    roots = sorted(extra_roots + local_roots, key=lambda root: root[0])
     trees = {d: skill_tree(d) for _, d in roots}
     manifest = _build_skills_manifest(skills_dir, trees[skills_dir]) if local_enabled else {}
     files = frozenset((rel, *sig) for rel, sig in manifest.items())

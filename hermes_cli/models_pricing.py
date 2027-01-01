@@ -828,7 +828,7 @@ def _cached_only_pricing(normalized: str) -> dict[str, dict[str, str]]:
         # anonymous fetch filled, nor a rotated-away key's catalog.
         return _cached_catalog(_openrouter_pricing_cache_key(_resolve_openrouter_api_key())) or {}
     cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), normalized))
-    if cache_key is None and normalized in ("ai-gateway", "novita", "fireworks"):
+    if cache_key is None and normalized in ("ai-gateway", "novita", "fireworks", "kilocode"):
         cache_key = _STATIC_PRICING_SCOPES[normalized]()
     if normalized == "nous" and cache_key is None:
         # The key map is process-local and cold after a restart; name the entry the previous

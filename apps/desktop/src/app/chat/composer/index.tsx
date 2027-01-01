@@ -139,7 +139,7 @@ import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
 import { composerTextEntryProps, touchTapFocusHandlers } from './touch-text-entry'
 import { ComposerTriggerPopover } from './trigger-popover'
 import type { ChatBarProps } from './types'
-import { isRedoShortcut, isUndoShortcut } from './undo-history'
+import { isRedoShortcut, isUndoShortcut, shouldCoalesceInput } from './undo-history'
 import { UrlDialog } from './url-dialog'
 import {
   chipTypedUrlOnSpace,
@@ -923,7 +923,7 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    recordUndoPoint({ coalesce: inputType === 'insertText' || inputType === 'deleteContentBackward' })
+    recordUndoPoint({ coalesce: shouldCoalesceInput(event.nativeEvent, window.getSelection()?.isCollapsed === true) })
   }
 
   // Cut never reaches the handler above: React's onBeforeInput is a

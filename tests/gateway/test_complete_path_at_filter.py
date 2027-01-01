@@ -335,44 +335,36 @@ def test_leading_slash_prefers_a_real_absolute_path(tmp_path, monkeypatch):
     assert not any("decoy.conf" in t for t in texts), texts
 
 
-# ── Paths with spaces / parens ───────────────────────────────────────────
-# An unquoted `@file:report (final).txt` ended at the space, so the agent attached
-# `report` and stranded the rest as text (#180888). The inserted value is quoted so
-# the reference the user picked is the reference `parse_context_references` reads back.
+# ── Unquoted shared `complete.path` + quoted folder browsing ─────────────
+# `complete.path` stays unquoted because Desktop quotes on commit (#180888); the
+# Ink TUI quotes `@file:`/`@folder:` values on receipt in `useCompletion.ts`.
+# When the TUI sends a quoted no-space folder back, the gateway strips the
+# wrappers so browsing into `app/(auth)/` and `app/[id]/` keeps working.
 
 
-def test_at_file_quotes_a_space_and_paren_path(tmp_path, monkeypatch):
-    from agent.context_references import parse_context_references
-
+def test_at_file_leaves_space_and_paren_path_unquoted_for_desktop(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "report (final).txt").write_text("x")
     (tmp_path / "report").write_text("x")
 
     texts = [t for t, _, _ in _items("@file:re")]
 
-    assert "@file:`report (final).txt`" in texts, texts
+    assert "@file:report (final).txt" in texts, texts
     assert "@file:report" in texts, texts
-    refs = parse_context_references("@file:`report (final).txt`")
-    assert [(r.kind, r.target) for r in refs] == [("file", "report (final).txt")]
 
 
-def test_at_folder_quotes_a_space_and_keeps_the_slash_inside(tmp_path, monkeypatch):
-    from agent.context_references import parse_context_references
-
+def test_at_folder_leaves_space_path_unquoted_with_trailing_slash(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "my docs").mkdir()
     (tmp_path / "docs").mkdir()
 
     texts = [t for t, _, _ in _items("@folder:my")]
 
-    assert "@folder:`my docs/`" in texts, texts
-    # The trailing `/` inside the quotes: outside, the value ends at the closing quote.
-    refs = parse_context_references("@folder:`my docs/`")
-    assert [(r.kind, r.target) for r in refs] == [("folder", "my docs/")]
+    assert "@folder:my docs/" in texts, texts
 
 
-def test_fuzzy_at_quotes_a_space_path(tmp_path, monkeypatch):
-    """Bare `@name` (fuzzy basenames anywhere in the tree) inserts the same shape."""
+def test_fuzzy_at_leaves_space_path_unquoted_for_desktop(tmp_path, monkeypatch):
+    """Bare `@name` (fuzzy basenames anywhere in the tree) stays raw for Desktop."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "report (final).txt").write_text("x")
     (tmp_path / "notes.txt").write_text("x")
@@ -380,4 +372,33 @@ def test_fuzzy_at_quotes_a_space_path(tmp_path, monkeypatch):
 
     texts = [t for t, _, _ in _items("@report")]
 
-    assert "@file:`report (final).txt`" in texts, texts
+    assert "@file:report (final).txt" in texts, texts
+
+
+def test_at_folder_browses_into_quoted_paren_bracket_and_backtick_dirs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app" / "(auth)" / "login").mkdir(parents=True)
+    (tmp_path / "app" / "[id]" / "edit").mkdir(parents=True)
+    (tmp_path / "weird").mkdir()
+    (tmp_path / "`weird`" / "inner").mkdir(parents=True)
+
+    assert [t for t, _, _ in _items("@folder:app/")] == [
+        "@folder:app/(auth)/",
+        "@folder:app/[id]/",
+    ]
+    assert [t for t, _, _ in _items("@folder:app/(auth)/lo")] == [
+        "@folder:app/(auth)/login/",
+    ]
+    assert [t for t, _, _ in _items("@folder:`app/(auth)/`")] == [
+        "@folder:app/(auth)/login/",
+    ]
+    assert [t for t, _, _ in _items("@folder:`app/[id]/`")] == [
+        "@folder:app/[id]/edit/",
+    ]
+    assert [t for t, _, _ in _items('@folder:"`weird`/"')] == [
+        "@folder:`weird`/inner/",
+    ]
+    # Hand-typed `@folder:`weird`` (no trailing `/` inside quotes) still matches the literal dir.
+    assert [t for t, _, _ in _items("@folder:`weird`")] == [
+        "@folder:`weird`/",
+    ]

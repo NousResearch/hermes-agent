@@ -185,10 +185,18 @@ def _extract_path_word(text: str) -> str | None:
 
 
 def _reference_text(prefix: str, path: str) -> str:
-    """``@file:`` / ``@folder:`` completion text. The value is quoted (``format_reference_value``)
-    so a path with a space, paren or bracket stays one reference instead of ending at the space."""
-    from agent.context_references import format_reference_value
-    return f"{prefix}{format_reference_value(path)}"
+    """``@file:`` / ``@folder:`` completion text, quoted only when the bare form would not
+    parse back to *path* (keeps no-space paren/bracket folders browsable as the user types on)."""
+    from agent.context_references import parse_context_references
+    bare = f"{prefix}{path}"
+    refs = parse_context_references(bare, plugins=False)
+    if (len(refs) == 1 and refs[0].raw == bare and refs[0].target == path
+            and refs[0].line_start is None and refs[0].line_end is None):
+        return bare
+    for quote in ("`", '"', "'"):
+        if quote not in path:
+            return f"{prefix}{quote}{path}{quote}"
+    return bare
 
 
 def _dir_completions(
@@ -373,7 +381,15 @@ class SlashCommandCompleter(Completer):
         for prefix in ("@file:", "@folder:"):
             bare = prefix[:-1]
             if word == bare or word.startswith(prefix):
-                expanded = os.path.expanduser("" if word == bare else word[len(prefix):])
+                raw = "" if word == bare else word[len(prefix):]
+                if raw:
+                    # Only unwrap completed quoted folders (trailing `/` inside quotes) so a
+                    # hand-typed literal backtick folder like ``@folder:`weird` `` still matches.
+                    from agent.context_references import _strip_reference_wrappers
+                    stripped = _strip_reference_wrappers(raw)
+                    if stripped.endswith("/"):
+                        raw = stripped
+                expanded = os.path.expanduser(raw)
                 if not expanded or expanded == ".":
                     expanded = "./"
                 # `@folder:` = dirs only, `@file:` = files only (else `@folder:` lists dotfiles).

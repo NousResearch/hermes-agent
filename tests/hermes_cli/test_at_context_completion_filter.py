@@ -109,3 +109,82 @@ def test_fuzzy_at_completion_quotes_a_path_with_a_space(monkeypatch):
     texts = [c.text for c in completer._context_completions("@report")]
 
     assert texts == ["@file:`report (final).txt`"], texts
+
+
+def test_folder_completion_keeps_paren_and_bracket_dirs_browsable(tmp_path, monkeypatch):
+    """No-space paren/bracket folders stay unquoted so typing on after a pick still completes."""
+    from agent.context_references import parse_context_references
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app" / "(auth)" / "login").mkdir(parents=True)
+    (tmp_path / "app" / "(auth)" / "logout").mkdir(parents=True)
+    (tmp_path / "app" / "[id]" / "edit").mkdir(parents=True)
+    (tmp_path / "app" / "[id]" / "search").mkdir(parents=True)
+    completer = SlashCommandCompleter()
+
+    assert [c.text for c in completer._context_completions("@folder:app/")] == [
+        "@folder:app/(auth)/",
+        "@folder:app/[id]/",
+    ]
+    assert [c.text for c in completer._context_completions("@folder:app/(auth)/")] == [
+        "@folder:app/(auth)/login/",
+        "@folder:app/(auth)/logout/",
+    ]
+    assert [c.text for c in completer._context_completions("@folder:app/(auth)/lo")] == [
+        "@folder:app/(auth)/login/",
+        "@folder:app/(auth)/logout/",
+    ]
+    assert [c.text for c in completer._context_completions("@folder:app/[id]/se")] == [
+        "@folder:app/[id]/search/",
+    ]
+    # Manually quoted completed folders still unwrap and browse their children.
+    assert [c.text for c in completer._context_completions("@folder:`app/(auth)/`")] == [
+        "@folder:app/(auth)/login/",
+        "@folder:app/(auth)/logout/",
+    ]
+    refs = parse_context_references("@folder:app/(auth)/login/")
+    assert [(r.kind, r.target) for r in refs] == [("folder", "app/(auth)/login/")]
+
+
+def test_file_completion_quotes_only_unparseable_values_and_preserves_literal_backticks(tmp_path, monkeypatch):
+    from agent.context_references import parse_context_references
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "it's.txt").write_text("x")
+    (tmp_path / "it's (draft).txt").write_text("x")
+    (tmp_path / "notes").write_text("WRONG")
+    (tmp_path / "notes.").write_text("RIGHT")
+    (tmp_path / "notes?").write_text("RIGHT")
+    (tmp_path / "foo:10").write_text("RIGHT")
+    (tmp_path / "weird").mkdir()
+    (tmp_path / "`weird`" / "inner").mkdir(parents=True)
+    completer = SlashCommandCompleter()
+
+    file_texts = [c.text for c in completer._context_completions("@file:it")]
+    assert "@file:it's.txt" in file_texts, file_texts
+    assert "@file:`it's (draft).txt`" in file_texts, file_texts
+    assert [(r.kind, r.target) for r in parse_context_references("@file:it's.txt")] == [("file", "it's.txt")]
+    assert [(r.kind, r.target) for r in parse_context_references("@file:`it's (draft).txt`")] == [
+        ("file", "it's (draft).txt")
+    ]
+
+    note_texts = [c.text for c in completer._context_completions("@file:no")]
+    assert "@file:`notes.`" in note_texts, note_texts
+    assert "@file:`notes?`" in note_texts, note_texts
+    assert [(r.kind, r.target) for r in parse_context_references("@file:`notes.`")] == [("file", "notes.")]
+    assert [(r.kind, r.target) for r in parse_context_references("@file:`notes?`")] == [("file", "notes?")]
+
+    line_texts = [c.text for c in completer._context_completions("@file:foo")]
+    assert "@file:`foo:10`" in line_texts, line_texts
+    refs = parse_context_references("@file:`foo:10`")
+    assert [(r.kind, r.target, r.line_start) for r in refs] == [("file", "foo:10", None)]
+
+    dir_texts = [c.text for c in completer._context_completions("@folder:`")]
+    assert dir_texts == ['@folder:"`weird`/"'], dir_texts
+    assert [c.text for c in completer._context_completions('@folder:"`weird`/"')] == [
+        '@folder:"`weird`/inner/"',
+    ]
+    # Hand-typed `@folder:`weird`` (no trailing `/` inside quotes) still matches the literal dir.
+    assert [c.text for c in completer._context_completions("@folder:`weird`")] == [
+        '@folder:"`weird`/"',
+    ]

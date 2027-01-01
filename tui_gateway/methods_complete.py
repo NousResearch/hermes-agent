@@ -7,7 +7,6 @@ bodies reference server globals bare (``_ok``, ``_err``, ``_sessions``, ...).
 from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
-from .prompt_attachments import _format_ref_value
 
 if TYPE_CHECKING:
     # Installed by bind_module against the owning server namespace, not imported at runtime.
@@ -147,7 +146,7 @@ def _fuzzy_basename_items(root: str, path_part: str, prefix_tag: str) -> list[di
     tag = prefix_tag or "file"
     return [
         _item(
-            f"@{'folder' if is_dir else tag}:{_format_ref_value(rel + ('/' if is_dir else ''))}",
+            f"@{'folder' if is_dir else tag}:{rel}{'/' if is_dir else ''}",
             "dir" if is_dir else os.path.dirname(rel), basename + ("/" if is_dir else ""))
         for _, rel, basename, is_dir in ranked[:30]]
 
@@ -232,8 +231,7 @@ def _dir_listing_items(root: str, word: str, path_part: str, prefix_tag: str, is
         rel = pth.relpath(full, root).replace(os.sep, "/")
         suffix = "/" if is_dir else ""
         if is_context:
-            # Quoted, so a path with a space/paren stays one reference instead of ending at the space.
-            text = f"@{prefix_tag or ('folder' if is_dir else 'file')}:{_format_ref_value(rel + suffix)}"
+            text = f"@{prefix_tag or ('folder' if is_dir else 'file')}:{rel}{suffix}"
         elif word.startswith("~"):
             text = "~/" + pth.relpath(full, os.path.expanduser("~") if local else "~") + suffix
         else:
@@ -278,6 +276,13 @@ def _path_completion_items(word: str, root: str, session_key: str | None, local:
     # Bare `@folder` lists as soon as the keyword is typed (the static `@folder:` hint is not accepted).
     if is_context and (query in {"file", "folder"} or query.startswith(("file:", "folder:"))):
         prefix_tag, _, path_part = query.partition(":")
+        if path_part:
+            # Only unwrap completed quoted folders (trailing `/` inside quotes) so a
+            # hand-typed literal backtick folder like ``@folder:`weird` `` still matches.
+            from agent.context_references import _strip_reference_wrappers
+            stripped = _strip_reference_wrappers(path_part)
+            if stripped.endswith("/"):
+                path_part = stripped
     else:
         prefix_tag, path_part = "", query
     # `@/foo` usually means "foo, from here": absolute only when that prefix exists,

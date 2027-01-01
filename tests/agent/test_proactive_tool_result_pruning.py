@@ -11,7 +11,7 @@ Mirrors the construction/patching conventions in test_context_compressor.py.
 
 from unittest.mock import patch
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     _PRUNED_TOOL_PLACEHOLDER,
     _estimate_msg_budget_tokens,
@@ -25,12 +25,12 @@ def _compressor(**kw):
         model="test",
         quiet_mode=True,
         threshold_percent=0.50,
-        protect_first_n=2,
+        protect_first_n=0,  # the fixtures put large results right after the system row; head protection is pinned elsewhere
         protect_last_n=4,
     )
     defaults.update(kw)
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=LARGE_WINDOW,
     ):
         return ContextCompressor(**defaults)

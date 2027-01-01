@@ -54,7 +54,7 @@ class InMemoryStateMetaRepository:
         table = state_meta_table(self._backend, self._backend.scope)
         return tuple(table.get(key) for key in keys)
 
-    def set(self, key: str, value: str) -> None:
+    def set(self, key: str, value: str, *, patience_s: Optional[float] = None) -> None:
         scope = self._backend.scope
         require_key(key)
         state_meta_table(self._backend, scope)[key] = value

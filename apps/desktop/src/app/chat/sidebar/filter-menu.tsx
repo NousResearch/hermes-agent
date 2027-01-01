@@ -67,7 +67,6 @@ import { $projectTree } from '@/store/projects'
 import type { PullRequestBucket } from '@/store/pull-requests'
 import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
 import type { SessionStatusBucket } from '@/store/session-dot-state'
-import { $sessionsHaveCost } from '@/store/sidebar-archive'
 import {
   $sidebarEffectiveHideMessaging,
   $sidebarMessagingEligible,
@@ -181,7 +180,6 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
     { icon: 'add', id: 'created', label: f.created },
     { icon: 'pulse', id: 'status', label: f.status },
     { icon: 'symbol-numeric', id: 'tokens', label: f.tokens },
-    { icon: 'credit-card', id: 'cost', label: f.cost },
     { icon: 'list-ordered', id: 'manual', label: f.manual }
   ]
 
@@ -189,7 +187,6 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
     { icon: 'clock', id: 'updated', label: f.updated },
     { icon: 'comment', id: 'preview', label: f.preview },
     { icon: 'symbol-numeric', id: 'tokens', label: f.tokens },
-    { icon: 'credit-card', id: 'cost', label: f.cost },
     { icon: 'git-pull-request', id: 'pr', label: f.pr },
     { icon: 'account', id: 'profile', label: f.profile }
   ]
@@ -232,8 +229,7 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
   )
   const nodeOpen = useStore($sidebarWorkspaceNodeOpen)
   const listGroupIds = useStore($sidebarListGroupIds)
-  const projects = useStore($projectTree)
-  const hasCost = useStore($sessionsHaveCost)
+  const allProjects = useStore($projectTree)
   const unreadIds = useStore($unreadFinishedSessionIds)
   // PR state comes from `gh` on whichever machine holds the checkout — Electron
   // locally, the gateway's REST mirror remotely. Resolved per render, not once
@@ -243,12 +239,15 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
   // signal — those rows wait for Advanced rather than appearing pre-decided.
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
 
+  // An archived project's folder is offered only while it still filters the list, so it can be switched off.
+  const projects = allProjects.filter(project => !project.inArchivedProject || projectFilter.includes(project.id))
+
   // Fold the level in view: project rows, or the date/status buckets. Project
   // rows default open, so "all collapsed" means every one of them has been
   // explicitly shut. Never sweeps Pinned or Cron.
   const foldIds =
     grouping === 'project'
-      ? projects.map(project => project.id)
+      ? allProjects.map(project => project.id)
       : grouping === 'date' || grouping === 'status'
         ? listGroupIds
         : []
@@ -261,22 +260,11 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
 
   const groupingLabel = groupings.find(option => option.id === grouping)?.label
 
-  // Two options are conditional: dragging a row is what picks manual, so it
-  // only appears as a way back out once there's a hand-picked order to leave;
-  // and cost is hidden until some session actually reports spend.
-  const orderings = ORDERINGS.filter(option => {
-    if (option.id === 'manual') {
-      return ordering === 'manual'
-    }
-
-    return option.id !== 'cost' || hasCost || ordering === 'cost'
-  })
+  // Dragging a row is what picks manual, so it only appears as a way back out
+  // once there's a hand-picked order to leave.
+  const orderings = ORDERINGS.filter(option => option.id !== 'manual' || ordering === 'manual')
 
   const rowMetaOptions = ROW_META.filter(option => {
-    if (option.id === 'cost') {
-      return hasCost || rowMeta.includes('cost')
-    }
-
     // Preview is a card line; the one-line row has nowhere to put it.
     if (option.id === 'preview') {
       return cardRows

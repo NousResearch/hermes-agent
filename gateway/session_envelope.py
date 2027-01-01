@@ -28,7 +28,7 @@ _EVENT_FIELDS = (
 )
 # ``reply_anchor_override`` = '' is Telegram topic transfer's "do not quote the root DM" (#139136).
 _CONTEXT_FIELDS = ('auto_skill', 'channel_prompt', 'channel_context', 'reply_expected', 'reply_anchor_override',
-                   'edit_revision')
+                   'edit_revision', 'attachment_note')
 # Closed metadata contract: only the keys the Baileys adapter stamps on ordinary inbound
 # (``WhatsAppAdapter._build_message_event``) cross native admission; any other key refuses.
 _WHATSAPP_METADATA = frozenset({'whatsapp_native_type', 'whatsapp_native', 'whatsapp_from_owner'})
@@ -170,7 +170,7 @@ def _validate_native(runner, event, provenance=None, fresh_roles=False):
             source.platform, "authorization_is_upstream", runner._adapter_profile_for_source(source))
     if not runner._is_user_authorized_for_source(source, allow_adapter_delegation=delegated):
         _refuse(event, 'permission_denied', 'user_not_authorized')
-    for name in ('channel_prompt', 'channel_context', 'reply_anchor_override'):
+    for name in ('channel_prompt', 'channel_context', 'reply_anchor_override', 'attachment_note'):
         if getattr(event, name) is not None and not isinstance(getattr(event, name), str):
             _refuse(event, 'invalid_params', name)
     if event.reply_expected is not None and type(event.reply_expected) is not bool:
@@ -186,6 +186,8 @@ def _validate_native(runner, event, provenance=None, fresh_roles=False):
         _refuse(event, 'invalid_params', clause)
     encoded_source = source.to_dict()
     encoded_source['is_bot'] = source.is_bot
+    if source.shared_session_assumed:  # omitted otherwise: a retry keeps its fingerprint
+        encoded_source['shared_session_assumed'] = True
     restored_source = SessionSource.from_dict(encoded_source)
     restored_source.is_bot = source.is_bot
     if provenance is not None:
@@ -338,6 +340,7 @@ def restore_native_source(payload, runner=None):
     envelope = payload['native_text_v1']
     source = SessionSource.from_dict(envelope['source'])
     source.is_bot = envelope['source']['is_bot']
+    source.shared_session_assumed = envelope['source'].get('shared_session_assumed') is True
     # Private descriptor requests a fresh check, never supplies the verdict.
     source.role_authorized = envelope.get('reauthorize') == 'roles'
     if 'provenance' in envelope:
@@ -374,6 +377,7 @@ def restore_native(payload, runner=None):
         event.allow_gateway_control = False
         if envelope['automation'].get('heartbeat'):
             event._heartbeat_session_id = envelope['automation']['heartbeat']
+        event._borrowed_sender = bool(envelope['automation'].get('borrowed_sender'))
         event.metadata = {'gateway_session_key': envelope['route'],
                           'gateway_session_id': envelope['automation']['owner']}
         from gateway.session_automation import automation_display_metadata, automation_notification_metadata

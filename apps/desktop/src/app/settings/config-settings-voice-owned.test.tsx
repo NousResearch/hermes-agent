@@ -54,7 +54,8 @@ vi.mock('@/store/settings-scope', () => ({
   $settingsScopeProfile: atom<string>('default')
 }))
 
-vi.mock('@/store/projects', () => ({
+vi.mock('@/store/projects', async importOriginal => ({
+  ...(await importOriginal<object>()),
   $worktreeRefreshToken: atom(0),
   repoDiscoveryPolicyFromConfig: (config: { checkpoints?: unknown }) => ({ checkpoints: config.checkpoints }),
   repoDiscoveryPolicySignature: (policy: unknown) => JSON.stringify(policy),
@@ -76,7 +77,7 @@ beforeAll(async () => {
   }
 }, 60_000)
 
-const ROWS = { 'Local Whisper': 'local', Groq: 'groq', OpenAI: 'openai', 'Mistral Voxtral': 'mistral' } as const
+const ROWS = { 'Local transcription': 'local', Groq: 'groq', OpenAI: 'openai', 'Mistral Voxtral': 'mistral' } as const
 type RowName = keyof typeof ROWS
 const LABELS: Record<string, string> = Object.fromEntries(Object.entries(ROWS).map(([name, value]) => [value, name]))
 
@@ -482,6 +483,17 @@ describe('the STT provider is written only by the backend', () => {
 
     expect(disk.stt).toMatchObject({ provider: 'local', language: 'de' })
     expect(sentProvider()).toBe(false)
+  })
+
+  it('an import writes its provider when the file changed behind a page that already shows it', async () => {
+    const { container } = renderVoiceSettings()
+    await expectPageShowsDisk()
+    disk.stt.provider = 'groq'
+    await importFile(container, { stt: { provider: 'local' } })
+    await quiesce()
+
+    expect(disk.stt.provider).toBe('local')
+    await expectPageShowsDisk()
   })
 
   it('an import that sets the provider to null unsets it', async () => {

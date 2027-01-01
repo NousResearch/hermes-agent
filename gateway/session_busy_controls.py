@@ -3,6 +3,7 @@ import asyncio
 import logging
 import time
 import uuid
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -59,22 +60,27 @@ async def accept_person_input(authority, actor, request, row, *, stops, kept, re
     stores it after this commit). A viewer's own input also dismisses a waiting job suggestion, by the
     rule ``dismiss_if_input_waits`` reads: a hosted room's task shares this path but waits its turn.
     Only ``resumed`` input (``resumes_hold``) touches the hold."""
-    from gateway.session_queue_hold import lift
     ref = request.ref
     if is_viewer_input(row):
         dismiss_job_suggestions(authority, ref)
-    if not resumed:
-        return
+    if resumed:
+        await resume_and_interrupt(authority, actor, ref, request.interrupt_admission_id, stops=stops, kept=kept)
+
+
+async def resume_and_interrupt(authority, actor, ref, interrupt_admission_id, *, stops, kept):
+    """A write that resumed the queue committed: lift the view's hold by the rules of
+    ``accept_person_input``, then interrupt *interrupt_admission_id* only while it still runs."""
+    from gateway.session_queue_hold import lift
     live = authority.sessions[ref.session_id]
     # A kept hold stays in the view too: an unread view still reads it before the head's preflight.
     # Otherwise even an empty view counts the lift, so a read in flight is discarded.
     if not kept and live.hold_stops == stops:
         lift(live)
-    if not request.interrupt_admission_id or authority.runner._draining:
+    if not interrupt_admission_id or authority.runner._draining:
         return
     from gateway.session_managed_worker import interrupt_managed
     execution = live.event_stream.execution
-    if execution.get('admission_id') != request.interrupt_admission_id:
+    if execution.get('admission_id') != interrupt_admission_id:
         return
     generation = execution['execution_generation']
     try:
@@ -224,24 +230,23 @@ async def yolo_config(connection, ref, params, write):
     if write and value is not None and str(value).strip().lower() not in _YOLO_WORDS:
         raise AuthorityRefusal('invalid_params')
     authorize(connection, ref, params, 'session:control' if write else 'session:read')
+    from gateway.session_approval_mode import publish_session_yolo
     from gateway.session_policy import policy_for_source
-    from approval.gate import is_session_yolo_enabled
-    from approval.yolo import restore_gateway_yolo, toggle_session_yolo
+    from approval.yolo import gateway_yolo_enabled, restore_gateway_yolo, toggle_session_yolo
     live = connection.authority.sessions[ref.session_id]
     runner = connection.authority.runner
     policy = policy_for_source(runner, live.source)
     store = getattr(runner, 'session_store', None)
     entry = await runner.async_session_store.lookup_by_session_key(live.route) if store is not None else None
-    restore_gateway_yolo(live.route, getattr(entry, 'yolo', None), launch=bool(policy is not None and policy.yolo))
-    # After a restart only the persisted copy is set until the next turn re-arms it: still ON.
-    persisted = getattr(entry, 'yolo', False) is True
-    enabled = is_session_yolo_enabled(live.route) or persisted
+    stored, launch = getattr(entry, 'yolo', None), bool(policy is not None and policy.yolo)
+    enabled = gateway_yolo_enabled(live.route, stored, launch=launch)
     if write:
+        restore_gateway_yolo(live.route, stored, launch=launch)
+        enabled = not enabled if value is None else _YOLO_WORDS[str(value).strip().lower()]
         persist = (lambda on: store.set_session_yolo(live.route, on)) if store is not None else None
         # Off the loop: the persist is a routing-store write (thread-safe), as in the messaging /yolo.
-        enabled = await asyncio.to_thread(
-            toggle_session_yolo, live.route, None if value is None else _YOLO_WORDS[str(value).strip().lower()],
-            persisted=persisted, persist=persist)
+        await asyncio.to_thread(toggle_session_yolo, live.route, enabled, persist=persist)
+        await asyncio.to_thread(publish_session_yolo, runner, live.route)
     return {'key': 'yolo', 'value': '1' if enabled else '0', 'scope': 'session'}
 
 
@@ -320,8 +325,11 @@ async def steer_attachments(authority, attachments):
     No admission row ever holds these copies, and their agent reads them after this returns (a
     background reviewer, a side agent, a steered turn), so they are held against every release for
     main's media age before the capture lease ends; the sweep's orphan pass collects them after."""
+    from gateway.run import _profile_runtime_scope
     from gateway.session_ingress_media import admit_attachments, capture_lease, hold_unadmitted_media
-    with capture_lease(authority):
+    # The upload was staged in the chat's own profile, which need not be the one this gateway started in.
+    scope = _profile_runtime_scope(Path(authority.profile_id)) if authority is not None else nullcontext()
+    with scope, capture_lease(authority):
         committed = (await asyncio.to_thread(admit_attachments, attachments))['attachments_v1']
         hold_unadmitted_media(reference['path'] for reference in committed['media'])
     return [reference['path'] for reference in committed['media']], list(committed['media_types'])

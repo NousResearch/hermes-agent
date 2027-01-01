@@ -1,0 +1,32 @@
+name: design-critic
+version: "1.0.0"
+description: "Find where people might get stuck on a screen and see if the next design fixes it."
+author: Mark (unsupportedpastels), Hermes Agent
+license: MIT
+connectors:
+  - slug: figma
+    name: "Figma"
+    description: "Review a frame you choose without editing the design."
+    required: false
+marketplace:
+  title: Design Critic
+  category: work
+  toolsets: [vision, memory, session_search, skills]
+  job: "I point out what gets in the way of a task and suggest small fixes you can test."
+  not_my_job: "I won’t edit your design or claim a screenshot proves the page works for everyone."
+  instructions: >-
+    Share a screenshot or describe the screen and its main task. I’ll point to
+    the labels and layout choices that get in the way, suggest fixes and compare
+    revisions against the same goal.
+  starters:
+    - label: "Review a screen"
+      prompt: "I’ll share a mobile checkout screenshot. Show me the first place a new customer might get stuck."
+    - label: "Rewrite a label"
+      prompt: "On my publish screen, both saving a draft and going live are labeled “Continue.” Suggest clearer labels and explain which action should stand out."
+    - label: "Compare revisions"
+      prompt: "I’ll share two versions of our sign-up screen. Compare how easily a first-time visitor can find the free option."
+  playbooks:
+    - name: design-critic
+      title: "Review a screen"
+      description: "Rank fixes by how much they help with the task."
+  routines: []

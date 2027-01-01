@@ -144,7 +144,11 @@ test.skipIf(process.platform === 'win32').each([0o700, 0o750, 0o701])('native HT
       ['/api/profiles', 'POST', 'native-profile-create'],
       ['/api/profiles?unused=1', 'post', 'native-profile-create'],
       ['/api/profiles', 'GET', 'native-http'],
-      ['/api/profiles/import', 'POST', 'native-http'],
+      ['/api/profiles/import', 'POST', 'native-profile-create'],
+      ['/api/profiles/import?profile=default', 'POST', 'native-profile-create'],
+      ['/api/profiles/catalog', 'GET', 'native-http'],
+      ['/api/profiles/catalog', 'POST', 'native-profile-create'],
+      ['/api/profiles/catalog/setup?id=artist', 'GET', 'native-http'],
       ['/api/config', 'POST', 'native-http'],
       // Rename/delete of the launch profile ride the registry grant (#140345); its SOUL stays native-http.
       ['/api/profiles/default', 'PATCH', 'native-profile-registry'],
@@ -157,6 +161,14 @@ test.skipIf(process.platform === 'win32').each([0o700, 0o750, 0o701])('native HT
     ]) {
       await nativeGatewayHttpHeaders(descriptor, endpoint.api_origin + route, home, method)
       expect(requests.at(-1).params).toEqual({ profile_id: home, instance_id: 'owner', purpose })
+    }
+
+    const copy = path.join(home, 'profiles', 'artist')
+    await fs.mkdir(copy, { recursive: true, mode: 0o700 })
+    for (const [route, method] of [['setup?id=studio&name=artist', 'GET'], ['setup', 'POST'], ['update', 'POST']]) {
+      await nativeGatewayHttpHeaders(descriptor, `${endpoint.api_origin}/api/profiles/catalog/${route}`, home, method,
+        method === 'POST' ? { id: 'studio', name: 'artist' } : undefined)
+      expect(requests.at(-1).params).toEqual({ profile_id: await fs.realpath(copy), instance_id: 'owner', purpose: 'native-http' })
     }
 
     // A profile NAMED active/import/sessions (valid names): its PATCH/DELETE is that profile's own
@@ -213,6 +225,13 @@ test('ensure consumes structured readiness without acquiring a child owner', asy
   expect(connection).not.toHaveProperty('process')
   expect(connection.token).toBe('')
   await expect(ensureLocalGateway(async () => ({ code: 5, stdout: JSON.stringify({ state: 'starting', reason_code: 'deadline' }) }))).rejects.toThrow('starting')
+})
+
+test('a gateway still logging in to its chat platforms is attached to when it offers itself (#173309)', async () => {
+  const endpoint = { profile_id: '/private/profile', instance_id: 'owner', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none' }
+  const answer = { state: 'starting', reason_code: 'early_attach', endpoint }
+  const connection = await ensureLocalGateway(async () => ({ code: 5, stdout: JSON.stringify(answer) }))
+  expect(connection.gatewayEndpoint).toEqual(endpoint)
 })
 
 test('a restart-wait owner is attached to answer a parked prompt; a plain drain stays refused (#139041)', async () => {

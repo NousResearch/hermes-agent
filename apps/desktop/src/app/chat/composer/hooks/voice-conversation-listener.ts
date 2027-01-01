@@ -12,7 +12,13 @@ import type { SharedMic } from '@/lib/voice-shared-mic'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { beginVoiceTurnTiming, markVoiceTiming, type VoiceTurnTiming } from '@/lib/voice-timing'
 import { startUtteranceStream, type UtteranceStream } from '@/lib/voice-utterance-stream'
-import { $voiceEndpointMaxMs, $voiceEndpointMs, $voiceSilenceMs, $voiceSilenceOverrideMs } from '@/store/voice-prefs'
+import {
+  $voiceEndpointMaxMs,
+  $voiceEndpointMs,
+  $voiceSilenceMs,
+  $voiceSilenceOverrideMs,
+  subscribeVoiceRecordingCap
+} from '@/store/voice-prefs'
 
 import { type MicRecorderErrorCopy, openSharedMic } from './use-mic-recorder'
 
@@ -25,8 +31,8 @@ export interface ListenTake {
   pushPcm: (chunk: ArrayBuffer) => void
   /** Quiet (ms) that ends this take, re-read every meter frame. */
   holdMs: () => number
-  /** End of turn: the live final transcript, or null to transcribe the clip. */
-  finish: () => Promise<null | string>
+  /** End of turn: the live final transcript, or null to transcribe the clip. `sent`: ended by hand. */
+  finish: (sent?: boolean) => Promise<null | string>
   cancel: () => void
   /** The take's words are filed (or dropped): clear them, unless a newer take or call owns the line. */
   release: () => void
@@ -38,9 +44,41 @@ export interface ConversationListener {
   /** Resolve whether this conversation's owner has a live-STT wire. */
   probeStreaming: (owner: ResolvedOwner) => void
   ensureMic: (copy: MicRecorderErrorCopy, isCurrent: () => boolean) => Promise<SharedMic>
+  /** `ensureMic` for a turn that runs without one (unmuted mid-turn). False when it did not open, or
+   *  is being opened already. */
+  reopenMic: (copy: MicRecorderErrorCopy, isCurrent: () => boolean) => Promise<boolean>
   currentMic: () => null | SharedMic
   releaseMic: () => void
+  /** Off: the open mic hears silence from now on, while what it already heard is delivered. */
+  setMicEnabled: (enabled: boolean) => void
   beginTake: (owner: ResolvedOwner) => ListenTake
+}
+
+/** A fixed minute cut continuous speech mid-sentence (#140482). As in dictation,
+ *  zero disables the recording limit without disabling silence detection. */
+export function voiceTurnCapMs(seconds: number): number {
+  if (!Number.isFinite(seconds)) {
+    return 60_000
+  }
+
+  return seconds > 0 ? Math.max(1, Math.trunc(seconds)) * 1000 : 0
+}
+
+export function armVoiceTurnCap(owner: ResolvedOwner, onLimit: () => void): () => void {
+  // A late setting changes the deadline, not when the take started.
+  const startedAt = performance.now()
+  let timer: number | undefined
+  const unsubscribe = subscribeVoiceRecordingCap(owner, seconds => {
+    window.clearTimeout(timer)
+    const limit = voiceTurnCapMs(seconds)
+
+    timer = limit ? window.setTimeout(onLimit, Math.max(0, startedAt + limit - performance.now())) : undefined
+  })
+
+  return () => {
+    unsubscribe()
+    window.clearTimeout(timer)
+  }
 }
 
 function legacyHold(): number {
@@ -67,6 +105,11 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     mic = null
   }
 
+  const setMicEnabled = (enabled: boolean) =>
+    mic?.stream.getTracks().forEach(track => {
+      track.enabled = enabled
+    })
+
   const ensureMic: ConversationListener['ensureMic'] = async (copy, isCurrent) => {
     if (mic && !mic.failed) {
       return mic
@@ -77,17 +120,31 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     releaseMic()
     const pending = openSharedMic(copy, isCurrent, voiceAudible)
     opening = pending
-    const opened = await pending
 
-    if (opening !== pending) {
-      opened.release()
-      throw new DOMException('Capture cancelled', 'AbortError')
+    try {
+      const opened = await pending
+
+      if (opening !== pending) {
+        opened.release()
+        throw new DOMException('Capture cancelled', 'AbortError')
+      }
+
+      mic = opened
+
+      return opened
+    } finally {
+      opening = opening === pending ? null : opening
+    }
+  }
+
+  const reopenMic: ConversationListener['reopenMic'] = async (copy, isCurrent) => {
+    if (opening) {
+      return false
     }
 
-    opening = null
-    mic = opened
+    const opened = await ensureMic(copy, isCurrent).catch(() => null)
 
-    return opened
+    return opened !== null && isCurrent()
   }
 
   const probeStreaming = (owner: ResolvedOwner) => {
@@ -167,7 +224,7 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
       },
       pushPcm: chunk => stream?.push(chunk),
       holdMs,
-      finish: async () => {
+      finish: async (sent = false) => {
         const endpointAt = performance.now()
         timing.holdMs = lastHold
         markVoiceTiming(timing, 'speech_end', endpointAt - lastHold)
@@ -181,7 +238,7 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
           return null
         }
 
-        const transcript = await active.finish()
+        const transcript = await active.finish(undefined, sent)
         timing.stt = transcript === null ? 'batch' : 'stream'
 
         return transcript
@@ -202,16 +259,22 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     ensureMic,
     liveTranscript,
     probeStreaming,
-    releaseMic
+    releaseMic,
+    reopenMic,
+    setMicEnabled
   }
 }
 
 export interface TranscribeTakeOptions {
   audio: Blob
   conversation: { owner: ResolvedOwner; warmup: Promise<void> }
+  /** The clip's words, already transcribed. */
+  heard?: string
   listener: ConversationListener
   live: () => boolean
-  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
+  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner, handsFree?: boolean) => Promise<string>
+  /** The user ended this take by hand (the button, Mute): it is transcribed even when no speech is heard. */
+  sent?: boolean
   take: ListenTake | null
   timing: { mark: (name: 'stt_final') => void }
 }
@@ -223,13 +286,15 @@ export interface TranscribeTakeOptions {
 export async function transcribeListenTake({
   audio,
   conversation,
+  heard,
   listener,
   live,
   onTranscribeAudio,
+  sent = false,
   take,
   timing
 }: TranscribeTakeOptions): Promise<null | string> {
-  let transcript = take ? await take.finish() : null
+  let transcript = heard ?? (take ? await take.finish(sent) : null)
 
   if (transcript === null) {
     // Readiness first: let the listening-start warm-up settle before
@@ -242,7 +307,7 @@ export async function transcribeListenTake({
       return null
     }
 
-    transcript = await onTranscribeAudio(audio, conversation.owner)
+    transcript = await onTranscribeAudio(audio, conversation.owner, !sent)
   }
 
   timing.mark('stt_final')

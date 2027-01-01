@@ -96,6 +96,49 @@ test('a shared remote socket names its dialed profile on unpinned session reques
   }
 })
 
+// #170968: the same socket answered a request naming no chat (`session.active_list`) for the launch
+// profile. A method, or an older gateway, that takes no `profile` still gets the request as written.
+test('a shared remote socket names its dialed profile on requests that name no chat', async () => {
+  const wsPackage = 'ws'
+  const { WebSocketServer } = await import(wsPackage)
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await new Promise<void>(resolve => server.once('listening', resolve))
+  const sent: any[] = []
+  server.on('connection', (socket: any) => {
+    socket.on('message', (bytes: Buffer) => {
+      const { id, method, params } = JSON.parse(bytes.toString())
+      if (method !== 'client.capabilities') { sent.push([method, params.profile]) }
+      const reply = method === 'image.generate' && params.profile
+        ? { error: { code: 4001, message: 'invalid_params', data: { reason: 'invalid_params' } } }
+        : { result: method === 'client.capabilities' ? { server_requests: [] } : {} }
+      socket.send(JSON.stringify({ jsonrpc: '2.0', id, ...reply }))
+    })
+  })
+  const target: GatewayDialTarget = { connectionId: 'c', mode: 'remote', profile: 'wren', sharedRemote: true }
+  const client = new HermesGateway({ dialTarget: () => target })
+
+  try {
+    await client.connect(`ws://127.0.0.1:${(server.address() as { port: number }).port}/api/ws?native_dial=fixture&ticket=one-use`)
+    await client.request('session.active_list')
+    await client.request('session.active_list', { profile: 'default' })
+    await client.request('image.generate', {})
+    await client.request('image.generate', {})
+
+    expect(sent).toEqual([
+      ['session.active_list', 'wren'],
+      ['session.active_list', 'default'],
+      ['image.generate', 'wren'],
+      ['image.generate', undefined],
+      ['image.generate', undefined]
+    ])
+  } finally {
+    client.close()
+
+    for (const socket of server.clients) { socket.terminate() }
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})
+
 async function withLocalChat(
   launch: string,
   run: (client: HermesGateway, sent: unknown[], redial: () => Promise<void>) => Promise<void>

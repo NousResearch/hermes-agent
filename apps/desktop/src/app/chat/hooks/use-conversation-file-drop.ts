@@ -26,6 +26,13 @@ export function useConversationFileDrop({ cwd, enabled, target }: ConversationFi
   const surfaceId = useComposerSurfaceId()
   const onDropFiles = useCallback(
     (candidates: DroppedFile[]) => {
+      // Library items need the composer's own owner check, so its editor takes the whole drop.
+      if (surfaceId && candidates.some(candidate => candidate.library)) {
+        requestComposerFilePaste(candidates, surfaceId)
+
+        return
+      }
+
       const { inAppRefs, osDrops } = partitionDroppedFiles(candidates)
       const refs = droppedFileInlineRefs(inAppRefs, cwd)
 

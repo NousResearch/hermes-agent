@@ -13,7 +13,7 @@
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
@@ -21,6 +21,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { platformDefaultHermesHome } from './data-paths'
+import { unnamedProfile } from './launch-profile'
 import { type GatewayEndpoint, localGatewayConnection, privateNode, reservedHome, resolveControlSocket } from './local-gateway'
 
 /** A gateway too busy to answer in this long is `ensure`'s to wait for. */
@@ -38,7 +39,7 @@ export interface RunningGatewayQuery {
   env?: NodeJS.ProcessEnv
   /** The install root of the backend this app would start. */
   installRoot: null | string | undefined
-  git: () => null | string
+  git: () => null | Promise<null | string> | string
 }
 
 /** Whether the CLI may use another root than `hermesHome`, with its own `active_profile` and profiles. `_hermes_root_of`
@@ -58,27 +59,6 @@ function cliMayUseAnotherRoot(hermesHome: string, env: NodeJS.ProcessEnv): boole
     return below !== '' && below.split(path.sep)[0] !== '..' && !path.isAbsolute(below)
   } catch {
     return true
-  }
-}
-
-/** `_under_gateway_supervisor` in `hermes_cli/main.py`: with any of these set, `hermes gateway ensure` without
- *  `--profile` runs the root home whatever `active_profile` says. A systemd desktop session hands its apps
- *  INVOCATION_ID. */
-function ignoresSavedProfile(env: NodeJS.ProcessEnv): boolean {
-  return (
-    Boolean(env.HERMES_SUPERVISED_CHILD || env.HERMES_S6_SUPERVISED_CHILD || env.INVOCATION_ID) ||
-    [env.HERMES_GATEWAY_EXTERNAL_SUPERVISOR, env.HERMES_GATEWAY_PROFILE_PIN].some(value =>
-      ['1', 'on', 'true', 'yes'].includes((value ?? '').trim().toLowerCase())
-    )
-  )
-}
-
-/** The profile `hermes gateway ensure` runs without `--profile`. The name is as saved: not yet known to be valid. */
-function unnamedProfile(rootHome: string, env: NodeJS.ProcessEnv): string {
-  try {
-    return (ignoresSavedProfile(env) ? '' : readFileSync(path.join(rootHome, 'active_profile'), 'utf8').trim()) || 'default'
-  } catch {
-    return 'default'
   }
 }
 
@@ -114,12 +94,12 @@ async function anyProfileRunsElsewhere(hermesHome: string): Promise<boolean> {
 
 /** The commit installed at `root`, as `hermes_cli.version_info.installed_commit_sha` names it: the
  *  build stamp's, or the live HEAD of a git checkout. */
-export async function installedCommit(root: string, git: () => null | string): Promise<null | string> {
+export async function installedCommit(root: string, git: () => null | Promise<null | string> | string): Promise<null | string> {
   const stamp = await fs.readFile(path.join(root, 'install-stamp.json'), 'utf8').then(JSON.parse).catch(() => null)
   const checkout = existsSync(path.join(root, '.git'))
 
   if (typeof stamp?.commit === 'string' && /[^0]/.test(stamp.commit) && !(stamp.source === 'git' && checkout)) {return stamp.commit}
-  const binary = checkout ? git() : null
+  const binary = checkout ? await git() : null
 
   return binary && (await promisify(execFile)(binary, ['-C', root, 'rev-parse', 'HEAD'], { timeout: ATTACH_DEADLINE_MS })).stdout.trim()
 }

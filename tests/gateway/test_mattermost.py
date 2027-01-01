@@ -750,3 +750,41 @@ def test_configured_mattermost_bot_is_authorized(monkeypatch):
     assert runner._is_user_authorized(source) is False
     monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "mentions")
     assert runner._is_user_authorized(source) is True
+
+
+@pytest.mark.asyncio
+async def test_a_private_server_may_redirect_its_own_api_but_a_linked_image_may_not_reach_it(monkeypatch):
+    """A LAN Mattermost behind a proxy on another port keeps working; links from messages are checked at connect."""
+    from aiohttp import web
+    from plugins.platforms.mattermost.adapter import MattermostAdapter
+
+    async def me(_request):
+        return web.json_response({"id": "bot", "username": "hermes"})
+
+    async def image(_request):
+        return web.Response(body=b"secret", content_type="image/png")
+
+    async def start(*routes):
+        app = web.Application()
+        app.add_routes(routes)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        return runner, site._server.sockets[0].getsockname()[1]
+
+    inner, inner_port = await start(web.get("/api/v4/users/me", me), web.get("/a.png", image))
+
+    async def moved(request):
+        raise web.HTTPTemporaryRedirect(f"http://127.0.0.1:{inner_port}{request.path}")
+
+    outer, outer_port = await start(web.get("/{path:.*}", moved))
+    monkeypatch.setattr("utils.url_safety.is_safe_url", lambda _url: True)  # the name passed, then turned private
+    adapter = MattermostAdapter(PlatformConfig(enabled=True, token="t", extra={"url": f"http://127.0.0.1:{outer_port}"}))
+    try:
+        assert await adapter.connect() is True
+        assert await adapter._load_batch_image(f"http://127.0.0.1:{inner_port}/a.png", 0) is None
+    finally:
+        await adapter.disconnect()
+        await outer.cleanup()
+        await inner.cleanup()

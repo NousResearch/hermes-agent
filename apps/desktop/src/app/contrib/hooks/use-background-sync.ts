@@ -62,6 +62,7 @@ import {
   sessionMatchesStoredId,
   setCurrentCwd
 } from '@/store/session'
+import { watchQuietLiveTurns } from '@/store/session-catch-up'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { matchesLiveSnapshot, ownsParkedReconnect, parkedReconnectOwners } from '@/store/session-live-source'
 import {
@@ -555,12 +556,16 @@ export async function reconcileTileTranscripts({
 /** Best-effort post-turn fallback when the live stream did not carry an answer. */
 export async function hydrateStoredSessionTranscript({
   attempts,
+  cachedMessages,
   storedSessionId,
   runtimeSessionId,
   storedProfile,
   updateSessionState
 }: {
   attempts: number
+  /** The chat's rows in the wiring cache. `$sessionStates` keeps none for a chat off screen (each publish
+   *  releases them as a new empty list), which would read as "changed during the read" and drop the refresh. */
+  cachedMessages?: () => ChatMessage[] | undefined
   storedSessionId: string
   runtimeSessionId: string
   storedProfile: ProfileScope
@@ -572,11 +577,12 @@ export async function hydrateStoredSessionTranscript({
     return
   }
 
-  const messagesAtRequest = $sessionStates.get()[runtimeSessionId]?.messages
+  const currentMessages = () => cachedMessages?.() ?? $sessionStates.get()[runtimeSessionId]?.messages
+  const messagesAtRequest = currentMessages()
 
   const superseded = () =>
     tileRuntimeOwnsLiveState(runtimeSessionId) ||
-    transcriptChangedDuringRead(messagesAtRequest, $sessionStates.get()[runtimeSessionId]?.messages)
+    transcriptChangedDuringRead(messagesAtRequest, currentMessages())
 
   for (let index = 0; index < Math.max(1, attempts); index += 1) {
     if (index > 0) {
@@ -606,13 +612,21 @@ export async function hydrateStoredSessionTranscript({
 
       // A zero-row page over the populated turn is a transient read, not the
       // answer.
-      if (emptyPageOverPopulatedTranscript(latest.messages, $sessionStates.get()[runtimeSessionId], storedSessionId)) {
+      const current = $sessionStates.get()[runtimeSessionId]
+
+      if (
+        emptyPageOverPopulatedTranscript(
+          latest.messages,
+          current && { ...current, messages: currentMessages() ?? [] },
+          storedSessionId
+        )
+      ) {
         continue
       }
 
       const messages = await extendRefreshPageToOverlap(
         toChatMessages(latest.messages),
-        $sessionStates.get()[runtimeSessionId]?.messages ?? [],
+        currentMessages() ?? [],
         olderPageReader(storedSessionId, storedProfile, latest)
       )
 
@@ -1567,6 +1581,8 @@ export function useBackgroundSync({
       }),
     [requestGateway, updateSessionState]
   )
+
+  useEffect(watchQuietLiveTurns, [])
 
   // Wake/return backstop (#125532): a socket that zombie-survives laptop sleep
   // never transitions gatewayState, so the reconnect backstop above cannot

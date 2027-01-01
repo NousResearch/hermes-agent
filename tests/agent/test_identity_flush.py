@@ -38,7 +38,7 @@ def _contents(store, session_id=SESSION_ID):
 
 class TestIdentityFlush:
     def test_summary_flush_hides_pure_handoff_but_not_composite_live_ask(self):
-        from agent.context_compressor import (
+        from agent.compaction.context_compressor import (
             COMPRESSED_SUMMARY_METADATA_KEY,
             HISTORICAL_TASK_HEADING,
             SUMMARY_PREFIX,

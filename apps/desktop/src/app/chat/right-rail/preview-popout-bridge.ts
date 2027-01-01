@@ -17,7 +17,8 @@
 
 import type { PreviewActAction, PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { $poppedBrowserTabIds, previewTabIdsVisibleTo } from '@/store/preview'
-import type { PreviewOwner } from '@/store/preview-ownership'
+import { agentTabAmong, turnAgent } from '@/store/preview-agent-tab'
+import { ownerIdentity, type PreviewOwner } from '@/store/preview-ownership'
 import { isBrowserWindow, windowBrowserTabId } from '@/store/windows'
 
 import { actOnActivePreview } from './preview-act'
@@ -36,6 +37,9 @@ const CHANNEL = 'hermes:preview-popout'
 const ACT_TIMEOUT_MS = 20_000
 const READ_TIMEOUT_MS = 8_000
 const VAULT_TIMEOUT_MS = 20_000
+
+/** How long a chat with no page waits for one that is just opening. */
+const NO_PAGE_WAIT_MS = 2_000
 
 /** How often a waiting call looks for its page in this window. */
 const PAGE_POLL_MS = 25
@@ -131,9 +135,19 @@ export function hasLivePreviewSurface(owner?: PreviewOwner): boolean {
   return Boolean(activePreviewScriptRunner(owner) || activePreviewNav(owner))
 }
 
-/** Scope a request to `owner`'s tabs (undefined = an unscoped request). */
-const scopeFor = (owner: PreviewOwner | undefined): { tabIds?: string[] } =>
-  owner === undefined ? {} : { tabIds: previewTabIdsVisibleTo(owner) }
+/** Scope a request to `owner`'s tabs (undefined = an unscoped request), or to
+ *  the one its agent works in. */
+function scopeFor(owner: PreviewOwner | undefined): { tabIds?: string[] } {
+  if (owner === undefined) {
+    return {}
+  }
+
+  const tabIds = previewTabIdsVisibleTo(owner)
+  const who = ownerIdentity(owner)
+  const own = agentTabAmong(turnAgent(who.runtimeId, who), tabIds.map(id => ({ id })))
+
+  return { tabIds: own === undefined ? tabIds : own ? [own.id] : [] }
+}
 
 function nextId(prefix: string): string {
   seq += 1
@@ -248,7 +262,11 @@ async function askPopoutUntilHere<T>(
   }, PAGE_POLL_MS)
 
   try {
-    return await askPopout(request, timeoutMs, pick, here.signal)
+    // With no page at all, wait only for one that is still opening: the backend
+    // would give up first and report a missing app instead of the missing page.
+    const wait = request.tabIds?.length === 0 ? NO_PAGE_WAIT_MS : timeoutMs
+
+    return await askPopout(request, wait, pick, here.signal)
   } finally {
     window.clearInterval(watch)
   }

@@ -4,10 +4,10 @@ Applies on top of the root `AGENTS.md`. Read it before adding or changing any te
 
 ## Running tests
 
-**ALWAYS use `scripts/run_tests.sh`**, never bare `pytest`. It enforces CI parity: credential
-vars unset, `TZ=UTC`, `LANG=C.UTF-8`, `HERMES_HOME` → temp dir, and per-file subprocess
-isolation via `scripts/run_tests_parallel.py` (no xdist; workers scale with CPU count) so
-module-level dicts/ContextVars cannot leak between files.
+**Use `just test <paths>`**, or `scripts/run_tests.sh <paths>` if `just` is missing; never bare
+`pytest`. The runner enforces CI parity: credential vars unset, `TZ=UTC`, `LANG=C.UTF-8`,
+`HERMES_HOME` → temp dir, and per-file subprocess isolation via `scripts/run_tests_parallel.py`
+(no xdist; workers scale with CPU count) so module-level dicts/ContextVars cannot leak between files.
 
 Prepare a test interpreter with the checkout's bootstrapped Python:
 
@@ -30,9 +30,10 @@ just test tests/agent/test_foo.py -k test_x             # same runner; refuses t
 
 `just test-all` is the explicit full-suite form.
 
-- **Flake policy:** a failing FILE is retried once in a fresh subprocess (`--file-retries`;
-  `HERMES_TEST_FILE_RETRIES=0` disables); a worker killed by signal or the file timeout is never
-  retried (relaunching a runaway doubles the damage). Pass-on-retry is green but printed under `⚠ FLAKY`
+- **Flake policy:** failing files get zero retries locally and one retry in CI by default.
+  Override with `--file-retries` or `HERMES_TEST_FILE_RETRIES`. Each retry uses a fresh
+  subprocess. A worker killed by signal or the file timeout is never retried (relaunching a
+  runaway doubles the damage). Pass-on-retry is green but printed under `⚠ FLAKY`
   with both outputs — a bug to fix, not noise. Timing tests must not assume a quiet runner:
   wall-clock bounds ≥ 2s, event-based sync, no `assert not _wait_until(...)` races. A new
   non-zero `time.sleep`/`asyncio.sleep` in a test fails the ratchet (HX013): wait on an Event or

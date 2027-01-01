@@ -1059,11 +1059,7 @@ def mock_config():
     }
 
 
-# ── Per-test timeout — handled by the isolation plugin ─────────────────────
-#
-# The subprocess-per-test plugin enforces the configured ``isolate_timeout``
-# ini key by terminating the child if it overruns. The old SIGALRM-based
-# fixture (POSIX-only, didn't work on Windows) is gone.
+# The test runner terminates a file's subprocess if it exceeds the per-file timeout.
 
 
 @pytest.fixture(autouse=True)
@@ -1358,6 +1354,15 @@ def _stop_in_process_servers_fast():
     interpreter keeps 0.5 s unless it runs this hook (``python -c`` helpers don't).
     """
     socketserver.BaseServer.serve_forever.__defaults__ = (0.05,)
+
+
+def pytest_sessionstart(session):
+    if not any(os.getenv(name) for name in ("HERMES_TEST_RUNNER", "CI", "GITHUB_ACTIONS")):
+        print(
+            "Warning: pytest started outside the Hermes test runner. "
+            "Use `just test <paths>` or `scripts/run_tests.sh <paths>` with the same paths.",
+            file=sys.stderr,
+        )
 
 
 def _configure_hypothesis(config) -> None:

@@ -5,6 +5,8 @@ Read each area's auto-loaded `AGENTS.md` before editing. `scripts/check`: 12k ch
 
 **Never give up on the right solution.**
 
+**Run tests with `just test <paths>`** (no `just`: `scripts/run_tests.sh <paths>`), never bare `pytest`.
+
 ## Design and review rules
 
 One core serves CLI, TUI, Desktop, the Webapp (Desktop in a browser), ACP and messaging. One
@@ -141,7 +143,7 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
 - **Commits and PRs:** search open and merged PRs first; rebase onto `main` before merging (a stale
   squash reverts newer fixes); per fix, extend a covering test, else add 1–2 invariant
   tests, red on the base.
-- **Tests:** always `scripts/run_tests.sh`, never bare `pytest`; behaviour contracts, never
+- **Tests:** behaviour contracts, never
   change-detectors or source-reading tests; OS-specific code runs on that OS via
   `@pytest.mark.platforms(...)`, never by faking `sys.platform`; never write to `~/.hermes/`.
 

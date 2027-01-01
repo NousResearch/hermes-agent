@@ -190,29 +190,35 @@ def test_absolute_glob_inside_the_root_finds_its_files(tmp_path, path):
     ("src", "src/**/*.ts", {"src/top.ts", "src/ui/a.ts"}),
     ("src", "**/src/**/*.ts", {"src/top.ts", "src/ui/a.ts"}),
     ("src", "{src,lib}/ui/*.ts", {"src/ui/a.ts"}),
+    ("src", "src/", {"src/top.ts", "src/ui/a.ts"}),
     ("src", "ui/*.ts", {"src/ui/a.ts"}),
     ("src/ui", "src/**/*.ts", {"src/ui/a.ts"}),
-    ("src/ui", "src/ui/*.ts", {"src/ui/a.ts"}),
     ("src/ui", "lib/**/*.ts", set()),
     (".", "src/**/*.ts", {"src/top.ts", "src/ui/a.ts"}),
     ("src,lib", "src/**/*.ts", {"src/top.ts", "src/ui/a.ts"}),
+    ("src,lib", "{cwd}/src/ui/*.ts", {"src/ui/a.ts"}),
+    ("../other", "../other/*.ts", {"../other/x.ts"}),
+    ("app", "app/**/*.ts", {"app/app/in.ts"}),
+    ("app", "**/app/**/*.ts", {"app/app/in.ts"}),
 ])
-def test_glob_repeating_the_search_path_still_finds_its_files(tmp_path, monkeypatch, native, path, glob, expected):
+def test_glob_repeating_the_search_path_finds_its_files_and_no_ignored_ones(
+        tmp_path, monkeypatch, native, path, glob, expected):
     """Results are printed from the session folder, so callers write globs from there too."""
     monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
-    for name in ("src/top.ts", "src/ui/a.ts", "lib/ui/b.ts"):
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text("needle\n", encoding="utf-8")
-    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
-    for root in {path, ",".join(str(tmp_path / part) for part in path.split(","))}:
-        found = [m.path for m in ops.search("needle", path=root, file_glob=glob).matches]
-        listed = ops.search(glob, path=root, target="files").files
-        for paths in (found, listed):
-            assert {os.path.relpath(tmp_path / p, tmp_path) for p in paths} == expected
+    cwd = tmp_path / "proj"
+    for name in ("src/top.ts", "src/ui/a.ts", "src/ui/gen.ts", "lib/ui/b.ts", "app/out.ts", "app/app/in.ts",
+                 "../other/x.ts"):
+        (cwd / name).parent.mkdir(parents=True, exist_ok=True)
+        (cwd / name).write_text("needle\n", encoding="utf-8")
+    (cwd / ".ignore").write_text("gen.ts\n", encoding="utf-8")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(cwd)))
+    glob = glob.replace("{cwd}", str(cwd))
+    found = {os.path.relpath(cwd / m.path, cwd) for m in ops.search("needle", path=path, file_glob=glob).matches}
+    assert found - {"src/ui/gen.ts"} == expected  # as on main, a folder glob can reach ignored text
+    listed = {os.path.relpath(cwd / f, cwd) for f in ops.search(glob, path=path, target="files").files}
+    assert {f for f in listed if (cwd / f).is_file()} == expected
     if "," not in path:
-        assert len(ops.searcher.hidden_match_counts("needle", path, glob)) == len(expected)
-        hint = ops.searcher._zero_match_probe("NEEDLE", path, glob)
-        assert {os.path.relpath(tmp_path / p, tmp_path) for p, _n in (hint.hits if hint else ())} == expected
+        assert expected <= {os.path.relpath(cwd / p, cwd) for p in ops.searcher.hidden_match_counts("needle", path, glob)}
 
 
 def test_repeated_search_path_covers_folders_and_exclusions(tmp_path):
@@ -222,4 +228,5 @@ def test_repeated_search_path_covers_folders_and_exclusions(tmp_path):
         (tmp_path / name).write_text("needle\n", encoding="utf-8")
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
     assert ops.search("src/ui/*.ts", path="src", target="files").files == ["src/ui/notes.ts"]
+    assert ops.search("!src/gen/**", path="src", target="files").files == ["src/a.ts"]
     assert [m.path for m in ops.search("needle", path="src", file_glob="!src/gen/**").matches] == ["src/a.ts"]

@@ -5,7 +5,8 @@ helpers are pure (no I/O).
 """
 
 import base64
-from fnmatch import fnmatch, fnmatchcase
+from fnmatch import fnmatchcase
+from itertools import islice, takewhile
 import os
 import posixpath
 import re
@@ -16,7 +17,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from gateway.status import get_process_start_time
@@ -356,39 +357,25 @@ _FIND_MODIFIED_ORDER_ERROR = (
     "-printf support; install ripgrep 14+ or use order='discovery'.")
 
 
-def _glob_below_root(glob: str, root: str, cwd: str) -> str:
-    """An absolute glob inside the search root (``/repo/src/*.py`` with root ``/repo``), rewritten
-    from that root (``/src/*.py``): rg reads a glob's leading ``/`` as the root, not the filesystem."""
-    base = posixpath.normpath(posixpath.join(cwd, root)).rstrip("/") + "/"
-    return "/" + glob.removeprefix(base) if glob.startswith(base) else glob
+def _names_folders(glob: str) -> bool:
+    """Whether ``glob`` is matched against a path, not a bare name (``!gen/`` is a name at any depth)."""
+    name = glob.removeprefix("!").removeprefix("./").removeprefix("**/")
+    return "/" in (name.rstrip("/") if glob.startswith("!") else name)
 
 
-def _brace_alternatives(glob: str) -> list[str]:
-    """``{src,lib}/*.ts`` as ``src/*.ts`` and ``lib/*.ts``. Bounded: past 64, groups stay unexpanded."""
-    done: list[str] = []
-    todo = [glob]
-    while todo and len(done) + len(todo) <= 64:
-        item = todo.pop()
-        group = re.search(r"\{([^{}]*)\}", item) if "\\" not in item else None
-        if group is None:
-            done.append(item)
-        else:
-            todo.extend(item[:group.start()] + part + item[group.end():] for part in group[1].split(","))
-    return done + todo
-
-
-def _globs_below(glob: str, folders: list[str]) -> list[str]:
-    """What remains of ``glob`` once its leading segments have matched ``folders``, one result per way to
-    match them (``**`` takes zero or more): ``src/**/*.ts`` below ``src`` is ``**/*.ts``."""
-    segments = glob.split("/")
-    positions = {0}
-    for folder in folders:
-        for i in range(len(segments)):  # ascending, so a run of ** is skipped whole
-            if i in positions and segments[i] == "**":
-                positions.add(i + 1)
-        positions = {i if segments[i] == "**" else i + 1 for i in positions
-                     if i < len(segments) and (segments[i] == "**" or fnmatch(folder, segments[i]))}
-    return [rest for i in sorted(positions) if (rest := "/".join(segments[i:]))]
+def _drop_folders(segments: list[str], folders: list[str], named: tuple[str, ...] = ()) -> Optional[tuple]:
+    """``(what is left of the glob, the folders it named)`` once its leading segments have matched
+    ``folders``, or None. ``**`` covers as few as it can and stays when it covers the last."""
+    if not folders:
+        return segments, named
+    if not segments:
+        return None
+    head, rest = segments[0], segments[1:]
+    if head == "**":
+        return _drop_folders(rest, folders, named) or _drop_folders(segments, folders[1:], named)
+    if rest and _matches_directory_glob(folders[0], head):
+        return _drop_folders(rest, folders[1:], named if head == "*" else (*named, folders[0]))
+    return None
 
 
 def _matches_directory_glob(relative: str, pattern: str) -> bool:
@@ -397,8 +384,12 @@ def _matches_directory_glob(relative: str, pattern: str) -> bool:
     Unlike a basename wildcard, ** may consume zero or more whole segments.
     A trailing /** selects descendants, not the parent itself.
     """
+    if group := re.search(r"(?<!\\)\{([^{}]*)\}", pattern):
+        return any(_matches_directory_glob(relative, pattern[:group.start()] + part + pattern[group.end():])
+                   for part in group[1].split(","))
     parts = relative.split("/")
-    pattern = pattern.removeprefix("./").removeprefix("/")
+    pattern = pattern.removeprefix("./").removeprefix("/").replace("[^", "[!")
+    pattern = re.sub(r"\\(.)", r"[\1]", pattern)  # fnmatch has no escapes
     if pattern.endswith("/**"):
         pattern += "/*"
     positions = {0}
@@ -526,6 +517,7 @@ def _pattern_has_regex_newline(pattern: str) -> bool:
 
 
 _RG_NAME_FILTER_TYPE = "hermesglob"
+_FOLDER_GLOB_WALK_LIMIT = 200_000  # names read before the folders of a file-search glob are checked
 
 
 # Output flags that win over a personal ripgreprc (RIPGREP_CONFIG_PATH), whose rows would not parse or would match
@@ -772,10 +764,6 @@ class Searcher:
             if multi is not None:
                 return multi
             return self._path_not_found_result(path)
-        if target == "files":
-            pattern = _glob_below_root(pattern, path, self.shell.cwd)
-        elif file_glob:
-            file_glob = _glob_below_root(file_glob, path, self.shell.cwd)
         result = self._dispatch_search(pattern, path, target, file_glob, limit, offset,
                                        output_mode, context, order)
         exclusions = self._macos_search_exclusions(path)
@@ -960,55 +948,52 @@ class Searcher:
         probe = self.shell.run(f"test -d {self.shell.quote(path)} && echo dir || echo other")
         return probe.stdout.strip().endswith("dir")
 
-    def _glob_readings(self, glob: str, root: str) -> list[str]:
-        """``glob`` from the search root, then what it means there when read from the session folder above
-        it: results are printed from the session folder, so callers repeat the search path in the glob
-        (path ``src`` with ``src/**/*.ts``). rg ORs the readings. Folders the glob names that exist
-        below the root settle it: only the first reading. ``/`` anchors a glob at the root."""
+    def _glob_inside(self, glob: str, root: str) -> str:
+        """A glob that names folders, as read inside ``root``. Results are printed from the session
+        folder, so callers spell the root out again (path ``src`` with ``src/**/*.ts``, or an absolute
+        pattern): that part is dropped (``**/*.ts``), unless the folders it names exist inside the root too."""
         negative = "!" if glob.startswith("!") else ""
-        glob = glob.removeprefix("!").removeprefix("./")
-        readings = [negative + glob]
+        body = glob.removeprefix("!")
+        body = posixpath.normpath(body) + ("/**" if body.endswith("/") else "")
         cwd = self.shell.cwd
-        full = root if posixpath.isabs(root) or os.path.isabs(root) else posixpath.join(cwd, root)
-        session, full = (_normalized_filename_search_root(self.shell.env, p, cwd).replace(os.sep, "/") for p in (cwd, full))
-        session = session.rstrip("/") + "/"
-        if glob.startswith("/") or not full.startswith(session):
-            return readings
-        for item in _brace_alternatives(glob):
-            below = [rest for rest in _globs_below(item, full.removeprefix(session).split("/")) if rest != item]
-            named = re.match(r"(?:[^/*?\[\]{}\\]+/)*", item)
-            if below and not (named and named[0] and self._is_dir(posixpath.join(root, named[0]))):
-                readings.extend(f"{negative}/{rest}" for rest in below)
-        return list(dict.fromkeys(readings))
+        full = posixpath.normpath(root if os.path.isabs(root) else posixpath.join(cwd, root))
+        absolute = body.startswith("/")
+        folders = full.rstrip("/") if absolute else posixpath.relpath(full, cwd)
+        rest, named = _drop_folders(body.split("/"), folders.split("/")) or ([], ())
+        if not named:
+            return negative + body
+        if not absolute and named[0] != "..":
+            more = takewhile(lambda segment: not re.search(r"[*?\[{\\]", segment), rest[:-1])
+            if self._is_dir(posixpath.join(root, *named, *more)):
+                return negative + body
+        return negative + ("" if rest[0] == "**" else "/") + "/".join(rest)
 
-    def _glob_anchor(self, glob: str, root: str) -> tuple[list[str], Optional[str]]:
-        """``(globs, anchor)`` for rg. ripgrep matches a glob that names folders
+    def _glob_anchor(self, glob: str, root: str) -> tuple[str, Optional[str]]:
+        """``(glob, anchor)`` for rg. ripgrep matches a glob that names folders
         (``migrations/*.js``) against paths relative to ITS working directory, never
         the search root, so such a glob found nothing unless the root was that cwd.
-        For a directory root, rg then runs inside the root (``anchor``) with every reading
-        of the glob (``_glob_readings``); basename globs and file roots keep anchor None."""
-        if not glob:
-            return [], None
+        For a directory root, rg then runs inside the root (``anchor``) with the glob as
+        read there (``_glob_inside``); basename globs and file roots keep anchor None."""
         glob = glob.removeprefix("./")
-        if "/" not in glob.removeprefix("**/") or not self._is_dir(root):
-            return [glob], None
-        return self._glob_readings(glob, root), root
+        if not _names_folders(glob) or not self._is_dir(root):
+            return glob, None
+        return self._glob_inside(glob, root), root
 
-    @staticmethod
-    def _rooted_rg_globs(pattern: str, roots: list[str], cwd: str) -> list[str]:
-        """Anchor a path glob per operand without splitting rg's globally sorted walk."""
-        negative = "!" if pattern.startswith("!") else ""
-        pattern = pattern.removeprefix("!").removeprefix("./").removeprefix("/")
-        globs = []
-        for root in roots:
-            # rg strips its cwd from descendants, but retains absolute paths
-            # outside it. The first slash in -g anchors rather than matching '/'.
-            root = root.rstrip("/") or "/"
-            base = cwd.rstrip("/") or "/"
-            prefix = "" if root in (".", base) else root.removeprefix(base.rstrip("/") + "/").removeprefix("./")
-            literal = re.sub(r"([\\*?\[\]{}])", r"\\\1", prefix)
-            globs.append(negative + "/" + posixpath.join(literal, pattern))
-        return globs
+    def _in_folder_globs(self, path: str, globs: dict[str, str]) -> bool:
+        """Whether a listed file matches the folder glob of a search root (``{root: glob}``) it is under."""
+        for root, glob in globs.items():
+            relative = posixpath.relpath(*(posixpath.join(self.shell.cwd, p).replace(os.sep, "/") for p in (path, root)))
+            if relative == ".":  # the root is the file itself
+                return True
+            if relative.startswith("../"):
+                continue
+            if not glob.startswith("!"):
+                if _matches_directory_glob(relative, glob):
+                    return True
+            elif not any(_matches_directory_glob(relative[:end], glob[1:])
+                         for end in (*(m.start() for m in re.finditer("/", relative)), len(relative))):
+                return True
+        return False
 
     def _quote_executable(self, executable: str) -> str:
         """Quote an executable without leaking controller path semantics."""
@@ -1225,8 +1210,8 @@ class Searcher:
             return None
         rg = f"{self._quote_executable(rg_executable)} {_RG_PLAIN}"
         has_meta = bool(re.search(r"[.\[\](){}?*+^$\\|]", pattern))
-        globs, anchor = self._glob_anchor(file_glob or "", path)
-        glob_expr = "".join(f" {word}" for g in globs for word in _rg_name_filter_words(g, self.shell.quote))
+        file_glob, anchor = self._glob_anchor(file_glob or "", path)
+        glob_expr = (" " + " ".join(_rg_name_filter_words(file_glob, self.shell.quote))) if file_glob else ""
         root = "." if anchor else self.shell.quote_native(path)
         for flags, template in self._ZERO_MATCH_PROBES:
             if flags == "-F" and not has_meta:
@@ -1258,8 +1243,8 @@ class Searcher:
         if not rg_executable:
             return None
         path = self.shell.expand_path(path)  # the same backend root the primary search used (~ included)
-        globs, anchor = self._glob_anchor(file_glob or "", path)
-        glob_expr = "".join(f" --glob {self.shell.quote(g)}" for g in globs)
+        file_glob, anchor = self._glob_anchor(file_glob or "", path)
+        glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
         words = [self._quote_executable(rg_executable), _RG_PLAIN, "--hidden --no-ignore --count --with-filename",
                  _rg_crlf_flag(pattern),
                  f"{glob_expr} {self._search_prune_glob_args()}",
@@ -1377,7 +1362,7 @@ class Searcher:
         ]
 
     def _search_directories_with_find(
-        self, pattern: str, path: str, fetch_limit: int, readings: Sequence[str] = ()
+        self, pattern: str, path: str, fetch_limit: int
     ) -> tuple[list[str], Optional[str]]:
         """Return matching descendant directories using find, if available.
 
@@ -1429,8 +1414,7 @@ class Searcher:
                 dirs.append(line)
 
         if "/" in pattern:
-            dirs = [d for d in dirs
-                    if any(_matches_directory_glob(posixpath.relpath(d, path), g) for g in readings or (pattern,))]
+            dirs = [d for d in dirs if _matches_directory_glob(posixpath.relpath(d, path), pattern)]
         if dirs:
             # An explicitly selected hidden root keeps its (hidden) subtree;
             # any other hidden descendants stay invisible, matching rg.
@@ -1589,23 +1573,21 @@ class Searcher:
         sort_arg = " --sortr=modified" if order == "modified" else ""
         root_args = " ".join(self.shell.quote_native(root) for root in command_roots)
         cd_prefix = f"cd {self.shell.quote(scoped_common)} && " if scoped_common else ""
-        globs, anchor = [glob_pattern], None
-        if len(roots) == 1 and not scoped_common:
-            globs, anchor = self._glob_anchor(glob_pattern, roots[0])
-        if len(roots) > 1 and "/" in glob_pattern.removeprefix("./").removeprefix("**/"):
-            cwd = scoped_common or self.shell.lookup_cwd() or self.shell.cwd
-            globs = [rooted for root, command_root in zip(roots, command_roots)
-                     for reading in self._glob_readings(glob_pattern, root)
-                     for rooted in self._rooted_rg_globs(reading, [command_root], cwd)]
-        name_filter = " ".join(word for g in globs for word in _rg_name_filter_words(g, self.shell.quote))
-        if anchor:
-            root_args = "."
+        # Folders are matched on the listed paths: as an rg --glob they would list ignored files too.
+        folder_globs = {root: self._glob_inside(glob_pattern, root) for root in roots} if _names_folders(glob_pattern) else {}
+        name, walk_limit = glob_pattern, fetch_limit
+        if folder_globs:
+            walk_limit = _FOLDER_GLOB_WALK_LIMIT
+            name = posixpath.basename(glob_pattern)
+            if not name or glob_pattern.startswith("!") or name.count("{") != name.count("}"):
+                name = "**"
+        name_filter = " ".join(_rg_name_filter_words(name, self.shell.quote))
         # ``--`` terminates options so a dash-prefixed root is never parsed as a flag.
         rg_cmd = (f"{rg} --files --color never{sort_arg} {name_filter}"
                   f"{exclusion_args} -- {root_args}")
-        result = self._run_rg_bounded([rg_cmd], fetch_limit, timeout=60, native_ok=not scoped_common,
+        result = self._run_rg_bounded([rg_cmd], walk_limit, timeout=60, native_ok=not scoped_common,
                                       merge_stderr=True,
-                                      shell_prefix=f"set -o pipefail; {cd_prefix}", anchor=anchor)
+                                      shell_prefix=f"set -o pipefail; {cd_prefix}")
         stdout, limit_reason = _search_stdout_and_limit(result)
         # Files-mode transport mixes stderr into stdout, but file paths may contain
         # spaces — the content-mode shape matcher (_SEARCH_OUTPUT_RE) would drop
@@ -1629,7 +1611,10 @@ class Searcher:
             all_files = [
                 f if posixpath.isabs(f) else posixpath.normpath(posixpath.join(scoped_common, f))
                 for f in all_files]
-        bounded_sigpipe = result.exit_code == 141 and len(all_files) >= fetch_limit
+        bounded_sigpipe = result.exit_code == 141 and len(all_files) >= walk_limit
+        if folder_globs:
+            limit_reason = limit_reason or ("file_walk_limit" if len(all_files) >= walk_limit else None)
+            all_files = list(islice((f for f in all_files if self._in_folder_globs(f, folder_globs)), fetch_limit))
         if (result.exit_code not in {0, 1, 124} and not bounded_sigpipe
                 and not permission_only):
             detail = diagnostics.strip() or "no diagnostics"
@@ -1649,7 +1634,7 @@ class Searcher:
         # as a coherent page. Only the single-root path supplements (a multi-root
         # walk is already the merged view across roots).
         if limit_reason != "search_timeout" and isinstance(path, str):
-            dirs, directory_limit_reason = self._search_directories_with_find(globs[0], path, fetch_limit, globs)
+            dirs, directory_limit_reason = self._search_directories_with_find(folder_globs.get(path, glob_pattern), path, fetch_limit)
             if dirs:
                 existing = set(all_files)
                 merged_entries = self._sort_paths_by_mtime(
@@ -1754,9 +1739,9 @@ class Searcher:
         if output_mode not in _OUTPUT_MODE_FLAGS:
             cmd_parts.append("--null")
         cmd_parts.extend(self._rg_exclusion_globs(path))
-        globs, anchor = self._glob_anchor(file_glob or "", path)
-        for glob in globs:
-            cmd_parts.extend(_rg_name_filter_words(glob, self.shell.quote))
+        file_glob, anchor = self._glob_anchor(file_glob or "", path)
+        if file_glob:
+            cmd_parts.extend(_rg_name_filter_words(file_glob, self.shell.quote))
         if output_mode in _OUTPUT_MODE_FLAGS:
             cmd_parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # Quoting protects shell syntax, not rg's option parser (also on native argv).

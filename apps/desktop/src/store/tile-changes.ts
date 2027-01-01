@@ -5,7 +5,7 @@
 import { backendScopeKey, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import { normalizeProfileKey } from './profile'
-import { renameLocalOwnerRoute } from './profile-owner-rename'
+import { type AgentRename, renameTileOwner } from './profile-owner-rename'
 import type { SessionProfileRoute } from './session-request-router'
 import { mergeSessionTile, type StoredTile, tilesShareOwner } from './session-tile-identity'
 import { BOTS_TILE_BUCKET, type TileBuckets, tileHome, WINDOW_TILE_BUCKET } from './session-tile-window'
@@ -13,7 +13,7 @@ import { BOTS_TILE_BUCKET, type TileBuckets, tileHome, WINDOW_TILE_BUCKET } from
 /** `scope` is the chat's exact owner, machine and agent, as a tile bucket key. */
 export type TileChange =
   | { connection: string; kind: 'drop'; profile: string; route?: Partial<SessionProfileRoute> }
-  | { from: string; kind: 'rename'; to: string }
+  | ({ kind: 'rename' } & AgentRename)
   | { id: string; kind: 'close'; scope: string }
   | { id: string; kind: 'rekey'; scope: string; to: string }
 
@@ -87,12 +87,7 @@ export function changeTile<T extends StoredTile>(change: TileChange, tile: T, bu
   }
 
   if (change.kind === 'rename') {
-    const ownerRoute = renameLocalOwnerRoute(tile.ownerRoute, change.from, change.to)
-    const openedIn = tile.openedIn === change.from ? change.to : tile.openedIn
-
-    return (!shared && bucket !== change.from) || (ownerRoute === tile.ownerRoute && openedIn === tile.openedIn)
-      ? tile
-      : { ...tile, ...(openedIn ? { openedIn } : {}), ownerRoute }
+    return shared || bucket === backendScopeKey(change.connectionId, change.from) ? renameTileOwner(tile, change) : tile
   }
 
   if (tile.storedSessionId !== change.id || tileScope(tile, bucket) !== change.scope) {
@@ -132,10 +127,11 @@ export function changeTiles<T extends StoredTile>(change: TileChange, tiles: T[]
 /** Apply `change` to a saved tab set in place. False when it touches nothing. */
 export function changeTileBuckets(change: TileChange, buckets: TileBuckets): boolean {
   let changed = false
+  const from = change.kind === 'rename' ? backendScopeKey(change.connectionId, change.from) : null
 
   for (const [bucket, tiles] of Object.entries(buckets)) {
     const next = changeTiles(change, tiles, () => bucket)
-    const key = change.kind === 'rename' && bucket === change.from ? change.to : bucket
+    const key = change.kind === 'rename' && bucket === from ? backendScopeKey(change.connectionId, change.to) : bucket
 
     if (next === tiles && key === bucket) {
       continue

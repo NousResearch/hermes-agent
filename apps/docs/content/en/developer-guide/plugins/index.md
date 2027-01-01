@@ -1236,11 +1236,18 @@ def repeat_recording(ctx, path: str) -> tuple[str, ...]:
 - `settings()` reports the transcription provider and language, synthesis provider and voice,
   and the wake phrase and eligible surfaces. It never opens a microphone.
 - `transcribe(path, model=...)` uses the configured speech recognizer. `transcribe_local(path)`
-  only tries installed local recognizers. Neither overrides disabled transcription.
+  only tries installed local recognizers. A Whisper size passed as `model` runs where Whisper is
+  installed; otherwise the default engine, TinyASR, answers. Neither overrides disabled transcription.
+  The result's `language` is a code such as `en` and `language_probability` how sure the provider was;
+  either is `None` when the provider does not report it. The
+  [`transcribe` reference](./sdk/services.md#media-service-transcribe) lists which providers do. The probability needs detection, so a language set in `stt.language` turns
+  it off, except that TinyASR treats the default `en` as not set.
 - `synthesize(text)` returns the provider, all output paths and whether the files can be sent
   as voice messages. `stream_pcm(text, receive)` calls `receive(chunk, sample_rate)` with mono
   signed 16-bit little-endian audio. Return `False` to stop. If the method returns `False`,
-  no audio was delivered. The plugin decides whether to request file synthesis instead.
+  no audio was delivered. The plugin decides whether to request file synthesis instead. Both accept
+  `previous_text=...`, the text spoken just before, to keep the tone steady across sentences. It is
+  never spoken; only ElevenLabs uses it, and not on its Eleven v3 models.
 - `cache("image", url)` and `cache("video", url)` store generated media under the profile
   cache with the same URL, redirect and size checks as the native providers.
 - `accepts_images()` checks the current model route. `await ctx.media.native_image(source, question)`
@@ -2618,7 +2625,8 @@ def canvas_tool(args, *, session_id=None, **_):
 
 - It returns the JSON value the handler returned, or raises `PluginClientRequestError`:
   `reason == "unanswered"` when no window answered (none attached, every attached one declined or has
-  the desktop half off, the turn was stopped, or `timeout` passed; once every viewer declined it raises
+  the desktop half off, the window that took it moved to another agent, the turn was stopped, or
+  `timeout` passed; once every viewer declined it raises
   at once) and `reason == "failed"` when the handler threw (the message is its error). There is no
   fallback value. Under `plugins.isolation: host` the same class and `reason` reach your code.
 - It blocks the calling thread; call it from a tool handler or a worker thread, never from the gateway
@@ -3160,7 +3168,7 @@ optional_env:
     password: false
 ```
 
-**Full guide:** [Adding Platform Adapters](../adding-platform-adapters.md) — complete `BasePlatformAdapter` contract, message routing, auth gating, setup wizard integration. Look at `plugins/platforms/irc/` for a stdlib-only working example.
+**Full guide:** [Adding Platform Adapters](../adding-platform-adapters.md) — complete `BasePlatformAdapter` contract, message routing, auth gating, setup wizard integration. Look at `plugins/platforms/ntfy/` for a small working example.
 
 ### Memory provider plugins — add a cross-session knowledge backend
 

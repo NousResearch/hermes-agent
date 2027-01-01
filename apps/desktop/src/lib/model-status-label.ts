@@ -310,28 +310,35 @@ function pillSpeedTag(options?: {
   return (requireCaps ? options.supportsFast === true : options.supportsFast !== false) ? 'Fast' : ''
 }
 
+interface PillLabelOptions {
+  fastMode?: boolean
+  listed?: readonly string[]
+  requireCapabilities?: boolean
+  serviceTier?: string
+  supportsFast?: boolean
+  supportsUltrafast?: boolean
+}
+
+/** The pill label in its two parts, for a pill that shortens the name by itself: `suffix` is the tag
+ *  and the account with the `·` before each, or empty. */
+export function modelPillParts(model: string, options?: PillLabelOptions): { name: string; suffix: string } {
+  const { name } = modelDisplayParts(model, options?.listed)
+  const { base, qualifier } = splitModelId(model, options?.listed)
+  const tag = model.trim() ? pillSpeedTag(options) || modelVariantTag(base) : ''
+
+  return { name, suffix: [tag, qualifier].map(part => part && ` · ${part}`).join('') }
+}
+
 /** Composer model-pill label — model name plus its variant tag (Fast, Flash,
  *  …) when one applies, separated by a `·` so the pill reads as
  *  "name · variant" at a glance. The reasoning level is NOT here: it has its
  *  own pill (`ReasoningPill`), so a long model name can no longer push the
  *  effort out of the truncating span. Fast shows when the speed=fast param is
  *  on OR the active model is a `…-fast` variant — never both. */
-export function formatModelPillLabel(
-  model: string,
-  options?: {
-    fastMode?: boolean
-    listed?: readonly string[]
-    requireCapabilities?: boolean
-    serviceTier?: string
-    supportsFast?: boolean
-    supportsUltrafast?: boolean
-  }
-): string {
-  const { name } = modelDisplayParts(model, options?.listed)
-  const { base, qualifier } = splitModelId(model, options?.listed)
-  const tag = model.trim() ? pillSpeedTag(options) || modelVariantTag(base) : ''
+export function formatModelPillLabel(model: string, options?: PillLabelOptions): string {
+  const { name, suffix } = modelPillParts(model, options)
 
-  return [name, tag, qualifier].filter(Boolean).join(' · ')
+  return name + suffix
 }
 
 const FAST_TIERS = new Set(['fast', 'priority', 'on'])

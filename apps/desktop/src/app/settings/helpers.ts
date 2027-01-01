@@ -5,6 +5,7 @@ import { localShowReasoning } from '@/store/reasoning-disclosure'
 import type { ConfigFieldSchema, HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
 
 import { BUILTIN_PERSONALITIES, ENUM_OPTIONS, PROVIDER_GROUPS, SECTIONS } from './constants'
+import { GPT_LIVE_VOICE_KEY, gptLiveVoices } from './helpers/gpt-live-voices'
 
 // Canonical implementations live in @/lib/text; re-exported here so the many
 // settings/capabilities call sites keep their import path.
@@ -150,6 +151,17 @@ export function diffConfig(base: HermesConfigRecord, next: HermesConfigRecord): 
   return patch
 }
 
+/** The user's edit of a list (*before* became *typed*) applied to the list as it is *now*: only the
+ *  entries they removed go, only the ones they typed are added. */
+export function applyListEdit(now: readonly string[], before: readonly string[], typed: readonly string[]): string[] {
+  return JSON.stringify(now) === JSON.stringify(before)
+    ? [...typed]
+    : [
+        ...now.filter(item => typed.includes(item) || !before.includes(item)),
+        ...typed.filter(item => !before.includes(item) && !now.includes(item))
+      ]
+}
+
 /** *patch* merged over *base* as `PUT /api/config` merges it onto the file: objects key by key,
  *  every other value whole, and a null never blanks a section. */
 export function mergeConfig(base: HermesConfigRecord, patch: HermesConfigRecord): HermesConfigRecord {
@@ -197,7 +209,22 @@ export function clearsEnabledToolsets(prev: HermesConfigRecord, next: HermesConf
 // page share this rule so every indexed field can actually mount when opened.
 const LIVE_AUTH_KEYS = new Set(Object.values(LIVE_ENGINE_SIGN_IN).map(signIn => signIn.authKey))
 
-export function voiceFieldVisible(key: string, config: HermesConfigRecord): boolean {
+interface VoiceFieldOptions {
+  /** What an unset `stt.provider` runs now, as the backend names it (`stt_auto_provider`). */
+  sttAuto?: null | string
+}
+
+// A local command reads the same `stt.local` section as the built-in local engine; Nous serves OpenAI's.
+const VOICE_SECTION_OF = new Map([
+  ['local_command', 'local'],
+  ['nous', 'openai']
+])
+
+export function voiceFieldVisible(
+  key: string,
+  config: HermesConfigRecord,
+  { sttAuto }: VoiceFieldOptions = {}
+): boolean {
   // `voice.<engine>.auth` is drawn by the live voice accounts panel under the engine picker.
   if (LIVE_AUTH_KEYS.has(key)) {
     return false
@@ -215,9 +242,15 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
     return false
   }
 
-  const selected = String(getNested(config, `${domain}.provider`) ?? '')
-    .trim()
-    .toLowerCase()
+  const picked = normalize(asText(configFieldValue(config, `${domain}.provider`)))
+
+  // Unset speech-to-text tries the local engine first (its model decides whether it can run), then
+  // what the backend says serves it instead.
+  if (domain === 'stt' && !picked && provider === 'local') {
+    return true
+  }
+
+  const selected = picked || (domain === 'stt' && sttAuto) || ''
   // Backend defaults when the key is unset: TTS → edge, STT → local.
   // An empty string used to hide every nested model field.
   const fallback = domain === 'tts' ? 'edge' : 'local'
@@ -232,7 +265,7 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
     return false
   }
 
-  const effective = selected === 'nous' ? 'openai' : selected || fallback
+  const effective = VOICE_SECTION_OF.get(selected) ?? (selected || fallback)
 
   return provider === effective
 }
@@ -254,7 +287,7 @@ export function inferFieldSchema(value: unknown): ConfigFieldSchema {
 }
 
 // Rows a page draws even while the key is unset. `stt.provider` has no seeded default (unset =
-// autodetect, Local Whisper first), so neither the schema nor the config names it on a fresh agent,
+// autodetect, Local transcription first), so neither the schema nor the config names it on a fresh agent,
 // and the page lost its only provider picker.
 const UNSET_FIELD_SCHEMAS: Record<string, ConfigFieldSchema> = { 'stt.provider': { type: 'select' } }
 
@@ -308,8 +341,21 @@ export function setNested(obj: HermesConfigRecord, path: string, value: unknown)
 // shows the local value, and a change writes both.
 const LOCAL_SHOW_REASONING = 'display.platforms.cli.show_reasoning'
 
-/** The value a Settings field shows. A quoted Reasoning Blocks value reads as the gateway's `_norm_bool`. */
+// `tts.use_gateway: true` from an older version sends speech through the Nous subscription whatever
+// `tts.provider` names (`tools/tts_tool.py:_get_provider`).
+const LEGACY_SPEECH_GATEWAY = 'tts.use_gateway'
+const CONFIG_TRUTHY = new Set(['true', '1', 'yes', 'on'])
+
+const speaksThroughNous = (config: HermesConfigRecord) =>
+  CONFIG_TRUTHY.has(String(getNested(config, LEGACY_SPEECH_GATEWAY) ?? '').trim().toLowerCase())
+
+/** The value a Settings field shows. A quoted Reasoning Blocks value reads as the gateway's `_norm_bool`;
+ *  the speech engine is the one that speaks. The config itself keeps what is stored. */
 export function configFieldValue(config: HermesConfigRecord, key: string): unknown {
+  if (key === 'tts.provider' && speaksThroughNous(config)) {
+    return 'nous'
+  }
+
   if (key !== 'display.show_reasoning') {
     return getNested(config, key)
   }
@@ -324,6 +370,11 @@ const GATEWAY_TRUTHY = new Set(['true', '1', 'yes', 'on', 'raw', 'verbose'])
 /** The config after a Settings field edit. */
 export function setConfigField(config: HermesConfigRecord, key: string, value: unknown): HermesConfigRecord {
   const next = setNested(config, key, value)
+
+  // Switched off with the pick, or picking the engine `tts.provider` already names would change nothing.
+  if (key === 'tts.provider' && speaksThroughNous(config)) {
+    return setNested(next, LEGACY_SPEECH_GATEWAY, false)
+  }
 
   return key === 'display.show_reasoning' ? setNested(next, LOCAL_SHOW_REASONING, value) : next
 }
@@ -482,6 +533,15 @@ function withSchemaProviders(opts: string[], schemaOptions: readonly unknown[] =
   return extra.length > 0 ? [...opts, ...extra] : opts
 }
 
+/** What a field offers before the backend's own entries are added. */
+function baseEnumOptions(key: string, config: HermesConfigRecord): string[] | undefined {
+  if (key === 'display.personality') {
+    return personalityOptions(config)
+  }
+
+  return key === GPT_LIVE_VOICE_KEY ? gptLiveVoices(getNested(config, 'voice.gpt_live.auth')) : ENUM_OPTIONS[key]
+}
+
 export function enumOptionsFor(
   key: string,
   value: unknown,
@@ -489,7 +549,12 @@ export function enumOptionsFor(
   dynamicOptions?: string[],
   schemaOptions?: readonly unknown[]
 ): string[] | undefined {
-  let opts = dynamicOptions ?? (key === 'display.personality' ? personalityOptions(config) : ENUM_OPTIONS[key])
+  let opts = dynamicOptions ?? baseEnumOptions(key, config)
+
+  // A Hermes from before TinyASR runs only Whisper sizes: offer what this backend lists.
+  if (key === 'stt.local.model' && schemaOptions?.length) {
+    opts = schemaOptions.map(asText)
+  }
 
   // Merge command providers and plugin-registered providers from the backend
   // schema, keeping built-ins first (#136485).

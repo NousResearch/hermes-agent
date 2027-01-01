@@ -125,6 +125,7 @@ gateway:
     always_plural: "✅ Befehle genehmigt (Muster dauerhaft genehmigt) ({count} Befehle). Der Agent wird fortgesetzt..."
   background:
     usage: "Verwendung: /bg <prompt>\nBeispiel: /bg Fasse die Top-HN-Storys von heute zusammen\n\nFührt den Prompt in einer separaten Sitzung aus. Sie können weiter chatten — das Ergebnis erscheint hier, wenn es fertig ist."
+    voice_prompt: "🎙️ Sprachnachricht"
     started: "🔄 Hintergrund-Aufgabe gestartet: \"{preview}\"\nAufgaben-ID: {task_id}\nSie können weiter chatten — die Ergebnisse erscheinen hier, wenn sie fertig sind."
     task_finished: "✅ Hintergrund-Aufgabe abgeschlossen"
     task_failed: "❌ Hintergrund-Aufgabe fehlgeschlagen"
@@ -821,6 +822,7 @@ gateway:
     history_unavailable: "⚠️ Der Verlauf dieser Sitzung ist vorübergehend nicht verfügbar, daher wurde diese Nachricht nicht verarbeitet. Bitten Sie den Betreiber, state.db zu prüfen, und senden Sie erneut, sobald alles in Ordnung ist. Verwenden Sie /reset nur, wenn Sie bewusst eine neue Konversation beginnen möchten."
     no_credentials: "⚠️ Ich konnte keine Verbindung zum KI-Modelldienst herstellen, daher wurde diese Nachricht nicht verarbeitet. Verwenden Sie /login, um sich erneut anzumelden, oder /model, um ein anderes Modell zu wählen. Falls es weiterhin fehlschlägt, führen Sie `hermes doctor` auf dem Host aus."
     cron_session_read_only: "⚠️ Dieser Chat gehört zu einer geplanten Aufgabe und führt nur diese aus, daher wurde deine Nachricht nicht ausgeführt. Starte einen neuen Chat, um sie zu senden."
+    cron_session_continued: "↪️ Weiter geht es in einem neuen Chat, mit der Ausgabe dieser Aufgabe — deine Nachricht läuft dort."
     workspace_unavailable: "⚠️ Der Arbeitsordner dieses Chats existiert nicht mehr ({path}), daher wurde deine Nachricht nicht ausgeführt. Lege den Ordner neu an oder verschiebe den Chat in einen anderen (`/worktree new` in der CLI, „In Projekt verschieben“ in der Desktop-App) und sende deine Nachricht dann erneut."
     workspace_recreated: "⚠️ Der Worktree dieses Chats war weg, daher hat Hermes unter {path} einen neuen angelegt. Nicht committete Änderungen aus dem alten sind darin nicht enthalten."
     launch_credentials_unavailable: "⚠️ Dieser Chat kann den API-Schlüssel, mit dem er gestartet wurde, nicht mehr verwenden{detail}, daher kann darin nichts mehr ausgeführt werden. Ein offener Chat wechselt nie von selbst zu einem anderen Schlüssel, deshalb scheitert /retry genauso. Starte mit /new einen neuen Chat mit deinem aktuellen Schlüssel."
@@ -867,6 +869,9 @@ gateway:
     compressing_history: "⏳ Der Gesprächsverlauf wird noch komprimiert. Diese Nachricht wurde nicht verarbeitet. Bitte sende sie gleich noch einmal."
     another_turn_running: "⏳ In dieser Sitzung läuft noch ein anderer Zug. Zum Schutz des Transkripts wurde diese Nachricht nicht verarbeitet. Warten Sie, bis der aktive Zug abgeschlossen ist, und senden Sie sie dann erneut."
     setup_timeout: "⏳ Die Einrichtung des Zugs hing ohne Agentenaktivität und wurde abgebrochen. Bitte sende deine Nachricht erneut."
+    still_starting: "⏳ Hermes startet noch. Deine Nachricht wartet und läuft von selbst, sobald es geht."
+    still_starting_retry: "Hermes startet noch. Versuche es gleich noch einmal."
+    result_late: "⏳ Das Hintergrundergebnis ist noch nicht da. Deine Nachricht läuft jetzt."
     setup_waiting: "⏳ Dieser Zug startet noch ({minutes} Min., noch keine Agentenaktivität). Deine Nachricht ist eingereiht. Mit /stop brichst du ihn und alles Eingereihte ab."
     behavior_queue_short: "reiht für nächsten Zug ein"
     behavior_queue_long: "Nachrichten werden für den nächsten Zug eingereiht, während Hermes beschäftigt ist."
@@ -1053,6 +1058,7 @@ gateway:
     none_to_clear: "Keine Teilziele zum Löschen vorhanden."
     added: "✓ Teilziel {index} hinzugefügt: {text}"
   loop:
+    paused_chat_too_long: "⏸ Loop pausiert — dieser Chat ist zu lang für sein Modell. Wechseln Sie zu einem Modell mit größerem Kontextfenster oder versuchen Sie /compress. Verwenden Sie dann /loop resume zum Fortsetzen oder /loop stop zum Beenden."
     unavailable: "Loops nicht verfügbar."
     no_session: "Loops nicht verfügbar (keine aktive Sitzung)."
     goal_defers_note: "\nHinweis: Ein aktives /goal steuert diese Sitzung — Loop-Weckrufe werden zurückgestellt, bis das Ziel abgeschlossen, pausiert oder geparkt ist."
@@ -1590,9 +1596,6 @@ platform:
   email:
     image_line: "Bild: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent wird heruntergefahren"
-    standalone_quit: "zugestellt"
   relay:
     confirm_approve_once: "Einmalig genehmigen"
     confirm_always_approve: "Immer genehmigen"
@@ -2763,6 +2766,7 @@ cli:
     format_markdown: "Markdown"
     save_ok: "(^_^)v Konversation gespeichert unter: {path} ({label})"
     save_resume_hint: "Live-Sitzung fortsetzen mit: hermes --resume {session_id}"
+    save_kept_existing: "{name} existierte bereits und wurde nicht verändert (mit `overwrite` ersetzen)."
     save_failed: "(x_x) Speichern fehlgeschlagen: {error}"
     retry_no_messages: "(._.) Keine Nachrichten zum Wiederholen."
     retry_no_user_message: "(._.) Keine Benutzernachricht zum Wiederholen gefunden."
@@ -3051,6 +3055,7 @@ cli:
       already_in_flight: "Für diese Sitzung läuft bereits eine Übergabe. Warten Sie, bis sie abgeschlossen ist, und versuchen Sie es erneut."
       queued: "Übergabe von '{title}' → {platform} eingereiht (Heimkanal: {home})."
       waiting: "Warte, bis das Gateway sie übernimmt..."
+      waiting_login: "Warte, bis {platform} angemeldet ist..."
       config_load_failed: "Gateway-Konfiguration konnte nicht geladen werden: {error}"
       unknown_platform: "Unbekannte Plattform '{platform}'."
       platform_not_enabled: "Plattform '{platform}' ist im Gateway nicht konfiguriert/aktiviert."
@@ -3896,7 +3901,7 @@ tips:
   t149: "Beginnt eine Cron-Antwort mit [SILENT], wird die Zustellung unterdrückt — nützlich für reine Überwachungs-Jobs."
   t150: "Cron unterstützt relative Verzögerungen (30m), Intervalle (every 2h), Cron-Ausdrücke und ISO-Zeitstempel."
   t151: "Cron-Jobs laufen in völlig frischen Agenten-Sitzungen — die Prompts müssen in sich geschlossen sein."
-  t152: "Der Sprachmodus funktioniert ganz ohne API-Schlüssel, wenn faster-whisper installiert ist (kostenlose lokale Spracherkennung)."
+  t152: "Der Sprachmodus funktioniert ganz ohne API-Schlüssel: Die Spracherkennung läuft kostenlos auf diesem Rechner."
   t153: "Fünf TTS-Anbieter verfügbar: Edge TTS (kostenlos), ElevenLabs, OpenAI, NeuTTS (kostenlos, lokal), MiniMax."
   t154: "/voice on aktiviert den Sprachmodus in der CLI. Ctrl+B schaltet die Push-to-Talk-Aufnahme um."
   t155: "Streaming-TTS spielt Sätze ab, sobald sie generiert werden — Sie müssen nicht auf die vollständige Antwort warten."
@@ -4170,3 +4175,7 @@ commands:
   platforms_messaging_only: "`/platforms {action}` wirkt auf den Adapter eines laufenden Gateways: sende es aus einem Messaging-Chat."
   backup_usage: "Verwendung: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Zustands-Snapshots der Hermes-Konfiguration\n/backup export [profile] [-o output.tar.gz] — ein Profil in ein teilbares Archiv exportieren\n/backup import <archive.tar.gz> [--name <name>] — ein geteiltes Profilarchiv als neues Profil importieren"
   reload_usage: "Verwendung: /reload <mcp|skills>\n/reload mcp — MCP-Server aus der Konfiguration neu laden\n/reload skills — ~/.hermes/skills/ erneut nach neu installierten oder entfernten Skills durchsuchen"
+local_models:
+  engine_in_use: "Ein anderes Hermes auf diesem Computer führt das lokale Modell aus, daher kann die Engine jetzt nicht aktualisiert werden. Schließe dieses Hermes (zum Beispiel ein Terminal) und versuche es erneut."
+  restart_failed: "Der lokale Server konnte nicht wieder gestartet werden. Schalte ihn unter „Lokale Modelle“ ein."
+  stop_failed: "Der lokale Server konnte nicht gestoppt werden. Beende den Prozess llama-server und versuche es erneut."

@@ -12,6 +12,46 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   siteSignInPassword: 'Password',
   siteSignInRetry: 'The site did not accept that user name and password. Try again.',
   siteSignInSubmit: 'Sign in',
+  siteSignInPopup: 'The window this page opened is asking.',
+  leaveTitle: 'Leave this page?',
+  commentsAdded: (count, chat) =>
+    count === 1 ? `Comment added to “${chat}”` : `${count} comments added to “${chat}”`,
+  leaveAsk: {
+    back: 'Going back can lose what you entered on this page.',
+    chat: 'Deleting this chat closes its page, which can lose what you entered on it.',
+    close: 'Closing this tab can lose what you entered on this page.',
+    forward: 'Going forward can lose what you entered on this page.',
+    move: 'The page loads again in the other window, which can lose what you entered on it.',
+    open: address => `Opening ${address} can lose what you entered on this page.`,
+    reload: 'Reloading can lose what you entered on this page.'
+  },
+  leaveConfirm: 'Leave',
+  leaveGone: 'The page you were going to is no longer in this tab’s history, so you are still on this one.',
+  printPart: 'This page prints only a part of itself, which Hermes cannot do. Open it in your browser to print that part.',
+  printFailed: 'Could not print this page',
+  leaveStay: 'Stay',
+  permissionAsk: {
+    camera: 'This site wants to use your camera.',
+    microphone: 'This site wants to use your microphone.',
+    both: 'This site wants to use your camera and microphone.'
+  },
+  permissionAllow: 'Allow',
+  permissionBlock: 'Block',
+  permissionLasts: 'Allow lasts for this site until you quit the app.',
+  permissionSystemRefused:
+    "This computer does not let Hermes use the camera or microphone. Allow it in the system's privacy settings, then reload the page.",
+  captureAway: {
+    camera: (site: string) => `${site} can use your camera`,
+    microphone: (site: string) => `${site} can use your microphone`,
+    both: (site: string) => `${site} can use your camera and microphone`
+  },
+  captureShow: 'Show page',
+  captureEnd: 'Stop',
+  captureStop: {
+    camera: 'This page can use your camera. Click to stop it and reload the page.',
+    microphone: 'This page can use your microphone. Click to stop it and reload the page.',
+    both: 'This page can use your camera and microphone. Click to stop it and reload the page.'
+  },
   certificateTitle: "This site's certificate is not trusted",
   certificateBody: "Nothing on this computer vouches for this site's identity, so the page was not opened.",
   certificateLocalBody:
@@ -38,6 +78,8 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   resetZoom: (percent: number) => `Reset zoom (${percent}%)`,
   goBack: 'Back',
   goForward: 'Forward',
+  expand: 'Fill the workspace',
+  restoreSize: 'Restore size',
   reload: 'Reload page',
   address: 'Address',
   addressPlaceholder: 'Search or enter address',
@@ -70,6 +112,7 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   annotateOn: 'Stop annotating',
   annotateNeedPage: 'Open a page in the in-app browser first.',
   annotateFailed: 'Could not start annotation mode',
+  annotateLost: 'The page did not say where that is, so no comment was made. Try something next to it.',
   commenting: 'Commenting',
   addComments: count => (count === 1 ? 'Add 1 comment' : `Add ${count} comments`),
   commentPlaceholder: 'Add a comment...',

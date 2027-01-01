@@ -399,7 +399,7 @@ over SSH and calls its HTTP API through a forwarded port. `--probe` prints
 one JSON line (`protocol`, the ticket `purposes` it mints, `windows_service_session`) and touches
 no gateway. `--serve` prints a hello line with the running gateway's endpoint, then answers each
 stdin line `{"id": ..., "purpose": "native-http"}` with one stdout line holding a single-use
-ticket, until stdin closes. A line may add `"profile": "<name>"` for another agent the same
+ticket, until stdin closes or no request came for 10 minutes. A line may add `"profile": "<name>"` for another agent the same
 gateway serves. `{"id": ..., "purpose": "interactive"}` gets the WebSocket's ticket for a socket
 that reaches every agent the gateway serves. It never starts a gateway, and tickets go to stdout only, never to a log. The line
 protocol and the client rules:

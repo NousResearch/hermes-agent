@@ -1544,8 +1544,26 @@ def test_lost_ack_on_a_supplied_turn_uid_still_owns_the_prompt(tmp_path, monkeyp
     assert rows[0]["message_uid"] == "wire-turn-1"
 
 
+def test_a_restaged_withdrawn_cli_prompt_keeps_its_issued_uid():
+    """A prompt whose row was withdrawn is staged again from the same dict: the turn still owns the uid its
+    first staging issued, so the retry does not write the prompt a second time."""
+    from agent.turn_context import _stage_turn_user_message
+
+    agent = _make_agent()
+    _attach_real_session_db(agent, Path(tempfile.mkdtemp(prefix="hermes-restage-")) / "state.db", "restaged-prompt")
+    agent._pending_cli_user_message = {"role": "user", "content": "read"}
+    user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+    assert agent._issued_turn_user_uid == (agent.session_id, user["message_uid"])
+    # The refused-input withdrawal deactivates the row and hands the same staged dict back.
+    agent._pending_cli_user_message = user
+    again, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+    assert again is user
+    assert agent._issued_turn_user_uid == (agent.session_id, user["message_uid"])
+
+
 @pytest.mark.parametrize("extend_retry", [False, True])
-def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypatch, extend_retry):
+@pytest.mark.parametrize("supplied_request_uid", [False, True])
+def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypatch, extend_retry, supplied_request_uid):
     agent = _make_agent()
     sid = "late-result"
     db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
@@ -1557,6 +1575,8 @@ def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypa
 
     call = {"id": "a", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
     request: dict = {"role": "assistant", "content": None, "tool_calls": [call, dict(call, id="b")]}
+    if supplied_request_uid:
+        request["message_uid"] = "req" * 11
     messages = [request, make_tool_result_message("read_file", "first", "a")]
     with monkeypatch.context() as scoped:
         scoped.setattr(type(db.messages), "append_batch", lose_ack)
@@ -1740,18 +1760,29 @@ def test_restore_that_moves_a_checkpoint_appends_both_edits(tmp_path, writer):
     assert _saved_checkpoints(tmp_path / "state.db", sid) == ["A"]
 
 
-def test_tool_batch_does_not_reserve_only_part_of_a_caller_identified_exchange(tmp_path, monkeypatch):
+def test_tool_batch_keeps_a_caller_identified_exchange_single_on_retry(tmp_path, monkeypatch):
+    """A batch whose user row carries a caller-supplied uid still reserves what it writes: a retry after a
+    committed-but-unacknowledged write keeps one copy of the exchange, never a second request."""
     from agent.turn_context import _stage_turn_user_message
 
     agent = _make_agent()
     db = _attach_real_session_db(agent, tmp_path / "state.db", "caller-id")
     agent._pending_cli_user_message = {"role": "user", "content": "read", "message_uid": "external"}
     user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
-    result = make_tool_result_message("read_file", "ok", "call")
-    monkeypatch.setattr(type(db.messages), "append_batch", MagicMock(side_effect=sqlite3.OperationalError("busy")))
-    assert agent._flush_messages_to_session_db([user, result]) is False
+    messages = [user, make_tool_result_message("read_file", "ok", "call")]
+    append = type(db.messages).append_batch
+
+    def lose_ack(repo, *args, **kwargs):
+        append(repo, *args, **kwargs)
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_ack)
+        assert agent._flush_messages_to_session_db(messages) is False
     assert user["message_uid"] == "external"
-    assert "message_uid" not in result
+    assert agent._flush_messages_to_session_db(messages)
+    assert [(row["role"], row["content"]) for row in transcript_rows(db, "caller-id")] == [
+        ("user", "read"), ("tool", "ok")]
 
 
 def test_flush_atomic_mixed_repair_and_append_rollback_on_failure(tmp_path, monkeypatch):

@@ -1,6 +1,8 @@
-import type { BrowserWindow, WebContents } from 'electron'
+import type { BrowserWindow, webContents, WebContents } from 'electron'
 
+import { isAskingIn } from './app-question'
 import { browserNavOwner } from './browser-nav-gesture'
+import { isHardReloadChord } from './preview-guest-escape'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 
 interface BrowserNavHost {
@@ -9,7 +11,7 @@ interface BrowserNavHost {
 
 /** A swipe that main answered itself, awaiting the renderer's "was a preview pane focused?" reply. */
 interface PendingPreviewNav {
-  command: 'back' | 'forward'
+  command: 'back' | 'forward' | 'hard-reload'
   requestId: number
   window: BrowserWindow
 }
@@ -49,11 +51,52 @@ function navigateHostHistory(window: BrowserWindow, command: 'back' | 'forward')
  *
  * The renderer answers `notePreviewNavClaim`; only an unclaimed swipe moves the window's history.
  */
-function requestPreviewNav(window: BrowserWindow, command: 'back' | 'forward') {
+function requestPreviewNav(window: BrowserWindow, command: PendingPreviewNav['command']): number {
   const requestId = nextPreviewNavRequest++
 
   pendingPreviewNav.set(window.webContents.id, { command, requestId, window })
   window.webContents.send('hermes:preview-nav', command, requestId)
+
+  return requestId
+}
+
+/** Reload from scratch, but not behind the question whether to quit: that would take away the question, or the
+ *  page that it is about. */
+function reloadUnlessAsking(contents: WebContents): void {
+  if (!isAskingIn(contents) && !isAskingIn(contents.hostWebContents)) {
+    contents.reloadIgnoringCache()
+  }
+}
+
+/** View > Force Reload, for whatever has the focus: the app, a page, or what the focused DevTools inspect.
+ *  Electron's `forceReload` menu role does the same, but nothing can hold a role back. */
+export function forceReload(source: Pick<typeof webContents, 'getAllWebContents' | 'getFocusedWebContents'>): void {
+  const focused = source.getFocusedWebContents()
+
+  if (focused) {
+    reloadUnlessAsking(source.getAllWebContents().find(one => one.devToolsWebContents === focused) ?? focused)
+  }
+}
+
+/** A window that hangs answers nothing, and reloading it is what the key is for then. */
+const HARD_RELOAD_ANSWER_MS = 1_000
+
+/** Cmd+Shift+R on macOS with the focus in the app's own window, not in a page. The View menu's item would
+ *  reload the whole app, also from a Browser tab's address field, so the key is claimed before it. */
+function claimHardReload(window: BrowserWindow): void {
+  window.webContents.on('before-input-event', (event, input) => {
+    if (process.platform !== 'darwin' || input.type !== 'keyDown' || !isHardReloadChord(input)) {
+      return
+    }
+
+    event.preventDefault()
+
+    if (!input.isAutoRepeat && !isAskingIn(window.webContents)) {
+      const { webContents } = window
+      const requestId = requestPreviewNav(window, 'hard-reload')
+      setTimeout(() => notePreviewNavClaim(webContents, requestId, false), HARD_RELOAD_ANSWER_MS)
+    }
+  })
 }
 
 /** The renderer's verdict for one swipe request. False = no preview pane claimed it, so the window
@@ -72,7 +115,13 @@ export function notePreviewNavClaim(sender: WebContents, requestId: number, clai
 
   pendingPreviewNav.delete(sender.id)
 
-  if (!claimed) {
+  if (claimed) {
+    return
+  }
+
+  if (pending.command === 'hard-reload') {
+    reloadUnlessAsking(sender)
+  } else {
     navigateHostHistory(pending.window, pending.command)
   }
 }
@@ -97,8 +146,9 @@ export function notePreviewNavClaim(sender: WebContents, requestId: number, clai
  * mouse Back would use — rather than the primary window's.
  */
 export function installBrowserNavGestures(window: BrowserWindow, host: BrowserNavHost): void {
+  claimHardReload(window)
   window.on('swipe', (_event, direction) => {
-    if (direction !== 'left' && direction !== 'right') {
+    if ((direction !== 'left' && direction !== 'right') || isAskingIn(window.webContents)) {
       return
     }
 
@@ -117,6 +167,12 @@ export function installBrowserNavGestures(window: BrowserWindow, host: BrowserNa
 
   window.on('app-command', (event, command) => {
     if (command !== 'browser-backward' && command !== 'browser-forward') {
+      return
+    }
+
+    if (isAskingIn(window.webContents)) {
+      event.preventDefault()
+
       return
     }
 

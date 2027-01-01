@@ -78,6 +78,22 @@ def _merge_extra_headers(kwargs: dict[str, Any], **headers: str) -> None:
     kwargs["extra_headers"] = merged
 
 
+def codex_cache_headers(session_id: Any, cache_scope: str, cache_key: Optional[str]) -> dict[str, str]:
+    """The ChatGPT Codex backend's cache-routing headers, for main and helper requests alike.
+
+    ``session_id`` = raw physical id (transcript identity); ``x-client-request-id`` mirrors the body
+    cache key so both agree. The backend only matches its prompt cache inside one ``session_id``, so
+    sibling subagents send the scope they share instead of their own id.
+    """
+    from agent.prompt_cache_scope import is_sibling_cache_scope
+    header_session_id = cache_scope if is_sibling_cache_scope(cache_scope) else session_id
+    headers = {
+        "session_id": str(header_session_id) if header_session_id else None,
+        "x-client-request-id": cache_key or _bounded_prompt_cache_key(cache_scope),
+    }
+    return {k: v for k, v in headers.items() if v}
+
+
 # Client-side ``web_search`` on xAI Responses collides with Grok's native tool
 # (incomplete hang / HTTP 400); it goes on the wire under this alias.
 _XAI_CLIENT_WEB_SEARCH_ALIAS = "hermes_web_search"
@@ -1072,17 +1088,7 @@ class ResponsesApiTransport(ProviderTransport):
             kwargs.pop("timeout", None)
 
         if is_codex_backend:
-            # SDK kwarg -> HTTP headers. ``session_id`` = raw physical id (transcript
-            # identity); ``x-client-request-id`` mirrors the body cache key so both agree.
-            # The backend only matches its prompt cache inside one ``session_id``, so sibling
-            # subagents send the scope they share instead of their own id.
-            from agent.prompt_cache_scope import is_sibling_cache_scope
-            header_session_id = _cache_scope if is_sibling_cache_scope(_cache_scope) else session_id
-            headers = {
-                "session_id": str(header_session_id) if header_session_id else None,
-                "x-client-request-id": kwargs.get("prompt_cache_key") or _bounded_prompt_cache_key(_cache_scope),
-            }
-            headers = {k: v for k, v in headers.items() if v}
+            headers = codex_cache_headers(session_id, _cache_scope, kwargs.get("prompt_cache_key"))
             if headers:
                 _merge_extra_headers(kwargs, **headers)
         elif params.get("max_tokens") is not None:

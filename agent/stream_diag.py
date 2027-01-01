@@ -141,6 +141,9 @@ def api_timing_mark(owner: Any, hop: str) -> None:
     timing = owner if isinstance(owner, dict) else _current_timing(owner)
     if isinstance(timing, dict) and hop not in timing:
         timing[hop] = time.monotonic()
+        if hop == "first_chunk" and not isinstance(owner, dict):  # a local Ollama has the model loaded now
+            from agent.ollama_served_context import check_served_context
+            check_served_context(owner)
 
 
 @_best_effort("")

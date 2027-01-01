@@ -66,6 +66,19 @@ def test_every_updater_git_runner_forbids_detached_children(repo):
     assert not missing, f"updater git runners that may fork a detached gc/maintenance child: {missing}"
 
 
+def test_every_updater_git_runner_reads_git_in_english(repo, monkeypatch):
+    """The updater classifies git failures by English stderr phrases, so a translated git (the
+    user's ``LANGUAGE=de``) must still answer in English through every runner."""
+    monkeypatch.setenv("LANGUAGE", "de")
+    shown = ["-c", "alias.lang=!printf %s \"$LANGUAGE\"", "lang"]
+    for name, run in _runners(repo):
+        assert run(shown).strip() == "C", name
+
+    from hermes_cli.source_check import source_git_env
+    from hermes_cli.web_git import _git_write
+    assert _git_write(str(repo), shown)[1].strip() == source_git_env()["LANGUAGE"] == "C"
+
+
 # Records whether the checkout lock file is among this process's open fds, then hands over.
 _RECORDER = textwrap.dedent("""\
     #!/bin/sh

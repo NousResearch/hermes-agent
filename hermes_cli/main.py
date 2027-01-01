@@ -910,6 +910,13 @@ from hermes_cli.main_tui_launch import (
 )
 
 
+def _is_termux_startup_environment(env: dict[str, str] | None = None) -> bool:
+    """Frozen updater entry point. Guests use their own package manager."""
+    from hermes_platform.host.runtime import has_termux_environment
+
+    return has_termux_environment(env)
+
+
 def _read_packed_ref(common_dir: Path, ref: str) -> str | None:
     """Look up a ref in .git/packed-refs without spawning git.
 

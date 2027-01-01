@@ -1,58 +1,85 @@
+import sys
 from types import SimpleNamespace
 
 import pytest
+
+# Android 14 x86_64, Termux 0.118.3, proot-distro 5.12.0, python:3.14-slim under env -i.
+_GUEST_RELEASE = "6.17.0-PRoot-Distro"
+_GUEST_VERSION = "#1 SMP PREEMPT_DYNAMIC Fri, 10 Oct 2025 00:00:00 +0000"
 
 
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize(
     "release,version,host_present,expected",
     [
-        ("6.1.0-PRoot", "#1 SMP", True, True),
-        ("6.1.0", "#1 PRoot", True, True),
-        ("6.1.0-PRoot", "#1 SMP", False, False),
-        ("6.1.0", "#1 SMP", True, False),
+        (_GUEST_RELEASE, _GUEST_VERSION, True, True),
+        (_GUEST_RELEASE, _GUEST_VERSION, False, False),
+        ("6.17.0", _GUEST_VERSION, True, False),
+        ("6.17.0", "#1 PRoot", True, True),
     ],
 )
 def test_proot_startup_requires_termux_host(
     monkeypatch, release, version, host_present, expected
 ):
-    from hermes_cli import _startup_fast as startup
+    from hermes_cli import _startup_fast, main
+    from hermes_platform.host import runtime
 
     monkeypatch.delenv("PREFIX", raising=False)
     monkeypatch.delenv("TERMUX_VERSION", raising=False)
     monkeypatch.setattr(
-        startup.os, "uname", lambda: SimpleNamespace(release=release, version=version)
+        runtime.os, "uname", lambda: SimpleNamespace(release=release, version=version)
     )
-    isdir = startup.os.path.isdir
+    isdir = runtime.os.path.isdir
     monkeypatch.setattr(
-        startup.os.path,
+        runtime.os.path,
         "isdir",
         lambda path: host_present if path == "/data/data/com.termux" else isdir(path),
     )
 
-    assert startup.is_termux_startup_environment() is expected
+    assert runtime.is_termux_hosted_proot() is expected
+    assert _startup_fast.is_termux_startup_environment() is expected
+    assert not runtime.is_termux()
+    assert not main._is_termux_env()
 
 
-@pytest.mark.platforms("linux")
-def test_proot_startup_skips_unchanged_skills_but_syncs_new_revision(
-    tmp_path, monkeypatch
-):
+@pytest.mark.parametrize(
+    "prefix,version,native,cli",
+    [
+        ("/data/data/com.termux/files/usr", "", True, True),
+        ("", "0.118.3", True, True),
+        ("/data/data/com.termux/files/home", "", False, True),
+        ("/usr", "", False, False),
+    ],
+)
+def test_native_and_repair_markers(monkeypatch, prefix, version, native, cli):
+    from hermes_cli import _startup_fast, main
+    from hermes_platform.host import runtime
+
+    monkeypatch.setenv("PREFIX", prefix)
+    monkeypatch.setenv("TERMUX_VERSION", version)
+    monkeypatch.setattr(runtime, "is_termux_hosted_proot", lambda: False)
+    assert runtime.is_termux() is native
+    assert main._is_termux_env() is cli
+    assert _startup_fast.is_termux_startup_environment() is cli
+
+
+def test_guest_fast_launch_and_revision_sync(tmp_path, monkeypatch):
     from hermes_cli import main
+    from hermes_platform.host import runtime
     from tools import skills_sync
 
-    monkeypatch.delenv("PREFIX", raising=False)
-    monkeypatch.delenv("TERMUX_VERSION", raising=False)
-    monkeypatch.delenv("HERMES_TERMUX_FORCE_SKILLS_SYNC", raising=False)
+    for key in ("PREFIX", "TERMUX_VERSION", "HERMES_TERMUX_DISABLE_FAST_CLI", "HERMES_TERMUX_FORCE_SKILLS_SYNC"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(runtime, "is_termux_hosted_proot", lambda: True)
+    launches = []
+    monkeypatch.setattr(main, "cmd_chat", launches.append)
+    monkeypatch.setattr(sys, "argv", ["hermes", "--tui"])
+    assert main._try_termux_fast_tui_launch()
+    monkeypatch.setattr(sys, "argv", ["hermes", "--cli"])
+    assert main._try_termux_fast_cli_launch()
+    assert len(launches) == 2
+
     monkeypatch.setattr(main, "get_hermes_home", lambda: tmp_path)
-    monkeypatch.setattr(
-        main.os, "uname", lambda: SimpleNamespace(release="6.1.0-PRoot", version="")
-    )
-    isdir = main.os.path.isdir
-    monkeypatch.setattr(
-        main.os.path,
-        "isdir",
-        lambda path: path == "/data/data/com.termux" or isdir(path),
-    )
     revision = ["first"]
     monkeypatch.setattr(main, "_termux_bundled_skills_fingerprint", lambda: revision[0])
     syncs = []

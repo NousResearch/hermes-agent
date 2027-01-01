@@ -123,24 +123,11 @@ def is_container_startup_environment() -> bool:
     return "docker" in cgroup or "podman" in cgroup or "/lxc/" in cgroup
 
 
-def is_termux_startup_environment(env: dict[str, str] | None = None) -> bool:
-    """Распознаёт Termux и размещённый в нём PRoot без тяжёлых импортов."""
-    check = env or os.environ
-    prefix = str(check.get("PREFIX", ""))
-    if (
-        check.get("TERMUX_VERSION")
-        or "com.termux/files/usr" in prefix
-        or prefix.startswith("/data/data/com.termux/")
-    ):
-        return True
+def is_termux_startup_environment() -> bool:
+    """Use the lightweight launchers for native Termux and its PRoot guests."""
+    from hermes_platform.host.runtime import has_termux_environment, is_termux_hosted_proot
 
-    try:
-        uts = os.uname()
-        return ("PRoot" in uts.release or "PRoot" in uts.version) and os.path.isdir(
-            "/data/data/com.termux"
-        )
-    except (OSError, AttributeError):
-        return False
+    return has_termux_environment() or is_termux_hosted_proot()
 
 
 def active_profile_may_override_home(hermes_root: str) -> bool:

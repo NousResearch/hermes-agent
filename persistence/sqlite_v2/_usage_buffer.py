@@ -4,7 +4,8 @@
 transaction that flushes the buffer, or in its own transaction when a reader needs exact totals. The buffer is two-phase:
 ``flush_in_txn`` writes the rows inside the caller's open transaction and claims them, and only ``ack_committed`` (called
 by the holder after that transaction's COMMIT) drops them; ``abort`` (the holder, after a rollback) returns them to the
-queue in their original order, so a failed transaction loses nothing and a retry writes each row exactly once.
+queue in their original order, so a failed transaction loses nothing and a retry writes each row exactly once. A row the
+schema refuses is logged and dropped alone: the rest of its batch and the caller's own writes go through.
 
 Flushes run under the holder's state.db writer lock, which also covers the ack or abort, so at most one batch is claimed
 at a time. A flush takes every row enqueued before it (for its session filter): an enqueue that returned before a flush
@@ -14,8 +15,10 @@ began is in that flush (the barrier).
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
 from dataclasses import dataclass
+from operator import length_hint
 from typing import Any, Callable, Mapping, Optional
 
 from . import sql_registry
@@ -108,6 +111,32 @@ class BatchToken:
 
     def __len__(self) -> int:
         return len(self.ids)
+
+
+def _drop_refused(row: Mapping[str, Any], exc: sqlite3.IntegrityError) -> None:
+    logger.warning("dropping a queued usage row the store refused (session=%s): %s", row["session_id"], exc)
+
+
+def _insert_rows(conn: Any, sql: str, chunk: tuple[Mapping[str, Any], ...]) -> int:
+    """Insert ``chunk`` with one ``executemany``, resumed after each row the schema refuses: SQLite undoes that row
+    alone and keeps the ones before it. Returns how many rows the last run wrote."""
+    rows = iter(chunk)
+    while True:
+        try:
+            return conn.executemany(sql, rows).rowcount
+        except sqlite3.IntegrityError as exc:
+            _drop_refused(chunk[-1 - length_hint(rows)], exc)        # the last row taken from the iterator
+
+
+def _apply_row(conn: Any, row: Mapping[str, Any], apply: Callable[[Any, Mapping[str, Any]], None]) -> None:
+    """``apply(conn, row)``; the statements of a row the schema refuses are undone together."""
+    conn.execute("SAVEPOINT usage_row")
+    try:
+        apply(conn, row)
+    except sqlite3.IntegrityError as exc:
+        conn.execute("ROLLBACK TO usage_row")
+        _drop_refused(row, exc)
+    conn.execute("RELEASE usage_row")
 
 
 class UsageBuffer:
@@ -204,15 +233,15 @@ class UsageBuffer:
         while i < n:
             inherit, apply = modes[i]
             if apply is not None:
-                apply(conn, rows[i])
+                _apply_row(conn, rows[i], apply)
                 i += 1
                 continue
             j = i + 1
             while j < n and modes[j][1] is None and modes[j][0] is inherit:
                 j += 1
             chunk = rows[i:j]
-            cur = conn.executemany(_INSERT_INHERIT if inherit else _INSERT, chunk)
-            if inherit and cur.rowcount < len(chunk):
+            written = _insert_rows(conn, _INSERT_INHERIT if inherit else _INSERT, chunk)
+            if inherit and written < len(chunk):
                 for sid in dict.fromkeys(r["session_id"] for r in chunk):
                     if conn.execute(_IS_RETIRED, (sid,)).fetchone()[0]:
                         logger.warning("dropping queued usage delta for retired session %s", sid)

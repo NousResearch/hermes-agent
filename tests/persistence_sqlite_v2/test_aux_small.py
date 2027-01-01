@@ -372,3 +372,18 @@ def test_a_cycle_of_continuations_ends_every_walk(store: SQLiteV2Store):
         assert _shared.conversation_key(conn, "a") == "b"
         assert _lineage.lineage_session_ids(conn, "a") == ("b", "a")
         assert _shared.compression_relatives(conn, ["a"]) == {"a", "b"}
+
+
+# ------------------------------------------------------------------ the usage buffer
+
+def test_a_rejected_usage_row_costs_only_itself(store: Any):
+    holder = store.holder()
+    with holder.write_txn() as conn:
+        _add_chain(conn, ["s"])
+    for tokens in (7, 1.5, 9):  # the STRICT INTEGER column refuses 1.5
+        holder.usage_buffer.enqueue({"session_id": "s", "at": 1.0, "input_tokens": tokens})
+    with holder.write_txn(flush_usage=True) as conn:
+        conn.execute("INSERT INTO state_meta(key, value) VALUES ('unrelated', 'saved')")
+    assert store.state_meta.get("unrelated") == "saved"
+    with holder.read() as conn:
+        assert {7, 9} <= {row[0] for row in conn.execute("SELECT input_tokens FROM usage")}

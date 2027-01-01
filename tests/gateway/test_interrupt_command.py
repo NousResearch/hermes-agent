@@ -47,6 +47,7 @@ def _make_runner(running_agent=MagicMock()):
         conversation=SimpleNamespace(queued_events=[], one_turn_restore=False),
     )
     runner._peek_session_state = lambda _key: state
+    runner._session_state = lambda _key: state
     runner._delivery_adapter_for = lambda _source: adapter
     runner._intake_adapter_for = lambda _source: adapter
     runner._hm_drop_held_input = MagicMock()
@@ -86,41 +87,77 @@ async def test_busy_interrupt_interrupts_and_queues_replacement_as_next_event():
     assert "Interrupted" in reply
     runner._hm_drop_held_input.assert_called_once_with(event)
     runner._hm_stop_owner_turn.assert_awaited_once()
+    assert runner._hm_stop_owner_turn.await_args.kwargs["cancel_queued"] is False
     runner._interrupt_and_clear_session.assert_awaited_once()
     kwargs = runner._interrupt_and_clear_session.await_args.kwargs
     assert kwargs["invalidation_reason"] == "interrupt_command"
+    assert kwargs["preserve_pending_input"] is True
+    assert kwargs["interrupt_background_delegations"] is False
     assert event._interrupt_accepted is True
     assert adapter._pending_messages[sk].text == "stop editing files"
     assert adapter._pending_messages[sk].allow_gateway_control is False
 
 
 @pytest.mark.asyncio
-async def test_busy_interrupt_keeps_replacement_ahead_of_fifo_overflow():
+async def test_busy_interrupt_keeps_existing_followups_and_runs_replacement_first():
     runner, adapter, state = _make_runner()
     sk = build_session_key(_make_source())
-    overflow_head = _make_event("older queued prompt")
-    stale_pending = _make_event("stale pending prompt")
-    state.conversation.queued_events = [overflow_head]
-    adapter._pending_messages[sk] = stale_pending
-
-    async def interrupt_and_clear(session_key, source, **kwargs):
-        # The real method discards the adapter's pending human follow-up.
-        adapter._pending_messages.pop(session_key, None)
-
-    runner._interrupt_and_clear_session = interrupt_and_clear
+    existing_head = _make_event("older queued prompt")
+    overflow_tail = _make_event("later queued prompt")
+    state.conversation.queued_events = [overflow_tail]
+    adapter._pending_messages[sk] = existing_head
     event = _make_event("/interrupt replacement prompt")
 
     await runner._busy_interrupt_command(event, sk, event.source)
 
     assert adapter._pending_messages[sk].text == "replacement prompt"
-    assert state.conversation.queued_events == [overflow_head]
+    # The queued head survives, now right behind the replacement, ahead of the older overflow.
+    assert [e.text for e in state.conversation.queued_events] == [
+        "older queued prompt", "later queued prompt"
+    ]
 
-    # When the replacement turn runs, the overflow head is promoted only after it.
-    pending_event = adapter._pending_messages.pop(sk)
-    next_event = runner._promote_queued_event(sk, adapter, pending_event)
-    assert next_event is pending_event
-    assert adapter._pending_messages[sk] is overflow_head
-    assert state.conversation.queued_events == []
+    # Drain order: the replacement turn first, then the existing follow-ups in arrival order.
+    replacement = adapter._pending_messages.pop(sk)
+    assert replacement.text == "replacement prompt"
+    assert runner._promote_queued_event(sk, adapter, replacement) is replacement
+    assert adapter._pending_messages[sk].text == "older queued prompt"
+    assert [e.text for e in state.conversation.queued_events] == ["later queued prompt"]
+
+
+@pytest.mark.asyncio
+async def test_busy_interrupt_demoted_for_active_subagents_queues_and_explains():
+    agent = MagicMock()
+    agent._active_children = [object()]
+    runner, adapter, _state = _make_runner(running_agent=agent)
+    sk = build_session_key(_make_source())
+    event = _make_event("/interrupt stop editing files")
+
+    reply = await runner._busy_interrupt_command(event, sk, event.source)
+
+    assert "subagents" in reply
+    assert "queued" in reply.lower()
+    assert event._interrupt_accepted is False
+    runner._hm_stop_owner_turn.assert_not_awaited()
+    runner._interrupt_and_clear_session.assert_not_awaited()
+    assert adapter._pending_messages[sk].text == "stop editing files"
+    assert adapter._pending_messages[sk].allow_gateway_control is False
+
+
+@pytest.mark.asyncio
+async def test_busy_interrupt_demoted_for_compression_queues_and_explains():
+    runner, adapter, _state = _make_runner()
+    runner._session_has_compression_in_flight = AsyncMock(return_value=True)
+    sk = build_session_key(_make_source())
+    event = _make_event("/interrupt stop editing files")
+
+    reply = await runner._busy_interrupt_command(event, sk, event.source)
+
+    assert "compression" in reply.lower()
+    assert "queued" in reply.lower()
+    assert event._interrupt_accepted is False
+    runner._hm_stop_owner_turn.assert_not_awaited()
+    runner._interrupt_and_clear_session.assert_not_awaited()
+    assert adapter._pending_messages[sk].text == "stop editing files"
 
 
 @pytest.mark.asyncio
@@ -338,3 +375,63 @@ async def test_handle_message_interrupt_on_busy_session_interrupts_and_queues_pr
     assert event._interrupt_accepted is True
     runner._interrupt_and_clear_session.assert_awaited_once()
     assert adapter._pending_messages[sk].text == "switch to the API docs"
+
+
+class _AuthorityRunningAgent:
+    def __init__(self):
+        self.interrupts = []
+
+    def interrupt(self, *args):
+        self.interrupts.append(args)
+
+    def get_activity_summary(self):
+        return {}
+
+
+@pytest.mark.asyncio
+async def test_authority_queue_keeps_followups_and_admits_replacement_to_run_first(tmp_path, monkeypatch):
+    """The durable FIFO is the real queue: existing follow-ups stay queued behind the replacement,
+    which is admitted with intent='redirect' so ``claim_session_input`` picks it first."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+    from gateway.session_authority import SessionAuthority, initialize_session_authority
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    chat = "15551234567@s.whatsapp.net"
+    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", chat)
+    monkeypatch.setattr(SessionAuthority, "_schedule", lambda self, ref: None)
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+    adapter = WhatsAppAdapter(PlatformConfig(enabled=True, extra={"session_path": str(tmp_path / "wa")}))
+    adapter.gateway_runner, runner.adapters = runner, {Platform.WHATSAPP: adapter}
+    authority = await initialize_session_authority(runner, profile_id="default", instance_id="interrupt")
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id=chat, user_id=chat, chat_type="group")
+    sk = runner._session_key_for_source(source)
+    ref = authority.register(source)
+    try:
+        for index, text in enumerate(("first queued", "second queued")):
+            await authority.admit_native(MessageEvent(text=text, source=source, message_id=f"q{index}"))
+        agent = _AuthorityRunningAgent()
+        turn = runner._session_state(sk).turn
+        turn.agent = agent
+        turn.event = MessageEvent(text="running", source=source, message_id="t0", reply_expected=False)
+
+        event = MessageEvent(text="/interrupt replacement prompt", source=source, message_id="i1")
+        reply = await runner._busy_interrupt_command(event, sk, source)
+
+        assert reply is None  # the replacement's commit sends the ack
+        assert agent.interrupts, "the running turn was not interrupted"
+        rows = authority.persistence.admissions.list(session_id=ref.session_id, pending_only=False)
+        queued = [(row.payload.get("text"), row.intent, row.status) for row in rows]
+        assert queued == [
+            ("first queued", "queue", "queued"),
+            ("second queued", "queue", "queued"),
+            ("replacement prompt", "redirect", "queued"),
+        ], queued
+        claimed = authority.persistence.admissions.claim(epoch=authority.epoch, session_id=ref.session_id)
+        assert claimed is not None and claimed.payload.get("text") == "replacement prompt"
+    finally:
+        for task in list(adapter._background_tasks):
+            task.cancel()
+        await asyncio.gather(*(list(adapter._background_tasks)), return_exceptions=True)
+        runner.session_store.close_all_db_handles()

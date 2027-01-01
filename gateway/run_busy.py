@@ -115,6 +115,22 @@ class GatewayBusySessionMixin:
         queued_event._gateway_accepted = True
         queued_event._mute_exempt = True  # accepted: a later /mute never drops it on replay
 
+    def _enqueue_fifo_ahead(self, session_key: str, queued_event: MessageEvent, adapter: Any) -> None:
+        """Put a command's turn at the head of a session's pending queue (/interrupt's replacement):
+        the event already staged in the slot moves to the front of the overflow FIFO, so it still
+        runs, in arrival order, right after ``queued_event``."""
+        pending_slot = getattr(adapter, "_pending_messages", None) if adapter is not None else None
+        if pending_slot is None:
+            return
+        existing = pending_slot.get(session_key)
+        if existing is not None and existing is not queued_event:
+            overflow = self._session_state(session_key).conversation.queued_events
+            if existing not in overflow:
+                overflow.insert(0, existing)
+        pending_slot[session_key] = queued_event
+        queued_event._gateway_accepted = True
+        queued_event._mute_exempt = True
+
     def _promote_queued_event(
         self, session_key: str, adapter: Any, pending_event: Optional[MessageEvent]
     ) -> Optional[MessageEvent]:
@@ -1595,14 +1611,22 @@ class GatewayBusySessionMixin:
         return await self._hm_authority_admission(self._as_fifo_turn(event, stop_epoch), source, session_key, False)
 
     async def _queue_command_turn(self, session_key: str, command: MessageEvent, event: MessageEvent, adapter,
-                                  ack: Optional[str] = None, stop_epoch: Optional[int] = None) -> bool:
+                                  ack: Optional[str] = None, stop_epoch: Optional[int] = None,
+                                  ahead: bool = False) -> bool:
         """A turn of its own after the current run. True: committed in the background like a busy
         text follow-up (``dispatch_shared_busy``), and ``ack`` is sent once the row commits, never
         on the transport's earlier release or a refusal. False: the in-process slot (no authority),
-        and the caller answers with ``ack`` itself."""
+        and the caller answers with ``ack`` itself.
+
+        ``ahead`` (/interrupt's replacement): runs before every already-queued turn — the durable row
+        is admitted with ``intent='redirect'`` (``claim_session_input``'s priority) and the in-process
+        slot is placed at the head of the pending queue."""
         event._mute_exempt = True  # a slash command's own turn: commands pierce /mute
         if not self._command_turn_admitted(event, session_key):
-            self._enqueue_fifo(session_key, event, adapter)
+            if ahead:
+                self._enqueue_fifo_ahead(session_key, event, adapter)
+            else:
+                self._enqueue_fifo(session_key, event, adapter)
             return False
         from gateway.session_ingress import dispatch_shared_busy
         from gateway.session_ingress_context import carry_callback
@@ -1610,6 +1634,8 @@ class GatewayBusySessionMixin:
         epoch = self._route_stop_epoch(session_key) if stop_epoch is None else stop_epoch
         if ack:
             event._on_commit = functools.partial(self._send_after_commit, adapter, event, ack)
+        if ahead:
+            event._admit_intent = "redirect"
         await dispatch_shared_busy(adapter, self._as_fifo_turn(event, epoch), session_key)
         return True
 

@@ -1283,6 +1283,117 @@ function findClosingFence(lines: string[], start: number, marker: string): numbe
   return -1
 }
 
+const NESTED_DOCUMENT_HINT_RE = /(?:`{3,}|~{3,})[ \t]*(?:md|markdown)\b/i
+
+interface FenceLine {
+  bare: boolean
+  line: number
+  size: number
+}
+
+// The lines after `open` that could open or close a block fenced with `marker`.
+function fenceLinesAfter(lines: string[], open: number, marker: string): FenceLine[] {
+  const fences: FenceLine[] = []
+
+  for (let line = open + 1; line < lines.length; line += 1) {
+    const [, prefix = '', run = '', info = ''] = lines[line].match(FENCE_OPEN_LINE_RE) || []
+
+    if (run[0] === marker[0] && run.length >= marker.length && !(run[0] === '`' && info.includes('`'))) {
+      fences.push({ bare: !prefix.trim() && !info.trim(), line, size: run.length })
+    }
+  }
+
+  return fences
+}
+
+// The line that really closes the ```markdown document opened at `open` when its
+// own code blocks use the same fence. A labeled fence can only open and the next
+// bare one closes it, so a bare fence left over after such a pair is the
+// document's own. Two bare fences before the next labeled one are an unlabeled
+// block inside the document; three could be that or a block after it, which the
+// fences cannot settle. Returns `lines.length` while the rest is still streaming
+// in, and -1 to keep the plain reading (the first bare fence closes).
+function nestedDocumentEnd(lines: string[], open: number, marker: string, streaming: boolean): number {
+  const fences = fenceLinesAfter(lines, open, marker)
+  let at = 0
+
+  while (at < fences.length) {
+    const { bare, line, size } = fences[at]
+
+    if (size !== marker.length || (at === 0 && bare)) {
+      return -1
+    }
+
+    if (!bare) {
+      const close = fences[at + 1]
+
+      if (close && !(close.bare && close.size === size)) {
+        return -1
+      }
+
+      at += 2
+
+      continue
+    }
+
+    const labeled = fences.findIndex((fence, index) => index > at && !fence.bare)
+    const bareRun = (labeled === -1 ? fences.length : labeled) - at
+    // A bare fence on the unfinished last line may still get its label.
+    const unfinished = streaming && labeled === -1 && fences[fences.length - 1].line === lines.length - 1
+
+    if (bareRun === 1 || (streaming && labeled === -1 && bareRun - Number(unfinished) <= 2)) {
+      return line
+    }
+
+    if (labeled === -1 || bareRun % 2 === 1) {
+      return -1
+    }
+
+    at = labeled
+  }
+
+  return streaming && at > 0 ? lines.length : -1
+}
+
+// Asked for a README to copy, models fence the document and the code blocks
+// inside it with the same three backticks, so it would end at its first inner
+// closing fence. Lengthen the outer fence wherever the fences prove the nesting.
+function keepNestedDocumentsWhole(text: string, streaming: boolean): string {
+  if (!NESTED_DOCUMENT_HINT_RE.test(text)) {
+    return text
+  }
+
+  const lines = text.split('\n')
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const [, , marker, info = ''] = lines[index].match(FENCE_LINE_RE) || []
+    const language = sanitizeLanguageTag(info)
+
+    // The openers normalizeFenceBlocks accepts, so both walk the same blocks.
+    if (!marker || (info.trim() && !language)) {
+      continue
+    }
+
+    const isDocument = language === 'markdown' || language === 'md'
+    const nestedEnd = isDocument ? nestedDocumentEnd(lines, index, marker, streaming) : -1
+    const end = nestedEnd === -1 ? findClosingFence(lines, index, marker) : nestedEnd
+
+    if (nestedEnd !== -1) {
+      for (const line of [index, end].filter(line => line < lines.length)) {
+        lines[line] = lines[line].replace(marker, marker + marker[0])
+      }
+    }
+
+    if (end === -1) {
+      break
+    }
+
+    index = end
+  }
+
+  return lines.join('\n')
+}
+
 // Languages that should be routed to the math (KaTeX) renderer instead of
 // being shown as a syntax-highlighted code block.
 //
@@ -1434,7 +1545,7 @@ function preprocessProseSegment(part: string, sourceListIds: Set<string>, cachea
 export function preprocessMarkdown(text: string, streaming = false): string {
   const stripped = stripReasoningBlocks(text)
   const cleaned = stripped.includes('[') && stripped.includes('#') ? stripped.replace(PREVIEW_MARKER_RE, '') : stripped
-  const scrubbed = scrubBacktickNoise(cleaned, streaming)
+  const scrubbed = scrubBacktickNoise(keepNestedDocumentsWhole(cleaned, streaming), streaming)
   const normalizedFences = hasFenceMarker(scrubbed) ? normalizeFenceBlocks(scrubbed, streaming) : scrubbed
   const initialSegments = splitFencedCode(normalizedFences)
   let hasEmptyFence = false

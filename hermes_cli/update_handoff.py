@@ -30,10 +30,10 @@ def is_post_swap_child() -> bool:
 
 
 def write_handoff(payload: dict[str, Any]) -> Path:
-    """Persist the post-swap payload under HERMES_HOME; returns its path."""
-    from hermes_constants import get_hermes_home
+    """Persist the post-swap payload beside the receipts (the ROOT home); returns its path."""
+    from hermes_constants import get_default_hermes_root
 
-    directory = get_hermes_home() / "logs" / "update_receipts"
+    directory = get_default_hermes_root() / "logs" / "update_receipts"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"post_swap_{os.getpid()}.json"
     path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
@@ -112,15 +112,26 @@ def _continue_legacy_post_swap(handoff_path: str | Path, *, argv_tail: list[str]
     --post-swap FILE``. The replacement bootstrap calls this before importing
     its PM or CLI graph, then the existing takeover child prepares and finishes
     the update entirely on replacement code.
+
+    A payload or acknowledgement this process cannot read is a controlled failure (1), the same
+    exit status ``stop_for_relaunch`` reports: the replacement bootstrap only exits with it.
     """
-    payload = read_handoff(handoff_path)
+    try:
+        payload = read_handoff(handoff_path)
+    except (OSError, ValueError) as exc:
+        print(f"Update hand-off {handoff_path} is unreadable: {exc}", file=sys.stderr, flush=True)
+        return 1
     try:
         Path(handoff_path).unlink()
     except OSError:
         pass
     from hermes_cli._old_updater import _run_child
 
-    code, _completed = _run_child(_takeover_request(payload, argv_tail))
+    try:
+        code, _completed = _run_child(_takeover_request(payload, argv_tail))
+    except (OSError, ValueError) as exc:
+        print(f"Update takeover failed: {exc}", file=sys.stderr, flush=True)
+        return 1
     return int(code)
 
 
@@ -130,7 +141,8 @@ def continue_update_in_fresh_interpreter(payload: dict[str, Any], *, argv_tail: 
     The old caller's payload carries the same fields the completion request
     needs (receipt, plan, windows_resume, gateway_mode, ...); ``argv_tail`` is
     accepted and ignored because the takeover tail does not re-parse update
-    flags. Returns the child's exit code, or ``None`` when no child could be
+    flags. Returns the child's exit code, ``1`` when the child ran but its
+    acknowledgement could not be read, or ``None`` when no child could be
     started (the caller then owns the failure bookkeeping). Ctrl-C semantics
     mirror the historical hand-off: wait for the child's cleanup instead of
     subprocess.run's kill-on-interrupt.
@@ -146,8 +158,11 @@ def continue_update_in_fresh_interpreter(payload: dict[str, Any], *, argv_tail: 
     try:
         code, _completed = _run_child(request)
         return int(code)
-    except OSError as exc:
-        print(f"  ⚠ Could not start the post-update interpreter: {exc}")
+    except (OSError, ValueError) as exc:
+        # No child could be started (OSError): the caller owns that failure, as before. A child that
+        # ran and left an unreadable acknowledgement (ValueError) already finalized receipts, so
+        # None would exit 0 or let a later generation reclaim the pre-swap row: report it as 1.
+        print(f"  ⚠ The post-update hand-off did not report a result: {exc}")
         print("  The code update is applied. Finish it with:")
         print(f"    {subprocess.list2cmdline(cmd)}")
-        return None
+        return 1 if isinstance(exc, ValueError) else None

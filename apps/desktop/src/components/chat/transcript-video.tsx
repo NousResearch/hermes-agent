@@ -104,5 +104,30 @@ export function TranscriptVideo(props: ComponentProps<'video'>) {
     }
   }, [])
 
-  return <video onRateChange={onRateChange} ref={videoRef} {...props} />
+  // Chrome ignores a click on the picture until the clip has loaded, and preload="none" loads nothing
+  // before play: only the small control button worked (#171936). Asked after the browser's own click
+  // handling, so one that does start playback (Firefox) is not toggled back.
+  const onClick = useCallback(() => {
+    setTimeout(() => {
+      const video = videoRef.current
+
+      if (video?.paused && video.readyState === 0) {
+        void video.play().catch(() => {
+          // A source that cannot load reports through onError.
+        })
+      }
+    })
+  }, [])
+
+  return (
+    <video
+      onClick={onClick}
+      onRateChange={onRateChange}
+      // iPhone otherwise takes a transcript clip fullscreen when playback starts.
+      playsInline
+      ref={videoRef}
+      {...props}
+      preload={props.preload ?? 'none'}
+    />
+  )
 }

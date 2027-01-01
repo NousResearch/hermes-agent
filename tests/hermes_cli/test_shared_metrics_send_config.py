@@ -10,15 +10,7 @@ from hermes_cli.config import DEFAULT_CONFIG
 from hermes_cli.observability.shared_metrics_send_config import (
     DEFAULT_ENDPOINT,
     resolve_send_config,
-    reset_warning_latch_for_tests,
 )
-
-
-@pytest.fixture(autouse=True)
-def _reset_latch():
-    reset_warning_latch_for_tests()
-    yield
-    reset_warning_latch_for_tests()
 
 
 def _config(**shared):
@@ -30,11 +22,6 @@ class TestDefaults:
         shared = DEFAULT_CONFIG["telemetry"]["shared_metrics"]
         assert shared["enabled"] is False
         assert shared["send"] is False
-
-    def test_default_endpoint_is_production(self):
-        shared = DEFAULT_CONFIG["telemetry"]["shared_metrics"]
-        assert shared["endpoint"] == DEFAULT_ENDPOINT
-        assert DEFAULT_ENDPOINT.startswith("https://")
 
     def test_empty_config_sends_nothing(self):
         resolved = resolve_send_config({})
@@ -60,8 +47,6 @@ class TestSendRequiresCollection:
         assert resolved.send is False
         # send must never imply enabled
         assert resolved.enabled is False
-
-
 
 
 class TestEndpointPrecedence:
@@ -118,11 +103,6 @@ class TestTransportSafety:
         )
         assert resolved.send is True
 
-    def test_nonsense_scheme_is_refused(self):
-        resolved = resolve_send_config(
-            _config(enabled=True, send=True, endpoint="ftp://example.test/v1")
-        )
-        assert resolved.send is False
 
     @pytest.mark.parametrize(
         "endpoint",

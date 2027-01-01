@@ -10,8 +10,12 @@ import { LanguageSwitcher } from './language-switcher'
 stubResizeObserver()
 stubMenuDomApis()
 describe('LanguageSwitcher', () => {
-  afterEach(() => {
+  afterEach(async () => {
     cleanup()
+    // Radix restores focus on the next task, before the jsdom realm is disposed.
+    const { promise, resolve } = Promise.withResolvers<void>()
+    setTimeout(resolve, 0)
+    await promise
     vi.restoreAllMocks()
   })
 
@@ -47,6 +51,7 @@ describe('LanguageSwitcher', () => {
       { endonym: 'Polski', translations: { language: { switchTo: 'Zmień język' } } },
       'plugin:hermes-lang-pl'
     )
+
     const saveConfig = vi.fn().mockResolvedValue({ ok: true })
     const latestConfig: HermesConfigRecord = { display: { language: 'en' } }
 

@@ -66,6 +66,23 @@ export function sessionOwnerIsKnown(owner: SessionOwnerScope): boolean {
 }
 
 /**
+ * The refusal `assertSessionOwnerResolved` would throw for this request, or null
+ * when the ambient gateway may serve it. Callers that surface a failed write
+ * (the composer's submit, whose capture runs outside the send's own error path)
+ * reject with this instead of falling back to the ambient backend.
+ */
+export function unresolvedSessionOwnerError(
+  owner: SessionOwnerScope,
+  context: { method: string; sessionId: null | string | undefined }
+): SessionOwnerResolutionError | null {
+  if (!context.sessionId || sessionOwnerIsKnown(owner) || ambientGatewayOwnsEverySession()) {
+    return null
+  }
+
+  return new SessionOwnerResolutionError(context.sessionId, context.method)
+}
+
+/**
  * Gate before a session-scoped RPC falls to the ambient dispatcher. Throws
  * SessionOwnerResolutionError when the session's owner is unknown and the
  * ambient gateway is not the sole backend; otherwise returns normally.
@@ -74,9 +91,9 @@ export function assertSessionOwnerResolved(
   owner: SessionOwnerScope,
   context: { method: string; sessionId: null | string | undefined }
 ): void {
-  if (!context.sessionId || sessionOwnerIsKnown(owner) || ambientGatewayOwnsEverySession()) {
-    return
-  }
+  const refusal = unresolvedSessionOwnerError(owner, context)
 
-  throw new SessionOwnerResolutionError(context.sessionId, context.method)
+  if (refusal) {
+    throw refusal
+  }
 }

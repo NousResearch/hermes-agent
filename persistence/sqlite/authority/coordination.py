@@ -38,7 +38,7 @@ from ..conversation._store.compression import _session_turn_lease_key_on_conn
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._delivery_ledger import LEDGER_PATIENCE_S, DeliveryObligationVerbs
 from ..gateway._hosted_rooms_common import table_exists
-from .subagents import KEEP_PROTECTED_ROUTES_SQL, SubagentLedgerVerbs, recover_subagents
+from .subagents import KEEP_PROTECTED_ROUTES_SQL, SubagentLedgerVerbs, ensure_subagent_indexes, recover_subagents
 
 __all__ = ["SQLiteCoordinationRepository", "reserve_report_slot"]
 
@@ -52,7 +52,7 @@ _LOCK_FAILURES = (PersistenceError, RuntimeError)
 
 # Per store holder: the writer connection ``_ledger_setup`` last ran on and the setup steps it ran there.
 _setup_done: weakref.WeakKeyDictionary[Any, tuple[Any, set[Any]]] = weakref.WeakKeyDictionary()
-_setup_lock = threading.Lock()
+_setup_lock = threading.Lock()  # guards the map only, never a step
 
 _HANDOFF_FAIL_SQL = "UPDATE sessions SET handoff_state = 'failed', handoff_error = ? WHERE "
 
@@ -214,30 +214,26 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         if conn is holder._conn and step in done:
             return
         deadline = time.monotonic() + LEDGER_PATIENCE_S
-        # Both locks are taken against the ledgers' lock wait, as every write takes the writer lock: a long write
-        # elsewhere refuses the setup with ``StoreContention`` instead of holding every ledger verb behind it.
-        if not _setup_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
-            raise StoreContention("database is locked (ledger setup waited past the ledgers' lock wait)")
-        try:
-            while True:
-                try:
-                    with translated(), writer_mutex_until(holder._lock, deadline, db=holder, site=write_site(step)):
-                        holder._raise_if_db_replaced()
-                        if holder._conn is None:
-                            holder._reopen_after_close_locked(context="write")
+        # The store's own writer lock keeps its setup to one thread, taken against the ledgers' lock wait as every
+        # write takes it. Nothing here is shared between stores: one profile's slow step must not refuse another's.
+        while True:
+            try:
+                with translated(), writer_mutex_until(holder._lock, deadline, db=holder, site=write_site(step)):
+                    holder._raise_if_db_replaced()
+                    if holder._conn is None:
+                        holder._reopen_after_close_locked(context="write")
+                    with _setup_lock:
                         conn, done = _setup_done.get(holder, (None, set()))
                         if conn is not holder._conn:
                             conn, done = holder._conn, set()
                             _setup_done[holder] = (conn, done)
-                        if step not in done:
-                            step(conn)
-                            done.add(step)
-                    return
-                except StoreContention:
-                    if not holder._sleep_before_write_retry(deadline, LEDGER_PATIENCE_S):
-                        raise
-        finally:
-            _setup_lock.release()
+                    if step not in done:
+                        step(conn)
+                        done.add(step)
+                return
+            except StoreContention:
+                if not holder._sleep_before_write_retry(deadline, LEDGER_PATIENCE_S):
+                    raise
 
     def _write_sql_logged(self, op: str, session_id: str, sql: str, params) -> None:
         """``_write_sql`` that logs a store failure instead of raising."""
@@ -549,7 +545,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         (``KEEP_PROTECTED_ROUTES_SQL``)."""
         cutoff = time.time() - DELEGATION_RETENTION_SECONDS
         keep = KEEP_PROTECTED_ROUTES_SQL
-        settled = "state!='running' AND delivery_state!='pending'" + keep
+        # Two ranges, not ``!=``: they read the state from idx_async_delegations_delivery, not past each row's reports.
+        settled = "state!='running' AND (delivery_state<'pending' OR delivery_state>'pending')" + keep
         def _do(conn):
             conn.execute(
                 "DELETE FROM async_delegations WHERE delivery_state='delivered' AND updated_at < ?" + keep, (cutoff,))
@@ -561,6 +558,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                                   updated_at ASC LIMIT ?
                        )""", (settled_count - DELEGATION_MAX_RETAINED_TERMINAL,))
         with translated():
+            self._ledger_setup(ensure_subagent_indexes)
             self._ledger_write(_do)
 
     # The finished state, event and result; a ``pending`` completion then waits for delivery, a ``delivered`` one
@@ -620,6 +618,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                 recovered += cursor.rowcount
             return recovered
         with translated():
+            self._ledger_setup(ensure_subagent_indexes)
             return self._ledger_write(_do)
 
     def take_replayable_completions(self) -> tuple[PendingCompletion, ...]:

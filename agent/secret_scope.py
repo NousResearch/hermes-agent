@@ -90,8 +90,20 @@ def serves_routed_profile() -> bool:
     view never aliases the launch profile's (#111151). A host that mirrors the turn's profile into
     ``HERMES_HOME`` pins its own home with ``hermes_constants.pin_process_hermes_home`` so the
     mirror cannot flip this predicate."""
-    if is_multiplex_active():
+    return is_multiplex_active() or _bound_to_other_home()
+
+
+def serves_other_profile() -> bool:
+    """True when the current task runs for a profile other than the one this process was started for.
+    Unlike :func:`serves_routed_profile`, the launch profile's own turns answer False under multiplexing.
+    There a task with no scope bound answers True: nothing shows whose it is."""
+    if is_multiplex_active() and _bound_secrets() is None and _LAUNCH_BODY_SCOPE.get() is None:
         return True
+    return _bound_to_other_home()
+
+
+def _bound_to_other_home() -> bool:
+    """True when the bound secret scope's stamp or the HERMES_HOME override names a home other than the launch home."""
     from hermes_constants import get_routing_process_hermes_home, hermes_home_key
     bound = _bound_secrets()
     if bound is not None and bound.profile_home and (

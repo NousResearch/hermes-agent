@@ -83,7 +83,7 @@ export function useAutoArchiveConfig(failedMessage: string): AutoArchiveConfig |
       // Sparse patch: PUT /api/config deep-merges, and echoing the cached
       // snapshot would overwrite keys other surfaces changed since it loaded.
       saveHermesConfig({ sessions: { auto_archive: autoArchive, auto_archive_days: archiveDays } }, writeScope).catch(
-        err => notifyError(err, failedMessage)
+        err => notifyError(err, failedMessage, { durationMs: 0 })
       )
     },
     [config, failedMessage]

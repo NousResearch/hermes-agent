@@ -16,6 +16,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
+from gateway.hosted_room_peer import MAX_STATUS_GRANT_TTL_SECONDS
 from gateway.hosted_rooms_common import (
     bounded_int, canonical_json, clock as _now, compact_json, identifier)
 from hermes_constants import get_hermes_home, profile_layout_root
@@ -60,7 +61,7 @@ _EVENT_KINDS_BY_ACTOR = {
         "turn.cancelled", "turn.failed", "turn.settled", "turn.started", "turn.tools"}),
     "system": frozenset({
         "authority.claimed", "authority.lost", "room.context_set", "room.created", "room.disbanded",
-        "room.members_changed", "room.renamed"})}
+        "room.members_changed", "room.renamed", "room.workspace_set"})}
 _OPTIONAL_ACTOR_FIELDS = (
     ("display_name", MAX_ACTOR_LABEL_CHARS), ("profile", MAX_ACTOR_ID_CHARS), ("connection_id", MAX_ACTOR_ID_CHARS))
 _ACTOR_FIELDS = frozenset({"kind", "id", *(field for field, _ in _OPTIONAL_ACTOR_FIELDS)})
@@ -188,12 +189,14 @@ def list_room_link_records(store: Persistence, *, placement: HostedPlacement) ->
 
 def upsert_room_link_record(
     store: Persistence, *, placement: HostedPlacement, record: Mapping[str, Any], max_links: int,
-    hold_replaced: bool = False) -> None:
+    hold_replaced: bool = False, repin_member: bool = False) -> None:
     """Atomically insert or replace one private RoomLink record. With ``hold_replaced``, a replaced grant that
     outlives its replacement (by its hard expiry) is kept as a held owed revoke, so the room's end still revokes
-    the scope for as long as that grant could pass."""
+    the scope for as long as that grant could pass. With ``repin_member``, the room's member record takes the
+    link's capability digest in the same write."""
     store.hosted_room_peers.upsert_room_link_record(
-        placement=placement, record=_typed(RoomLinkRecord, record), max_links=max_links, hold_replaced=hold_replaced)
+        placement=placement, record=_typed(RoomLinkRecord, record), max_links=max_links, hold_replaced=hold_replaced,
+        repin_member=repin_member)
 
 
 def update_room_link_status(
@@ -295,14 +298,19 @@ def _grant_claims(claims: Mapping[str, Any]) -> RoomGrantClaims:
 def revoke_room_grant_scope(
     store: Persistence, *, placement: HostedPlacement, claims: Mapping[str, Any], expires_at: float,
     now: float | None = None) -> None:
-    """Revoke every grant issued at or before now for one exact room scope."""
+    """Revoke every grant issued at or before now for one exact room scope.
+
+    The record outlives the grant it was made with: an older grant of the scope may live longer, and
+    a new invitation makes the scope's reservation live again. No grant issued by now outlives the
+    longest status horizon, so the record is kept that long."""
     _room_grant_scope_key(claims)
     timestamp = _now(now)
     expiry = float(expires_at)
     if expiry <= timestamp:
         return
     store.hosted_room_peers.revoke_room_grant_scope(
-        placement=placement, claims=_grant_claims(claims), expires_at=expiry, now=timestamp)
+        placement=placement, claims=_grant_claims(claims),
+        expires_at=max(expiry, timestamp + MAX_STATUS_GRANT_TTL_SECONDS), now=timestamp)
 
 
 def _reservation_claims(claims: Mapping[str, Any]) -> tuple[str, str, str, str, int]:
@@ -404,6 +412,13 @@ def list_rooms(
     offset = _non_negative(offset, "offset")
     return store.hosted_rooms.list_rooms(
         placement=placement, include_disbanded=include_disbanded, limit=limit, offset=offset)
+
+
+def list_profile_rooms_with_owners(
+    store: Persistence, *, include_disbanded: bool = False
+) -> list[tuple[dict[str, Any], str | None]]:
+    """Return every profile room paired with its recorded owner (or None), in one read."""
+    return store.hosted_rooms.list_profile_rooms_with_owners(include_disbanded=include_disbanded)
 
 
 def rename_room(

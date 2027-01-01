@@ -6,8 +6,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from agent.compaction import compaction_events
-from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON
+from agent.compaction.ui import display
+from agent.compaction.attempt import RAPID_REFILL_REASON
 from agent.compaction.guard import (
     INEFFECTIVE_BREAKER_STRIKES,
     GuardDecision,
@@ -34,16 +34,18 @@ _SNAPSHOTS = st.builds(
 
 
 def test_trigger_vocabulary_matches_compaction_events_surface():
-    assert compaction_events._TRIGGERS == frozenset(t.value for t in Trigger)
-    assert compaction_events._TRIGGER_CLASS_VALUES == frozenset(c.value for c in TriggerClass)
+    triggers, _, trigger_class_values, _ = display._trigger_vocabulary()
+    assert triggers == frozenset(t.value for t in Trigger)
+    assert trigger_class_values == frozenset(c.value for c in TriggerClass)
 
 
 @given(name=st.text(max_size=40))
 def test_trigger_class_total_and_consistent_with_events(name: str):
     cls = trigger_class(name)
     assert isinstance(cls, TriggerClass)
-    if name in compaction_events._TRIGGERS:
-        expected = compaction_events._TRIGGER_CLASSES.get(name, TriggerClass.AUTO.value)
+    triggers, trigger_classes, _, _ = display._trigger_vocabulary()
+    if name in triggers:
+        expected = trigger_classes.get(name, TriggerClass.AUTO.value)
         assert cls.value == expected
     else:
         assert cls is TriggerClass.UNKNOWN
@@ -74,7 +76,8 @@ def test_guard_decision_agreement_and_priority_properties(
         assert reason is None or not reason.startswith("cooldown:")
         assert reason != RAPID_REFILL_REASON
 
-    # 3. Priority order: cooldown > structural_backoff > ineffective > rapid_refill.
+    # 3. Priority order: cooldown > structural_backoff > ineffective > rapid_refill. A provider-proven
+    #    overflow (ignore_cooldown) is never refused as ineffective: it takes the probation probe (#175918).
     cooldown_active = (not ignore_cooldown) and (snap.summary_failure_cooldown_until > now_mono)
     structural_active = snap.structural_no_op_backoff_until > now_mono
     if cooldown_active:
@@ -85,7 +88,9 @@ def test_guard_decision_agreement_and_priority_properties(
         assert not decision.allow and decision.reason is not None and decision.reason.startswith("structural_backoff:")
         assert reason is not None and reason.startswith("structural_backoff:")
     elif is_tripped(snap.ineffective_count):
-        assert reason == "ineffective"
+        assert reason == (None if ignore_cooldown else "ineffective")
+        if ignore_cooldown:
+            assert decision.allow and decision.probe_released
         if decision.probe_released:
             # Probation probe genuinely admits the pass even if refill_tripped is also set.
             assert decision.allow and decision.reason is None

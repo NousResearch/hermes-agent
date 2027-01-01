@@ -6,6 +6,8 @@ import '@/app/redesign/tokens/index.css'
 import '@/app/redesign/portal-stylesheets'
 import '@/app/chat/sidebar/portal/portal-sidebar.css'
 
+import { publishWorkspaceGeometry } from '@/components/pane-shell/geometry'
+
 const LINE = 'The quick brown fox jumps over the lazy dog, 0123456789.'
 // The theme provider is not mounted here: give the text the dark theme's ink so its edges read.
 const TEXT = 'style="color:#ececef;font-size:14px"'
@@ -30,6 +32,9 @@ document.getElementById('root')!.innerHTML = `
       </div>
     </div>
   </div>`
+
+// The tree root does this in the app: each Glass panel's artwork is placed from its measured position.
+publishWorkspaceGeometry()
 
 /** What store/translucency.ts sets on <html> for Glass at its default 29% tint. */
 const setGlass = (scope: GlassScope | null) => {

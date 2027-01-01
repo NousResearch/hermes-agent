@@ -1,4 +1,4 @@
-"""Hypothesis property tests for ``agent.compaction.context_compressor_tool_summaries`` (no mocks)."""
+"""Hypothesis property tests for ``agent.compaction.stubs`` (no mocks)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from agent.compaction.context_compressor_tool_summaries import (
+from agent.compaction.stubs import (
     _PRUNE_MIN_CHARS,
     _TOOL_RESULT_SUMMARIZERS,
     _extract_pruned_skill_names,

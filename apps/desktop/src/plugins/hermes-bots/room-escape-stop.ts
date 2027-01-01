@@ -9,6 +9,8 @@ interface RoomEscapeStop {
   /** The room waits on the user (a pending approval), which owns Escape. */
   needsYou: boolean
   onStop: () => void
+  /** Keep a dictation that was sent off, still being written down, as a draft. */
+  takeBackSend: () => boolean
 }
 
 /**
@@ -51,9 +53,9 @@ export function useRoomEscapeStop(
 
     const onKeyDown = (event: KeyboardEvent) => {
       const room = surface.current
-      const { canStop, dictating, needsYou, onStop } = latest.current
+      const { canStop, dictating, needsYou, onStop, takeBackSend } = latest.current
 
-      if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event) || !room || !canStop || dictating || needsYou) {
+      if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event) || !room || dictating || needsYou) {
         return
       }
 
@@ -65,9 +67,18 @@ export function useRoomEscapeStop(
         return
       }
 
+      const tookBack = takeBackSend()
+
+      if (!canStop && !tookBack) {
+        return
+      }
+
       event.preventDefault()
       haptic('cancel')
-      onStop()
+
+      if (canStop) {
+        onStop()
+      }
     }
 
     window.addEventListener('pointerdown', onPointerDown, true)

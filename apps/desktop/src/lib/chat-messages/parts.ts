@@ -219,6 +219,25 @@ const MEDIA_LINE_RE = new RegExp(
   'g'
 )
 
+// A tag a model wrote as a link target: `[label](MEDIA:/path)` or `![alt](MEDIA:/path "title")`.
+// The path runs to the closing parenthesis, over spaces and one level of its own parentheses.
+const MEDIA_LINK_RE =
+  /!?\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\([\t ]*MEDIA:[\t ]*((?:[^()\n]|\([^()\n]*\))+?)(?:[\t ]+"[^"\n]*")?[\t ]*\)/g
+
+/** Each such link as the plain tag it stands for, its path quoted because the link already said where it ends.
+ *  Left alone, the tag's own card link would land inside the outer link's target (#178787). */
+function unwrapMediaLinks(text: string): string {
+  if (!text.includes('MEDIA:')) {
+    return text
+  }
+
+  return text.replace(MEDIA_LINK_RE, (match, raw: string) => {
+    const path = unquoteMediaPath(raw)
+
+    return isPlausibleMediaPath(path) && !path.includes('`') ? `MEDIA:\`${path}\`` : match
+  })
+}
+
 const MEDIA_TAG_RE = new RegExp(
   `[\`"']?MEDIA:\\s*(?<inline>\`[^\`\n]+\`|"[^"\n]+"|'[^'\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"']?`,
   'g'
@@ -277,7 +296,7 @@ function mediaLink(value: string): string | null {
 }
 
 export function renderMediaTags(text: string): string {
-  return text
+  return unwrapMediaLinks(text)
     .replace(MEDIA_LINE_RE, (match, lead: string, value: string, trailer: string) => {
       const link = mediaLink(value)
 
@@ -290,7 +309,7 @@ export function renderMediaTags(text: string): string {
  *  Bare captures shed trailing sentence punctuation (same rule as
  *  {@link renderMediaTags}); degenerate non-path captures are dropped. */
 export function mediaTagValues(text: string): string[] {
-  return [...text.matchAll(MEDIA_TAG_RE)]
+  return [...unwrapMediaLinks(text).matchAll(MEDIA_TAG_RE)]
     .map(match => match[1] ?? '')
     .flatMap(value => {
       const { path, punctuation } = splitTrailingPunctuation(unquoteMediaPath(value))
@@ -782,11 +801,73 @@ export function appendReasoningPart(parts: ChatMessagePart[], delta: string, tim
   return appendStreamPart(parts, 'reasoning', delta, timestamp).parts
 }
 
+function matchStoredTailAtOffset(
+  text: string,
+  start: number,
+  delta: string,
+  offset: number
+): { delta: string; end: number; rest: string } | null {
+  const end = start + text.length
+
+  if (offset >= end || offset + delta.length <= start) {
+    return null
+  }
+
+  const deltaStart = Math.max(0, start - offset)
+  const deltaEnd = Math.min(delta.length, end - offset)
+  const tailStart = Math.max(0, offset - start)
+  const tailEnd = tailStart + (deltaEnd - deltaStart)
+
+  if (delta.slice(deltaStart, deltaEnd) !== text.slice(tailStart, tailEnd)) {
+    return null
+  }
+
+  const left = end - (offset + delta.length)
+
+  return { delta: delta.slice(deltaEnd), end, rest: left > 0 ? text.slice(-left) : '' }
+}
+
+function consumeStoredTailByText(
+  covered: { end: number; text: string },
+  delta: string,
+  keep: (text: string, end?: number) => ChatMessagePart[]
+): { delta: string; parts: ChatMessagePart[] } {
+  if (covered.text.startsWith(delta)) {
+    return { delta: '', parts: keep(covered.text.slice(delta.length)) }
+  }
+
+  if (delta.startsWith(covered.text)) {
+    return { delta: delta.slice(covered.text.length), parts: keep('') }
+  }
+
+  // When boundary whitespace differs (e.g. stored reply has `\n\n` where the
+  // raw stream sent `\n`), still match the non-whitespace tail without ever
+  // slicing unmatched leading characters off a new sentence.
+  const trimmed = covered.text.trimStart()
+
+  if (trimmed && trimmed.length < covered.text.length) {
+    const start = covered.end - covered.text.length
+
+    if (trimmed.startsWith(delta)) {
+      return { delta: '', parts: keep(trimmed.slice(delta.length), start + trimmed.length) }
+    }
+
+    if (delta.startsWith(trimmed)) {
+      return { delta: delta.slice(trimmed.length), parts: keep('') }
+    }
+  }
+
+  // A delta that diverges from the stored reply is new text: it applies whole.
+  return { delta, parts: keep('') }
+}
+
 /**
  * `delta` less what the tail part's adopted stored reply already shows, and the
  * parts after that. A stamped delta is placed by its segment `offset`, so a
- * chunk past one the reconnect lost is still recognised as covered; an
- * unstamped one is matched against the covered raw text.
+ * chunk past one the reconnect lost is still recognised as covered — provided
+ * the overlapped bytes match `covered.text` (or its whitespace-shifted tail),
+ * so a whitespace difference between the stored reply and the raw stream never
+ * slices characters off a new sentence or duplicates a post-gap fragment.
  */
 function consumeStoredTail(
   parts: ChatMessagePart[],
@@ -795,32 +876,42 @@ function consumeStoredTail(
 ): { delta: string; parts: ChatMessagePart[] } {
   const tail = parts.at(-1)
 
-  if (tail?.type !== 'text' || !tail.storedTail) {
+  if (!delta || tail?.type !== 'text' || !tail.storedTail) {
     return { delta, parts }
   }
 
   const { storedTail: covered, ...plain } = tail
-  const keep = (text: string) => [...parts.slice(0, -1), text ? { ...tail, storedTail: { ...covered, text } } : plain]
+  const keep = (text: string, end = covered.end) => [
+    ...parts.slice(0, -1),
+    text ? { ...tail, storedTail: { end, text } } : plain
+  ]
 
   if (offset !== undefined) {
-    const left = covered.end - (offset + delta.length)
-
-    return {
-      delta: delta.slice(Math.max(0, covered.end - offset)),
-      parts: keep(left > 0 ? covered.text.slice(-left) : '')
+    if (offset >= covered.end) {
+      return { delta, parts: keep('') }
     }
+
+    const start = covered.end - covered.text.length
+    const direct = matchStoredTailAtOffset(covered.text, start, delta, offset)
+
+    if (direct) {
+      return { delta: direct.delta, parts: keep(direct.rest, direct.end) }
+    }
+
+    const trimmed = covered.text.trimStart()
+
+    if (trimmed && trimmed.length < covered.text.length) {
+      const shifted = matchStoredTailAtOffset(trimmed, start, delta, offset)
+
+      if (shifted) {
+        return { delta: shifted.delta, parts: keep(shifted.rest, shifted.end) }
+      }
+    }
+
+    return consumeStoredTailByText(covered, delta, keep)
   }
 
-  const rest = covered.text.startsWith(delta) ? covered.text.slice(delta.length) : ''
-
-  // A delta that diverges from the stored reply is new text: it applies whole.
-  const unseen = covered.text.startsWith(delta)
-    ? ''
-    : delta.startsWith(covered.text)
-      ? delta.slice(covered.text.length)
-      : delta
-
-  return { delta: unseen, parts: keep(rest) }
+  return consumeStoredTailByText(covered, delta, keep)
 }
 
 export function appendAssistantTextPart(

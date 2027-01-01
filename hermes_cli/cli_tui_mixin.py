@@ -19,15 +19,16 @@ from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
 from hermes_cli.cli_modal_mixin import (
     CONNECTION_MAX_LAUNCH_ROWS,
+    approval_drawn,
     connection_page_launch,
     connection_primary_label,
     connection_render_layout,
 )
 from hermes_cli import prompt_suggestion
 from hermes_cli.commands_completion import SlashCommandAutoSuggest, cli_slash_completer
+from hermes_cli.prompt_history import CredentialSafeFileHistory
 from pathlib import Path
 from prompt_toolkit.filters import Condition
-from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import (
     ConditionalContainer,
@@ -52,7 +53,8 @@ from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPU
 from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
-from hermes_cli.cli_approval_panel import approval_digit, approval_enter, approval_panel_layout
+from hermes_cli.cli_stream_mixin import COMPOSER_PASTES, expand_paste_references
+from hermes_cli.cli_approval_panel import approval_digit, approval_enter, fit_approval_panel
 from hermes_cli.cli_tui.inline_commands import enter_inline_command
 from hermes_cli.cli_tui_wrap import _num_prefix, _prefix_wrapped_rows, _wrap_rows
 from hermes_cli.gateway_connection import stop_newest_wait
@@ -77,6 +79,27 @@ def _tn(key: str, count: int, **kwargs) -> str:
 
 def _term_rows() -> int:
     return shutil.get_terminal_size((100, 24)).lines
+
+
+def clarify_panel_overflows(questions) -> bool:
+    """True when the clarify panel may have to cut these questions to fit the terminal.
+
+    Errs toward True: a narrower wrap than the panel's, checkboxes on every choice, and room under each
+    question for its locked answer. An extra copy in scrollback is harmless, a lost first line is not."""
+    from cli import _wrap_panel_text
+    width = max(8, min(60, shutil.get_terminal_size((100, 24)).columns - 8) - 6)
+
+    def rows(text) -> int:
+        return len(_wrap_panel_text(text, width, subsequent_indent="      "))
+
+    total = expanded = 0
+    for q in questions:
+        choices = [rows(f"  ❯ [ ] 1. {c}") for c in q.get("choices") or []]
+        other = max(rows(f"  ❯ [ ] 1. {t('cli.tui.clarify_other_type_answer')}"),
+                    rows(f"  ❯ [ ] 1. {t('cli.tui.clarify_other_type_below')}"), rows(f"  {t('cli.tui.clarify_guidance')}"))
+        total += rows(f"▸ {q['question']}") + (max(choices, default=1) if len(questions) > 1 else 0)
+        expanded = max(expanded, sum(choices) + other)
+    return total + expanded > _term_rows() - _PANEL_RESERVED_BELOW - 3
 
 
 def _approval_panel_rows() -> int:
@@ -151,10 +174,11 @@ class CLITuiMixin:
         state = self._approval_state
         if not state:
             return []
-        layout = approval_panel_layout(state, _approval_panel_rows())
+        approval_drawn(state)
+        layout = fit_approval_panel(state, _approval_panel_rows())
         selected = state.get("selected", 0)
         # Title → command → choices → description; any overflow clips the least-critical content.
-        panel = _Panel('class:approval-border', layout.box_width)
+        panel = _Panel('class:approval-border', layout.box_width, layout.top_note, 'class:approval-desc')
         panel.row('class:approval-title', layout.title)
         if not layout.compact:
             panel.blank()
@@ -815,10 +839,12 @@ class CLITuiMixin:
         with self._voice_lock:
             self._voice_continuous = True
 
+        call = self._voice_call()  # ty: ignore[missing-attribute]
+
         # play_beep(sd.wait), AudioRecorder.start(lock) and config I/O must never block the loop.
         def _start_recording():
             try:
-                self._voice_start_recording()
+                self._voice_start_recording(call)
                 if hasattr(self, '_app') and self._app:
                     self._app.invalidate()
             except Exception as e:
@@ -1056,20 +1082,20 @@ class CLITuiMixin:
             event.app.invalidate()
 
     def _tui_handle_ctrl_z(self, event):
-        """Ctrl+Z suspends the process (Unix only)."""
+        """Ctrl+Z suspends the process (Unix only). In the session leader's group (`tmux new-session hermes`,
+        `ssh -t host hermes`) no shell can `fg` it and the kernel drops SIGTSTP, so say that instead."""
         from cli import _DIM, _RST, _cprint
-        if sys.platform == 'win32':
-            _cprint(f"\n{_DIM}{t('cli.tui.suspend_unsupported')}{_RST}")
-            event.app.invalidate()
-            return
-        import signal as _sig
-        from prompt_toolkit.application import run_in_terminal
         from hermes_cli.skin_engine import get_active_skin
         agent_name = get_active_skin().get_branding("agent_name", "Hermes Agent")
-        msg = "\n" + t("cli.tui.suspended", agent_name=agent_name)
+        if sys.platform == 'win32' or os.getpgrp() == os.getsid(0):
+            key = 'cli.tui.suspend_unsupported' if sys.platform == 'win32' else 'cli.tui.suspend_no_job_control'
+            _cprint(f"\n{_DIM}{t(key, agent_name=agent_name)}{_RST}")
+            return event.app.invalidate()
+        import signal as _sig
+        from prompt_toolkit.application import run_in_terminal
 
         def _suspend():
-            os.write(1, msg.encode())
+            os.write(1, ("\n" + t("cli.tui.suspended", agent_name=agent_name)).encode())
             os.kill(0, _sig.SIGTSTP)
         run_in_terminal(_suspend)
 
@@ -1536,8 +1562,12 @@ class CLITuiMixin:
     def _tui_enter_clarify_freetext(self, event) -> None:
         """Clarify "Other": lock the typed answer; empty input skips the question."""
         buf = event.app.current_buffer
+        state: dict = self._clarify_state or {}
         text = buf.text.strip()
-        state = self._clarify_state
+        earlier = (state.get("answer_meta") or {}).get(state["questions"][state["active"]]["qid"]) or {}
+        # Expanded once, before the multi-select JSON is built: the agent may not reach a local paste path.
+        if text != earlier.get("other_text"):  # an unchanged earlier answer already holds the text
+            text = expand_paste_references(text)
         base = getattr(self, '_clarify_multi_base', None)
         if not text:
             self._clarify_freetext = False
@@ -1577,22 +1607,28 @@ class CLITuiMixin:
         event.app.invalidate()
 
     def _tui_collapse_paste(self, text: str, line_count: int, *, fallback: bool) -> str:
-        """Save a large paste under ~/.hermes/pastes and return the placeholder for the buffer."""
+        """Save a large paste under ~/.hermes/pastes (shared by every session: names are random) and return its placeholder."""
         from cli import _hermes_home, datetime, logger
         self._tui_paste_counter += 1
         paste_dir = _hermes_home / "pastes"
         paste_dir.mkdir(parents=True, exist_ok=True)
-        paste_file = paste_dir / f"paste_{self._tui_paste_counter}_{datetime.now().strftime('%H%M%S')}.txt"
+        paste_file = paste_dir / f"paste_{self._tui_paste_counter}_{datetime.now().strftime('%H%M%S')}_{os.urandom(4).hex()}.txt"
         paste_file.write_text(text, encoding="utf-8")
         logger.info(
             "Collapsed paste #%d: %d lines, %d chars -> %s" + (" (fallback)" if fallback else ""),
             self._tui_paste_counter, line_count + 1, len(text), paste_file)
         self._tui_paste_just_collapsed = True
-        return f"[Pasted text #{self._tui_paste_counter}: {line_count + 1} lines \u2192 {paste_file}]"
+        placeholder = f"[Pasted text #{self._tui_paste_counter}: {line_count + 1} lines \u2192 {paste_file}]"
+        COMPOSER_PASTES.add(placeholder)
+        return placeholder
 
     def _tui_paste_over_threshold(self, text: str, line_count: int, threshold_key: str) -> bool:
-        threshold = self.config.get(threshold_key, 5)
-        char_threshold = self.config.get("paste_collapse_char_threshold", 2000)
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+        threshold, char_threshold = (self.config.get(key, DEFAULT_CONFIG[key])
+                                     for key in (threshold_key, "paste_collapse_char_threshold"))
+        if text.lstrip()[:1] in {"/", "!"}:  # as text, Enter would run it: a copied transcript or notebook cell
+            threshold = 5 if threshold == DEFAULT_CONFIG[threshold_key] else threshold
+            char_threshold = 2000 if char_threshold == DEFAULT_CONFIG["paste_collapse_char_threshold"] else char_threshold
         lines_hit = threshold > 0 and line_count >= threshold
         chars_hit = char_threshold > 0 and len(text) >= char_threshold
         return lines_hit or chars_hit
@@ -2136,7 +2172,8 @@ class CLITuiMixin:
             multiline=True,
             wrap_lines=True,
             read_only=Condition(lambda: bool(cli_ref._command_blocks_input)),
-            history=FileHistory(str(self._history_file)),
+            # Credential-bearing prompts stay out of the on-disk history (hermes_cli/prompt_history.py).
+            history=CredentialSafeFileHistory(str(self._history_file)),
             # The completer does blocking work (fuzzy @-file indexing shells out to rg/fd with a 2s timeout;
             # path completion hits os.listdir/stat), so complete_while_typing inline would stall the render
             # loop per keystroke (WSL2/slow FS). ThreadedCompleter moves it off the UI event loop.

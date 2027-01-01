@@ -9,6 +9,7 @@ import crypto from 'node:crypto'
 import {
   agentUserDeviceMode,
   DEVICE_CANNOT_RUN,
+  DEVICE_NOT_ASKED,
   DEVICE_NOT_THIS,
   DEVICE_REFUSED,
   type DeviceAuthorizeRequestParams,
@@ -26,9 +27,7 @@ import {
   type UserDeviceAnswer,
   type UserDeviceAuthorizeAnswer,
   type UserDeviceMode,
-  type UserDevicePolicy,
   type UserDeviceSetting,
-  withAgentUserDeviceMode,
   withoutUserDeviceMachine
 } from '../../../shared/src/user-device'
 
@@ -59,7 +58,9 @@ interface Grant {
   expiresAt: number
 }
 
-export interface UserDeviceAuthorityDeps extends UserDevicePolicy {
+export interface UserDeviceAuthorityDeps {
+  /** The saved answers (`UserDevicePolicy.agents`). */
+  agents: Record<string, UserDeviceMode>
   deviceId: string
   /** The shell `exec` spawns; null when none is installed. */
   shell: () => null | string
@@ -93,7 +94,7 @@ export class UserDeviceAuthority {
   }
 
   modeFor(agent: UserDeviceAgent): UserDeviceSetting {
-    return agentUserDeviceMode({ agents: this.agentModes, defaultMode: this.deps.defaultMode }, agent)
+    return agentUserDeviceMode({ agents: this.agentModes }, agent)
   }
 
   /**
@@ -107,7 +108,7 @@ export class UserDeviceAuthority {
 
     const revoked = new Set([userDeviceAgentKey(agent), unknownOwnerKey(agent)])
 
-    this.agentModes = withAgentUserDeviceMode(this.agentModes, agent, mode, this.deps.defaultMode)
+    this.agentModes = { ...this.agentModes, [userDeviceAgentKey(agent)]: mode }
     this.revoke(key => revoked.has(key), mode === 'off')
   }
 
@@ -181,7 +182,7 @@ export class UserDeviceAuthority {
     }
 
     if (mode === 'unset' && !consented) {
-      return { ok: true, result: { denied: true, reason: 'not allowed yet' } }
+      return { ok: true, result: { denied: true, reason: DEVICE_NOT_ASKED } }
     }
 
     return { ok: true, result: this.mint(agent, params.session_id) }

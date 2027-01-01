@@ -664,19 +664,45 @@ def test_any_install_manages_the_logins_of_its_own_provider(homes: Homes, instal
     assert homes.call("reference", folder["id"], **cli) == homes.call("current", **cli)[1] == "dir:/x"
 
 
+def _same_times(*packages: Path) -> None:
+    """Give every file one time, as a copy that keeps times or a file system with coarse ones does."""
+    for package in packages:
+        for name in ("plugin.yaml", "__init__.py"):
+            os.utime(package / name, (1, 1))
+
+
 @pytest.mark.parametrize(("homes", "folder", "auth_type"), [
     *((("in_process", ("acme",), ()), folder, auth_type) for folder in ("aaa", "zzz", "model-providers/acme")
       for auth_type in ("oauth_external", "external_process")),
     (("host", ("acme",), ()), "zzz", "external_process"),
+    (("host", ("acme",), ()), "model-providers/acme", "oauth_external"),
 ], indirect=["homes"])
-def test_no_package_uses_the_logins_of_a_name_two_packages_publish(homes: Homes, folder: str, auth_type: str) -> None:
+@pytest.mark.parametrize("live", [False, True], ids=["cold", "live"])
+def test_no_package_uses_the_logins_of_a_name_two_packages_publish(
+    homes: Homes, folder: str, auth_type: str, live: bool,
+) -> None:
+    if live:
+        _same_times(homes.root / "plugins" / "acme")
+        assert homes.call("logins") == []
     rival = homes.add_package(folder, _package("acme-plan", auth_type))  # loads before or after acme
+    _same_times(homes.root / "plugins" / "acme", rival)
+    _refresh_plugins(homes.root)
     homes.save_row("acme-plan", refresh_token="rt-old")
     homes.refused("acme-plan")
     shutil.rmtree(rival)
     with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
         providers.refresh_bound_home()
     assert [row["id"] for row in homes.call("logins")] == ["old"]
+
+
+@_both_modes(("acme",))
+def test_a_package_moved_to_the_other_plugin_folder_keeps_its_logins(homes: Homes) -> None:
+    login = homes.call("add", "at-1", kwargs={"label": "a"})
+    (homes.root / "plugins" / "model-providers").mkdir()
+    _rename(homes, "acme", "model-providers/acme")
+    assert [row["id"] for row in homes.call("logins")] == [login["id"]]
+    _rename(homes, "model-providers/acme", "acme")
+    assert homes.call("remove", login["id"]) is True
 
 
 def test_a_handle_held_through_a_takeover_is_refused_until_the_name_is_its_own_again(homes: Homes) -> None:
@@ -706,7 +732,7 @@ def _refresh_plugins(home: Path) -> None:
 
 def _rename(homes: Homes, folder: str, name: str) -> None:
     package = homes.root / "plugins" / folder
-    package.rename(package.with_name(name))
+    package.rename(homes.root / "plugins" / name)
     _refresh_plugins(homes.root)
 
 

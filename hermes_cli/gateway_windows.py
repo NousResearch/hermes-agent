@@ -1554,9 +1554,13 @@ def compare_scheduled_task_drift(registered_xml: str, template_xml: str) -> list
 
 def scheduled_task_drift(task_name: str) -> list[str]:
     """Drift fragments between the registered task and ``_build_scheduled_task_xml``; empty when
-    aligned or when the task cannot be queried."""
+    aligned, when the task cannot be queried, or when the user disabled it: re-registering would
+    turn login start back on."""
     registered = _query_scheduled_task_xml(task_name)
     if registered is None:
+        return []
+    live = _task_xml_leaf_values(registered) or {}
+    if "false" in (live.get("Task/Settings/Enabled"), live.get("Task/Triggers/LogonTrigger/Enabled")):
         return []
     template = _build_scheduled_task_xml(task_name, get_task_script_path().with_suffix(".vbs"), _resolve_task_user())
     return compare_scheduled_task_drift(registered, template)

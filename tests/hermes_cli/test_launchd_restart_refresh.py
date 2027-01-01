@@ -108,6 +108,7 @@ def note(word):
     with log.open("a", encoding="utf-8") as handle:
         handle.write(word + "\\n")
 def finish_then_exit(*_):
+    log.with_suffix(".busy").touch()
     time.sleep(6)
     note("finished")
     os._exit(0)
@@ -123,11 +124,12 @@ while True:
 """
 
 
+@pytest.mark.parametrize("stopped", [False, True], ids=["finishes", "user-stops-it-meanwhile"])
 @pytest.mark.platforms("macos")
 @pytest.mark.live_system_guard_bypass  # signals only the launchd job this test loads under its own label
-def test_restart_over_a_changed_plist_lets_the_busy_gateway_finish(monkeypatch, tmp_path):
+def test_restart_over_a_changed_plist_lets_the_busy_gateway_finish(monkeypatch, tmp_path, stopped):
     """Real launchd: an update that changes the plist reloads it after the gateway's own exit,
-    never by booting out a gateway that is still finishing its work."""
+    never by booting out a gateway that is still finishing its work, and never after a stop."""
     label = f"ai.hermes.restart-probe.{os.getpid()}"
     script, log, plist = tmp_path / "gw.py", tmp_path / "gw.log", tmp_path / f"{label}.plist"
     script.write_text(_BUSY_GATEWAY, encoding="utf-8")
@@ -154,6 +156,13 @@ def test_restart_over_a_changed_plist_lets_the_busy_gateway_finish(monkeypatch, 
         wait_until(lambda: log.exists() and "started" in log.read_text(encoding="utf-8"), timeout=30,
                    what=f"launchd to start the probe: {loaded.stderr}")
         gateway_cli.launchd_restart()
+        if stopped:
+            reload_pending = lambda: f"{label}.reload." in run("list").stdout
+            wait_until(lambda: log.with_suffix(".busy").exists() and reload_pending(), timeout=30)
+            run("bootout", target)  # what `hermes gateway stop` does
+            wait_until(lambda: not reload_pending(), timeout=60)
+            assert run("print", target).returncode != 0, "the reload started a gateway the user had stopped"
+            return
         wait_until(lambda: "spawn type = interactive" in run("print", target).stdout, timeout=60)
         assert log.read_text(encoding="utf-8").split("\n")[:2] == ["started", "finished"]
     finally:

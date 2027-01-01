@@ -539,7 +539,8 @@ def _spawn_deferred_launchd_reload(
     """Hand the bootout/bootstrap cycle to a transient ``launchctl submit`` job; True if spawned. The
     helper waits for the OLD gateway to exit (bootstrap during drain fails EIO), then retries bootstrap
     until ``launchctl list`` shows a positive PID or the drain budget elapses. *after_exit*: the caller
-    asks the gateway to restart once idle, so the bootout waits for that exit instead of cutting work off."""
+    asks the gateway to restart once idle, so the bootout waits for that exit instead of cutting work off,
+    and a job unloaded by then (``hermes gateway stop``) stays unloaded."""
     reload_log_path = _launchd_reload_log_path()
     with contextlib.suppress(OSError):
         reload_log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -555,8 +556,12 @@ def _spawn_deferred_launchd_reload(
     listed = f"launchctl list {q_label} 2>/dev/null | grep -qE '\\\"PID\\\" = [0-9]+;'"
     # Unique per reload so concurrent/repeated reloads never collide.
     submit_label = f"{label}.reload.{os.getpid()}.{int(time.time())}"
+    after_own_exit = (
+        f"while kill -0 {gateway_pid} 2>/dev/null; do sleep 1; done; sleep 1; "  # 1s: launchd finishes an unload
+        f"if ! launchctl print {q_target} >/dev/null 2>&1; then launchctl remove {shlex.quote(submit_label)}; exit 0; fi; "
+    )
     reload_script = (
-        (f"while kill -0 {gateway_pid} 2>/dev/null; do sleep 1; done; " if after_exit else "sleep 2; ")
+        (after_own_exit if after_exit else "sleep 2; ")
         + f"launchctl bootout {q_target} 2>/dev/null; "
         # Wait for the OLD gateway to exit: bootout only SIGTERMs and every bootstrap during the drain fails EIO.
         f"_wait_deadline=$(($(date +%s) + {_reload_budget})); "

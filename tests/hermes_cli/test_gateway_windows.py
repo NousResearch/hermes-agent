@@ -832,6 +832,9 @@ def test_reconcile_scheduled_task_restores_normal_resource_priority(monkeypatch,
     assert [call[0] for call in calls if call[0] in ("/Delete", "/Create")] == ["/Delete", "/Create"]
     assert SafeET.fromstring(registered["xml"]).findtext("{*}Settings/{*}Priority") == "4"
 
+    # A task the user disabled is never re-registered: that would turn login start back on.
+    settings.find("{*}Enabled").text = "false"
+    registered["xml"] = SafeET.tostring(task, encoding="unicode")
     calls.clear()
     assert gateway_windows.reconcile_scheduled_task("Hermes_Gateway") is False
     assert not any(call[0] in ("/Delete", "/Create") for call in calls)

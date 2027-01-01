@@ -1,19 +1,18 @@
 name: nostr
 title: Hermes Nostr Gateway
 repo: https://github.com/dadofsambonzuki/hermes-nostr-gateway
-sha: 271b4afe544f1a07d2abc56684d0da2fe22698e7
+sha: 34c4dc927f52329bf96064458a1a13bc1b2bc193
 subdir: integrations/hermes-plugin
-description: "Nostr platform adapter for Hermes, backed by the local Hermes Nostr Gateway daemon: NIP-17 and NIP-04 DMs, kind-1 mentions and feeds, Concord channels and Marmot groups arrive as one message stream, with reach and authority decided by the gateway's policy. Disclosure — Needs the separately installed hermes-nostr-gateway daemon (not covered by this pin), which holds the Nostr keys, talks to relays and decides which senders are trusted; on load the adapter writes the Hermes command list and that write's outcome to commands.json and commands.status.json in the catalogue directory (default ~/.local/state/hermes-nostr-gateway/, or NOSTR_GATEWAY_COMMANDS), and with an npub home/control channel it runs the `nak` CLI to decode it."
+description: "Nostr platform adapter for Hermes, backed by the local Hermes Nostr Gateway daemon: NIP-17 and NIP-04 DMs, kind-1 mentions and feeds, Concord channels and Marmot groups arrive as one message stream, with reach and authority decided by the gateway's policy. Disclosure — Needs the separately installed hermes-nostr-gateway daemon (not covered by this pin), which holds the Nostr keys, talks to relays and decides which senders are trusted; on load the adapter writes the Hermes command list and that write's outcome to commands.json and commands.status.json in the catalogue directory (default ~/.local/state/hermes-nostr-gateway/, or NOSTR_GATEWAY_COMMANDS); it keeps a peer-memory file of chat ids that have written to it — a JSON object with a peers mapping of chat id to last-seen unix seconds and a version field — at $HERMES_HOME/state/nostr-adapter-peers.json by default (or NOSTR_PEERS_FILE / peers_file), mode 0600, pruned on load to the last 30 days and the newest 500 entries, so a scheduled send to a room survives a restart; npub destinations are decoded in-process (bech32, checksum verified), so it runs no commands and needs no binary; a reaction in the yes set (👍 ✅ ✔ ✔️ ☑️ + ＋) or the no set (👎 ❌ ✖ ✖️ ✗ - －) from a sender with instructions authority is delivered as an agent turn, while other reactions are acknowledged and dropped."
 maintainer: dadofsambonzuki
 tier: community
 category: platform
-version: "0.1.0"
+version: "0.2.1"
 docs_url: https://gitworkshop.dev/npub1cn670f663n3ks02jnnlsvd5y88zjnefy8343ykaxs7y3nzzketrsrjwt8a/relay.ngit.dev/hermes-nostr-gateway
 platforms: [linux, macos]
 known_issues:
   - "This is the adapter only. It needs the gateway daemon on the same host: install hermes-nostr-gateway, run `hng serve`, and point NOSTR_GATEWAY_SOCKET (or the plugin's socket_path setting) at its Unix socket."
   - "Unix socket plus SO_PEERCRED peer check: Linux and macOS only, not Windows."
-  - "npub-form destinations (NOSTR_HOME_CHANNEL, NOSTR_CONTROL_CHANNEL) are decoded with the `nak` CLI; without nak on PATH they must be given as hex."
 capabilities:
   provides_tools: []
   provides_hooks: []

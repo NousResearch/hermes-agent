@@ -194,3 +194,46 @@ def test_draining_owner_still_answers_status_and_cancel_of_admitted_cron_work(tm
         asyncio.run(probe())
     finally:
         db.close()
+
+
+@pytest.mark.parametrize('manual', [False, True])
+def test_a_pause_after_the_claim_refuses_the_scheduled_fire_but_not_a_manual_run(tmp_path, monkeypatch, manual):
+    from datetime import timedelta
+    from cron import executions, jobs
+    from cron.scheduler_provider import InProcessCronScheduler
+    from gateway import session_cron
+    from persistence.core.errors import AuthorityRefusal
+    from tests.fakes.cron_owner import cron_owner
+
+    home = tmp_path / 'home'
+    authority = cron_owner(home, monkeypatch)
+    try:
+        with jobs.use_cron_store(home):
+            job_id = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')['id']
+            jobs.update_job(job_id, {'next_run_at': (jobs._hermes_now() - timedelta(minutes=1)).isoformat()})
+            provider = InProcessCronScheduler()
+            claimed = provider.claim_fire(job_id, manual=manual)
+            assert claimed is not None
+            jobs.pause_job(job_id, 'paused elsewhere')
+            params = {'job_id': job_id, 'request_id': claimed['execution_id'], 'extra_prompt': None}
+            if manual:
+                assert asyncio.run(session_cron.operation(authority, 'submit', params))['admission_id']
+                return
+            with pytest.raises(AuthorityRefusal, match='job_paused'):
+                asyncio.run(session_cron.operation(authority, 'submit', params))
+
+            async def fire():
+                session_cron.bind_owner(authority)
+                try:
+                    await asyncio.wait_for(asyncio.to_thread(provider.fire_claimed, claimed), 20)
+                finally:
+                    session_cron.unbind_owner(authority)
+            asyncio.run(fire())
+            assert not authority.sessions, 'the paused routine was admitted'
+            row = executions.get_execution(claimed['execution_id'])
+            assert row is not None and row['status'] == 'failed' and 'job_paused' in row['error']
+            stored = jobs.get_job(job_id)
+            assert stored is not None and stored['fire_claim'] is None
+            assert (stored['state'], stored['paused_reason']) == ('paused', 'paused elsewhere')
+    finally:
+        authority.persistence.close()

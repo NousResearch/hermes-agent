@@ -34,16 +34,53 @@ interface CatalogChip {
   onClick?: () => void
 }
 
-/** Source and version, leading the card footer. Stars sit opposite them. `hideUpdate` drops the
- *  Update badge where the surface offers an Update button instead. */
-export function CatalogHeaderMeta({ entry, hideUpdate }: { entry: CatalogEntry; hideUpdate?: boolean }) {
+interface CatalogSourceBadgeProps {
+  source: string
+  label: string
+  /** Makes the badge a filter for its source. */
+  onSource?: (source: string) => void
+  selected?: boolean
+}
+
+export function CatalogSourceBadge({ source, label, onSource, selected }: CatalogSourceBadgeProps) {
+  const content = (
+    <>
+      {source === 'verified' && <CheckCircle2 aria-hidden className="size-3 shrink-0" />}
+      <span className="truncate">{label}</span>
+    </>
+  )
+
+  return (
+    <Badge asChild={Boolean(onSource)} className="max-w-full" size="xs" variant={SOURCE_TONE[source] ?? 'muted'}>
+      {onSource ? (
+        <button aria-pressed={selected} className="market-tier relative z-10 cursor-pointer" onClick={() => onSource(source)} type="button">
+          {content}
+        </button>
+      ) : (
+        content
+      )}
+    </Badge>
+  )
+}
+
+interface CatalogHeaderMetaProps extends Pick<CatalogSourceBadgeProps, 'onSource' | 'selected'> {
+  entry: CatalogEntry
+  /** Drops the Update badge where the surface offers an Update button instead. */
+  hideUpdate?: boolean
+  sourceLabel?: string
+}
+
+/** Source and version, leading the card footer. Stars sit opposite them. */
+export function CatalogHeaderMeta({ entry, hideUpdate, sourceLabel, onSource, selected }: CatalogHeaderMetaProps) {
   return (
     <span className="flex min-w-0 items-center justify-start gap-1">
       {entry.source && (
-        <Badge className="max-w-full" size="xs" variant={SOURCE_TONE[entry.source] ?? 'muted'}>
-          {entry.source === 'verified' && <CheckCircle2 aria-hidden className="size-3 shrink-0" />}
-          <span className="truncate">{entry.provider?.label ?? catalogLabel(entry.source)}</span>
-        </Badge>
+        <CatalogSourceBadge
+          label={sourceLabel ?? entry.provider?.label ?? catalogLabel(entry.source)}
+          onSource={onSource}
+          selected={selected}
+          source={entry.source}
+        />
       )}
       {entry.updateAvailable && !hideUpdate && <CatalogUpdateBadge />}
       {entry.version && (

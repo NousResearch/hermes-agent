@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bellwake • The night ferry</title>
+<style>
+  * {box-sizing:border-box}
+  :root {color-scheme:dark; --ink:#071e27; --light:#fff4d9; --gold:#ffcc76; --mint:#8fe4cc}
+  body {margin:0; min-height:100svh; display:grid; place-items:center; color:var(--light);
+    background:radial-gradient(ellipse at 30% 45%,#144651, var(--ink) 70%); font:17px/1.45 Georgia,serif}
+  main {width:min(1050px,95%); padding:22px 0}
+  header,.row {display:flex; align-items:center; justify-content:space-between; gap:10px}
+  header {border-bottom:1px solid #609093; padding:0 0 14px; margin-bottom:20px}
+  h1,h2,p {margin:0}
+  h1 {font:italic 44px/1 Georgia,serif; letter-spacing:-2px}
+  h2 {font:normal clamp(32px,4vw,54px)/1.08 Georgia,serif; margin:10px 0 16px; color:var(--gold)}
+  article {display:grid; grid-template-columns:minmax(0,1.3fr) minmax(315px,1fr); gap:4%; align-items:center}
+  .label,button,small {font:600 13px/1.4 system-ui,sans-serif; letter-spacing:.04em}
+  .label {text-transform:uppercase; letter-spacing:.14em; color:var(--mint)}
+  .chart {width:100%; max-height:72svh; display:block; margin:auto}
+  svg text {text-anchor:middle; fill:var(--light); font:bold 22px Georgia,serif}
+  .port circle {fill:var(--ink); stroke:#80b0ad; stroke-width:2}
+  .bell circle {stroke:var(--gold); stroke-width:3}
+  .bell text {fill:var(--gold)}
+  .rung circle {stroke:var(--mint)}
+  .here circle {fill:var(--light); stroke:var(--ink); stroke-width:3}
+  .here text {fill:var(--ink)}
+  .here {filter:drop-shadow(0 0 8px #ffd18b)}
+  #trail {stroke:var(--mint); stroke-width:3; stroke-linejoin:round; fill:none; opacity:.7}
+  #status {min-height:3.3em; font-size:18px; padding-top:12px; color:var(--mint)}
+  .log {margin-top:20px; padding:14px 0; border-block:1px solid #609093}
+  button {cursor:pointer; min-height:46px; color:inherit; background:transparent; border:1px solid #739f9f;
+    border-radius:7px; padding:8px 15px; touch-action:manipulation}
+  button:focus-visible {outline:3px solid var(--light);outline-offset:3px}
+  button:enabled:hover {filter:brightness(1.12);border-color:var(--light)}
+  button:disabled {opacity:.48;cursor:default}
+  .moves {margin:14px 0}
+  .moves button,#next {flex:1; font-size:16px; background:var(--gold); color:var(--ink); border:none; min-height:60px}
+  .moves button:first-child {background:var(--mint)}
+  small {display:block; font-weight:500}
+  footer {color:#b1d0cc; font-size:14px; margin-top:18px}
+  @media(max-width:740px) {
+    main {width:min(92%,480px); padding:12px 0}
+    header {margin-bottom:10px; padding-bottom:8px}
+    h1 {font-size:34px}
+    article {display:block}
+    .chart {max-height:39svh; min-height:230px}
+    h2 {font-size:30px; margin:3px 0 6px}
+    body,#status {font-size:16px}
+    .log {margin-top:10px; padding:8px 0}
+    #status {padding-top:6px}
+    .moves {margin:6px 0 10px}
+    button {padding:6px 10px}
+    footer {margin-top:10px}
+  }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Bellwake</h1><button id="sound" aria-pressed="false">Sound off</button></header>
+  <article>
+    <svg viewBox="0 0 500 500" class="chart" role="img" aria-labelledby="mapTitle mapDesc">
+      <title id="mapTitle">The night ferry</title><desc id="mapDesc"></desc>
+      <defs>
+        <g id="belfry" fill="#ffcc76"><path d="M-9 5Q-6 3-6-2A6 6 0 0 1 6-2Q6 3 9 5Z"/><circle cy="8" r="2"/></g>
+        <g id="needle"><path d="M250 143L265 235L250 250Z" fill="#ddbe84"/><path d="M250 143L235 235L250 250Z" fill="#518485"/></g>
+      </defs>
+      <g fill="none" stroke="#72a4a0">
+        <circle cx="250" cy="250" r="236" opacity=".38"/>
+        <circle cx="250" cy="250" r="227" stroke-width="8" stroke-dasharray="1 6.92"/>
+        <circle cx="250" cy="250" r="188" stroke-dasharray="4 5"/>
+        <circle cx="250" cy="250" r="150" opacity=".35"/>
+        <circle cx="250" cy="250" r="86"/><circle cx="250" cy="250" r="81"/>
+      </g>
+      <g opacity=".74">
+        <use href="#needle"/><use href="#needle" transform="rotate(90 250 250)"/>
+        <use href="#needle" transform="rotate(180 250 250)"/><use href="#needle" transform="rotate(270 250 250)"/>
+        <path d="M197 197L250 228L303 197L272 250L303 303L250 272L197 303L228 250Z" fill="#0c3440" stroke="#ddbe84"/>
+        <path d="M250 213V264H221Z M256 231V264H276Z M217 269H282L272 280H229Z" fill="#ffe0a7"/>
+      </g>
+      <polyline id="trail"/><g id="ports"></g>
+    </svg>
+    <section>
+      <p id="chart" class="label"></p><h2 id="name"></h2>
+      <p>Land on all three bells, then return to Harbor (0) in six moves or fewer. Jumped bells stay silent.</p>
+      <div class="row log"><span id="bells"></span><strong id="turns"></strong></div>
+      <p id="status" role="status"></p>
+      <div class="row moves">
+        <button id="back">← Drift 1<small id="left"></small></button>
+        <button id="ahead">Sail 2 →<small id="right"></small></button>
+      </div>
+      <div class="row">
+        <button id="undo">Undo</button><button id="reset">Restart</button>
+        <button id="next" hidden>Next chart</button>
+      </div>
+      <footer>Use ← / → or tap a move. Drift counterclockwise or sail clockwise. The tide waits for you.</footer>
+      <noscript>Open this file in a browser with JavaScript enabled to play.</noscript>
+    </section>
+  </article>
+</main>
+<script>
+'use strict';
+const charts = [
+  {name: 'Copper Shoals', bells: [2, 4, 6]},
+  {name: 'The Crooked Mile', bells: [2, 3, 4]},
+  {name: 'Last Light', bells: [1, 2, 5]}
+];
+const el = id => document.getElementById(id);
+const stopName = n => n === 0 ? 'Harbor' : 'Port ' + n;
+const point = n => [250 + 188 * Math.sin(n * 2*Math.PI/9), 250 - 188 * Math.cos(n * 2*Math.PI/9)];
+let chart = 0, route = [0], audio;
+function state() {
+  const here = route[route.length-1], left = 7 - route.length;
+  const pending = charts[chart].bells.filter(n => !route.includes(n));
+  const won = !pending.length && here === 0;
+  return {here, left, pending, won, ended: won || left === 0};
+}
+function draw() {
+  const {here, left, pending, won, ended} = state();
+  const {bells, name} = charts[chart];
+  el('name').textContent = name;
+  el('chart').textContent = `Night ferry  /  ${chart+1} of ${charts.length}`;
+  el('mapDesc').textContent = `Nine stops numbered clockwise from Harbor at 0. At ${stopName(here)}. Bells left: ${pending.join(', ') || 'none'}.`;
+  el('trail').setAttribute('points', route.map(n => point(n).join(',')).join(' '));
+  el('ports').innerHTML = Array.from({length:9}, (_, n) => {
+    const kind = pending.includes(n) ? 'bell' : bells.includes(n) ? 'rung' : '';
+    const badge = kind==='bell' ? '<use href="#belfry" y="-39"/>' : kind==='rung' ?
+      '<path d="M-8 -40l6 6 11 -12" fill="none" stroke="#8fe4cc" stroke-width="4"/>' : '';
+    return `<g transform="translate(${point(n)})" class="port ${kind} ${here===n?'here':''}">
+      <circle r="26"/><text y="8">${n}</text>${badge}</g>`;
+  }).join('');
+  el('bells').textContent = 'Bells: ' + bells.map(n => pending.includes(n) ? n : n+'✓').join('  ·  ');
+  el('turns').textContent = `${left} move${left===1?'':'s'} left`;
+  const task = pending.length ? `Bells left: ${pending.join(', ')}.` : 'All ringing! Head home.';
+  el('status').textContent = won ? 'Safe in Harbor. All three bells are ringing!' : ended ?
+    `Tide out at ${stopName(here)}. ${pending.length ? 'Missed: '+pending.join(', ') : 'You needed to dock'}. Try Undo.` :
+    `${stopName(here)} · ${task}`;
+  el('left').textContent = stopName((here+8)%9);
+  el('right').textContent = stopName((here+2)%9);
+  el('ahead').disabled = el('back').disabled = ended;
+  el('undo').disabled = route.length === 1;
+  el('next').hidden = !won;
+  el('next').textContent = chart === charts.length-1 ? 'Play again' : 'Next chart';
+}
+function chime(notes) {
+  if (!audio || el('sound').getAttribute('aria-pressed') !== 'true') return;
+  notes.forEach((hz, i) => {
+    const t = audio.currentTime + i * 0.11;
+    const tone = audio.createOscillator(), gain = audio.createGain();
+    tone.frequency.value = hz;
+    gain.gain.setValueAtTime(0,t);
+    gain.gain.linearRampToValueAtTime(0.08,t+0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001,t+0.34);
+    tone.connect(gain).connect(audio.destination);
+    tone.start(t); tone.stop(t+0.35);
+  });
+}
+function move(step) {
+  const {here, pending, ended} = state();
+  if (ended) return;
+  const dest = (here + step + 9) % 9;
+  route.push(dest);
+  draw();
+  const after = state();
+  if (after.ended) el(after.won ? 'next' : 'undo').focus({preventScroll:true});
+  chime(after.won ? [330,440,660] : after.ended ? [220,165] : pending.includes(dest) ? [440,660] : [247]);
+}
+el('sound').disabled = !window.AudioContext;
+el('sound').onclick = () => {
+  const enabled = el('sound').getAttribute('aria-pressed') !== 'true';
+  if (enabled) {
+    audio = new AudioContext();
+    audio.resume();
+  } else {
+    // Suspending instead would replay unfinished chimes on the next unmute.
+    audio.close();
+    audio = null;
+  }
+  el('sound').setAttribute('aria-pressed',String(enabled));
+  el('sound').textContent = enabled ? 'Sound on' : 'Sound off';
+  if (enabled) chime([440]);
+};
+el('ahead').onclick = () => move(2);
+el('back').onclick = () => move(-1);
+el('undo').onclick = () => { if (route.length>1) route.pop(); draw(); };
+el('reset').onclick = () => { route=[0]; draw(); };
+el('next').onclick = () => { chart=(chart+1)%charts.length; route=[0]; draw(); el('ahead').focus(); };
+document.addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.repeat) return;
+  if (event.key==='ArrowLeft' || event.key==='ArrowRight') {
+    event.preventDefault(); move(event.key==='ArrowLeft' ? -1 : 2);
+  }
+});
+draw();
+</script>
+</body>
+</html>

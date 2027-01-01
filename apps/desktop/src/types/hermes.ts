@@ -1211,6 +1211,8 @@ export interface ProfileInfo {
   /** Bot Mode title (profile.yaml ui_meta['hermes-bots'].title) — the name the
    *  Bots roster shows for this profile. Presentation-only. */
   bot_title?: string
+  distribution_name?: null | string
+  distribution_source?: null | string
   /** Short profile description from profile.yaml when present. */
   description?: string
   /** True when the profile stores a server-side avatar asset. */

@@ -7593,6 +7593,9 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
         failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
         failed_credential=failed_credential)
     if fb_client is None and is_auto:
+        from agent.auxiliary_fallback_recovery import main_model_after_fast
+        fb_client, fb_model, fb_label = main_model_after_fast(task, _chain_failed_model, route.main_runtime)
+    if fb_client is None and is_auto:
         fb_client, fb_model, fb_label = _try_main_fallback_chain(
             task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
             failed_base_url=route.base_info, failure_scope=_chain_failure_scope,

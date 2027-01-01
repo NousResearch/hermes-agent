@@ -376,13 +376,14 @@ Credentials come from your shell environment (`VOLCENGINE_APP_ID` / `VOLCENGINE_
 #### Example: Kesha Voice Kit (local TTS)
 
 [Kesha Voice Kit](https://github.com/drakulavich/kesha-voice-kit) is a local-first
-voice toolkit with command-line TTS in 9 languages via Kokoro, Vosk-TTS, and macOS
-system voices.
+voice toolkit with command-line TTS in six languages on Linux and Windows and nine on
+Apple Silicon ([language table](https://github.com/drakulavich/kesha-voice-kit/blob/main/docs/languages.md#text-to-speech)).
 Install it once, then point a Hermes command provider at `kesha say`:
 
 ```bash
-bun add -g @drakulavich/kesha-voice-kit
-kesha install --tts
+bun add -g kesha-cli
+kesha install --tts          # English only
+kesha install --tts en ru    # add another language, such as Russian
 ```
 
 ```yaml
@@ -670,7 +671,7 @@ to stdout by default, so a command provider can redirect that output to
 `{output_path}`:
 
 ```bash
-bun add -g @drakulavich/kesha-voice-kit
+bun add -g kesha-cli
 kesha install
 ```
 

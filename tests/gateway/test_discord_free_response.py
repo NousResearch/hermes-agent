@@ -1202,3 +1202,117 @@ async def test_backfill_reads_forwards_embeds_and_the_thread_starter(adapter, mo
     assert result.index("thread starter") < result.index("logs from staging")
     # A forum post's opening message is in the thread itself, so it is not repeated as the starter.
     assert "thread starter" not in await adapter._fetch_channel_context(thread, before=SimpleNamespace(id=500))
+
+
+class SendableFakeThread(FakeThread):
+    async def send(self, content=None, reference=None, **kwargs):
+        return SimpleNamespace(id=444, content=content, reference=reference, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_discord_send_to_existing_thread_marks_participation(adapter):
+    """Outbound thread sends should make later no-mention replies eligible."""
+    thread = SendableFakeThread(channel_id=456, name="cron-created-thread")
+    adapter._client.get_channel = lambda channel_id: thread if channel_id == 456 else None
+
+    result = await adapter.send("123", "scheduled update", metadata={"thread_id": "456"})
+
+    assert result.success is True
+    assert "456" in adapter._threads
+
+
+@pytest.mark.asyncio
+async def test_discord_forum_thread_send_marks_participation(adapter):
+    """Forum posts create threads; those threads should accept follow-ups."""
+    forum = FakeForumChannel(channel_id=222, name="stock")
+
+    async def create_thread(*, name, content):
+        return SimpleNamespace(id=333, message=SimpleNamespace(id=444))
+
+    forum.create_thread = create_thread
+
+    result = await adapter._send_to_forum(forum, "scheduled update")
+
+    assert result.success is True
+    assert result.raw_response["thread_id"] == "333"
+    assert "333" in adapter._threads
+
+
+@pytest.mark.asyncio
+async def test_discord_forum_file_thread_send_marks_participation(adapter):
+    """Forum file posts create threads; those threads should accept follow-ups."""
+    forum = FakeForumChannel(channel_id=222, name="stock")
+
+    async def create_thread(**kwargs):
+        starter = SimpleNamespace(id=445, attachments=[SimpleNamespace(filename="chart.png")])
+        return SimpleNamespace(id=334, message=starter)
+
+    forum.create_thread = create_thread
+
+    result = await adapter._forum_post_file(
+        forum,
+        thread_name="scheduled chart",
+        content="scheduled update",
+        file=SimpleNamespace(filename="chart.png"),
+    )
+
+    assert result.success is True
+    assert result.raw_response["thread_id"] == "334"
+    assert "334" in adapter._threads
+
+
+@pytest.mark.asyncio
+async def test_discord_delivered_thread_send_survives_persistence_failure(adapter, monkeypatch):
+    thread = SendableFakeThread(channel_id=789)
+    adapter._client.get_channel = lambda channel_id: thread
+    persist = AsyncMock(side_effect=OSError("read-only storage"))
+    monkeypatch.setattr(adapter._threads, "mark_async", persist)
+
+    result = await adapter.send("123", "scheduled update", metadata={"thread_id": "789"})
+
+    persist.assert_awaited_once_with("789")
+    assert result.success and result.message_id == "444"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["text", "prompt", "document"])
+async def test_direct_thread_delivery_enables_unmentioned_reply(adapter, monkeypatch, tmp_path, delivery):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    thread = SendableFakeThread(channel_id=812)
+    adapter._client.get_channel = lambda channel_id: thread if channel_id == thread.id else None
+    if delivery == "document":
+        report = tmp_path / "report.txt"
+        report.write_text("weekly report")
+        receipt = SimpleNamespace(id=444, attachments=[SimpleNamespace(filename=report.name)])
+        thread.send = AsyncMock(return_value=receipt)
+        result = await adapter.send_document(str(thread.id), str(report))
+    elif delivery == "prompt":
+        result = await adapter._send_prompt(str(thread.id), None, lambda channel: ({"content": "Continue?"}, None))
+    else:
+        result = await adapter.send(str(thread.id), "scheduled update")
+
+    assert result.success and result.message_id == "444"
+    reply = make_message(channel=thread, content="thanks")
+    monkeypatch.setenv("DISCORD_THREAD_REQUIRE_MENTION", "true")
+    await adapter._handle_message(reply)
+    adapter.handle_message.assert_not_awaited()
+
+    monkeypatch.delenv("DISCORD_THREAD_REQUIRE_MENTION")
+    follow_up = make_message(channel=thread, content="any news?")
+    follow_up.id = reply.id + 1
+    await adapter._handle_message(follow_up)
+    adapter.handle_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_missing_document_attachment_leaves_thread_unmarked(adapter, tmp_path):
+    thread = FakeThread(channel_id=813)
+    thread.send = AsyncMock(return_value=SimpleNamespace(id=445, attachments=[]))
+    adapter._client.get_channel = lambda channel_id: thread
+    report = tmp_path / "report.txt"
+    report.write_text("weekly report")
+
+    result = await adapter.send_document(str(thread.id), str(report))
+
+    assert not result.success and result.message_id == "445"
+    assert str(thread.id) not in adapter._threads

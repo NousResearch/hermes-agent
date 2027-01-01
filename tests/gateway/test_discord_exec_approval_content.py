@@ -206,9 +206,31 @@ async def test_clarify_embed_is_header_only_card():
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
     sent = _capture_channel(adapter)
 
-    await adapter.send_clarify(
+    result = await adapter.send_clarify(
         chat_id="555", question="Which environment should I deploy to?", choices=["staging", "prod"],
-        clarify_id="cl1", session_key="discord:555")
+        clarify_id="cl1", session_key="discord:555", metadata={"thread_id": "777"})
+
+    assert result.success
+    assert "777" in adapter._threads
 
     assert "Which environment should I deploy to?" in sent["content"]
     assert "Which environment should I deploy to?" not in _embed_text(sent["embed"])
+
+
+@pytest.mark.asyncio
+async def test_failed_prompt_send_does_not_mark_thread():
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
+    channel = SimpleNamespace(send=AsyncMock(side_effect=RuntimeError("boom")))
+    adapter._client = SimpleNamespace(get_channel=lambda _chat_id: channel, fetch_channel=AsyncMock())
+
+    result = await adapter.send_slash_confirm(
+        chat_id="555",
+        title="Reset session?",
+        message="This will clear the current conversation history.",
+        session_key="discord:555",
+        confirm_id="c-fail",
+        metadata={"thread_id": "778"},
+    )
+
+    assert result.success is False
+    assert "778" not in adapter._threads

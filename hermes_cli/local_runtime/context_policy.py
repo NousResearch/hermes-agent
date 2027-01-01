@@ -72,13 +72,12 @@ class WindowDecision:
 
 def initial_window(profile: ModelProfile, budget: HardwareBudget, *, flash_attention: bool = True,
                    overhead_bytes: int = 0) -> WindowDecision | PhysicsRefusal:
-    """The launch decision: right-sized to the model's native window, never below the floor.
+    """The launch decision: largest cheap rung, never below the floor.
 
-    Right-sized rung: weights + ctx + overhead fit usable VRAM plus available host RAM — the
-    model's stated max governs, and weights may spill to host RAM. Zero-spill is preferred only
-    when it reaches the same rung. Floor everywhere, capped at native. ``overhead_bytes`` is
-    runtime cost beyond weights+KV; zero keeps this pure physics for decision-table tests,
-    production callers pass it.
+    Zero-spill rung: weights + ctx + overhead fit usable VRAM entirely. Bounded-early-cost rung
+    (weights already exceed VRAM): largest rung whose ctx stays <= ~15% of usable VRAM. Floor
+    everywhere, capped at native. ``overhead_bytes`` is runtime cost beyond weights+KV; zero keeps
+    this pure physics for decision-table tests, production callers pass it.
     """
     refusal = physics_check(profile, budget, FLOOR, flash_attention=flash_attention,
                             overhead_bytes=overhead_bytes)
@@ -96,21 +95,14 @@ def initial_window(profile: ModelProfile, budget: HardwareBudget, *, flash_atten
                                overhead_bytes=overhead_bytes)
 
     best_zero_spill: int | None = None
-    best_fitting: int | None = None
     for rung in rungs:
-        if need(rung) > budget.usable_vram_bytes + budget.ram_available_bytes:
+        if need(rung) > budget.usable_vram_bytes:
             break
-        best_fitting = rung
-        if need(rung) <= budget.usable_vram_bytes:
-            best_zero_spill = rung
+        best_zero_spill = rung
 
-    if best_fitting is not None and best_fitting >= min(FLOOR, native):
-        window = best_fitting
-        if best_zero_spill is not None and best_zero_spill >= window:
-            reason = f"largest zero-spill rung ({window // 1024}K)"
-        else:
-            reason = (f"right-sized to the model's native window ({window // 1024}K); "
-                      "weights spill to host RAM (the model's stated max governs)")
+    if best_zero_spill is not None and best_zero_spill >= min(FLOOR, native):
+        window = best_zero_spill
+        reason = f"largest zero-spill rung ({window // 1024}K)"
     else:
         # Weights spill from turn one (steep-curve model on a small card) — hold the floor, bound
         # the early ctx cost.
@@ -308,58 +300,14 @@ def growth_decision(profile: ModelProfile, budget: HardwareBudget, *,
                           reason=f"rung {current_window // 1024}K -> {next_rung // 1024}K")
 
 
-def recurrent_spill_blocks(profile: ModelProfile, spill_bytes: int | None = None) -> list[int]:
-    """Recurrent (n_head_kv==0) block indices whose FFN weights cover ``spill_bytes``.
-
-    Takes the fewest blocks, lowest index first (llama.cpp's -ngl also keeps the front blocks on
-    the host). Every recurrent block when ``spill_bytes`` is None, when any recurrent block's FFN
-    size is unknown, or when all of them together still fall short (fit spills the rest).
-    """
-    recurrent = [i for i, (kind, _) in enumerate(profile.layers) if kind == LayerKind.RECURRENT]
-    if spill_bytes is None or any(i not in profile.ffn_block_bytes for i in recurrent):
-        return recurrent
-    chosen: list[int] = []
-    covered = 0
-    for i in recurrent:
-        if covered >= spill_bytes:
-            break
-        chosen.append(i)
-        covered += profile.ffn_block_bytes[i]
-    return chosen
-
-
-def spill_overrides(profile: ModelProfile, spill_bytes: int | None = None,
-                    *, gpu_count: int = 0) -> list[str]:
-    """-ot placement for spilled configs: expert/FFN weights to host so attention + KV stay
-    GPU-resident. MoE gets the expert pattern; hybrids push the FFNs of just enough recurrent
-    blocks to cover ``spill_bytes`` (their n_head_kv==0 layers carry no KV worth protecting, and
-    full-attention FFNs stay on the GPU).
-
-    On a multi-GPU host a small spill (under 10% of the weights) is not worth evicting every
-    expert: llama.cpp splits layers across cards on its own, so no override is added. That
-    exception is topology-scoped: on a single card the deliberate expert-only placement still
-    applies for any positive spill, since host-resident experts can't be time-sliced across
-    cards the way they can on a multi-GPU box. Large spills always pin the experts to the host.
-    """
-    if profile.moe:
-        if spill_bytes is None or spill_bytes <= 0:
-            return ["-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
-        if gpu_count > 1 and spill_bytes < profile.weights_bytes * 0.10:
-            return []
-        return ["-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
-    blocks = recurrent_spill_blocks(profile, spill_bytes)
-    if blocks:
-        return ["-ot", r"blk\.({})\.ffn_.*\.weight=CPU".format("|".join(map(str, blocks)))]
-    return []  # dense: fit's back-to-front layer cut is the only axis
-
-
 def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attention: bool = True,
                 mtp_capable: bool = False, mtp_draft_depth: int = 3, uma: bool = False,
                 prefill: bool = False, gpu_count: int = 0) -> list[str]:
     """Per-model launch flags from a window decision. Explicit -c puts fit into
-    spill-weights-and-hold-ctx; q8 KV cache wherever flash attention exists; -ot placement on
-    spilled configs — DISCRETE cards only. Without ``prefill`` the engine keeps its own batch
-    sizes."""
+    spill-weights-and-hold-ctx; q8 KV cache wherever flash attention exists. Placement is
+    left to the engine's fit (num_gpu 999 style: offload as much as the GPU holds, back to
+    front, with the engine's own headroom) — Hermes never pins expert/FFN weights to CPU.
+    Without ``prefill`` the engine keeps its own batch sizes."""
     args = ["-c", str(decision.window)]
     if mtp_capable:
         args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(mtp_draft_depth),
@@ -370,8 +318,6 @@ def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attent
         # q8_0 blocks are 32 elements and cannot serve head dims that 32 does not divide.
         kv_type = "q8_0" if profile.kv_q8_ok else "f16"
         args += ["-ctk", kv_type, "-ctv", kv_type, "-fa", "on"]
-    if decision.spilled and not uma:
-        args += spill_overrides(profile, decision.spill_bytes, gpu_count=gpu_count)
     return args
 
 

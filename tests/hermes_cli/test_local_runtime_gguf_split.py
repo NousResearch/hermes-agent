@@ -14,12 +14,10 @@ pressure).
 
 from __future__ import annotations
 
-import re
 import struct
 
 import pytest
 
-from hermes_cli.local_runtime.context_policy import spill_overrides
 from hermes_cli.local_runtime.estimator import profile_from_gguf
 from hermes_cli.local_runtime.gguf import read_gguf_header
 
@@ -120,10 +118,9 @@ def test_embedding_table_outside_part_one_is_still_priced(tmp_path):
     assert header.embd_table_bytes <= header.tensor_bytes
 
 
-def test_ffn_blocks_spread_across_shards_still_place_spill(tmp_path):
-    """Truncating the per-block FFN map also disabled spill placement: ``recurrent_spill_blocks``
-    spills every recurrent block as soon as one is missing from the map, so a split whose FFNs sit
-    in later parts lost the ability to spill just enough."""
+def test_ffn_blocks_spread_across_shards_still_parse(tmp_path):
+    """FFNs sitting in later shard parts must still be sized per block (the map is not
+    truncated at the first part)."""
     hybrid = dict(ARCH, **{"llama.full_attention_interval": 4})
     tensors = [("token_embd.weight", 64)]
     for i in range(12):
@@ -138,12 +135,6 @@ def test_ffn_blocks_spread_across_shards_still_place_spill(tmp_path):
     profile = profile_from_gguf(read_gguf_header(parts[0]))
     per_block = (16 + 256 + 240) * 4   # f32; attn_norm is not an FFN tensor
     assert profile.ffn_block_bytes == {i: per_block for i in range(12)}
-
-    # Enough spill for two recurrent blocks' FFNs, so the placement is a choice, not "everything".
-    args = spill_overrides(profile, 2 * per_block)
-    pattern = args[1].removesuffix("=CPU")
-    moved = [i for i in range(12) if re.search(pattern, f"blk.{i}.ffn_up.weight")]
-    assert moved == [0, 1]
 
 
 def test_unreadable_shard_does_not_price_the_split_away(tmp_path):

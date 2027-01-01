@@ -350,9 +350,17 @@ def load_background_review_settings() -> tuple[bool, dict[str, Any]]:
 
     # A finite gateway turn (`chat -q` / `-z`) is one-shot like the in-process run, whose exit
     # takes the daemon review thread with it; the long-lived gateway would otherwise fork a
-    # ~30K-token review after the viewer has already gone.
-    if safe_worker_enabled() or finite_turn_required() is True:
+    # ~30K-token review after the viewer has already gone. An install that opted into
+    # ``oneshot_learning`` (its one-shot runs are turns of a longer-lived identity) wants exactly
+    # that review, and the gateway outliving the viewer is what lets it finish.
+    if safe_worker_enabled():
         return False, {}
+    if finite_turn_required() is True:
+        task = _background_review_task_config()
+        if not oneshot_learning_enabled(task):
+            return False, {}
+        from utils import is_truthy_value
+        return is_truthy_value(task.get("enabled"), default=True), task
     try:
         from hermes_cli.config import load_config_readonly
         from utils import is_truthy_value
@@ -365,6 +373,75 @@ def load_background_review_settings() -> tuple[bool, dict[str, Any]]:
             exc_info=True,
         )
         return True, {}
+
+
+def oneshot_learning_enabled(task_cfg: Optional[dict[str, Any]] = None) -> bool:
+    """``auxiliary.background_review.oneshot_learning`` (default off).
+
+    For installs whose one-shot runs are turns of a longer-lived identity (an orchestrator that
+    resumes the same session once per wake, a kanban worker): keep ``skill_manage`` in the tool
+    surface so the skill nudge can fire and the review fork can patch skills, and review memory
+    after a substantive turn (see :func:`oneshot_memory_review_due`)."""
+    from utils import is_truthy_value
+
+    return is_truthy_value(_background_review_task_config(task_cfg).get("oneshot_learning"), default=False)
+
+
+def turn_tool_call_count(messages: Any) -> int:
+    """Tool calls the CURRENT turn made: tool results after the last user message.
+
+    Counts calls, not loop iterations, so a model that batches eleven calls into one
+    response is as "substantive" as one that makes them one at a time."""
+    count = 0
+    for message in reversed(list(messages or [])):
+        role = message.get("role") if isinstance(message, dict) else None
+        if role == "user":
+            break
+        if role == "tool":
+            count += 1
+    return count
+
+
+def oneshot_memory_review_due(agent: Any, turn_tool_calls: int,
+                              task_cfg: Optional[dict[str, Any]] = None) -> bool:
+    """True when a one-shot turn should get a memory review although the turn-count nudge did not fire.
+
+    Needs ``oneshot_learning`` on, automatic reviews enabled, a single-query session, and a
+    substantive turn: at least ``oneshot_min_tool_calls`` tool calls (default: the skill nudge
+    interval, 10), so a trivial probe never pays for a fork."""
+    from agent.oneshot_footprint import is_single_query_session
+
+    if not is_single_query_session():
+        return False
+    enabled, cfg = (True, task_cfg) if task_cfg is not None else load_background_review_settings()
+    if not enabled or not oneshot_learning_enabled(cfg):
+        return False
+    default_min = getattr(agent, "_skill_nudge_interval", 10) or 10
+    try:
+        min_calls = int((cfg or {}).get("oneshot_min_tool_calls", default_min))
+    except (TypeError, ValueError):
+        min_calls = default_min
+    return int(turn_tool_calls or 0) >= max(1, min_calls)
+
+
+def settle_memory_review(agent: Any, messages: Any, due: bool) -> bool:
+    """*due*, or True when a one-shot turn earned the memory review its turn-count nudge cannot reach.
+
+    That nudge counts user turns (default: every 10, hydrated on ``--resume``), and a one-shot run has
+    exactly one, so it would take ten runs of the same session to fire. ``skip_background_review``
+    (cron) still wins."""
+    if (due or getattr(agent, "skip_background_review", False)
+            or "memory" not in getattr(agent, "valid_tool_names", set())
+            or not getattr(agent, "_memory_store", None)):
+        return due
+    return oneshot_memory_review_due(agent, turn_tool_call_count(messages))
+
+
+def automatic_review_focus(task_cfg: Optional[dict[str, Any]] = None) -> str:
+    """``auxiliary.background_review.focus``: standing instructions appended to AUTOMATIC reviews
+    (``/refine <text>`` supplies its own focus and wins). Empty when unset."""
+    focus = _background_review_task_config(task_cfg).get("focus")
+    return focus.strip() if isinstance(focus, str) else ""
 
 
 def _resolve_review_runtime(agent: Any, task_cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -1564,7 +1641,11 @@ def _prompt_after_asking(
 
 def _publish_review_summary(agent: Any, actions: list[str]) -> None:
     summary = " · ".join(dict.fromkeys(actions))
-    agent._safe_print(t("display.review.summary_cli", summary=summary))
+    # ``-Q`` promises stdout carries only the final response, so its summary goes to the log.
+    if getattr(agent, "suppress_status_output", False):
+        logger.info("Background review: %s", summary)
+    else:
+        agent._safe_print(t("display.review.summary_cli", summary=summary))
     if agent.background_review_callback:
         with suppress(Exception):
             agent.background_review_callback(t("display.review.summary_callback", summary=summary))
@@ -1688,7 +1769,8 @@ def spawn_background_review_thread(
 ):
     """Return ``(target, prompt)``; the caller builds the ``threading.Thread`` so test patches of
     ``run_agent.threading.Thread`` keep working. ``focus`` (``/refine [instructions]``) is appended
-    to the chosen prompt; automatic reviews pass ``None``. ``task_cfg`` is the pre-loaded
+    to the chosen prompt; automatic reviews pass ``None`` and get ``auxiliary.background_review.focus``
+    when configured. ``task_cfg`` is the pre-loaded
     ``auxiliary.background_review`` block; when omitted it is read once here. ``explicit``
     (/refine) propagates to the fork's write origin so user-requested reviews keep the full
     memory operation set. ``media`` (/refine evidence, ``(path, mime)`` pairs) rides the fork's
@@ -1706,6 +1788,14 @@ def spawn_background_review_thread(
         prompt = (
             f"{prompt}\n\nThe user explicitly requested this review with the following "
             f"focus — prioritize it over the general instructions above:\n{focus}"
+        )
+    elif not explicit and (standing := automatic_review_focus(task_cfg)):
+        # auxiliary.background_review.focus: the operator's standing focus for automatic reviews.
+        # Appended after the harness prompt (the last user message), so the replayed prefix and
+        # its prompt cache are untouched.
+        prompt = (
+            f"{prompt}\n\nThe operator configured this standing focus for automatic reviews — "
+            f"apply it in addition to the instructions above:\n{standing}"
         )
 
     def _target() -> None:  # resolves _run_review_in_thread at call time (tests patch it)

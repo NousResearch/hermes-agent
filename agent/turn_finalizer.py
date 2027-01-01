@@ -945,6 +945,9 @@ def finalize_turn(
     _should_review_memory, _should_review_skills = with_owed_background_review(
         agent, _should_review_memory, _should_review_skills)
 
+    from agent.background_review import settle_memory_review
+    _should_review_memory = settle_memory_review(agent, messages, _should_review_memory)
+
     _mirror_turn_to_memory(
         agent, original_user_message=original_user_message, final_response=final_response,
         interrupted=interrupted, messages=messages, review_memory=_should_review_memory,

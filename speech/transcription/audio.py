@@ -203,6 +203,7 @@ _CLOUD_TRIM_MIN_RESULT_SECONDS = 0.3  # all-silence guard floor: never upload ~e
 # Below this the trim can't pay for itself (several providers bill a 10s minimum)
 # and the encode would sit on the synchronous voice-note path.
 _CLOUD_TRIM_MIN_INPUT_SECONDS = 12.0
+_DIGITAL_SILENCE_PEAK_DB = -91.0  # how volumedetect writes "every sample is zero"; the quietest sound is -90.3
 
 
 def _probe_audio_duration(file_path: str) -> Optional[float]:
@@ -242,6 +243,22 @@ def _recording_loudness(ffmpeg: str, file_path: str) -> float:
     # sound stays under does not move with it, and room noise in the pauses hardly lowers it.
     levels = sorted(level for value in re.findall(r"\sM:\s*(-?[\d.]+)", measured.stderr) if (level := float(value)) > -70)
     return min([float(found[-1]), *levels[len(levels) * 3 // 4:][:1]])
+
+
+def _is_digital_silence(file_path: str) -> bool:
+    """True when every sample of the clip is zero: a muted or dead microphone. This is not a guess about speech,
+    so a quiet or noisy clip is never "silent". False also when it cannot be measured."""
+    ffmpeg = _find_ffmpeg_binary()
+    if not ffmpeg:
+        return False
+    try:
+        measured = _run_quiet([ffmpeg, "-hide_banner", "-nostats", "-i", file_path, "-vn", "-af",
+                               "aformat=sample_fmts=s16,volumedetect", "-f", "null", "-"], timeout=30)
+        peak = re.search(r"max_volume: (-?[\d.]+) dB", measured.stderr)
+        return peak is not None and float(peak[1]) <= _DIGITAL_SILENCE_PEAK_DB
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        logger.debug("Silence check skipped for %s: %s", Path(file_path).name, exc)
+        return False
 
 
 def _trim_silence_for_cloud_stt(file_path: str, stt_config: dict[str, Any]) -> Optional[str]:

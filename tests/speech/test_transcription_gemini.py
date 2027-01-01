@@ -58,7 +58,7 @@ def test_saved_config_yaml_reaches_the_gemini_request(monkeypatch, tmp_path):
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(16000)
-        wav.writeframes(b"\x00\x00" * 16000)
+        wav.writeframes(b"\x01\x00" * 16000)
     response = MagicMock(status_code=200)
     response.json.return_value = {"status": "completed", "steps": [
         {"type": "model_output", "content": [{"type": "text", "text": "Hallo Welt."}]}]}

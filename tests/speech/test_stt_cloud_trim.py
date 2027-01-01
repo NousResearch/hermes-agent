@@ -21,6 +21,7 @@ Contract under test:
 
 import shutil
 import struct
+import subprocess
 import sys
 import types
 import wave
@@ -140,6 +141,33 @@ class TestProviderGating:
 
         assert result["success"] is True
         assert seen["path"] == wav
+
+    @pytest.mark.skipif(not _HAS_FFMPEG, reason="ffmpeg/ffprobe not installed")
+    @pytest.mark.parametrize(("kind", "seconds", "uploaded"), [
+        ("silence", 3, False), ("silence", 14, False),
+        (1, 1, True),  # the quietest possible sound is still a recording of something
+    ])
+    def test_only_a_completely_silent_clip_is_not_uploaded(self, kind, seconds, uploaded, tmp_path):
+        """Whisper answers digital silence with "you", which then reached the agent as the user's words."""
+        wav = _write_wav(tmp_path / "a.wav", [(kind, seconds)])
+        with patch("speech.transcription.transcriber._load_stt_config",
+                   return_value={"provider": "openai", "enabled": True}), \
+             patch("speech.transcription.transcriber._get_provider", return_value="openai"), \
+             patch("speech.transcription.transcriber._transcribe_openai",
+                   return_value={"success": True, "transcript": "you", "provider": "openai"}) as upload:
+            from speech.transcription.transcriber import _transcribe_prepared_audio
+            result = _transcribe_prepared_audio(wav)
+
+        assert upload.called is uploaded
+        assert (result["success"], result["transcript"]) == (True, "you" if uploaded else "")
+
+    @pytest.mark.parametrize("failure", [OSError("no ffmpeg"), subprocess.TimeoutExpired("ffmpeg", 30)])
+    def test_a_clip_that_cannot_be_measured_is_not_silent(self, failure, tmp_path):
+        from speech.transcription.audio import _is_digital_silence
+        wav = _write_wav(tmp_path / "a.wav", [("silence", 1)])
+        with patch("speech.transcription.audio._find_ffmpeg_binary", return_value="/bin/ffmpeg"), \
+             patch("speech.transcription.audio._run_quiet", side_effect=failure):
+            assert _is_digital_silence(wav) is False
 
     def test_command_provider_never_trims(self, tmp_path):
         wav = _write_wav(tmp_path / "a.wav", [("tone", 1)])

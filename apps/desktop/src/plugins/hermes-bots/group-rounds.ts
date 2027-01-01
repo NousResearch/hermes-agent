@@ -5,7 +5,7 @@
  */
 import { host } from '@hermes/plugin-sdk'
 
-import { botFriendlyNames, botHandle, botMentionTag, mentionNameForms } from './data'
+import { botFriendlyNames, botHandle, botMentionTag, mentionNameFormGroups, mentionNameForms } from './data'
 import { groupFailureReason, recordGroupActivity } from './group-activity'
 import {
   $groupChats,
@@ -73,9 +73,12 @@ export function parseGroupChatMentions(text: unknown, members: GroupMember[]) {
 
     // Renamed members answer to their friendly names too (profile
     // display_name and Bot Mode title), in slugged and collapsed forms —
-    // the same tags the roster autocomplete inserts.
+    // the same tags the roster autocomplete inserts. Only unfolded forms
+    // claim here: with members titled "Jose" and "José", `jose` is Jose's
+    // own form; José's folded `jose` arrives via the gap-fill loop below
+    // and can never overwrite it, whatever the member order.
     for (const friendly of botFriendlyNames(member)) {
-      for (const form of mentionNameForms(friendly)) {
+      for (const form of mentionNameFormGroups(friendly).unfolded) {
         forms.add(form)
       }
     }

@@ -99,6 +99,22 @@ describe('renamed bots stay taggable', () => {
     expect(mentionNameForms('Hermès')).toEqual([])
   })
 
+  it('keeps accent-twin bots reachable by their own names', () => {
+    const jose = row({ name: 'alpha', title: 'Jose' })
+    const joseAccent = row({ name: 'beta', title: 'José' })
+    const gozcu = row({ name: 'gamma', title: 'Gözcü' })
+    const roster = [jose, joseAccent, gozcu]
+
+    // Folding must not merge Jose/José into one ambiguous form: `jose` is
+    // Jose's own unfolded form, José keeps `jos`, Gözcü gains `gozcu`.
+    expect(resolveRosterMentions('@jose ping', roster)).toEqual([jose])
+    expect(resolveRosterMentions('@jos ping', roster)).toEqual([joseAccent])
+    expect(resolveRosterMentions('@gozcu ping', roster)).toEqual([gozcu])
+    expect(resolveRosterMentions('@g-zc ping', roster)).toEqual([gozcu])
+    // Member order must not change who owns the unfolded form.
+    expect(resolveRosterMentions('@jose ping', [joseAccent, jose])).toEqual([jose])
+  })
+
   it('inserts the renamed slug, falling back to the profile handle', () => {
     $botMeta.set({ writer: { title: 'Research Buddy' } })
 

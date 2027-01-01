@@ -73,11 +73,17 @@ def _resolve_local_name(target: str, roster: list[str], root: Path | None = None
     exact = next((name for name in roster if name.lower() == want), None)
     if exact is not None or root is None:
         return exact
-    from bots.roster_probe import alias_forms, local_alias_map
+    from bots.roster_probe import alias_form_groups, local_alias_map
 
     aliases = local_alias_map(root)
-    hits = set().union(*(aliases.get(form, set()) for form in alias_forms(want) | {want}))
-    return next(iter(hits)) if len(hits) == 1 else None
+    # Unfolded forms first: "José" must reach the José bot via its own ``jos``
+    # form, not collide with a "Jose" bot through the folded ``jose``.
+    unfolded, folded = alias_form_groups(want)
+    for forms in (unfolded | {want}, folded):
+        hits = set().union(*(aliases.get(form, set()) for form in forms))
+        if hits:
+            return next(iter(hits)) if len(hits) == 1 else None
+    return None
 
 
 def _local_claims(target: str, roster: list[str], root: Path) -> set[str]:
@@ -87,11 +93,18 @@ def _local_claims(target: str, roster: list[str], root: Path) -> set[str]:
     exact = _resolve_local_name(target, roster)  # no root: folder ids only, so aliases are read once
     if exact is not None:
         return {exact}
-    from bots.roster_probe import alias_forms, local_alias_map
+    from bots.roster_probe import alias_form_groups, local_alias_map
 
     want = target.strip().lower()
     aliases = local_alias_map(root)
-    return set().union(*(aliases.get(form, set()) for form in alias_forms(want) | {want}))
+    # Same unfolded-first priority as ``_resolve_local_name``: a target typed
+    # with its accents claims only its own bot, not an accent-twin's.
+    unfolded, folded = alias_form_groups(want)
+    for forms in (unfolded | {want}, folded):
+        hits = set().union(*(aliases.get(form, set()) for form in forms))
+        if hits:
+            return hits
+    return set()
 
 
 def _err(message: str, *, roster: list[str] | None = None, peers: list[str] | None = None) -> str:

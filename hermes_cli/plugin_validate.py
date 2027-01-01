@@ -30,7 +30,8 @@ from hermes_cli.plugin_validate_private_imports import check_private_imports
 from hermes_cli.plugin_validate_locales import check_language_packs
 from hermes_cli.plugin_identity import _same_dir, bundled_plugins_dir, tree_key
 from hermes_cli.plugins_manifest import (
-    _CONFIG_SCHEMA_TYPES, MANIFEST_FILES, companion_providers, legacy_config_key, package_manifest_version,
+    _CONFIG_SCHEMA_TYPES, MANIFEST_FILES, companion_providers, legacy_config_key, owner_secret_opt_out,
+    package_manifest_version,
 )
 from hermes_cli._startup_fast import project_root_str
 from utils.files import read_regular_text
@@ -179,6 +180,18 @@ def _category_prefix(plugin_dir: Path) -> str:
     if any((category / name).exists() for name in MANIFEST_FILES):
         return ""  # a plugin, not a category
     return category.name if any(_same_dir(category.parent, root) for root in roots) else ""
+
+
+def _check_owner_secret_opt_out(report: ValidationReport, manifest: dict) -> None:
+    raw = manifest.get("owner_secret_opt_out")
+    if raw is None:
+        return
+    try:
+        owner_secret_opt_out(raw, manifest.get("config_schema"))
+    except ValueError as exc:
+        report.add("owner secret opt-out", False, str(exc))
+    else:
+        report.add("owner secret opt-out", True, f"setting {raw!r}")
 
 
 def _check_legacy_config_key(report: ValidationReport, manifest: dict, plugin_dir: Path) -> None:
@@ -792,6 +805,7 @@ def validate_plugin_dir(
         report.add("model providers", False, str(exc))
     _check_requires_hermes(report, manifest)
     _check_config_spec(report, manifest)
+    _check_owner_secret_opt_out(report, manifest)
     _check_legacy_config_key(report, manifest, plugin_dir)
     _check_requires_env(report, manifest)
     _check_oauth(report, manifest, plugin_dir)

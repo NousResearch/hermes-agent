@@ -24,6 +24,7 @@ from agent.credential_pool.entries import (
     AUTH_TYPE_OAUTH,
     CREDENTIAL_PERSIST_FAILED_REASON,
     DEAD_MANUAL_PRUNE_TTL_SECONDS,
+    EXPLICIT_SIGN_OUT,
     NO_AVAILABLE_ENTRIES_LOG_THROTTLE_SECONDS,
     STATUS_DEAD,
     STATUS_EXHAUSTED,
@@ -31,7 +32,8 @@ from agent.credential_pool.entries import (
     PooledCredential,
     _codex_entry_tracks_singleton,
     _exhausted_until,
-    _is_manual_source,
+    _prunable_manual_login,
+    _signed_out_on_request,
 )
 from agent.credential_pool.providers import get_pool_strategy
 from agent.credential_pool_admin import CredentialPoolAdminMixin
@@ -48,8 +50,10 @@ from agent.credential_pool_model_cooldowns import (
 from agent.credential_pool_refresh_failure import REFRESH_UNAVAILABLE_REASON, mark_refresh_failed
 from agent.credential_pool_plugin import (
     apply_plugin_refresh_result,
+    call_refresh_hook,
     plugin_row_is_expiring,
     recover_failed_plugin_refresh,
+    stored_sign_out,
 )
 from agent.credential_pool_selection import (
     CredentialPoolSelectionMixin,
@@ -389,7 +393,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def has_credentials(self) -> bool:
         with self._lock:
-            return bool(self._usable_rows())
+            return bool(self._candidates())
 
     def has_available(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
         """True if at least one entry is not currently in exhaustion cooldown (with ``endpoint_url``: one serving it).
@@ -410,7 +414,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         mutate the pool — a worker receipt's route check.
         """
         with self._lock:
-            available = eligible_pool_entries(self._usable_rows(), model=model)
+            available = eligible_pool_entries(self._candidates(), model=model)
             return any(not claude_code_row_off(self.provider, entry)
                        for entry in _serving(available, endpoint_url))
 
@@ -419,7 +423,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         of the entries serving it, if one does). The lift ``select()`` performs, without leasing an entry. ``has_available``
         and ``next_available_at`` never run the early-reopen probe."""
         with self._lock:
-            endpoint_url = _endpoint_scope(self._usable_rows(), endpoint_url)
+            endpoint_url = _endpoint_scope(self._candidates(), endpoint_url)
             available, pending = self._available_entries(clear_expired=True, model=model)
         if (renew := _serving(pending, endpoint_url)) and not _serving(available, endpoint_url):  # a cooling row whose expired token the probe needs rotated first
             self._refresh_pending_entries(renew)
@@ -456,11 +460,11 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                         read_only: bool) -> tuple[Optional[float], bool]:
         with self._lock:
             if not read_only:
-                endpoint_url = _endpoint_scope(self._usable_rows(), endpoint_url)
+                endpoint_url = _endpoint_scope(self._candidates(), endpoint_url)
                 available, _pending = self._available_entries(model=model, new_selection=True)
                 if _serving(available, endpoint_url):
                     return None, False
-            rows = self._usable_rows()
+            rows = self._candidates()
             # Mirror _available_entries: a sole credential's transient throttle cools down in seconds, and the fallback
             # restore gate must not wait an hour for a 60s cooldown.
             sole = sole_credential(rows)
@@ -501,7 +505,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return list(self._usable_rows())
 
     def _is_sole_credential(self) -> bool:
-        return sole_credential(self._usable_rows())
+        return sole_credential(self._candidates())
 
     def _find(self, predicate: Callable[[PooledCredential], bool]) -> Optional[PooledCredential]:
         return next((e for e in self._usable_rows() if predicate(e)), None)
@@ -618,13 +622,16 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         persist: bool = True,
         failure_reason: Optional[str] = None, bench: bool = False,
     ) -> PooledCredential:
+        entry = self._unless_reinstated(entry)
         normalized_error = _normalize_error_context(error_context, (entry.access_token, entry.refresh_token, entry.agent_key))
         # Permanent OAuth failures become STATUS_DEAD, not STATUS_EXHAUSTED: otherwise a revoked credential re-enters
         # rotation every hour and fails immediately until the user removes it (#32849); a row whose refresh grant just
         # went DEAD stays DEAD on the 401 that follows. A ``bench`` (refresh-cap) verdict skips the terminal check:
         # its reason (Codex ``token_invalidated``) names the access token, not the grant.
-        terminal = entry.last_status == STATUS_DEAD or (
-            not bench and self._is_terminal_auth_failure(status_code, normalized_error))
+        rejected = not bench and self._is_terminal_auth_failure(status_code, normalized_error)
+        terminal = entry.last_status == STATUS_DEAD or rejected
+        if _signed_out_on_request(entry) and not rejected:
+            failure_reason = EXPLICIT_SIGN_OUT  # a request already under way hit a limit: the grant did not fail
         _kind, reset_at, updated_extra = bench_fields(entry.extra, status_code, normalized_error, failure_reason)
         return self._adopt(
             entry,
@@ -973,6 +980,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 if synced is not entry and not force and not self._entry_needs_refresh(synced):
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
+            entry = self._unless_reinstated(entry)
             synced = self._sync_entry_from_pool_store(entry)
             # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its
             # lock (inner, per ``_auth_store_lock``'s order) and re-read it; a POST a CLI rotation fails is retried once.
@@ -983,7 +991,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     synced = recheck(synced)
                 elif claude_code:
                     synced = self._sync_anthropic_entry_from_credentials_file(synced)
-                if synced is None:
+                if synced is None or _signed_out_on_request(synced):
                     return None
                 if failed_key and synced is entry:  # no newer row was read (unchanged, unreadable, or borrowed)
                     adopt = self._replaces_failed_key(entry, failed_key)
@@ -1176,11 +1184,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 entry = self._sync_entry_from_auth_store(entry)
                 updated = self._post_tokens_refresh(entry)
             elif (plugin_refresh := plugin_refresh_hook(self.provider)) is not None:
-                rotated = plugin_refresh(entry)
+                rotated = call_refresh_hook(plugin_refresh, entry)
                 if not rotated:
                     # ``None``/empty = the plugin could not rotate: bench like a failed refresh POST, never
                     # report the stale row as refreshed (the loop would replay the dead bearer).
                     raise RuntimeError("provider refresh_credential returned no rotated fields")
+                if (signed_out := stored_sign_out(self, entry)) is not None:  # keep the new pair, not the login
+                    self._commit_rotation(entry, apply_plugin_refresh_result(signed_out, rotated), clear_status=False)
+                    return None
                 updated = apply_plugin_refresh_result(entry, rotated)
             elif self.provider == "nous":
                 # The bearer the request SENT, not this row's (maybe older) copy: adopting it replays the 401.
@@ -1459,7 +1470,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return entry
         reset = self._reset_cleared_after(entry)
         if reset is not None:
-            return self._adopt(entry, persist=False, **_MARK_OK, **reset)
+            extra = {k: v for k, v in entry.extra.items() if k != "failure_reason"}  # as the reset itself does
+            return self._adopt(entry, persist=False, extra=extra, **_MARK_OK, **reset)
         if entry.source != _RESYNC_SOURCE.get(self.provider):
             return entry
         if self.provider == "anthropic":
@@ -1467,6 +1479,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         if self.provider == "nous":
             return self._sync_nous_entry_from_auth_store(entry)
         return self._sync_entry_from_auth_store(entry)
+
+    def _unless_reinstated(self, entry: PooledCredential) -> PooledCredential:
+        """*entry*, without a sign-out its owner took back after this pool saw it."""
+        return self._resync_stale_entry(entry) if _signed_out_on_request(entry) else entry
 
     def _maybe_hydrate_claude_code_row(self, new_selection: bool) -> None:
         if not (new_selection and self.provider == "anthropic" and self._store_seen is not None):
@@ -1499,7 +1515,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         pending_refresh: list[PooledCredential] = []
         sole_credential = self._is_sole_credential()
         self._maybe_hydrate_claude_code_row(new_selection)
-        for entry in self._usable_rows():
+        for entry in self._candidates():
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.
@@ -1517,7 +1533,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 # re-create them anyway). DEAD never re-enters via TTL — only a
                 # write-side re-auth sync clears it. Agent-CLI logins stay: an emptied pool reads as
                 # "none configured" and the CLI would quietly run on its default login.
-                if _is_manual_source(entry.source) and not auth_mod.pool_is_per_profile(self.provider):
+                if _prunable_manual_login(entry):
                     dead_at = entry.last_status_at or 0
                     if dead_at and now - dead_at > DEAD_MANUAL_PRUNE_TTL_SECONDS:
                         logger.warning(
@@ -1718,6 +1734,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         with self._lock:
             if credential_id:
                 if credential_id in self._lent_ids and self._lending_ended():
+                    return None, []
+                if (row := self._find(lambda e: e.id == credential_id)) and row not in self._candidates():
                     return None, []
                 self._active_leases[credential_id] = self._active_leases.get(credential_id, 0) + 1
                 self._current_id = credential_id

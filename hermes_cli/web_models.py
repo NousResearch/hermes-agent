@@ -292,6 +292,8 @@ class DebugShareRequest(BaseModel):
 
 class TTSSpeakRequest(BaseModel):
     text: str
+    # A browser that cannot decode Ogg (Safari on iOS before 18.4 and macOS before 15.4) says so and gets MP3.
+    plays_ogg: bool = True
 
 class VoiceLiveSessionRequest(BaseModel):
     """POST /api/audio/voice-live/session: open a session on one live voice engine.

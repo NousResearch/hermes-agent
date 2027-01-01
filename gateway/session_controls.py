@@ -25,6 +25,7 @@ from hermes_constants import profile_name_for_home
 from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 from storage_errors import is_disk_full_error
+from tui_gateway.server_requests import answers_requests
 
 logger = logging.getLogger(__name__)
 
@@ -69,13 +70,51 @@ def _profile_label(profile_id) -> str:
     return profile_name_for_home(text) or 'default'
 
 
+# The refused turn controls whose ``execution_generation`` a Desktop/Webapp build older than its
+# ``session.mutate``-only adoption takes as its own next fence (``canonical-protocol.failure``).
+_CONTROL_REFUSALS = frozenset({'session.interrupt', 'session.steer', 'session.redirect',
+                               'approval.respond', 'clarify.respond', 'prompt.cancel'})
+_DESKTOP_CLIENT_KINDS = frozenset({'desktop', 'webapp'})
+
+
+def _withholds_control_generation(transport) -> bool:
+    """Whether *transport* is a Desktop/Webapp peer that has not declared
+    ``control_refusal_generation``. The self-declared ``client`` label and the local-Desktop ticket
+    only pick the refusal shape; neither grants anything."""
+    if getattr(transport, 'control_refusal_generation', False):
+        return False
+    if getattr(transport, 'desktop_local', False):
+        return True
+    kind = (getattr(transport, 'client_identity', None) or {}).get('kind')
+    if kind is not None:
+        return kind in _DESKTOP_CLIENT_KINDS
+    # A Desktop that opens with ``client.hello {server_requests: true}`` announces its client label in
+    # a second call: until then, a peer that answers server→client requests can be that build. A CLI,
+    # TUI or API client that never advertised them (or already named its kind) keeps the fence.
+    return answers_requests(transport)
+
+
+def _wire_refusal_data(exc: AuthorityRefusal, method: str, transport) -> dict:
+    """The ``error.data`` for one refusal. An older Desktop/Webapp peer moves its cached generation
+    on a refused turn control naming one, ahead of the turn's own ``message.start``; it gets the fence
+    only once it declares ``control_refusal_generation``. Every other client (CLI, TUI, API) never
+    adopts it, so it keeps the generation."""
+    data = _refusal_data(exc)
+    if method in _CONTROL_REFUSALS and _withholds_control_generation(transport):
+        data.pop('execution_generation', None)
+    return data
+
+
 def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     """One line per refusal, at the level its audience deserves.
 
     A refusal that names the check that fired is a launch diagnostic (warning). A bare reason code is
     the client's own state: ``permission_denied`` on a submit, ``not_found``, ``session_busy`` are
     routine, and a retrying client must not be able to flood the gateway log, so those stay at debug
-    where they were silent before. ``admission_conflict field=request_id`` is a client's explicit retry of
+    where they were silent before. A ``stale_generation`` naming the turn's ``execution_generation`` or
+    ``execution_state`` is the same client state (a Stop or steer that lost the turn-claim race), so it
+    stays at debug; a route or deadline one is a launch diagnostic and warns.
+    ``admission_conflict field=request_id`` is a client's explicit retry of
     a send already admitted (the dedupe working), so it is info: expected, never in errors.log; so is
     ``admission_started field=admission_id``, an exact steer retry after its turn ended. Any other
     reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning.
@@ -88,7 +127,9 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
             f' field={exc.field}' if getattr(exc, 'field', None) else '',
             f' detail={exc.detail}' if getattr(exc, 'detail', None) else '')
     field = getattr(exc, 'field', None)
-    if exc.reason == 'session_busy' or not (field or getattr(exc, 'detail', None)):
+    if (exc.reason == 'session_busy'
+            or (exc.reason == 'stale_generation' and field in {'execution_generation', 'execution_state'})
+            or not (field or getattr(exc, 'detail', None))):
         logger.debug(line, *args)
     elif (field, exc.reason) in (('request_id', 'admission_conflict'), ('admission_id', 'admission_started')):
         logger.info(line, *args)
@@ -633,7 +674,7 @@ class AuthorityConnection:
             # A connector refusal keeps the legacy handlers' code and message (gateway/session_connections.py).
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': getattr(exc, 'wire_code', 4001), 'message': getattr(exc, 'wire_message', exc.reason),
-                'data': _refusal_data(exc)}}
+                'data': _wire_refusal_data(exc, method, self.transport)}}
         except (sqlite3.Error, *STORE_FAILURES) as exc:
             _log_storage_failure(getattr(self.actor, 'profile_id', None), method,
                                  params.get('session_id'), exc)

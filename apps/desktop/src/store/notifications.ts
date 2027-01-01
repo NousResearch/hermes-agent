@@ -381,6 +381,12 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
     action: () => RECOVERY_ACTIONS.restartHermes()
   },
   {
+    // Its own sentence says where to turn the microphone on, so it is shown as it is.
+    category: 'microphone_permission',
+    test: msg => msg === translateNow('notifications.voice.microphoneBlockedByWindows'),
+    summarize: msg => msg
+  },
+  {
     category: 'microphone_permission',
     test: msg => /microphone permission/i.test(msg),
     summarize: () => translateNow('notifications.errors.microphonePermission')

@@ -1,0 +1,33 @@
+name: market-watch
+title: Market Watch
+repo: https://github.com/tony-simons-aiowa/hermes-market-watch
+sha: bf6368912e310eb4ee14cabe35d1876299a529f4
+maintainer: tony-simons-aiowa
+tier: community
+category: desktop
+version: "0.5.1"
+requires_hermes: ">=1.1.2"
+platforms: [macos]
+readme: true
+image: https://raw.githubusercontent.com/tony-simons-aiowa/hermes-market-watch/bf6368912e310eb4ee14cabe35d1876299a529f4/docs/media/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-market-watch/bf6368912e310eb4ee14cabe35d1876299a529f4/docs/media/discover.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-market-watch/bf6368912e310eb4ee14cabe35d1876299a529f4/docs/media/comparison.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-market-watch/bf6368912e310eb4ee14cabe35d1876299a529f4/docs/media/history.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-market-watch/bf6368912e310eb4ee14cabe35d1876299a529f4/docs/media/alerts.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-market-watch/bf6368912e310eb4ee14cabe35d1876299a529f4/docs/media/share.png
+  - https://raw.githubusercontent.com/tony-simons-aiowa/hermes-market-watch/bf6368912e310eb4ee14cabe35d1876299a529f4/docs/media/proposal.png
+description: >-
+  Track Hermes plugin catalog changes and review precise alerts on Desktop. Checks two public Hermes feeds manually or on an optional schedule. Loading artwork contacts raw.githubusercontent.com and exposes your IP and requested path. Desktop stores catalog history and preferences locally. Confirming a share copies a snapshot to one local profile for one hour of access. Optional match flags may reveal interests. Answers can reach the configured model and chat history. Expiry stops reads; revoke clears the active copy, not prior answers. Follow proposals require separate Desktop confirmation.
+capabilities:
+  provides_tools:
+    - market_watch_changes
+    - market_watch_compare
+    - market_watch_digest
+    - market_watch_follow
+    - market_watch_history
+    - market_watch_search
+    - market_watch_stats
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

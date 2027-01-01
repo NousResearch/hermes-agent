@@ -1054,6 +1054,10 @@ def skill_manage(
             return result  # tool_error JSON for argument-shape problems (patch)
         if result.get("success"):
             folder = Path(result["skill_md"]).parent if action == "create" else _pre and _pre["path"]
+            # The folder this op acted on, relative to the profile's skills dir as skill_view's ``path`` is: usage
+            # analytics key an edit and a view of one skill alike. Omitted outside that dir.
+            if isinstance(folder, Path) and folder.is_relative_to(_skills_dir()):
+                result["relative_skill_dir"] = folder.relative_to(_skills_dir()).as_posix()
             publish = _record_success(
                 action, name, result, file_path=file_path, absorbed_into=absorbed_into,
                 task_id=task_id, session_id=session_id, ledger_before=_ledger_before, folder=folder)

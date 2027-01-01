@@ -6,8 +6,8 @@ import json
 import time
 from collections import Counter, defaultdict
 from datetime import datetime
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from pathlib import Path, PureWindowsPath
+from typing import Any, Dict, List, NamedTuple, Optional
 
 from agent.usage_pricing import CanonicalUsage, estimate_usage_cost, format_duration_compact, has_known_pricing
 from hermes_cli.timefmt import coerce_epoch
@@ -61,6 +61,132 @@ def _iter_functions(raw_calls: Any):
             yield call.get("function", {})
 
 
+class _SkillCall(NamedTuple):
+    """One ``skill_view``/``skill_manage`` call with a skill name, as its assistant row stored it."""
+
+    session_id: str
+    message_id: int
+    timestamp: Any
+    tool_name: str
+    call_id: Any
+    args: dict
+    op_index: Optional[int] = None  # the op of a skill_manage ``operations`` batch, None for a flat call
+
+
+def _named_ops(tool: str, args: dict):
+    """``(args, op_index)`` per skill the call names: each op of a skill_manage ``operations`` batch (its name, else the
+    call's, as the batch resolves it), else the flat call itself."""
+    ops = args.get("operations") if tool == "skill_manage" else None
+    entries = ([(args, None)] if ops is None
+               else [({**op, "name": op.get("name") or args.get("name")}, i) for i, op in enumerate(ops if isinstance(ops, list) else [])
+                     if isinstance(op, dict)])
+    return [(entry, i) for entry, i in entries if isinstance(name := entry.get("name"), str) and name.strip()]
+
+
+def _skill_calls(rows: list[dict]) -> list[_SkillCall]:
+    calls = []
+    for row in rows:
+        for call in _parse_json(row["tool_calls"], list) or []:
+            func = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(func, dict) or func.get("name") not in _SKILL_TOOLS:
+                continue
+            for args, op_index in _named_ops(func["name"], _parse_json(func.get("arguments"), dict) or {}):
+                calls.append(_SkillCall(row["session_id"], row["message_id"], row["timestamp"], func["name"], call.get("id"), args, op_index))
+    return calls
+
+
+def _pair_results(calls: list[_SkillCall], results: list[dict]) -> dict[int, Any]:
+    """Call index → the content of its result: the first result row of the same session and id after the tool call
+    and before that id's next tool call there, given to every op of that one tool call. Ids alone are not unique:
+    some providers number calls per turn."""
+    occurrences: dict[tuple, list[int]] = defaultdict(list)  # one tool call: (session, id, its row) → its ops
+    for index, call in enumerate(calls):
+        if isinstance(call.call_id, str) and call.call_id:
+            occurrences[(call.session_id, call.call_id, call.message_id)].append(index)
+    events: dict[tuple, list[tuple[int, int, Any]]] = defaultdict(list)
+    for (session_id, call_id, message_id), indexes in occurrences.items():
+        events[(session_id, call_id)].append((message_id, 0, indexes))
+    for index, row in enumerate(results):
+        if (key := (row["session_id"], row["tool_call_id"])) in events:
+            events[key].append((row["message_id"], 1, index))
+    paired: dict[int, Any] = {}
+    for sequence in events.values():
+        pending = None
+        for _, kind, value in sorted(sequence, key=lambda event: event[:2]):
+            if kind == 0:
+                pending = value
+            elif pending is not None:
+                paired.update(dict.fromkeys(pending, results[value]["content"]))
+                pending = None
+    return paired
+
+
+def _result_payload(content: Any) -> Optional[dict]:
+    """The JSON object a stored tool result starts with (a hint or notice may follow it on the row), else None."""
+    if isinstance(content, dict):
+        return content
+    if not isinstance(content, str):
+        return None
+    try:
+        payload, _ = json.JSONDecoder().raw_decode(content.lstrip())
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _relative_skill(path: Any) -> Optional[str]:
+    """A relative skill path as ``category/skill`` (separators of either OS, a trailing ``SKILL.md`` dropped); None
+    for anything else, an absolute path included."""
+    if not isinstance(path, str):
+        return None
+    pure = PureWindowsPath(path)  # reads ``/`` and ``\``: the producers write the host's native separator
+    if pure.anchor:
+        return None
+    parts = pure.parts[:-1] if pure.name == "SKILL.md" else pure.parts
+    return "/".join(parts) or None
+
+
+def _skill_identity(call: _SkillCall, result: Any) -> Optional[str]:
+    """The key a call counts under, or None when it is no load or edit. Without a readable result (older rows,
+    interrupted turns) the call counts under its argument. A failed call, a repeat view answered by the unchanged
+    stub and a supporting-file read do not count. A served SKILL.md counts under its resolved relative path, so
+    every spelling of one skill meets and same-named skills of two categories stay apart; a plugin skill, which has
+    no path, under its qualified name. A management action counts under the ``relative_skill_dir`` its result
+    reports, an older create under its relative ``path``; a result with neither keeps the argument."""
+    payload = _result_payload(result)
+    if payload is None:
+        return call.args["name"]
+    success = payload.get("success")
+    if success is False or (success is not True and "error" in payload):
+        return None
+    if success is not True:
+        return call.args["name"]
+    if call.op_index is not None:
+        return _batch_op_identity(call, payload)
+    if call.tool_name == "skill_manage":
+        return (_relative_skill(payload.get("relative_skill_dir"))
+                or (call.args.get("action") == "create" and _relative_skill(payload.get("path"))) or call.args["name"])
+    file = payload.get("file")
+    if payload.get("dedup") is True or (isinstance(file, str) and PureWindowsPath(file).name != "SKILL.md"):
+        return None
+    name = payload.get("name")
+    return _relative_skill(payload.get("path")) or (name if isinstance(name, str) and name.strip() else call.args["name"])
+
+
+def _batch_op_identity(call: _SkillCall, payload: dict) -> Optional[str]:
+    """One op of a successful ``operations`` result: None while staged for approval, or when its row is missing or
+    not a success; else its row's ``relative_skill_dir``, then the op's name. A sole delete answers in the flat shape."""
+    if payload.get("staged") is True:
+        return None
+    rows, index = payload.get("results"), call.op_index or 0
+    if not isinstance(rows, list):
+        return _relative_skill(payload.get("relative_skill_dir")) or call.args["name"]
+    row = rows[index] if index < len(rows) else None
+    if not isinstance(row, dict) or row.get("success") is not True:
+        return None
+    return _relative_skill(row.get("relative_skill_dir")) or call.args["name"]
+
+
 def _hour12(hr: int) -> str:
     return f"{hr % 12 or 12}{'AM' if hr < 12 else 'PM'}"
 
@@ -103,7 +229,8 @@ class InsightsEngine:
         message_stats = self._get_message_stats(cutoff, source)
         if not sessions:
             return {"days": days, "source_filter": source, "empty": True, "overview": {}, "models": [], "platforms": [], "tools": [],
-                    "skills": self._compute_skill_breakdown([]), "activity": {}, "top_sessions": []}
+                    # Skill calls are windowed by their own time: a session started before the window still reports them.
+                    "skills": self._compute_skill_breakdown(skill_usage), "activity": {}, "top_sessions": []}
         models = self._compute_model_breakdown(sessions, cutoff, source)
         return {
             "days": days, "source_filter": source, "empty": False, "generated_at": time.time(),
@@ -161,23 +288,21 @@ class InsightsEngine:
         return [{"tool_name": name, "count": count} for name, count in tool_counts.most_common()]
 
     def _get_skill_usage(self, cutoff: float, source: str | None = None) -> list[dict]:
-        """Extract per-skill usage from assistant tool calls."""
-        skill_counts: dict[str, dict[str, Any]] = {}
+        """Per-skill loads and edits made at or after ``cutoff``, windowed by each call's own row time rather than
+        its session's start, keyed by the identity the tool's result verified (``_skill_identity``)."""
         with self._analytics() as analytics:
-            rows = analytics.insight_skill_call_payloads(started_since=cutoff, source=source)
-        for row in rows:
-            timestamp = row["timestamp"]
-            for func in _iter_functions(row["tool_calls"]):
-                tool_name = func.get("name")
-                if tool_name not in _SKILL_TOOLS:
-                    continue
-                skill_name = (_parse_json(func.get("arguments"), dict) or {}).get("name")
-                if not isinstance(skill_name, str) or not skill_name.strip():
-                    continue
-                entry = skill_counts.setdefault(skill_name, {"skill": skill_name, "view_count": 0, "manage_count": 0, "last_used_at": None})
-                entry["view_count" if tool_name == "skill_view" else "manage_count"] += 1
-                if timestamp is not None and (entry["last_used_at"] is None or timestamp > entry["last_used_at"]):
-                    entry["last_used_at"] = timestamp
+            calls = _skill_calls(analytics.insight_skill_calls(called_since=cutoff, source=source))
+            results = analytics.insight_skill_call_results(called_since=cutoff, source=source) if calls else []
+        paired = _pair_results(calls, results)
+        skill_counts: dict[str, dict[str, Any]] = {}
+        for index, call in enumerate(calls):
+            skill = _skill_identity(call, paired.get(index))
+            if skill is None:
+                continue
+            entry = skill_counts.setdefault(skill, {"skill": skill, "view_count": 0, "manage_count": 0, "last_used_at": None})
+            entry["view_count" if call.tool_name == "skill_view" else "manage_count"] += 1
+            if call.timestamp is not None and (entry["last_used_at"] is None or call.timestamp > entry["last_used_at"]):
+                entry["last_used_at"] = call.timestamp
         return list(skill_counts.values())
 
     def _get_message_stats(self, cutoff: float, source: str | None = None) -> dict:
@@ -387,7 +512,8 @@ class InsightsEngine:
         """Format the insights report for terminal display (CLI)."""
         if report.get("empty"):
             src = f" (source: {report['source_filter']})" if report.get("source_filter") else ""
-            return f"  No sessions found in the last {report.get('days', 30)} days{src}."
+            skill_lines = self._terminal_skill_lines(report.get("skills", {}))
+            return "\n".join([f"  No sessions found in the last {report.get('days', 30)} days{src}.", *([""] + skill_lines if skill_lines else [])])
         o = report["overview"]
         period_label = f"Last {report['days']} days"
         if report.get("source_filter"):
@@ -428,16 +554,7 @@ class InsightsEngine:
             if len(report["tools"]) > 15:
                 lines.append(f"  ... and {len(report['tools']) - 15} more tools")
             lines.append("")
-        skills = report.get("skills", {})
-        top_skills = skills.get("top_skills", [])
-        if top_skills:
-            lines += self._section("🧠 Top Skills") + [f"  {'Skill':<28} {'Loads':>7} {'Edits':>7} {'Last used':>11}"]
-            for skill in top_skills[:10]:
-                last_used = _day(skill.get("last_used_at")) if skill.get("last_used_at") else "—"
-                lines.append(f"  {skill['skill'][:28]:<28} {skill['view_count']:>7,} {skill['manage_count']:>7,} {last_used:>11}")
-            summary = skills.get("summary", {})
-            lines += [f"  Distinct skills: {summary.get('distinct_skills_used', 0)}  Loads: {summary.get('total_skill_loads', 0):,}  "
-                      f"Edits: {summary.get('total_skill_edits', 0):,}", ""]
+        lines += self._terminal_skill_lines(report.get("skills", {}))
         act = report.get("activity", {})
         if act.get("by_day"):
             lines += self._section("📅 Activity Patterns")
@@ -457,10 +574,33 @@ class InsightsEngine:
             lines += [f"  {ts['label']:<20} {ts['value']:<18} ({ts['date']}, {ts['session_id']})" for ts in report["top_sessions"]] + [""]
         return "\n".join(lines)
 
+    def _terminal_skill_lines(self, skills: dict) -> list[str]:
+        top_skills = skills.get("top_skills", [])
+        if not top_skills:
+            return []
+        lines = self._section("🧠 Top Skills") + [f"  {'Skill':<28} {'Loads':>7} {'Edits':>7} {'Last used':>11}"]
+        for skill in top_skills[:10]:
+            last_used = _day(skill.get("last_used_at")) if skill.get("last_used_at") else "—"
+            lines.append(f"  {skill['skill'][:28]:<28} {skill['view_count']:>7,} {skill['manage_count']:>7,} {last_used:>11}")
+        summary = skills.get("summary", {})
+        return lines + [f"  Distinct skills: {summary.get('distinct_skills_used', 0)}  Loads: {summary.get('total_skill_loads', 0):,}  "
+                        f"Edits: {summary.get('total_skill_edits', 0):,}", ""]
+
+    @staticmethod
+    def _gateway_skill_lines(skills: dict) -> list[str]:
+        if not skills.get("top_skills"):
+            return []
+        lines = ["**🧠 Top Skills:**"]
+        for skill in skills["top_skills"][:5]:
+            suffix = f", last used {_day(skill['last_used_at'])}" if skill.get("last_used_at") else ""
+            lines.append(f"  {skill['skill']} — {skill['view_count']:,} loads, {skill['manage_count']:,} edits{suffix}")
+        return lines + [""]
+
     def format_gateway(self, report: dict) -> str:
         """Format the insights report for gateway/messaging (shorter)."""
         if report.get("empty"):
-            return f"No sessions found in the last {report.get('days', 30)} days."
+            skill_lines = self._gateway_skill_lines(report.get("skills", {}))
+            return "\n".join([f"No sessions found in the last {report.get('days', 30)} days.", *([""] + skill_lines if skill_lines else [])])
         o = report["overview"]
         lines = [
             f"📊 **Hermes Insights** — Last {report['days']} days\n",
@@ -476,13 +616,7 @@ class InsightsEngine:
             lines += ["**📱 Platforms:**"] + [f"  {p['platform']} — {p['sessions']} sessions, {p['messages']:,} msgs" for p in report["platforms"]] + [""]
         if report["tools"]:
             lines += ["**🔧 Top Tools:**"] + [f"  {t['tool']} — {t['count']:,} calls ({t['percentage']:.1f}%)" for t in report["tools"][:8]] + [""]
-        skills = report.get("skills", {})
-        if skills.get("top_skills"):
-            lines.append("**🧠 Top Skills:**")
-            for skill in skills["top_skills"][:5]:
-                suffix = f", last used {_day(skill['last_used_at'])}" if skill.get("last_used_at") else ""
-                lines.append(f"  {skill['skill']} — {skill['view_count']:,} loads, {skill['manage_count']:,} edits{suffix}")
-            lines.append("")
+        lines += self._gateway_skill_lines(report.get("skills", {}))
         act = report.get("activity", {})
         if act.get("busiest_day") and act.get("busiest_hour"):
             lines.append(f"**📅 Busiest:** {act['busiest_day']['day']}s ({act['busiest_day']['count']} sessions), {_hour12(act['busiest_hour']['hour'])} ({act['busiest_hour']['count']} sessions)")

@@ -465,7 +465,8 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                          "file_path": op.get("file_path"), "success": True}
                 # Advisory payloads (linter findings, org-sharing note) ride on the op result; the
                 # compact success row otherwise hides them and the model never sees a finding.
-                entry.update({k: parsed[k] for k in _ADVISORY_KEYS if parsed.get(k) is not None})
+                # relative_skill_dir: the folder the op acted on (see skill_manage), for usage analytics.
+                entry.update({k: parsed[k] for k in (*_ADVISORY_KEYS, "relative_skill_dir") if parsed.get(k) is not None})
                 # Report the file the batch leaves behind, not a break a later op already repaired.
                 target = (names[i], Path(op.get("file_path") or "SKILL.md"))
                 latest.get(target, {}).pop("syntax_error", None)

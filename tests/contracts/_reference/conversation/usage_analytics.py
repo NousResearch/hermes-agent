@@ -60,6 +60,15 @@ def _tokens_of(row: _Row) -> Any:
     return row["input_tokens"] + row["output_tokens"]
 
 
+def _is_skill_entry(tool_calls: Iterable[Any], call_id: str) -> bool:
+    """Whether a ``skill_view``/``skill_manage`` entry of ``tool_calls`` carries ``call_id`` as its own ``id``."""
+    return any(
+        isinstance(entry, dict) and entry.get("id") == call_id and isinstance(entry.get("function"), dict)
+        and entry["function"].get("name") in ("skill_view", "skill_manage")
+        for entry in tool_calls
+    )
+
+
 def _group(rows: Iterable[_Row], key: Callable[[_Row], Hashable]) -> dict[Hashable, list[_Row]]:
     groups: dict[Hashable, list[_Row]] = {}
     for row in rows:
@@ -99,13 +108,16 @@ class InMemoryUsageAnalytics:
     def _started_after(self, started_after: float) -> list[_Row]:
         return [row for row in self._sessions() if row["started_at"] > started_after]
 
-    def _started_since(self, started_since: float, source: Optional[str]) -> list[_Row]:
-        """The insights window: started at or after ``started_since``; with a source, that source or a ``local`` row created by it."""
+    def _of_source(self, source: Optional[str]) -> list[_Row]:
+        """With a source, the sessions of that source or ``local`` sessions created by it; else every session."""
         return [
             row for row in self._sessions()
-            if row["started_at"] >= started_since
-            and (not source or row["source"] == source or (row["source"] == "local" and row["created_source"] == source))
+            if not source or row["source"] == source or (row["source"] == "local" and row["created_source"] == source)
         ]
+
+    def _started_since(self, started_since: float, source: Optional[str]) -> list[_Row]:
+        """The insights window: started at or after ``started_since``, filtered by source."""
+        return [row for row in self._of_source(source) if row["started_at"] >= started_since]
 
     def _messages(self, sessions: list[_Row]) -> Iterator[tuple[str, _StoredRow]]:
         """Every stored transcript row of ``sessions``, any visibility."""
@@ -261,12 +273,34 @@ class InMemoryUsageAnalytics:
     def insight_tool_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, Any]]:
         return [{"session_id": session_id, "tool_calls": text} for session_id, _, text in self._tool_call_rows(started_since, source)]
 
-    def insight_skill_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, Any]]:
+    def _skill_call_rows(self, called_since: float, source: Optional[str]) -> list[tuple[str, _StoredRow, str]]:
+        """Assistant rows written at or after ``called_since`` whose stored ``tool_calls`` text names a skill tool, whatever their session's start."""
+        rows = []
+        for session_id, stored in self._messages(self._of_source(source)):
+            if stored.message.role == "assistant" and stored.message.tool_calls and stored.epoch >= called_since:
+                text = json.dumps(list(stored.message.tool_calls))
+                if "skill_view" in text or "skill_manage" in text:
+                    rows.append((session_id, stored, text))
+        return rows
+
+    def insight_skill_calls(self, *, called_since: float, source: Optional[str] = None) -> list[dict[str, Any]]:
         return [
-            {"tool_calls": text, "timestamp": stored.epoch}
-            for _, stored, text in self._tool_call_rows(started_since, source)
-            if "skill_view" in text or "skill_manage" in text
+            {"session_id": session_id, "message_id": stored.id, "tool_calls": text, "timestamp": stored.epoch}
+            for session_id, stored, text in self._skill_call_rows(called_since, source)
         ]
+
+    def insight_skill_call_results(self, *, called_since: float, source: Optional[str] = None) -> list[dict[str, Any]]:
+        calls = self._skill_call_rows(called_since, source)
+        rows = []
+        for session_id, stored in self._messages(self._of_source(source)):
+            message = stored.message
+            if (message.role != "tool" or message.tool_call_id is None or stored.epoch < called_since
+                    or message.tool_name not in (None, "skill_view", "skill_manage")):
+                continue
+            if any(call_session == session_id and call.id < stored.id and _is_skill_entry(call.message.tool_calls, message.tool_call_id)
+                   for call_session, call, _ in calls):
+                rows.append({"session_id": session_id, "message_id": stored.id, "tool_call_id": message.tool_call_id, "content": message.content})
+        return rows
 
     def insight_message_stats(self, *, started_since: float, source: Optional[str] = None) -> dict[str, Any]:
         roles = [stored.message.role for _, stored in self._messages(self._started_since(started_since, source))]

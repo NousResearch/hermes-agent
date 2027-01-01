@@ -11,7 +11,7 @@ Applying one delta:
 
 ``task`` on a delta names a per-turn route (``voice_chat``): its calls count in the session counters and land in their own attribution row, which never becomes the recent route and is summed by ``auxiliary_usage_by_task``.
 
-``UsageAnalytics`` is the read-only analytics surface over the same store: the dashboard's usage and model reads and the insights reads, one verb per read. Each returns fresh mutable dicts keyed by the names its docstring lists. Aggregates follow SQL: a sum over no rows or only unset cells is ``None`` (a sum documented as 0 when unset is 0 then), a count is 0, an average over no rows ``None``, and a distinct count counts sessions once. The dashboard reads take sessions started strictly after ``started_after``; the insights reads take sessions started at or after ``started_since`` and, with a non-empty ``source``, only sessions of that source plus ``local`` sessions whose creating surface is that source. Per-call usage rows are the attribution rows, with an unset provider, base URL or mode as ``''``. No analytics read drains the usage queue.
+``UsageAnalytics`` is the read-only analytics surface over the same store: the dashboard's usage and model reads and the insights reads, one verb per read. Each returns fresh mutable dicts keyed by the names its docstring lists. Aggregates follow SQL: a sum over no rows or only unset cells is ``None`` (a sum documented as 0 when unset is 0 then), a count is 0, an average over no rows ``None``, and a distinct count counts sessions once. The dashboard reads take sessions started strictly after ``started_after``; the insights reads take sessions started at or after ``started_since``, except the skill reads, which take rows written at or after ``called_since`` whenever their session started. With a non-empty ``source`` the insights reads take only sessions of that source plus ``local`` sessions whose creating surface is that source. Per-call usage rows are the attribution rows, with an unset provider, base URL or mode as ``''``. No analytics read drains the usage queue.
 """
 
 from __future__ import annotations
@@ -249,8 +249,12 @@ class UsageAnalytics(Protocol):
         """``session_id`` and ``tool_calls``, the stored JSON text of the calls, of every assistant row with tool calls (any visibility) in the window's sessions, unordered."""
         ...
 
-    def insight_skill_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
-        """``tool_calls`` and ``timestamp`` of the assistant rows ``insight_tool_call_payloads`` reads whose ``tool_calls`` text contains ``skill_view`` or ``skill_manage`` anywhere, unordered."""
+    def insight_skill_calls(self, *, called_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
+        """Assistant rows with tool calls (any visibility) written at or after ``called_since``, in sessions of any start, whose ``tool_calls`` text contains ``skill_view`` or ``skill_manage`` anywhere, unordered: ``session_id``, ``message_id`` (the row id, increasing in write order), ``tool_calls`` (the stored JSON text) and ``timestamp``."""
+        ...
+
+    def insight_skill_call_results(self, *, called_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
+        """The tool rows that may answer the calls ``insight_skill_calls`` reads, unordered: tool rows (any visibility) written at or after ``called_since`` with a ``tool_call_id`` and a ``tool_name`` that is unset, ``skill_view`` or ``skill_manage``, whose id equals the decoded ``id`` of a ``skill_view`` or ``skill_manage`` entry (its ``function.name``) in the calls of an earlier row of the same session that read returns, however the stored JSON escapes it. Each row: ``session_id``, ``message_id``, ``tool_call_id`` and ``content`` as a transcript read returns it. Results of other tools and of calls before the bound are never read; the bound variables do not grow with the window, and the caller pairs each call with its result."""
         ...
 
     def insight_message_stats(self, *, started_since: float, source: Optional[str] = None) -> dict[str, JsonValue]:

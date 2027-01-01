@@ -12,6 +12,7 @@ from sqlite_support import schema_not_built
 
 from .._backend import SQLiteStore, register_repository
 from ._errors import refusals
+from ._store.messages import _decode_content
 
 __all__ = ["SQLiteUsageAnalytics"]
 
@@ -54,11 +55,38 @@ class _InsightQueries:
         "SELECT m.session_id, m.tool_calls" + _ASSISTANT_CALLS,
         " AND m.role = 'assistant' AND m.tool_calls IS NOT NULL",
     )
+    # The skill reads bound each row by its own timestamp, so a session started before the window still reports
+    # the skill calls it made inside it. CROSS JOIN keeps sessions outer: each session's window is then a range on
+    # idx_messages_session(session_id, timestamp) instead of a scan of every transcript row.
+    _SKILL_CALL = (" AND {a}.role = 'assistant' AND {a}.tool_calls IS NOT NULL"
+                   " AND (instr({a}.tool_calls, 'skill_view') > 0 OR instr({a}.tool_calls, 'skill_manage') > 0)")
     _GET_SKILL_CALLS_ALL, _GET_SKILL_CALLS_WITH_SOURCE = _scoped(
-        "SELECT m.tool_calls, m.timestamp" + _ASSISTANT_CALLS,
-        " AND m.role = 'assistant' AND m.tool_calls IS NOT NULL"
-        " AND (instr(m.tool_calls, 'skill_view') > 0"
-        " OR instr(m.tool_calls, 'skill_manage') > 0)",
+        "SELECT m.session_id, m.id AS message_id, m.tool_calls, m.timestamp"
+        " FROM sessions s CROSS JOIN messages m"
+        " WHERE m.session_id = s.id AND m.timestamp >= ?",
+        _SKILL_CALL.format(a="m"),
+    )
+    # Only the results of skill calls, so another tool's body (a terminal call beside a skill_view in one row) stays
+    # unread. The ids of the window's skill entries are parsed once into a materialized table and compared decoded,
+    # so an id the stored JSON escapes (non-ASCII, a quote) still matches. Only sessions holding such an id are
+    # walked for results; CASE keeps malformed text away from json_each. Ids repeat across turns, so the caller still
+    # pairs each call with its own result.
+    _GET_SKILL_RESULTS_ALL, _GET_SKILL_RESULTS_WITH_SOURCE = _scoped(
+        "WITH skill_ids(session_id, call_row, call_id) AS MATERIALIZED ("
+        "SELECT m.session_id, m.id, json_extract(j.value, '$.id')"
+        " FROM sessions s CROSS JOIN messages m"
+        " CROSS JOIN json_each(CASE WHEN json_valid(m.tool_calls) THEN m.tool_calls ELSE '[]' END) j"
+        " WHERE m.session_id = s.id AND m.timestamp >= ?",
+        _SKILL_CALL.format(a="m")
+        + " AND j.type = 'object' AND json_type(j.value, '$.id') = 'text'"
+        " AND json_extract(j.value, '$.function.name') IN ('skill_view', 'skill_manage'))"
+        " SELECT t.session_id, t.id AS message_id, t.tool_call_id, t.content"
+        " FROM (SELECT DISTINCT session_id FROM skill_ids) k CROSS JOIN messages t"
+        " WHERE t.session_id = k.session_id AND t.timestamp >= ?"
+        " AND t.role = 'tool' AND t.tool_call_id IS NOT NULL"
+        " AND (t.tool_name IS NULL OR t.tool_name IN ('skill_view', 'skill_manage'))"
+        " AND EXISTS (SELECT 1 FROM skill_ids c"
+        " WHERE c.session_id = t.session_id AND c.call_id = t.tool_call_id AND c.call_row < t.id)",
     )
     _GET_TOOL_NAMES_ALL, _GET_TOOL_NAMES_WITH_SOURCE = _scoped(
         """SELECT m.session_id, m.tool_name, COUNT(*) as count
@@ -89,8 +117,8 @@ class _InsightQueries:
         " JOIN sessions s ON s.id = u.session_id"
         " WHERE s.started_at >= ?",
     )
-    _PINNED = ("_GET_TOOL_CALLS", "_GET_SKILL_CALLS")
-    _SOURCE_SCOPED = ("_GET_SESSIONS", "_GET_TOOL_CALLS", "_GET_SKILL_CALLS", "_GET_TOOL_NAMES",
+    _PINNED = ("_GET_TOOL_CALLS",)
+    _SOURCE_SCOPED = ("_GET_SESSIONS", "_GET_TOOL_CALLS", "_GET_SKILL_CALLS", "_GET_SKILL_RESULTS", "_GET_TOOL_NAMES",
                       "_GET_MESSAGE_STATS", "_GET_MODEL_USAGE")
 
     def __init__(self, conn: sqlite3.Connection) -> None:
@@ -115,12 +143,13 @@ class _InsightQueries:
                     sql = sql.replace(_LOCAL_SURFACE.format(a=alias), "")
                 setattr(self, base + "_WITH_SOURCE", sql)
 
-    def _query(self, conn: sqlite3.Connection, base: str, cutoff: float, source: Optional[str]) -> list:
-        """Rows of ``<base>_WITH_SOURCE`` or ``<base>_ALL`` (instance attributes, so the unpinned fallback applies)."""
+    def _query(self, conn: sqlite3.Connection, base: str, cutoff: float, source: Optional[str], trailing: tuple = ()) -> list:
+        """Rows of ``<base>_WITH_SOURCE`` or ``<base>_ALL`` (instance attributes, so the unpinned fallback applies);
+        ``trailing`` binds the placeholders after the source filter."""
         if not source:
-            return conn.execute(getattr(self, base + "_ALL"), (cutoff,)).fetchall()
+            return conn.execute(getattr(self, base + "_ALL"), (cutoff, *trailing)).fetchall()
         params = (cutoff, source, source) if self._local_surfaces else (cutoff, source)
-        return conn.execute(getattr(self, base + "_WITH_SOURCE"), params).fetchall()
+        return conn.execute(getattr(self, base + "_WITH_SOURCE"), (*params, *trailing)).fetchall()
 
 
 class SQLiteUsageAnalytics:
@@ -144,10 +173,10 @@ class SQLiteUsageAnalytics:
         connection's own budget on a read-only one."""
         return holder._read_busy_timeout_s if holder.read_only else 1.0
 
-    def _insight_rows(self, base: str, started_since: float, source: Optional[str]) -> list[dict[str, Any]]:
+    def _insight_rows(self, base: str, started_since: float, source: Optional[str], trailing: tuple = ()) -> list[dict[str, Any]]:
         holder = self._store.holder()
         with refusals(holder), holder._read_ctx_with_timeout(self._insight_wait(holder)) as conn:
-            return [dict(row) for row in self._insights(conn)._query(conn, base, started_since, source)]
+            return [dict(row) for row in self._insights(conn)._query(conn, base, started_since, source, trailing)]
 
     # ── dashboard reads ───────────────────────────────────────────────────────
 
@@ -309,8 +338,14 @@ class SQLiteUsageAnalytics:
     def insight_tool_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
         return self._insight_rows("_GET_TOOL_CALLS", started_since, source)
 
-    def insight_skill_call_payloads(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
-        return self._insight_rows("_GET_SKILL_CALLS", started_since, source)
+    def insight_skill_calls(self, *, called_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
+        return self._insight_rows("_GET_SKILL_CALLS", called_since, source)
+
+    def insight_skill_call_results(self, *, called_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
+        rows = self._insight_rows("_GET_SKILL_RESULTS", called_since, source, (called_since,))
+        for row in rows:
+            row["content"] = _decode_content(row["content"])
+        return rows
 
     def insight_message_stats(self, *, started_since: float, source: Optional[str] = None) -> dict[str, JsonValue]:
         return self._insight_rows("_GET_MESSAGE_STATS", started_since, source)[0]

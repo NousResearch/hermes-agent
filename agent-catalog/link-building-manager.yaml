@@ -1,0 +1,46 @@
+name: link-building-manager
+version: "1.0.0"
+description: "Judge link offers, find sites worth pitching and check won links. Paid data is optional."
+maintainer: fmd-labs
+tier: community
+repo: "https://github.com/fmd-labs/backlinkgpt-skills"
+subdir: agents/link-building-manager
+sha: "ae7e3ba5ab11387237339eb34fbc5ef1429b5216"
+plugins:
+  - name: backlinkgpt
+    ref: "928168021da997edfee641b9346c52c7041f1dfc"
+    required: false
+title: Link Building Manager
+category: marketing
+tags: [link-building, backlinks, seo, outreach]
+toolsets: [web, browser, memory, skills, clarify, cronjob]
+job: "I tell you which links are worth having, draft the pitch and check that the links you won are still there."
+not_my_job: "I don't send, buy or agree to anything without your yes, and I can't promise rankings."
+instructions: >-
+  Paste a link offer or tell me your website. Judging offers, drafting pitches and checking links
+  work without another account. The optional BacklinkGPT plugin, made by the same company as this
+  agent, adds SEO data, contacts, sending and tracking. It is a paid service: new accounts start
+  with $1 of credit, then pay per use, and each connected sender costs $15 every 30 days. Your AI
+  model is billed separately.
+starters:
+  - label: "Judge a link offer"
+    prompt: "A site offered me a paid link. Ask me for the page and what they promised, then tell me whether to take it."
+  - label: "Find sites to pitch"
+    prompt: "Find three pages that could realistically link to my website. Ask me for the address first."
+  - label: "Draft a pitch"
+    prompt: "Help me write a short email asking a site to add me to their list. Ask me for the page and my website."
+  - label: "Check my links"
+    prompt: "Check whether the links I won are still live. Ask me for the pages and where they should point."
+playbooks:
+  - name: judge-link-offer
+    title: "Judge a link offer"
+    description: "Read the page, compare it with the promise and decide: take it, negotiate or pass."
+  - name: check-won-links
+    title: "Check won links"
+    description: "See which links are live, changed or gone, and which pages couldn't be read."
+routines:
+  - id: weekly-link-check
+    description: "See which of your won links changed or disappeared this week."
+    name: Weekly link check
+    schedule: "0 9 * * 1"
+    deliver: inbox

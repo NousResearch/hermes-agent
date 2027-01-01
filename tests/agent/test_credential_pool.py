@@ -578,6 +578,50 @@ def test_dead_manual_agent_cli_login_is_exempt_from_pruning(tmp_path, monkeypatc
     assert [row.id for row in pool.entries()] == ["dead-cli"]
 
 
+def test_resumed_managed_worker_uses_current_profile_retention(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from gateway.session_managed_worker import _worker_config
+    from gateway.session_policy import build_policy
+
+    home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    policy = build_policy({"source": "cli", "cwd": str(tmp_path)}, {"model": {"default": "fixture-frozen"}})
+    _write_auth_store(tmp_path, {"version": 1, "credential_pool": {"openai-codex": [
+        {"id": "dead", "label": "dead", "auth_type": "oauth", "priority": 0,
+         "source": "manual:device_code", "access_token": "fixture-dead", "refresh_token": "fixture-dead-refresh",
+         "last_status": "dead", "last_status_at": time.time() - 25 * 3600},
+        {"id": "healthy", "label": "healthy", "auth_type": "oauth", "priority": 1,
+         "source": "manual:device_code", "access_token": "fixture-healthy", "refresh_token": "fixture-healthy-refresh"},
+    ]}})
+    (home / "config.yaml").write_text(
+        "model:\n  default: fixture-live\ncredential_pool:\n  prune_dead_manual_entries: false\n", encoding="utf-8",
+    )
+    config = _worker_config(SimpleNamespace(profile_id=str(home)), policy)
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import json, sys
+from agent.managed_worker import bind_worker_policy
+bind_worker_policy(json.loads(sys.argv[1]))
+from hermes_cli.config import load_config_readonly
+assert load_config_readonly()['model']['default'] == 'fixture-frozen'
+from agent.credential_pool import load_pool
+pool = load_pool('openai-codex')
+assert {row.id for row in pool.entries()} == {'dead', 'healthy'}
+assert pool.select().id == 'healthy'
+""", json.dumps({"policy": {"config_json": json.dumps(config)}, "ignore_user_config": False})],
+        cwd=Path(__file__).resolve().parents[2], env=os.environ.copy(),
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    persisted = json.loads((home / "auth.json").read_text())["credential_pool"]["openai-codex"]
+    assert {row["id"] for row in persisted} == {"dead", "healthy"}
+
+
 def test_load_pool_does_not_persist_env_seeded_secret_value(tmp_path, monkeypatch):
     """Runtime env keys may be used in memory but must not land in auth.json."""
     sentinel = "S3NTINEL_DO_NOT_PERSIST_OPENROUTER"

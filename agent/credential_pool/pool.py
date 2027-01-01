@@ -32,7 +32,7 @@ from agent.credential_pool.entries import (
     _exhausted_until,
     _is_manual_source,
 )
-from agent.credential_pool.providers import dead_manual_prune_settings, get_pool_strategy
+from agent.credential_pool.providers import get_pool_strategy, read_dead_manual_prune_policy
 from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_errors import (
     _normalize_error_context,
@@ -1519,7 +1519,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 # "none configured" and the CLI would quietly run on its default login.
                 if _is_manual_source(entry.source) and not auth_mod.pool_is_per_profile(self.provider):
                     if prune_settings is None:
-                        prune_settings = dead_manual_prune_settings()
+                        enabled, hours = read_dead_manual_prune_policy()
+                        prune_settings = enabled, hours * 3600.0
                     prune_enabled, prune_ttl = prune_settings
                     dead_at = entry.last_status_at or 0
                     if prune_enabled and dead_at and now - dead_at > prune_ttl:

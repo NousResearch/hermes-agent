@@ -341,6 +341,8 @@ credential_pool:
 
 Set `prune_dead_manual_entries: false` to retain these entries until you remove them. The retention period accepts numbers from 0 to 8760 hours; invalid values fall back to 24 hours. With `0`, an eligible entry is pruned on the next selection check after it is marked `DEAD`.
 
+For ordinary managed sessions, the gateway reads the current retention policy when it assigns the next turn to a worker. Changing it does not alter the session's model or routing settings.
+
 ### Several keys from the environment
 
 Want more than one key for a provider without storing any of them in `auth.json`? Number them. Next to `NVIDIA_API_KEY` set `NVIDIA_API_KEY_2`, `NVIDIA_API_KEY_3`, … in your shell, `.env`, or secret manager (Bitwarden Secrets, Vault, …) and each becomes its own pool entry on the next load — no command, no config. Discovery stops at the first missing number, so a stray `_5` with no `_4` is ignored. Combine with `credential_pool_strategies` to rotate them:

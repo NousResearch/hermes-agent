@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Optional
 
 from agent.credential_pool.entries import (
@@ -26,24 +27,30 @@ def _load_config_safe() -> Optional[dict]:
         return None
 
 
-def dead_manual_prune_settings() -> tuple[bool, float]:
-    """Resolve this profile's pruning policy, retaining historical defaults for bad values."""
-    from hermes_cli.config import load_config_readonly
+def read_dead_manual_prune_policy(config_path: Path | None = None) -> tuple[bool, float]:
+    """Read enabled/TTL-hours from effective config without producing backups.
 
-    # Retention can remove persisted rows. Use the owning profile's current
-    # policy, not an older session snapshot used for routing and seeding.
+    The owner reads the current profile when assigning a worker. Inside a
+    worker, use that assignment's retention settings, like other config.
+    """
+    from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
+
+    default_hours = DEAD_MANUAL_PRUNE_TTL_SECONDS / 3600
     try:
-        settings = load_config_readonly().get("credential_pool")
+        store = ConfigStore.for_path(config_path) if config_path is not None else ConfigStore.active()
+        settings = store.read(ConfigLayer.MERGED, on_error=OnReadError.RAISE, readonly=True, backup=False).get(
+            "credential_pool"
+        )
     except Exception:
-        return False, DEAD_MANUAL_PRUNE_TTL_SECONDS  # Don't prune if policy can't be read.
+        return False, default_hours  # Don't prune if policy can't be read.
     if not isinstance(settings, dict):
-        return True, DEAD_MANUAL_PRUNE_TTL_SECONDS
+        return True, default_hours
     enabled = settings.get("prune_dead_manual_entries") is not False
     hours = settings.get("dead_manual_prune_ttl_hours")
-    # Compare before multiplying or converting: YAML integers can exceed float range.
+    # Compare before converting: YAML integers can exceed float range.
     if type(hours) in (int, float) and 0 <= hours <= 24 * 365:
-        return enabled, hours * 3600.0
-    return enabled, DEAD_MANUAL_PRUNE_TTL_SECONDS
+        return enabled, float(hours)
+    return enabled, default_hours
 
 
 # --- Custom (OpenAI-compatible) endpoint pool keys ---

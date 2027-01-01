@@ -8,6 +8,7 @@ REST surface without spinning up the whole dashboard.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import importlib.util
 import json
 import os
@@ -157,6 +158,92 @@ def test_scheduled_tasks_have_their_own_column_not_todo(client):
     columns = {c["name"]: c["tasks"] for c in r.json()["columns"]}
     assert any(t["id"] == task["id"] for t in columns["scheduled"])
     assert not any(t["id"] == task["id"] for t in columns["todo"])
+
+def test_patch_schedule_with_deadline(client):
+    """The card drawer's Wake time control: ``status='scheduled'`` plus an ISO
+    ``scheduled_until`` arms the same dispatcher timer as
+    ``hermes kanban schedule <id> --until``."""
+    task = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "wait for vendor", "assignee": "ops"},
+    ).json()["task"]
+
+    r = client.patch(
+        f"/api/plugins/kanban/tasks/{task['id']}",
+        json={
+            "status": "scheduled",
+            # The Desktop's `datetime-local` picker is serialized with
+            # `new Date(value).toISOString()` — the Z-suffixed form with millis.
+            "scheduled_until": "2030-01-01T09:00:00.000Z",
+            "block_reason": "vendor reopens",
+        },
+    )
+    assert r.status_code == 200, r.text
+    parked = r.json()["task"]
+    assert parked["status"] == "scheduled"
+    assert parked["scheduled_until"] == int(
+        datetime.datetime(2030, 1, 1, 9, tzinfo=datetime.UTC).timestamp()
+    )
+
+    detail = client.get(f"/api/plugins/kanban/tasks/{task['id']}").json()
+    events = [e for e in detail["events"] if e["kind"] == "scheduled"]
+    assert events and events[-1]["payload"]["scheduled_until"] == parked["scheduled_until"]
+
+
+def test_patch_schedule_without_deadline_is_an_event_park(client):
+    """No ``scheduled_until`` keeps the historical event-park: no timer, the
+    card waits for an unblock."""
+    task = client.post(
+        "/api/plugins/kanban/tasks", json={"title": "wait on a human", "assignee": "ops"},
+    ).json()["task"]
+
+    r = client.patch(
+        f"/api/plugins/kanban/tasks/{task['id']}",
+        json={"status": "scheduled", "block_reason": "needs a decision"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["status"] == "scheduled"
+    assert r.json()["task"]["scheduled_until"] is None
+
+
+def test_patch_schedule_refuses_unparseable_deadline(client):
+    task = client.post(
+        "/api/plugins/kanban/tasks", json={"title": "wait", "assignee": "ops"},
+    ).json()["task"]
+
+    r = client.patch(
+        f"/api/plugins/kanban/tasks/{task['id']}",
+        json={"status": "scheduled", "scheduled_until": "next tuesday"},
+    )
+    assert r.status_code == 400
+    assert "unparseable until" in r.json()["detail"]
+    # Refused before any write: the card is still where it was, unparked.
+    assert client.get(f"/api/plugins/kanban/tasks/{task['id']}").json()["task"]["status"] == "ready"
+
+
+def test_patch_reschedule_moves_the_deadline(client):
+    """Changing the wake time of an already-scheduled card is a second PATCH."""
+    task = client.post(
+        "/api/plugins/kanban/tasks", json={"title": "wait", "assignee": "ops"},
+    ).json()["task"]
+    first = client.patch(
+        f"/api/plugins/kanban/tasks/{task['id']}",
+        json={"status": "scheduled", "scheduled_until": "2030-01-01T09:00:00+00:00"},
+    )
+    assert first.status_code == 200, first.text
+
+    second = client.patch(
+        f"/api/plugins/kanban/tasks/{task['id']}",
+        json={"status": "scheduled", "scheduled_until": "2030-06-01T09:00:00+00:00", "block_reason": "moved"},
+    )
+    assert second.status_code == 200, second.text
+    moved = second.json()["task"]
+    assert moved["status"] == "scheduled"
+    assert moved["scheduled_until"] == int(
+        datetime.datetime(2030, 6, 1, 9, tzinfo=datetime.UTC).timestamp()
+    )
+    assert moved["scheduled_until"] != first.json()["task"]["scheduled_until"]
+
 
 def test_tenant_filter(client):
     client.post("/api/plugins/kanban/tasks", json={"title": "A", "tenant": "t1"})

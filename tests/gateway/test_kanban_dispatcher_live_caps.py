@@ -12,6 +12,8 @@ import logging
 import os
 from unittest.mock import MagicMock
 
+import pytest
+
 from gateway import kanban_watchers as kw
 from gateway import kanban_watchers_dispatcher as kwd
 from gateway.run import GatewayRunner
@@ -53,6 +55,19 @@ def test_cap_edits_apply_without_a_restart_and_a_bad_read_keeps_them(tmp_path, m
 
     dispatcher.refresh_caps(boom)
     assert settings.max_in_progress == 1
+
+
+@pytest.mark.parametrize("typo", ["42", "[worker]", "true"])
+def test_boot_survives_a_non_string_default_assignee(tmp_path, monkeypatch, caplog, typo):
+    """A typo'd ``kanban.default_assignee`` (an int or list from a mis-indented
+    config) must not raise ``AttributeError`` out of boot-time resolution.
+    Keep the schema default (no fallback assignee) and log exactly one warning."""
+    _home(tmp_path, monkeypatch, f"kanban:\n  default_assignee: {typo}\n")
+    with caplog.at_level(logging.WARNING):
+        settings = kwd._resolve_dispatcher_settings(load_config().get("kanban", {}), kb)
+    assert settings.default_assignee is None
+    warned = [r for r in caplog.records if "default_assignee" in r.getMessage()]
+    assert len(warned) == 1, caplog.text
 
 
 def test_a_paused_board_stays_paused_through_a_half_saved_or_typod_config(tmp_path, monkeypatch):

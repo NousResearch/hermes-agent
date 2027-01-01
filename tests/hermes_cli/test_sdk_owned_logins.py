@@ -695,6 +695,94 @@ def test_no_package_uses_the_logins_of_a_name_two_packages_publish(
     assert [row["id"] for row in homes.call("logins")] == ["old"]
 
 
+def _add_twin(homes: Homes, code: str | None, *, live: bool, manifest: bool = True) -> Path:
+    """Put a second folder ``acme`` beside ``plugins/acme``, before Hermes loads that one or after (*live*)."""
+    if live:
+        assert homes.call("logins") == []
+    twin = homes.add_package("model-providers/acme", code or "")
+    if code is None:
+        (twin / "__init__.py").unlink()
+    if not manifest:
+        (twin / "plugin.yaml").unlink()
+    for path in (homes.root / "plugins" / "acme", twin):
+        for file in path.iterdir():
+            os.utime(file, (1, 1))
+    _refresh_plugins(homes.root)
+    return twin
+
+
+@_both_modes(("acme",))
+@pytest.mark.parametrize("live", [False, True], ids=["cold", "live"])
+@pytest.mark.parametrize("code", [_package("old-plan"), None], ids=["another_name", "no_code"])
+def test_a_leftover_folder_that_does_not_publish_the_name_blocks_no_login(
+    homes: Homes, code: str | None, live: bool,
+) -> None:
+    twin = _add_twin(homes, code, live=live)
+    login = homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1"})
+    _refresh_plugins(homes.root)
+    assert homes.call("sign_out", login["id"], "paused") and homes.call("reinstate", login["id"])
+    assert [row["id"] for row in homes.call("logins")] == [login["id"]]
+    shutil.rmtree(twin)
+    _refresh_plugins(homes.root)
+    assert homes.call("remove", login["id"]) is True
+
+
+@_both_modes(("acme",))
+@pytest.mark.parametrize("live", [False, True], ids=["cold", "live"])
+@pytest.mark.parametrize(("code", "manifest"), [
+    (_package("old-plan").replace('name="old-plan"', 'name="old-plan", aliases=("acme-plan",)'), True),
+    ("from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+     "register_provider(ProviderProfile(name='acme-plan', auth_type='oauth_external'))\n", False),
+], ids=["alias", "no_manifest"])
+def test_a_leftover_folder_that_publishes_the_name_still_blocks_it(
+    homes: Homes, code: str, manifest: bool, live: bool,
+) -> None:
+    _add_twin(homes, code, live=live, manifest=manifest)
+    homes.save_row("acme-plan")
+    homes.refused("acme-plan")
+
+
+@_both_modes(("acme",))
+@pytest.mark.parametrize("live", [False, True], ids=["cold", "live"])
+@pytest.mark.parametrize("state", ["broken", "disabled", "edited"])
+def test_a_leftover_folder_hermes_did_not_load_blocks_the_name_and_says_so(homes: Homes, state: str, live: bool) -> None:
+    code = _package("old-plan")
+    if state == "disabled":
+        config = yaml.safe_load((homes.root / "config.yaml").read_text())
+        config["plugins"]["disabled"] = ["leftover"]
+        (homes.root / "config.yaml").write_text(yaml.safe_dump(config))
+        code = _package("acme-plan")
+    twin = _add_twin(homes, "raise RuntimeError('broken')\n" if state == "broken" else code, live=live)
+    if state == "disabled":
+        (twin / "plugin.yaml").write_text("name: leftover\nkind: model-provider\n")
+        _refresh_plugins(homes.root)
+    elif state == "edited":
+        assert homes.call("logins") == []
+        (twin / "__init__.py").write_text(_package("acme-plan"))  # not loaded before the next refresh
+    for call, args in (("logins", ()), ("remove", ("old",)), ("sign_out", ("old", "no"))):
+        with pytest.raises(PermissionError, match="model-providers/acme.*not loaded"):
+            homes.call(call, *args)
+    shutil.rmtree(twin)
+    _refresh_plugins(homes.root)
+    assert homes.call("logins") == []
+
+
+def test_a_broken_update_leaves_the_older_folder_without_its_logins(homes: Homes) -> None:
+    login = homes.call("add", "at-1", kwargs={"label": "a"})
+    _add_twin(homes, _package("acme-plan"), live=False)
+    (homes.root / "plugins" / "acme" / "__init__.py").write_text("raise RuntimeError('broken')\n")
+    _refresh_plugins(homes.root)
+    with pytest.raises(PermissionError, match="plugins/acme.*not loaded"):  # the older folder is live now
+        homes.call("remove", login["id"])
+
+
+@pytest.mark.parametrize("homes", [("in_process", (), ())], indirect=True)
+def test_a_plugin_that_is_no_model_provider_does_not_block_a_folder_of_its_name(homes: Homes) -> None:
+    homes.add_package("model-providers/acme", _package("acme-plan"))
+    (homes.add_package("acme", "def register(ctx): pass\n") / "plugin.yaml").write_text("name: acme\n")
+    assert homes.call("logins") == []
+
+
 @_both_modes(("acme",))
 def test_a_package_moved_to_the_other_plugin_folder_keeps_its_logins(homes: Homes) -> None:
     login = homes.call("add", "at-1", kwargs={"label": "a"})

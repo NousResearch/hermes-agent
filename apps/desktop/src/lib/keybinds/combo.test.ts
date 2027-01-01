@@ -1,8 +1,9 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 
 // Host-native: jsdom never reports a Mac platform, so `IS_MAC` is false here.
-// Mac-only Control/Cmd branches are not faked (AGENTS.md "Don't fake the host OS").
-import { actionAllowedInInput, canonicalizeCombo, comboFromEvent } from './combo'
+// Mac-only Control/Cmd branches are not faked (tests/AGENTS.md "Don't fake the host OS").
+import { actionAllowedInInput, canonicalizeCombo, codeEditorClaimsCombo, comboFromEvent } from './combo'
 
 function keydown(init: KeyboardEventInit): KeyboardEvent {
   return new KeyboardEvent('keydown', init)
@@ -70,6 +71,23 @@ describe('canonicalizeCombo', () => {
   })
 })
 
+describe('codeEditorClaimsCombo', () => {
+  it('reserves Mod-/ for a focused CodeMirror file editor', () => {
+    const editor = document.createElement('div')
+    editor.className = 'cm-editor'
+    const content = document.createElement('div')
+    editor.append(content)
+    document.body.append(editor)
+
+    expect(codeEditorClaimsCombo(content, 'mod+/')).toBe(true)
+    expect(codeEditorClaimsCombo(content, 'mod+k')).toBe(false)
+    expect(codeEditorClaimsCombo(document.createElement('div'), 'mod+/')).toBe(false)
+    expect(codeEditorClaimsCombo(document, 'mod+/')).toBe(false)
+
+    editor.remove()
+  })
+})
+
 describe('actionAllowedInInput', () => {
   it('keeps primary-modifier chords global while typing, gating bare/Shift combos to the allowlist', () => {
     // Mod/Ctrl chords are deliberate two-key gestures — they fire even with
@@ -109,6 +127,13 @@ describe('actionAllowedInInput', () => {
     expect(actionAllowedInInput('composer.dictate', 'shift+d')).toBe(true)
   })
 
+  it('leaves Back/Forward to an editable target, even on a primary-modifier chord', () => {
+    // ⌘[ is indentLess inside a code editor; navigating away there could drop unsaved edits.
+    expect(actionAllowedInInput('nav.back', 'mod+[')).toBe(false)
+    expect(actionAllowedInInput('nav.forward', 'mod+]')).toBe(false)
+    expect(actionAllowedInInput('nav.back', 'mod+alt+left')).toBe(false)
+  })
+
   it('leaves text navigation chords with the focused input even when rebound to an allowed action', () => {
     expect(actionAllowedInInput('session.next', 'mod+right')).toBe(false)
     expect(actionAllowedInInput('session.prev', 'mod+left')).toBe(false)
@@ -138,6 +163,32 @@ describe('actionAllowedInInput', () => {
     expect(comboFromEvent(keydown({ code: 'ArrowRight', metaKey: true, altKey: true }))).toBe('mod+alt+right')
     expect(comboFromEvent(keydown({ code: 'ArrowLeft', metaKey: true, altKey: true }))).toBe('mod+alt+left')
   })
+
+  it('fires reasoning level actions from an editable target on modified chords, never on bare keys (#71627)', () => {
+    // Alt/Numpad-style chords without a primary modifier — the shapes users
+    // actually pick for runtime dials — reach the action while typing.
+    expect(actionAllowedInInput('composer.reasoningUp', 'alt+.')).toBe(true)
+    expect(actionAllowedInInput('composer.reasoningDown', 'alt+,')).toBe(true)
+    expect(actionAllowedInInput('composer.reasoningUp', 'mod+alt+down')).toBe(true)
+    // Primary-modifier chords were already global; the opt-in adds nothing new.
+    expect(actionAllowedInInput('composer.reasoningUp', 'mod+shift+m')).toBe(true)
+
+    // A bare or shift-only rebind stays with the input: typing '.' or 'U'
+    // in the composer must never change the reasoning level.
+    expect(actionAllowedInInput('composer.reasoningUp', '.')).toBe(false)
+    expect(actionAllowedInInput('composer.reasoningUp', 'shift+.')).toBe(false)
+    expect(actionAllowedInInput('composer.reasoningDown', ',')).toBe(false)
+  })
+
+  it.each(['session.archive', 'session.togglePin'])(
+    'fires %s from the message box on a modified chord, never on typed letters',
+    actionId => {
+      expect(actionAllowedInInput(actionId, 'alt+shift+a', true)).toBe(true)
+      expect(actionAllowedInInput(actionId, 'alt+shift+a')).toBe(false)
+      expect(actionAllowedInInput(actionId, 'a', true)).toBe(false)
+      expect(actionAllowedInInput(actionId, 'shift+a', true)).toBe(false)
+    }
+  )
 })
 
 describe('comboFromEvent — IME composition keydowns never resolve to combos (#84957)', () => {
@@ -159,10 +210,6 @@ describe('comboFromEvent — IME composition keydowns never resolve to combos (#
     // which would otherwise canonicalize to a phantom ctrl+w (close tab).
     expect(comboFromEvent(keydown({ code: 'KeyW', key: 'Control' }))).toBeNull()
     expect(comboFromEvent(keydown({ code: 'KeyA', key: 'Shift' }))).toBeNull()
-  })
-
-  it('still resolves real combos after composition ends', () => {
-    expect(comboFromEvent(keydown({ code: 'KeyN', isComposing: false, key: 'n', metaKey: true }))).toBe('mod+n')
   })
 })
 

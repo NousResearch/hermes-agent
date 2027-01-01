@@ -55,7 +55,7 @@ afterEach(() => {
 it('reveals only the shortcut target after a hold and clears on release, blur or capture', () => {
   vi.useFakeTimers()
 
-  for (const id of ['workspace', 'a', 'b', 'c']) {
+  for (const id of ['workspace', 'a', 'b', 'c', 'session-tile:x']) {
     disposers.push(registry.register({ area: 'panes', id, title: id, data: { placement: 'main' }, render: () => null }))
   }
 
@@ -75,8 +75,22 @@ it('reveals only the shortcut target after a hold and clears on release, blur or
   act(() => $hoveredTreeGroup.set(null))
   expect(container.querySelector('[data-tab-key-hint]')?.nextElementSibling?.textContent).toBe('left dot')
 
+  // Another chat under the pointer: the numbers stay where the keys act, in the chat in use.
+  const panels = $layoutTree.get()
+  act(() => {
+    $layoutTree.set(
+      split('row', [group(['workspace', 'a'], { id: 'left' }), group(['session-tile:x', 'c'], { id: 'right' })])
+    )
+    $hoveredTreeGroup.set('right')
+  })
+  expect(container.querySelector('[data-tab-key-hint]')?.nextElementSibling?.textContent).toBe('left dot')
+  act(() => {
+    $layoutTree.set(panels)
+    $hoveredTreeGroup.set(null)
+  })
+
   const originalBindings = $bindings.get()
-  act(() => $bindings.set({ ...originalBindings, 'profile.switch.1': [] }))
+  act(() => $bindings.set({ ...originalBindings, 'view.tabSlot.1': [] }))
   expect(container.querySelector('[data-tab-key-hint]')).toBeNull()
   act(() => $bindings.set(originalBindings))
 

@@ -464,6 +464,36 @@ function getJobTitle(job: CronJob): string {
   return job.id || "Cron job";
 }
 
+/** True when getJobTitle falls back to the script path. */
+function scriptIsJobTitle(job: CronJob): boolean {
+  return !getJobName(job) && !getJobPrompt(job) && Boolean(asText(job.script));
+}
+
+function JobTitle({ job }: { job: CronJob }) {
+  return (
+    <span
+      className="font-medium text-sm truncate min-w-0"
+      title={scriptIsJobTitle(job) ? asText(job.script) : undefined}
+    >
+      {getJobTitle(job)}
+    </span>
+  );
+}
+
+/** The script a job runs, unless the card's title already shows it. */
+function JobScriptRow({ job }: { job: CronJob }) {
+  const script = asText(job.script);
+  if (!script || scriptIsJobTitle(job)) return null;
+  return (
+    <p
+      className="text-xs text-muted-foreground font-mono-ui truncate mt-1"
+      title={script}
+    >
+      script: {script}
+    </p>
+  );
+}
+
 function getJobScheduleDisplay(
   job: CronJob,
   strings: ScheduleDescribeStrings,
@@ -1132,7 +1162,6 @@ export default function CronPage() {
         {jobs.map((job) => {
           const state = getJobState(job);
           const promptText = getJobPrompt(job);
-          const title = getJobTitle(job);
           const hasName = Boolean(getJobName(job));
           const deliver = asText(job.deliver);
           const profile = getJobProfile(job);
@@ -1149,9 +1178,7 @@ export default function CronPage() {
               <CardContent className="flex items-start gap-4 py-4">
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 mb-1">
-                    <span className="font-medium text-sm truncate min-w-0">
-                      {title}
-                    </span>
+                    <JobTitle job={job} />
                     <Badge tone={STATUS_TONE[state] ?? "secondary"}>
                       {state}
                     </Badge>
@@ -1215,6 +1242,7 @@ export default function CronPage() {
                       </span>
                     )}
                   </div>
+                  <JobScriptRow job={job} />
                   {job.last_delivery_error && (
                     <p className="text-xs text-destructive mt-1">
                       delivery: {job.last_delivery_error}

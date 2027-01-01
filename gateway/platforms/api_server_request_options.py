@@ -1,4 +1,5 @@
-"""Per-request ``model_options`` decoding and agent runtime resolution, lifted from ``platforms/api_server.py``.
+"""Per-request model-id and ``model_options`` decoding plus agent runtime resolution, lifted
+from ``platforms/api_server.py``.
 
 Keeps the api_server facade under its frozen line cap (root AGENTS.md god-file
 guidance: move code into a topical sibling). ``api_server.py`` re-exports
@@ -7,7 +8,37 @@ are unaffected; the helpers those two read stay in the facade and are imported
 lazily (call time) to avoid an import cycle.
 """
 
+import re
 from typing import Any, Dict, Optional
+
+
+def _names_routable_provider(name: str) -> bool:
+    """Whether ``<name>::`` in a model id is provider routing, not part of the model id.
+
+    Upstream catalogs carry their own ``::`` namespaces (Unsloth Desktop's
+    ``connection::<id>``), so only a prefix Hermes can route to is split off; anything
+    else must reach the provider verbatim (#181556)."""
+    key = str(name or "").strip().lower()
+    from providers import get_provider_profile
+
+    if get_provider_profile(key) is not None:
+        return True
+    # Ids carrying no profile of their own (``openai-api``, ``xai-oauth``) and the configured
+    # ``providers:`` / ``custom_providers:`` entries resolve through the full provider chain.
+    from hermes_cli.runtime_provider_custom import is_routable_provider
+
+    return is_routable_provider(name)
+
+
+def split_provider_prefixed_model(model: str) -> tuple[str, str]:
+    """``(provider, model)`` for a ``provider::model`` id, or ``("", model)`` when the prefix is
+    not a provider this install can route to: a model id may carry its own ``::``."""
+    if "::" in model:
+        provider, raw = model.split("::", 1)
+        if (re.match(r"^[a-zA-Z0-9_.-]{2,64}$", provider) and raw.strip()
+                and _names_routable_provider(provider)):
+            return provider, raw.strip()
+    return "", model
 
 
 def _request_reasoning_config(model_options: Any) -> Optional[dict[str, Any]]:

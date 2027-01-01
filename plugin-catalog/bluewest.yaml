@@ -1,6 +1,6 @@
 name: bluewest
 repo: https://github.com/capthvnsen/bluewest-plugin
-sha: 79466b363b2489295e4c052d79532d8d55ede3c1
+sha: fa633d0b6c64fc1833a7717914ed0c1ed06a0f75
 subdir: agent
 description: 'Publish and look after BlueWest websites from Hermes: put them online, change them, go back
   to an earlier version, check search and connect a domain you own. Portable Agent Plugins v1 package
@@ -10,7 +10,7 @@ tier: community
 category: web
 title: BlueWest
 docs_url: https://bluewest.io/docs/connect-ai
-version: "1.0.0"
+version: "1.0.2"
 platforms: []
 capabilities:
   provides_tools: []

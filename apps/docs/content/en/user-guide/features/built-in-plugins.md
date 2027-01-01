@@ -9,7 +9,7 @@ description: "Plugins shipped with Hermes Agent that run automatically via lifec
 
 Hermes ships a small set of plugins bundled with the repository. They live under `<repo>/plugins/<name>/` and load automatically alongside user-installed plugins in `~/.hermes/plugins/`. They use the same plugin surface as third-party plugins — hooks, tools, slash commands — just maintained in-tree.
 
-See the [Plugins](./plugins.md) page for the general plugin system, and [Build a Hermes Plugin](../../developer-guide/plugins/index.md) to write your own.
+See the [Plugins](./plugins.md) page for the general plugin system, and the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md) to write your own.
 
 ## How discovery works
 
@@ -40,7 +40,9 @@ plugins:
     - disk-cleanup
 ```
 
-This is the same mechanism user-installed plugins use. Bundled plugins are never auto-enabled — not on fresh install, not for existing users upgrading to a newer Hermes. You always opt in explicitly.
+This is the same mechanism user-installed plugins use. In-repo **bundled** plugins (`<repo>/plugins/`) are never auto-enabled — not on fresh install, not on upgrade. You always opt in explicitly.
+
+By contrast, **default catalog plugins** — official or verified entries in `plugin-catalog/` marked `default: true` (such as the official `hermes-mobile-app-connector` plugin for Hermes Mobile push notifications) — are installed and enabled once automatically during install, `hermes update`, or agent creation unless `security.allow_lazy_installs` is disabled. Disabling or removing a default catalog plugin is remembered across later updates; see [Plugin Catalog](./plugin-catalog.md) for details.
 
 To turn a bundled plugin off again:
 
@@ -319,7 +321,7 @@ Adds a **Steam-style achievements tab to the dashboard** — 60+ collectible, ti
 
 ## Adding a bundled plugin
 
-Bundled plugins are written exactly like any other Hermes plugin — see [Build a Hermes Plugin](../../developer-guide/plugins/index.md). The only differences are:
+Bundled plugins are written exactly like any other Hermes plugin — see the [Python SDK guide](../../developer-guide/plugins/sdk-guide.md). The only differences are:
 
 - Directory lives at `<repo>/plugins/<name>/` instead of `~/.hermes/plugins/<name>/`
 - Manifest source is reported as `bundled` in `hermes plugins list`

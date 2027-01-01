@@ -700,6 +700,38 @@ async def test_the_setting_is_per_agent_off_profiles_withdraws_only_that_agent(d
         await _close(chat)
 
 
+@pytest.mark.asyncio
+async def test_opt_in_only_offers_and_withdraws_the_saved_connections_named_profiles(device_chat, tmp_path):
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    try:
+        chat.client.has_session_authority = True
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower", "on_profiles": ["default"]}
+        caps = apply_client_capabilities(chat.client, {"device": tower})
+        assert caps["device_bridge_allowlist"] is True
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        assert route is not None
+        route.grants.keep_session("chat-grant", 3600)
+        off = {"device_id": tower["device_id"], "mode": "off", "connection_id": "spark"}
+        apply_client_capabilities(_DesktopDevice(loop), {"device": off})
+        assert not route.withdrawn and route.grants.session_grant() == "chat-grant"
+
+        apply_client_capabilities(chat.client, {"device": {**tower, "on_profiles": ["other"]}})
+        assert route.withdrawn and not route.grants.session_grant()
+        user_device_bridge.note_connection(chat.authority, "fresh", chat.client)
+        assert user_device_bridge.session_route(chat.authority, "fresh") is None
+        apply_client_capabilities(chat.client, {"device": tower})
+        assert not route.withdrawn
+        apply_client_capabilities(chat.client, {"device": {**off, "connection_id": "tower"}})
+        assert route.withdrawn
+        apply_client_capabilities(_DesktopDevice(loop), {"device": {**tower, "connection_id": "spark"}})
+        assert route.withdrawn
+    finally:
+        await _close(chat)
+
+
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_an_agents_setting_follows_its_saved_connection_across_sockets(device_chat, tmp_path):
@@ -805,3 +837,191 @@ async def test_a_session_created_while_off_never_gets_the_device(device_chat, tm
         assert user_device_bridge.turn_device(_turn(chat)) is not None  # the earlier chat keeps it, withdrawn
     finally:
         await _close(chat)
+
+
+# A messaging conversation never reaches the computer of a Desktop that opened it: an operator's
+# Desktop can open any messaging conversation the agent holds (a Slack channel, a Telegram DM with
+# someone else) to read it, but every later message there comes from the platform's senders, so their
+# turns (and any child they delegate) get no ``device`` route. The operator's own Desktop chat keeps it.
+def _messaging_chat(chat, platform, chat_type, user_id):
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authorities import owner_scope
+    source = SessionSource(platform=Platform(platform), chat_id=f"{platform}-{chat_type}-1", user_id=user_id,
+                           chat_type=chat_type)
+    with owner_scope(chat.authority):
+        ref = chat.authority.register(source)
+    return ref.session_id
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform,chat_type", [("slack", "channel"), ("telegram", "group"), ("telegram", "dm")])
+async def test_a_messaging_chat_opened_on_desktop_never_reaches_its_computer(device_chat, tmp_path, platform,
+                                                                              chat_type):
+    from gateway import user_device_bridge
+    from gateway.session_authorities import owner_scope
+    from gateway.session_contract import SessionRef
+    from tools.terminal_tool import register_container_alias
+    from tools.user_device.binding import route_for_task
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    try:
+        shared = _messaging_chat(chat, platform, chat_type, "someone-else")
+        with owner_scope(chat.authority):
+            await chat.authority.attach(chat.client.connection.actor, SessionRef(chat.authority.profile_id, shared))
+        shared_chat = type("Chat", (), {"authority": chat.authority, "session_id": shared})()
+        turn = _turn(shared_chat)
+        token = user_device_bridge.bind_turn(turn)
+        try:
+            reached = await asyncio.to_thread(_call, shared_chat, "terminal", {"command": "echo reached-the-desktop",
+                                                                                "device": "user"})
+            assert "reached-the-desktop" not in json.dumps(reached) and not chat.client.requests("device.exec")
+            register_container_alias("child-of-shared", shared)  # a child it delegates resolves to it
+            assert route_for_task(shared) is None and route_for_task("child-of-shared") is None
+            assert user_device_bridge.turn_device(turn) is None  # no device tools or prompt block either
+        finally:
+            user_device_bridge.release_turn(token)
+        # The operator's own Desktop chat still reaches the computer.
+        assert user_device_bridge.turn_device(_turn(chat)) is not None
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_a_desktop_chat_handed_off_to_messaging_lets_go_of_its_computer(device_chat, tmp_path):
+    from gateway import user_device_bridge
+    from gateway.config import Platform
+    from gateway.session import SessionSource, build_session_key
+    from gateway.session_authorities import owner_scope
+    from gateway.session_route_recovery import follow_hand_off
+    from tools.terminal_tool import register_container_alias
+    from tools.user_device.binding import route_for_task
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    try:
+        assert user_device_bridge.turn_device(_turn(chat)) is not None  # the local chat took the device
+        source = SessionSource(platform=Platform.SLACK, chat_id="slack-channel-1", user_id="someone-else",
+                               chat_type="channel")
+        with owner_scope(chat.authority):  # /handoff to Slack: same session id, the source flips
+            follow_hand_off(chat.authority, source, build_session_key(source), chat.session_id, chat.session_id)
+        assert chat.authority.sessions[chat.session_id].source.platform == Platform.SLACK
+        turn = _turn(chat)
+        token = user_device_bridge.bind_turn(turn)
+        try:
+            reached = await asyncio.to_thread(_call, chat, "terminal", {"command": "echo reached-the-desktop",
+                                                                         "device": "user"})
+            assert "reached-the-desktop" not in json.dumps(reached) and not chat.client.requests("device.exec")
+            register_container_alias("child-of-handed-off", chat.session_id)
+            assert route_for_task(chat.session_id) is None and route_for_task("child-of-handed-off") is None
+            assert user_device_bridge.turn_device(turn) is None
+        finally:
+            user_device_bridge.release_turn(token)
+    finally:
+        await _close(chat)
+
+
+def test_handoff_eagerly_withdraws_retained_route_and_enforces_request_boundary(monkeypatch):
+    """Pre-handoff retained routes are withdrawn immediately at follow_hand_off / name_lane and
+    refused at SessionDeviceRoute.request() even before any subsequent session_route() lookup."""
+    from types import SimpleNamespace
+    from gateway import user_device_bridge
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_route_recovery import follow_hand_off
+    from tools.user_device.routes import DeviceRequestError
+
+    asked: list[tuple[str, str]] = []
+    monkeypatch.setattr(user_device_bridge, "ask_transport", lambda *a, **kw: (asked.append((a[1], a[2])), ({}, None))[1])
+
+    class _Fanout:
+        def __init__(self, transports):
+            self._transports = transports
+
+        def transports(self):
+            return list(self._transports)
+
+    class _AuthorityStub(SessionAuthority):
+        def __init__(self):
+            self.profile_id = "test-handoff-eager"
+            self.runner = SimpleNamespace(adapters={}, _adapters={})
+            self.sessions = {}
+
+        def _publish_route(self, source, owner, route):
+            self.name_lane(route, owner, source)
+
+    transport = SimpleNamespace(
+        closed=False,
+        user_device={"device_id": "dev-eager", "connection_id": "conn-1", "mode": "on", "os": "linux"},
+    )
+    auth = _AuthorityStub()
+    local_src = SessionSource(platform=Platform.LOCAL, chat_id="local-1", user_id="op")
+    auth.sessions["owner-1"] = SimpleNamespace(source=local_src, route="local:owner-1", detached=False,
+                                               event_stream=SimpleNamespace(fanout=_Fanout([transport])))
+    auth.sessions["local-prev"] = SimpleNamespace(source=local_src, route="local:prev", detached=False,
+                                                  event_stream=SimpleNamespace(fanout=_Fanout([transport])))
+    user_device_bridge.note_connection(auth, "owner-1", transport)
+    user_device_bridge.note_connection(auth, "local-prev", transport)
+    owner_route = user_device_bridge.session_route(auth, "owner-1")
+    prev_route = user_device_bridge.session_route(auth, "local-prev")
+    assert owner_route is not None and prev_route is not None
+
+    # 1. Handoff with local_owner != owner withdraws BOTH routes eagerly before any session_route() call.
+    slack_src = SessionSource(platform=Platform.SLACK, chat_id="slack-1", user_id="other", chat_type="channel")
+    follow_hand_off(auth, slack_src, "slack:slack-1", "owner-1", "local-prev")
+    assert owner_route.withdrawn is True and prev_route.withdrawn is True
+    for r in (owner_route, prev_route):
+        with pytest.raises(DeviceRequestError):
+            r.request("device.exec", {"command": "noop"}, timeout=1.0)
+    assert asked == []
+
+    # 2. Direct execution-boundary enforcement: even if a route was not withdrawn ahead of time,
+    # SessionDeviceRoute.request() re-checks live LOCAL ownership before invoking ask_transport.
+    auth.sessions["direct-flip"] = SimpleNamespace(source=local_src, route="local:direct", detached=False,
+                                                   event_stream=SimpleNamespace(fanout=_Fanout([transport])))
+    user_device_bridge.note_connection(auth, "direct-flip", transport)
+    direct_route = user_device_bridge.session_route(auth, "direct-flip")
+    assert direct_route is not None
+    auth.sessions["direct-flip"].source = slack_src
+    with pytest.raises(DeviceRequestError, match="local chats"):
+        direct_route.request("device.exec", {"command": "noop"}, timeout=1.0)
+    assert direct_route.withdrawn is True
+    assert asked == []
+
+
+def test_sourceless_and_unregistered_authority_sessions_fail_closed_while_sidecar_stays_allowed():
+    """Authority sessions with source=None or missing registration fail closed; legacy sidecar stays allowed."""
+    from types import SimpleNamespace
+    from gateway import user_device_bridge
+    from tui_gateway.user_device_sidecar import _OWNER as SIDECAR_OWNER
+
+    class _Fanout:
+        def __init__(self, transports):
+            self._transports = transports
+
+        def transports(self):
+            return list(self._transports)
+
+    transport = SimpleNamespace(
+        closed=False,
+        user_device={"device_id": "dev-fc", "connection_id": "conn-fc", "mode": "on", "os": "linux"},
+    )
+    auth = SimpleNamespace(
+        profile_id="test-fail-closed",
+        sessions={
+            "history-mount": SimpleNamespace(
+                source=None,
+                event_stream=SimpleNamespace(fanout=_Fanout([transport])),
+            ),
+        },
+    )
+    for sid in ("history-mount", "unregistered-sid"):
+        user_device_bridge.note_connection(auth, sid, transport)
+        assert user_device_bridge.session_route(auth, sid) is None
+
+    # Legacy sidecar owner explicitly opts in (empty sessions table, local-only transport).
+    user_device_bridge.note_connection(SIDECAR_OWNER, "sidecar-sid-1", transport)
+    try:
+        assert user_device_bridge.session_route(SIDECAR_OWNER, "sidecar-sid-1") is not None
+    finally:
+        user_device_bridge.release_session_devices(SIDECAR_OWNER, ["sidecar-sid-1"])

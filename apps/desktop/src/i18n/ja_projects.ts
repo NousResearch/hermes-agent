@@ -62,6 +62,11 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   lowDiskRepo: 'リポジトリ',
   lowDiskCreateAnyway: 'それでも作成',
   lowDiskCreating: '作成中…',
+  gitInitTitle: 'このフォルダーで Git を初期化しますか？',
+  gitInitBody:
+    'このフォルダーはまだ Git リポジトリではありません。ワークツリーを作成するため、Hermes はここに空の最初のコミットを持つリポジトリを初期化できます。ファイルはそのまま残り、コミットされません。新しいワークツリーは空の状態で始まり、現在このフォルダーにあるファイルは含まれません。',
+  gitInitFolder: 'フォルダー',
+  gitInitConfirm: 'Git を初期化',
   worktreeProjectLabel: 'プロジェクト',
   worktreeProjectPlaceholder: 'プロジェクトを検索…',
   worktreeProjectNone: 'フォルダのあるプロジェクトがありません',
@@ -83,5 +88,18 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   removeWorktreeDirty:
     'このワークツリーにはコミットされていない変更があります。強制削除（変更を破棄）するか、レーンを隠してディスク上に残します。',
   forceRemove: '強制削除',
-  enter: label => `${label} を開く`
+  enter: label => `${label} を開く`,
+  shareAgents: 'エージェントと共有…',
+  shareAgentsTitle: name => `「${name}」を共有`,
+  shareAgentsHint: 'このマシンのどのエージェントがこのプロジェクトを表示できるか選択してください。',
+  shareAgentsRequired: '少なくとも1つのエージェントを接続したままにしてください。',
+  shareAgentsSave: '保存',
+  sharedWith: agents => `${agents} と共有中`,
+  deleteSharedTitle: name => `「${name}」を削除しますか？`,
+  deleteSharedBody:
+    'このプロジェクトは複数のエージェントと共有されています。このエージェントからのみ外すか、すべてのエージェントから削除してください。',
+  removeFromAgent: agent => `${agent} から外す`,
+  deleteForAllAgents: 'すべてのエージェントから削除',
+  createShareAgents: 'エージェントと共有',
+  createShareHint: '任意 — チェックしたエージェントもこのプロジェクトを表示します。'
 }

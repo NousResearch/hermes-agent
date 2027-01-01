@@ -108,6 +108,7 @@ def _discard_build_locks(root: Path) -> None:
 
 
 def record_tools(root: Path, lock_path: Path, target: str, entries: dict[str, str]) -> None:
+    from pm.artifact_mirror import resolve_artifacts
     from pm.lock import Facts, Lockfile
     from pm.registry import get_package
     from pm.store import tree_digest
@@ -116,7 +117,7 @@ def record_tools(root: Path, lock_path: Path, target: str, entries: dict[str, st
     facts, lock = Facts(_payload_file(root, "tools/facts.json")), Lockfile(lock_path)
     for name, entry_name in entries.items():
         entry = store / entry_name
-        version, artifacts = lock.version(name), lock.artifacts(name, target)
+        version, artifacts = lock.version(name), resolve_artifacts(lock.artifacts(name, target), target)
         if not entry.is_dir() or not version or not artifacts:
             raise ValueError(f"incomplete payload tool: {name}")
         facts.record(name, version, entry_name, get_package(name).env(entry, target), store,
@@ -220,6 +221,12 @@ def main() -> None:
     args = parser.parse_args()
     if args.action == "rehash":
         print(f"rehashed {rehash_tools(args.payload)} payload tools")
+        uv_cache = args.payload / "uv-cache.hpkg"
+        if uv_cache.is_file():
+            # Signing has rewritten the venv's executables: prove an offline rebuild still gets the originals.
+            from pm.uv_cache_archive import verify_archive
+
+            print(f"verified {verify_archive(uv_cache)} uv cache files, packed and read from the payload venv")
     else:
         relativize_links(args.payload)
 

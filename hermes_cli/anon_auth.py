@@ -40,6 +40,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_WELCOME_URL, NOUS_INFERENCE_INVOKE_SCOPE, WELCOME_CLAIM_FLAG,
     _decode_jwt_claims, httpx)
+from hermes_cli.login_inheritance import inherits_default_logins
 from hermes_constants import get_hermes_home, profile_cli_selector
 
 logger = logging.getLogger("hermes_cli.auth")
@@ -142,7 +143,7 @@ def friendly_wait(seconds: Any) -> str:
         return "a few seconds"
     if s < 90:
         return "about a minute"
-    if s < 3600:
+    if round(s / 60) < 60:
         return f"about {round(s / 60)} minutes"
     hours = round(s / 3600)
     return "about an hour" if hours <= 1 else f"about {hours} hours"
@@ -404,17 +405,31 @@ def is_connectors_only(token: Any) -> bool:
     return bool(scopes) and NOUS_INFERENCE_INVOKE_SCOPE not in scopes
 
 
-def held_connectors_token(state: Any, *, skew_seconds: Optional[int] = None) -> Optional[str]:
+def held_connectors_token(
+        state: Any, *, skew_seconds: Optional[int] = None, dead: Callable[[str], bool] = lambda _token: False,
+) -> Optional[str]:
     """The bearer a connectors / managed-tools call sends: the profile's token (for a guest the
     inference one, a superset), else a guest's connectors-only token, preferring one that outlives
-    *skew_seconds*. ``None`` also accepts an expiring token (availability probes)."""
+    *skew_seconds* and that *dead* does not refuse. ``None`` also accepts an expiring token
+    (availability probes)."""
     from hermes_cli.auth import _is_expiring
+    from hermes_cli.auth_constants import _decode_jwt_claims, jwt_expiring
     if not isinstance(state, dict):
         return None
     slots = (state, state.get("connectors_token") if is_guest_state(state) else None)
     held = [(s["access_token"], s.get("expires_at")) for s in slots
             if isinstance(s, dict) and isinstance(s.get("access_token"), str) and s["access_token"]]
-    live = next((token for token, exp in held if not _is_expiring(exp, skew_seconds or 0)), None)
+    skew = skew_seconds or 0
+
+    def _slot_live(token: str, exp: Any) -> bool:
+        if dead(token) or jwt_expiring(token, skew):
+            return False
+        if exp is None:
+            jwt_exp = _decode_jwt_claims(token).get("exp")
+            return isinstance(jwt_exp, (int, float)) and not isinstance(jwt_exp, bool)
+        return not _is_expiring(exp, skew)
+
+    live = next((token for token, exp in held if _slot_live(token, exp)), None)
     return live or (held[0][0] if held and skew_seconds is None else None)
 
 
@@ -661,7 +676,7 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
                 logger.debug("Nous identity adopted from the shared store")
                 return state
             if profile_state:
-                if not shared:
+                if not shared and inherits_default_logins():  # else hidden, not absent: it may hold a newer token
                     _write_shared_nous_state(profile_state, renewal=False)
                 return profile_state
             # A caller queued on these locks behind a mint that just failed waits out its cooldown.
@@ -732,13 +747,15 @@ def ensure_portal_identity(
     return state
 
 
-def refresh_guest_state(state: dict[str, Any], client: httpx.Client, *, purpose: str) -> str:
+def refresh_guest_state(
+    state: dict[str, Any], client: httpx.Client, *, purpose: str, portal_base_url: str | None = None,
+) -> str:
     """Token-acquisition seam for a guest: re-exchange the ``anon_`` credential in place and return
     the minted token. Every caller names its *purpose*: ``"connectors"`` for connector and managed-tool
     bearers, ``"inference"`` only for a guest that carries the welcome trial.
 
-    The portal URL is the resolver's canonical one (env override, else the validated stored URL,
-    else the default), never a raw stored value on its own.
+    Reuse the resolver's validated Portal URL when supplied: a second override read might
+    route the mint somewhere other than the Portal the caller checked.
     Raises :class:`AnonCredentialDead` when NAS no longer knows the credential; the caller owns
     re-minting (:func:`ensure_portal_identity` after :func:`clear_dead_guest`).
     """
@@ -751,7 +768,7 @@ def refresh_guest_state(state: dict[str, Any], client: httpx.Client, *, purpose:
         raise AnonCredentialDead(ANON_FAILURE_COPY[ANON_CREDENTIAL_DEAD], code=ANON_CREDENTIAL_DEAD)
     from hermes_cli.auth import _nous_portal_base_url
     exchanged = exchange_anon_jwt(
-        client, _nous_portal_base_url(state), anon_token, auth_state=state, purpose=purpose)
+        client, portal_base_url or _nous_portal_base_url(state), anon_token, auth_state=state, purpose=purpose)
     apply_exchange_to_state(state, exchanged)
     return exchanged["access_token"]
 
@@ -1113,6 +1130,37 @@ def _account_state_from_token(
     return state
 
 
+def _nous_runs_without_a_model() -> bool:
+    """True when chats fall through to this Nous account and nothing names a model, so the first
+    message would go to the built-in (paid) default. False as soon as the user's own choice shows
+    anywhere: a config model or endpoint, a provider set in the config or in
+    ``HERMES_INFERENCE_PROVIDER`` (``nous`` included), ``HERMES_MODEL`` / ``HERMES_INFERENCE_MODEL``,
+    another provider's key, or another provider's stored login."""
+    from agent.secret_scope import get_secret_str
+    from hermes_cli.auth import _load_auth_store, resolve_provider
+    from hermes_cli.runtime_provider import _get_model_config, resolve_requested_provider
+    model_cfg = _get_model_config()
+    if model_cfg.get("default") or model_cfg.get("base_url") or resolve_requested_provider() != "auto" or any(
+            get_secret_str(name).strip() for name in ("HERMES_MODEL", "HERMES_INFERENCE_MODEL")):
+        return False
+    if set(_load_auth_store().get("providers") or {}) - {"nous"}:
+        return False
+    try:
+        return resolve_provider("auto") == "nous"
+    except AuthError:  # nothing to run on
+        return False
+
+
+def _on_a_free_account() -> bool:
+    """The Portal just confirmed an account with no paid plan. A subscriber who used up the month's
+    credits has no paid access either, and must not be pinned to a free model. Reads the snapshot
+    :func:`hermes_cli.models.recommended_nous_default_model` fetched."""
+    from hermes_cli.nous_account import cached_nous_portal_account_info
+    info = cached_nous_portal_account_info()
+    access = info.paid_service_access_info if info is not None and info.is_free_tier else None
+    return access is not None and not access.active_subscription_is_paid
+
+
 def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
     """After a sign-in from the free tier persisted the account: move the config off the free tier's route.
 
@@ -1123,6 +1171,11 @@ def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
     default for the account's tier (:func:`hermes_cli.models.recommended_nous_default_model`, the
     same pick as ``GET /api/model/recommended-default``), through the same config write a plain Nous
     login uses. A config on the user's own model and host is left alone.
+
+    The Desktop's free model writes no ``model`` block at all. A free account signed in over that gets
+    its recommended free model too (:func:`_nous_runs_without_a_model`): the built-in default is a paid
+    model it cannot use. A paying account, or one whose tier the Portal did not confirm, keeps running
+    on the built-in default with nothing written.
 
     Every sign-in completion (CLI ``hermes auth upgrade``, the desktop poller) calls this once, after
     ``persist_nous_credentials``. Returns ``{"model": str, "changed": bool}``: ``model`` is the default
@@ -1140,16 +1193,25 @@ def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
     current = str(model_cfg.get("default") or "").strip()
     on_welcome_model = current == GUEST_MODEL
     on_welcome_host = route_is_welcome_host(model_cfg.get("base_url"))
-    if not (on_welcome_model or on_welcome_host):
+    try:
+        unset = _nous_runs_without_a_model()
+    except Exception as exc:  # health: allow BLE001 -- never raises (see above): unknown reads as the user's own setup
+        logger.debug("sign-in completion: could not tell whether a model is set: %s", exc)
+        unset = False
+    if not (on_welcome_model or on_welcome_host or unset):
         return {"model": current, "changed": False}
     model = current
-    if on_welcome_model:
+    if on_welcome_model or unset:
         from hermes_cli.models import recommended_nous_default_model
         try:
             model = str(recommended_nous_default_model().get("model") or "")
+            if not on_welcome_model and not _on_a_free_account():
+                model = ""
         except Exception as exc:
             logger.debug("sign-in completion: recommended default unavailable: %s", exc)
             model = ""
+    if not (on_welcome_model or on_welcome_host or model):
+        return {"model": "", "changed": False}
     try:
         from hermes_cli.auth import _update_config_for_provider
         # One write: host and default move together, so a failure leaves the config as it was
@@ -1158,12 +1220,21 @@ def settle_after_upgrade(account_state: dict[str, Any]) -> dict[str, Any]:
         # same write; the runtime's silent default applies until the user picks one with `hermes model`.
         _update_config_for_provider(
             "nous", str(account_state.get("inference_base_url") or ""),
-            default_model=model if on_welcome_model else None,
+            default_model=model if on_welcome_model or unset else None,
             clear_default=on_welcome_model and not model)
     except Exception as exc:
         logger.warning("sign-in completion: could not update the default model: %s", exc)
         return {"model": current, "changed": False}
     return {"model": model, "changed": True}
+
+
+def settle_before_model_picker(account_state: dict[str, Any]) -> None:
+    """:func:`settle_after_upgrade` for ``hermes model``, which asks for a model right after its login:
+    only a config on the free tier's route moves, so Skip leaves every other one as it was."""
+    from hermes_cli.runtime_provider import _get_model_config
+    model_cfg = _get_model_config()
+    if model_cfg.get("default") == GUEST_MODEL or route_is_welcome_host(model_cfg.get("base_url")):
+        settle_after_upgrade(account_state)
 
 
 def _poll_for_token(*args, **kwargs) -> dict[str, Any]:

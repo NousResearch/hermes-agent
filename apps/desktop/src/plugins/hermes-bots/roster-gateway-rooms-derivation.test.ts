@@ -44,6 +44,23 @@ function derive(overrides: Partial<Parameters<typeof deriveRosterRows>[0]> = {})
 }
 
 describe('gateway Group Chats in the roster', () => {
+  it('a gateway filter keeps each room with its own source, whichever source is listed first', () => {
+    const elsewhere: GatewayGroupRoom = {
+      ...gatewayRoom,
+      binding: { ...binding, connectionId: 'studio', roomId: 'room-2' },
+      key: 'canonical:studio:default:room-2',
+      name: 'Elsewhere',
+      sourceLabel: 'Studio'
+    }
+
+    const names = (gatewayFilter: string) =>
+      derive({ gatewayFilter, gatewayRooms: [gatewayRoom, elsewhere] }).sortedGroupRows.map(row => row.name).sort()
+
+    expect(names('all')).toEqual(['Elsewhere', 'Team'])
+    expect(names('local')).toEqual(['Team'])
+    expect(names('studio')).toEqual(['Elsewhere'])
+  })
+
   it('a same-name Desktop room lends a gateway room neither its section nor its saved order', () => {
     const desktop = { Team: { members: [], rosterOrder: 0, sectionId: 'work' } } as never
     const gateway = derive({ groupRooms: desktop }).sortedGroupRows.find(row => row.gateway)!

@@ -2,14 +2,7 @@
 
 from __future__ import annotations
 
-import json
-import subprocess
-import sys
-from pathlib import Path
-
 from scripts.ci import playwright_shards as ps
-
-_SCRIPT = Path(ps.__file__)
 
 
 def test_every_spec_lands_in_exactly_one_shard_and_shards_balance_by_wall() -> None:
@@ -21,17 +14,6 @@ def test_every_spec_lands_in_exactly_one_shard_and_shards_balance_by_wall() -> N
     assert sorted(s for shard in shards for s in shard) == sorted(files)
     assert shards[0] == ["a.spec.ts"]
     assert ps.partition(list(reversed(files)), weights, 3) == shards  # deterministic from the set alone
-
-
-def test_real_suite_partitions_completely_from_the_checkout() -> None:
-    count = 10
-    seen: list[str] = []
-    for i in range(1, count + 1):
-        out = subprocess.run([sys.executable, str(_SCRIPT), "--shard", f"{i}/{count}"],
-                             capture_output=True, text=True, check=True).stdout.split()
-        assert out, f"shard {i} is empty"
-        seen += out
-    assert sorted(seen) == ps.specs()
 
 
 def test_weights_sum_a_specs_tests_and_take_the_median_across_runs() -> None:

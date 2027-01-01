@@ -706,11 +706,11 @@ describe('Hermes REST helpers', () => {
 
   it('bounds blocking transcription timeouts by payload length', () => {
     expect(audioTranscribeRequestTimeoutMs('data:audio/webm;base64,AA==')).toBe(AUDIO_TRANSCRIBE_MIN_REQUEST_TIMEOUT_MS)
-    expect(audioTranscribeRequestTimeoutMs('x'.repeat(3_000_000))).toBeGreaterThan(
+    expect(audioTranscribeRequestTimeoutMs('x'.repeat(750_000))).toBeGreaterThan(
       AUDIO_TRANSCRIBE_MIN_REQUEST_TIMEOUT_MS
     )
-    expect(audioTranscribeRequestTimeoutMs('x'.repeat(3_000_000))).toBeLessThan(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
-    expect(audioTranscribeRequestTimeoutMs('x'.repeat(9_000_000))).toBe(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
+    expect(audioTranscribeRequestTimeoutMs('x'.repeat(750_000))).toBeLessThan(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
+    expect(audioTranscribeRequestTimeoutMs('x'.repeat(2_250_000))).toBe(AUDIO_TRANSCRIBE_MAX_REQUEST_TIMEOUT_MS)
   })
 
   it('uses an extended timeout for blocking transcription', async () => {
@@ -853,15 +853,6 @@ describe('pluginSocket', () => {
 
     await vi.waitFor(() => expect(getConnection).toHaveBeenCalled())
     expect(getConnection).toHaveBeenCalledWith('work')
-
-    dispose()
-  })
-
-  it('passes null when no profile is scoped (single-profile / primary)', async () => {
-    const dispose = pluginSocket('kanban', '/events', () => {})
-
-    await vi.waitFor(() => expect(getConnection).toHaveBeenCalled())
-    expect(getConnection).toHaveBeenCalledWith(null)
 
     dispose()
   })

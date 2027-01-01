@@ -56,6 +56,7 @@ vi.mock('@/hermes', async importOriginal => {
 // out on a loaded runner.
 import '@/store/session-states'
 
+import { USER_STOP } from '@/api/pending-stops'
 import type * as HermesModule from '@/hermes'
 import type { HermesGateway } from '@/hermes'
 import {
@@ -282,6 +283,26 @@ describe('useGatewayRequest', () => {
     })
 
     expect(primary.request).toHaveBeenCalledTimes(2)
+  })
+
+  // The client keys a Stop's captured run by its params object, so a copy would re-read the generation.
+  it("re-sends a person's Stop cut off by a dropped socket with the identical params object", async () => {
+    const primary = makePrimaryGateway()
+    primary.request.mockRejectedValueOnce(new Error('connection closed')).mockResolvedValueOnce({ ok: true })
+
+    setPrimaryGateway(primary as unknown as HermesGateway, 'default')
+    $gateway.set(primary as unknown as HermesGateway)
+    $gatewayState.set('open')
+
+    const { result } = renderHook(() => useGatewayRequest())
+    result.current.gatewayRef.current = null
+
+    await act(async () => {
+      await result.current.requestGateway('session.interrupt', { session_id: 's1', [USER_STOP]: true })
+    })
+
+    expect(primary.request).toHaveBeenCalledTimes(2)
+    expect(primary.request.mock.calls[1][1]).toBe(primary.request.mock.calls[0][1])
   })
 
   it('reconnects when gateway state is stale-open but the registered socket is closed', async () => {

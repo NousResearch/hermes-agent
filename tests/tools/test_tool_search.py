@@ -215,7 +215,6 @@ class TestRetrieval:
     def _fake_catalog(self):
         """Build a catalog directly without touching the registry."""
         from tools.deferral import CatalogEntry
-        from tools.tool_search_catalog import _tokenize, _entry_search_text
         defs = [
             _td("github_create_issue", "Open a new issue in a GitHub repository",
                 {"title": {"type": "string"}, "body": {"type": "string"}}),
@@ -233,7 +232,6 @@ class TestRetrieval:
                 name=fn["name"], description=fn["description"],
                 schema=d, source="mcp", source_name="mcp-test",
             )
-            e._tokens = _tokenize(_entry_search_text(d))
             catalog.append(e)
         return catalog
 
@@ -310,6 +308,20 @@ def test_search_stops_rephrased_misses_without_blocking_progress_or_new_turns():
     loaded, fresh = search(turn + "2", "terminal", "unknown")
     assert loaded["loaded"] == ["terminal"]
     assert not fresh.get("notice")
+
+
+def test_a_loaded_tool_that_only_mentions_the_words_does_not_claim_a_publish_request():
+    from tools.deferral import dispatch_tool_search
+
+    delegate = _td("delegate_task", "Spawn isolated subagents that run and publish work. Never wait on transcripts, "
+                                    "artifact files or CI.")
+    groups = json.loads(dispatch_tool_search(
+        {"queries": ["hosted artifacts", "artifact_publish", "spawn subagents", "attach a pdf"]},
+        current_tool_defs=[delegate]))["results"]
+
+    assert [(g["outcome"], g.get("loaded")) for g in groups] == [
+        ("none", None), ("none", None), ("loaded", ["delegate_task"]), ("none", None)]
+    assert ["third-party public host" in g["hint"] for g in groups] == [True, True, False, False]
 
 
 class TestRelevanceFloor:
@@ -477,7 +489,7 @@ class TestBridgeDispatch:
         })
         assert err is not None
 
-    @pytest.mark.parametrize("raw_args", ["", "  \n", None])
+    @pytest.mark.parametrize("raw_args", ["", "  \n", None, "null"])
     def test_resolve_underlying_call_treats_blank_arguments_as_no_arguments(self, raw_args):
         """An OpenAI-compatible gateway emitting ``arguments: ""`` for a parameterless deferred tool
         must execute with {} instead of looping on a JSON parse error (#83937); malformed
@@ -1041,3 +1053,72 @@ class TestDeferredCallSchemaProbe:
         }, calls)
 
         assert validate_deferred_call_args(name, {"payload": {"anything": True}}) is None
+
+    @pytest.mark.parametrize("shape", [
+        {"payload": {"$dynamicRef": "{url}/schema.json"}},
+        {"default": {"$ref": "{url}/schema.json"}},  # a parameter named like a schema keyword
+    ], ids=["dynamic-ref", "keyword-named-parameter"])
+    def test_external_reference_is_never_fetched(self, schema_server, shape):
+        from tools.deferral import validate_deferred_call_args
+
+        url, requests = schema_server
+        (parameter, node), = shape.items()
+        name = f"mcp_probe_never_fetched_{parameter}"
+        self._register_schema(name, f"mcp-probe-never-fetched-{parameter}", {
+            "type": "object",
+            "properties": {parameter: {key: ref.format(url=url) for key, ref in node.items()}},
+        }, [])
+
+        assert validate_deferred_call_args(name, {parameter: 42}) is None
+        assert requests == []
+
+    @pytest.mark.parametrize("keyword", ["$ref", "$dynamicRef"])
+    @pytest.mark.parametrize("ref", ["https://json-schema.org/draft/2020-12/schema", "payload.json", ""],
+                             ids=["bundled-meta-schema", "embedded-id", "empty"])
+    def test_reference_that_resolves_offline_is_still_checked(self, keyword, ref):
+        from tools.deferral import validate_deferred_call_args
+
+        name = f"mcp_probe_offline_ref_{keyword[1:]}"
+        self._register_schema(name, f"mcp-probe-offline-ref-{keyword[1:]}", {
+            "type": "object",
+            "properties": {"payload": {keyword: ref}},
+            "$defs": {"payload": {"$id": "payload.json", "type": "object"}},
+        }, [])
+
+        assert validate_deferred_call_args(name, {"payload": {}}) is None
+        assert json.loads(validate_deferred_call_args(name, {"payload": 42}))["path"] == "arguments.payload"
+
+
+class TestRegression_OpenClaw143729_FlatArgumentsBesideEmptyWrapper:
+    """Local models sometimes emit an empty ``arguments`` wrapper while flattening the real
+    parameters to the top level; those parameters must reach the tool instead of ``{}``."""
+
+    def test_flat_parameters_survive_empty_or_missing_wrapper(self):
+        from session_rules.tool_call_entries import normalize_tool_call_entries
+
+        for shape in (
+            {"name": "read_file", "arguments": {}, "path": "/tmp/x"},
+            {"name": "read_file", "path": "/tmp/x"},
+            {"calls": [{"name": "read_file", "arguments": "{}", "path": "/tmp/x"}]},
+        ):
+            entries, err = normalize_tool_call_entries(shape)
+            assert err is None
+            assert entries == [{"name": "read_file", "arguments": {"path": "/tmp/x"}}]
+
+    def test_nested_wrapper_keeps_precedence_and_empty_call_stays_empty(self):
+        from session_rules.tool_call_entries import normalize_tool_call_entries
+
+        entries, _ = normalize_tool_call_entries({"name": "read_file", "arguments": {"path": "/a"}, "path": "/b"})
+        assert entries[0]["arguments"] == {"path": "/a"}
+        entries, _ = normalize_tool_call_entries({"name": "list_dir"})
+        assert entries[0]["arguments"] == {}
+
+    @pytest.mark.parametrize("beside", [
+        {"id": "call_1", "type": "function"}, {"index": 0}, {"parameters": {"path": "/a"}}, {"calls": [], "path": "/a"},
+    ], ids=["call_id", "index", "other_wrapper", "calls"])
+    def test_wrapper_fields_beside_an_empty_wrapper_are_not_parameters(self, beside):
+        """Reading these as parameters would break a call that takes none, or guess at what was meant."""
+        from session_rules.tool_call_entries import normalize_tool_call_entries
+
+        entries, err = normalize_tool_call_entries({"calls": [{"name": "list_dir", "arguments": {}, **beside}]})
+        assert err is None and entries == [{"name": "list_dir", "arguments": {}}]

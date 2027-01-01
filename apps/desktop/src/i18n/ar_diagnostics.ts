@@ -25,6 +25,9 @@ export const arDiagnostics = {
   },
   notifications: {
     region: 'الإشعارات',
+    providerAuth: {
+      signInExpired: provider => `انتهت صلاحية تسجيل الدخول إلى ${provider}. سجّل الدخول مرة أخرى.`
+    },
     hide: 'إخفاء',
     show: 'إظهار',
     more: count => `${count} إشعار إضافي`,
@@ -65,11 +68,18 @@ export const arDiagnostics = {
       diskFull: 'القرص ممتلئ — حرّر مساحة ثم أعد المحاولة.',
       methodNotAllowed: 'رفضت خلفية سطح المكتب هذا الطلب (405 Method Not Allowed). جرب إعادة تشغيل Hermes Desktop.',
       microphonePermission: 'تم رفض إذن الميكروفون.',
+      tooLarge: 'رسالة الخطأ أكبر من أن تُعرض.',
       errorPage: (status: null | number) =>
         status === null ? 'أعاد الخادم خطأً. حاول مرة أخرى.' : `أعاد الخادم خطأً (${status}). حاول مرة أخرى.`,
       openaiRejectedApiKey: 'رفض OpenAI مفتاح API.',
       openaiTtsNeedsKey: 'يتطلب OpenAI TTS المفتاح VOICE_TOOLS_OPENAI_KEY أو OPENAI_API_KEY.',
-      codeSkewRestartRequired: 'بعد التحديث ما زال هذا الخلفية يشغّل كودا قديما. أعد تشغيله لتحميل الكود الجديد.'
+      codeSkewRestartRequired: 'بعد التحديث ما زال هذا الخلفية يشغّل كودا قديما. أعد تشغيله لتحميل الكود الجديد.',
+      gatewayNoReply: 'يستغرق Hermes وقتًا طويلًا للرد. ربما يكون مشغولًا؛ حاول مرة أخرى بعد قليل.',
+      gatewayDisconnected: 'انقطع الاتصال بـ Hermes. سيعيد الاتصال تلقائيًا؛ حاول مرة أخرى بعد قليل.',
+      gatewayConnectionChanged: 'أعاد Hermes الاتصال أثناء تنفيذ هذا. حاول مرة أخرى.',
+      gatewayNotConnected: 'Hermes غير متصل بعد. حاول مرة أخرى بعد قليل.',
+      gatewayUnreachable: 'تعذّر الوصول إلى Hermes. تأكد من أنه يعمل، ثم حاول مرة أخرى.',
+      gatewayRestarting: 'يُعاد تشغيل Hermes. حاول مرة أخرى بعد قليل.'
     },
     voice: {
       configureSpeechToText: 'اضبط تحويل الكلام إلى نص لاستخدام وضع الصوت.',
@@ -86,9 +96,11 @@ export const arDiagnostics = {
       microphoneInUse: 'الميكروفون مستخدم من تطبيق آخر.',
       microphoneNeedsHttps: 'يحتاج الميكروفون إلى اتصال آمن. افتح Webapp عبر HTTPS، أو عبر نفق SSH إلى 127.0.0.1، لاستخدامه.',
       microphonePermissionDenied: 'تم رفض إذن الميكروفون.',
+      microphoneBlockedByWindows: 'يحظر Windows الميكروفون. شغّل Hermes Agent (أو تطبيقات سطح المكتب) من إعدادات Windows > الخصوصية والأمان > الميكروفون، ثم أعد المحاولة.',
       microphoneStartFailed: 'تعذر بدء تسجيل الميكروفون.',
       microphoneUnsupported: 'هذا المتصفح لا يدعم تسجيل الميكروفون.',
       noMicrophone: 'لم يتم العثور على ميكروفون.',
+      chosenMicrophoneMissing: name => `الميكروفون «${name}» غير متصل. يُستخدم الميكروفون الافتراضي.`,
       noSpeechDetected: 'لم يتم اكتشاف كلام',
       playbackFailed: 'فشل تشغيل الصوت',
       ackCode: 'أعمل على ذلك.',
@@ -97,6 +109,7 @@ export const arDiagnostics = {
       ackWeb: 'سأتحقق من ذلك الآن.',
       promptApproval: what => `يريد Hermes ${what}. هل يتابع؟ قل نعم أو لا.`,
       promptChoices: list => `خياراتك: ${list}.`,
+      promptNotChosen: 'لم أختر أي شيء.',
       fullAnswerInChat: 'الإجابة الكاملة في المحادثة.',
       progressCode: 'ما زلت أعمل، أراجع التفاصيل الآن.',
       progressCodeLater: 'ما زلت أعمل، أجمع كل شيء معًا.',
@@ -136,6 +149,12 @@ export const arDiagnostics = {
       accessReadWriteBody: folder => `قراءة وكتابة: ${folder}`,
       networkTitle: 'مطلوب الوصول إلى موقع',
       networkTitleNamed: session => `مطلوب الوصول إلى موقع — ${session}`,
+      scheduleTitle: 'يريد Hermes جدولة مهمة',
+      scheduleTitleNamed: session => `يريد Hermes جدولة مهمة — ${session}`,
+      scheduleEditTitle: 'يريد Hermes تعديل مهمة مجدولة',
+      scheduleEditTitleNamed: session => `يريد Hermes تعديل مهمة مجدولة — ${session}`,
+      spendTitle: 'يريد Hermes بدء فيديو مدفوع',
+      spendTitleNamed: session => `يريد Hermes بدء فيديو مدفوع — ${session}`,
       allowAction: 'السماح',
       denyAction: 'رفض',
       inputTitle: 'مطلوب إدخال',

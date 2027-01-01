@@ -3,7 +3,9 @@
 import functools
 import json
 import logging
+import os
 import sqlite3
+import stat
 import threading
 import time
 from contextlib import suppress
@@ -30,6 +32,15 @@ def _locked(method):
         with self._lock:
             return method(self, *args, **kwargs)
     return _call
+
+
+def _without_live_turn_keys(data: dict[str, Any]) -> dict[str, Any]:
+    """``data`` with the agent's in-memory turn bookkeeping (turn token, merge layout) dropped from its rows."""
+    from session_rules.results import without_live_turn_keys
+
+    if not isinstance(data, dict):
+        return data
+    return {k: without_live_turn_keys(v) if isinstance(v, list) else v for k, v in data.items()}
 
 
 class ResponseStore:
@@ -63,12 +74,21 @@ class ResponseStore:
                 db_path = str(get_hermes_home() / "response_store.db")
         self._db_path: Optional[str] = db_path if db_path != ":memory:" else None
         try:
+            if self._db_path and os.name != "nt":
+                # Keep the profile path for settlement, but prepare the same files SQLite opens.
+                db_path = str(Path(self._db_path).resolve())
+                self._tighten_file_permissions(Path(db_path))
             self._conn = sqlite3.connect(db_path, check_same_thread=False)
-        except Exception:
+        except Exception as exc:  # health: allow BLE001 -- preserve fallback without logging profile paths
+            logger.warning(
+                "Could not prepare or open response_store.db (%s). Using memory only: "
+                "prior responses are unavailable and new ones will not survive a restart.",
+                type(exc).__name__,
+            )
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
             self._db_path = None
-        # Shared WAL-fallback so response_store.db degrades gracefully on NFS/SMB/FUSE homes.
-        apply_wal_with_fallback(self._conn, db_label="response_store.db")
+        if self._db_path is not None:
+            apply_wal_with_fallback(self._conn, db_label="response_store.db")
         self._conn.execute(
             "CREATE TABLE IF NOT EXISTS responses ("
             "response_id TEXT PRIMARY KEY, data TEXT NOT NULL, accessed_at REAL NOT NULL)")
@@ -95,8 +115,6 @@ class ResponseStore:
         # The identity bound holds from open, not only from the next write (a lowered bound or a
         # store that crashed past it would otherwise keep every settled identity until then).
         self._evict_and_commit()
-        # Conversation history lives here: owner-only perms, once at init (not per commit).
-        self._tighten_file_permissions()
 
     def atomically(self, fn, /, *args, **kwargs):
         """Run ``fn`` (a sequence of this store's calls) as one unit no other caller interleaves."""
@@ -113,11 +131,36 @@ class ResponseStore:
         from gateway.platforms.api_server_drain import to_thread  # counted: disconnect closes after it (#165801)
         return await to_thread(self.atomically, fn, *args, **kwargs)
 
-    def _tighten_file_permissions(self) -> None:
+    @staticmethod
+    def _tighten_file_permissions(path: Path) -> None:
         """Force owner-only permissions on the DB and SQLite sidecars."""
-        if not self._db_path:
-            return
-        secure_db_files(Path(self._db_path), best_effort_log=logger)
+        # Conversation history lives here: owner-only perms once at init, before
+        # SQLite can recover a journal or copy the main file mode to new sidecars.
+        try:
+            secure_db_files(path, create_main=True, best_effort_log=logger)
+        except OSError:
+            # Creation can fail before the helper reaches existing sidecars.
+            secure_db_files(path, best_effort_log=logger)
+        journal = path.with_name(path.name + "-journal")
+        try:
+            if stat.S_ISREG(journal.lstat().st_mode):
+                journal.chmod(0o600)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.debug("Failed to restrict response store journal permissions", exc_info=True)
+
+        # Finish all repairs before deciding whether disk storage is usable.
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            candidate = path.with_name(path.name + suffix)
+            try:
+                mode = candidate.lstat().st_mode
+            except FileNotFoundError:
+                if suffix:
+                    continue
+                raise
+            if not stat.S_ISREG(mode) or mode & 0o077:
+                raise PermissionError(f"Expected owner-only response store file: {candidate}")
 
     @_locked
     def get(self, response_id: str) -> Optional[dict[str, Any]]:
@@ -141,6 +184,7 @@ class ResponseStore:
     @_locked
     def put(self, response_id: str, data: dict[str, Any]) -> None:
         """Store a response, evicting the oldest if at capacity."""
+        data = _without_live_turn_keys(data)
         insert = 'INSERT OR IGNORE' if response_id.startswith('idem:') else 'INSERT OR REPLACE'
         self._conn.execute(
             insert + " INTO responses (response_id, data, accessed_at) VALUES (?, ?, ?)",

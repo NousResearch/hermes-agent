@@ -7,6 +7,7 @@ import logging
 import asyncio
 import base64
 import copy
+import contextlib
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, List, Optional
 
+from agent.anthropic_endpoints import keeps_model_dots
 from agent.lazy_forward import forward_static as _forward_static
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from utils import base_url_host_matches, base_url_hostname
@@ -57,8 +59,25 @@ def _provider_model_key(agent: Any) -> tuple[str, str]:
     )
 
 
+def _reset_computer_use_dedup(agent: Any, tool_name: str = "computer_use") -> None:
+    """The model did not get a screenshot: the next identical capture must deliver it again."""
+    if tool_name != "computer_use":
+        return
+    with contextlib.suppress(Exception):
+        from tools.computer_use.tool import reset_screenshot_dedup
+        if agent.session_id:
+            reset_screenshot_dedup(agent.session_id)
+
+
 class VisionMessagePrepMixin:
     """Vision probes + image-part fallbacks for outgoing messages (see module docstring)."""
+
+    _anthropic_image_fallback_cache: dict[str, str]
+
+    # Per-agent route-scoped cache of shrunk inline image data URLs (populated on 413/400 recovery).
+    _shrunk_image_cache: Optional[Any] = None
+    # The route's live endpoint; "" for a bare mixin instance that never bound a runtime.
+    base_url: str = ""
 
     @staticmethod
     def _content_has_image_parts(content: Any) -> bool:
@@ -106,7 +125,24 @@ class VisionMessagePrepMixin:
         is_data_url = vision_source.startswith("data:")
         cleanup_path: Optional[Path] = None
         if is_data_url:
-            vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
+            try:
+                vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
+            except (OSError, ValueError):
+                # Keep the note: describing the image later would change a message already sent and break
+                # prompt caching. Even strerror can contain private paths.
+                note = f"[The {role_label} attached an image. Image analysis failed locally: could not prepare the inline image.]"
+                self._anthropic_image_fallback_cache[cache_key] = note
+                return note
+            if not vision_source:
+                # Only the size guard returns an empty source. It counts base64; people see file size (3/4).
+                limit_mib = VisionMessagePrepMixin._MAX_DATA_URL_BASE64_BYTES * 3 // 4 // 1024 ** 2
+                note = (
+                    f"[The {role_label} attached an image, but it is over the {limit_mib} MiB limit for describing "
+                    "inline images, so it was not described. It was not rejected as corrupt; if its contents "
+                    "matter, ask for a smaller copy.]"
+                )
+                self._anthropic_image_fallback_cache[cache_key] = note
+                return note
 
         try:
             from tools.vision_tools import vision_analyze_tool
@@ -139,7 +175,9 @@ class VisionMessagePrepMixin:
             provider = (getattr(self, "provider", "") or "").strip()
             model = (getattr(self, "model", "") or "").strip()
             requested_provider = (getattr(self, "requested_provider", "") or "").strip()
-            return _lookup_supports_vision(provider, model, load_config(), requested_provider=requested_provider) is True
+            return _lookup_supports_vision(
+                provider, model, load_config(), requested_provider=requested_provider,
+                base_url=(self.base_url or "").strip() or None) is True
         except Exception:
             return False
 
@@ -232,6 +270,7 @@ class VisionMessagePrepMixin:
                     "content — sending text summary",
                     tool_name, getattr(self, "provider", ""),
                 )
+                _reset_computer_use_dedup(self, tool_name)
                 return _multimodal_text_summary(result)
             key = _provider_model_key(self)
             if key in (getattr(self, "_no_list_tool_content_models", None) or ()):
@@ -240,11 +279,13 @@ class VisionMessagePrepMixin:
                     "content this session — sending text summary",
                     tool_name, key[0], key[1],
                 )
+                _reset_computer_use_dedup(self, tool_name)
                 return _multimodal_text_summary(result)
             return content
 
         summary = _multimodal_text_summary(result)
         if tool_name == "computer_use":
+            _reset_computer_use_dedup(self, tool_name)
             return json.dumps({
                 "error": (
                     "computer_use returned screenshot/image content, but the active "
@@ -262,7 +303,7 @@ class VisionMessagePrepMixin:
         )
         return summary
 
-    _try_shrink_image_parts_in_messages = _forward_static("agent.conversation_compression_image_shrink", "try_shrink_image_parts_in_messages")
+    _try_shrink_image_parts_in_messages = _forward_static("agent.compaction.media", "try_shrink_image_parts_in_messages")
 
     def _try_strip_image_parts_from_tool_messages(
         self, api_messages: list, *, remember_model: bool = True
@@ -300,38 +341,13 @@ class VisionMessagePrepMixin:
             )
             changed = True
 
+        if changed:
+            _reset_computer_use_dedup(self)
         return changed
 
     def _anthropic_preserve_dots(self) -> bool:
-        """True for anthropic-compatible endpoints that keep dots in model names (DashScope, MiniMax, Xiaomi
-        MiMo, OpenCode Go/Zen, ZAI/Zhipu; Bedrock's dotted inference-profile IDs 400 on the hyphenated form).
-
-        Alibaba/DashScope keeps dots (e.g. qwen3.5-plus). OpenCode Go/Zen keeps dots for non-Claude models
-        (e.g. minimax-m2.5-free). ``global.anthropic.claude-opus-4-7``,
-        ``us.anthropic.claude-sonnet-4-5-20250929-v1:0``) and rejects the hyphenated form with ``HTTP 400
-        The provided model identifier is invalid``. Regression for #11976; mirrors the opencode-go fix for
-        #5211
-        """
-        if (getattr(self, "provider", "") or "").lower() in {
-            "alibaba", "minimax", "minimax-cn", "opencode-go", "opencode-zen", "zai", "bedrock", "xiaomi", "vertex",
-        }:
-            return True
-        base = (getattr(self, "base_url", "") or "").lower()
-        host = base_url_hostname(base)
-        return (
-            "dashscope" in host
-            or base_url_host_matches(base, "aliyuncs.com")
-            or "minimax" in host
-            or (base_url_host_matches(base, "opencode.ai") and "/zen/" in base)
-            or base_url_host_matches(base, "bigmodel.cn")
-            or base_url_host_matches(base, "xiaomimimo.com")
-            # Vertex AI OpenAI-compat endpoint — Gemini model ids keep dots
-            # (e.g. google/gemini-3.5-flash); the hyphenated form is wrong.
-            or base_url_host_matches(base, "aiplatform.googleapis.com")
-            # AWS Bedrock runtime endpoints — defense-in-depth when
-            # ``provider`` is unset but ``base_url`` still names Bedrock.
-            or host.startswith("bedrock-runtime.")
-        )
+        """Whether this route's Messages endpoint keeps dots in model names (:func:`keeps_model_dots`)."""
+        return keeps_model_dots(getattr(self, "provider", ""), getattr(self, "base_url", ""))
 
     def _is_qwen_portal(self) -> bool:
         """Return True when the base URL targets Qwen Portal."""

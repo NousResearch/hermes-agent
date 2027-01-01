@@ -29,6 +29,9 @@ _voice_event_transport: Optional[Transport] = None
 # when that session's voice mode goes off (a late transcript must not land after /voice off).
 _voice_capture_sid: str = ""
 _voice_capture_gen = 0
+# Times this process's voice mode went off: a take still being transcribed then is dropped, also when
+# voice is on again by the time its text arrives.
+_voice_mode_off_gen = 0
 
 
 def _caller_transport():
@@ -109,11 +112,11 @@ def _capture_live() -> bool:
 def _voice_capture_callback(fn):
     """*fn* while the capture it was registered for is still current; a no-op once invalidated."""
     with _voice_sid_lock:
-        gen = _voice_capture_gen
+        gen = (_voice_capture_gen, _voice_mode_off_gen)
 
     def call(*args):
         with _voice_sid_lock:
-            current = gen == _voice_capture_gen
+            current = gen == (_voice_capture_gen, _voice_mode_off_gen)
         if current:
             fn(*args)
     return call
@@ -123,8 +126,15 @@ def _voice_tts_enabled() -> bool:
     return os.environ.get("HERMES_VOICE_TTS", "").strip() == "1"
 
 
+def _drop_unfinished_voice_takes() -> None:
+    global _voice_mode_off_gen
+    with _voice_sid_lock:
+        _voice_mode_off_gen += 1
+
+
 def _end_voice_chat(*, stop_loop: bool, stop_tts: bool) -> None:
     """Flip voice + TTS off; optionally halt the continuous loop / cut live TTS (best-effort)."""
+    _drop_unfinished_voice_takes()
     os.environ["HERMES_VOICE"] = os.environ["HERMES_VOICE_TTS"] = "0"
     if stop_loop:
         with contextlib.suppress(Exception):
@@ -331,13 +341,12 @@ def _persist_wake_enabled(enabled: bool) -> str:
     """Write ``wake_word.enabled``; only for explicit gestures (ear toggle, /wake on|off).
     ``""`` on success, else why the write failed (the caller reports it to the user)."""
     try:
-        from hermes_cli.config_backend import write_config_key
+        from hermes_cli.config_backend import finish_interactive_config_save, write_config_key
         from hermes_constants import get_hermes_home, mkdir_under_hermes_home
         path = get_hermes_home() / "config.yaml"
         mkdir_under_hermes_home(path.parent)
         write_config_key(path, "wake_word.enabled", enabled)
-        with contextlib.suppress(OSError, NotImplementedError):
-            os.chmod(path, 0o600)  # owner-only: config files contain API keys
+        finish_interactive_config_save(path)
         return ""
     except Exception as e:
         logger.warning("wake: failed to persist wake_word.enabled=%s: %s", enabled, e)
@@ -522,6 +531,8 @@ def _(rid, params: dict) -> dict:
         return refused("unheard", unheard=[entry.wire() for entry in e.unheard])
     except Exception as e:
         logger.warning("wake.start(%s): failed to start listener: %s", surface, e)
+        if isinstance(e, ValueError):  # the wake_word config names a model or provider that cannot run
+            return refused("misconfigured", hint=str(e))
         return _err(rid, 5026, str(e))
     with _wake_lock:
         _wake_owner_transport, _wake_owner_surface = transport, surface
@@ -680,6 +691,7 @@ def _voice_toggle_mode(rid, params: dict) -> dict:
         elif is_truthy_value(_voice_cfg_dict().get("auto_tts"), default=False):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             _set_voice_tts(True)
     else:
+        _drop_unfinished_voice_takes()
         # The continuous loop holds the microphone; tear it down with the mode.
         try:
             from hermes_cli.voice import stop_continuous

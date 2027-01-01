@@ -170,3 +170,117 @@ def test_unversioned_non_alias_gemini_ids_get_no_thinking_level():
     # Only a version >= 3 or a -latest alias earns a level; unknown ids keep the no-guess default.
     assert _build_gemini_thinking_config("gemini-exp-1206", {"effort": "high"}) == {"includeThoughts": True}
     assert _build_gemini_thinking_config("gemini-1.5-pro", {"effort": "high"}) == {"includeThoughts": True}
+
+
+_HELIUM_IDS = (
+    "gemini-helium",
+    "google/gemini-helium",
+    "gemini/gemini-helium",
+    "gemini-4-helium",
+    "google/gemini-4-helium",
+    "gemini/gemini-4-helium",
+)
+
+
+@pytest.mark.parametrize(
+    "model,version,uses_level,needs_ids,no_sampling",
+    [
+        *((mid, (4, 0), True, True, True) for mid in _HELIUM_IDS),
+        ("gemini-exp-1206", (0, 0), False, False, False),
+        ("gemini-1.5-pro", (1, 5), False, False, False),
+        ("gemini-flash-latest", (0, 0), True, False, False),
+    ],
+)
+def test_gemini_helium_classified_as_gemini_4_plus(model, version, uses_level, needs_ids, no_sampling):
+    from agent.gemini_model_family import (
+        gemini_requires_tool_call_ids,
+        gemini_sampling_deprecated,
+        gemini_uses_thinking_level,
+        gemini_version,
+    )
+
+    assert gemini_version(model) == version
+    assert gemini_uses_thinking_level(model) is uses_level
+    assert gemini_requires_tool_call_ids(model) is needs_ids
+    assert gemini_sampling_deprecated(model) is no_sampling
+
+
+@pytest.mark.parametrize("model", ("gemini-helium", "google/gemini-4-helium"))
+@pytest.mark.parametrize(
+    "reasoning,shown,base_level,lifted_level",
+    [
+        ({"enabled": False}, False, "minimal", "minimal"),
+        ({"enabled": False, "effort": "xhigh"}, False, "minimal", "minimal"),
+        ({"effort": "none"}, False, "minimal", "minimal"),
+        ({"enabled": True, "effort": "minimal"}, True, "minimal", "minimal"),
+        ({"enabled": True, "effort": "low"}, True, "low", "low"),
+        ({"enabled": True, "effort": "medium"}, True, "medium", "medium"),
+        ({"enabled": True, "effort": "high"}, True, "high", "high"),
+        ({"enabled": True, "effort": "xhigh"}, True, "high", "xhigh"),
+        ({"enabled": True, "effort": "max"}, True, "high", "xhigh"),
+        ({"enabled": True, "effort": "ultra"}, True, "high", "xhigh"),
+    ],
+)
+def test_gemini_helium_supports_minimal_floor_and_xhigh(model, reasoning, shown, base_level, lifted_level):
+    from agent.reasoning_effort import gemini_thinking_config, gemini_top_thinking_level
+
+    base = _build_gemini_thinking_config(model, reasoning)
+    assert base is not None
+    assert base == {"includeThoughts": shown, "thinkingLevel": base_level}
+    assert gemini_top_thinking_level(model, reasoning, base) == {"includeThoughts": shown, "thinkingLevel": lifted_level}
+    assert gemini_thinking_config(model, reasoning) == {"includeThoughts": shown, "thinkingLevel": lifted_level}
+
+
+@pytest.mark.parametrize("model", ("gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"))
+@pytest.mark.parametrize(
+    "reasoning,shown",
+    [({"enabled": False}, False), ({"effort": "none"}, False), ({"enabled": True, "effort": "minimal"}, True)],
+)
+def test_prior_gemini_4_models_keep_low_floor(model, reasoning, shown):
+    from agent.reasoning_effort import gemini_thinking_config
+
+    expected = {"includeThoughts": shown, "thinkingLevel": "low"}
+    assert _build_gemini_thinking_config(model, reasoning) == expected
+    assert gemini_thinking_config(model, reasoning) == expected
+
+
+@pytest.mark.parametrize("model", ("google/gemini-helium", "google/gemini-4-helium"))
+def test_vertex_provider_maps_gemini_helium_minimal_and_xhigh(model):
+    from providers import get_provider_profile
+
+    profile = get_provider_profile("vertex")
+    assert profile is not None
+    base_url = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"
+    assert profile.build_extra_body(model=model, reasoning_config={"enabled": True, "effort": "minimal"}, base_url=base_url) == {
+        "extra_body": {"google": {"thinking_config": {"include_thoughts": True, "thinking_level": "minimal"}}}
+    }
+    assert profile.build_extra_body(model=model, reasoning_config={"enabled": True, "effort": "max"}, base_url=base_url) == {
+        "extra_body": {"google": {"thinking_config": {"include_thoughts": True, "thinking_level": "xhigh"}}}
+    }
+    assert profile.build_extra_body(model=model, reasoning_config={"enabled": False, "effort": "xhigh"}, base_url=base_url) == {
+        "extra_body": {"google": {"thinking_config": {"include_thoughts": False, "thinking_level": "minimal"}}}
+    }
+
+
+@pytest.mark.parametrize("model", ("gemma-4-26b-a4b-it", "google/gemma-4-31b-it"))
+def test_gemma_4_gets_only_the_two_levels_it_accepts(model):
+    """Gemma 4 thinks by default and 400s on ``thinkingBudget`` and on every level but minimal/high. With no
+    config at all, ``/reasoning none`` did nothing and a 64-token title call spent its whole cap on thought."""
+    from agent.gemini_model_family import effective_gemini_max_output_tokens
+
+    for off in ({"enabled": False}, {"effort": "none"}, {"enabled": False, "effort": "high"}):
+        config = _build_gemini_thinking_config(model, off)
+        assert config == {"includeThoughts": False, "thinkingLevel": "minimal"}
+        assert effective_gemini_max_output_tokens(64, config) == 64
+    for effort, level in (("low", "minimal"), ("medium", "minimal"), ("high", "high"), ("max", "high")):
+        assert _build_gemini_thinking_config(model, {"effort": effort}) == {"includeThoughts": True, "thinkingLevel": level}
+    assert _build_gemini_thinking_config("gemma-3-27b-it", {"enabled": False}) is None
+
+
+def test_gemma_4_keeps_the_output_cap_the_user_set():
+    """Gemma runs on Ollama, vLLM and aggregators; a 4,096 cap sent as 65,535 can overflow a local server's window."""
+    from agent.transports.chat_completions import _raise_gemini_thinking_max_tokens
+
+    for model in ("gemma4:31b", "google/gemma-4-31b-it"):
+        assert _raise_gemini_thinking_max_tokens(model, {"effort": "high"}, 4096) == 4096
+    assert _raise_gemini_thinking_max_tokens("gemini-3-pro-preview", {"effort": "high"}, 4096) > 4096

@@ -14,7 +14,7 @@ import { isMacPlatform } from '@/lib/platform'
 
 import { inChromiumAppWindow } from './app-window'
 
-export type KeybindCategory = 'composer' | 'profiles' | 'session' | 'navigation' | 'view'
+export type KeybindCategory = 'composer' | 'profiles' | 'session' | 'navigation' | 'view' | 'editor'
 
 // A browser tab acts on some chords before the page sees the keydown: new
 // window / tab / private window, close tab / window, reopen tab, and tab
@@ -79,6 +79,7 @@ function hostAction(
     get defaults() {
       return inChromiumAppWindow() ? native : tab
     },
+    everyDefault: [...native, ...tab],
     // Alt+letter has no Cmd/Ctrl, so it needs the editable-target opt-in to
     // fire from the composer the way the native ⌘/Ctrl chord does. Fixed, not
     // keyed on the window kind: a user's Alt rebind outlives a move into an
@@ -91,15 +92,24 @@ function hostAction(
 // the panel subtitle (not as its own row).
 export const KEYBIND_PANEL_ACTION = 'keybinds.openPanel'
 
-// `composer` is read-only; the rest are rebindable. `view` is the catch-all for
-// layout, appearance, and the panel-opener.
-export const KEYBIND_CATEGORIES: readonly KeybindCategory[] = ['composer', 'profiles', 'session', 'navigation', 'view']
+// `editor` holds only fixed rows. `view` is the catch-all for layout, appearance,
+// and the panel-opener.
+export const KEYBIND_CATEGORIES: readonly KeybindCategory[] = [
+  'composer',
+  'profiles',
+  'session',
+  'navigation',
+  'view',
+  'editor'
+]
 
 export interface KeybindActionMeta {
   id: string
   category: KeybindCategory
   /** Default combos. Empty = shipped unbound (user can assign one). */
   defaults: readonly string[]
+  /** Its defaults in every kind of browser window, when `defaults` follows the window. */
+  everyDefault?: readonly string[]
   /** Display label for CONTRIBUTED actions (built-ins use i18n). */
   label?: string
   /**
@@ -112,8 +122,10 @@ export interface KeybindActionMeta {
    *  editable target (the composer) has focus, beyond the global combo-safety
    *  policy in `actionAllowedInInput`. Bare/shift-only rebinds never qualify,
    *  so a text key stays typing-safe (#71627). `never`: no combo fires while an
-   *  editable target has focus, not even a primary-modifier chord. */
-  editableTargetPolicy?: 'modified' | 'never'
+   *  editable target has focus, not even a primary-modifier chord. `composer`: like
+   *  `modified`, but only in a chat's message box; a terminal, a search field or the
+   *  editor of an earlier message keeps its own Alt chords (Alt+D erases a word). */
+  editableTargetPolicy?: 'composer' | 'modified' | 'never'
 }
 
 // Positional switch slots for *named* profiles: ⌘1…⌘9 for profiles 1-9, then
@@ -142,6 +154,7 @@ function browserTabUnboundAction(
     get defaults() {
       return yieldsToBrowserTab && !inChromiumAppWindow() ? [] : native
     },
+    everyDefault: native,
     ...(options.passthrough ? { passthrough: true as const } : {})
   }
 }
@@ -173,6 +186,13 @@ export const SESSION_SLOT_COUNT = 9
 const SESSION_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: SESSION_SLOT_COUNT }, (_, i) =>
   browserTabUnboundAction(`session.slot.${i + 1}`, 'session', [`ctrl+${i + 1}`], { macBrowserTabKeepsNative: true })
 )
+
+// An Alt chord the user gives one of these runs from the message box too. Not on macOS: Option+letter
+// types a character there (⌥⇧A is Å), so with the cursor in text it stays text; ⌘ and ⌃ chords
+// always run.
+const altChordWhileTyping: Pick<KeybindActionMeta, 'editableTargetPolicy'> = isMacPlatform()
+  ? {}
+  : { editableTargetPolicy: 'composer' }
 
 export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // ── Composer ─────────────────────────────────────────────────────────────
@@ -229,14 +249,19 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   hostAction('session.prev', 'session', ['ctrl+shift+tab', 'ctrl+pageup'], { mac: 'mod+ctrl+[', other: 'alt+[' }),
   ...SESSION_SLOT_ACTIONS,
   { id: 'session.focusSearch', category: 'session', defaults: ['mod+shift+f'] },
-  { id: 'session.togglePin', category: 'session', defaults: [] },
+  { id: 'session.togglePin', category: 'session', defaults: [], ...altChordWhileTyping },
   { id: 'conversation.scrollPageUp', category: 'session', defaults: ['pageup'] },
   { id: 'conversation.scrollPageDown', category: 'session', defaults: ['pagedown'] },
   // Archive the active session. Ships unbound (like `session.togglePin`) so an
   // irreversible-feeling, mouse-only action doesn't silently claim a chord for
   // every user — surfaced in the panel for opt-in binding (the issue suggests
-  // ⌘⇧⌫ / Ctrl+Shift+⌫).
-  { id: 'session.archive', category: 'session', defaults: [] },
+  // ⌘⇧⌫ / Ctrl+Shift+⌫). Like the pin, an assigned Alt chord must also fire
+  // from the composer, which usually has focus.
+  { id: 'session.archive', category: 'session', defaults: [], ...altChordWhileTyping },
+  // ⌘Z / Ctrl+Z — undo the last archive, matching Mail and Finder. Never fires
+  // from an editable target, so the input keeps its own text undo. Ships bound
+  // (unlike `session.archive`) because undo is the safety net, not the action.
+  { id: 'session.undoArchive', category: 'session', defaults: ['mod+z'], editableTargetPolicy: 'never' },
   // ⌘⇧B — "b" for branch: spin up a new git worktree from the active repo.
   { id: 'workspace.newWorktree', category: 'session', defaults: ['mod+shift+b'] },
   // ⌘O — the editor-standard "open folder" chord (VS Code ⌘O, Zed's
@@ -327,6 +352,9 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // and a user who prefers a dedicated chord can bind one.
   { id: 'view.findNext', category: 'view', defaults: [] },
   { id: 'view.findPrevious', category: 'view', defaults: [] },
+  // ⌘E — "e" for edit: opens the editor on the file preview on screen. `passthrough` and `never`:
+  // Ctrl+E is end-of-line in a terminal, and the key belongs to any text field that has focus.
+  { id: 'view.editPreview', category: 'view', defaults: ['mod+e'], editableTargetPolicy: 'never', passthrough: true },
   { id: 'appearance.toggleMode', category: 'view', defaults: ['shift+x'] },
   { id: 'keybinds.openPanel', category: 'view', defaults: ['mod+/'] }
 ]
@@ -478,8 +506,10 @@ function comboHasNonShiftModifier(combo: string): boolean {
  *  `editableTargetPolicy` gate that `actionAllowedInInput` consults. Only a
  *  combo with a real modifier qualifies — a bare or shift-only rebind stays
  *  with the input so it can never hijack typing. */
-export function keybindActionAllowedInEditableTarget(id: string, combo: string): boolean {
-  return keybindAction(id)?.editableTargetPolicy === 'modified' && comboHasNonShiftModifier(combo)
+export function keybindActionAllowedInEditableTarget(id: string, combo: string, inMessageBox = false): boolean {
+  const policy = keybindAction(id)?.editableTargetPolicy
+
+  return (policy === 'modified' || (policy === 'composer' && inMessageBox)) && comboHasNonShiftModifier(combo)
 }
 
 /** True when the action never fires while an editable target has focus. */
@@ -537,5 +567,20 @@ export const KEYBIND_READONLY: readonly KeybindReadonly[] = [
   { id: 'view.terminalCopy', category: 'view', keys: isMacPlatform() ? ['mod+c'] : ['mod+shift+c'] },
   { id: 'view.terminalPaste', category: 'view', keys: isMacPlatform() ? ['mod+v'] : ['mod+shift+v'] },
   // Global OS chord registered in main while HUD mode is up.
-  { id: 'hud.snapToPointer', category: 'view', keys: ['mod+shift+g'] }
+  { id: 'hud.snapToPointer', category: 'view', keys: ['mod+shift+g'] },
+  // Answered while a Browser page has the keyboard; right-rail/preview-page-commands.ts reads its keys here.
+  { id: 'browser.reload', category: 'view', keys: ['mod+r', 'f5'] },
+  { id: 'browser.hardReload', category: 'view', keys: ['mod+shift+r'] },
+  { id: 'browser.address', category: 'view', keys: ['mod+l'] },
+  { id: 'browser.print', category: 'view', keys: ['mod+p'] },
+  // The file editor's own keymap (components/chat/code-editor.tsx), so these keys can be found.
+  { id: 'editor.save', category: 'editor', keys: ['mod+s', 'mod+enter'] },
+  { id: 'editor.comment', category: 'editor', keys: ['mod+/'] },
+  { id: 'editor.indent', category: 'editor', keys: ['tab', 'mod+]'] },
+  { id: 'editor.outdent', category: 'editor', keys: ['shift+tab', 'mod+['] },
+  { id: 'editor.moveLine', category: 'editor', keys: ['alt+up', 'alt+down'] },
+  { id: 'editor.deleteLine', category: 'editor', keys: ['mod+shift+k'] },
+  { id: 'editor.undo', category: 'editor', keys: ['mod+z'] },
+  { id: 'editor.redo', category: 'editor', keys: isMacPlatform() ? ['mod+shift+z'] : ['mod+y'] },
+  { id: 'editor.cancel', category: 'editor', keys: ['escape'] }
 ]

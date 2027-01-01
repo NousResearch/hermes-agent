@@ -1,25 +1,22 @@
 // @vitest-environment jsdom
-import type { AppendMessage } from '@assistant-ui/react'
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { translateNow } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { MAX_ERROR_TEXT_BYTES } from '@/lib/error-size'
 import { errorCardActions } from '@/lib/error-surface'
 
 import {
   acquireSubmitInFlight,
-  appendText,
-  base64FromDataUrl,
   clearSessionRecentlyInterrupted,
   clearSubmitInFlight,
   failedTurnRetryAllowed,
   friendlyRemoteAttachError,
   type GatewayRequest,
-  imageFilenameFromPath,
   inlineErrorMessage,
   isAdmittedFailedTurn,
   isFailedUserTurn,
-  isSessionBusyError,
   isSessionIdCandidate,
   isSessionRecentlyInterrupted,
   isSubmitInFlight,
@@ -32,7 +29,6 @@ import {
   renderRpcResult,
   SessionRecoveryAborted,
   shouldInterruptBeforeRewind,
-  slashStatusText,
   SUBMIT_IN_FLIGHT_TTL_MS,
   visibleUserIndexAtOrdinal,
   visibleUserOrdinal,
@@ -134,12 +130,14 @@ describe('inlineErrorMessage', () => {
   it('falls back for non-error, non-string input', () => {
     expect(inlineErrorMessage(undefined, 'fallback')).toBe('fallback')
   })
-})
 
-describe('session error classifiers', () => {
-  it('detects busy errors', () => {
-    expect(isSessionBusyError(new Error('session busy'))).toBe(true)
-    expect(isSessionBusyError(new Error('other'))).toBe(false)
+  it('answers one generic sentence for an error over the size limit', () => {
+    const wrapper = "Error invoking remote method 'x': Error: "
+    const atLimit = wrapper + 'x'.repeat(MAX_ERROR_TEXT_BYTES - wrapper.length)
+
+    expect(inlineErrorMessage(new Error(atLimit.slice(0, -1)), 'fallback')).toBe(atLimit.slice(wrapper.length, -1))
+    expect(inlineErrorMessage(new Error(atLimit), 'fallback')).toBe(atLimit.slice(wrapper.length))
+    expect(inlineErrorMessage(new Error(`${atLimit}x`), 'fallback')).toBe(translateNow('notifications.errors.tooLarge'))
   })
 })
 
@@ -380,27 +378,6 @@ describe('withSessionNotFoundResume', () => {
   })
 })
 
-describe('base64FromDataUrl', () => {
-  it('returns the part after the comma', () => {
-    expect(base64FromDataUrl('data:image/png;base64,AAAA')).toBe('AAAA')
-  })
-
-  it('returns empty when there is no comma', () => {
-    expect(base64FromDataUrl('nope')).toBe('')
-  })
-})
-
-describe('imageFilenameFromPath', () => {
-  it('takes the last path segment', () => {
-    expect(imageFilenameFromPath('/a/b/c.png')).toBe('c.png')
-    expect(imageFilenameFromPath('C:\\a\\b\\d.jpg')).toBe('d.jpg')
-  })
-
-  it('defaults when the path is empty', () => {
-    expect(imageFilenameFromPath('')).toBe('image.png')
-  })
-})
-
 describe('friendlyRemoteAttachError', () => {
   it('passes non-cap errors through', () => {
     const original = new Error('something else')
@@ -434,29 +411,6 @@ describe('readFileDataUrlForAttach', () => {
   })
 })
 
-describe('slashStatusText', () => {
-  it('joins command and trimmed output', () => {
-    expect(slashStatusText('/model', '  gpt  ')).toBe('slash:/model\ngpt')
-  })
-
-  it('omits empty output', () => {
-    expect(slashStatusText('/clear', '   ')).toBe('slash:/clear')
-  })
-})
-
-describe('appendText', () => {
-  it('concatenates text parts and trims', () => {
-    const message = {
-      content: [
-        { type: 'text', text: ' a' },
-        { type: 'text', text: 'b ' }
-      ]
-    } as unknown as AppendMessage
-
-    expect(appendText(message)).toBe('ab')
-  })
-})
-
 describe('visible user ordinals', () => {
   const messages = [
     { role: 'user', hidden: false },
@@ -476,75 +430,10 @@ describe('visible user ordinals', () => {
 })
 
 describe('renderRpcResult', () => {
-  describe('session.compress (summary shape)', () => {
-    it('renders the summary headline with token line and note', () => {
-      expect(
-        renderRpcResult(
-          {
-            summary: {
-              headline: 'Compressed: 280 → 120 messages',
-              token_line: 'Approx request size: ~126,575 → ~30,000 tokens',
-              note: 'Removed 8 older turns',
-              noop: false
-            }
-          },
-          'compress'
-        )
-      ).toBe(
-        [
-          '✓ Compressed: 280 → 120 messages',
-          '  Approx request size: ~126,575 → ~30,000 tokens',
-          '  Removed 8 older turns'
-        ].join('\n')
-      )
-    })
-  })
-
   describe('session.status', () => {
     it('passes through the multi-line plain-text output verbatim', () => {
       const output = 'Hermes TUI Status\n\nSession ID: s-1\nModel: nous-hermes-3 (unknown)'
       expect(renderRpcResult({ output }, 'status')).toBe(output)
-    })
-  })
-
-  describe('session.usage', () => {
-    it('formats all usage counters in the host locale', () => {
-      const format = new Intl.NumberFormat().format
-
-      expect(renderRpcResult({ calls: 12, input: 1_234_567, output: 89_012, total: 1_323_579 }, 'usage')).toBe(
-        `Usage: ${format(12)} calls · ${format(1_234_567)} in / ${format(89_012)} out · ${format(1_323_579)} total`
-      )
-    })
-
-    it('appends credits_lines when present', () => {
-      const body = renderRpcResult(
-        {
-          calls: 1,
-          input: 10,
-          output: 20,
-          total: 30,
-          credits_lines: ['Nous credits: 8,420 remaining', 'Resets: 2026-08-01']
-        },
-        'usage'
-      )
-
-      expect(body.split('\n').slice(1)).toEqual(['Nous credits: 8,420 remaining', 'Resets: 2026-08-01'])
-    })
-  })
-
-  describe('agents.list', () => {
-    it('formats each process with status, command, and metadata', () => {
-      expect(
-        renderRpcResult(
-          {
-            processes: [
-              { session_id: 's-1', command: 'npm test', status: 'running', uptime: 42 },
-              { session_id: 's-2', command: 'vitest', status: 'completed' }
-            ]
-          },
-          'agents'
-        )
-      ).toBe(['• [running] npm test (42s · s-1)', '• [completed] vitest (s-2)'].join('\n'))
     })
   })
 

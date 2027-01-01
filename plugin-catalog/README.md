@@ -84,10 +84,14 @@ meaningful:
    `window.hermesDesktop` bridge calls and on the app's markup selected any
    other way (`[data-slot]`, `[data-tree-*]` in CSS text or `closest()`); a
    plugin that needs a capability the SDK lacks asks for an SDK hook instead
-   of patching around it.
+   of patching around it. It also refuses an entry the app could never load:
+   JavaScript that does not parse (`desktop syntax`, with the line and the
+   reason), or an import of any other module, a file beside the entry included
+   (`desktop imports`).
 9. **No runtime overrides of Hermes core.** A listed plugin extends Hermes only
-   through public surfaces: hooks, middleware, provider profiles and the
-   other `register_*` APIs, and Desktop SDK slots and routes. It must not
+   through public surfaces: the Python SDK (`hermes_sdk`); for plugins still on
+   `register(ctx)`, hooks, middleware, provider profiles and the other
+   `register_*` APIs; and Desktop SDK slots and routes. It must not
    replace, wrap or rebind core functions, methods, module attributes or
    private dicts in place (`AIAgent.<method> = ...`, `setattr(server, ...)`,
    `sys.modules[...]`, writes into a core module's tables). Two plugins
@@ -111,15 +115,20 @@ meaningful:
    recent floor alone is not grounds to hold an entry.
 
 11. **Credentials come through Hermes, never from files.** A plugin gets
-   secrets only through Hermes's routes. Its declared `requires_env` and
-   `config_schema` secrets are read with `agent.secret_scope.get_secret(NAME)`,
-   which honours the active agent (a bare `os.environ` read can pick up another
+   secrets only through Hermes's routes. An SDK plugin reads the secrets it
+   declares in `requires_env` or `optional_env` with `services.secrets.get(NAME)`.
+   A plugin still on `register(ctx)` reads its declared `requires_env` and
+   `config_schema` secrets with `agent.secret_scope.get_secret(NAME)`. Both
+   honour the active agent (a bare `os.environ` read can pick up another
    agent's key under multiplexing). A subscription sign-in (Codex / ChatGPT
-   today) is used only through `credentialed_provider_request` with
-   `requires_auth`, so Hermes attaches the token and the plugin never holds it. An
+   or Nous Portal) is declared under `requires_auth` and used only through
+   `services.http.request(..., auth=...)` in the SDK, or
+   `credentialed_provider_request` on the legacy route: Hermes attaches the token
+   itself, never hands the plugin its auth objects, and redacts that token from
+   what the response echoes back. An
    OAuth client for a third-party API (the user's own Google Cloud client, for
    example) is declared under `oauth:` in `plugin.yaml`, signed in with
-   `hermes auth add <plugin>:<id>` and used through the same helper; Hermes
+   `hermes auth add <plugin>:<id>` and used through the same call on each route; Hermes
    stores and refreshes that token too. Its `authorize_url`, `token_url` and
    `hosts` are `https` only, and its `hosts` belong to the API the scopes are for. A plugin never reads `.env` files, Hermes's `auth.json`, another tool's login (a
    vendor CLI's token file, a browser profile, a keychain) or any other
@@ -209,6 +218,12 @@ meaningful:
    such as USDC, payments (x402 and similar), multi-coin wallets, exchanges and
    markets, price tickers, safety and scam checks, and broadly adopted assets
    such as Bitcoin, Ethereum and Solana.
+21. **The file is named after the entry.** An entry lives in
+   `plugin-catalog/<name>.yaml`, where `<name>` is exactly its `name:` field, not
+   the repository's name when the two differ. The structural check
+   (`scripts/validate_plugin_catalog.py`) fails any other file name and prints
+   the expected one. `removed.yaml` is not an entry and keeps its name, so
+   `removed` is reserved and cannot name an entry.
 <!-- admission-rules:end -->
 
 The step-by-step submission guide, with the same rules and what reviewers check,
@@ -257,11 +272,19 @@ the plugin integrates into Hermes, and that company is well known or reputable.
 `verified`; a contributor PR that sets either is changed to `community` in
 review. The required `Plugin catalog trusted-tier approval` check
 (`.github/workflows/plugin-catalog-trusted-tier.yml`) blocks any PR that adds an
-entry at `official` or `verified`, moves an entry onto one of them, newly sets
-`default: true`, or leaves an entry carrying `reviewed_scan_findings` with any
-change beyond its display-only keys (`description`, `title`, `category`,
-`docs_url`, `image`, `screenshots`, `readme`, `known_issues`), until @teknium1 or @unsupportedpastels approves it; pin bumps of
-an entry already at its tier are not gated.
+entry at `official` or `verified`, moves an entry onto, off or between them,
+deletes such an entry, renames its file, changes its `name`, `repo` or `subdir`,
+sets or changes `default` (`true` or a version spec), changes `platforms`,
+`requires_hermes` or `category` on an entry with `default` on, takes a plugin off
+`removed.yaml`, touches a catalog YAML file whose path is not all lower case, or
+leaves an entry carrying `reviewed_scan_findings` with any change beyond its
+display-only keys (`description`, `title`, `category`, `docs_url`, `image`,
+`screenshots`, `readme`, `known_issues`), until @teknium1 or
+@unsupportedpastels approves it. Installs follow an entry by its name, so giving up
+a trusted name is reviewed like granting one. Pin bumps of an entry already at its
+tier, dropping a `default`, deleting, renaming or otherwise editing a `community`
+entry and adding a `removed.yaml` row are not gated. An entry or a `removed.yaml` the check
+cannot read is.
 
 `default: true` ships an entry to every Hermes home at its pinned commit and
 enables it automatically:
@@ -349,7 +372,8 @@ the change and time to update before anything is delisted.
 
 Entries whose repository was deleted, or whose pinned commit no longer exists (force-pushed
 away), are delisted automatically: `.github/workflows/catalog-dead-repos.yml` checks every entry
-each week and opens one PR deleting the dead ones, for a maintainer to review.
+each week and opens one PR deleting the dead ones, for a maintainer to review. When one of them is
+`official` or `verified`, that PR needs the named approval described under `tier` above.
 
 ## Names
 

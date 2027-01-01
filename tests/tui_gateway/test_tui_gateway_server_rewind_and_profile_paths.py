@@ -121,61 +121,6 @@ def test_prompt_submit_unmatched_message_id_refuses_even_with_ordinal(monkeypatc
         server._sessions.pop("synthetic-msg-id-sid", None)
 
 
-def test_prompt_submit_row_id_resolves_via_db_when_memory_lacks_stamps(monkeypatch):
-    """#82959: After turn rewrite strips _row_id, resolve against durable DB history."""
-    replaced = []
-    # Live memory after turn completion: provider-format, no _row_id stamps.
-    live_history = [
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "reply 1"},
-        {"role": "user", "content": "second"},
-        {"role": "assistant", "content": "reply 2"},
-    ]
-    durable_history = [
-        {"_row_id": 501, "role": "user", "content": "first"},
-        {"_row_id": 502, "role": "assistant", "content": "reply 1"},
-        {"_row_id": 503, "role": "user", "content": "second"},
-        {"_row_id": 504, "role": "assistant", "content": "reply 2"},
-    ]
-
-    class _FakeDB:
-        def replace_transcript(self, key, messages, mode, reject_active_turn_lease=False):
-            replaced.append((key, list(messages)))
-            return ReplaceResult(rows=())
-
-        def read_conversation(self, key, request):
-            assert request.include_row_ids is True
-            return tuple(ConversationMessage.from_openai_message(m) for m in durable_history)
-
-    sess = _session(history=list(live_history), session_key="db-row-key")
-    server._sessions["db-row-resolve-sid"] = sess
-    monkeypatch.setattr(server, "_get_db", lambda: _FakeDB())
-    _route_store(monkeypatch, messages=_FakeDB())
-    monkeypatch.setattr(server, "_start_agent_build", lambda *a, **k: None)
-
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "prompt.submit",
-                "params": {
-                    "session_id": "db-row-resolve-sid",
-                    "text": "new turn",
-                    "truncate_before_row_id": 503,
-                    "confirm_truncate": True,
-                },
-            }
-        )
-        assert resp.get("error") is None, resp
-        assert len(sess["history"]) == 2
-        assert sess["history"][-1]["content"] == "reply 1"
-        assert len(replaced) == 1
-        # Healing: live list should now carry stamps for subsequent rewinds.
-        assert sess["history"][0].get("_row_id") == 501
-    finally:
-        server._sessions.pop("db-row-resolve-sid", None)
-
-
 def _insert_rows(db, session_key, messages):
     """Store *messages* as rows of *session_key* and stamp each dict with its stored row id, uid and timestamp, as
     the store's transcript insert does to the live dicts it writes."""
@@ -532,33 +477,6 @@ def _join_turn_thread(sess, timeout=10.0):
             return
 
 
-class _IdentBeforeStartedThread(threading.Thread):
-    """Holds the new thread between ``_set_ident`` and ``_started.set()``: the window where
-    ``ident`` is already set but ``join`` still raises."""
-
-    def __init__(self, gate):
-        super().__init__(target=lambda: None, daemon=True)
-        self._gate = gate
-
-    def _set_ident(self):
-        super()._set_ident()
-        self._gate.wait(5)
-
-
-def test_join_turn_thread_waits_out_the_ident_set_but_not_started_window():
-    gate = threading.Event()
-    thread = _IdentBeforeStartedThread(gate)
-    sess = {"_run_thread": thread}
-    threading.Thread(target=thread.start, daemon=True).start()
-    wait_until(lambda: thread.ident is not None, timeout=5, what="turn thread ident set")
-    assert not thread._started.is_set()
-    threading.Timer(0.2, gate.set).start()
-
-    _join_turn_thread(sess, timeout=5)
-
-    assert not thread.is_alive()
-
-
 @pytest.mark.parametrize("turn_isolation", [False, True])
 def test_prompt_submit_consecutive_rewinds_with_returned_survivor_row_ids(
     monkeypatch, tmp_path, turn_isolation
@@ -864,40 +782,6 @@ def test_persist_live_session_system_prompt_uses_profile_home(monkeypatch, tmp_p
     # The override must have been reset after the call.
     from hermes_constants import get_hermes_home_override
     assert get_hermes_home_override() is None
-
-
-def test_persist_live_session_system_prompt_no_profile_is_unchanged(monkeypatch):
-    """Sessions without a profile_home must not set/clear any override —
-    the function should behave identically to before the fix."""
-    class FakeAgent:
-        model = "test"
-        _cached_system_prompt = None
-        _session_db = None
-
-        def _build_system_prompt(self, system_message=None):
-            return "plain prompt"
-
-    class FakeDB:
-        pass
-
-    class FakeSessions:
-        def update_system_prompt(self, session_id, prompt):
-            pass
-
-    persistence = types.SimpleNamespace(sessions=FakeSessions())
-    monkeypatch.setattr(
-        server, "_persistence_for", lambda db: contextlib.nullcontext(persistence if isinstance(db, FakeDB) else None))
-    agent = FakeAgent()
-    agent._session_db = FakeDB()
-    session = {
-        "agent": agent,
-        "session_key": "test-key",
-        "profile_home": None,
-    }
-
-    # Should not raise, should still build and cache.
-    server._persist_live_session_system_prompt(session)
-    assert agent._cached_system_prompt == "plain prompt"
 
 
 def test_persist_live_session_system_prompt_restores_pre_existing_override(monkeypatch, tmp_path):

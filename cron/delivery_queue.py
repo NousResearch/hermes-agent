@@ -14,6 +14,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,7 +22,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from agent.deadline import poll_until
 from agent.redact import redact_sensitive_text
-from cron.executions import _owner_is_live, _process_start_time
+from cron.executions import _owner_is_live, _process_start_time, touch_execution_progress
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
@@ -225,6 +226,23 @@ def get_status(execution_id: str) -> Optional[dict]:
     }
 
 
+def mark_redelivered(execution_id: str) -> None:
+    """Flip a failed row (or its tombstone) to delivered after the gateway ledger redelivered the
+    payload the live adapter had rejected (#175701). Only a failed row settles: any other status
+    is left alone, so a replay of the outcome is a no-op."""
+    with _transaction() as conn:
+        conn.execute(
+            "UPDATE deliveries SET status='delivered', error=NULL, finished_at=? "
+            "WHERE execution_id=? AND status='failed'",
+            (_hermes_now().isoformat(), str(execution_id)),
+        )
+        conn.execute(
+            "UPDATE delivery_tombstones SET terminal_status='delivered' "
+            "WHERE execution_id=? AND terminal_status='failed'",
+            (str(execution_id),),
+        )
+
+
 def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:
     """Atomically claim one pending send before touching the transport."""
     pid = os.getpid()
@@ -329,15 +347,38 @@ def recover_abandoned() -> int:
     return len(fenced)
 
 
+def _claim_unheld(hold: Callable[[dict, bool], bool], held: list[str]) -> Optional[dict]:
+    """Claim the oldest pending row *hold* lets go. Asked right before each claim, so a row queued during the
+    drain (a failure alert) is asked about too; *held* collects the rows this drain leaves."""
+    while True:
+        with _transaction() as conn:
+            row = conn.execute(
+                "SELECT execution_id, job_json, for_failure FROM deliveries WHERE status='pending' "
+                "AND execution_id NOT IN (SELECT value FROM json_each(?)) "
+                "ORDER BY julianday(created_at), created_at, execution_id LIMIT 1", (json.dumps(held),)).fetchone()
+        if row is None:
+            return None
+        try:
+            waits = hold(json.loads(row["job_json"]), bool(row["for_failure"]))
+        except Exception:
+            logger.debug("Cron delivery %s: login check failed", row["execution_id"], exc_info=True)
+            waits = False  # the send reports what is wrong with it
+        if not waits and (claimed := claim_next(execution_id=row["execution_id"])):
+            return claimed
+        held.append(row["execution_id"])
+
+
 def drain(
     send: Callable[[dict, str, bool], Optional[str]], *, limit: int = 20,
-    execution_id: Optional[str] = None
+    execution_id: Optional[str] = None, hold: Optional[Callable[[dict, bool], bool]] = None,
 ) -> int:
-    """Deliver pending rows through *send*, terminalizing every claimed row."""
+    """Deliver pending rows through *send*, terminalizing every claimed row. A row whose
+    ``hold(job, for_failure)`` is true stays pending for a later drain."""
     recover_abandoned()
+    held: list[str] = []
     processed = 0
     for _ in range(max(0, limit)):
-        row = claim_next(execution_id=execution_id)
+        row = claim_next(execution_id=execution_id) if hold is None else _claim_unheld(hold, held)
         if row is None:
             break
         with _lock:
@@ -408,6 +449,20 @@ def _terminalize_wait_timeout(execution_id: str) -> str:
     return str(row["error"] or f"delivery {row['status']}")
 
 
+def enqueue_worker_delivery(execution_id: str, job: dict, content: str, *, for_failure: bool,
+                            target_count: int) -> Optional[str]:
+    # Keep the queue pickup budget separate from sequential per-target attachment sends.
+    from cron.scheduler_script import _media_send_timeout_for
+    from gateway.platforms.base import BasePlatformAdapter
+
+    media, _ = BasePlatformAdapter.extract_media(content)
+    if not media:
+        return enqueue_and_wait(execution_id, job, content, for_failure=for_failure)
+    uploads = sum(_media_send_timeout_for(path) for path, _ in BasePlatformAdapter.filter_media_delivery_paths(media))
+    return enqueue_and_wait(execution_id, job, content, for_failure=for_failure,
+                            upload_timeout=target_count * uploads)
+
+
 def enqueue_and_wait(
     execution_id: str,
     job: dict,
@@ -415,6 +470,7 @@ def enqueue_and_wait(
     *,
     for_failure: bool = False,
     timeout: Optional[float] = None,
+    upload_timeout: float = 0.0,
 ) -> Optional[str]:
     """Queue delivery and wait for a gateway's terminal at-most-once outcome."""
     queued = enqueue(execution_id, job, content, for_failure=for_failure)
@@ -425,11 +481,29 @@ def enqueue_and_wait(
     wait_timeout = (
         DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS if timeout is None else max(0.0, timeout)
     )
+    next_stamp = 0.0
+
     def _terminal_row() -> Optional[dict]:
+        nonlocal next_stamp
         row = get_status(execution_id)
+        # Only the owning worker can stamp the execution. Keep it live during a bounded
+        # multi-upload wait; the gateway's claim and the job heartbeat do not refresh it.
+        if row and row["status"] == "delivering" and time.monotonic() >= next_stamp:
+            next_stamp = time.monotonic() + 60
+            try:
+                touch_execution_progress(execution_id)
+            except Exception:
+                logger.debug("Cron delivery %s: progress stamp failed", execution_id, exc_info=True)
         return row if row and row["status"] in _TERMINAL else None
 
     row = poll_until(_terminal_row, wait_timeout, 1.0)
+    if row is None and upload_timeout > 0:
+        # An offline gateway still gets only the normal pickup window. A pending row
+        # stays queued; never fence a claim racing this last read.
+        current = get_status(execution_id)
+        if current and current["status"] == "pending":
+            return None
+        row = poll_until(_terminal_row, upload_timeout, 1.0)
     if row is None:
         return _terminalize_wait_timeout(execution_id) or None
     return None if row["status"] in {"delivered", "suppressed"} else str(

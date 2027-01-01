@@ -1,7 +1,8 @@
 import type { ModelCapabilities, ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
 import type { QueryFunctionContext } from '@tanstack/react-query'
 
-import { getGlobalModelOptions, type HermesGateway } from '@/hermes'
+import { getGlobalModelOptions, type HermesGateway, type ProfileScope } from '@/hermes'
+import { contextPickBase } from '@/lib/context-variant'
 import { queryClient } from '@/lib/query-client'
 
 type CatalogProviderIdentity = Partial<Pick<ModelOptionProvider, 'aliases' | 'name'>> &
@@ -19,6 +20,30 @@ export function catalogProviderMatches(provider: CatalogProviderIdentity, curren
     provider.name === currentProvider ||
     (provider.aliases?.includes(currentProvider) ?? false)
   )
+}
+
+/** Whether the backend offers GPT-6.3 Astra Persistent reasoning for `model` on this catalog row
+ *  (`capabilities.persistent_reasoning`, the only signal; never inferred from the slug). A `-900k`
+ *  pick the row lists answers for itself; one it does not list falls back to its base model. */
+export function persistentReasoningOffered(
+  capabilities: Readonly<Record<string, ModelCapabilities>> | null | undefined,
+  model: string | null | undefined
+): boolean {
+  const id = (model ?? '').trim()
+
+  if (!id || !capabilities) {
+    return false
+  }
+
+  const own = capabilities[id]
+
+  if (own) {
+    return own.persistent_reasoning === true
+  }
+
+  const base = contextPickBase(id)
+
+  return base ? capabilities[base]?.persistent_reasoning === true : false
 }
 
 /** The picker's provider order on every surface: Nous Portal first when the catalog has it, then
@@ -62,15 +87,14 @@ export function currentModelCapabilities(
   return findCatalogProvider(options?.providers ?? [], provider)?.capabilities?.[model]
 }
 
-/** The current model's declared effort levels (`capabilities.reasoning_efforts`, #164122) from
- *  the owner's cached `model.options` catalog — this session's query, else the same owner's
- *  `global` one, never another profile's or connection's — for callers outside the menu's React
- *  tree (the reasoning step shortcut). undefined = none known. */
-export function cachedDeclaredEffortLevels(
+/** `currentModelCapabilities` from the owner's cached `model.options` catalog — this session's query,
+ *  else the same owner's `global` one, never another profile's or connection's — for callers outside
+ *  the menu's React tree (the reasoning step shortcut). undefined = none known. */
+export function cachedModelCapabilities(
   owner: { ownerConnectionId?: null | string; profile: null | string | undefined; sessionId?: null | string },
   provider: string,
   model: string
-): readonly string[] | undefined {
+): ModelCapabilities | undefined {
   const keys = [
     modelOptionsQueryKey(owner.profile, owner.sessionId, owner.ownerConnectionId),
     modelOptionsQueryKey(owner.profile, null, owner.ownerConnectionId)
@@ -80,7 +104,7 @@ export function cachedDeclaredEffortLevels(
     const caps = currentModelCapabilities(queryClient.getQueryData<ModelOptionsResult>(key), provider, model)
 
     if (caps) {
-      return caps.reasoning_efforts ?? undefined
+      return caps
     }
   }
 
@@ -213,6 +237,17 @@ export interface ModelOptionsRequest {
   sessionId?: null | string
 }
 
+/** Provider setup needs the Desktop route alias, not the gateway's resolved catalog profile. */
+export function modelSetupOwner(connectionId: null | string | undefined, catalogProfile: string, setupProfile?: string) {
+  return { connectionId, profile: setupProfile ?? catalogProfile }
+}
+
+/** The same owner as a setup request takes it. With no machine given, the name alone: it stays on the machine the
+ *  catalog was read from, where an explicit blank would mean the primary one. */
+export function setupScope(owner: { connectionId?: null | string; profile: string }): ProfileScope {
+  return owner.connectionId === undefined ? owner.profile : owner
+}
+
 export function modelOptionsQueryKey(
   profile: null | string | undefined,
   sessionId?: null | string,
@@ -224,8 +259,8 @@ export function modelOptionsQueryKey(
   return ['model-options', profileKey, sessionId || 'global', ...(ownerKey ? ['owner', ownerKey] : [])] as const
 }
 
-function hasSelectableModels(options: ModelOptionsResult | null | undefined): boolean {
-  return options?.providers?.some(provider => (provider.models?.length ?? 0) > 0) ?? false
+function hasPickerRows(options: ModelOptionsResult | null | undefined): boolean {
+  return options?.providers?.some(provider => provider.reauth_required === true || (provider.models?.length ?? 0) > 0) ?? false
 }
 
 function restModelOptions(
@@ -307,7 +342,7 @@ export async function requestModelOptions({
       gatewayError = error
     }
 
-    if (gatewayOptions && (pickerUsage || hasSelectableModels(gatewayOptions))) {
+    if (gatewayOptions && (pickerUsage || hasPickerRows(gatewayOptions))) {
       return gatewayOptions
     }
 
@@ -320,10 +355,11 @@ export async function requestModelOptions({
       try {
         const restOptions = await restModelOptions(explicitOnly, refresh, pickerUsage, profile)
 
-        if (hasSelectableModels(restOptions)) {
+        if (hasPickerRows(restOptions)) {
           return {
             ...restOptions,
             ...(sessionId ? { providers: withoutRouteUsage(restOptions.providers) } : {}),
+            serving_fallback: gatewayOptions?.serving_fallback,
             ...(gatewayOptions?.provider ? { provider: gatewayOptions.provider } : {}),
             ...(gatewayOptions?.model ? { model: gatewayOptions.model } : {})
           }

@@ -11,6 +11,7 @@ import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins
 import { createBrowserFilesBridge } from '@/lib/browser-files'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import {
+  closeBrowserNotifications,
   installBrowserNotifications,
   onBrowserFocusSession,
   showBrowserNotification
@@ -98,7 +99,7 @@ export function installBrowserDesktopBridge(): boolean {
   const activeApi = <T>(request: HermesApiRequest) =>
     browserApi<T>(bootstrapFor(request.connectionId ?? activeConnectionId()), request)
 
-  // Members with no connection of their own (host files, uploads) follow the window's connection.
+  // Members with no connection of their own (host files) follow the window's connection.
   const activeBootstrap: BrowserBootstrap = {
     get authRequired() {
       return bootstrapFor(activeConnectionId()).authRequired
@@ -210,10 +211,8 @@ export function installBrowserDesktopBridge(): boolean {
   }
 
   const uploads = createBrowserUploadsBridge({
-    api: activeApi,
     assetsBasePath: bootstrap.basePath,
-    bootstrap: activeBootstrap,
-    currentProfile,
+    currentTarget: () => ({ bootstrap: bootstrapFor(activeConnectionId()), profile: currentProfile() }),
     objectUrls,
     previewUrls
   })
@@ -262,6 +261,7 @@ export function installBrowserDesktopBridge(): boolean {
       return { count: query && find?.call(window, query) ? 1 : 0 }
     },
     notify: async payload => showBrowserNotification(payload),
+    notifySeen: closeBrowserNotifications,
     // A browser has no idle clock that counts other apps; the reporter falls back to input in this tab.
     presence: {
       get: async () => ({

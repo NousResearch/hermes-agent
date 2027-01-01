@@ -393,7 +393,7 @@ def _project_node(
     pid: str, label: str, path: Optional[str], repos: list[dict], session_count: int,
     last_active: float, preview_sessions: list[dict], sessions: Optional[list[dict]] = None,
     **flags: Any) -> dict:
-    """``flags`` overrides ``color``/``icon``/``isAuto``/``isNoProject``; key order = wire shape."""
+    """``flags`` overrides ``color``/``icon``/``isAuto``/``isNoProject`` (or adds ``folders``); key order = wire shape."""
     rows = sessions or []
     node = {
         "id": pid, "label": label, "path": path, "color": None, "icon": None,
@@ -482,6 +482,29 @@ def build_tree(
     if resolve is not None:
         resolve = cache(resolve)
     active_projects = [p for p in projects if not p.get("archived")]
+    archived_folders: dict[str, list[str]] = {}  # folder key -> its paths as declared
+    for folder in (f for p in projects if p.get("archived") for f in p.get("folders") or []):
+        if path := _field(folder, "path"):
+            for key in {_path_key(path), _path_key(_field(folder, "real_path") or path)}:
+                archived_folders.setdefault(key, []).append(path)
+
+    def _auto_flags(root_key: str) -> dict[str, Any]:
+        # Exact folder only: archiving a broad parent folder must not hide the repos inside it,
+        # so a chat in a subfolder keeps its own unmarked auto project.
+        return {"isAuto": True, **({"inArchivedProject": True} if root_key in archived_folders else {})}
+
+    def _linked_cwds(pid: str, root: str, rows: list[dict]) -> dict[str, list[str]]:
+        """Folders of this project written through a symlink: git names the resolved root, so only this
+        machine can tell a client which project such a chat works in. Sent while a folder is archived.
+        A row filed here by hand says nothing about its folder."""
+        if not archived_folders:
+            return {}
+        cwds = {_field(s, "cwd") for s in rows if s.get("project_id") != pid} - {""}
+        linked = {c for c in cwds if (top := ((resolve(c) if resolve else None) or {}).get("worktree_root"))
+                  and _comparison_segments(c)[:len(_segments(top))] != _comparison_segments(top)}
+        linked.update(p for p in archived_folders.get(_path_key(root), ()) if _path_key(p) != _path_key(root))
+        return {"linkedCwds": sorted(linked)} if linked else {}
+
     active_by_id = {p["id"]: p for p in active_projects if p.get("id")}
     _junk = is_junk_root or (lambda _root: False)
     _junk_cwd = is_junk_cwd or (lambda _cwd: False)
@@ -530,13 +553,17 @@ def build_tree(
         result.append(_project_node(
             project["id"], project.get("name") or project["id"], project.get("primary_path"), repos,
             len(psessions), _last_active(psessions), _previews(psessions), psessions,
-            color=project.get("color"), icon=project.get("icon")))
+            color=project.get("color"), icon=project.get("icon"),
+            folders=[path for folder in project.get("folders") or [] if (path := _field(folder, "path"))],
+            **_linked_cwds(project["id"], "", psessions)))
     # Auto projects never change an explicit project's node (Home's id is reserved).
     if only_project_id is not None and result and only_project_id != NO_PROJECT_ID:
         return {"projects": result, "scoped_session_ids": scoped_ids}
 
     # Tier 2: auto projects from leftover sessions.
     by_auto_root, homeless = _auto_buckets(unowned, resolve, _junk, _junk_cwd, _exists)
+    # Home owns no folder: naming its chats' folders tells a client that no project does either.
+    home_cwds = sorted({_field(s, "cwd") for s in homeless} - {""}) if archived_folders else []
     if detached:
         homeless.extend(detached)
     seen: set[str] = set()
@@ -555,7 +582,7 @@ def build_tree(
         result.append(_project_node(
             auto_root, base_name(auto_root) or auto_root, auto_root, repos,
             repo_node["sessionCount"], _last_active(auto_sessions), _previews(auto_sessions),
-            auto_sessions, isAuto=True))
+            auto_sessions, **_auto_flags(auto_key), **_linked_cwds(auto_root, auto_root, auto_sessions)))
 
     # Tier 3: discovered repos with no loaded sessions, folded to their common root.
     for repo in discovered_repos or []:
@@ -572,7 +599,7 @@ def build_tree(
         _record_ordered(root, [])
         result.append(_project_node(
             root, label, root, [_repo_node(root, label)], int(repo.get("sessions") or 0),
-            float(repo.get("last_active") or 0), [], isAuto=True))
+            float(repo.get("last_active") or 0), [], **_auto_flags(root_key), **_linked_cwds(root, root, [])))
 
     # Auto-project basename labels can collide; explicit projects keep their user-chosen names.
     _disambiguate_labels([p for p in result if p.get("isAuto")])
@@ -584,6 +611,8 @@ def build_tree(
         _record_ordered(NO_PROJECT_ID, homeless)
         result.insert(0, _home_project(
             homeless, hydrate, _previews(homeless), include_lane_counts=include_lane_counts))
+        if home_cwds:
+            result[0]["linkedCwds"] = home_cwds
 
     if only_project_id is not None:
         result = [p for p in result if p["id"] == only_project_id][:1]

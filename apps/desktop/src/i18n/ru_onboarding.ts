@@ -14,6 +14,11 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   haveApiKey: 'У меня есть API-ключ',
   chooseLater: 'Выберу провайдера позже',
   recommended: 'Рекомендуется',
+  otherProvider: {
+    title: provider => `${provider} сейчас недоступен`,
+    message: other => `${other} по-прежнему подключён. Выберите одну из его моделей, чтобы продолжить общение.`,
+    chooseModel: 'Выбрать модель'
+  },
   connected: 'Подключено',
   featuredPitch: 'Одна подписка, 300+ передовых моделей — рекомендуемый способ запускать Hermes',
   fireworksPitch: 'Прямой API моделей — передовые модели на хостинге Fireworks',
@@ -62,6 +67,7 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: 'Вставьте код авторизации или callback URL',
   reopenAuthPage: 'Открыть страницу авторизации снова',
   waitingAuthorize: 'Ждём вашей авторизации...',
+  runOnMachine: machine => `Выполните её на ${machine}, а не на этом компьютере.`,
   externalPending: provider =>
     `${provider} входит через собственный CLI. Выполните эту команду в терминале, затем вернитесь и выберите «Я вошёл»:`,
   qwenOAuthDiscontinued:
@@ -71,6 +77,8 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: 'Открыть страницу подтверждения снова',
   copy: 'Копировать',
   defaultModel: 'Модель по умолчанию',
+  defaultReadyDesc: 'Модель по умолчанию можно изменить сейчас или в любой момент в поле ввода.',
+  defaultUnchangedDesc: 'Модель по умолчанию не изменена. Новые модели доступны в выборе моделей.',
   freeTier: 'Бесплатный тариф',
   pro: 'Pro',
   free: 'Free',

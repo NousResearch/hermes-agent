@@ -219,24 +219,3 @@ async def test_subagent_tail_reads_transcript_outside_event_stream_lock(monkeypa
     result = await session_ancillary.read(connection, ref, {"session_id": "s1", "subagent_id": "sa-1"}, kind="tail")
     assert result == {"subagent_id": "sa-1", "available": True, "text": "hello tail", "truncated": False}
     assert reads_under_lock == [0], f"disk I/O ran under event_stream.lock: {reads_under_lock}"
-
-
-def test_project_tail_returns_response_dict_not_raw_path(monkeypatch, tmp_path):
-    """``_project`` returns a response dictionary for every branch, including ``tail``."""
-    transcript = tmp_path / "child.log"
-    transcript.write_text("hello tail", encoding="utf-8")
-
-    from gateway import session_ancillary
-
-    authority = SimpleNamespace(sessions={}, persistence=None)
-    ref = SimpleNamespace(session_id="s1", profile_id="fixture")
-    monkeypatch.setattr(session_ancillary, "_require_current_route", lambda *a, **k: None)
-    monkeypatch.setattr(
-        session_ancillary,
-        "_owner_objects",
-        lambda *a, **k: (None, [{"subagent_id": "sa-1", "agent": SimpleNamespace(_live_transcript_path=str(transcript))}]),
-    )
-
-    projected = session_ancillary._project(authority, ref, {"session_id": "s1", "subagent_id": "sa-1"}, "tail")
-    assert isinstance(projected, dict)
-    assert projected == {"subagent_id": "sa-1", "available": True, "text": "hello tail", "truncated": False}

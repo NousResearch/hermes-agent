@@ -16,6 +16,9 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.child_identity import ChildIdentity
+from utils.unchanged_empty import UnchangedEmpty
+
 logger = logging.getLogger(__name__)
 
 TICK_SECONDS = 15
@@ -23,17 +26,17 @@ TICK_SECONDS = 15
 
 def _session_route(unit: dict[str, Any]) -> dict[str, str]:
     """``set_session_vars`` kwargs that route a completion back to the parent conversation (its ledger row)."""
-    from gateway.run import _parse_session_key
+    from gateway.session import parse_session_key
     task = unit.get("task") or {}
     key = str(unit.get("origin_session") or "")
-    parsed = _parse_session_key(key) or {}
+    parsed = parse_session_key(key) or {}
     # An api_server parent is addressed by its raw session id (what ``_current_origin_session_id`` reads back).
     chat_id = str(unit.get("origin_session_id") or "") or parsed.get("chat_id", "")
     return {
         "platform": "api_server" if unit.get("origin_session_id") else parsed.get("platform", ""), "chat_id": chat_id,
         "chat_type": parsed.get("chat_type", ""), "thread_id": parsed.get("thread_id", ""),
         "user_id": str(task.get("user_id") or ""), "user_name": str(task.get("user_name") or ""),
-        "scope_id": str(task.get("scope_id") or ""), "session_key": key,
+        "scope_id": str(task.get("scope_id") or parsed.get("scope_id") or ""), "session_key": key,
         "session_id": str(unit.get("parent_session_id") or ""),
         "ui_session_id": str(unit.get("origin_ui_session_id") or ""),
         # An api_server parent that resumes server history is addressed by its session id (``origin_session_id``).
@@ -56,7 +59,13 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
     (``_resolve_session_agent_runtime``: its ``/model``, channel override or launch policy; its own ``/fast`` tier,
     never the runner-wide one the last turn of another conversation left), with the parent's session id and the
     profile's own store. It runs no turn. Its toolsets are the child's own, so the rebuild keeps every tool it had."""
+    from gateway.session_authorities import active_authority
+    from gateway.run import _load_gateway_config
+    from gateway.session_worker_construct import session_routing
+    from gateway.session_execution import coding_score_floor
     from run_agent import AIAgent
+    pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing
+    config = policy.config(active_authority(runner), secrets=False) if policy else _load_gateway_config()
     key = route["session_key"] or None
     model, runtime = runner._resolve_session_agent_runtime(source=source, session_key=key)
     tier = (policy.current_service_tier(runner, key) if policy else
@@ -64,9 +73,17 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
     turn = runner._resolve_turn_agent_config("", model, runtime, tier=tier)
     parent = AIAgent(model=turn["model"], **turn["runtime"], request_overrides=turn.get("request_overrides"),
                      service_tier=tier,
+                     providers_allowed=pr.get("only"), providers_ignored=pr.get("ignore"), providers_order=pr.get("order"),
+                     provider_sort=pr.get("sort"), provider_require_parameters=pr.get("require_parameters", False),
+                     provider_data_collection=pr.get("data_collection"),
+                     openrouter_min_coding_score=coding_score_floor(None, config, policy),
                      quiet_mode=True, verbose_logging=False, session_id=route["session_id"], platform="gateway",
                      gateway_session_key=route["session_key"] or None, skip_memory=True, skip_context_files=True,
-                     session_db=db, enabled_toolsets=record.get("toolsets") or None)
+                     skip_memory_prompt=bool(policy and policy.ignore_rules),  # the resumed child inherits it
+                     session_db=db, enabled_toolsets=record.get("toolsets") or None,
+                     # The resumed child's hooks name who asked for it; a record from before that was saved has only
+                     # the route's user.
+                     child_identity=ChildIdentity(sender_id=record.get("sender_id", route["user_id"]) or ""))
     parent._end_session_on_close = False
     parent._oneshot_session = False  # a background continue, never the joined one-shot variant
     return parent
@@ -103,15 +120,20 @@ def _start_continue(runner: Any, record: dict[str, Any], unit: dict[str, Any], m
     """Continue one claimed child; None once it is dispatched, else the refusal text. Runs on a worker thread in the
     profile's scope, inside a fresh context so the parent's routing binding never leaks into another task."""
     from gateway.session_context import reset_session_vars, set_session_vars
+    from gateway.session_private_reply import resumed_private_turn
     from persistence_assembly import open_persistence, profile_scope
     reset_session_vars()
     route = _session_route(unit)
     # An api_server parent has no push channel: its result is persisted for its next request, as at dispatch.
-    set_session_vars(**route, async_delivery=not unit.get("origin_session_id"), cron_session="")
+    set_session_vars(**route, async_delivery=not unit.get("origin_session_id"), cron_session="",
+                     turn_event=resumed_private_turn(route, (unit.get("task") or {}).get("private_to")))
     with open_persistence(profile_scope()) as db:  # the bound profile's store, never the launch profile's
         out = _continue_as_parent(runner, db, record, unit, route, message)
     if out.get("status") == "dispatched":
         return None
+    from agent.subagents.background import ADMISSION_FAILED
+    if out.get("reason") == ADMISSION_FAILED:
+        return f"{ADMISSION_FAILED}: {out.get('error')}"
     return str(out.get("error") or out.get("note") or "the continue returned no dispatch")
 
 
@@ -131,20 +153,43 @@ def _capacity() -> int:
     return _get_max_concurrent_children() - active_count(home=get_hermes_home())
 
 
-def tick_profiles(runner: Any) -> list[str]:
-    """One scheduler pass over every served profile, each under its own scope (blocking: run off the loop)."""
+# Profiles whose last pass had nothing to do: auto-resume off and no report owed. Entering a profile's scope reads
+# its config and .env and the pass opens its store twice, so an untouched profile is left alone.
+_idle_profiles = UnchangedEmpty()
+
+
+def _profile_pass(runner: Any, home: Path, resumed: list[str]) -> bool:
+    """One profile's pass; False when the next one can be skipped until the profile's files change."""
     from gateway.run import _profile_runtime_scope
     from persistence_assembly import profile_scope, store_exists
-    from agent.subagents.auto_resume import tick
+    from agent.subagents.auto_resume import nothing_to_do, tick
+    if not store_exists(profile_scope(home=home)):
+        return False
+    with _profile_runtime_scope(home, None):
+        if nothing_to_do():
+            return False
+        start = (lambda record, unit, message:
+                 contextvars.copy_context().run(_start_continue, runner, record, unit, message))
+        resumed += tick(start, capacity=_capacity())
+    return True
+
+
+def tick_profiles(runner: Any) -> list[str]:
+    """One scheduler pass over every served profile, each under its own scope (blocking: run off the loop)."""
+    from agent.subagents.auto_resume import hand_backs_pending
+    from gateway.run_idle_gates import store_files
+    from hermes_cli.config_backend import supports_file_tooling
     resumed: list[str] = []
+    # A hand-back is retried from any profile, and a remote config changes without moving a local file.
+    always = hand_backs_pending() or not supports_file_tooling()
     for name, home in _profile_homes(runner):
-        if not store_exists(profile_scope(home=home)):
-            continue
+        def run_pass(home: Path = home) -> bool:
+            return _profile_pass(runner, home, resumed)
         try:
-            with _profile_runtime_scope(home, None):
-                start = (lambda record, unit, message:
-                         contextvars.copy_context().run(_start_continue, runner, record, unit, message))
-                resumed += tick(start, capacity=_capacity())
+            if always:
+                run_pass()
+            else:
+                _idle_profiles.has_work(str(home), (*store_files(home), home / "config.yaml", home / ".env"), run_pass)
         except Exception:  # health: allow BLE001 -- one profile's failure must not stop the others
             logger.warning("delegation auto-resume pass failed for profile %r", name, exc_info=True)
     return resumed
@@ -156,8 +201,11 @@ class GatewayAutoResumeMixin:
     async def _delegation_auto_resume_watcher(self, interval: float = TICK_SECONDS) -> None:
         await asyncio.sleep(5)  # platforms connect and boot recovery runs first
         while self._running:
+            self._auto_resume_pass_running = True  # an idle exit waits for a claimed child to be dispatched
             try:
                 await asyncio.to_thread(tick_profiles, self)
             except Exception as exc:  # health: allow BLE001 -- the watcher keeps its cadence
                 logger.debug("delegation auto-resume watcher error: %s", exc)
+            finally:
+                self._auto_resume_pass_running = False
             await asyncio.sleep(interval)

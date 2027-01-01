@@ -3,6 +3,8 @@ import type { ReactNode } from 'react'
 import { useEffect, useMemo } from 'react'
 
 import { COMPOSER_AREAS } from '@/app/chat/composer/contrib'
+import { requestComposerFocus } from '@/app/chat/composer/focus'
+import { searchAddress } from '@/app/chat/right-rail/preview-address'
 import { terminalMenuHandleFor } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openStarMapNodeMenuFor } from '@/app/starmap/context-menu-handle'
 import { DROPDOWN_KIT } from '@/components/ui/actions-menu'
@@ -25,10 +27,14 @@ import { writeClipboardText } from '@/lib/clipboard'
 import { hostPathLabel, hudForcesNativeLinks, normalizeExternalUrl, openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
 import { formatCombo } from '@/lib/keybinds/combo'
+import { isLoopbackPreviewUrl } from '@/lib/local-preview'
 import { isRemoteGateway } from '@/lib/media'
-import { reachablePreviewUrl } from '@/lib/preview-reach'
+import { reachablePreviewUrl, targetFrom } from '@/lib/preview-reach'
+import { noteUserOpen } from '@/lib/preview-touch'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { openUrlInNewBrowserTab } from '@/store/preview'
+import { setReplyTarget } from '@/store/reply-target'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import { type ComposerMenuRow, type ComposerMenuTarget, resolveComposerMenuSections } from './composer-menu'
 import { ShellMenuItems } from './shell-menu-items'
@@ -47,7 +53,12 @@ import { type ContextMenuDomTarget, isWebUrl, resolveDomTarget } from './target'
  *  selections — still get the app menu. */
 export const CONTEXT_MENU_SKIP_ATTR = 'data-context-menu-skip'
 
-const LOOPBACK_HOST_RE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[?::1\]?)$/i
+/** `from`: the chat the link belongs to, when that is not the one in front. A link INSIDE a Browser page
+ *  has none: that page already loads through its forward, so the link's own address is the reachable one. */
+function openInAppBrowser(url: string, from?: string): void {
+  noteUserOpen(url)
+  openUrlInNewBrowserTab(url, hostPathLabel(url), targetFrom({ kind: 'url', label: url, source: url, url }, from))
+}
 
 // Accelerators shown beside the edit verbs. Display only — Chromium's
 // before-input-event handling already executes the chords; the menu just
@@ -139,14 +150,6 @@ function leaveRowTextFieldToBrowser(event: MouseEvent, element: Element | null) 
 
   if (typed) {
     leaveEditableToBrowser(event, resolveDomTarget(element))
-  }
-}
-
-function isLoopbackUrl(url: string): boolean {
-  try {
-    return LOOPBACK_HOST_RE.test(new URL(url).hostname)
-  } catch {
-    return false
   }
 }
 
@@ -245,7 +248,7 @@ function domImageSection(
         icon="globe"
         key="image-open-app"
         label={copy.link.openInApp}
-        onSelect={() => openUrlInNewBrowserTab(target.imageUrl, hostPathLabel(target.imageUrl))}
+        onSelect={() => openInAppBrowser(target.imageUrl, target.linkChat)}
       />
     ) : null,
     imageIsWeb ? (
@@ -294,7 +297,28 @@ function domSections(
   const linkUrl = target.linkUrl ? normalizeExternalUrl(target.linkUrl) : ''
   const linkIsWeb = isWebUrl(linkUrl)
   const openInApp = !hudForcesNativeLinks()
-  const showResolvedCopy = linkIsWeb && isRemoteGateway() && isLoopbackUrl(linkUrl)
+  const showResolvedCopy = linkIsWeb && isRemoteGateway() && isLoopbackPreviewUrl(linkUrl)
+
+  // Reply sits first for a message, Discord-style. Selection text was captured
+  // at right-click time by the resolver, so a quoted snippet is already clean.
+  if (target.reply) {
+    sections.push([
+      <Item
+        icon="reply"
+        key="message-reply"
+        label={t.assistant.thread.reply}
+        onSelect={() => {
+          const { composerTarget, reply, sessionKey } = target.reply!
+
+          closeContextMenu()
+          requestAnimationFrame(() => {
+            setReplyTarget(sessionKey, reply)
+            requestComposerFocus(composerTarget ?? 'active')
+          })
+        }}
+      />
+    ])
+  }
 
   // The edit verbs and spell-check actions act on the sender's FOCUSED
   // element in main. Focus cannot be restored while the menu is open: the
@@ -356,7 +380,7 @@ function domSections(
             icon="globe"
             key="link-open-app"
             label={copy.link.openInApp}
-            onSelect={() => openUrlInNewBrowserTab(linkUrl, hostPathLabel(linkUrl))}
+            onSelect={() => openInAppBrowser(linkUrl, target.linkChat)}
           />
         ) : null,
         <Item
@@ -376,7 +400,9 @@ function domSections(
             icon="copy"
             key="link-copy-resolved"
             label={copy.link.copyResolvedUrl}
-            onSelect={() => void reachablePreviewUrl(linkUrl).then(writeClipboardText)}
+            onSelect={() =>
+              void reachablePreviewUrl(linkUrl, target.linkChat ?? $focusedStoredSessionId.get()).then(writeClipboardText)
+            }
           />
         ) : null
       ].filter(Boolean)
@@ -485,14 +511,55 @@ function domSections(
   return sections
 }
 
-/** The guest (in-app browser) menu: link/image/selection/editable sections
- *  from the Chromium params, plus select all for the page, closed by
- *  Inspect element. The page-level verbs (copy URL, open externally,
- *  console) live on the browser bar, not here. */
+/** Back, Forward, Reload, Save and Print, for a click on the page itself. */
+function guestPageSections({ guest, params }: Extract<OpenContextMenu, { kind: 'guest' }>, t: Translations): ReactNode[][] {
+  const { page } = guest
+  const isOnSomething =
+    params.linkURL || params.srcURL || params.hasImageContents || params.isEditable || params.selectionText.trim()
+
+  if (!page || isOnSomething) {
+    return []
+  }
+
+  const web = t.preview.web
+  const copy = t.contextMenu.page
+
+  return [
+    [
+      <Item disabled={!page.back} icon="arrow-left" key="guest-back" label={web.goBack} onSelect={() => page.back?.()} />,
+      <Item
+        disabled={!page.forward}
+        icon="arrow-right"
+        key="guest-forward"
+        label={web.goForward}
+        onSelect={() => page.forward?.()}
+      />,
+      <Item icon="refresh" key="guest-reload" label={web.reload} onSelect={page.reload} />
+    ],
+    [
+      <Item disabled={!page.save} icon="save" key="guest-save" label={copy.saveAs} onSelect={() => page.save?.()} />,
+      <Item icon="file-pdf" key="guest-print" label={copy.print} onSelect={page.print} />
+    ]
+  ]
+}
+
+const SEARCH_LABEL_LENGTH = 24
+
+function clipLabel(text: string): string {
+  const letters = [...text.trim().replace(/\s+/g, ' ')]
+  const clipped = letters.slice(0, SEARCH_LABEL_LENGTH).join('')
+
+  return letters.length > SEARCH_LABEL_LENGTH ? `${clipped.trimEnd()}…` : clipped
+}
+
+/** The guest (in-app browser) menu: the page's own entries, or link/image/
+ *  selection/editable sections from the Chromium params, plus select all for
+ *  the page, closed by Inspect element. Copy URL, open externally and the
+ *  console live on the browser bar, not here. */
 function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Translations): ReactNode[][] {
   const copy = t.contextMenu
   const { guest, params } = open
-  const sections: ReactNode[][] = []
+  const sections = guestPageSections(open, t)
   const linkUrl = params.linkURL
   const imageUrl = params.srcURL
   const openInApp = !hudForcesNativeLinks()
@@ -512,7 +579,7 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
             icon="globe"
             key="guest-link-open-app"
             label={copy.link.openInApp}
-            onSelect={() => openUrlInNewBrowserTab(linkUrl, hostPathLabel(linkUrl))}
+            onSelect={() => openInAppBrowser(linkUrl)}
           />
         ) : null,
         <Item
@@ -624,7 +691,17 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
     ])
   } else if (params.selectionText.trim()) {
     sections.push([
-      <Item icon="copy" key="guest-selection-copy" label={t.common.copy} onSelect={() => guestEdit('copy')} />
+      <Item icon="copy" key="guest-selection-copy" label={t.common.copy} onSelect={() => guestEdit('copy')} />,
+      ...(openInApp
+        ? [
+            <Item
+              icon="search"
+              key="guest-selection-search"
+              label={t.preview.web.searchWeb(clipLabel(params.selectionText))}
+              onSelect={() => openInAppBrowser(searchAddress(params.selectionText))}
+            />
+          ]
+        : [])
     ])
   }
 
@@ -644,8 +721,7 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
   }
 
   // Inspect element closes every guest menu — the one page tool that earns
-  // its place on any click. The other page verbs (copy URL, open
-  // externally, console) live on the browser bar only.
+  // its place on any click.
   sections.push([
     <Item icon="inspect" key="guest-inspect" label={copy.page.inspectElement} onSelect={guest.inspectElement} />
   ])

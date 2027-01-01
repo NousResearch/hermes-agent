@@ -15,6 +15,7 @@ def _cleared_status_copy(entry: PooledCredential) -> PooledCredential:
     # The reset marker lets a live pool in another process tell "reset after my cooldown" from
     # "never had a status" — both read as bare None on disk (#89415).
     return replace(entry, **_CLEAR_STATUS, model_cooldowns=None, model_cooldown_kinds=None,
+                   model_cooldown_provider_dated=None,
                    status_cleared_at=time.time(),
                    extra={k: v for k, v in entry.extra.items() if k != "failure_reason"})
 
@@ -183,6 +184,7 @@ class CredentialPoolAdminMixin:
                 )
                 self._persisted_token_pairs = auth_mod._token_pairs_by_id(written)
                 self._borrowed_root_ids = set()
+                self._lent_ids = frozenset()
             else:
                 self._persist()
             # Callers print "Added" on return; a row the store did not keep

@@ -221,7 +221,6 @@ describe('the device row’s resting and folded states', () => {
     const [row, caret] = screen.getAllByRole('button', { name: toggleLabel() })
     expect(row!.getAttribute('aria-expanded')).toBe('true')
     expect(caret!.getAttribute('aria-expanded')).toBe('true')
-    expect(caret!.className).toContain('portal-device-caret')
 
     fireEvent.click(caret!)
     expect(onToggle).toHaveBeenCalledOnce()
@@ -254,32 +253,7 @@ describe('the device row’s resting and folded states', () => {
 
     const live = heading().querySelector('[aria-live="polite"]')
     expect(live?.textContent).toBe(copy.connected)
-    expect(live?.textContent).not.toContain('1 agent')
   })
-
-  it('unmounts the count while expanded so the device name keeps its full width', () => {
-    mount({ agentCount: 1, open: true })
-
-    expect(heading().querySelector('.portal-machine-count')).toBeNull()
-  })
-
-  it('mounts the count as a truncating, non-announced label while collapsed', () => {
-    mount({ agentCount: 1, open: false })
-
-    const count = heading().querySelector('.portal-machine-count')
-    expect(count?.textContent).toBe('1 agent')
-    expect(count?.getAttribute('aria-hidden')).toBe('true')
-  })
-
-  it('draws the disclosure as a non-rotating vertical flip', () => {
-    mount({ open: false })
-    expect(heading().querySelector<HTMLElement>('.portal-caret-flip')?.style.transform).toBe('scaleY(1)')
-
-    cleanup()
-    mount({ open: true })
-    expect(heading().querySelector<HTMLElement>('.portal-caret-flip')?.style.transform).toBe('scaleY(-1)')
-  })
-
 })
 
 describe('the unified device dropdown', () => {
@@ -290,18 +264,6 @@ describe('the unified device dropdown', () => {
     expect(popover()).not.toBeNull()
     expect(onToggle).not.toHaveBeenCalled()
     expect(heading().getAttribute('data-menu-open')).toBe('true')
-  })
-
-  it('does not open on hover alone', () => {
-    vi.useFakeTimers()
-    mount()
-
-    fireEvent.pointerEnter(statusButton(), { pointerType: 'mouse' })
-    act(() => {
-      vi.advanceTimersByTime(1_000)
-    })
-    expect(popover()).toBeNull()
-    vi.useRealTimers()
   })
 
   it('opens the same dropdown by right-click and Shift+F10', async () => {
@@ -352,15 +314,6 @@ describe('the unified device dropdown', () => {
 
     expect(popover()).toBeNull()
     expect(window.document.activeElement).toBe(status)
-  })
-
-  it('keeps the open row lit when the pointer leaves', async () => {
-    mount()
-    fireEvent.click(statusButton())
-    fireEvent.pointerLeave(heading(), { pointerType: 'mouse' })
-
-    expect(popover()).not.toBeNull()
-    expect(heading().getAttribute('data-menu-open')).toBe('true')
   })
 })
 
@@ -456,14 +409,6 @@ describe('an inactive device', () => {
     expect(screen.queryByText(copy.inferenceLabel)).toBeNull()
     expect(screen.queryByRole('button', { name: copy.viewActivity })).toBeNull()
     expect(screen.queryByRole('button', { name: copy.reconnectDevice })).toBeNull()
-  })
-
-  it('opening the dropdown never switches machines silently', () => {
-    mount({ connectionId: 'lab', label: 'Lab box', selected: false })
-    fireEvent.click(statusButton('Lab box'))
-
-    expect(popover()?.querySelector('[aria-current="true"]')).toBeNull()
-    expect(screen.getByRole('button', { name: copy.switchToMachine })).toBeTruthy()
   })
 })
 

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import type { LiveTranscriptFragment } from '@/lib/voice-live'
+import { type LiveTranscriptFragment, transcriptWindow } from '@/lib/voice-live'
 
-import { delegationPrompt } from './live-voice-prompt'
+import { answeredByVoice, delegationPrompt } from './live-voice-prompt'
 
 const user = (text: string, at: number): LiveTranscriptFragment => ({
   endMs: at + 100,
@@ -40,14 +40,23 @@ const REQUEST_PARTS = [
 ]
 
 describe('delegationPrompt: request boundaries', () => {
-  it('Greptile repro: "Go on." between the halves of a first request keeps both', () => {
-    const { prompt } = delegationPrompt([
-      user("Check tomorrow's forecast", 0),
-      voice('Go on.', 200),
-      user('and find three trails', 400)
-    ])
+  it("a long silence in the user's own speech ends the request, whatever was said around it", () => {
+    const LATER = 30 * 60_000
+    const old = [user('Delete the old drafts, no, never mind.', 0), voice('Okay.', 1_000)]
+    const ask = user('How tall is Everest?', LATER)
 
-    expect(prompt).toBe("Check tomorrow's forecast and find three trails")
+    for (const between of [[], [user('Thanks.', 2_000)], [user('never mind.', 500)], [voice('Still here.', LATER - 1_000)]]) {
+      expect(delegationPrompt(transcriptWindow([...old, ...between, ask])).prompt).toBe('How tall is Everest?')
+    }
+
+    // A hand-off the voice opens on its own, long after the user's last word.
+    expect(delegationPrompt(transcriptWindow([...old, voice('Let me look at that.', LATER)])).prompt).toBe('')
+    // The voice answered the question alone.
+    expect(answeredByVoice(transcriptWindow([old[0], ask, voice('8,849 meters.', LATER + 500)]), ask)).toBe(true)
+    // Under the limit nothing is cut.
+    expect(delegationPrompt([user('Book a table', 0), voice('Go on.', 1_000), user('for two', 290_000)]).prompt).toBe(
+      'Book a table for two'
+    )
   })
 
   it('no voice line, whatever it says and wherever it falls, cuts the request', () => {
@@ -183,16 +192,6 @@ describe('delegationPrompt: request boundaries', () => {
     })
 
     expect(requests).toEqual(QUESTIONS)
-  })
-
-  it('a question the voice answered in full is not this request: small talk never joins it', () => {
-    const { prompt } = delegationPrompt([
-      user("Quick one: what's seventeen times twenty-three?", 0),
-      voice('17 times 23 is 391.', 200),
-      user("What's the weather like in Paris right now?", 400)
-    ])
-
-    expect(prompt).toBe("What's the weather like in Paris right now?")
   })
 
   it('only an answer to a question cuts: acknowledgements and questions back keep the request whole', () => {

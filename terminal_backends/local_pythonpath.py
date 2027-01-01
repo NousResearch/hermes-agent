@@ -13,7 +13,11 @@ import sys
 from pathlib import Path
 
 from hermes_constants import profile_layout_root
-from terminal_backends.local_env_policy import _ACTIVE_VENV_MARKER_VARS
+from terminal_backends.local_env_policy import (
+    _ACTIVE_VENV_MARKER_VARS,
+    _CONDA_STATE_COMPANIONS,
+    _is_saved_conda_prefix,
+)
 
 _IS_WINDOWS = platform.system() == "Windows"
 
@@ -133,10 +137,27 @@ def _get_hermes_site_packages(env: dict) -> list[Path]:
 def _strip_hermes_owned_pythonpath_and_runtime_markers(env: dict) -> None:
     """Strip Hermes-owned PYTHONPATH entries, then the runtime marker vars. Order is
     load-bearing: PYTHONPATH filtering runs BEFORE the markers go so a validated Windows
-    base-interpreter launch (VIRTUAL_ENV -> <repo>/venv) can still prove ownership."""
+    base-interpreter launch (VIRTUAL_ENV -> <repo>/venv) can still prove ownership.
+
+    Conda needs two cleanups beyond the prefix, and they are different things:
+
+    * The activation crash: conda reports "positive CONDA_SHLVL with CONDA_PREFIX unset"
+      as the invalid state (conda/conda#16064). The marker loop removes CONDA_PREFIX
+      unconditionally, so its companions (CONDA_SHLVL / CONDA_DEFAULT_ENV /
+      CONDA_PROMPT_MODIFIER) go unconditionally too -- a child kept in that half-state
+      is exactly what crashes its interactive shell hook (#125278).
+    * The saved-prefix stack (``CONDA_PREFIX_<n>``) is not part of the crash: it is the
+      parent's activation history, which the child no longer shares, so the numbered
+      slots are cleared at any depth without sweeping other ``CONDA_*`` names.
+
+    Neither step reads CONDA_PREFIX after the marker loop."""
     _strip_hermes_owned_pythonpath(env)
     for _marker in _ACTIVE_VENV_MARKER_VARS:
         env.pop(_marker, None)
+    for _companion in _CONDA_STATE_COMPANIONS:
+        env.pop(_companion, None)
+    for _saved in [name for name in env if _is_saved_conda_prefix(name)]:
+        del env[_saved]
 
 
 def _strip_hermes_owned_pythonpath(env: dict) -> None:

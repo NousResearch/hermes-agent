@@ -54,7 +54,7 @@ const insertLineBreak = vi.fn(() => true)
 /** Press Enter in a composer holding `text`. */
 async function pressEnter(text: string, keys: { metaKey?: boolean; shiftKey?: boolean } = {}, busy = false) {
   const onSubmit = vi.fn(async (_text: string) => true)
-  const onSteer = vi.fn(async (_text: string) => true)
+  const onSteer = vi.fn(async (_text: string, _mode?: string) => true)
   const { container } = render(<Harness busy={busy} onSteer={onSteer} onSubmit={onSubmit} />)
   const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
 
@@ -64,7 +64,7 @@ async function pressEnter(text: string, keys: { metaKey?: boolean; shiftKey?: bo
     fireEvent.keyDown(editor, { key: 'Enter', ...keys })
   })
 
-  const calls = { broke: insertLineBreak.mock.calls.length, steered: onSteer.mock.calls[0]?.[0], sent: onSubmit.mock.calls[0]?.[0] }
+  const calls = { broke: insertLineBreak.mock.calls.length, steered: onSteer.mock.calls[0]?.slice(0, 2), sent: onSubmit.mock.calls[0]?.[0] }
   cleanup()
   mainComposerScope.clear()
   insertLineBreak.mockClear()
@@ -97,6 +97,6 @@ describe('composer Enter mode', () => {
 
   it('steers a running reply with Shift+Enter once Enter is a new line', async () => {
     $composerEnterSends.set(false)
-    expect(await pressEnter('nudge', { shiftKey: true }, true)).toEqual({ broke: 0, sent: undefined, steered: 'nudge' })
+    expect(await pressEnter('nudge', { shiftKey: true }, true)).toEqual({ broke: 0, sent: undefined, steered: ['nudge', 'steer'] })
   })
 })

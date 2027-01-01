@@ -1359,16 +1359,17 @@ export const ChatBar = memo(function ChatBar({
       event.preventDefault()
 
       if (enterIntent === 'newline') {
-        // The edit a native Shift+Enter makes (its beforeinput banks the undo
-        // point). A Range-inserted <br> at the end of the draft is a trailing
+        // The edit a native Shift+Enter makes. React does not see its beforeinput,
+        // so bank the undo point here. A Range-inserted <br> at the end of the draft is a trailing
         // placeholder Chromium types in front of, so the first line break vanished.
+        recordUndoPoint()
         event.currentTarget.ownerDocument.execCommand('insertLineBreak')
         flushEditorToDraft(event.currentTarget)
       } else if (enterIntent === 'queue') {
         queueFromEnter(editorText, trimmedEditorText, enterSends)
       } else if (enterIntent === 'steer') {
         syncLiveDraft(editorText)
-        steerDraft()
+        steerDraft('steer')
       } else {
         submitFromEnter(trimmedEditorText)
       }
@@ -1381,10 +1382,12 @@ export const ChatBar = memo(function ChatBar({
 
       syncLiveDraft(editorText)
 
-      // In multiline mode Cmd/Ctrl+Enter is also the only submit chord, so
-      // keep the composer's immediate slash-command path while a turn runs;
-      // ordinary prompts and attachments still queue.
-      if (!enterSends && attachments.length === 0 && SLASH_COMMAND_RE.test(trimmedEditorText)) {
+      // In multiline mode Cmd/Ctrl+Enter is also the only submit chord, so what
+      // submit alone can do stays reachable while a turn runs: save a queued
+      // edit, answer the card the turn waits on, run a slash command.
+      const slash = attachments.length === 0 && SLASH_COMMAND_RE.test(trimmedEditorText)
+
+      if (!enterSends && (queueEdit || awaitingInput || slash)) {
         submitDraft()
       } else {
         queueDraft()

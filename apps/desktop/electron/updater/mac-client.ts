@@ -30,7 +30,7 @@ import { channelPublicBase } from './channel-protocol'
 import { failStalledDownloads } from './download-stall'
 import { MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
 import { previousMacBlockMap, stageMacBlockMap } from './mac-blockmap'
-import { downloadRanges } from './range-executor'
+import { downloadRanges, verifyDownload } from './range-executor'
 
 export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
   // AppUpdater initializes this with its own session and proxy handling, but omits it from its .d.ts.
@@ -85,8 +85,9 @@ export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
 
     return super.executeDownload({
       ...task,
-      task: async (...args) => {
-        await task.task(...args)
+      task: async (destination, ...args) => {
+        await task.task(destination, ...args)
+        await verifyDownload(destination, task.fileInfo.info.sha512)
         const cache = this.downloadedUpdateHelper
 
         // A DMG install has no ZIP, so MacUpdater skips differentialDownloadInstaller entirely.
@@ -131,7 +132,10 @@ export class CanaryAwareMacUpdater extends electronUpdater.MacUpdater {
         options
       )
 
-      await downloadRanges('macOS ZIP', this.httpExecutor, options.cancellationToken, this._logger, async ranges => {
+      const output = { file: installerPath, sha512: file.info.sha512 }
+      const token = options.cancellationToken
+
+      await downloadRanges('macOS ZIP', this.httpExecutor, token, this._logger, output, async ranges => {
         // Keep the upstream planner, multipart transfer and end-to-end SHA-512 verification.
         const downloader = new GenericDifferentialDownloader(file.info, ranges, {
           oldFile,

@@ -179,7 +179,8 @@ beforeEach(async (): Promise<void> => {
     if (ignoresRange(stats.singleRangeRequests + stats.ignoredRanges + 1)) {
       stats.ignoredRanges += 1
       res.writeHead(200, { 'Accept-Ranges': 'bytes', 'Content-Length': String(servedImage.bytes.length) })
-      res.end(servedImage.bytes)
+      // Never finished: a client that reads this answer to the end, instead of closing it, hangs.
+      res.write(servedImage.bytes.subarray(1))
 
       return
     }
@@ -226,6 +227,7 @@ afterEach(async (): Promise<void> => {
   }
 
   vi.unstubAllEnvs()
+  vi.restoreAllMocks()
 
   await new Promise<void>(resolve => {
     server.closeAllConnections()
@@ -428,6 +430,38 @@ describe('Linux AppImage updates when the server ignores Range', () => {
 
   it('keeps the small download when only one range is ignored', async () => {
     ignoresRange = request => request === 4
+    await update()
+    expect(stats).toMatchObject({ ignoredRanges: 1, fullDownloads: 0 })
+  })
+
+  it('lets the stopped attempt finish writing before the next one opens its file', async () => {
+    ignoresRange = request => request === 4
+    // A slow disk: the first write completes once a later attempt writes too, or after a moment. Bytes still queued
+    // behind it must not reach the later attempt's file, which can get the same descriptor number.
+    const write = fs.write
+    let writes = 0
+    let finishFirst = () => {}
+    vi.spyOn(fs, 'write').mockImplementation(((...args: unknown[]) => {
+      if (++writes > 1) {
+        Reflect.apply(write, fs, args)
+        finishFirst()
+
+        return
+      }
+
+      const done = args.pop() as (...result: unknown[]) => void
+      Reflect.apply(write, fs, [
+        ...args,
+        (...result: unknown[]) => {
+          finishFirst = () => {
+            finishFirst = () => {}
+            done(...result)
+          }
+
+          setTimeout(() => finishFirst(), 250)
+        }
+      ])
+    }) as typeof fs.write)
     await update()
     expect(stats).toMatchObject({ ignoredRanges: 1, fullDownloads: 0 })
   })

@@ -45,7 +45,7 @@ import { sameBaseCanaryFloorVersion } from './canary-version'
 import { channelPublicBase } from './channel-protocol'
 import { failStalledDownloads } from './download-stall'
 import { ExternalStrategy } from './external'
-import { downloadRanges } from './range-executor'
+import { downloadRanges, verifyDownload } from './range-executor'
 
 import type { UpdaterStrategy } from './index'
 
@@ -286,6 +286,7 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
           fs.chmodSync(destination, 0o755)
         } else {
           await task.task(destination, ...args)
+          await verifyDownload(destination, task.fileInfo.info.sha512)
         }
       }
     })
@@ -301,7 +302,9 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
     }
 
     try {
-      await downloadRanges('Linux AppImage', this.httpExecutor, cancellationToken, this._logger, ranges =>
+      const output = { file: destination, sha512: fileInfo.info.sha512 }
+
+      await downloadRanges('Linux AppImage', this.httpExecutor, cancellationToken, this._logger, output, ranges =>
         new FileWithEmbeddedBlockMapDifferentialDownloader(fileInfo.info, ranges, {
           oldFile,
           newFile: destination,

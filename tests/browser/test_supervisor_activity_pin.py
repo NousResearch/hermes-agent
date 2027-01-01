@@ -584,7 +584,17 @@ def test_http_discovery_timeout_preserves_the_idle_tab(monkeypatch):
     assert SUPERVISOR_REGISTRY.has_live_idle_tab("task") is True
     assert executors._preview_is_default_vault_target(agent, "task") is False
 
-    # The browser is gone: the probe fails, so preview takes the fill and the stale entry goes away.
-    monkeypatch.setattr(requests, "get", Mock(side_effect=requests.exceptions.ConnectionError("closed")))
+    # The browser is gone: nothing listens, so the probe fails and preview takes the fill. requests
+    # raises a ConnectionError around a MaxRetryError whose reason/context is a NewConnectionError —
+    # which subclasses urllib3's ConnectTimeoutError and hence its TimeoutError, but is NOT a timeout.
+    try:
+        raise urllib3.exceptions.NewConnectionError(None, "[Errno 111] Connection refused")
+    except urllib3.exceptions.NewConnectionError as refused:
+        try:
+            raise urllib3.exceptions.MaxRetryError(None, "/json/version", reason=refused) from refused
+        except urllib3.exceptions.MaxRetryError as retry:
+            closed = requests.exceptions.ConnectionError(retry)
+
+    monkeypatch.setattr(requests, "get", Mock(side_effect=closed))
     assert executors._preview_is_default_vault_target(agent, "task") is True
     assert "task" not in SUPERVISOR_REGISTRY._idle_tabs

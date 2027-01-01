@@ -30,7 +30,10 @@ def _is_discovery_timeout(exc: BaseException, requests_mod: Any) -> bool:
                                  "exceptions", None)
     timeout_types: tuple[type[BaseException], ...] = (TimeoutError, requests_mod.Timeout)
     if urllib3_exceptions is not None:
-        timeout_types += (urllib3_exceptions.TimeoutError,)
+        # ReadTimeoutError only: NewConnectionError subclasses ConnectTimeoutError (and hence urllib3's
+        # TimeoutError), so matching that base would read a refused connection as a slow browser. An
+        # exact ConnectTimeoutError is caught by name below without admitting its subclasses.
+        timeout_types += (urllib3_exceptions.ReadTimeoutError,)
     timeout_names = {"ReadTimeoutError", "ConnectTimeoutError", "TimeoutError"}
     seen: set[int] = set()
     stack: list[BaseException] = [exc]

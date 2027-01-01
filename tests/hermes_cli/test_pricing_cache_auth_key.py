@@ -240,3 +240,55 @@ class TestNousCatalogExpiry:
         models_pricing._disk_cache_checked.clear()
 
         assert models_pricing._cached_catalog(key) == catalog
+
+
+class TestDiskCatalogFreshness:
+    """A persisted catalog is a restart hand-off, not a second source of truth: the
+    snapshot carries a bounded freshness window, a refresh inside the window replaces
+    it in place, and only the strict wrapped format is ever trusted."""
+
+    def test_restart_serves_a_no_ttl_snapshot_inside_the_window(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(models_pricing, "_disk_cache_path", lambda: tmp_path / "pricing-cache.json")
+        catalog = {"provider/model": {"prompt": "1", "completion": "2"}}
+        models_pricing._cache_catalog(BASE, catalog)
+
+        models_pricing._pricing_cache.clear()
+        models_pricing._pricing_cache_retry_after.clear()
+        models_pricing._disk_cache_checked.clear()
+
+        assert models_pricing._cached_catalog(BASE) == catalog
+        deadline = models_pricing._pricing_cache_retry_after[BASE]
+        assert deadline > time.monotonic(), "the snapshot rehydrates with its bounded deadline"
+
+    def test_restart_drops_a_no_ttl_snapshot_past_the_disk_bound(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(models_pricing, "_disk_cache_path", lambda: tmp_path / "pricing-cache.json")
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now)
+        models_pricing._cache_catalog(BASE, {"provider/model": {"prompt": "1", "completion": "2"}})
+
+        models_pricing._pricing_cache.clear()
+        models_pricing._pricing_cache_retry_after.clear()
+        models_pricing._disk_cache_checked.clear()
+        monkeypatch.setattr(time, "time", lambda: now + models_pricing._DISK_CATALOG_TTL_SECONDS + 1)
+
+        assert models_pricing._cached_catalog(BASE) is None
+
+    def test_refresh_replaces_the_persisted_snapshot(self, monkeypatch, tmp_path):
+        path = tmp_path / "pricing-cache.json"
+        monkeypatch.setattr(models_pricing, "_disk_cache_path", lambda: path)
+        models_pricing._cache_catalog(BASE, {"m": {"prompt": "1"}})
+        models_pricing._cache_catalog(BASE, {"m": {"prompt": "2"}}, ttl_seconds=300)
+
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        assert set(payload) == {BASE}
+        entry = payload[BASE]
+        assert entry["catalog"] == {"m": {"prompt": "2"}}
+        assert isinstance(entry["expires_at"], float) and entry["expires_at"] > time.time()
+        assert set(entry) == {"catalog", "expires_at"}, "no legacy direct-format entry remains"
+
+    def test_direct_format_entry_without_deadline_is_not_trusted(self, monkeypatch, tmp_path):
+        path = tmp_path / "pricing-cache.json"
+        monkeypatch.setattr(models_pricing, "_disk_cache_path", lambda: path)
+        path.write_text(json.dumps({BASE: {"m": {"prompt": "1", "completion": "2"}}}), encoding="utf-8")
+
+        assert models_pricing._cached_catalog(BASE) is None

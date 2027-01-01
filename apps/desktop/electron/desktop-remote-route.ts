@@ -35,7 +35,7 @@ export function availableConnections(registry: ConnectionRegistry): ConnectionRe
   }
 
   // Adding an agent from Settings leaves the remote in front, also where the shared list says local.
-  const before = added.fallback && !primary ? remote || saved(added.fallback) || connections[0]?.id : ''
+  const before = added.fallback ? remote || saved(added.fallback) || connections[0]?.id : ''
 
   return before
     ? {

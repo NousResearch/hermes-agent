@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from plugins.platforms.telegram.telegram_media_group import caption_text
+from gateway.platforms.base import CachedMedia
+from plugins.platforms.telegram.telegram_media_group import caption_text, lookup_album_members
 
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
 
@@ -107,6 +109,66 @@ async def fetch_telegram_file(source: Any, what: str, local_root: str | None = N
             await asyncio.sleep(delay)
 
 
+_REPLIED_MEDIA_ERROR_NOTES = {
+    "failed": "[Replied-to Telegram attachment could not be downloaded, not cached.]",
+    "unreadable": "[Replied-to Telegram attachment could not be read, not cached.]",
+}
+
+
+def _replied_media_error_note(adapter: Any, status: str, cached: Any = None, *, log: bool = False) -> str | None:
+    if status == "oversized":
+        limit_mb = getattr(adapter, "_max_doc_bytes", 20 * 1024 * 1024) // (1024 * 1024)
+        if log:
+            logger.info("[Telegram] Replied-to attachment skipped (size=%s)", cached)
+        return f"[Replied-to Telegram attachment too large or unverifiable, not cached. Maximum: {limit_mb} MB.]"
+    note = _REPLIED_MEDIA_ERROR_NOTES.get(status)
+    if note and log and status == "unreadable":
+        logger.info("[Telegram] Replied-to attachment unreadable, not cached")
+    return note
+
+
+def _attach_quoted_media(adapter: Any, event: Any, cached: CachedMedia, seen_paths: set[str]) -> None:
+    if cached.path in seen_paths:
+        return
+    seen_paths.add(cached.path)
+    note = f"[Replied-to {cached.kind} '{cached.display_name}' saved at: {cached.path}]"
+    adapter._attach_cached(event, cached, note, "[Telegram] Cached replied-to %s at %s", retype=True)
+    event.media_origin[cached.path] = "quoted"
+
+
+async def _attach_album_reply_members(adapter: Any, reply_msg: Any, members: list[Any], event: Any) -> None:
+    """Attach every member of a remembered Telegram album in original order."""
+    reply_msg_id = str(getattr(reply_msg, "message_id", "") or "")
+    ordered: list[tuple[str, Any]] = [(m.message_id, m) for m in members]
+    if reply_msg_id and reply_msg_id not in {m.message_id for m in members}:
+        if reply_msg_id.isdigit():
+            insert_at = next(
+                (i for i, (mid, _) in enumerate(ordered) if mid.isdigit() and int(mid) > int(reply_msg_id)),
+                len(ordered),
+            )
+            ordered.insert(insert_at, (reply_msg_id, None))
+        else:
+            ordered.append((reply_msg_id, None))
+    seen_paths: set[str] = set()
+    for msg_id, member in ordered:
+        if member is not None and member.path and await asyncio.to_thread(os.path.isfile, member.path):
+            cached = CachedMedia(member.path, member.media_type, member.kind, member.display_name)
+            _attach_quoted_media(adapter, event, cached, seen_paths)
+            continue
+        source_msg = reply_msg if (member is None or (reply_msg_id and msg_id == reply_msg_id)) else member.raw_message
+        if source_msg is None:
+            event.text = adapter._append_observed_note(
+                event.text,
+                f"[Replied-to Telegram album item '{member.display_name}' is no longer cached and could not be re-downloaded.]",
+            )
+            continue
+        status, cached = await adapter._download_observed_media(source_msg, "replied-to media")
+        if status == "ok":
+            _attach_quoted_media(adapter, event, cached, seen_paths)
+        elif note := _replied_media_error_note(adapter, status, cached):
+            event.text = adapter._append_observed_note(event.text, note)
+
+
 async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
     """Attach the media of the message this turn replies to. An attachment that cannot be cached
     leaves a note (as the observed-media path does), so the agent never answers from the caption
@@ -118,6 +180,23 @@ async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
     # only this, so another reply's attachment note never joins the clarify answer.
     if event.typed_text is None:
         event.typed_text = (event.text or "").strip()
+    reply_chat_id = (
+        getattr(getattr(reply_msg, "chat", None), "id", None)
+        or getattr(getattr(msg, "chat", None), "id", None)
+        or getattr(getattr(event, "source", None), "chat_id", None)
+    )
+    reply_msg_id = str(getattr(reply_msg, "message_id", "") or "")
+    album_members = lookup_album_members(
+        adapter,
+        reply_chat_id,
+        getattr(reply_msg, "message_id", None),
+        getattr(reply_msg, "media_group_id", None),
+    )
+    if len(album_members) > 1 or (
+        len(album_members) == 1 and reply_msg_id and album_members[0].message_id != reply_msg_id
+    ):
+        await _attach_album_reply_members(adapter, reply_msg, album_members, event)
+        return
     status, cached = await adapter._download_observed_media(reply_msg, "replied-to media")
     if status == "ok":
         spoken = getattr(reply_msg, "voice", None) is not None and not getattr(
@@ -131,18 +210,8 @@ async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
         adapter._attach_cached(event, cached, note, "[Telegram] Cached replied-to %s at %s", retype=not spoken)
         event.media_origin[cached.path] = "quoted"
         return
-    if status == "oversized":
-        limit_mb = getattr(adapter, "_max_doc_bytes", 20 * 1024 * 1024) // (1024 * 1024)
-        note = f"[Replied-to Telegram attachment too large or unverifiable, not cached. Maximum: {limit_mb} MB.]"
-        logger.info("[Telegram] Replied-to attachment skipped (size=%s)", cached)
-    elif status == "failed":
-        note = "[Replied-to Telegram attachment could not be downloaded, not cached.]"
-    elif status == "unreadable":
-        note = "[Replied-to Telegram attachment could not be read, not cached.]"
-        logger.info("[Telegram] Replied-to attachment unreadable, not cached")
-    else:
-        return
-    event.text = adapter._append_observed_note(event.text, note)
+    if note := _replied_media_error_note(adapter, status, cached, log=True):
+        event.text = adapter._append_observed_note(event.text, note)
 
 
 def sender_text(event: Any) -> str:

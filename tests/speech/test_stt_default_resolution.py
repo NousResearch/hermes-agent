@@ -118,9 +118,11 @@ def test_engine_lookup_failure_keeps_stt_settings(home, monkeypatch, lookup):
     assert stt["local"]["model"] == "base"
 
 
-@pytest.mark.parametrize("provider", ["", "local"])
-@pytest.mark.parametrize("installable", [False, True])
-def test_old_default_keeps_working_local_engine(home, monkeypatch, provider, installable):
+@pytest.mark.parametrize(("provider", "installable", "expected"), [
+    ("", False, "base"), ("", True, "tinyasr"), ("local", False, "base"), ("local", True, "tinyasr"),
+    ("local_command", True, "base"),
+])
+def test_old_default_keeps_working_local_engine(home, monkeypatch, provider, installable, expected):
     from hermes_cli.cli_voice_mixin import CLIVoiceMixin
     from hermes_cli.config import load_config
     from hermes_cli.config_version_stamp import shown_config
@@ -130,14 +132,12 @@ def test_old_default_keeps_working_local_engine(home, monkeypatch, provider, ins
     monkeypatch.setattr(tr, "_nous_stt_ready", lambda: True)
     monkeypatch.setattr(tr, "_local_stt_installable", lambda _cfg: installable)
     monkeypatch.setattr(tr.tinyasr, "installable", lambda: installable)
-    choice = "  provider: local\n" if provider else ""
+    choice = f"  provider: {provider}\n" if provider else ""
     (home / "config.yaml").write_text(
         f"_config_version: 59\nstt:\n{choice}  local: {{model: base}}\n", encoding="utf-8")
-    expected = "tinyasr" if installable else "base"
-
     stt = tr._load_stt_config()
     assert tr._action_provider(stt) == "local"
     assert stt["local"]["model"] == expected
-    if provider:
+    if provider == "local":
         assert CLIVoiceMixin._voice_stt_model(None) == expected
     assert shown_config(load_config())["stt"]["local"]["model"] == "tinyasr"

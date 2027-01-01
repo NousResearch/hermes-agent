@@ -95,7 +95,9 @@ def runtime_stt_config(stt: dict) -> dict:
     if effective is stt or not _HAS_FASTER_WHISPER:
         return effective
     try:
-        available = tinyasr.engine_path() is not None or tinyasr.installable()
+        # A missing local command never installs an engine on first use.
+        available = tinyasr.engine_path() is not None or (
+            tinyasr.installable() and stt.get("provider") != "local_command")
     except Exception:  # health: allow BLE001 -- a failed engine lookup must not discard the user's settings
         logger.debug("TinyASR lookup failed", exc_info=True)
         return stt

@@ -16,6 +16,7 @@ from typing import Any, Optional
 
 from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import SPILL_CAP_NOTICE
+from approval.context import _approval_tool_call_id, _approval_turn_id
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.clean_truncation import capped_spill, truncate_middle
 from tools.user_device.routes import current_machine_shell
@@ -164,12 +165,12 @@ def _apply_output_transform_hook(command, output, returncode, task_id, env_type)
     Replacements are still subject to the output limit applied afterwards."""
     with _quiet("transform_terminal_output hook"):
         from hermes_cli.lifecycle import invoke_hook
-        from approval.context import _approval_tool_call_id
         # Concurrent terminal calls in one turn must gate per call, not collapse into one;
-        # an empty id is treated as "no identity" by the hook gate.
+        # an empty id is treated as "no identity" by the hook gate. A call from an execute_code
+        # script has no id of its own, so the turn keeps parallel agents' scripts apart.
         results = invoke_hook("transform_terminal_output", command=command, output=output,
                               returncode=returncode, task_id=task_id or "", env_type=env_type,
-                              tool_call_id=_approval_tool_call_id.get())
+                              tool_call_id=_approval_tool_call_id.get(), turn_id=_approval_turn_id.get())
         output = next((r for r in results if isinstance(r, str)), output)
     return output
 

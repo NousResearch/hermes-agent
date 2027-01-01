@@ -1,0 +1,20 @@
+name: otto-webmaster
+title: Otto Webmaster
+repo: https://github.com/ottowebmaster/claude-plugin
+sha: "dd930fe0deca3a7bfcea798d474f7abe21104a9b"
+subdir: plugins/hermes/otto-webmaster
+version: "0.2.2"
+description: "Research, create, publish, and analyze marketing content through Otto Webmaster's hosted MCP server (Streamable HTTP at https://otto.islaintel.com/api/mcp, browser OAuth). Portable Agent Plugins v1 package (plugin.json + mcp.json) with 38 skills for social content, analytics, research, and campaigns; configuration only, no code. Disclosure — requires an Otto Webmaster account, and available tools depend on your role and plan. Tool calls, including brand information and files you upload, go to otto.islaintel.com; Hermes stores the OAuth tokens. Some changes wait for approval in Otto, while others, such as publishing posts, replying to comments, and updating campaigns, take effect as soon as the tool runs. Skills can save brand and analytics files in your working directory. Tools are served by Otto Webmaster at run time and are not covered by the pinned commit."
+maintainer: Otto Webmaster
+tier: community
+category: tools
+docs_url: https://github.com/ottowebmaster/claude-plugin/blob/dd930fe0deca3a7bfcea798d474f7abe21104a9b/plugins/hermes/otto-webmaster/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "Sign in after installing: add mcp_servers.otto-webmaster (url https://otto.islaintel.com/api/mcp, auth: oauth) to Hermes config.yaml, then run hermes mcp login otto-webmaster."

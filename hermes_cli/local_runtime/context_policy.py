@@ -72,12 +72,13 @@ class WindowDecision:
 
 def initial_window(profile: ModelProfile, budget: HardwareBudget, *, flash_attention: bool = True,
                    overhead_bytes: int = 0) -> WindowDecision | PhysicsRefusal:
-    """The launch decision: largest cheap rung, never below the floor.
+    """The launch decision: right-sized to the model's native window, never below the floor.
 
-    Zero-spill rung: weights + ctx + overhead fit usable VRAM entirely. Bounded-early-cost rung
-    (weights already exceed VRAM): largest rung whose ctx stays <= ~15% of usable VRAM. Floor
-    everywhere, capped at native. ``overhead_bytes`` is runtime cost beyond weights+KV; zero keeps
-    this pure physics for decision-table tests, production callers pass it.
+    Right-sized rung: weights + ctx + overhead fit usable VRAM plus available host RAM — the
+    model's stated max governs, and weights may spill to host RAM. Zero-spill is preferred only
+    when it reaches the same rung. Floor everywhere, capped at native. ``overhead_bytes`` is
+    runtime cost beyond weights+KV; zero keeps this pure physics for decision-table tests,
+    production callers pass it.
     """
     refusal = physics_check(profile, budget, FLOOR, flash_attention=flash_attention,
                             overhead_bytes=overhead_bytes)
@@ -95,14 +96,21 @@ def initial_window(profile: ModelProfile, budget: HardwareBudget, *, flash_atten
                                overhead_bytes=overhead_bytes)
 
     best_zero_spill: int | None = None
+    best_fitting: int | None = None
     for rung in rungs:
-        if need(rung) > budget.usable_vram_bytes:
+        if need(rung) > budget.usable_vram_bytes + budget.ram_available_bytes:
             break
-        best_zero_spill = rung
+        best_fitting = rung
+        if need(rung) <= budget.usable_vram_bytes:
+            best_zero_spill = rung
 
-    if best_zero_spill is not None and best_zero_spill >= min(FLOOR, native):
-        window = best_zero_spill
-        reason = f"largest zero-spill rung ({window // 1024}K)"
+    if best_fitting is not None and best_fitting >= min(FLOOR, native):
+        window = best_fitting
+        if best_zero_spill is not None and best_zero_spill >= window:
+            reason = f"largest zero-spill rung ({window // 1024}K)"
+        else:
+            reason = (f"right-sized to the model's native window ({window // 1024}K); "
+                      "weights spill to host RAM (the model's stated max governs)")
     else:
         # Weights spill from turn one (steep-curve model on a small card) — hold the floor, bound
         # the early ctx cost.

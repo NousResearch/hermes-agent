@@ -211,12 +211,12 @@ def test_flat_curve_reaches_native_where_dense_does_not():
     assert dd.window < 1024 * KIB
 
 
-def test_dense_on_small_card_holds_floor_and_spills():
-    """The deliberate price of the guarantee (design table: dense 32B on
-    24 GB starts at the floor with a few GiB spilled)."""
+def test_dense_on_small_card_rightsized_to_native_with_spill():
+    """Right-sizing: a model whose weights exceed the card still runs at its stated max —
+    weights + KV spill to host RAM (the model's stated max governs; physics sets the ceiling)."""
     d = initial_window(dense(weights_gib=20), card(12))
     assert isinstance(d, WindowDecision)
-    assert d.window == FLOOR
+    assert d.window == 128 * 1024
     assert d.spilled
 
 

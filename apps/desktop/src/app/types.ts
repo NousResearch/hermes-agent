@@ -232,6 +232,7 @@ export interface ClientSessionState {
   /** Rows of messages this window sent that wait behind the live turn, which another client started
    *  first: that turn is drawn above them (use-message-stream/waiting-sends.ts). */
   waitingSendIds?: string[]
+  rowsBeforeTurn?: null | readonly ChatMessage[]
   failedTurnMessageId?: null | string
   /** A blocking clarify prompt is waiting on the user for this session. Drives
    *  the sidebar "needs input" indicator; cleared when the turn resumes/ends. */

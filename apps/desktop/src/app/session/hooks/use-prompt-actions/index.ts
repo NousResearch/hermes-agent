@@ -66,6 +66,7 @@ import type { BranchTarget } from '../use-session-actions/options'
 
 import { uploadComposerMedia } from './attach-media'
 import {
+  appendLocalRow,
   appendMidTurnUserMessage,
   applyBranchVisibility,
   applyReloadOptimistic,
@@ -494,7 +495,7 @@ export function usePromptActions({
             return appendMidTurnUserMessage(state, message)
           }
 
-          return { ...state, messages: [...state.messages, message] }
+          return appendLocalRow(state, message)
         },
         // The selected stored id names the MAIN pane's conversation. Only the
         // main runtime may fall back to it: a notice for a tile runtime (a

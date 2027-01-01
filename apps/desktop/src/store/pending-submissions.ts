@@ -2,7 +2,7 @@ import type { CanonicalDetachedHold } from '@hermes/shared'
 
 import type { SessionRuntimeInfo } from '@/types/hermes'
 
-import { noteListedSubmissions } from './admitted-submissions'
+import { noteListedSubmissions, noteSoloAdmissions } from './admitted-submissions'
 import type { ComposerAttachment } from './composer'
 import {
   getQueuedPrompts,
@@ -481,6 +481,7 @@ export function reconcilePendingSubmissions(
   sweepSettledSubmissions()
   adoptJournal(storedId, key)
   noteListedSubmissions(key, value.flatMap(raw => (typeof raw?.input_id === 'string' ? [raw.input_id] : [])))
+  noteSoloAdmissions(value)
 
   const before = readPendingSubmissions(key)
   const known = { ...before }

@@ -74,6 +74,7 @@ import { handleServerRequest as dispatchServerRequest } from './gateway-event/se
 import { bindReceiptUserRows, hasMissingReceiptUserRow, withoutRedrawnReply } from './receipt-user-rows'
 import { currentResponseParts, mergeCurrentResponseText } from './response-parts'
 import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentStamp } from './segment-identity'
+import { turnFloor } from './turn-floor'
 import { measuredTurnSeconds } from './turn-length'
 import { completionErrorText, delegateTaskPayloads, isContentPolicyRefusal, streamFlushFloor } from './utils'
 import { updateAboveWaitingSends } from './waiting-sends'
@@ -160,9 +161,11 @@ function continuesInterim(finalText: string, existingText: string) {
 
 function lastTurnPrompt(state: ClientSessionState, sessionId: string) {
   const responding = state.streamId || state.heartbeatSettledStreamId || state.sawAssistantPayload || state.interimBoundaryPending
-  return state.messages.findLastIndex(
+  const prompt = state.messages.findLastIndex(
     message => isTurnPrompt(message) && !(responding && message.id === `user-queued-${sessionId}`)
   )
+
+  return Math.max(prompt, turnFloor(state))
 }
 
 function fullerDetail(previous: string | undefined, incoming: string) {
@@ -177,7 +180,7 @@ function failureTarget(state: ClientSessionState) {
     return active
   }
   if (state.interimBoundaryPending) {
-    return state.messages.findLast(m => m.role === 'assistant' && m.interim && !m.hidden)?.id
+    return state.messages.slice(turnFloor(state) + 1).findLast(m => m.role === 'assistant' && m.interim && !m.hidden)?.id
   }
   return null
 }
@@ -946,7 +949,7 @@ export function useMessageStream({
           const opensTurn = hiddenTurnMark(state, nextMessages)
           const lastUserIndex = opensTurn.afterHiddenPrompt
             ? nextMessages.length
-            : nextMessages.findLastIndex(isTurnPrompt)
+            : Math.max(nextMessages.findLastIndex(isTurnPrompt), turnFloor(state))
           const normalizedText = authoritativeText.replace(/\s+/g, ' ').trim()
 
           const prevSameText = nextMessages.findLast(
@@ -1149,6 +1152,7 @@ export function useMessageStream({
         // exists. message.start clears payload/interim ownership so a queued
         // turn completing without deltas still starts its own occurrence.
         const lastUserIndex = lastTurnPrompt(state, sessionId)
+        const floor = turnFloor(state)
 
         // A redirect reserves its correction row below the live stream without
         // sealing it, so a still-pending stream row above the last user message
@@ -1283,7 +1287,7 @@ export function useMessageStream({
             const sealedIndex =
               !streamId && interimBoundaryPending && finalText
                 ? prev.findLastIndex(
-                    (message, index) => index < lastUserIndex && message.role === 'assistant' && !message.hidden
+                    (message, index) => index < lastUserIndex && index > floor && message.role === 'assistant' && !message.hidden
                   )
                 : -1
 

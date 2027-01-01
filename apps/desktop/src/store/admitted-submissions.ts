@@ -43,3 +43,34 @@ export function listedSubmissions(key: string, timeoutMs: number): Promise<Set<s
     })
   })
 }
+
+// Gateways before v1.1.1 start a batch unnamed, so trust only turns that never join a person's message.
+const soloInputs = new Map<string, string>()
+const MAX_SOLO_INPUTS = 200
+
+interface ListedAdmission {
+  admission_id?: unknown
+  automation?: unknown
+  display_kind?: unknown
+  input_id?: unknown
+}
+
+const runsAlone = (row: ListedAdmission, inputId: string) =>
+  row.display_kind === 'hidden' || (row.automation === true && inputId.startsWith('["goal-continuation",'))
+
+export function noteSoloAdmissions(rows: readonly (ListedAdmission | null)[]): void {
+  for (const row of rows) {
+    if (typeof row?.admission_id === 'string' && typeof row.input_id === 'string' && runsAlone(row, row.input_id)) {
+      soloInputs.delete(row.admission_id)
+      soloInputs.set(row.admission_id, row.input_id)
+    }
+  }
+
+  while (soloInputs.size > MAX_SOLO_INPUTS) {
+    soloInputs.delete(soloInputs.keys().next().value as string)
+  }
+}
+
+export function soloAdmissionInput(admissionId: null | string): string {
+  return (admissionId && soloInputs.get(admissionId)) || ''
+}

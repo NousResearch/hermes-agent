@@ -2957,6 +2957,8 @@ Recordings over the provider's per-request upload limit (25 MB for OpenAI/Groq/D
 
 An explicitly selected `stt.provider` is honored strictly — if it's unavailable, transcription errors with guidance to run `hermes tools` rather than switching providers. When no provider has ever been selected, Hermes transcribes on your machine, whether or not you are signed in to Nous Portal. Only where no local engine can run does it use the Nous Subscription route, if your plan includes speech-to-text. A cloud API key alone (Groq, OpenAI, Mistral, xAI, ElevenLabs, DeepInfra, Gemini) never selects that paid provider: set `stt.provider` to use it.
 
+Older versions set speech-to-text to the Nous Subscription for signed-in subscribers. Config version 69 unsets that selection once, so those agents transcribe on your machine too. It stays when you chose another speech model (such as `gpt-4o-transcribe`), your own endpoint or key, when speech-to-text is off, and where TinyASR cannot run or cannot write the language you set. To use your subscription again, pick **Nous Subscription** in the Voice settings or `hermes tools`, or run `hermes config set stt.provider nous`; that choice is kept.
+
 Groq and OpenAI model overrides are environment-driven:
 
 ```bash

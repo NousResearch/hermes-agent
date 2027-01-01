@@ -3,6 +3,7 @@
 import { type ReactNode, useCallback, useRef, useState } from 'react'
 
 import { useResizeObserver } from '@/hooks/use-resize-observer'
+import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 import { ChevronDown } from '@/lib/icons'
 import { cn } from '@/lib/utils'
@@ -10,11 +11,38 @@ import { cn } from '@/lib/utils'
 interface ExpandableBlockProps {
   children: ReactNode
   className?: string
+  /** Show the whole block until the reader folds it. The reader's own choice always wins. */
+  defaultExpanded?: boolean
+  /** Fade the text itself instead of laying the chat surface's colour over it, for a block that lies
+   *  on the bare chat background: that one differs per shell and theme and can be a picture. */
+  fadesContent?: boolean
+  /** Told before the block changes height because the reader opened or folded it. */
+  onToggle?: (opening: boolean) => void
 }
 
-export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
+/** The edges where content is cut off, and the classes that fade the text there. */
+function cutEdges(below: boolean, belowAtEnd: boolean, aside: boolean, asideAtEnd: boolean) {
+  const bottom = below && !belowAtEnd
+  const right = aside && !asideAtEnd
+
+  return {
+    bottom,
+    right,
+    mask: cn(bottom && 'mask-b-from-[calc(100%-1.75rem)]', right && 'mask-r-from-[calc(100%-1.25rem)]')
+  }
+}
+
+export function ExpandableBlock({
+  children,
+  className,
+  defaultExpanded = false,
+  fadesContent = false,
+  onToggle
+}: ExpandableBlockProps) {
+  const { t } = useI18n()
   const innerRef = useRef<HTMLDivElement>(null)
-  const [expanded, setExpanded] = useState(false)
+  const [choice, setChoice] = useState<boolean | null>(null)
+  const expanded = choice ?? defaultExpanded
   const [overflowing, setOverflowing] = useState(false)
   const [verticalAtEnd, setVerticalAtEnd] = useState(false)
   const [horizontalOverflowing, setHorizontalOverflowing] = useState(false)
@@ -57,7 +85,13 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
 
   useResizeObserver(measure, innerRef)
 
-  const toggleLabel = expanded ? 'Collapse' : 'Expand'
+  const toggle = () => {
+    onToggle?.(!expanded)
+    setChoice(!expanded)
+  }
+
+  const cut = cutEdges(overflowing && !expanded, verticalAtEnd, horizontalOverflowing, horizontalAtEnd)
+  const toggleLabel = expanded ? t.common.collapse : t.common.expand
 
   return (
     <>
@@ -70,6 +104,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
             // block never keeps a wheel-scroll trap inside itself.
             'scrollbar-overlay overflow-y-auto overflow-x-auto',
             expanded ? 'max-h-none' : 'max-h-[7.5rem]',
+            fadesContent && cut.mask,
             className
           )}
           data-horizontal-overflow={horizontalOverflowing ? '' : undefined}
@@ -78,7 +113,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
         >
           {children}
         </div>
-        {horizontalOverflowing && !horizontalAtEnd && (
+        {cut.right && !fadesContent && (
           <div
             aria-hidden
             className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-linear-to-l from-[var(--expandable-fade-from,var(--ui-chat-surface-background))] to-transparent"
@@ -100,7 +135,8 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
           <div
             className={cn(
               'pointer-events-none absolute inset-x-0 bottom-0 flex h-7 justify-end',
-              !verticalAtEnd &&
+              cut.bottom &&
+                !fadesContent &&
                 'bg-linear-to-t from-[var(--expandable-fade-from,var(--ui-chat-surface-background))] to-transparent'
             )}
             data-slot="expandable-bottom-fade"
@@ -109,7 +145,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
               aria-expanded={expanded}
               aria-label={toggleLabel}
               className="pointer-events-auto flex h-7 w-9 cursor-pointer items-end justify-center pb-1 text-muted-foreground/70 transition-colors hover:text-foreground"
-              onClick={() => setExpanded(v => !v)}
+              onClick={toggle}
               type="button"
             >
               <ChevronDown className="size-3.5 transition-transform" />
@@ -126,7 +162,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
             aria-expanded={expanded}
             aria-label={toggleLabel}
             className="flex h-7 w-9 cursor-pointer items-center justify-center text-muted-foreground/70 transition-colors hover:text-foreground"
-            onClick={() => setExpanded(v => !v)}
+            onClick={toggle}
             type="button"
           >
             <ChevronDown className="size-3.5 rotate-180 transition-transform" />

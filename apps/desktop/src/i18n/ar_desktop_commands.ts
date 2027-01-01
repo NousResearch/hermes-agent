@@ -45,5 +45,10 @@ export const arDesktopCommands = {
   timestampsOn: 'الطوابع الزمنية: مفعّلة (هذه النافذة فقط؛ اضبط display.timestamps في config.yaml للاحتفاظ بها)',
   timestampsOff: 'الطوابع الزمنية: معطّلة (هذه النافذة فقط؛ اضبط display.timestamps في config.yaml للاحتفاظ بها)',
   voiceChat: (button: string, shortcuts: string) =>
-    `لبدء محادثة صوتية، انقر على «${button}» في نهاية مربع الرسالة الفارغ، أو استخدم اختصار الصوت من الإعدادات ← ${shortcuts}.`
+    `لبدء محادثة صوتية، انقر على «${button}» في نهاية مربع الرسالة الفارغ، أو استخدم اختصار الصوت من الإعدادات ← ${shortcuts}.`,
+  restartNotTyped: 'لا يعمل /restart إلا إذا كتبته بنفسك كرسالة كاملة ومن دون ملفات. لم تتم إعادة تشغيل أي شيء.',
+  restartOtherMachine: (machine: string) =>
+    `تعمل هذه المحادثة على ${machine}، لكن هذه النافذة متصلة بمكان آخر. لم تتم إعادة تشغيل أي شيء. بدّل أولًا إلى ${machine} ثم أرسل هذا مرة أخرى.`,
+  restartUnknownMachine: (entry: string) =>
+    `لا يستطيع Hermes تحديد مكان عمل هذه المحادثة، لذلك لم تتم إعادة تشغيل أي شيء. بدّل إلى المكان الذي تعمل فيه ثم اختر «${entry}» من القائمة هناك.`
 }

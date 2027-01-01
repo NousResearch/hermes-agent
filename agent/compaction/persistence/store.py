@@ -18,7 +18,7 @@ import logging
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, Protocol, runtime_checkable
 
@@ -345,8 +345,7 @@ def held_message(message: _Message) -> HeldMessage:
 
     Reads what the store's held compare and coverage proof read off the dict, the repair's markers
     included: a missing or blank role is ``unknown``, ``tool_calls`` given as JSON text is decoded
-    (undecodable text is empty), and a key of the wrong type is left unset.
-    """
+    (undecodable text is empty), and a key of the wrong type is left unset."""
     from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from persistence.conversation.messages import HeldMessage
     from persistence.core.identity import MessageId
@@ -386,12 +385,15 @@ def _is_projected(message: object) -> bool:
 
 
 def commit_compaction(
-    session_db: Any, persistence: Any, session_id: str, compacted_messages: list[_Message], **kwargs: Any,
+    session_db: Any, persistence: Any, session_id: str, compacted_messages: list[_Message], *,
+    durable_view: Optional[Callable[[_Message], _Message]] = None, **kwargs: Any,
 ) -> None:
     """``archive_and_compact(session_id, compacted_messages, **kwargs)``: ``MessageRepository.compact`` on the
     storage interface handle *persistence*, which stamps each dict with the row state the commit gave it as
     the store's own writer does, else the method of *session_db*, a client of the file's owner. Held dicts
-    become held records; a ``None`` ``covered_ids`` keeps the watermark path. The caller's lists are kept intact."""
+    become held records; a ``None`` ``covered_ids`` keeps the watermark path. The caller's lists are kept intact.
+    *durable_view* maps a live dict to the one its row is written from (the turn's persist override); row state
+    still lands on the live dict."""
     from persistence.conversation.messages import HeldCoverage, NewMessage, Watermark, stamp_live
     from persistence.core.identity import MessageId, SessionId
 
@@ -405,8 +407,12 @@ def commit_compaction(
     # Transcript-only writes must still bind to adapters predating the prompt keyword.
     if kwargs.get("system_prompt", "") is None:
         del kwargs["system_prompt"]
+    views = [m if durable_view is None else durable_view(m) for m in compacted_messages]
     if persistence is None:
-        session_db.archive_and_compact(session_id, compacted_messages, **kwargs)
+        session_db.archive_and_compact(session_id, views, **kwargs)
+        for message, view in zip(compacted_messages, views):
+            if view is not message:  # a writer that stamps its input stamped the copy
+                message.update((k, v) for k, v in view.items() if k not in ("content", "api_content"))
         return
 
     def held(key: str) -> Optional[tuple[HeldMessage, ...]]:
@@ -415,7 +421,7 @@ def commit_compaction(
 
     watermark, covered_ids = kwargs.get("watermark"), kwargs.get("covered_ids")
     result = persistence.messages.compact(
-        SessionId(session_id), [NewMessage.from_live(m) for m in compacted_messages],
+        SessionId(session_id), [NewMessage.from_live(m) for m in views],
         watermark=None if watermark is None else Watermark(MessageId(int(watermark)) if watermark else None),
         carried_tail_count=kwargs.get("tail_count", 0), lock_holder=kwargs.get("lock_holder"),
         model_config_patch=kwargs.get("model_config_patch"), carried=held("carried_messages") or (),
@@ -479,15 +485,12 @@ def coverage_for_commit(
 ) -> tuple[Optional[list[int]], Optional[list[_Message]]]:
     """Coverage to pass into ``archive_and_compact``, or ``(None, None)`` to keep the watermark.
 
-    ``None`` when the newest exact held row is already inactive (another compaction
-    won: archiving only the held ids would clone the winner), when nothing held
-    is a durable row, or when a held dict counts more rows than it can name: naming
-    the rest would clone those behind the running turn. A trailing unpersisted turn
-    does not take this branch: the rows above it stay unnamed and are cloned.
-    The rows a dict names in ``RETIRED_DURABLE_ROWS`` join the unresolved set, so a
-    dropped row does not throw away the coverage of everything else: the watermark
-    would also archive rows another surface appended that the compressor never saw.
-    """
+    ``None`` when the newest exact held row is already inactive (another compaction won: archiving only the held ids
+    would clone the winner), when nothing held is a durable row, or when a held dict counts more rows than it can
+    name: naming the rest would clone those behind the running turn. A trailing unpersisted turn does not take this
+    branch: the rows above it stay unnamed and are cloned. The rows a dict names in ``RETIRED_DURABLE_ROWS`` join the
+    unresolved set, so a dropped row does not throw away the coverage of everything else: the watermark would also
+    archive rows another surface appended that the compressor never saw."""
     from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.compaction.protocols import MessageRoleReader
     from session_rules.turns import OWN_ROW, RETIRED_DURABLE_ROWS, RETIRED_ROW, UNNAMED_DURABLE_ROWS
@@ -554,8 +557,7 @@ def held_archive_watermark(
     lease-less caller (prune) passes ``True`` and gets :class:`StaleHeldHistory` instead, because for it the
     fallback would publish a stale generation beside the winner. It also gets the in-place rewrites an id/activity
     check cannot see (:func:`_refuse_rewritten_rows`), checked first so that an unstamped trailing message cannot
-    suppress them for the durable prefix.
-    """
+    suppress them for the durable prefix."""
     if watermark is None:
         return None
     from agent.compaction.context_compressor import StaleHeldHistory
@@ -593,8 +595,7 @@ def held_history_predates_commit(
     stamps no row ids, but every load restores each row's uid and every flush stamps one. Unknown
     provenance (neither, or a handle without the storage interface) stays fresh. A failed store read
     proves nothing either way, so it answers stale: the caller releases its lease and skips this
-    cycle rather than unwinding with the lock held or summarizing what it could not check.
-    """
+    cycle rather than unwinding with the lock held or summarizing what it could not check."""
     from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from persistence.core.errors import PersistenceError
     from session_rules.turns import _loaded_view_content
@@ -771,8 +772,7 @@ def _prune_would_have_run(compressor: Any, current_tokens: int) -> bool:
     ``prune_tool_results_only`` owns its trigger policy, so occupying the hook is the
     precondition; the inherited ABC no-op is not an authority. A raising predicate reads as
     "would have run": the call was withheld either way. A hosted engine (``plugins.isolation:
-    host``) is not counted: its methods are all proxies, so an override can't be told from the no-op.
-    """
+    host``) is not counted: its methods are all proxies, so an override can't be told from the no-op."""
     from agent.context_engine import ContextEngine
     from hermes_cli.plugin_host import is_hosted_object
     prune = compressor.prune_tool_results_only if isinstance(compressor, _ToolResultPruner) else None

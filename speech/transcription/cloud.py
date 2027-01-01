@@ -26,7 +26,7 @@ from speech.transcription.settings import (
     ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL, GROQ_BASE_URL, OPENAI_BASE_URL, STTResponseError,
     XAI_STT_BASE_URL,
     _error_result, _get_stt_section, _lazy_ensure_quietly, _log_prompt_unsupported, _ok_result,
-    elevenlabs_request_fields, normalize_xai_stt_model, openai_language_fields, served_stt_model,
+    elevenlabs_request_fields, env_base_url, normalize_xai_stt_model, openai_language_fields, served_stt_model,
     stt_provider_label, xai_request_fields)
 
 # Log-record parity with the origin module.
@@ -132,7 +132,8 @@ def _transcribe_groq(
         return _error_result("GROQ_API_KEY not set")
     if not _HAS_OPENAI:
         return _error_result("openai package not installed")
-    model_name = served_stt_model("groq", model_name, GROQ_BASE_URL)
+    base_url = env_base_url("GROQ_BASE_URL", GROQ_BASE_URL)
+    model_name = served_stt_model("groq", model_name, base_url)
     language = single_language(language or _resolve_stt_language("groq"))
 
     def _run(client):
@@ -146,7 +147,7 @@ def _transcribe_groq(
         logger.info("Transcribed %s via Groq API (%s, lang=%s, %d chars)",
                      Path(file_path).name, model_name, language or "auto", len(transcript_text))
         return _ok_result(transcript_text, "groq")
-    return _with_openai_client(api_key, GROQ_BASE_URL, file_path, stt_provider_label("groq"), _run)
+    return _with_openai_client(api_key, base_url, file_path, stt_provider_label("groq"), _run)
 
 
 def _transcribe_openai(
@@ -542,14 +543,15 @@ def _direct_openai_credentials(cfg_api_key: str, cfg_base_url: str) -> Optional[
     constructs a client) > env key; None if none apply."""
     from tools.tool_backend_helpers import resolve_openai_audio_api_key
     cfg_base_url = (cfg_base_url or "").strip()  # whitespace-only -> default OPENAI_BASE_URL
+    base_url = cfg_base_url or env_base_url("STT_OPENAI_BASE_URL", OPENAI_BASE_URL)
     if cfg_api_key:
-        return cfg_api_key, (cfg_base_url or OPENAI_BASE_URL)
+        return cfg_api_key, base_url
     # A local OpenAI-compatible server needs no key — send a placeholder so the SDK doesn't refuse to
     # construct a client (#25193, credit @nnnet).
     if cfg_base_url and _is_local_or_private_url(cfg_base_url):
         return "not-needed", cfg_base_url
     direct_api_key = resolve_openai_audio_api_key()
-    return (direct_api_key, cfg_base_url or OPENAI_BASE_URL) if direct_api_key else None
+    return (direct_api_key, base_url) if direct_api_key else None
 
 
 def _resolve_openai_audio_client_config() -> tuple[str, str]:

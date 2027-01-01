@@ -520,6 +520,51 @@ describe('monitorSpeechDuringPlayback — shared conversation mic', () => {
     stop()
   })
 
+  it('judges a microphone the call moved to by its own sound: soft speech barges in, the reply does not', async () => {
+    const SOFT_SPEECH = 0.2
+    let switchMic: () => void = () => undefined
+    let playing = false
+    let clock = now
+    const shared = fakeSharedMic({
+      audioTimeMs: () => clock,
+      onSwitch: listener => ((switchMic = listener), () => undefined)
+    })
+    const onSpeech = vi.fn()
+    const silencePlayback = vi.fn()
+
+    const hear = (level: number, ms: number) => {
+      for (let elapsed = 0; elapsed < ms; elapsed += 16) {
+        clock += 16
+        shared.emitLevel(level, clock)
+      }
+    }
+
+    const callbacks = { isPlaying: () => playing, mic: shared.mic, onDoubt: vi.fn(), onSpeech, silencePlayback }
+    const stop = monitorSpeechDuringPlayback(callbacks)
+    await flushMicrotasks()
+
+    // A noisy laptop microphone without an echo path, and a reply that has begun.
+    hear(0.07, 600)
+    shared.emitTalk({ talkOver: false, talking: false, uncancelled: true })
+    playing = true
+    hear(0.07, 700)
+    switchMic()
+
+    // The echo canceller starts over on the new one: a burst of the reply, then its steady rest.
+    hear(0.3, 400)
+    hear(0.1, 1_500)
+    expect(onSpeech).not.toHaveBeenCalled()
+    expect(silencePlayback).not.toHaveBeenCalled()
+
+    // Whether the new one hears the reply is unknown again: silence it first, then barge in.
+    hear(SOFT_SPEECH, 240)
+    expect(silencePlayback).toHaveBeenLastCalledWith(true)
+    expect(onSpeech).not.toHaveBeenCalled()
+    hear(SOFT_SPEECH, 600)
+    expect(onSpeech).toHaveBeenCalledOnce()
+    stop()
+  })
+
   it('mutes the reply ~200 ms into talk-over, barges in on half a second more of talking, and unmutes after a cough', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 

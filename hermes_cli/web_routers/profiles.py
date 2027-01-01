@@ -831,7 +831,8 @@ def get_profiles_sessions(
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
     exclude_pinned: bool = False, include_internal: bool = False, cursor_paging: bool = False,
-    before_cursor: str | None = None, since: str | None = None, narrow_cursor: bool = False, with_totals: bool = False):
+    before_cursor: str | None = None, since: str | None = None, narrow_cursor: bool = False,
+    with_totals: bool = False, sort_keys: bool = False):
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
@@ -858,7 +859,7 @@ def get_profiles_sessions(
     if cursor_paging or before_cursor is not None or since is not None:
         return session_pages.profiles_sessions(request, kwargs, cursor_paging=cursor_paging,
                                                before_cursor=before_cursor, since=since, narrow_cursor=narrow_cursor,
-                                               with_totals=with_totals)
+                                               with_totals=with_totals, sort_keys=sort_keys)
     if request is None:
         return _profiles_sessions_payload(**kwargs)
     return _profiles_sessions_payload.response(request, **kwargs)
@@ -1039,7 +1040,7 @@ def get_profiles_sessions_sidebar(
     recents_profile: str = "all", recents_limit: int = 20, recents_exclude: str | None = None,
     cron_limit: int = 50, messaging_limit: int = 100, messaging_exclude: str | None = None,
     messaging_sources: str | None = None, cursor_paging: bool = False, before_cursor: str | None = None,
-    since: str | None = None, changes_limit: Annotated[int, Query(ge=1, le=500)] = 100):
+    since: str | None = None, changes_limit: Annotated[int, Query(ge=1, le=500)] = 100, sort_keys: bool = False):
     """The batched sidebar read with the conditional treatment ``/api/sessions`` gets (#165247).
 
     The payload comes from the singleflight cache, keyed on the query parameters ONLY; the
@@ -1055,7 +1056,7 @@ def get_profiles_sessions_sidebar(
     )
     if cursor_paging or before_cursor is not None or since is not None:
         return session_pages.sidebar_sessions(request, cursor_paging=cursor_paging, before_cursor=before_cursor,
-                                              since=since, changes_limit=changes_limit, **kwargs)
+                                              since=since, changes_limit=changes_limit, sort_keys=sort_keys, **kwargs)
     if request is None:
         return _sidebar_sessions_payload(**kwargs)
     return _sidebar_sessions_payload.response(request, **kwargs)

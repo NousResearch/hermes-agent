@@ -21,7 +21,7 @@ from fastapi import HTTPException
 from hermes_cli.session_listing import hide_internal_sources, subagent_listing_scope
 from hermes_cli.web_server_sessions import _listing_filters
 from persistence.conversation.sessions import (
-    SessionChangeMark, SessionListChanges, SessionListKey, SessionListPage, SessionOrder, SessionQuery,
+    SessionChangeMark, SessionCountQuery, SessionListChanges, SessionListKey, SessionListPage, SessionOrder, SessionQuery,
 )
 
 _MAX_TOKEN = 32 * 1024
@@ -216,8 +216,22 @@ def one_mark(token: str) -> tuple[str, SessionChangeMark]:
     return decode("t1", token, lambda p: (as_digest(p["f"]), mark_in(p["m"])), "since")
 
 
+def count_of(store, query: SessionQuery) -> int:
+    return store.sessions.count_sessions(SessionCountQuery(
+        exclude_children=True, **{f: getattr(query, f) for f in _COUNT_FIELDS}))
+
+
+_COUNT_FIELDS = ("sources", "exclude_sources", "cwd_prefix", "min_message_count", "include_archived",
+                 "archived_only", "include_subagents", "include_hidden", "exclude_oneshot_runs")
+
+
+def keyed(keys, wanted: bool) -> dict[str, Any]:
+    """``sort_keys`` beside ``sessions`` when asked for: each row's place, for a client that merges changes."""
+    return {"sort_keys": [key_out(k) for k in keys]} if wanted else {}
+
+
 def one_changes(store, filters: ListFilters, profile: str, home, limit: int, since: tuple[str, SessionChangeMark],
-                full: bool) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+                full: bool, keys: bool = False, totals: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The reply of ``/api/sessions/changes`` and its rows, still to be stamped."""
     query = filters.query(home)
     scope, mark = since
@@ -227,11 +241,14 @@ def one_changes(store, filters: ListFilters, profile: str, home, limit: int, sin
     if changes is None:
         return reset_body(), []
     rows = rows_of(changes.entries)
-    return changes_body(changes, rows, one_token(changes.mark, filters, profile, query)), rows
+    body = {**changes_body(changes, rows, one_token(changes.mark, filters, profile, query)), **keyed(changes.keys, keys)}
+    if totals and (changes.entries or changes.removed):
+        body["total"] = count_of(store, query)
+    return body, rows
 
 
 def one_page(store, filters: ListFilters, profile: str, home, limit: int, cursor: Optional[OneCursor],
-             full: bool) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
+             full: bool, keys: bool = False) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
     """``(rows, total, extra reply fields)`` of one page of ``/api/sessions``."""
     query = filters.query(home)
     extra: dict[str, Any] = {"next_cursor": None}
@@ -242,4 +259,5 @@ def one_page(store, filters: ListFilters, profile: str, home, limit: int, cursor
     total = cursor.total if cursor else page.total or 0
     if page.has_more and page.keys:
         extra["next_cursor"] = encode("c1", {"f": filters.fingerprint(profile), "a": key_out(page.keys[-1]), "t": total})
+    extra.update(keyed((*page.keys, *page.pinned_keys), keys))
     return rows_of((*page.entries, *page.pinned)), total, extra

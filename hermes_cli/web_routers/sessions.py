@@ -383,7 +383,7 @@ def get_sessions(
     archived: str = "exclude", order: str = "created", source: str | None = None, sources: str | None = None,
     exclude_sources: str | None = None, cwd_prefix: str | None = None, full: bool = False,
     profile: Optional[str] = None, include_internal: bool = False,
-    cursor_paging: bool = False, before_cursor: Optional[str] = None):
+    cursor_paging: bool = False, before_cursor: Optional[str] = None, sort_keys: bool = False):
     """List sessions.
 
     ``order=recent`` sorts by latest activity across the compression chain, so
@@ -411,7 +411,7 @@ def get_sessions(
         after = cursor_pages.one_cursor(before_cursor, filters, row_profile)
 
         def read(store, home):
-            rows, total, extra = cursor_pages.one_page(store, filters, row_profile, home, limit, after, full)
+            rows, total, extra = cursor_pages.one_page(store, filters, row_profile, home, limit, after, full, sort_keys)
             _stamp_list_rows(rows, row_profile, full)
             return _conditional_list_response(request, {
                 "sessions": rows, "total": total, "limit": limit, "offset": 0,
@@ -530,7 +530,8 @@ def get_session_changes(
     since: str = "", limit: int = Query(50, ge=1, le=100), min_messages: int = 0,
     archived: str = "exclude", source: str | None = None, sources: str | None = None,
     exclude_sources: str | None = None, cwd_prefix: str | None = None, full: bool = False,
-    profile: Optional[str] = None, include_internal: bool = False):
+    profile: Optional[str] = None, include_internal: bool = False, sort_keys: bool = False,
+    with_totals: bool = False):
     """What changed in the ``/api/sessions`` list with the same filters since the token *since*.
     ``reset: true`` when that cannot be told: read the list again."""
     if archived not in ("exclude", "only", "include"):
@@ -542,7 +543,7 @@ def get_session_changes(
         min_messages=min_messages, cwd_prefix=cwd_prefix, include_internal=include_internal)
 
     def read(store, home):
-        body, rows = cursor_pages.one_changes(store, filters, row_profile, home, limit, mark, full)
+        body, rows = cursor_pages.one_changes(store, filters, row_profile, home, limit, mark, full, sort_keys, with_totals)
         _stamp_list_rows(rows, row_profile, full)
         return body
     return _read_list(profile, read)

@@ -447,6 +447,31 @@ def test_cached_pages_keep_their_token_before_their_rows(client, homes, monkeypa
     assert "next_cursor" not in get(client, SIDE, recents_limit=3)["recents"]
 
 
+def test_sort_keys_place_every_row(client, homes):
+    fill(homes["default"], n=5)
+    with store(homes["default"]) as s:
+        s.sessions.set_pinned("c00", True)
+    for path in (ONE, MANY):
+        page = get(client, path, cursor_paging=1, order="recent", limit=2, sort_keys=1)
+        assert [k[2] for k in page["sort_keys"]] == ids(page["sessions"]) == ["c04", "c03", "c00"]
+        assert "sort_keys" not in get(client, path, cursor_paging=1, order="recent", limit=2)
+    side = get(client, SIDE, cursor_paging=1, recents_limit=2, sort_keys=1)
+    assert [k[2] for k in side["recents"]["sort_keys"]] == ["c04", "c03", "c00"]
+    after = get(client, SIDE, before_cursor=side["recents"]["next_cursor"], sort_keys=1)["recents"]
+    assert [k[2] for k in after["sort_keys"]] == ["c02", "c01"]
+    with store(homes["default"]) as s:
+        chat(s, "new", 50)
+    body = get(client, SIDE, since=side["changes_token"], sort_keys=1)["recents"]
+    assert body["sort_keys"][0][2] == "new" and body["sort_keys"][0] > side["recents"]["sort_keys"][0]
+    body = get(client, CHANGES[ONE], since=get(client, ONE, cursor_paging=1)["changes_token"], with_totals=1)
+    assert "total" not in body
+    token = get(client, ONE, cursor_paging=1)["changes_token"]
+    with store(homes["default"]) as s:
+        chat(s, "newer", 60)
+    body = get(client, CHANGES[ONE], since=token, with_totals=1, sort_keys=1)
+    assert body["total"] == 7 and body["sort_keys"][0][2] == "newer"
+
+
 def test_changes_need_auth(client, homes):
     from hermes_cli.web_server import app
     assert TestClient(app).get(CHANGES[ONE], params={"since": "x"}).status_code == 401

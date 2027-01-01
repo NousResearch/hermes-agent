@@ -873,7 +873,7 @@ Returns the 20 most recent sessions with metadata (model, token counts, timestam
 
 Drop `deleted_ids` first, then insert or replace `sessions`. A chat continued under a new id replaces any row whose id is in its `_lineage_ids`. `reset: true` means the server cannot tell what changed (the token is too old, the store was replaced or restored, or the filters differ): read the list again. Tokens survive a restart. Activity heartbeats without a new message and token or cost counters alone are not reported.
 
-For the multi-profile lists, send `since` to `GET /api/profiles/sessions` or `GET /api/profiles/sessions/sidebar` (`changes_limit` there) instead.
+For the multi-profile lists, send `since` to `GET /api/profiles/sessions` or `GET /api/profiles/sessions/sidebar` (`changes_limit` there) instead. `with_totals=1` adds `total` to a reply with changes, and `sort_keys=1` adds each row's sort key beside `sessions` on any cursor page or changes reply.
 
 ### GET /api/config
 

@@ -14,7 +14,7 @@ from hermes_cli.session_list_cursor import BadToken, ListFilters, as_dict, as_di
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_sessions import _session_count
-from persistence.conversation.sessions import SessionChangeMark, SessionCountQuery, SessionListKey, SessionQuery
+from persistence.conversation.sessions import SessionChangeMark, SessionListKey, SessionQuery
 
 _DONE, _TOP, _SHARED = 0, 1, 2
 _SLICES = ("recents", "cron", "messaging")
@@ -152,20 +152,15 @@ def _read(store, query: SessionQuery, limit: int, place: _Place, *, first: bool,
     return _Read(rows[:limit], pins, len(rows) > limit, total)
 
 
-_COUNT_FIELDS = ("sources", "exclude_sources", "cwd_prefix", "min_message_count", "include_archived",
-                 "archived_only", "include_subagents", "include_hidden", "exclude_oneshot_runs")
-
-
 def _count(store, query, keep) -> int:
     if keep is None:
-        return store.sessions.count_sessions(SessionCountQuery(
-            exclude_children=True, **{f: getattr(query, f) for f in _COUNT_FIELDS}))
+        return codec.count_of(store, query)
     page = store.sessions.list_sessions_page(query, limit=None, compact_rows=True)
     return sum(1 for row in codec.rows_of(page.entries) if keep(row))
 
 
-def _merge(reads: dict[str, _Read], places: dict[str, _Place], limit: int):
-    """``(rows, pins, shared key)`` of the merged page; advances *places*."""
+def _merge(reads: dict[str, _Read], places: dict[str, _Place], limit: int, keys: bool = False):
+    """``(rows, pins, shared key, sort keys field)`` of the merged page; advances *places*."""
     merged = sorted(((key, name, row) for name, read in reads.items() for key, row in read.rows),
                     key=lambda item: item[:2], reverse=True)
     window = merged[:limit]
@@ -173,8 +168,8 @@ def _merge(reads: dict[str, _Read], places: dict[str, _Place], limit: int):
     taken: dict[str, list[SessionListKey]] = {}
     for key, name, _ in window:
         taken.setdefault(name, []).append(key)
-    pins = [row for read in reads.values() for _, row in read.pins]
-    pins += [row for _, _, row in merged[limit:] if row.get("pinned")]
+    pins = [pin for read in reads.values() for pin in read.pins]
+    pins += [(key, row) for key, _, row in merged[limit:] if row.get("pinned")]
     for name, read in reads.items():
         mine = taken.get(name, [])
         place = places[name]
@@ -186,7 +181,8 @@ def _merge(reads: dict[str, _Read], places: dict[str, _Place], limit: int):
         place.fresh = False
         if read.total is not None:
             place.total = read.total
-    return [row for _, _, row in window], pins, shared
+    return ([row for _, _, row in window], [row for _, row in pins], shared,
+            codec.keyed([key for key, _, _ in window] + [key for key, _ in pins], keys))
 
 
 def _next(scope: str, shared, places: dict[str, _Place], served: bool, failed: set[str], part: str = "") -> Optional[str]:
@@ -213,6 +209,7 @@ class _ListAsk:
     filters: ListFilters
     full: bool
     row_filter: Any
+    keys: bool = False
 
     def _extra(self):
         f = self.row_filter
@@ -242,13 +239,14 @@ class _ListAsk:
         return lambda row: f.matches(row, pinned)
 
 
-def _list_ask(limit, profile, full, search, active_before, max_messages, exclude_pinned, **filters) -> _ListAsk:
+def _list_ask(limit, profile, full, search, active_before, max_messages, exclude_pinned, sort_keys=False,
+              **filters) -> _ListAsk:
     r = _routes()
     parsed = ListFilters.of(**filters)
     row_filter = r._ListRowFilter(archived=parsed.archived, search=search, active_before=active_before,
                                   max_messages=max_messages, exclude_pinned=exclude_pinned,
                                   owner=r.owner_rule() if exclude_pinned else None)
-    return _ListAsk(limit, profile, parsed, full, row_filter)
+    return _ListAsk(limit, profile, parsed, full, row_filter, sort_keys)
 
 
 def _carried(held: Optional[_Seen], subagents: bool) -> _Seen:
@@ -293,7 +291,7 @@ def _list_page(ask: _ListAsk, walk: Optional[_Walk], narrow: bool,
                 seen[name] = _Seen(None, unread=True)
             else:
                 del places[name]
-    rows, pins, shared = _merge(reads, places, ask.limit)
+    rows, pins, shared, keys = _merge(reads, places, ask.limit, ask.keys)
     window = rows + pins
     if not ask.full:
         _strip_session_list_rows(window)
@@ -302,7 +300,8 @@ def _list_page(ask: _ListAsk, walk: Optional[_Walk], narrow: bool,
     body = {"sessions": window, "total": sum(totals.values()), "profile_totals": totals, "limit": ask.limit,
             "offset": 0, "errors": errors, "storage": r._corrupt_profile_stores(targets),
             **({"search": ask.row_filter.search} if ask.row_filter.search else {}),
-            "next_cursor": _next(ask.scope, shared or (walk.shared if walk else None), places, bool(rows), failed)}
+            "next_cursor": _next(ask.scope, shared or (walk.shared if walk else None), places, bool(rows), failed),
+            **keys}
     if marks:
         body["changes_token"] = _issued(ask.changes_scope, seen, targets, not ask.row_filter.exclude_pinned)
     return body
@@ -327,15 +326,17 @@ class _Delta:
                 self.pairs.append((name, row["id"]))
         self.pairs += [(name, s) for s in changes.removed]
 
-    def body(self, now: float, full: bool = False) -> dict[str, Any]:
+    def body(self, now: float, full: bool = False, keys: bool = False) -> dict[str, Any]:
         r = _routes()
         rows = []
-        for _, name, row in sorted(self.rows, key=lambda item: item[:2], reverse=True):
+        ordered = sorted(self.rows, key=lambda item: item[:2], reverse=True)
+        for _, name, row in ordered:
             rows += r._tag_rows([row], name, now)
         if not full:
             _strip_session_list_rows(rows)
         return {"sessions": rows, "deleted_ids": list(dict.fromkeys(str(s) for _, s in self.pairs)),
-                "deleted": [{"profile": p, "id": str(s)} for p, s in self.pairs]}
+                "deleted": [{"profile": p, "id": str(s)} for p, s in self.pairs],
+                **codec.keyed([key for key, _, _ in ordered], keys)}
 
 
 class _Reset:
@@ -419,7 +420,7 @@ def _list_changes(ask: _ListAsk, since, narrow: bool = False, totals: bool = Fal
     if followed is None:
         return reset
     after, more, errors = followed
-    return {**delta.body(time.time(), ask.full), "next_token": _token_out(scope, after), "has_more": more,
+    return {**delta.body(time.time(), ask.full, ask.keys), "next_token": _token_out(scope, after), "has_more": more,
             "reset": False, "errors": errors, **({"profile_totals": counts} if counts else {})}
 
 
@@ -449,9 +450,9 @@ def _list_changes_by(since, narrow=False, totals=False, **kwargs):
 
 
 def profiles_sessions(request, kwargs: dict[str, Any], *, cursor_paging: bool, before_cursor: Optional[str],
-                      since: Optional[str], narrow_cursor: bool, with_totals: bool = False):
+                      since: Optional[str], narrow_cursor: bool, with_totals: bool = False, sort_keys: bool = False):
     """``/api/profiles/sessions`` with one of the cursor parameters; *kwargs* are the offset read's."""
-    kwargs = dict(kwargs)
+    kwargs = {**kwargs, "sort_keys": sort_keys}
     offset = kwargs.pop("offset")
     codec.check_paging(kwargs["limit"], offset)
     ask = _list_ask(**kwargs)
@@ -478,15 +479,16 @@ class _SidebarAsk:
     recents_exclude: tuple
     messaging_exclude: tuple
     messaging_sources: tuple
+    keys: bool = False
 
     @classmethod
     def of(cls, recents_profile="all", recents_limit=20, recents_exclude=None, cron_limit=50, messaging_limit=100,
-           messaging_exclude=None, messaging_sources=None) -> _SidebarAsk:
+           messaging_exclude=None, messaging_sources=None, sort_keys=False) -> _SidebarAsk:
         def raw(value):  # the sidebar keeps inner spacing, unlike the list routes
             return tuple(s for s in (value or "").split(",") if s.strip())
         caps = {k: min(max(v, 1), 500) for k, v in zip(_SLICES, (recents_limit, cron_limit, messaging_limit))}
         return cls((recents_profile or "all").strip() or "all", caps, raw(recents_exclude), raw(messaging_exclude),
-                   tuple(codec.csv(messaging_sources)))
+                   tuple(codec.csv(messaging_sources)), sort_keys)
 
     def filters(self, home) -> dict[str, dict]:
         subagents, exclude = subagent_listing_scope(home, exclude_sources=list(self.recents_exclude) or None)
@@ -570,9 +572,10 @@ def _sidebar_page(**kwargs) -> dict[str, Any]:
         reads = {n: got["reads"][part] for n, got in found.items()}
         for n, read in reads.items():
             r._tag_rows([row for _, row in (*read.rows, *read.pins)], n, now)
-        rows, pins, shared = _merge(reads, places, ask.caps[part])
+        rows, pins, shared, keys = _merge(reads, places, ask.caps[part], ask.keys)
         body[part] = {"sessions": _strip_session_list_rows(rows + pins),
-                      "next_cursor": _next(ask.scope(part), shared, places, bool(rows), set(seen) - set(found), part)}
+                      "next_cursor": _next(ask.scope(part), shared, places, bool(rows), set(seen) - set(found), part),
+                      **keys}
         if part == "recents":
             body[part]["profiles_truncated"] = {n: not places[n].done for n in found}
             body[part]["profiles_usage"] = {n: got["usage"] for n, got in found.items()}
@@ -614,11 +617,11 @@ def _sidebar_next(**kwargs) -> dict[str, Any]:
             reads[name] = got
         elif not any(e["profile"] == name for e in errors):
             del places[name]
-    rows, pins, shared = _merge(reads, places, cap)
+    rows, pins, shared, keys = _merge(reads, places, cap, ask.keys)
     body: dict[str, Any] = {k: {"sessions": [], "next_cursor": None} for k in _SLICES}
     body[part] = {"sessions": _strip_session_list_rows(rows + pins),
                   "next_cursor": _next(walk.scope, shared or walk.shared, places, bool(rows),
-                                       {e["profile"] for e in errors}, part)}
+                                       {e["profile"] for e in errors}, part), **keys}
     if part == "recents":
         body[part]["profiles_truncated"] = {n: not p.done for n, p in places.items()}
     return {**body, "errors": errors, "storage": r._corrupt_profile_stores(targets)}
@@ -663,7 +666,7 @@ def _sidebar_changes(ask: _SidebarAsk, since, limit: int) -> dict[str, Any]:
         return {**{k: _Delta().body(now) for k in _SLICES}, "next_token": None, "has_more": False, "reset": True,
                 "errors": [], "storage": {}}
     after, more, errors = followed
-    body: dict[str, Any] = {k: deltas[k].body(now) for k in _SLICES}
+    body: dict[str, Any] = {k: deltas[k].body(now, keys=ask.keys) for k in _SLICES}
     if usage:
         body["recents"]["profiles_usage"] = usage
         body["messaging"].update(total=sum(totals.values()), profile_totals=totals)
@@ -676,8 +679,9 @@ def _sidebar_changes_by(since, limit, **kwargs):
 
 
 def sidebar_sessions(request, *, cursor_paging: bool, before_cursor: Optional[str], since: Optional[str],
-                     changes_limit: int, **kwargs):
+                     changes_limit: int, sort_keys: bool = False, **kwargs):
     """``/api/profiles/sessions/sidebar`` with one of the cursor parameters."""
+    kwargs["sort_keys"] = sort_keys
     ask = _SidebarAsk.of(**kwargs)
     fingerprint = _routes()._sidebar_sessions_fingerprint
     if since is not None:

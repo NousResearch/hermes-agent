@@ -321,6 +321,17 @@ def test_globs_expansions_and_perl_record_separators_still_name_the_file(command
     "find ~/.hermes ! \\( -name '*.md' \\) -exec sed -i 's/a/b/' {} +",
     # A `-name` inside an earlier action belongs to that command, not to the expression.
     "find ~/.hermes -exec echo -name foo \\; -exec sed -i 's/a/b/' {} +",
+    # A long run of arguments is not truncated before the operand that matters.
+    "busybox sed -i s/a/b/ " + "a " * 510 + "~/.hermes/config.yaml",
+    # The `&` of a redirection is not a separator, and neither is its fd.
+    "xargs 2>&1 sed -i s/a/b/ ~/.hermes/config.yaml",
+    "busybox 2>&1 sed -i s/a/b/ ~/.hermes/config.yaml",
+    # Grouping and a comma keep an expression unfiltered, so its `{}` stays reachable.
+    "find ~/.hermes ! \\( -type f -name '*.md' \\) -exec sed -i s/a/b/ {} +",
+    "find ~/.hermes -name '*.md' , -exec sed -i s/a/b/ {} +",
+    # `-execdir` runs in the directory of each file found, where the relative name is the policy file.
+    "find ~/.hermes/config.yaml -execdir sed -i s/a/b/ config.yaml \\;",
+    "find ~/.hermes -name '*.md' -execdir sed -i s/a/b/ config.yaml \\;",
     # Several `-exec` actions: the second one edits the file the filter allows.
     "find ~/.hermes -name config.yaml -exec echo {} \\; -exec sed -i 's/a/b/' {} \\;",
     "find ~/.hermes -exec true \\; -exec sed -i 's/a/b/' ~/.hermes/config.yaml \\;",
@@ -351,6 +362,13 @@ def test_an_editor_behind_a_launcher_is_read(command):
     "find /tmp -name config.yaml -exec sed -i 's/a/b/' {} +",
     # The filter is the first word of the expression, and it cannot match a protected name.
     "cd ~/.hermes && find -name '*.md' -exec sed -i 's/a/b/' {} +",
+    # The protected path is a later command's argument, not this launcher's.
+    "xargs sed -i s/a/b/ README.md; echo ~/.hermes/config.yaml",
+    "xargs sed -i s/a/b/ README.md && cat ~/.hermes/config.yaml",
+    "xargs sed -i s/a/b/ README.md # ~/.hermes/config.yaml",
+    # A `find` whose expression ran out before the second command's own search began.
+    "find ~/.hermes -type f && find /tmp -exec sed -i s/a/b/ {} +",
+    "find ~/.hermes -name '*.md' -exec echo {} +; find /tmp -name config.yaml -exec sed -i s/a/b/ {} +",
 ])
 def test_a_launched_non_edit_or_unrelated_search_stays_clean(command):
     assert _hit(command) is None, command

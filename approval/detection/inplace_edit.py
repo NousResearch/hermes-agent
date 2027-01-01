@@ -57,9 +57,6 @@ _XARGS_LONG_VALUE_OPTIONS = frozenset({
 _XARGS_OPTIONAL_ATTACHED = frozenset("iel")
 _MAX_REMOTE_DEPTH = 3
 _MAX_LAUNCHER_DEPTH = 3
-# A launcher's own words are read to the end of the command; a cap keeps a pathological run of them
-# from rescanning a huge line per word.
-_MAX_LAUNCHER_WORDS = 512
 # The Hermes home in the canonical form _resolve() returns, and the file names it (or a profile)
 # keeps the approval policy and credentials in. Neighbours (config.yaml.bak, .env.example) are not
 # them. `.op.env` is the operator-set env file the path patterns also protect.
@@ -366,7 +363,7 @@ def _find_name_filters(expression: list[str]) -> list[tuple[str, bool]]:
     A negated one (`! -name x`) only narrows its branch, so it is left out; an expression with a
     boolean operator or a group (`-o`, `(`, `)`) is read as unfiltered, since what it reaches cannot
     be told from the text alone."""
-    if any(argument in ("-o", "-or", "(", ")") for argument in expression):
+    if any(argument in ("-o", "-or", "(", ")", ",") for argument in expression):
         return []
     filters = []
     for index, argument in enumerate(expression):
@@ -390,13 +387,13 @@ def _find_expression_start(args: list[str]) -> int:
     return index
 
 
-def _find_actions(args: list[str]) -> list[tuple[list[str], list[str]]]:
-    """Each `-exec`/`-execdir` argv, with the expression tokens that precede it.
+def _find_actions(args: list[str]) -> list[tuple[list[str], list[str], bool]]:
+    """Each `-exec`/`-execdir` argv, the expression tokens that precede it, and whether it is a dir.
 
     A `;`, or a `+` right after `{}`, ends an action, and the text of an action is its command's own:
     a `-name` inside one (`-exec echo -name foo ;`) is that command's argument, not a `find` filter,
     and a filter written after an action only narrows the actions that follow it."""
-    actions: list[tuple[list[str], list[str]]] = []
+    actions: list[tuple[list[str], list[str], bool]] = []
     expression: list[str] = []
     index = _find_expression_start(args)
     while index < len(args):
@@ -405,7 +402,7 @@ def _find_actions(args: list[str]) -> list[tuple[list[str], list[str]]]:
             while end < len(args) and args[end] != ";" and not (args[end] == "+" and args[end - 1] == "{}"):
                 end += 1
             if end > index + 1:
-                actions.append((list(expression), args[index + 1:end]))
+                actions.append((list(expression), args[index + 1:end], args[index] == "-execdir"))
             index = end + 1
             continue
         expression.append(args[index])
@@ -434,27 +431,54 @@ def _find_target(expression: list[str], paths: list[str]) -> str | None:
     return None
 
 
-def _launcher_words(text: str, start: int) -> list[str]:
-    r"""The words a launcher word at *start* is given, with the redirect-aware word reader.
+def _find_words(text: str, start: int) -> list[str]:
+    """The words a `find` command at *start* is given, up to the boundary of that command.
 
-    A command segment stops at its first `;` or `)`, which a `find` expression spends on its `-exec …
-    ;` actions and on its own escaped groups, and a launcher's own `< files.txt` / `2>/dev/null` is
-    not its argv at all: the rest of the command is read in pieces, and the reader decodes a shell
-    `\;` into the `;` that ends one. The separator that broke a piece is kept as its own word, so
-    every action of an expression can still be split off."""
-    from approval.detection.shell_commands import _words
+    A `find` expression spends `;` on its `-exec … ;` actions and `(`/`)` on its escaped groups (which
+    the normalizer leaves bare), and a second command may follow it: the walk stops at the shell
+    operators that end the command — a `#` comment, `&&`, `||`, a pipe, a newline, and a `;` outside an
+    open action — honors the `&`/`|` of a redirection (`2>&1`, `&>`, `>|`) the way a command segment
+    does, and reads each word with the same redirect-aware reader, a `(`/`)` as its own word."""
+    from approval.detection.patterns import _is_shell_comment_start, _read_shell_word
+    from approval.detection.shell_commands import unquoted
+    from approval.detection.wrappers import _skip_redirects
 
     words: list[str] = []
-    piece = start
-    for kind, index, _end, quote in _scan_shell(text, start, subst="uq", brace=True, comments=True):
-        if kind == "char" and quote is None and text[index] in ";&|\n":
-            words += _words(text[piece:index], 0)
-            words.append(text[index])
-            piece = index + 1
-            if len(words) >= _MAX_LAUNCHER_WORDS:
-                break
-    words += _words(text[piece:], 0)
-    return words[:_MAX_LAUNCHER_WORDS]
+    pos, in_action = start, False
+    while pos < len(text):
+        if (after := _skip_redirects(text, pos)) != pos:
+            pos = after
+            continue
+        char = text[pos]
+        if char.isspace():
+            pos += 1
+            continue
+        if char == "#" and _is_shell_comment_start(text, pos):
+            break  # a comment runs to the end of its line: it is not one of find's words
+        if char in "()":
+            # The normalized text leaves `\(`/`\)` bare, and the word reader drops a bare `(`: the
+            # grouping of an expression has to survive as a word of its own.
+            words.append(char)
+            pos += 1
+            continue
+        if char in "\n;&|":
+            if char == ";" and in_action:
+                words.append(char)  # the `;` that ends an -exec action, not the end of the command
+                in_action = False
+                pos += 1
+                continue
+            break
+        word_start, word_end, word = _read_shell_word(text, pos)
+        if word_start == word_end:
+            pos += 1
+            continue
+        words.append(unquoted(word))
+        if word in ("-exec", "-execdir"):
+            in_action = True
+        elif in_action and word in (";", "+"):
+            in_action = False
+        pos = word_end
+    return words
 
 
 def _xargs_command(args: list[str]) -> int:
@@ -481,22 +505,29 @@ def _xargs_command(args: list[str]) -> int:
     return index
 
 
-def _launcher_candidates(name: str, args: list[str], cwd: str | None) -> list[tuple[list[str], str | None]]:
-    """Each program a launcher word hands over, as ``(its argv, the path `{}` stands for)``.
+def _launcher_candidates(
+    name: str, args: list[str], cwd: str | None,
+) -> list[tuple[list[str], str | None, tuple]]:
+    """Each program a launcher word hands over, as ``(its argv, the path `{}` stands for, dirs)``.
 
     `busybox APP`, `xargs [options] CMD`, and every `find … -exec/-execdir CMD … {} ;|+` — whose
-    placeholder is only set when that action's own expression can reach a protected file."""
+    placeholder is only set when that action's own expression can reach a protected file. An
+    `-execdir` action runs in the directory of each file found, so a relative operand there resolves
+    against every protected directory the search reaches."""
     if name == "busybox":  # busybox [applet] [args...]
-        return [(args, None)]
+        return [(args, None, (cwd,))]
     if name == "xargs":  # xargs [options] [command [args...]]
-        return [(args[_xargs_command(args):], None)]
+        return [(args[_xargs_command(args):], None, (cwd,))]
     paths = _find_paths(args, cwd)  # find [paths] [expression] -exec|-execdir [args...] {} ;|+
-    return [(action, _find_target(expression, paths)) for expression, action in _find_actions(args)]
+    reached = tuple(dict.fromkeys(path if _is_protected_dir(path) else posixpath.dirname(path)
+                                 for path in paths if _is_protected_dir(path) or _is_protected(path)))
+    return [(action, _find_target(expression, paths), (cwd, *reached) if is_execdir else (cwd,))
+            for expression, action, is_execdir in _find_actions(args)]
 
 
 def _launched_editors(
     name: str, args: list[str], cwd: str | None, depth: int = 0,
-) -> list[tuple[str, list[str], str | None]]:
+) -> list[tuple[str, list[str], str | None, tuple]]:
     """The in-place editors a launcher word runs, as ``(family, the editor's own args)``.
 
     `busybox sed -i …`, `xargs [-options] sed -i …` and every `find … -exec/-execdir sed -i … {} ;|+`
@@ -505,11 +536,11 @@ def _launched_editors(
     is read even as `xargs sudo sed -i …` or `find … -exec env LC_ALL=C sed -i … {} +`."""
     from approval.detection.shell_commands import _as_text, _commands
 
-    launched: list[tuple[str, list[str], str | None]] = []
-    for candidate, placeholder in _launcher_candidates(name, args, cwd):
+    launched: list[tuple[str, list[str], str | None, tuple]] = []
+    for candidate, placeholder, directories in _launcher_candidates(name, args, cwd):
         for command in _commands(_as_text(candidate)):
             if (family := _command_name(command.name)) in _IN_PLACE_EDITORS:
-                launched.append((family, command.argv[1:], placeholder))
+                launched.append((family, command.argv[1:], placeholder, directories))
             elif depth < _MAX_LAUNCHER_DEPTH and command.name in _LAUNCHERS:
                 launched.extend(_launched_editors(command.name, command.argv[1:], cwd, depth + 1))
     return launched
@@ -583,6 +614,7 @@ class InPlaceHermesEditMatcher:
             _iter_shell_command_word_spans, _shell_command_segment, _shell_segment_tokens,
         )
         from approval.detection.self_repo_guard import _scope_keys
+        from approval.detection.shell_commands import _words
 
         spans = sorted(_iter_shell_command_word_spans(text))
         # Each word's own enclosing `(`/`$(`/backtick: an assignment or an option value before it
@@ -620,10 +652,15 @@ class InPlaceHermesEditMatcher:
             name = _command_name(deobfuscated)
             if name is None:
                 continue
-            # A launcher's own argv is read by the redirect-aware reader, over the rest of the command
-            # (`xargs < files.txt sed -i …`, and every `-exec … ;` action of a `find`).
-            tokens = (_launcher_words(text, word_start) if name in _LAUNCHERS
-                      else _shell_segment_tokens(segment, 0))
+            # A launcher's own argv is read with the redirect-aware reader: its own segment for
+            # `busybox`/`xargs` (`xargs < files.txt sed -i …`, `2>&1`), and the expression reader for
+            # `find`, whose `-exec … ;` actions and escaped groups spend the segment's boundaries.
+            if name == "find":
+                tokens = _find_words(text, word_start)
+            elif name in _LAUNCHERS:
+                tokens = _words(segment, 0)
+            else:
+                tokens = _shell_segment_tokens(segment, 0)
             if tokens is None:  # quoting the tokenizer cannot read: fall back to the path text
                 if name in _IN_PLACE_EDITORS and _protected_path_re().search(segment):
                     return segment
@@ -644,9 +681,10 @@ class InPlaceHermesEditMatcher:
 
     def _launcher_hit(self, name: str, args: list[str], cwd: str | None) -> str | None:
         """The protected path an in-place editor behind a launcher (`busybox`, `xargs`, `find`) rewrites."""
-        for family, launched, placeholder in _launched_editors(name, args, cwd):
-            if (hit := _editor_hit(family, launched, cwd, placeholder)) is not None:
-                return hit
+        for family, launched, placeholder, directories in _launched_editors(name, args, cwd):
+            for directory in directories:
+                if (hit := _editor_hit(family, launched, directory, placeholder)) is not None:
+                    return hit
         return None
 
     def _remote_hit(self, rest: str, depth: int) -> str | None:

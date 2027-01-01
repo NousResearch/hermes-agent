@@ -9,9 +9,15 @@ import {
   $pendingConnectionId,
   refreshConnectionsRegistry
 } from '@/store/connections'
-import { $gateway, activeGatewayConnectionId } from '@/store/gateway'
+import { $gateway, activeGatewayConnectionId, activeGatewayRoute } from '@/store/gateway'
 import { $dirtyPreviewUrls } from '@/store/preview-edit'
-import { isMainWindow, isPeerInstanceWindow, reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
+import {
+  isMainWindow,
+  isPeerInstanceWindow,
+  reloadWithoutLaunchRoute,
+  restartInPlace,
+  restartOnConnection
+} from '@/store/windows'
 
 function restartOnSaved(registry: DesktopConnectionsRegistry, stays?: string): void {
   // The open chat went with its gateway. Any other page can stay.
@@ -31,7 +37,9 @@ function restartOnSaved(registry: DesktopConnectionsRegistry, stays?: string): v
     find($pendingConnectionId.get()) ??
     ($opening.get() ? undefined : (find(stays ?? null) ?? find(registry.primary) ?? saved[0]))
 
-  if (next) {
+  if (next && next.id === stays) {
+    restartInPlace(next.id, activeGatewayRoute().profile)
+  } else if (next) {
     restartOnConnection(next.id)
   } else {
     // It was still starting up: open what a launch would. With no gateway left, that is setup.
@@ -40,7 +48,7 @@ function restartOnSaved(registry: DesktopConnectionsRegistry, stays?: string): v
 }
 
 /** What this window's own dial leads to, until it shows a connection. */
-const $opening = atom<null | string>(null)
+export const $opening = atom<null | string>(null)
 let openings = 0
 
 /** The window is about to dial its own gateway: *route*, or without a connection what Electron makes of it. */

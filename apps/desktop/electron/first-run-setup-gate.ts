@@ -2,7 +2,7 @@ import { assertLocalBackendAllowed, isLightVariant, isRemoteOnly } from './insta
 
 export type LocalSetupKind = 'none' | 'installed' | 'bundled'
 
-interface FirstRunSetupBackend {
+export interface FirstRunSetupBackend {
   activeRoot?: string
   kind?: string
   platform?: string

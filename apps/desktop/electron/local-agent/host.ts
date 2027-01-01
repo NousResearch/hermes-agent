@@ -18,7 +18,7 @@ import { buildDesktopBackendEnv, profileBackendParentEnv } from '../backend-env'
 import { createInstalledRuntimeGate, resolvePublishedLauncherInstall } from '../backend-resolution'
 import { ensureBundledCliLinks } from '../bundle-launch-handoff'
 import { provisionCliLinks, removeBundleCliLinks } from '../cli-provision'
-import type { ConnectionRegistry } from '../connection-registry'
+import { type ConnectionRegistry, LOCAL_CONNECTION_ID } from '../connection-registry'
 import { createGatewayService, gatewayServiceRunner } from '../gateway-service'
 import { INSTALL_STAMP, localAgentSupported, setAddedLocalAgent } from '../install-stamp'
 import { runGatewayEnsure } from '../local-gateway'
@@ -40,7 +40,7 @@ import { announceAdded, currentRemote, leaveRemoved, type LocalAgentRouting, ope
 import { agentStoreRoot, linkedPayloads, readPayload } from './store'
 import type { LocalAgentAction, LocalAgentAutostart } from './types'
 
-const ACTIONS: readonly LocalAgentAction[] = ['cancel', 'install', 'remove', 'start', 'state']
+const ACTIONS: readonly LocalAgentAction[] = ['cancel', 'install', 'remove', 'repair', 'start', 'state']
 const LIFECYCLE = 'hermes_cli.bundle_migration.local_agent'
 const LIFECYCLE_TIMEOUT_MS = 300_000
 const OUTCOMES = new Set(['busy', 'failed', 'in-use', 'ok'])
@@ -78,7 +78,7 @@ function parseLifecycle({ code, stdout, stderr }: { code: number; stdout: string
     // Reported below with what the helper printed.
   }
 
-  return { status: 'failed', detail: stderr.trim().slice(-500) || `The helper exited with ${code}` }
+  return { status: 'broken', detail: stderr.trim().slice(-500) || `The helper exited with ${code}` }
 }
 
 async function otherBundle(root: string): Promise<null | string> {
@@ -180,7 +180,7 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
           hermesHome,
           parentEnv(),
           { label: `local agent ${command}`, timeoutMs: LIFECYCLE_TIMEOUT_MS }
-        )
+        ).catch(error => ({ code: 1, stdout: '', stderr: String(error) }))
       ),
     storeInUse: () => payloadDirInUse(root, unitDirs),
     discardUnused: key =>
@@ -196,7 +196,7 @@ export function registerLocalAgent(deps: LocalAgentDeps): void {
       return stats.bavail * stats.bsize
     },
     currentRemote: () => currentRemote(routing),
-    apply: record => setAddedLocalAgent(record && { fallback: record.fallback }),
+    apply: record => setAddedLocalAgent(record && { fallback: record.fallback, chosen: record.chosen }),
     added: () => announceAdded(routing),
     removed: fallback => leaveRemoved(routing, fallback),
     hold: held => {
@@ -313,6 +313,16 @@ export function localAgentPrimaryChosen(registry: ConnectionRegistry): Connectio
 
   return registry
 }
+
+export function localAgentUsed(registry: ConnectionRegistry): ConnectionRegistry {
+  if (registry.lastUsed === LOCAL_CONNECTION_ID) {
+    active?.agent.chose('lastUsed')
+  }
+
+  return registry
+}
+
+export const localAgentDefaultChosen = () => active?.agent.chose('default')
 
 export const prepareLocalAgentUpdate = async (version: string, onProgress: (percent: number) => void) => {
   try {

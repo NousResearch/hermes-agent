@@ -161,7 +161,14 @@ export interface AddedLocalAgent {
   /** The remote Light opened when the agent was added. A remote stays in front while the shared list
    *  still names local, until the user picks a primary. Empty once they have. */
   fallback: string
+  /** Local preferences the user set in Light since adding it. Any other came from a full build. */
+  chosen?: readonly LocalChoice[]
 }
+
+export type LocalChoice = 'default' | 'lastUsed'
+
+export const ignoresLocalChoice = (choice: LocalChoice): boolean =>
+  Boolean(added?.fallback) && !added?.chosen?.includes(choice)
 
 let added: AddedLocalAgent | null = null
 

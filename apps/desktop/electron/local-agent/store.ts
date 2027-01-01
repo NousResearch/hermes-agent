@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import { payloadCopiesRoot } from '../appimage-payload'
 import { releaseTagVersion } from '../feature-flags'
-import type { InstallStamp, PayloadRuntime } from '../install-stamp'
+import type { InstallStamp, LocalChoice, PayloadRuntime } from '../install-stamp'
 import { bundledPayload, type PayloadInfo } from '../payload-backend'
 import { writeSettingFile, writeSettingFileIfChanged } from '../setting-file'
 import { readPayloadInstallStamp } from '../stable-bundle-guard'
@@ -37,6 +37,7 @@ export interface AgentRecord {
   /** Set when another install's agent is borrowed: the folder holding its payload, or '' for a source install. */
   borrowed: null | string
   fallback: string
+  chosen?: LocalChoice[]
 }
 
 export const agentStoreRoot = (env: NodeJS.ProcessEnv, home: string) =>
@@ -95,7 +96,8 @@ export function readRecord(root: string): AgentRecord | null {
   return {
     build: BUILD.test(text(raw.build)) ? text(raw.build) : '',
     borrowed: typeof raw.borrowed === 'string' ? raw.borrowed : null,
-    fallback: text(raw.fallback)
+    fallback: text(raw.fallback),
+    ...(Array.isArray(raw.chosen) ? { chosen: raw.chosen.filter(c => c === 'default' || c === 'lastUsed') } : {})
   }
 }
 

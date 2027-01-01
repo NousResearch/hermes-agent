@@ -1,6 +1,6 @@
 import { runBackendStartStep } from './backend-start-cancellation'
-import type { FirstRunSetupDecision } from './first-run-setup-gate'
-import { isRemoteOnly } from './install-stamp'
+import type { FirstRunSetupBackend, FirstRunSetupDecision } from './first-run-setup-gate'
+import { addedLocalAgent, isRemoteOnly } from './install-stamp'
 
 export interface PrimaryBackendStartupOptions<Backend, RuntimeBackend, Remote, Connection, Attached> {
   assertCurrentAttempt: () => void
@@ -113,8 +113,8 @@ export async function runPrimaryBackendStartup<Backend, RuntimeBackend, Remote, 
     throw new FirstRunSetupResetError()
   }
 
-  // Light's setup can add a local agent while it waits.
-  if (backend === null && remoteOnly && !isRemoteOnly()) {
+  // Light's setup can add or replace a local agent while it waits.
+  if (addedLocalAgent() && (backend === null || (backend as FirstRunSetupBackend).kind === 'bootstrap-needed')) {
     await step(waitForLocalStart)
     const added = await step(prepareLocalBackend)
 

@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { LightWelcome } from '@/components/remote-setup/light-welcome'
 import { $localAgent, _resetLocalAgentForTests } from '@/store/local-agent'
-import { reloadWithoutLaunchRoute } from '@/store/windows'
+import { reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
 import { fakeLocalAgent, MEGABYTE } from '@/test/fake-local-agent'
 
 import { LocalAgentCard } from './local-agent-card'
@@ -13,7 +13,8 @@ const win = vi.hoisted(() => ({ main: true }))
 vi.mock(import('@/store/windows'), async importOriginal => ({
   ...(await importOriginal()),
   isMainWindow: () => win.main,
-  reloadWithoutLaunchRoute: vi.fn()
+  reloadWithoutLaunchRoute: vi.fn(),
+  restartOnConnection: vi.fn()
 }))
 
 afterEach(() => {
@@ -225,4 +226,37 @@ it('recovery offers nothing when no agent is installed', async () => {
   const { container } = render(<LocalAgentRecovery onRecovered={vi.fn()} />)
   await settle()
   expect(container.innerHTML).toBe('')
+})
+
+it('recovery repairs an agent that looks intact, and retries only once it was replaced', async () => {
+  const agent = fakeLocalAgent({ status: 'ready' }, { cancel: { status: 'ready' } })
+  const onRecovered = vi.fn()
+  vi.stubGlobal('hermesDesktop', { getConnectionTarget: async () => 'local', localAgent: agent.bridge })
+  render(<LocalAgentRecovery onRecovered={onRecovered} />)
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Repair' }))
+  await screen.findByText('Downloading Hermes')
+  click('Cancel')
+  await screen.findByRole('button', { name: 'Repair' })
+  await settle()
+  expect(onRecovered).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: 'Open' })).toBeNull()
+
+  click('Repair')
+  await screen.findByText('Downloading Hermes')
+  act(() => agent.emit({ status: 'installing' }))
+  act(() => agent.emit({ status: 'ready' }))
+  expect(onRecovered).toHaveBeenCalledOnce()
+})
+
+it('recovery from an unreachable remote opens the local agent instead', async () => {
+  vi.stubGlobal('hermesDesktop', {
+    getConnectionTarget: async () => 'lab',
+    localAgent: fakeLocalAgent({ status: 'ready' }).bridge
+  })
+  render(<LocalAgentRecovery onRecovered={vi.fn()} />)
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+  expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('local')
+  expect(screen.queryByRole('button', { name: 'Repair' })).toBeNull()
 })

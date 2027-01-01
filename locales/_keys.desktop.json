@@ -4837,6 +4837,7 @@
     "redesign.localAgent.errors.verify",
     "redesign.localAgent.existing",
     "redesign.localAgent.existingTitle",
+    "redesign.localAgent.fallback",
     "redesign.localAgent.install",
     "redesign.localAgent.installingTitle",
     "redesign.localAgent.keep",

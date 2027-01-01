@@ -187,14 +187,24 @@ export function isRestartedWindow(): boolean {
 /** Reload this window without the gateway it was opened on. */
 export const reloadWithoutLaunchRoute = (): void => restartWindow(null)
 
-/** Reload this window on *connectionId*, on the profile every gateway has. */
-export const restartOnConnection = (connectionId: string): void => restartWindow(connectionId)
+/** Reload this window on *connectionId*, by default on the profile every gateway has. */
+export const restartOnConnection = (connectionId: string, profile = 'default'): void =>
+  restartWindow(connectionId, profile)
+
+/** Reload this window where it is, keeping a profile pin to that gateway. */
+export function restartInPlace(connectionId: string, profile: string): void {
+  if (isProfilePinnedWindow() && windowConnectionOverride() === connectionId) {
+    window.location.reload()
+  } else {
+    restartWindow(connectionId, profile)
+  }
+}
 
 /** Electron keeps its own record of the window's gateway, and a profile-less boot follows it, so set
  *  that along with the address. `location.replace`, as a native window is file://. */
-function restartWindow(connectionId: null | string): void {
+function restartWindow(connectionId: null | string, profile = 'default'): void {
   window.hermesDesktop?.setActiveConnectionRoute?.(
-    connectionId ? { connectionId, profile: 'default', registryScoped: true } : null
+    connectionId ? { connectionId, profile, registryScoped: true } : null
   )
   const url = new URL(window.location.href)
 

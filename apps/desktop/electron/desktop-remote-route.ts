@@ -8,7 +8,7 @@ import {
 } from './connection-config'
 import { type ConnectionKind, type ConnectionRegistry, LOCAL_CONNECTION_ID } from './connection-registry'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
-import { addedLocalAgent, assertLocalBackendAllowed, isLightVariant } from './install-stamp'
+import { addedLocalAgent, assertLocalBackendAllowed, ignoresLocalChoice, isLightVariant } from './install-stamp'
 
 /** Light's primary for this run, when the shared list has none that Light can use. */
 let standIn = ''
@@ -37,7 +37,13 @@ export function availableConnections(registry: ConnectionRegistry): ConnectionRe
   // Adding an agent from Settings leaves the remote in front, also where the shared list says local.
   const before = added.fallback && !primary ? remote || saved(added.fallback) || connections[0]?.id : ''
 
-  return before ? { ...registry, primary: before, lastUsed: lastUsed || before } : registry
+  return before
+    ? {
+        ...registry,
+        primary: before,
+        lastUsed: ignoresLocalChoice('lastUsed') ? lastUsed || before : registry.lastUsed
+      }
+    : registry
 }
 
 /** A gateway was removed, or full Desktop made its own agent primary, while Light runs. That is no fresh

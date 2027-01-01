@@ -40,17 +40,21 @@ interface LocalAgentCardProps {
 }
 
 const BUTTON_SIZE: Record<LocalAgentSurface, ComponentProps<typeof Button>['size']> = {
+  fallback: 'sm',
   recovery: 'sm',
   settings: 'sm',
   welcome: 'lg'
 }
 
+const RECOVERY_STACK = {
+  root: 'grid gap-3 border-t border-(--ui-stroke-tertiary) pt-4',
+  title: 'text-sm font-medium',
+  body: 'mt-1 text-xs text-muted-foreground'
+}
+
 const STACK: Record<Exclude<LocalAgentSurface, 'settings'>, { root: string; title: string; body: string }> = {
-  recovery: {
-    root: 'grid gap-3 border-t border-(--ui-stroke-tertiary) pt-4',
-    title: 'text-sm font-medium',
-    body: 'mt-1 text-xs text-muted-foreground'
-  },
+  fallback: RECOVERY_STACK,
+  recovery: RECOVERY_STACK,
   welcome: { root: 'grid gap-5', title: 'text-lg font-medium', body: 'mt-1.5 text-sm text-muted-foreground' }
 }
 
@@ -130,6 +134,7 @@ export function LocalAgentCard({
     ask: () => setAsked(true),
     cancel: () => void runLocalAgent('cancel'),
     install: () => start('install'),
+    repair: () => start('repair'),
     keep: () => setAsked(false),
     open: () => onOpen?.(),
     state: () => void runLocalAgent('state'),

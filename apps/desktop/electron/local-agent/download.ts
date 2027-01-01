@@ -108,21 +108,27 @@ async function receive(release: AgentRelease, file: string, { signal, onProgress
   }
 }
 
+const archiveName = (release: AgentRelease) => `${release.sha256}.tar.zst`
+
+/** Drops what earlier downloads of other releases left. */
+export async function keepOnlyDownload(directory: string, release: AgentRelease): Promise<void> {
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+
+  for (const other of await fs.readdir(directory)) {
+    if (other !== archiveName(release)) {
+      await fs.rm(path.join(directory, other), { force: true, recursive: true })
+    }
+  }
+}
+
 /** The verified archive in `directory`. What arrived before a failure or a cancel is kept for the next try. */
 export async function downloadAgent(
   directory: string,
   release: AgentRelease,
   options: DownloadOptions
 ): Promise<string> {
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
-  const name = `${release.sha256}.tar.zst`
-  const file = path.join(directory, name)
-
-  for (const other of await fs.readdir(directory)) {
-    if (other !== name) {
-      await fs.rm(path.join(directory, other), { force: true, recursive: true })
-    }
-  }
+  await keepOnlyDownload(directory, release)
+  const file = path.join(directory, archiveName(release))
 
   const delays = [...(options.retryDelaysMs ?? RETRY_DELAYS_MS)]
   options.onProgress(await sizeOf(file))
@@ -160,7 +166,7 @@ export async function downloadAgent(
 }
 
 export const downloadedBytes = (directory: string, release: AgentRelease) =>
-  sizeOf(path.join(directory, `${release.sha256}.tar.zst`))
+  sizeOf(path.join(directory, archiveName(release)))
 
 /** Decompressed here because many systems have tar but no zstd. */
 export async function unpackAgent(archive: string, into: string): Promise<void> {

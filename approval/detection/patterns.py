@@ -734,7 +734,9 @@ DANGEROUS_PATTERNS = [
     (r'\bpodman\s+' + _GLOBAL_FLAGS + r'(?:-r\b|--remote\b)', "podman remote mode (-r/--remote: remote daemon)"),
     # Anchor to assignment position (segment start, after export/declare, or behind a
     # wrapper such as env/sudo): the same text as an echo/printf/grep argument is a
-    # read-only diagnostic, not a daemon redirect (#169684).
+    # read-only diagnostic, not a daemon redirect (#169684). Scanned on the quote-masked
+    # variant (see _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS) so a separator inside quoted
+    # diagnostic text (`echo "status; DOCKER_HOST=local"`) is not a command boundary.
     (r'(?:^|[;&|({`\n]|\$\()\s*(?:(?:then|do|else|elif|while|until|coproc|!)\s+)?'
      r'(?:(?:sudo|env|command|exec|nohup|time|builtin|nice|timeout|xargs)\s+(?:-\S+(?:\s+[^\s=][^\s]*)?\s+|\d+\s+)*)*'
      r'(?:(?:export|local|readonly|declare(?:\s+-\S+)?|typeset(?:\s+-\S+)?)\s+)?'
@@ -904,10 +906,26 @@ DANGEROUS_PATTERNS_COMPILED = [
 ]
 # Dynamic-word rules look for glob/brace characters, which are ordinary data inside quotes
 # (`find . -name 'log-del*'`), so they scan the quote-masked variant like the positionless hardline rules.
+# The daemon-env rule joins them: its separator anchor must not fire on punctuation inside a
+# quoted diagnostic argument. A quoted value still flags (`DOCKER_HOST="tcp://x"` — the quote
+# characters survive masking), and shell-carrier payloads arrive as their own unquoted variants.
+_DAEMON_ENV_DESCRIPTION = "docker/podman daemon redirect via environment (DOCKER_HOST/CONTAINER_HOST)"
 _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS = frozenset({
     "find dynamic shell word may expand to destructive flag",
     "dynamic shell word may expand to arbitrary program execution flag", _DOWNLOAD_THEN_RUN_DESCRIPTION,
+    _DAEMON_ENV_DESCRIPTION,
 })
+# Masking hides a whole quoted assignment handed to env/export (`env "DOCKER_HOST=tcp://x" docker ps`
+# really sets the variable), so that one shape is also matched on the raw text. The mandatory
+# env/export/declare word keeps quoted diagnostic text (`echo "; DOCKER_HOST=x"`) out.
+_QUOTED_DAEMON_ENV_RE = re.compile(
+    r'(?:^|[;&|({`\n]|\$\()\s*(?:(?:then|do|else|elif|while|until|coproc|!)\s+)?'
+    r'(?:(?:sudo|command|exec|nohup|time|builtin|nice|timeout|xargs)\s+(?:-\S+(?:\s+[^\s=][^\s]*)?\s+|\d+\s+)*)*'
+    r'(?:export|local|readonly|declare(?:\s+-\S+)?|typeset(?:\s+-\S+)?|env)\s+'
+    r'(?:[a-z_][a-z0-9_]*=\S+\s+)*?'
+    r'["\'](?:docker_host|docker_context|container_host|container_connection)=',
+    _RE_FLAGS,
+)
 # A quoted `| ri -r` is prose (`Write-Host "run gci | ri -r"`), unless an unquoted launcher runs the
 # quoted text as a script: `ssh host "gci | ri -r"`, `cmd /c "..."`, `iex "..."`, `echo "..." | pwsh -`.
 _PS_PIPE_ALIAS_DESCRIPTION = "PowerShell destructive delete (alias after pipe)"
@@ -1851,6 +1869,9 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                 if pattern_re.search(masked_lower) or (
                     description == _PS_PIPE_ALIAS_DESCRIPTION and pattern_re.search(command_lower)
                     and _quoted_text_is_executed(command_variant, pattern_re)
+                ) or (
+                    description == _DAEMON_ENV_DESCRIPTION
+                    and _QUOTED_DAEMON_ENV_RE.search(command_lower)
                 ):
                     yield description
             elif description == _CREDENTIAL_UPLOAD_DESCRIPTION:

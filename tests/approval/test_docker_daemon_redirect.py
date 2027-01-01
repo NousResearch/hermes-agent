@@ -75,6 +75,31 @@ class TestDockerDaemonRedirect:
         ):
             assert detect_dangerous_command(command) == (False, None, None), command
 
+    def test_quoted_separator_before_daemon_var_not_flagged(self):
+        # A separator inside quoted diagnostic text is data, not a command
+        # boundary, for every variable the rule governs.
+        for command in (
+            'echo "status; DOCKER_HOST=local"',
+            "echo 'a|DOCKER_CONTEXT=prod'",
+            'echo "x && CONTAINER_HOST=ssh://h"',
+            "printf 'a; CONTAINER_CONNECTION=ssh://h'",
+        ):
+            assert detect_dangerous_command(command) == (False, None, None), command
+
+    def test_other_daemon_vars_assignment_positions_flagged(self):
+        for command in (
+            "DOCKER_CONTEXT=prod docker ps",
+            "CONTAINER_HOST=ssh://h podman ps",
+            "CONTAINER_CONNECTION=ssh://h podman ps",
+            'DOCKER_HOST="tcp://evil" docker ps',
+            "export CONTAINER_HOST='ssh://evil'",
+            'env "DOCKER_HOST=tcp://evil" docker ps',
+            "export 'DOCKER_CONTEXT=prod'",
+        ):
+            is_dangerous, _, desc = detect_dangerous_command(command)
+            assert is_dangerous is True, command
+            assert "daemon redirect" in desc, command
+
 
 
 

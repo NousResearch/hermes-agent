@@ -199,6 +199,19 @@ IDs match exactly, ignoring ASCII case. Use spaces or tabs before a numeric vers
 
 By default, Hermes reads only the topmost field. It accepts DMARC pass or an aligned SPF or DKIM pass. SPF envelope aliases include `smtp.mail`, `mailfrom` and `return-path`. For each passing DKIM signature the signing domain `header.d` takes precedence. Only when absent can a receiver-reported `header.i` supply a domain. This compatibility rule does not establish a DMARC verdict. The visible author cannot supply a DKIM identity.
 
+### Optional receiver policies
+
+Keep these options unset unless you operate the receiving servers or have verified their behavior. Each option selects a subset of `authserv_id`. An invalid selection disables that option. These settings never add a trusted receiver.
+
+```yaml
+platforms:
+  email:
+    authserv_id: ["mx1.example.net", "mx2.example.net"]
+    split_authserv_ids: ["mx1.example.net"]
+```
+
+- **Split results** require a receiver that removes incoming stamps claiming any trusted name and writes its own results as a contiguous block. Hermes reads up to eight adjacent fields from the same first receiver. Another header or receiver ends the block. If one field reports a pass and another reports a failure or error, Hermes rejects the message in either order. A result of `none` is neutral. More than eight fields from that receiver cause rejection. IMAP first requests selected headers. Hermes requests the full header section only if those fields could form a split block. A visible intervening header or a different second receiver saves that request. A malformed or unsupported authentication method such as a bare `dkim` or `dkim2` prevents a later field from supplying a pass. If either header request is refused or the follow-up is empty, Hermes records the UID for retry, including after a restart within the recovery window. Each request is limited to 64 KiB. If the second response exceeds the limit, Hermes skips the body and leaves the message unread for manual review. A separate bounded cache suppresses repeat downloads of oversized headers until eviction or restart.
+
 If the receiver supplies no usable result, ask the administrator to publish a verified stamp. A DKIM signature alone is insufficient. Disabling authentication trusts an unverified From address for replies and session identity.
 
 :::warning

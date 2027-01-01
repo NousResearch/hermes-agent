@@ -16,14 +16,28 @@ class _DatedMailbox(_Mailbox):
     def __init__(self):
         super().__init__()
         self.age, self.refused = {}, set()
+        self.refuse_at = None
+        self.rejected, self.bodies = set(), []
 
-    def uid(self, verb, target, what):
+    def uid(self, verb, target, what, *args):
+        if verb == "store":
+            self.unseen[int(target)] = False
+            return "OK", []
+
         if what == "(INTERNALDATE)":
             return "OK", [f"1 (UID {uid} INTERNALDATE {Time2Internaldate(time.time() - self.age.get(int(uid), 0))})".encode()
                           for uid in target.split(",")]
-        if verb == "fetch" and int(target) in self.refused:
+        if verb == "fetch" and int(target) in self.refused and (self.refuse_at is None or what == self.refuse_at):
             return "NO", [None]
-        return super().uid(verb, target, what)
+        if what == "(RFC822)":
+            self.bodies.append(int(target))
+        status, data = super().uid(verb, target, what)
+        if verb == "fetch":
+            verdict = b"fail" if int(target) in self.rejected else b"pass"
+            stamps = (b"Authentication-Results: mx.test; dmarc=none\r\n" if self.refuse_at else b"")
+            stamps += b"Authentication-Results: mx.test; dkim=" + verdict + b" header.d=example.com\r\n"
+            data = [(key, stamps + raw) for key, raw in data]
+        return status, data
 
 
 @pytest.fixture
@@ -35,7 +49,8 @@ def run(tmp_path, monkeypatch):
     mailbox = _DatedMailbox()
     monkeypatch.setattr(EmailAdapter, "_connect_imap", mailbox)
     monkeypatch.setattr(EmailAdapter, "_probe_smtp", lambda _self: True)
-    monkeypatch.setattr(EmailAdapter, "_sender_accepted", lambda *_args: True)
+    monkeypatch.setenv("EMAIL_ALLOWED_USERS", "friend@example.com")
+    monkeypatch.setenv("EMAIL_AUTHSERV_ID", "mx.test")
 
     async def process(checks=1):
         answered, idle, left = [], asyncio.Event(), [checks]
@@ -52,7 +67,8 @@ def run(tmp_path, monkeypatch):
 
         monkeypatch.setattr(EmailAdapter, "_dispatch_message", dispatch)
         EmailAdapter._seen_uids_snapshot.clear()  # a new process
-        adapter = EmailAdapter(PlatformConfig(enabled=True))
+        extra = {"authserv_id": "mx.test", "split_authserv_ids": ["mx.test"]} if mailbox.refuse_at else {}
+        adapter = EmailAdapter(PlatformConfig(enabled=True, extra=extra))
         if not checks:
             assert await adapter.connect()
             adapter._poll_task.cancel()
@@ -78,8 +94,12 @@ def test_mail_from_a_crash_is_answered_once_and_only_from_the_last_day(run):
     assert start() == []
 
 
-def test_a_refused_fetch_is_retried_after_a_crash(run):
+@pytest.mark.parametrize("refused", ["default", "selected", "ordered", "body"])
+def test_a_refused_fetch_is_retried_after_a_crash(run, refused):
+    from plugins.platforms.email.adapter import _PREAUTH_FETCH, _SPLIT_PREAUTH_FETCH
+
     mailbox, start = run
+    mailbox.refuse_at = {"default": None, "selected": _PREAUTH_FETCH, "ordered": _SPLIT_PREAUTH_FETCH, "body": "(RFC822)"}[refused]
     assert start() == []
     mailbox.unseen |= {1: True, 2: True}
     mailbox.refused = {1}
@@ -87,4 +107,42 @@ def test_a_refused_fetch_is_retried_after_a_crash(run):
     assert start() == []  # still refused: not forgotten by this run either
     mailbox.refused = set()
     assert start() == ["mail 1"]
+    assert start() == []
+
+
+def test_retry_rechecks_sender_before_downloading_body(run):
+    from plugins.platforms.email.adapter import _SPLIT_PREAUTH_FETCH
+
+    mailbox, start = run
+    mailbox.refuse_at = _SPLIT_PREAUTH_FETCH
+    assert start() == []
+    mailbox.unseen |= {1: True, 2: True}
+    mailbox.refused = {1}
+    mailbox.rejected = {1}
+    assert start() == ["mail 2"]
+    mailbox.refused.clear()
+    assert start() == []
+    assert not mailbox.unseen[1]
+    assert start() == []
+    assert mailbox.bodies == [2]
+
+
+def test_checkpoint_drops_completed_retries_before_seen_cache_eviction(run):
+    mailbox, start = run
+    assert start() == []
+    mailbox.unseen.update({1: True, 2: True, 3: True})
+    mailbox.refused = {1, 2, 3}
+    assert start() == []
+
+    # The first two retries finish before the batch evicts them from the seen cache.
+    # The third is still waiting and must survive the same checkpoint.
+    mailbox.refused = {3}
+    mailbox.rejected = {2}
+    mailbox.unseen.update(dict.fromkeys(range(4, 2004), True))
+    answered = start()
+    assert len(answered) == 2001 and answered[0] == "mail 1"
+    assert not mailbox.unseen[2] and 2 not in mailbox.bodies
+    assert EmailAdapter(PlatformConfig(enabled=True))._last_mark() == (2003, [3])
+    mailbox.refused.clear()
+    assert start() == ["mail 3"]
     assert start() == []

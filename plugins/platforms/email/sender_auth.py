@@ -1,15 +1,20 @@
 """Sender authentication for the email gateway."""
 
+import logging
 import re
 import string
+from dataclasses import dataclass
 from email.message import Message
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 # Sender addresses fold ASCII case only: str.lower() maps U+212A KELVIN SIGN to "k", so a non-ASCII local part could
 # fold onto an allowlisted address while authentication only proves the domain.
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 # Authentication-Results clause head (``dmarc=pass``), matched only at the start of a clause.
 _AUTH_METHOD_RE = re.compile(r"\s*(dmarc|dkim|spf)\s*=\s*([a-z]+)(?=\s|$)", re.IGNORECASE | re.ASCII)
+_VERDICT_HEAD = re.compile(r"\s*(?:dmarc|dkim|spf)[0-9]*(?![\w.-])", re.ASCII | re.IGNORECASE)
 _NO_AUTH_RESULTS_REASON = "no Authentication-Results header"
 _UNTRUSTED_AUTHSERV_REASON = "no Authentication-Results from trusted authserv-id"
 _MISSING_AUTHSERV_REASON = "authserv-id is not configured; refusing to trust Authentication-Results"
@@ -85,6 +90,7 @@ _VERSIONED_RECEIVER = re.compile(rf'({_RECEIVER_NAME})[ \t]+([0-9]+)')
 _SEPARATOR = re.compile(rf'{_QUOTED}|,')
 _MAX_PINS = 1024
 _MAX_PIN_LENGTH = 1024
+_MAX_FIELDS = 8
 
 
 def parse_receiver_ids(value: object) -> frozenset[str]:
@@ -123,6 +129,44 @@ def parse_receiver_ids(value: object) -> frozenset[str]:
     return frozenset(pins)
 
 
+@dataclass(frozen=True)
+class ReceiverPolicy:
+    """Optional capabilities scoped to a subset of the account's exact pins."""
+    split: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_config(cls, extra: dict, pins: frozenset[str]) -> "ReceiverPolicy":
+        def select(key: str) -> frozenset[str]:
+            raw = extra.get(key)
+            if not raw:
+                return frozenset()
+            ids = parse_receiver_ids(raw)
+            if ids and ids <= pins:
+                return ids
+            logger.warning("[Email] Ignoring invalid %s: select only pinned receivers", key)
+            return frozenset()
+
+        return cls(
+            split=select("split_authserv_ids"),
+        )
+
+    def needs_wire_order(self, msg: Message) -> bool:
+        """A filtered view preserves stamp order but can hide intervening headers."""
+        if not self.split:
+            return False
+        fields = iter(msg.raw_items())
+        first = next((v for k, v in fields if k.lower() == "authentication-results"), None)
+        name, raw = next(fields, ("", ""))
+        # Filtering can hide a boundary, but a visible boundary is conclusive.
+        if first is None or name.lower() != "authentication-results":
+            return False
+        head = _parse_stamp(str(first))
+        if not head or head[0] not in self.split:
+            return False
+        second = _parse_stamp(str(raw))
+        return second is None or second[0] == head[0]
+
+
 def _parse_stamp(raw: str) -> list[str] | None:
     # Unfold continuation lines without merging distinct spaces inside quoted IDs.
     stamp = re.sub(r"\r?\n(?=[ \t])", "", raw).strip()
@@ -140,6 +184,7 @@ def _parse_stamp(raw: str) -> list[str] | None:
 
 def _verify_sender_authentication(
     msg: Message, from_addr: str, *, authserv_id: str | frozenset[str],
+    policy: ReceiverPolicy = ReceiverPolicy(),
 ) -> tuple[bool, str]:
     """Anchor trust to the first stamp. Never search for a better receiver further down."""
     from_domain = _domain_of(from_addr)
@@ -158,13 +203,37 @@ def _verify_sender_authentication(
     receiver, *clauses = head
     if receiver not in pins:
         return False, _UNTRUSTED_AUTHSERV_REASON
-    # Each verdict comes from the head of its own clause (split outside quotes/comments) and its domains only from that
-    # clause: a quoted local part or comment can otherwise smuggle ``spf=pass``/``header.d=`` (GHSA-rxqh-5572-8m77).
-    results: dict[str, list[tuple[str, list[tuple[str, str]]]]] = {"dmarc": [], "spf": [], "dkim": []}
-    for clause in clauses:
-        if m := _AUTH_METHOD_RE.match(clause):
-            results[m.group(1).lower()].append((m.group(2).lower(), _auth_props(clause)))
+    blocks = [clauses]
+    if receiver in policy.split:
+        # Only operators whose MTA strips competing stamps can opt in. Preserve wire
+        # order: a Received line, any other header or a new receiver ends this block.
+        for index, (name, raw) in enumerate(fields, 2):
+            if name.lower() != "authentication-results":
+                break
+            following = _parse_stamp(str(raw))
+            if not following:
+                return False, "invalid split Authentication-Results"
+            if following[0] != receiver:
+                break
+            if index > _MAX_FIELDS:
+                return False, "too many split Authentication-Results"
+            blocks.append(following[1:])
+    result = _evaluate_verdicts(blocks, from_domain)
+    if not result[0] and receiver not in policy.split:
+        # Diagnostic only. Never use a later field to authorize the sender.
+        name, raw = next(fields, ("", ""))
+        if name.lower() == "authentication-results":
+            other = _parse_stamp(str(raw))
+            if other and other[0] == receiver:
+                return False, "repeated receiver fields; review split_authserv_ids and inbound header stripping"
+    return result
 
+
+_MethodResults = dict[str, list[tuple[str, list[tuple[str, str]]]]]
+
+
+def _domain_verdict(results: _MethodResults, from_domain: str) -> tuple[bool, str] | None:
+    """Return a decisive domain result, leaving submission policy to the caller."""
     def aligned(props: list[tuple[str, str]], names: tuple[str, ...], *, required: bool = True) -> bool:
         domains = [_domain_of(v) for p, v in props if p in names]
         return (bool(domains) or not required) and all(_domains_aligned(d, from_domain) for d in domains)
@@ -187,4 +256,39 @@ def _verify_sender_authentication(
         identity = "header.d" if any(p == "header.d" for p, _ in props) else "header.i"
         if aligned(props, (identity,)):
             return True, "dkim=pass aligned"
+    return None
+
+
+def _evaluate_verdicts(blocks: list[list[str]], from_domain: str) -> tuple[bool, str]:
+    # Each verdict comes from the head of its own clause (split outside quotes/comments) and its domains only from that
+    # clause: a quoted local part or comment can otherwise smuggle ``spf=pass``/``header.d=`` (GHSA-rxqh-5572-8m77).
+    results: _MethodResults = {"dmarc": [], "spf": [], "dkim": []}
+    # A single field can contain independent signatures. Reject contradictory
+    # evidence across fields in either order. "none" is neutral.
+    passed = negative = False
+    unsupported = False
+    for block in blocks:
+        field_unsupported = False
+        field_pass = field_negative = False
+        for clause in block:
+            if not (match := _AUTH_METHOD_RE.match(clause)):
+                # A bare or versioned method may carry a verdict we cannot interpret.
+                # Never let a later stamp supply a pass across that boundary.
+                field_unsupported |= bool(_VERDICT_HEAD.match(clause))
+                continue
+            method, verdict = match[1].lower(), match[2].lower()
+            results[method].append((verdict, _auth_props(clause)))
+            field_pass |= verdict == "pass"
+            field_negative |= verdict not in ("pass", "none")
+        if unsupported and field_pass:
+            return False, "unsupported verdict before split results"
+        unsupported |= field_unsupported
+        if (passed and field_negative) or (negative and field_pass):
+            return False, "conflicting receiver fields"
+        passed |= field_pass
+        negative |= field_negative
+
+    decision = _domain_verdict(results, from_domain)
+    if decision is not None:
+        return decision
     return False, "no aligned sender authentication pass"

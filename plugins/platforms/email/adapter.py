@@ -22,6 +22,7 @@ from email.parser import BytesHeaderParser
 from email.utils import formatdate, getaddresses, parseaddr
 from html import unescape as _html_unescape
 from email import encoders
+from enum import Enum, auto
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -40,6 +41,7 @@ from gateway.platforms._shared import get_scoped_secret as _get_secret, coerce_p
 from gateway.platforms.send_targets import StandaloneSendPolicy, regex_stripped_parser
 
 from .sender_auth import (
+    ReceiverPolicy,
     _ASCII_LOWER,
     _MISSING_AUTHSERV_REASON,
     _NO_AUTH_RESULTS_REASON,
@@ -88,6 +90,8 @@ _PREAUTH_FETCH = (
     f"(BODY.PEEK[HEADER.FIELDS (FROM AUTHENTICATION-RESULTS {' '.join(h.upper() for h in _AUTOMATED_HEADERS)})]"
     f"<0.{_MAX_PREAUTH_HEADER_BYTES + 1}>)"
 )
+# A filtered HEADER.FIELDS view hides intervening fields, so it cannot establish adjacency.
+_SPLIT_PREAUTH_FETCH = f"(BODY.PEEK[HEADER]<0.{_MAX_PREAUTH_HEADER_BYTES + 1}>)"
 _OPT_OUT_HINT = "set platforms.email.require_authenticated_sender: false (or EMAIL_TRUST_FROM_HEADER=true) to accept the risk."
 # Operator-fixable reasons a granted sender's mail fails authentication, and the fix each log line names.
 _DROP_HINTS = {
@@ -363,6 +367,13 @@ def _attach_file(msg: MIMEMultipart, path: Path, filename: str) -> None:
         msg.attach(part)
 
 
+class _Preauth(Enum):
+    ACCEPT = auto()
+    REJECT = auto()
+    RETRY = auto()
+    SKIP_UNREAD = auto()
+
+
 class EmailAdapter(BasePlatformAdapter):
     """Email gateway adapter using IMAP (receive) and SMTP (send)."""
     serial_receive_loop = True  # the IMAP poll loop awaits each message before dispatching the next
@@ -416,7 +427,11 @@ class EmailAdapter(BasePlatformAdapter):
         self._authserv_id = parse_receiver_ids(pins)
         if pins and not self._authserv_id:
             logger.warning("[Email] Invalid authserv_id list; use exact receiver names without wildcards or empty entries")
+        self._receiver_policy = ReceiverPolicy.from_config(extra, self._authserv_id)
         self._seen_uids: set = set()
+        # Oversized messages stay UNSEEN on the server. Normal UID trimming
+        # must not continually put them back into the header fetch queue.
+        self._oversized_uids: dict[bytes, None] = {}
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None
         self._inbox_check = asyncio.Lock()
@@ -679,13 +694,70 @@ class EmailAdapter(BasePlatformAdapter):
             self._set_fatal_error("email_imap_fetch_failed", self._last_fetch_error or "IMAP fetch failed", retryable=True)
             await self._notify_fatal_error()
 
-    def _mark_uid_consumed(self, imap: imaplib.IMAP4, uid: Any) -> None:
-        """Remember a rejected UID and mark it seen without fetching its MIME body."""
+    def _finish_uid(self, uid: bytes) -> None:
+        # A large batch can evict this UID before the next checkpoint.
+        self._unfetched.discard(int(uid))
         self._seen_uids.add(uid)
         self._trim_seen_uids()
+
+    def _mark_uid_consumed(self, imap: imaplib.IMAP4, uid: Any) -> None:
+        """Remember a rejected UID and mark it seen without fetching its MIME body."""
+        self._finish_uid(uid)
         status, _ = imap.uid("store", uid, "+FLAGS.SILENT", r"(\Seen)")
         if status != "OK":
             logger.warning("[Email] Could not mark rejected UID %s seen", uid)
+
+    def _preauthorize_uid(
+        self, imap: imaplib.IMAP4, uid: Any, preauthorize: Callable[[dict[str, Any]], bool],
+    ) -> bool:
+        result = self._check_headers(imap, uid, preauthorize)
+        if result is _Preauth.RETRY:
+            # A later UID can advance the restart watermark past this message.
+            self._unfetched.add(int(uid))
+        elif result is _Preauth.REJECT:
+            self._mark_uid_consumed(imap, uid)
+        elif result is _Preauth.SKIP_UNREAD:
+            self._oversized_uids[uid] = None
+            if len(self._oversized_uids) > self._seen_uids_max:
+                del self._oversized_uids[next(iter(self._oversized_uids))]
+            self._finish_uid(uid)
+        return result is _Preauth.ACCEPT
+
+    def _check_headers(
+        self, imap: imaplib.IMAP4, uid: Any, preauthorize: Callable[[dict[str, Any]], bool],
+    ) -> _Preauth:
+        """Read selected fields first. Fetch wire order only for a possible split block."""
+        for spec in (_PREAUTH_FETCH, _SPLIT_PREAUTH_FETCH):
+            status, data = imap.uid("fetch", uid, spec)
+            if status != "OK":
+                return _Preauth.RETRY
+            raw = _imap_payload(data)
+            if spec == _SPLIT_PREAUTH_FETCH:
+                if not raw or raw.isspace():
+                    # Selected fields already exist. An empty follow-up cannot
+                    # establish a rejection, so leave the UID eligible for retry.
+                    return _Preauth.RETRY
+                if len(raw) > _MAX_PREAUTH_HEADER_BYTES:
+                    # Do not poll a permanently oversized header in a tight loop.
+                    # Keep the server's unread flag intact for manual review.
+                    logger.warning("[Email] Full header exceeds %d bytes for UID %s; left unread for review",
+                                   _MAX_PREAUTH_HEADER_BYTES, uid)
+                    return _Preauth.SKIP_UNREAD
+            if raw is None or len(raw) > _MAX_PREAUTH_HEADER_BYTES:
+                logger.warning("[Email] Unusable pre-authorization headers for UID %s, skipping", uid)
+                break
+            try:
+                msg = BytesHeaderParser().parsebytes(raw)
+                if (spec == _PREAUTH_FETCH and self._require_authenticated_sender
+                        and self._receiver_policy.needs_wire_order(msg)):
+                    continue  # Only authorize against the complete, ordered header section.
+                candidate = self._message_metadata(uid, msg)
+                if candidate is not None and preauthorize(candidate):
+                    return _Preauth.ACCEPT
+            except Exception:
+                logger.exception("[Email] Failed to authorize message UID %s, skipping", uid)
+            break
+        return _Preauth.REJECT
 
     def _fetch_new_messages(self, preauthorize: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
         """Fetch unseen messages; bounded headers pass *preauthorize* before RFC822 is requested."""
@@ -694,25 +766,9 @@ class EmailAdapter(BasePlatformAdapter):
             with self._inbox() as imap:
                 status, data = imap.uid("search", None, "UNSEEN")
                 for uid in (data[0].split() if status == "OK" and data and data[0] else []):
-                    if uid in self._seen_uids:
+                    if uid in self._seen_uids or uid in self._oversized_uids:
                         continue
-                    header_status, header_data = imap.uid("fetch", uid, _PREAUTH_FETCH)
-                    if header_status != "OK":
-                        self._unfetched.add(int(uid))
-                        continue
-                    raw_headers = _imap_payload(header_data)
-                    if raw_headers is None or len(raw_headers) > _MAX_PREAUTH_HEADER_BYTES:
-                        logger.warning("[Email] Unusable pre-authorization headers for UID %s, skipping", uid)
-                        self._mark_uid_consumed(imap, uid)
-                        continue
-                    try:
-                        candidate = self._parse_fetched_headers(uid, raw_headers)
-                        accepted = candidate is not None and preauthorize(candidate)
-                    except Exception as auth_exc:
-                        logger.error("[Email] Failed to authorize message UID %s, skipping: %s", uid, auth_exc)
-                        accepted = False
-                    if not accepted:
-                        self._mark_uid_consumed(imap, uid)
+                    if not self._preauthorize_uid(imap, uid, preauthorize):
                         continue
                     status, msg_data = imap.uid("fetch", uid, "(RFC822)")
                     if status != "OK":
@@ -720,8 +776,7 @@ class EmailAdapter(BasePlatformAdapter):
                         continue  # transient per-UID refusal: leave unseen so the next poll retries
                     # Mark seen once a response arrived (even malformed) so garbage is skipped once, not retried forever —
                     # but NOT before the fetch: a connection failure must leave the rest of the batch eligible for the next poll.
-                    self._seen_uids.add(uid)
-                    self._trim_seen_uids()
+                    self._finish_uid(uid)
                     if (raw_email := _imap_payload(msg_data)) is None:
                         logger.warning("[Email] Unexpected IMAP response structure for UID %s, skipping", uid)
                         continue
@@ -755,14 +810,12 @@ class EmailAdapter(BasePlatformAdapter):
         if _is_automated_sender(sender_addr, dict(msg.items())):
             logger.debug("[Email] Skipping automated sender: %s", sender_addr)
             return None
-        sender_authenticated, auth_reason = _verify_sender_authentication(msg, sender_addr, authserv_id=self._authserv_id)
+        sender_authenticated, auth_reason = _verify_sender_authentication(
+            msg, sender_addr, authserv_id=self._authserv_id, policy=self._receiver_policy,
+        )
         return {"uid": uid, "sender_addr": sender_addr, "sender_name": sender_name, "subject": subject,
                 "message_id": msg.get("Message-ID", ""), "in_reply_to": msg.get("In-Reply-To", ""),
                 "date": msg.get("Date", ""), "sender_authenticated": sender_authenticated, "auth_reason": auth_reason}
-
-    def _parse_fetched_headers(self, uid: bytes, raw_headers: bytes | bytearray) -> Optional[dict[str, Any]]:
-        """Parse the bounded IMAP header preflight without constructing a MIME tree."""
-        return self._message_metadata(uid, BytesHeaderParser().parsebytes(bytes(raw_headers)))
 
     def _parse_fetched_message(self, uid: bytes, raw_email: bytes | bytearray) -> Optional[dict[str, Any]]:
         """Parse an authorized RFC822 payload into a dispatchable dict."""

@@ -1554,6 +1554,7 @@ platform_toolsets:
 #     # Pin the exact IDs used by your receiving servers. Optional settings
 #     # require verified receiver behavior. See the email messaging guide.
 #     authserv_id: ["mx.example.net", "submit.example.net"]
+#     split_authserv_ids: ["mx.example.net"]
 #   telegram:
 #     reply_to_mode: "first"  # off | first | all
 #     # guest_mode lets explicit @mentions from non-allowlisted groups through.

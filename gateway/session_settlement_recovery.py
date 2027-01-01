@@ -78,6 +78,16 @@ def _add_runtime_footer(complete, captured_result):
     complete['runtime_footer'] = footer
 
 
+def _limit_stop_reason(outcome, captured_result):
+    """The limit that ended the turn short of an answer, in ACP's words, else None."""
+    from agent.turn_failure_copy import is_max_iteration_handoff
+    if outcome == 'interrupted':
+        return None
+    if captured_result.get('output_capped') is True:
+        return 'max_tokens'
+    return 'max_turn_requests' if is_max_iteration_handoff(captured_result) else None
+
+
 def completion_payload(row, settled, response, captured):
     # ``status`` is the message.complete contract's TurnStatus: the Desktop
     # extends a Stopped bubble to the persisted partial only on 'interrupted'.
@@ -91,8 +101,11 @@ def completion_payload(row, settled, response, captured):
     captured_result = (captured or {}).get('result') or {}
     if captured_result.get('silenced') is True:
         complete['text'] = complete['content'] = ''
+        complete['silent'] = True
     # A gateway-owned refusal brings its own descriptor (``session_cron.execute``); every other failed
     # turn gets the one the TUI path builds from the same result, so the viewer shows the right card.
+    if stop_reason := _limit_stop_reason(settled['outcome'], captured_result):
+        complete['stop_reason'] = stop_reason
     surface = captured_result.get('error_surface')
     if not isinstance(surface, dict) and complete['status'] == 'error':
         from agent.error_surface import build_error_surface_from_result
@@ -101,6 +114,9 @@ def completion_payload(row, settled, response, captured):
             model=str(captured_result.get('model') or ''))
     if isinstance(surface, dict):
         complete['error_surface'] = surface
+    # A reply typed into a scheduled job's chat runs in a new one (``session_cron_fork``): a viewer opens it.
+    if captured_result.get('continued_session_id'):
+        complete['continued_session_id'] = captured_result['continued_session_id']
     if captured_result.get('local_viewer'):
         if (final := _local_viewer_streamed_final(response, captured_result)) is not None:
             complete['text'] = complete['content'] = final

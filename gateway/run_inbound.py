@@ -20,13 +20,15 @@ from contextlib import suppress
 from pathlib import Path
 
 from agent.i18n import t
+from gateway.bot_peer_notices import mark_public_followup, public_failure_notice
 from gateway.config import Platform
 from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
+from gateway.run_inbound_media import (
+    _build_document_context_note, clarify_reply, record_vision_note, rehome_inbound_media)
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
@@ -42,6 +44,7 @@ from gateway.run_turn_setup_guard import (
     pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
     note_busy_admitting, note_busy_outcome, settle_busy_arrival, stamp_busy_arrival)
@@ -337,7 +340,6 @@ class GatewayInboundMixin(
         """Whether *event*'s sender may not answer the pending ``/update`` prompt (not its opener nor
         an admin of the chat scope): their message is ordinary chat, never the update answer."""
         from gateway.approval_actor import update_prompt_refusal
-        from gateway.slash_access import policy_for_runner_source
         return update_prompt_refusal(event.user_id or event.source.user_id,
                                      admin_ids=policy_for_runner_source(self, event.source).admin_user_ids) is not None
 
@@ -402,7 +404,7 @@ class GatewayInboundMixin(
         if _pending_clarify is None or self._refused_clarify(event, _pending_clarify.clarify_id):
             return None  # another member's message is their own message, not this clarify's answer
         _clarify_has_audio = bool(self._pending_event_audio_paths(event))
-        _raw_clarify_reply = await self._prepare_clarify_reply_text(event)
+        _typed_reply, _raw_clarify_reply, _has_file = await clarify_reply(self, event, source, _pending_clarify)
 
         def _retain(why: str) -> str:
             logger.info(
@@ -411,11 +413,15 @@ class GatewayInboundMixin(
             )
             return ""
 
-        if _clarify_has_audio and not _raw_clarify_reply:
+        if _clarify_has_audio and not _raw_clarify_reply and not _has_file:
             return _retain("voice transcription produced no usable text")
         # Slash commands: the user wanted a command, not to answer the clarify. Leave it pending so
         # they can retry; on timeout the agent unblocks with an empty response.
-        if not _raw_clarify_reply or _raw_clarify_reply.startswith("/"):
+        if _typed_reply.startswith("/"):
+            return None
+        # A file with no text still goes on: a prompt that takes only its choices rejects it below, which
+        # releases the question and leaves the file to a normal turn.
+        if not _raw_clarify_reply and not _has_file:
             return None
         # Settle only the clarify the sender was checked against: transcription awaits, and the
         # session may hold another member's question by now. If ours is gone, this is a message.
@@ -440,8 +446,8 @@ class GatewayInboundMixin(
                         await _clarify_adapter.retire_clarify_card(
                             _pending_clarify.clarify_id,
                             t("gateway.clarify.answered",
-                              response=_raw_clarify_reply if _pending_clarify.response == _clarify_mod.SKIPPED
-                              else _pending_clarify.response or _raw_clarify_reply))
+                              response=(_typed_reply or "📎") if _pending_clarify.response in (
+                                  _clarify_mod.SKIPPED, _raw_clarify_reply) else _pending_clarify.response))
                     except Exception:
                         logger.debug("Failed to retire clarify card after typed answer", exc_info=True)
             return ""
@@ -481,7 +487,6 @@ class GatewayInboundMixin(
 
     def _prompt_admin_ids(self, event: MessageEvent):
         """The answer policy of the chat *event* arrived in (admins + its slash floor)."""
-        from gateway.slash_access import policy_for_runner_source
         return policy_for_runner_source(self, event.source)
 
     async def _release_pending_clarify(self, pending, source) -> bool:
@@ -644,10 +649,11 @@ class GatewayInboundMixin(
         if _cmd_def_inner is None and (retired := retired_command_notice(_evt_cmd)):
             return True, retired  # renamed: answered mid-run, never queued as the next turn
         if _cmd_def_inner:
-            # /status and /context are intentionally pre-gate so users always see session state.
-            if _cmd_def_inner.name == "status":
+            # /status and /context are intentionally pre-gate so users always see session state (a bot
+            # needs a list for them too: it passes the gate below, then the busy dispatch runs them).
+            if _cmd_def_inner.name == "status" and not is_peer_bot(source):
                 return True, await self._handle_status_command(event)
-            if _cmd_def_inner.name == "context":
+            if _cmd_def_inner.name == "context" and not is_peer_bot(source):
                 return True, await self._handle_context_command(event)
             # Slash access control mirrors the cold-path gate so non-admins can't bypass gating
             # just because an agent is busy. /help and /whoami are the always-allowed floor.
@@ -767,7 +773,7 @@ class GatewayInboundMixin(
 
     @staticmethod
     def _hm_text_only(event: MessageEvent) -> bool:
-        return event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
+        return event.message_type == MessageType.TEXT and not (event.media_urls or event.media_types or event.attachment_note)
 
     def _hm_busy_steer(self, event: MessageEvent, running_agent: Any, _quick_key: str) -> None:
         """Steer mode: inject text mid-run via ``agent.steer()``, else fall back to queue semantics."""
@@ -903,16 +909,10 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str], Optional[str], Optional[str]]:
         """Resolve the slash command (aliases, access gate, hooks) → ``(handled, result, command,
         canonical)``; when ``handled`` the caller returns ``result`` as-is (may be None)."""
-        from hermes_cli.commands import (is_gateway_known_command, is_interrupt_then_dispatch,
-                                         resolve_command as _resolve_cmd, retired_command_notice)
-
-        def _canon(cmd):
-            # Aliases resolve to the canonical name so dispatch and hook names don't depend on them.
-            _def = _resolve_cmd(cmd) if cmd else None
-            return _def, (_def.name if _def else cmd)
+        from hermes_cli.commands import is_gateway_known_command, is_interrupt_then_dispatch, retired_command_notice
 
         command = event.get_command()
-        _cmd_def, canonical = _canon(command)
+        _cmd_def, canonical = self._hm_canonical_command(command)
         retired = retired_command_notice(command) if command and _cmd_def is None else None  # before any quick alias
 
         # Expand alias quick commands before built-in dispatch so targets like /model openai/gpt-5.5
@@ -924,7 +924,7 @@ class GatewayInboundMixin(
                 new_command = self._hm_expand_alias_quick_command(event, qcmd)
                 if new_command is not None:
                     command = new_command
-                    _cmd_def, canonical = _canon(command)
+                    _cmd_def, canonical = self._hm_canonical_command(command)
                     retired = None if _cmd_def else retired_command_notice(command)  # retired alias target
         if retired:
             return True, retired, command, canonical
@@ -932,7 +932,7 @@ class GatewayInboundMixin(
             return False, None, command, canonical
 
         # Per-platform slash access control: only active when the operator set ``allow_admin_from``
-        # for the source's scope; then non-admins get ``user_allowed_commands`` plus the
+        # for the source's scope, or for a bot; then non-admins get ``user_allowed_commands`` plus the
         # /help, /whoami floor. Plain chat is never gated.
         _denied = await self._slash_access_reply(source, canonical, event.get_command_args() or "")
         if _denied is not None:
@@ -945,7 +945,13 @@ class GatewayInboundMixin(
             return True, _result, command, canonical
         if new_command is not None:
             command = new_command
-            _cmd_def, canonical = _canon(command)
+            _cmd_def, canonical = self._hm_canonical_command(command)
+            # The rewritten command is the one that runs: it meets the gate its typed form would.
+            # Plugin and quick targets (one may share a CLI-only command's name) meet theirs at their own dispatch.
+            if _cmd_def is not None and is_gateway_known_command(canonical):
+                _denied = await self._slash_access_reply(source, canonical, event.get_command_args() or "")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                if _denied is not None:
+                    return True, _denied, command, canonical
         if canonical != "new" and is_interrupt_then_dispatch(canonical):
             self._hm_drop_held_input(event)
         return False, None, command, canonical
@@ -954,10 +960,10 @@ class GatewayInboundMixin(
         async def _execute():
             if command == "new":  # /reset is an alias; Cancel must leave held input intact.
                 self._hm_drop_held_input(event)
-            return await handler(event)
+            async with self._async_profile_scope_for_source(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin; a button press binds none
+                return await handler(event)
         return True, await self._maybe_confirm_destructive_slash(
-            event=event, command=command, title=f"/{command}", detail=detail, execute=_execute,
-        )
+            event=event, command=command, title=f"/{command}", detail=detail, execute=_execute)
 
     async def _hm_cmd_new(self, event, source, _quick_key):
         from gateway.session_ingress_burst import fence_held_burst
@@ -1085,6 +1091,9 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Dispatch built-in idle-path commands → ``(handled, result)``; prompt-rewriting commands
         mutate ``event.text`` and return ``(False, None)`` to fall through to the agent."""
+        from gateway.session_commands import local_admission_refusal
+        if (refusal := local_admission_refusal(canonical, source)) is not None:
+            return True, refusal  # before the handler stops anything
         plain_handler = (
             self._gateway_plain_command_handlers().get(canonical)
             or self._gateway_idle_command_handlers().get(canonical)
@@ -1095,36 +1104,6 @@ class GatewayInboundMixin(
         if canonical in self._HM_CANONICAL_COMMANDS:
             return await getattr(self, f"_hm_cmd_{canonical}")(event, source, _quick_key)
         return False, None
-
-    def _hm_bundle_slash_rewrite(
-        self, event: MessageEvent, source: SessionSource, _quick_key: str, command: str
-    ) -> bool:
-        """Rewrite ``/<bundle>`` to the bundle invocation message; True when handled.
-        Skill bundles take precedence over individual skill commands (mirrors CLI dispatch)."""
-        try:
-            from agent.skill_bundles import (
-                build_bundle_invocation_message, resolve_bundle_command_key
-            )
-            bundle_key = resolve_bundle_command_key(command)
-            if bundle_key is None:
-                return False
-            # Pass the platform explicitly: bundle skill loading bypasses get_skill_commands()'
-            # scan-time disabled filter, and one gateway process serves several platforms, so
-            # env-var platform resolution can't be trusted here.
-            # Mirrors the stacked-skill gate (#58888).
-            bundle_result = build_bundle_invocation_message(
-                bundle_key, event.get_command_args().strip(), task_id=_quick_key,
-                platform=source.platform.value if source.platform else None,
-            )
-            if not bundle_result:
-                return False
-            event.text, _loaded, missing = bundle_result
-            if missing:
-                logger.info("Bundle %s skipped missing skills: %s", bundle_key, ", ".join(missing))
-            return True  # Fall through to normal message processing with bundle content
-        except Exception as exc:
-            logger.warning("Bundle dispatch failed: %s", exc)
-            return False
 
     @staticmethod
     def _hm_unknown_slash_reply(command: str, source: SessionSource) -> Optional[str]:
@@ -1152,8 +1131,11 @@ class GatewayInboundMixin(
         """Rewrite ``/<bundle>`` / ``/<skill>`` invocations into the skill prompt on ``event.text``;
         returns a reply string when the command is disabled/unknown/failed, else None.
         resolve_skill_command_key() handles the Telegram underscore/hyphen round-trip (/claude_code)."""
-        if not command or self._hm_bundle_slash_rewrite(event, source, _quick_key, command):
+        if not command:
             return None
+        handled, denied = self._hm_bundle_slash_rewrite(event, source, _quick_key, command)
+        if handled:
+            return denied
         try:
             from agent.skill_commands import (
                 get_skill_commands, build_skill_invocation_message, resolve_skill_command_key
@@ -1175,6 +1157,8 @@ class GatewayInboundMixin(
             except Exception:
                 _build_stacked = None
                 extra_keys, stacked_instruction = [], user_instruction
+            if (denied := self._hm_skill_slash_denied(event, source, cmd_key, *extra_keys)) is not None:
+                return denied
             _skill_name = skill_cmds[cmd_key].get("name", "")
             if _plat and (_skill_name or extra_keys):
                 # Per-platform disabled check: get_skill_commands() only applies the *global*
@@ -1212,9 +1196,17 @@ class GatewayInboundMixin(
     ) -> Optional[str]:
         """Replies owned by in-flight work: pending /update prompt, clarify, slash-confirm.
         Only events that may control the gateway (``allow_gateway_control``) can answer them, never
-        an admitted turn: it was offered here before its commit, or a slash command queued it."""
+        an admitted messaging turn: it was offered here before its commit, or a slash command queued it."""
         from gateway.session_ingress import executing_admission
-        if not event.allow_gateway_control or getattr(event, "_fifo_only", False) or executing_admission.get():
+        if executing_admission.get():
+            # A local client's input is admitted directly (``prompt.submit``), never offered here
+            # first: its own turn is the only place it can answer a slash-confirm an earlier
+            # local turn raised (/undo under ``destructive_slash_confirm``).
+            if source.platform != Platform.LOCAL:
+                return None
+            from gateway.session_commands import local_confirm_reply
+            return await local_confirm_reply(self, event, _quick_key)
+        if not event.allow_gateway_control or getattr(event, "_fifo_only", False):
             return None
         _reply = self._hm_update_prompt_reply(event, _quick_key)
         if _reply is None:
@@ -1232,6 +1224,9 @@ class GatewayInboundMixin(
         bare yes/no to a blocking approval) pierce the mute, so the running turn never hangs on
         them; commands pierce it too. Internal events skip both, so completions are never lost."""
         if is_internal:
+            if source.platform == Platform.LOCAL:
+                from gateway.session_commands import drop_local_confirm
+                drop_local_confirm(_quick_key)
             return False, None
         _reply = await self._hm_pending_reply_intercepts(event, source, _quick_key)
         if _reply is not None:
@@ -1364,7 +1359,7 @@ class GatewayInboundMixin(
         # Enter admission on this task without yielding to the transport: _route_turn
         # takes the stop fence and FIFO position before its first suspension. The ack
         # can run while we wait for the turn, but must not outlive it.
-        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice, True))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         try:
             return True, await admit_message(authority, event)
         finally:
@@ -1428,7 +1423,7 @@ class GatewayInboundMixin(
             # only fall to zero. Reversible.
             if self._external_drain_active:
                 logger.info("Refusing new turn for session %s — external drain active.", _quick_key)
-                return t("gateway.busy.draining_maintenance")
+                return public_failure_notice(event) or t("gateway.busy.draining_maintenance")
 
         # Claim this session before any await: many awaits sit between here and _run_agent
         # registering the real AIAgent; without this sentinel a second message during any of them
@@ -1436,7 +1431,8 @@ class GatewayInboundMixin(
         _active_session_lease, _limit_message = self._claim_active_session_slot(_quick_key, source)
         if _limit_message is not None:
             logger.info("Rejecting new active session %s: max_concurrent_sessions reached", _quick_key)
-            return _limit_message
+            mark_public_followup(event, self._delivery_adapter_for(source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return public_failure_notice(event) or _limit_message
 
         event, source, is_internal = self._hm_rescue_orphaned_fifo(event, source, is_internal, _quick_key)
 
@@ -1537,7 +1533,7 @@ class GatewayInboundMixin(
         # After the sender-prefix so the prefix applies only to the trigger message, not the backfill.
         if getattr(event, "channel_context", None):
             message_text = f"{event.channel_context}\n\n[New message]\n{message_text}"
-        return message_text
+        return f"{message_text}\n\n{event.attachment_note}".strip() if event.attachment_note else message_text
 
     @staticmethod
     def _classify_inbound_media(
@@ -1668,7 +1664,7 @@ class GatewayInboundMixin(
     def _prepend_inbound_document_notes(cls, event: MessageEvent, message_text: str) -> str:
         """Prepend a context note per non-media attachment (anything not routed as image/audio/video)."""
         from gateway.run import (
-            _build_document_context_note, _event_media_is_audio, _event_media_is_image,
+            _event_media_is_audio, _event_media_is_image,
             _event_media_is_video,
         )
         if not event.media_urls:
@@ -1738,7 +1734,8 @@ class GatewayInboundMixin(
         _msg_custom_providers = []
         with suppress(Exception):
             _msg_cfg = _load_gateway_config()
-            _msg_model_cfg = _msg_cfg.get("model", {})
+            from hermes_cli.model_switch_providers import expand_default_alias
+            _msg_model_cfg = expand_default_alias(_msg_cfg).get("model", {})
             if isinstance(_msg_model_cfg, dict):
                 _msg_raw_ctx = _msg_model_cfg.get("context_length")
                 if _msg_raw_ctx is not None:
@@ -1758,14 +1755,14 @@ class GatewayInboundMixin(
             _msg_configured_model = _msg_model_cfg.get("default") or _msg_model_cfg.get("model")
         else:
             _msg_configured_model = _msg_model_cfg  # (no dict → no pin was read; ctx is already None)
-        if _msg_model != _msg_configured_model:
+        if not _msg_configured_model:
             _msg_config_ctx = None
         if _msg_config_ctx is not None:
             try:
                 from hermes_cli.route_identity import should_clear_context_pin_async
 
                 if await should_clear_context_pin_async(
-                    None, None,  # model match already checked above
+                    _msg_configured_model, _msg_model,
                     _msg_model_cfg.get("base_url"), _msg_base_url,
                     _msg_model_cfg.get("provider"), _msg_runtime.get("provider"),
                 ):
@@ -1820,13 +1817,14 @@ class GatewayInboundMixin(
         if (rendered := await authored_reference_context(self, event, source, session_key, message_text)) is None:
             return None
         message_text, attached = rendered
+        message_text = await self._transcribe_app_voice_note(source, event.text or "", message_text)
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
         if image_paths:
             enriched = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
             message_text = record_vision_note(event, message_text, enriched, image_paths)
         if audio_paths:
-            message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
+            message_text, _ = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
         audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
@@ -1913,6 +1911,7 @@ class GatewayInboundMixin(
             resolved_provider = (provider or "").strip()
             resolved_model = (model or "").strip()
             resolved_requested_provider = ""
+            resolved_base_url: Optional[str] = None
 
             if (not resolved_provider or not resolved_model) and (source is not None or session_key):
                 try:
@@ -1926,6 +1925,8 @@ class GatewayInboundMixin(
                         resolved_provider = rk["provider"].strip()
                     if isinstance(rk.get("requested_provider"), str):
                         resolved_requested_provider = rk["requested_provider"].strip()
+                    if isinstance(rk.get("base_url"), str) and rk["base_url"].strip():
+                        resolved_base_url = rk["base_url"].strip()
                 except Exception as exc:
                     logger.debug(
                         "image_routing: session runtime resolution failed, falling back to config — %s",
@@ -1934,7 +1935,7 @@ class GatewayInboundMixin(
 
             return decide_image_input_mode(
                 resolved_provider or _read_main_provider(), resolved_model or _read_main_model(),
-                cfg, requested_provider=resolved_requested_provider,
+                cfg, requested_provider=resolved_requested_provider, base_url=resolved_base_url,
             )
         except Exception as exc:
             logger.debug("image_routing: decision failed, falling back to text — %s", exc)

@@ -442,7 +442,7 @@ describe('Portal sidebar', () => {
     expect(within(agentGroup).queryByText('Pinned plan')).toBeNull()
     expect(within(agentGroup).queryByText('Chats', { exact: true })).toBeNull()
     expect(within(agentGroup).queryByLabelText('Agents: Hermes')).toBeNull()
-    expect(screen.getByLabelText('Agents: research')).toBeTruthy()
+    expect(screen.getByLabelText('Agents: Research')).toBeTruthy()
     fireEvent.click(screen.getByText('Regular chat'))
     expect(resume).toHaveBeenCalledWith('regular', expect.objectContaining({ profile: 'default' }))
   })
@@ -501,8 +501,18 @@ describe('Portal sidebar', () => {
       const menu = await screen.findByRole('menu')
       expect([/Rename/, /Archive/, /Delete/].some(name => within(menu).queryByRole('menuitem', { name }))).toBe(false)
       fireEvent.click(within(menu).getByRole('menuitem', { name: 'Unpin' }))
-      await waitFor(() => expect(update).toHaveBeenCalledWith('twin', 'PATCH', { pinned: false },
-        { connectionId: 'local', profile: 'default' }))
+      await waitFor(() =>
+        expect(update).toHaveBeenCalledWith(
+          'twin',
+          'PATCH',
+          { pinned: false },
+          { connectionId: 'local', profile: 'default' },
+          undefined,
+          undefined,
+          undefined,
+          expect.objectContaining({ shouldRetry: expect.any(Function) })
+        )
+      )
     } finally {
       update.mockRestore()
     }
@@ -637,7 +647,7 @@ describe('Portal sidebar', () => {
       within(screen.getByRole('group', { name: /^Research ·/ })).queryByRole('button', { name: 'Load more' })
     ).toBeNull()
     fireEvent.click(within(hermes()).getByRole('button', { name: 'Load more' }))
-    expect(loadMore).toHaveBeenCalledTimes(1)
+    expect(loadMore).toHaveBeenCalledExactlyOnceWith({ connectionId: null, profile: 'default' })
 
     // A collapsed agent offers its Expand toggle, never paging.
     fireEvent.click(screen.getByRole('button', { name: 'Collapse: Hermes' }))
@@ -670,7 +680,7 @@ describe('Portal sidebar', () => {
     const lan = await screen.findByRole('group', { name: /· lan$/ })
 
     fireEvent.click(await within(lan).findByRole('button', { name: 'Load more' }))
-    expect(loadMore).toHaveBeenCalledTimes(1)
+    expect(loadMore).toHaveBeenCalledExactlyOnceWith({ connectionId: 'lan', profile: 'default' })
     // A machine whose chats all fit in the window has nothing older to page.
     expect(
       within(screen.getByRole('group', { name: /· studio$/ })).queryByRole('button', { name: 'Load more' })
@@ -1020,7 +1030,11 @@ describe('Portal sidebar', () => {
         'cached',
         'PATCH',
         { pinned: true },
-        { connectionId: 'local', profile: 'default' }
+        { connectionId: 'local', profile: 'default' },
+        undefined,
+        undefined,
+        undefined,
+        expect.objectContaining({ shouldRetry: expect.any(Function) })
       )
     )
     await act(async () => {
@@ -1122,7 +1136,11 @@ describe('Portal sidebar', () => {
           'pinned',
           'PATCH',
           { pinned: false },
-          expect.objectContaining({ profile: 'research' })
+          expect.objectContaining({ profile: 'research' }),
+          undefined,
+          undefined,
+          undefined,
+          expect.objectContaining({ shouldRetry: expect.any(Function) })
         )
       )
     } finally {
@@ -1161,8 +1179,8 @@ describe('Portal sidebar', () => {
       expect(within(research).queryByText('Recent work')).toBeNull()
       expect(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Recent work')).toBeTruthy()
       expect(within(research).getByText('2h')).toBeTruthy()
-      expect(within(research).queryByLabelText('Agents: research')).toBeNull()
-      expect(screen.getByLabelText('Agents: research')).toBeTruthy()
+      expect(within(research).queryByLabelText('Agents: Research')).toBeNull()
+      expect(screen.getByLabelText('Agents: Research')).toBeTruthy()
       expect(research.querySelector('time')?.getAttribute('datetime')).toBe('2026-11-03T10:00:00.000Z')
       act(() => {
         vi.advanceTimersByTime(3600000)

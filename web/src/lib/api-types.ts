@@ -1,5 +1,4 @@
-// Dashboard API contracts not already owned by a dedicated domain module.
-
+import type { MemoryProviderInfo } from "./memory-provider-setup";
 import type { DashboardTheme } from "@/themes/types";
 
 /** Identity payload returned by ``GET /api/auth/me`` (Phase 7).
@@ -203,15 +202,6 @@ export interface CredentialPoolEntry {
 export interface CredentialPoolProvider {
   provider: string;
   entries: CredentialPoolEntry[];
-}
-
-export interface MemoryProviderInfo {
-  name: string;
-  description: string;
-  available: boolean;
-  configured: boolean;
-  status: "ready" | "needs_config" | "unavailable" | "missing";
-  setup?: MemoryProviderSetupInfo;
 }
 
 export interface MemoryStatus {
@@ -515,36 +505,6 @@ export interface AnalyticsResponse {
     summary: AnalyticsSkillsSummary;
     top_skills: AnalyticsSkillEntry[];
   };
-}
-
-export interface ActiveProfileInfo {
-  active: string;
-  current: string;
-}
-
-export interface ProfileDescribeAutoResult {
-  ok: boolean;
-  reason: string;
-  description: string | null;
-  description_auto: boolean;
-}
-
-export interface ProfileInfo {
-  name: string;
-  path: string;
-  is_default: boolean;
-  model: string | null;
-  provider: string | null;
-  has_env: boolean;
-  skill_count: number;
-  gateway_running: boolean;
-  description: string;
-  description_auto: boolean;
-  display_name?: string;
-  distribution_name: string | null;
-  distribution_version: string | null;
-  distribution_source: string | null;
-  has_alias: boolean;
 }
 
 export interface ModelsAnalyticsModelEntry {

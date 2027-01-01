@@ -17,7 +17,7 @@ async def test_live_rows_carry_picker_fields_and_filter_by_workspace(tmp_path, m
     store, db, authority, owner, ref = _owner(tmp_path, monkeypatch, handle)
     try:
         target = transcript_target(authority, ref)
-        from agent.context_compressor import SUMMARY_PREFIX
+        from agent.compaction.context_compressor import SUMMARY_PREFIX
         seed_messages(db, target, {'role': 'user', 'content': 'where is the bug?'},
                       {'role': 'assistant', 'content': 'in the parser'},
                       {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c1', 'type': 'function',

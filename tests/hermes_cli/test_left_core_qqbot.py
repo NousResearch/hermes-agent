@@ -12,6 +12,7 @@ import pytest
 
 import hermes_cli.left_core_migration as lcm
 from hermes_cli.left_core_migration import migrate as lcm_migrate
+from hermes_cli.left_core_migration.rows import feature_notice
 
 _CREDS = "QQ_APP_ID=a\nQQ_CLIENT_SECRET=s\n"
 
@@ -90,7 +91,7 @@ def test_a_qqbot_home_gets_the_plugin_once_with_no_placement_notice(tmp_path):
 def test_the_notice_says_only_what_changed_for_the_home(tmp_path, config, sentence):
     home = _home(tmp_path, env=_CREDS, config=config)
     (home / "plugins" / "qqbot").mkdir(parents=True)  # the install just placed it
-    notice = next(f for f in lcm.LEFT_CORE if f.plugin == "qqbot").notice(home)
+    notice = feature_notice(next(f for f in lcm.LEFT_CORE if f.plugin == "qqbot"), home)
     assert sentence in notice if sentence else notice == ""
 
 
@@ -260,4 +261,4 @@ def test_host_isolation_pinned_in_the_managed_layer_is_named(tmp_path, monkeypat
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     home = _home(tmp_path, env=_CREDS)
     (home / "plugins" / "qqbot").mkdir(parents=True)
-    assert "plugins.isolation: host" in next(f for f in lcm.LEFT_CORE if f.plugin == "qqbot").notice(home)
+    assert "plugins.isolation: host" in feature_notice(next(f for f in lcm.LEFT_CORE if f.plugin == "qqbot"), home)

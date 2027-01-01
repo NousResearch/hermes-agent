@@ -1,3 +1,71 @@
+import type {
+  ActionResponse,
+  ActionStatusResponse,
+  AgentPluginInstallRequest,
+  AgentPluginInstallResponse,
+  AnalyticsResponse,
+  AuthMeResponse,
+  ChatWorkspacesResponse,
+  CheckpointsResponse,
+  CredentialPoolProvider,
+  CronDeliveryTarget,
+  CronJob,
+  CronJobMutation,
+  CuratorStatus,
+  DashboardFontResponse,
+  DashboardThemesResponse,
+  DebugShareResponse,
+  EnvVarInfo,
+  GatewayMigratePlan,
+  HookCreate,
+  HooksResponse,
+  LogsResponse,
+  McpOAuthFlow,
+  McpServer,
+  McpServerCreate,
+  McpTestResult,
+  MemoryProviderConfig,
+  MemoryProviderSetupResponse,
+  MemoryStatus,
+  MoaConfigResponse,
+  ModelAssignmentRequest,
+  ModelInfoResponse,
+  ModelsAnalyticsResponse,
+  OAuthPollResponse,
+  OAuthProvidersResponse,
+  OAuthStartResponse,
+  OAuthSubmitResponse,
+  PairingResponse,
+  PairingUser,
+  PluginManifestResponse,
+  PluginsHubResponse,
+  PortalStatus,
+  SharedMetricsConsent,
+  SkillContent,
+  SkillHubPreview,
+  SkillHubScan,
+  SkillHubSearchResponse,
+  SkillHubSourcesResponse,
+  SkillInfo,
+  SkillWriteResult,
+  SystemStats,
+  TelegramOnboardingApplyResponse,
+  TelegramOnboardingStartResponse,
+  TelegramOnboardingStatusResponse,
+  ToolsetConfig,
+  ToolsetEnvResult,
+  ToolsetInfo,
+  UpdateCheckResponse,
+} from "./api-types";
+import type {
+  PaginatedSessions,
+  SessionImportResponse,
+  SessionInfo,
+  SessionLatestDescendantResponse,
+  SessionSearchResponse,
+  SessionStoreStats,
+} from "./api-sessions";
+import type { ActiveProfileInfo, ProfileDescribeAutoResult } from "./api-profiles";
 import {
   buildHermesWebSocketUrl,
   type ModelOptionProvider,
@@ -17,76 +85,6 @@ export type { SessionQueryOptions };
 
 const mutateSessionHttp = createDashboardSessionMutations(fetchJSON);
 
-import type {
-  AuthMeResponse,
-  GatewayMigratePlan,
-  ActionResponse,
-  DebugShareResponse,
-  SkillHubSearchResponse,
-  SkillHubSourcesResponse,
-  SkillHubPreview,
-  SkillHubScan,
-  McpServer,
-  McpServerCreate,
-  McpTestResult,
-  McpOAuthFlow,
-  PairingUser,
-  PairingResponse,
-  CredentialPoolProvider,
-  MemoryStatus,
-  MemoryProviderSetupResponse,
-  MemoryProviderConfig,
-  HooksResponse,
-  HookCreate,
-  UpdateCheckResponse,
-  SystemStats,
-  CuratorStatus,
-  PortalStatus,
-  CheckpointsResponse,
-  ActionStatusResponse,
-  SharedMetricsConsent,
-  ChatWorkspacesResponse,
-  EnvVarInfo,
-  TelegramOnboardingStartResponse,
-  TelegramOnboardingStatusResponse,
-  TelegramOnboardingApplyResponse,
-  LogsResponse,
-  AnalyticsResponse,
-  ActiveProfileInfo,
-  ProfileDescribeAutoResult,
-  ModelsAnalyticsResponse,
-  CronJobMutation,
-  CronJob,
-  CronDeliveryTarget,
-  SkillInfo,
-  SkillContent,
-  SkillWriteResult,
-  ToolsetInfo,
-  ToolsetConfig,
-  ToolsetEnvResult,
-  ModelInfoResponse,
-  MoaConfigResponse,
-  ModelAssignmentRequest,
-  OAuthProvidersResponse,
-  OAuthStartResponse,
-  OAuthSubmitResponse,
-  OAuthPollResponse,
-  DashboardThemesResponse,
-  DashboardFontResponse,
-  PluginManifestResponse,
-  PluginsHubResponse,
-  AgentPluginInstallRequest,
-  AgentPluginInstallResponse,
-} from "./api-types";
-import type {
-  SessionStoreStats,
-  SessionImportResponse,
-  SessionInfo,
-  SessionLatestDescendantResponse,
-  PaginatedSessions,
-  SessionMessagesResponse,
-  SessionSearchResponse,
-} from "./api-sessions";
 import type { AuxiliaryModelsResponse, ModelAssignmentResponse } from "./api-aux";
 import type { StatusResponse } from "./api-status";
 import type { ProfileCreateResponse, ProfilesResponse } from "./api-profiles";
@@ -148,6 +146,7 @@ import type {
   ManagedFilesResponse,
   ManagedFileWriteResponse,
 } from "./api-files";
+import type { SessionMessagesResponse } from "./api-session-messages";
 import { dashboardServingProfile } from "./profile-bootstrap";
 import { PROFILE_SCOPED_PREFIXES, sameOriginRequestUrl as resolveSameOrigin } from "./api-request-scope";
 import { readBasePath } from "./launch-session";
@@ -209,6 +208,7 @@ export function setManagementProfile(name: string): void {
 export function getManagementProfile(): string {
   return _managementProfile || dashboardServingProfile();
 }
+
 
 // The dashboard's own profile when nothing else named one. The backend injects it only
 // when it provably resolves back to the serving home, so this can never retarget another
@@ -501,10 +501,12 @@ export const api = {
       ),
     );
   },
-  getSessionMessages: (id: string, profile = getManagementProfile()) =>
+  /** The latest page, or the one before `beforeCursor`, with archived turns; `content` is always text. */
+  getSessionMessages: (id: string, profile = getManagementProfile(), beforeCursor?: string) =>
     fetchJSON<SessionMessagesResponse>(
       appendProfileParam(
-        `/api/sessions/${encodeURIComponent(id)}/messages?limit=500&order=latest`,
+        `/api/sessions/${encodeURIComponent(id)}/messages?limit=500&order=latest&include_compacted=true&inline_images=false` +
+          (beforeCursor ? `&before_cursor=${encodeURIComponent(beforeCursor)}` : ""),
         profile,
       ),
     ),
@@ -1505,6 +1507,8 @@ interface FetchJSONOptions extends FetchJSONBaseOptions {
 /** Sentinel returned by {@link fetchJSON} when an ``ifNoneMatch`` conditional
  *  GET hit: the caller's cached value still describes the resource. */
 export { HTTP_NOT_MODIFIED };
+
+export type { SessionMessage, SessionMessagesResponse } from "./api-session-messages";
 
 export type {
   ManagedFileEntry,

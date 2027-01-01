@@ -17,6 +17,7 @@ import {
   remoteTicketProfile
 } from './local-gateway'
 import {
+  allowSshGatewayStart,
   ATTACH_FOLLOW_UP_RESERVE_MS,
   ATTACH_TIMEOUT_MS,
   attachCommand,
@@ -422,6 +423,95 @@ describe('connectSshGateway', () => {
     }
   })
 
+  test('a reconnect leaves a gateway stopped on purpose alone until the user starts it; a crashed one is started', async () => {
+    let absent: null | string = null
+
+    const ssh = Object.assign(
+      fakeSsh(command => {
+        if (command.includes('--probe')) {
+          return PROBE
+        }
+
+        if (absent && !command.includes('--start')) {
+          return attachReply({ state: 'absent', reason_code: absent }, 5)
+        }
+
+        absent = null
+
+        return attachReply({ state: 'ready', endpoint: ENDPOINT })
+      }),
+      { host: 'stopped-host' }
+    )
+
+    const connect = () => connectSshGateway(deps(ssh, { connectionId: 'box' }).deps)
+    const started = () => ssh.execs.filter(command => command.includes('--start')).length
+
+    await connect()
+    expect(started()).toBe(1)
+
+    absent = 'not_running'
+    await connect()
+    expect(started()).toBe(2)
+
+    absent = 'stopped'
+    await expect(connect()).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    // The paused redial keeps saying so.
+    await expect(connect()).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    expect(started()).toBe(2)
+
+    allowSshGatewayStart('box')
+    await connect()
+    expect(started()).toBe(3)
+  })
+
+  test('Start on one saved connection leaves another gateway stopped on the same SSH login alone', async () => {
+    const running = new Set(['alpha', 'beta'])
+
+    const ssh = Object.assign(
+      fakeSsh(command => {
+        if (command.includes('--probe')) {
+          return PROBE
+        }
+
+        const profile = ['alpha', 'beta', 'gamma'].find(name => command.includes(name)) ?? ''
+
+        if (command.includes('--start')) {
+          running.add(profile)
+        }
+
+        return running.has(profile)
+          ? attachReply({ state: 'ready', endpoint: ENDPOINT })
+          : attachReply({ state: 'absent', reason_code: 'stopped' }, 5)
+      }),
+      { host: 'two-gateways' }
+    )
+
+    let time = 0
+    const connect = (profile: string) =>
+      connectSshGateway(deps(ssh, { connectionId: `row-${profile}`, now: () => time, profile }).deps)
+
+    await connect('alpha')
+    await connect('beta')
+    running.clear()
+    await expect(connect('alpha')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    await expect(connect('beta')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+
+    // beta's background redial comes first.
+    time = 60_000
+    allowSshGatewayStart('row-alpha')
+    await expect(connect('beta')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+    await connect('alpha')
+    expect([...running]).toEqual(['alpha'])
+
+    // Asked once: stopped again, it stays stopped.
+    running.clear()
+    await expect(connect('alpha')).rejects.toMatchObject({ kind: 'gateway-stopped' })
+
+    // A connection added to the same login later still starts Hermes on its first connect.
+    await connect('gamma')
+    expect(running.size).toBe(1)
+  })
+
   test('an old host returns null without attaching or forwarding', async () => {
     const ssh = fakeSsh(command => (command.includes('--probe') ? '__HERMES_DESKTOP_EXIT=2\n' : 'unexpected'))
     const { deps: d, forwards } = deps(ssh)
@@ -697,6 +787,21 @@ describe('the remote branch of the native helpers', () => {
     await tickets.close()
     await expect(tickets.mint('native-http')).rejects.toThrow(/^Gateway ticket channel/)
   })
+
+  test.each([[0, 'a request caught by the idle end is asked again'], [255, 'a dropped link is not']])(
+    'a ticket command that ends with %i under a request: %s',
+    async code => {
+      const ssh = fakeSsh(() => '', 'gw-1')
+      const child: any = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill: vi.fn() })
+      child.stdin = Object.assign(new EventEmitter(), { end: vi.fn(), write: () => child.emit('close', code) })
+      ssh.openLines.mockImplementationOnce(() => createChildLineStream(child))
+      const minted = createSshGatewayTickets(ssh, 'hermes', remote).mint('native-http').catch(error => error)
+      child.stdout.write(`${JSON.stringify({ type: 'hello', protocol: 1, endpoint: ENDPOINT })}\n`)
+      expect(await minted).toEqual(
+        code === 0 ? 'tk-native-http-own' : expect.objectContaining({ kind: 'line-channel-closed' })
+      )
+    }
+  )
 })
 
 describe('detach-only lifecycle', () => {
@@ -787,6 +892,28 @@ describe('discarding a dead transport', () => {
     await discardDeadSshState(states, 'box', scope => order.push(`keepalive ${scope}`))
     expect(order).toEqual(['close', 'keepalive box'])
     expect(states.size).toBe(0)
+  })
+
+  test('does not stop keepalive or delete a replacement entry installed while close() is in flight', async () => {
+    let finishClose: () => void = () => undefined
+    const stale = { ssh: { close: () => new Promise<void>(resolve => { finishClose = resolve }) } }
+    const replacementClose = vi.fn(async () => undefined)
+    const replacement = { ssh: { close: replacementClose } }
+    const stopKeepalive = vi.fn()
+    const states = new Map<string, any>([['box', stale]])
+
+    const pending = discardDeadSshState(states, 'box', stopKeepalive, stale)
+    states.set('box', replacement)
+    finishClose()
+    await pending
+
+    expect(states.get('box')).toBe(replacement)
+    expect(stopKeepalive).not.toHaveBeenCalled()
+
+    // Calling discard again with the stale reference is a complete no-op.
+    await discardDeadSshState(states, 'box', stopKeepalive, stale)
+    expect(replacementClose).not.toHaveBeenCalled()
+    expect(states.get('box')).toBe(replacement)
   })
 })
 

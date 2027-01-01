@@ -25,14 +25,9 @@ import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import { Switch } from "@nous-research/ui/ui/components/switch";
 import { Toast } from "@nous-research/ui/ui/components/toast";
 import { useToast } from "@nous-research/ui/hooks/use-toast";
+import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
-import type {
-  CatalogMessagingPlatform,
-  MessagingPlatform,
-  MessagingPlatformEnvVar,
-  MessagingPlatformUpdate,
-  WhatsAppOnboardingStartResponse,
-} from "@/lib/api";
+import type { CatalogMessagingPlatform, MessagingPlatform, MessagingPlatformEnvVar, MessagingPlatformUpdate, WhatsAppOnboardingStartResponse } from "@/lib/api";
 import type { TelegramOnboardingStartResponse } from "@/lib/api-types";
 import { useModalBehavior } from "@/hooks/useModalBehavior";
 import { usePlatformsSignaturePoll } from "@/hooks/usePlatformsSignaturePoll";
@@ -72,6 +67,15 @@ function platformBadge(platform: MessagingPlatform) {
 
 // The relay-exclusive rule turns this platform off on every gateway start (#141175):
 // a plain "Disabled" plus a live toggle reads as a setting that will not save.
+/** A plugin that did not load has a fixed sentence per cause; every other error is the gateway's own message. */
+export function PlatformError({ platform }: { platform: MessagingPlatform }) {
+  const { t } = useI18n();
+  const c = t.channelsCatalog;
+  const text = platform.error_code !== "plugin_load_failed" ? platform.error_message
+    : platform.missing_module ? c.pluginNeedsPackage(platform.missing_module) : c.pluginNotLoaded;
+  return text ? <span className="text-xs text-destructive">{text}</span> : null;
+}
+
 export function RelayManagedNote({ platform }: { platform: MessagingPlatform }) {
   // A platform the shared bot carries gets the link panel instead of this dead end.
   if (!platform.disabled_by_relay || platform.relay_exclusive) return null;
@@ -684,11 +688,7 @@ export default function ChannelsPage() {
                         {platform.description}
                       </span>
                       <RelayManagedNote platform={platform} />
-                      {platform.error_message && (
-                        <span className="text-xs text-destructive">
-                          {platform.error_message}
-                        </span>
-                      )}
+                      <PlatformError platform={platform} />
                       {platform.ingress_url && (
                         <span className="text-xs text-muted-foreground break-all">
                           Callback URL (shared listener):{" "}

@@ -11,13 +11,8 @@ import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import { H2 } from "@nous-research/ui/ui/components/typography/h2";
 import { api } from "@/lib/api";
 import type { ModelOptionsResult } from "@/lib/api";
-import type {
-  CronJob,
-  CronDeliveryTarget,
-  ProfileInfo,
-  SkillInfo,
-  ToolsetInfo,
-} from "@/lib/api-types";
+import type { CronDeliveryTarget, CronJob, SkillInfo, ToolsetInfo } from "@/lib/api-types";
+import type { ProfileInfo } from "@/lib/api-profiles";
 import {
   buildCronJobPayload,
   cronJobHasExecutionContent,
@@ -361,7 +356,7 @@ function CronJobFormFields({
     onChange({ ...form, [key]: next });
   };
   const onlyLocalAvailable =
-    deliveryTargets.filter((target) => target.id !== "local").length === 0;
+    deliveryTargets.every((target) => target.id === "local" || target.id === "inbox");
 
   const deliveryOptions = selectOptions(
     form.deliver,

@@ -36,15 +36,9 @@ import {
   importSummary,
   parseImportSessions,
 } from "@/lib/session-import";
-import type {
-  SessionInfo,
-  SessionMessage,
-  SessionSearchResult,
-  SessionStoreStats,
-} from "@/lib/api-sessions";
 import type { StatusResponse } from "@/lib/api";
+import type { SessionInfo, SessionSearchResult, SessionStoreStats } from "@/lib/api-sessions";
 import { timeAgo } from "@/lib/utils";
-import { SessionMessageList } from "@/components/SessionMessageList";
 import {
   AUTOMATION_SESSION_SOURCES,
   NO_MATCHING_SESSION_SOURCE,
@@ -55,6 +49,8 @@ import {
   sourceBelongsToCategory,
   sourceLabel,
 } from "./SessionsPage_sources";
+import { SessionTranscript } from "./SessionsPage_transcript";
+import { useTranscript } from "@/lib/use-session-transcript";
 import { PlatformsCard } from "@/components/PlatformsCard";
 import { Toast } from "@nous-research/ui/ui/components/toast";
 import { Button } from "@nous-research/ui/ui/components/button";
@@ -125,29 +121,12 @@ function SessionRow({
   onExport,
   resumeInChatEnabled,
 }: SessionRowProps) {
-  const [messages, setMessages] = useState<SessionMessage[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const transcript = useTranscript(session.id, session.profile, isExpanded);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(session.title ?? "");
   const [renameSaving, setRenameSaving] = useState(false);
   const { t } = useI18n();
   const navigate = useNavigate();
-
-  useEffect(() => {
-    if (!isExpanded || messages !== null) return;
-    let cancelled = false;
-    api
-      .getSessionMessages(session.id, session.profile)
-      .then((resp) => {
-        if (!cancelled) setMessages(resp.messages);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isExpanded, session.id, session.profile, messages]);
 
   const sourceKey = session.source?.split(":")[0];
   const sourceInfo = (session.source
@@ -388,22 +367,7 @@ function SessionRow({
 
       {isExpanded && (
         <div className="min-w-0 border-t border-border bg-background/50 p-4">
-          {messages === null && !error && (
-            <div className="flex items-center justify-center py-8">
-              <Spinner className="text-xl text-primary" />
-            </div>
-          )}
-          {error && (
-            <p className="text-sm text-destructive py-4 text-center">{error}</p>
-          )}
-          {messages && messages.length === 0 && (
-            <p className="text-sm text-muted-foreground py-4 text-center">
-              {t.sessions.noMessages}
-            </p>
-          )}
-          {messages && messages.length > 0 && (
-            <SessionMessageList messages={messages} highlight={searchQuery} />
-          )}
+          <SessionTranscript {...transcript} highlight={searchQuery} />
         </div>
       )}
     </div>
@@ -699,7 +663,7 @@ export default function SessionsPage() {
     if (!silent) sessionsRequestRef.current = requestId;
     if (!silent) setLoading(true);
     api
-      .getSessions(PAGE_SIZE, p * PAGE_SIZE, sessionQueryOptions)
+      .getSessions(PAGE_SIZE, p * PAGE_SIZE, { ...sessionQueryOptions, includeInternal: true })
       .then((resp) => {
         if (requestId !== sessionsRequestRef.current) return;
         setSessions(resp.sessions);
@@ -788,7 +752,7 @@ export default function SessionsPage() {
         })
         .catch(() => {});
       api
-        .getSessions(50, 0, sessionQueryOptions)
+        .getSessions(50, 0, { ...sessionQueryOptions, includeInternal: true })
         .then((r) => {
           if (cancelled) return;
           setOverviewSessions(r.sessions);

@@ -2,12 +2,12 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
 
 
 def _prompt(has_user_turn: bool) -> str:
     # The summary request is now system + user messages; the language rule lives in their text.
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         compressor = ContextCompressor(model="test", quiet_mode=True)
     messages = compressor._build_summary_prompt("x", 500, None, "", has_user_turn)  # the rule is static template text
     return "\n".join(message["content"] for message in messages)
@@ -23,7 +23,7 @@ def test_summary_request_ends_with_the_users_own_words_after_an_english_summary(
     """#135470: an iterative update over an English previous summary, English narration and English
     tool output came back English. The request must END with the rule and the user's latest typed
     message: the model reads the opening rule first and the English material last."""
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         cc = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=2)
     messages = [{"role": "system", "content": "system prompt"},
                 {"role": "user", "content": SUMMARY_PREFIX + "\n## Goal\nShip the image-share entry. " + "x" * 400},
@@ -38,7 +38,7 @@ def test_summary_request_ends_with_the_users_own_words_after_an_english_summary(
         return SimpleNamespace(choices=[SimpleNamespace(
             message=SimpleNamespace(content="## Goal\n扩展分享功能。"), finish_reason="stop")])
 
-    with patch("agent.context_compressor.call_llm", fake_call_llm):
+    with patch("agent.compaction.context_compressor.call_llm", fake_call_llm):
         cc.compress(messages, current_tokens=90000, force=True)
 
     [request] = sent

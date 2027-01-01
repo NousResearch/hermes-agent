@@ -45,6 +45,8 @@ export interface AppInstallerStrategyDeps {
   installer: { prepare: (url: string) => Promise<string>; open: (file: string) => Promise<string> }
   /** Optional descriptor reader that extracts MainBundle/MainPackage Version so pre-staged MSIX invalidates on newer releases. */
   readDescriptorVersion?: (descriptorFile: string) => Promise<string | null>
+  /** Optional best-effort resolver mapping the 4-part Windows quad to a release tag for display/notes. */
+  resolveReleaseTag?: (windowsVersion: string) => Promise<string | null>
   /**
    * Optional pre-stop MSIX stager (`StagePackageByUriAsync`; the relaunch waiter registers the expected full name).
    * Runs while Hermes and its bundled backend stay live; returning `null` falls back to App Installer UI.
@@ -198,6 +200,7 @@ export class AppInstallerStrategy {
       return {
         supported: true,
         mechanism: this.mechanism,
+        channel: this.deps.channel,
         prestageSupported: false,
         currentVersion: this.deps.appVersion,
         updateAvailable: newerWindowsVersion(this.deps.feed.version, this.deps.appVersion),
@@ -229,6 +232,9 @@ export class AppInstallerStrategy {
       }
     }
 
+    const releaseTag =
+      check.available && liveVersion ? await this.deps.resolveReleaseTag?.(liveVersion).catch((): null => null) : null
+
     const status = appInstallerCheckToStatus(check, this.deps.appVersion)
 
     const preparedVersion =
@@ -238,7 +244,9 @@ export class AppInstallerStrategy {
 
     return {
       ...status,
+      channel: this.deps.channel,
       latestTag: liveVersion ?? status.latestTag,
+      ...(releaseTag ? { releaseTag } : {}),
       prestageSupported: this.canPrestage,
       preparedVersion,
       prestageStatus: preparedVersion ? 'ready' : undefined
@@ -319,6 +327,9 @@ export class AppInstallerStrategy {
     let downloading = this.preparing !== null
     const feed = this.deps.feed
 
+    // Reading the feed downloads its descriptor, so this is the download step until the installer's turn.
+    opts?.onStep?.('fetch')
+
     if (this.preparing) {
       await this.preparing.catch(() => null)
     }
@@ -346,10 +357,19 @@ export class AppInstallerStrategy {
       {
         teardown: this.deps.teardownBundledBackend,
         restore: this.deps.restoreBundledBackend,
+        onStep: opts?.onStep,
         emitProgress: this.deps.emitUpdateProgress,
         relaunch: {
-          register: (): Promise<RelaunchRegistration> =>
-            this.deps.registerPendingRelaunch(this.deps.appVersion, stagedHandoff),
+          register: async (): Promise<RelaunchRegistration> => {
+            const registration = await this.deps.registerPendingRelaunch(this.deps.appVersion, stagedHandoff)
+
+            // From here the waiter installs a staged package whenever Hermes exits, even during teardown.
+            if (stagedHandoff && registration.automatic) {
+              opts?.onStep?.('install')
+            }
+
+            return registration
+          },
           onManual: (): void => {
             automaticRelaunch = false
             this.deps.emitUpdateProgress({

@@ -1,8 +1,8 @@
 """Voice Mode -- push-to-talk recording and playback for the CLI.
 
 Capture via sounddevice, WAV via stdlib wave, STT via speech.transcription.transcriber,
-playback via sounddevice or system players. Optional deps: the ``audio-io`` / ``stt-whisper``
-extras, installed through PM (``hermes tools`` configures speech-to-text).
+playback via sounddevice or system players. Optional deps: the ``audio-io`` extra,
+installed through PM (``hermes tools`` configures speech-to-text).
 """
 
 import logging
@@ -29,6 +29,8 @@ from agent.memory_provider import spawn_context_thread
 from hermes_constants import apply_secure_dir_policy, get_hermes_home, is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
 from hermes_platform.resolver import locate_command
+from speech.portaudio_device import resolve_device
+from speech.transcription import speech_check
 from speech.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
 
 # ── Recording parameters ──
@@ -57,7 +59,7 @@ def _recordings_dir() -> str:
 # Never imported at module level: crashes headless environments (SSH, Docker,
 # WSL, no PortAudio).
 
-def _import_audio():
+def _import_audio(*, allow_install: bool = True):
     """Lazy-import (sounddevice, numpy), enabling the ``audio-io`` extra through PM first.
 
     Raises ImportError when the extra cannot be enabled here (lazy installs off, platform
@@ -67,6 +69,8 @@ def _import_audio():
     import pm
 
     if not pm.available("audio-io"):
+        if not allow_install:
+            raise ImportError("microphone support is not installed yet; starting a recording installs it")
         try:
             pm.ensure_import("audio-io")
         except pm.InstallError as exc:
@@ -120,9 +124,9 @@ def _unlink_quietly(path: Optional[str]) -> None:
             os.unlink(path)
 
 
-def _audio_unavailable_reason() -> str:
+def _audio_unavailable_reason(*, allow_install: bool = True) -> str:
     try:
-        _import_audio()
+        _import_audio(allow_install=allow_install)
     except ImportError as exc:
         return _voice_capture_install_hint(exc)
     except OSError as exc:
@@ -130,9 +134,12 @@ def _audio_unavailable_reason() -> str:
     return ""
 
 
-def _audio_available() -> bool:
+def _audio_available(*, allow_install: bool = True) -> bool:
     try:
-        _import_audio()
+        if allow_install:
+            _import_audio()
+        else:
+            _import_audio(allow_install=False)
         return True
     except (ImportError, OSError):
         return False
@@ -148,7 +155,11 @@ def _device_selector(key: str) -> int | str | None:
     raw = _voice_config().get(key)
     if isinstance(raw, bool) or raw is None:
         return None
-    return raw if isinstance(raw, int) else (str(raw).strip() or None)
+    selector = raw if isinstance(raw, int) else (str(raw).strip() or None)
+    if sys.platform == "win32" and isinstance(selector, str):
+        with suppress(ImportError, OSError):
+            return resolve_device(_import_audio()[0], selector, key.removesuffix("_device"))
+    return selector
 
 
 def _input_device() -> int | str | None:
@@ -177,7 +188,8 @@ def _describe_audio_devices() -> list[str]:
             name = sd.query_devices(selector, kind).get("name") or "?"
         except (ValueError, sd.PortAudioError) as e:  # stale name/index: say so before record time
             name = f"NOT FOUND ({e})"
-        source = f"voice.{kind}_device={selector!r}" if selector is not None else "system default"
+        configured = _voice_config().get(f"{kind}_device")
+        source = f"voice.{kind}_device={configured!r}" if selector is not None else "system default"
         lines.append(f"Audio {kind}: {name} [{source}]")
     for i, d in enumerate(devices):
         ins, outs = int(d.get("max_input_channels") or 0), int(d.get("max_output_channels") or 0)
@@ -314,6 +326,7 @@ def _pulse_socket_reachable() -> bool:
 
 
 def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwarded_audio: bool,
+                           allow_install: bool = True,
                            termux_mic_cmd: Optional[str], termux_app_installed: bool) -> None:
     """Import sounddevice and query devices; append the outcome to warnings/notices.
 
@@ -333,7 +346,7 @@ def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwa
             warnings.append(warning)
 
     try:
-        sd, _ = _import_audio()
+        sd, _ = (_import_audio() if allow_install else _import_audio(allow_install=False))
     except ImportError as exc:
         return outcome("Termux:API microphone recording available (sounddevice not required)",
                        f"Audio libraries not installed ({_voice_capture_install_hint(exc)})", import_failed=True)
@@ -352,7 +365,7 @@ def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwa
                 forwarded_notice="Audio device query failed but host audio forwarding is configured -- continuing")
 
 
-def detect_audio_environment() -> dict:
+def detect_audio_environment(*, allow_install: bool = True) -> dict:
     """Return ``{'available', 'warnings' (hard-fail, block voice), 'notices' (informational)}``.
 
     SSH, containers and WSL normally have no audio devices, but a reachable sound
@@ -412,6 +425,7 @@ def detect_audio_environment() -> dict:
                 "  Then verify: arecord -d 3 test.wav && aplay test.wav")
 
     _probe_audio_libraries(warnings, notices, has_forwarded_audio=has_forwarded_audio,
+                           allow_install=allow_install,
                            termux_mic_cmd=termux_mic_cmd, termux_app_installed=termux_app_installed)
     return {"available": not warnings, "warnings": warnings, "notices": notices}
 
@@ -610,6 +624,15 @@ def _park_live_session(wav_path: Optional[str], session: Any) -> None:
 def _take_live_session(wav_path: str) -> Any:
     with _LIVE_LOCK:
         return _LIVE_SESSIONS.pop(wav_path, None)
+
+
+def discard_recording(wav_path: Optional[str]) -> None:
+    """Drop a finished take that must not be transcribed: its live STT session and its file."""
+    if wav_path:
+        session = _take_live_session(wav_path)
+        if session is not None:
+            session.cancel()
+        _unlink_quietly(wav_path)
 
 
 class _RecorderBase:
@@ -1007,7 +1030,7 @@ def create_audio_recorder() -> AudioRecorder | TermuxAudioRecorder:
 
 
 # ── STT dispatch ──
-def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
+def _live_result(wav_path: str, hands_free: bool) -> Optional[dict[str, Any]]:
     """The live session's transcript for this take, or None to transcribe the WAV instead.
 
     A failed or empty live result falls back to the file: an empty live transcript over a take the
@@ -1015,6 +1038,9 @@ def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
     session = _take_live_session(wav_path)
     if session is None:
         return None
+    if hands_free and speech_check.speech_in(wav_path) is False:
+        session.cancel()
+        return {"success": False, "transcript": "", "error": "No speech in the recording", "no_speech": True}
     result = session.finalize()
     if result.get("success") and (result.get("transcript") or "").strip():
         return result
@@ -1023,20 +1049,21 @@ def _live_result(wav_path: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def transcribe_recording(wav_path: str, model: Optional[str] = None) -> dict[str, Any]:
+def transcribe_recording(
+    wav_path: str, model: Optional[str] = None, *, hands_free: bool = False) -> dict[str, Any]:
     """Transcribe a WAV via ``transcribe_audio()``, filtering Whisper hallucinations;
-    returns ``{success, transcript[, error]}``."""
+    returns ``{success, transcript[, error]}``. ``hands_free``: see ``transcribe_audio()``."""
     from speech.transcription.transcriber import transcribe_audio
 
-    result = _live_result(wav_path)
+    result = _live_result(wav_path, hands_free)
     if result is None:
         # transcribe_audio fits oversized recordings under the provider's upload cap itself.
-        result = transcribe_audio(wav_path, model=model, source="voice_mode")
+        result = transcribe_audio(wav_path, model=model, source="voice_mode", hands_free=hands_free)
     # A configured stop phrase always survives: "bye"/"okay" overlap the
     # hallucination blocklist, and swallowing them would make "bye" fail to end the chat.
     if result.get("success"):
         raw_transcript = result.get("transcript", "")
-        if is_whisper_hallucination(raw_transcript) and not is_voice_stop_phrase(raw_transcript):
+        if is_whisper_hallucination(raw_transcript, result.get("model")) and not is_voice_stop_phrase(raw_transcript):
             logger.info("Filtered Whisper hallucination: %r", result["transcript"])
             return {"success": True, "transcript": "", "filtered": True}
     # no_speech = heard no words, not a failure: re-listen quietly instead of
@@ -1173,7 +1200,7 @@ def _wsl_powershell_player_cmd(file_path: str) -> Optional[list[str]]:
             return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                            timeout=3).decode(errors="replace").strip()
 
-        win_tmp_wsl = _out(["wslpath", "-u", _out(["cmd.exe", "/c", "echo %TEMP%"])])
+        win_tmp_wsl = _out(["wslpath", "-u", _out(["cmd.exe", "/c", "echo %TEMP%"])])  # windows-footgun: ok — WSL interop
         if not win_tmp_wsl:
             return None
         wsl_wav = os.path.join(win_tmp_wsl, f"hermes-tts-{uuid.uuid4().hex[:8]}.wav")
@@ -1184,7 +1211,7 @@ def _wsl_powershell_player_cmd(file_path: str) -> Optional[list[str]]:
         ps_script = f"(New-Object Media.SoundPlayer '{win_wav_safe}').PlaySync()"
         ps_cmd = " && ".join([
             shlex.join(["ffmpeg", "-i", file_path, "-f", "wav", wsl_wav, "-loglevel", "quiet", "-y"]),
-            shlex.join(["powershell.exe", "-NoProfile", "-Command", ps_script])])
+            shlex.join(["powershell.exe", "-NoProfile", "-Command", ps_script])])  # windows-footgun: ok — WSL interop
         # /bin/sh full path so the which(cmd[0]) check in the player loop passes.
         return ["/bin/sh", "-c", f"( {ps_cmd} ); rc=$?; {shlex.join(['rm', '-f', wsl_wav])}; exit $rc"]
     except Exception:
@@ -1444,12 +1471,15 @@ def _vad_log(msg: str) -> None:
 
 
 def _capture_until_quiet(stream, np, block: int, pre_roll, *, endpoint_blocks: int, max_blocks: int,
-                         sample_rate: int) -> str:
+                         sample_rate: int, cancelled: Optional[Callable[[], bool]] = None) -> Optional[str]:
     """After a trip, read until *endpoint_blocks* of quiet (or *max_blocks*) and write
-    pre-roll + capture to a WAV. Playback was cut by the trigger, so silence endpointing works."""
+    pre-roll + capture to a WAV. Playback was cut by the trigger, so silence endpointing works.
+    ``None`` as soon as *cancelled*: nothing is written."""
     frames: list[Any] = list(pre_roll)
     quiet = 0
     for _ in range(max_blocks):
+        if cancelled is not None and cancelled():
+            return None
         data, _ = stream.read(block)
         frames.append(data.copy())
         quiet = quiet + 1 if _rms(np, data) < SILENCE_RMS_THRESHOLD else 0
@@ -1538,6 +1568,7 @@ def full_duplex_listen(
     on_trigger: Optional[Callable[[str], None]] = None, multiplier: Optional[float] = None,
     sustained_ms: int = 300, calibration_ms: int = 450, grace_ms: int = 500, pre_roll_ms: int = 1200,
     endpoint_silence_ms: int = 1250, max_utterance_ms: int = 30_000,
+    cancelled: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
     """Listen across an ENTIRE agent turn; return the captured interruption WAV path.
 
@@ -1548,7 +1579,8 @@ def full_duplex_listen(
     transients. Trip = >=80% of the last *sustained_ms* blocks above trigger (so
     intra-word dips don't reset). Then ``on_trigger(phase)`` fires and capture runs
     from the *pre_roll_ms* buffer until *endpoint_silence_ms* of quiet. ``None``
-    when *should_stop* ends the turn without speech.
+    when *should_stop* ends the turn without speech, or *cancelled* (voice mode
+    went off) drops a capture under way.
     """
     try:
         sd, np = _import_audio()
@@ -1579,7 +1611,8 @@ def full_duplex_listen(
                     except Exception as e:
                         logger.debug("full-duplex trigger callback failed: %s", e)
                 return _capture_until_quiet(stream, np, block, pre_roll, endpoint_blocks=endpoint_blocks,
-                                            max_blocks=max(1, max_utterance_ms // 30), sample_rate=capture_rate)
+                                            max_blocks=max(1, max_utterance_ms // 30), sample_rate=capture_rate,
+                                            cancelled=cancelled)
     except Exception as e:
         logger.debug("Full-duplex listener failed: %s", e)
     return None
@@ -1615,7 +1648,7 @@ def _check_plugin_stt_provider(provider: str) -> bool:
 
 # STT providers handled natively by speech.transcription.transcriber -> status label.
 _NATIVE_STT_LABELS = {
-    "local": "local faster-whisper",
+    "local": "on this machine",
     "local_command": "local command",
     "groq": "Groq",
     "openai": "OpenAI",
@@ -1630,12 +1663,13 @@ _NATIVE_STT_LABELS = {
 def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
     """Check voice mode requirements: ``{available, audio_available, stt_available,
     missing_packages, details, environment}``. ``list_devices`` (``/voice status`` only, never the
-    record path) appends the configured input/output device and the PortAudio device list."""
+    record path) appends the configured input/output device and the PortAudio device list, and installs
+    nothing: an install rebuilds the environment and prints over a running prompt."""
     from speech.transcription.transcriber import (
-        _get_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
+        _action_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
     stt_config = _load_stt_config()
     stt_enabled = is_stt_enabled(stt_config)
-    stt_provider = _get_provider(stt_config)
+    stt_provider = _action_provider(stt_config)  # a local engine may still install on first use
     stt_label = None  # "OK (...)" once a native / command / plugin provider resolves
     if stt_provider in _NATIVE_STT_LABELS:
         stt_label = f"OK ({_NATIVE_STT_LABELS[stt_provider]})"
@@ -1646,16 +1680,17 @@ def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
     stt_available = stt_enabled and stt_label is not None
 
     termux_capture = _termux_voice_capture_available()
-    has_audio = _audio_available() or termux_capture
-    env_check = detect_audio_environment()
+    allow_install = not list_devices
+    has_audio = _audio_available(allow_install=allow_install) or termux_capture
+    env_check = detect_audio_environment(allow_install=allow_install)
     details = [
         "Audio capture: OK (Termux:API microphone)" if termux_capture
         else "Audio capture: OK" if has_audio
-        else f"Audio capture: MISSING ({_audio_unavailable_reason()})",
+        else f"Audio capture: MISSING ({_audio_unavailable_reason(allow_install=allow_install)})",
         "STT provider: DISABLED in config (stt.enabled: false)" if not stt_enabled
         else f"STT provider: {stt_label}" if stt_label
         else ("STT provider: MISSING (run `hermes tools` and configure "
-              "Speech-to-Text: Local Whisper or a cloud provider)"),
+              "Speech-to-Text: Local transcription or a cloud provider)"),
     ]
     details += [f"Environment: {w}" for w in env_check["warnings"]]
     details += [f"Environment: {n}" for n in env_check.get("notices", [])]

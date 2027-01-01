@@ -1,5 +1,3 @@
-// Session management API contracts, independent of the dashboard transport.
-
 export interface SessionStoreStats {
   total: number;
   active_store: number;
@@ -50,29 +48,6 @@ export interface PaginatedSessions {
   total: number;
   limit: number;
   offset: number;
-}
-
-export interface SessionMessage {
-  role: "user" | "assistant" | "system" | "tool";
-  content: string | null;
-  tool_calls?: Array<{
-    id: string;
-    function: { name: string; arguments: string };
-  }>;
-  tool_name?: string;
-  tool_call_id?: string;
-  timestamp?: number;
-}
-
-export interface SessionMessagesResponse {
-  session_id: string;
-  messages: SessionMessage[];
-  pagination?: {
-    limit: number;
-    offset: number;
-    order: "latest" | "oldest";
-    returned: number;
-  };
 }
 
 export interface SessionSearchResult extends SessionInfo {

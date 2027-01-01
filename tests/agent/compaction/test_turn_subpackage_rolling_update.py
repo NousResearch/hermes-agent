@@ -98,7 +98,8 @@ def _first_party_dependencies() -> list[str]:
             if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 names = [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
                 found.update(n for n in names if n.split(".")[0] == "agent" and _is_module(n))
-    return sorted(found - {"agent", "agent.compaction", "agent.compaction.turn"})
+    # The new modules ship together, so one importing the other is never a stale read.
+    return sorted(found - {"agent", "agent.compaction", "agent.compaction.turn", *NEW_MODULES})
 
 
 @pytest.mark.parametrize(("old", "new"), sorted(SHIMMED.items()))
@@ -171,7 +172,7 @@ def test_import_agent_compaction_turn_stays_isolated_from_the_orchestrators() ->
         import sys
         import agent.compaction
         import agent.compaction.turn
-        assert "agent.context_compressor" not in sys.modules
+        assert "agent.compaction.context_compressor" not in sys.modules
         assert "agent.conversation_compression" not in sys.modules
         assert "agent.compaction.conversation_compression" not in sys.modules
         assert not [name for name in sys.modules if name.startswith("agent.compaction.turn.")]

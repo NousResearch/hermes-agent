@@ -38,9 +38,12 @@ def source_built_gui_artifacts(hermes_home: Path) -> list[Path]:
     """GUI build artifacts produced by ``hermes desktop`` inside the checkout (same ``hermes-agent/`` layout
     install.sh uses). The workspace-root node_modules is shared with the TUI, dashboard and other
     workspaces, so only the desktop workspace's own dependencies belong to GUI removal."""
+    from hermes_cli.desktop_parked_update import parked_dir
+
     agent_root = hermes_home / "hermes-agent"
     desktop_dir = agent_root / "apps" / "desktop"
-    return [desktop_dir / "dist", desktop_dir / "release", desktop_dir / "node_modules",
+    return [desktop_dir / "dist", desktop_dir / "release", parked_dir(desktop_dir),
+            desktop_dir / "node_modules",
             hermes_home / "desktop-build-stamp.json"]
 
 
@@ -147,8 +150,10 @@ def uninstall_gui(hermes_home: Path | None = None, *, remove_userdata: bool = Tr
                 log_success(f"Removed {path}")
                 removed.append(path)
         return found
-    log_info("Removing built GUI artifacts (renderer, release, node_modules)...")
-    _remove_existing([*source_built_gui_artifacts(home), desktop_install_record()])
+    from hermes_cli.desktop_parked_update import cancelled_for_uninstall
+    with cancelled_for_uninstall(home / "hermes-agent" / "apps" / "desktop"):
+        log_info("Removing built GUI artifacts (renderer, release, node_modules)...")
+        _remove_existing([*source_built_gui_artifacts(home), desktop_install_record()])
     log_info("Removing installed desktop app...")
     if not _remove_existing(packaged_gui_app_paths()):
         log_info("No packaged desktop app found in standard locations")

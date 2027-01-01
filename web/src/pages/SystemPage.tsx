@@ -60,19 +60,19 @@ import {
 } from "@/lib/shared-gateway";
 import type { StatusResponse } from "@/lib/api";
 import type {
-  MemoryStatus,
-  MemoryProviderInfo,
-  CredentialPoolProvider,
   CheckpointsResponse,
-  HooksResponse,
-  HookEntry,
-  SystemStats,
-  UpdateCheckResponse,
+  CredentialPoolProvider,
   CuratorStatus,
-  PortalStatus,
   DebugShareResponse,
   GatewayMigratePlan,
+  HookEntry,
+  HooksResponse,
+  MemoryStatus,
+  PortalStatus,
+  SystemStats,
+  UpdateCheckResponse,
 } from "@/lib/api-types";
+import type { MemoryProviderInfo } from "@/lib/memory-provider-setup";
 import { apiErrorFromResponse, errorMessage } from "@/lib/api-error";
 
 function formatBytes(n: number): string {

@@ -308,7 +308,7 @@ def test_import_agent_compaction_persistence_stays_isolated_from_the_orchestrato
         import sys
         import agent.compaction
         import agent.compaction.persistence
-        assert "agent.context_compressor" not in sys.modules
+        assert "agent.compaction.context_compressor" not in sys.modules
         assert "agent.conversation_compression" not in sys.modules
         assert "agent.compaction.conversation_compression" not in sys.modules
         assert not [name for name in sys.modules if name.startswith("agent.compaction.persistence.")]

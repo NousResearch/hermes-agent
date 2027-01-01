@@ -27,22 +27,35 @@ function resting(job: CronJob): boolean {
 /**
  * The problem a routine has, if any: its newest run failed, ran but did not reach its destination, or
  * a scheduled slot sat in the past beyond the scheduler's grace (no scheduler is ticking). A run in
- * flight supersedes the previous result, as it does for the chat sidebar's attention.
+ * flight supersedes the previous result, as it does for the chat sidebar's attention. A dismissed
+ * failure is no longer a problem; an overdue slot is a live condition, so it still is.
  */
 export function routineIssue(job: CronJob, nowMs = Date.now()): null | RoutineIssue {
   if (jobRunInFlight(job)) {
     return null
   }
 
-  if (jobLastRunFailed(job)) {
+  if (!job.failure_dismissed && jobLastRunFailed(job)) {
     return 'failed'
   }
 
-  if (jobDeliveryFailed(job)) {
+  if (!job.failure_dismissed && jobDeliveryFailed(job)) {
     return 'delivery'
   }
 
   return nextRunOverdueMs(job, nowMs) === null ? null : 'overdue'
+}
+
+/** Whether the routine's problem is one finished run that can be dismissed. A routine the scheduler can no
+ *  longer schedule (`error` with no next run) keeps its warning: no later run would bring it back. */
+export function routineFailureDismissible(job: CronJob, nowMs = Date.now()): boolean {
+  if (jobState(job) === 'error' && !job.next_run_at) {
+    return false
+  }
+
+  const issue = routineIssue(job, nowMs)
+
+  return (issue === 'failed' || issue === 'delivery') && Boolean(job.latest_execution?.id || job.last_run_at)
 }
 
 /** Paused or switched off: filed under Paused, and offered Resume rather than Pause. */
@@ -164,7 +177,7 @@ export const STATUS_TONE: Record<RoutineStatus, 'bad' | 'good' | 'muted' | 'runn
 export function filterRoutines(
   jobs: readonly CronJob[],
   query: string,
-  agentLabel: (profile: string) => string
+  ownerLabel: (job: CronJob) => string
 ): CronJob[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
 
@@ -174,7 +187,7 @@ export function filterRoutines(
         return true
       }
 
-      const haystack = [jobTitle(job), job.prompt ?? '', agentLabel(job.profile ?? ''), job.schedule_display ?? '']
+      const haystack = [jobTitle(job), job.prompt ?? '', ownerLabel(job), job.schedule_display ?? '']
         .join(' ')
         .toLowerCase()
 

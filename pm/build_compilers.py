@@ -96,3 +96,21 @@ def missing_compiler_remedy(output: str) -> str:
             if _COMPILER_NAME.fullmatch(Path(match.group(1)).name):
                 return _COMPILER_REMEDY.format(what=f"the build needs `{match.group(1)}`, which is not on PATH")
     return ""
+
+
+def termux_build_defaults() -> dict[str, str]:
+    """Bound native wheel builds below Android's child-process budget.
+
+    uv's concurrent sdists each start their own Cargo/CMake workers. Limiting
+    only one layer still exhausts Android's process limit during a cold sync.
+    Apply uv defaults after environment isolation, which strips ambient UV_*.
+    """
+    from pm.store import current_target
+
+    if not current_target().endswith("-bionic"):
+        return {}
+    return {
+        "UV_CONCURRENT_BUILDS": "1", "UV_CONCURRENT_INSTALLS": "1",
+        "UV_CONCURRENT_DOWNLOADS": "2", "CARGO_BUILD_JOBS": "1",
+        "CMAKE_BUILD_PARALLEL_LEVEL": "1", "MAKEFLAGS": "-j1",
+    }

@@ -3292,7 +3292,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     # UDP keepalive interval; Discord drops the UDP route after ~60s of silence.
     _KEEPALIVE_INTERVAL = 15
     _VOICE_INPUT_CONCURRENCY = 3  # utterances of one call transcribed at the same time
-    _VOICE_INPUT_MAX_PENDING = 12  # held for a slow engine; further speech is dropped, not piled up
+    _VOICE_INPUT_MAX_PENDING = 12  # from here on speech stays in the receiver until one is delivered
 
     def discard_pending_voice_input(self, guild_id: int) -> None:
         """Drop speech the receiver holds but has not emitted, before the text binding moves: audio
@@ -3335,6 +3335,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     self.voice_call_transport.feed(guild_id, receiver)
                     continue
 
+                pending = [task for task in pending if not task.done()]
+                if len(pending) >= self._VOICE_INPUT_MAX_PENDING:
+                    # Nobody is unheard: speech goes on being recorded, its sentences just run together.
+                    # People are waiting for an answer, so this is not inactivity either.
+                    self._reset_voice_timeout(guild_id)
+                    continue
                 completed = receiver.check_silence()
                 # Each utterance keeps the binding it was collected under, not one set during an earlier STT.
                 captured_for = self._voice_text_channels.get(guild_id)
@@ -3345,11 +3351,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                         continue
                     # User speech is activity too; keeps active listeners connected.
                     self._reset_voice_timeout(guild_id)
-                    pending = [task for task in pending if not task.done()]
-                    if len(pending) >= self._VOICE_INPUT_MAX_PENDING:
-                        logger.warning("Dropping voice input from user %d: %d utterances already wait for "
-                                       "speech-to-text", user_id, len(pending))
-                        continue
                     pending.append(asyncio.create_task(self._process_voice_input(
                         guild_id, user_id, pcm_data, captured_for, slots, tuple(pending))))
             if pending:

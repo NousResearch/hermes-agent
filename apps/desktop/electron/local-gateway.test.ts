@@ -146,6 +146,9 @@ test.skipIf(process.platform === 'win32').each([0o700, 0o750, 0o701])('native HT
       ['/api/profiles', 'GET', 'native-http'],
       ['/api/profiles/import', 'POST', 'native-profile-create'],
       ['/api/profiles/import?profile=default', 'POST', 'native-profile-create'],
+      ['/api/profiles/catalog', 'GET', 'native-http'],
+      ['/api/profiles/catalog', 'POST', 'native-profile-create'],
+      ['/api/profiles/catalog/setup?id=artist', 'GET', 'native-http'],
       ['/api/config', 'POST', 'native-http'],
       // Rename/delete of the launch profile ride the registry grant (#140345); its SOUL stays native-http.
       ['/api/profiles/default', 'PATCH', 'native-profile-registry'],
@@ -158,6 +161,14 @@ test.skipIf(process.platform === 'win32').each([0o700, 0o750, 0o701])('native HT
     ]) {
       await nativeGatewayHttpHeaders(descriptor, endpoint.api_origin + route, home, method)
       expect(requests.at(-1).params).toEqual({ profile_id: home, instance_id: 'owner', purpose })
+    }
+
+    const copy = path.join(home, 'profiles', 'artist')
+    await fs.mkdir(copy, { recursive: true, mode: 0o700 })
+    for (const [route, method] of [['setup?id=studio&name=artist', 'GET'], ['setup', 'POST'], ['update', 'POST']]) {
+      await nativeGatewayHttpHeaders(descriptor, `${endpoint.api_origin}/api/profiles/catalog/${route}`, home, method,
+        method === 'POST' ? { id: 'studio', name: 'artist' } : undefined)
+      expect(requests.at(-1).params).toEqual({ profile_id: await fs.realpath(copy), instance_id: 'owner', purpose: 'native-http' })
     }
 
     // A profile NAMED active/import/sessions (valid names): its PATCH/DELETE is that profile's own

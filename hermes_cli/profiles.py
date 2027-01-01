@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS
 from hermes_cli.archive_safe import (
@@ -1299,9 +1299,8 @@ def cloned_plugin_names(profile_dir: Path) -> list[str]:
 
 def _bootstrap_profile_dir(profile_dir: Path, source_dir: Optional[Path],
                            sync_imports: bool = False, seed_model: bool = True) -> None:
-    """Fresh layout: bootstrap dirs, then either seed a model block (no source) or clone
-    config files, installed skills (the dashboard's "clone from default" must keep bundled
-    AND user-installed skills), and memory/identity files from *source_dir*.
+    """Fresh layout: bootstrap dirs, then either seed a model block (no source) or clone config files, installed
+    skills (bundled AND user-installed), and memory/identity files from *source_dir*.
 
     ``sync_imports`` also copies the source's ``import-sync.json`` (the manifest the agent-importers
     plugin's ``hermes import-agent`` writes) so the clone stays registered against the same external trees
@@ -1315,11 +1314,12 @@ def _bootstrap_profile_dir(profile_dir: Path, source_dir: Optional[Path],
     for relpath in _CLONE_CONFIG_FILES:
         _clone_file(source_dir, profile_dir, relpath)
     _strip_multiplex_flag(profile_dir / "config.yaml")
-    source_skills = source_dir / "skills"
-    if source_skills.is_dir():
+    if (source_skills := source_dir / "skills").is_dir():
         _copytree_keep_junctions(source_skills, profile_dir / "skills", _non_exportable_entries, dirs_exist_ok=True)
     for relpath in _CLONE_SUBDIR_FILES:
         _clone_file(source_dir, profile_dir, relpath)
+    from hermes_cli.marketplace.ownership import carry_origin
+    carry_origin(source_dir, profile_dir)
     _clone_plugins(source_dir, profile_dir)
     from hermes_cli.profile_memory_config import _load_config_dict, active_memory_provider, clone_memory_provider_config
     clone_memory_provider_config(source_dir, profile_dir, active_memory_provider(_load_config_dict(source_dir)))
@@ -1331,6 +1331,7 @@ def create_profile(
     name: str, clone_from: Optional[str] = None, clone_all: bool = False, clone_config: bool = False,
     no_alias: bool = False, no_skills: bool = False, description: Optional[str] = None,
     clone_channels: bool = False, sync_imports: bool = False, soul: Optional[str] = None, seed_model: bool = True,
+    *, prepare: Optional[Callable[[Path], None]] = None,
 ) -> Path:
     """Create a new profile directory and return its path.
 
@@ -1371,10 +1372,7 @@ def create_profile(
         if refusal:
             raise ValueError(refusal)
     clear_named_profile_deleted(profile_dir)
-    # Build in a hidden sibling and publish with one rename: a running multiplexer rescans profiles/
-    # on every create and every 30 s, and ``_iter_named_profile_dirs`` only lists valid ids (no leading
-    # dot), so it can never adopt the half-copied tree and start adapters on credentials the strip
-    # below has not removed yet.
+    # Hidden staging keeps the multiplexer's periodic rescan from adopting a half-configured profile.
     from hermes_cli.profiles_initialization import clone_staging_dir, discard_unpublished_vault_key, finish_profile_layout, publish_staging
     staging = clone_staging_dir(profile_dir)
     clone_key = None  # the keychain entry made for this clone's vault, if any
@@ -1389,6 +1387,8 @@ def create_profile(
             if stripped:
                 logger.info("profile %s: cloned without messaging channels %s", canon, stripped)
         finish_profile_layout(staging, no_skills=no_skills, clone_all=clone_all, description=description, soul=soul)
+        if prepare is not None:
+            prepare(staging)
         publish_staging(staging, profile_dir, lambda: _profile_exists_error(canon))
     except BaseException:
         discard_unpublished_vault_key(clone_key)

@@ -890,6 +890,21 @@ def release_unheld_media(store, references, *, retain_history=True):
             del _releases[id(touched)]
 
 
+def _streamed_digest(source, limit):
+    """SHA-256 and byte count of *source*, reading at most *limit* bytes.
+
+    The byte count describes the bytes that were hashed, never what a stat reports about the
+    inode: a FUSE attr cache can serve a stale ``st_size`` (gocryptfs reports its backing
+    ciphertext file's size for about a second after a hardlink publish) while ``read()``
+    returns the real bytes. ``limit`` bounds a file grown after commit instead of hashing it
+    to EOF."""
+    digest, read_bytes = hashlib.sha256(), 0
+    while read_bytes < limit and (chunk := source.read(min(1024 * 1024, limit - read_bytes))):
+        read_bytes += len(chunk)
+        digest.update(chunk)
+    return digest.hexdigest(), read_bytes
+
+
 def restore_native_media(references):
     if not references:
         return []
@@ -904,10 +919,15 @@ def restore_native_media(references):
                     or path.parent.name != reference['sha256']):
                 raise ValueError('foreign media reference')
             with _open_regular(path) as source:
-                if os.fstat(source.fileno()).st_size != reference['size']:
-                    raise ValueError('changed media size')
-                if hashlib.file_digest(source, 'sha256').hexdigest() != reference['sha256']:
-                    raise ValueError('changed media bytes')
+                # Only the bytes actually read are evidence. A stat size would refuse honest
+                # turns on FUSE (above) and never proved anything the digest does not: the read
+                # stops one byte past the committed size, so a file grown after commit is
+                # caught as a length mismatch rather than hashed to EOF.
+                digest, read_bytes = _streamed_digest(source, reference['size'] + 1)
+            if read_bytes != reference['size']:
+                raise ValueError('changed media size')
+            if digest != reference['sha256']:
+                raise ValueError('changed media bytes')
             paths.append(str(path))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise AuthorityRefusal('storage_unavailable') from exc

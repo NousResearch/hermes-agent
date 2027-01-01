@@ -148,6 +148,19 @@ it('keeps Hermes Market active on one of its tabs', () => {
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
 })
 
+it.each(['plugins', 'agents', 'skills'])(
+  'keeps Hermes Market active for its %s tab without a dropdown',
+  tab => {
+    const navigate = mount(`/capabilities?tab=${tab}`)
+    const button = screen.getByRole('button', { name: 'Hermes Market' })
+    expect(button.getAttribute('aria-current')).toBe('page')
+    expect(screen.queryByRole('button', { name: 'Skills' })).toBeNull()
+    fireEvent.click(button)
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
+    expect(screen.queryByRole('menu')).toBeNull()
+  }
+)
+
 it('keeps Connections active on one of its tabs', () => {
   const navigate = mount('/connections?tab=messaging')
   const button = screen.getByRole('button', { name: CONNECTIONS })

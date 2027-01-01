@@ -54,6 +54,7 @@ from agent.compaction.skills import (
     _LEAN_SESSION_LOG_SECTION,
     _LEAN_USER_MESSAGES_HEADING,
     _PRUNED_SKILLS_SECTION_HEADING,
+    _STATIC_FALLBACK_MARKER,
     _build_anchor_index,
     _build_recovery_footer,
     _build_verbatim_user_section,
@@ -61,7 +62,9 @@ from agent.compaction.skills import (
     _reinject_pruned_skill_markers,
     _strip_recovery_footer,
     carried_sections,
+    is_static_fallback_summary,
     regate_recovery_text,
+    static_fallback_quote_section,
     without_code_built_sections,
 )
 from agent.compaction.stubs import (
@@ -969,7 +972,7 @@ class SummaryGenerationMixin:
 {active_task}
 
 ## Goal
-Recovered from a deterministic fallback because the LLM context summarizer was unavailable. Continue from the protected recent messages after this summary and use current file/system state for exact details.{previous_summary_note}
+{_STATIC_FALLBACK_MARKER} Continue from the protected recent messages after this summary and use current file/system state for exact details.{previous_summary_note}
 
 ## Constraints & Preferences
 - This fallback was generated locally without an LLM summary call.
@@ -1003,7 +1006,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
         # Re-inject AFTER the size cap: markers live at the end, where truncation cuts.
         summary = _reinject_pruned_skill_markers(summary, self._lost_skill_names(turns_to_summarize))
-        return self._augment_summary_lean(summary, self._section_turns(turns_to_summarize))
+        return self._augment_summary_lean(summary, self._section_turns(turns_to_summarize), widen_carried=is_static_fallback_summary(self._previous_summary))
 
     # The in-flight user row compress() restates after this summary, bound only while compress() writes
     # it. The deterministic task-snapshot and verbatim-user sections skip that row: the restatement right
@@ -1060,22 +1063,21 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
     def _carried_previous_summary(self) -> str:
         """The previous summary as this compaction reuses it (iterative prompt, fallback snapshot): without its
-        recovery footer, which names the earlier region's count and is rebuilt for this one, and with its anchor
-        trailer naming ``session_search`` only when the session can call it now. Lean mode drops every code-built
-        section: code carries them into this compaction's rebuild, so the summarizer neither rewrites nor copies them."""
+        recovery footer (rebuilt here), its tool-gated anchor trailer, and the fallback's marker; lean drops its sections."""
         if not self._previous_summary:
             return ""
         if self.tail_mode == "lean":
-            return without_code_built_sections(self._previous_summary)
+            return without_code_built_sections(self._previous_summary).replace(_STATIC_FALLBACK_MARKER, "").strip()
         text, _ = _strip_recovery_footer(self._previous_summary)
-        return gate_anchor_trailer(text, self._session_search_available())
+        return gate_anchor_trailer(text.replace(_STATIC_FALLBACK_MARKER, ""), self._session_search_available())
 
     def _bounded_previous_summary(self) -> str:
         """The previous summary as the iterative prompt carries it: at most its share of the input cap."""
         if not self._previous_summary:
             return ""
         return self._bound_summary_input(
-            self._carried_previous_summary(), int(self._SUMMARY_INPUT_MAX_CHARS * _PREVIOUS_SUMMARY_INPUT_SHARE))
+            self._carried_previous_summary() + (static_fallback_quote_section(self._previous_summary) if self.tail_mode == "lean" else ""),
+            int(self._SUMMARY_INPUT_MAX_CHARS * _PREVIOUS_SUMMARY_INPUT_SHARE))
 
     def _turns_input_cap(self) -> int:
         """What the new turns may use of the input cap once the previous summary took its part."""
@@ -1089,7 +1091,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             logger.info("Lean tail: demoted %d stale tool result(s)", demoted)
         return result
 
-    def _augment_summary_lean(self, summary: str, turns_to_summarize: list[Message]) -> str:
+    def _augment_summary_lean(
+        self, summary: str, turns_to_summarize: list[Message], *, widen_carried: bool = False) -> str:
         """Append deterministic lean-mode sections to a summary; legacy mode only quotes the opening requests when no newer one was compacted."""
         searchable = self._session_search_available()
         if self.tail_mode != "lean":
@@ -1097,14 +1100,11 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
                 return summary
             return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
-        # Lean: the code-built sections are rebuilt every time. *summary* holds none: the summarizer's copies are
-        # dropped as soon as it answers, and the fallback's snapshot comes from _carried_previous_summary. From the
-        # previous summary, code carries the anchors and only the oldest quote (the opening brief): the narrative
-        # carries the earlier regions' other asks, so the quotes stay as large as the region's own.
+        # Lean: the code-built sections are rebuilt every time, so the previous summary contributes none: code carries its anchors and opening brief, or every quote for the narrative-less fallback (widen_carried).
         carried = carried_sections(self._previous_summary or "")
         return summary.rstrip() + "".join((
             _redact_compaction_text(_build_anchor_index(turns_to_summarize, searchable=searchable, carried=carried.anchors)),
-            _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes[-1:])),
+            _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes if widen_carried else carried.quotes[-1:])),
             _build_recovery_footer(self._session_id, len(turns_to_summarize), searchable=searchable),
         ))
 

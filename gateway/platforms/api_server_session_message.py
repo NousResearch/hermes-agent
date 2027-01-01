@@ -11,14 +11,15 @@ if TYPE_CHECKING:
 def _session_chat_user_message(body: dict[str, Any], *, param: str = "message") -> tuple[Any, web.Response | None]:
     """Parse and normalize session chat ``message`` / ``input`` like chat completions."""
     from gateway.platforms.api_server import (
-        _content_has_visible_payload, _error_response, _multimodal_validation_error, _normalize_multimodal_content,
+        _content_has_visible_payload, _error_response, _multimodal_validation_error,
     )
+    from gateway.platforms.api_server_openai_routes import _normalize_with_file_ids
 
     user_message = body.get("message") or body.get("input")
     if not _content_has_visible_payload(user_message):
         return None, _error_response("Missing 'message' field", 400, code="missing_message")
     try:
-        return _normalize_multimodal_content(user_message, allow_audio=True), None
+        return _normalize_with_file_ids(user_message, allow_audio=True), None
     except ValueError as exc:
         return None, _multimodal_validation_error(exc, param=param)
 
@@ -26,8 +27,8 @@ def _session_chat_user_message(body: dict[str, Any], *, param: str = "message") 
 async def _session_chat_user_message_async(body: dict[str, Any], *, param: str = "message") -> tuple[Any, web.Response | None]:
     """Session-chat message: sync normalize first, then materialize ``__attachment__`` markers.
 
-    The sync parse rejects ``file_id`` (``files_store=None``) before materialization, so
-    session ``file_id`` keeps that phase-1 rejection; inline/URL attachments materialize here.
+    ``file_id`` parts normalize to store-backed ``__attachment__`` markers and resolve
+    (404 on unknown or cross-profile ids) during materialization here.
     """
     content, err = _session_chat_user_message(body, param=param)
     if err is not None:

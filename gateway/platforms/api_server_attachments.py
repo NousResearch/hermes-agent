@@ -409,11 +409,11 @@ async def _resolve_attachment(ref, files_store, fetch_url, max_bytes) -> tuple[A
             raise ValueError(f"file_id_not_supported_yet:{ref.file_id}")
         record = await _awaitable(files_store.get(ref.file_id))
         if record is None:
-            raise ValueError(f"file_not_found:{ref.file_id}")
+            raise ValueError("file_not_found:Referenced file was not found in this profile.")
         _validate_attachment_size(record["size"], "media", max_bytes)
         raw = await _awaitable(files_store.read(ref.file_id))
         if raw is None:
-            raise ValueError(f"file_not_found:{ref.file_id}")
+            raise ValueError("file_not_found:Referenced file was not found in this profile.")
         _validate_attachment_size(len(raw), "media", max_bytes)
         ref = replace(ref, filename=ref.filename or record.get("filename"),
                       mime=ref.mime or record.get("mime_type"))

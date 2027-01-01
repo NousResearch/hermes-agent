@@ -3,6 +3,7 @@ plus the /v1/files store routes. Stub pattern follows
 ``test_api_server_input_audio.py``: real handlers, patched ``_run_agent``."""
 
 import base64
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -175,12 +176,101 @@ async def test_session_chat_async_inlines_base64_txt():
 
 
 @pytest.mark.asyncio
-async def test_session_chat_async_file_id_is_400():
+async def test_session_chat_async_seeded_file_id_inlines(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "seeded-home"))
+    record = FilesStore().upload(b"seeded note body", "note.txt", "text/plain")
     content, err = await _session_chat_user_message_async({"message": [
-        {"type": "file", "file": {"file_id": "file_does_not_exist_xyz", "filename": "note.txt"}}]})
-    assert content is None
-    assert err is not None
-    assert err.status == 400
+        {"type": "file", "file": {"file_id": record["id"]}}]})
+    assert err is None
+    assert "[Content of note.txt]:" in repr(content)
+    assert "seeded note body" in repr(content)
+
+
+# file_id matrix: seeded resolves, unknown and cross-profile are the same 404.
+_PNG_1X1 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+
+def _seed_file_id(tmp_path, monkeypatch, home, *, data=b"seeded note body",
+                  filename="note.txt", mime_type="text/plain"):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / home))
+    return FilesStore().upload(data, filename, mime_type)["id"]
+
+
+def _chat_file_id_body(file_id):
+    return {"model": "hermes-agent", "messages": [{"role": "user", "content": [
+        {"type": "file", "file": {"file_id": file_id}}]}]}
+
+
+def _responses_file_id_body(file_id, *, kind="input_file"):
+    return {"model": "hermes-agent", "input": [{"role": "user", "content": [
+        {"type": kind, "file_id": file_id}]}]}
+
+
+def _session_file_id_body(file_id, *, kind="file"):
+    part = ({"type": "file", "file": {"file_id": file_id}} if kind == "file"
+            else {"type": kind, "file_id": file_id})
+    return {"message": [part]}
+
+
+async def _request_file_id(route, file_id, *, kind=None):
+    """-> (status, error payload or response json, captured kwargs/content)."""
+    if route == "chat":
+        return await _post("/v1/chat/completions", _chat_file_id_body(file_id))
+    if route == "responses":
+        return await _post("/v1/responses", _responses_file_id_body(file_id, kind=kind or "input_file"))
+    content, err = await _session_chat_user_message_async(
+        _session_file_id_body(file_id, kind=kind or "file"))
+    if err is None:
+        return 200, None, content
+    return err.status, json.loads(err.text), None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["chat", "responses"])
+async def test_file_id_seeded_resolves_http_routes(route, tmp_path, monkeypatch):
+    file_id = _seed_file_id(tmp_path, monkeypatch, "seeded-home")
+    status, _, captured = await _request_file_id(route, file_id)
+    assert status == 200
+    assert "[Content of note.txt]:" in repr(captured)
+    assert "seeded note body" in repr(captured)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["responses", "session"])
+async def test_file_id_seeded_input_file_resolves(route, tmp_path, monkeypatch):
+    file_id = _seed_file_id(tmp_path, monkeypatch, "seeded-home")
+    status, _, captured = await _request_file_id(route, file_id, kind="input_file")
+    assert status == 200
+    assert "[Content of note.txt]:" in repr(captured)
+    assert "seeded note body" in repr(captured)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["responses", "session"])
+async def test_file_id_seeded_input_image_resolves(route, tmp_path, monkeypatch):
+    file_id = _seed_file_id(tmp_path, monkeypatch, "seeded-home", data=_PNG_1X1,
+                            filename="pic.png", mime_type="image/png")
+    status, _, captured = await _request_file_id(route, file_id, kind="input_image")
+    assert status == 200
+    assert "data:image/png;base64," in repr(captured)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["chat", "responses", "session"])
+async def test_file_id_unknown_and_cross_profile_are_identical_404(route, tmp_path, monkeypatch):
+    cross_id = _seed_file_id(tmp_path, monkeypatch, "other-home")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "requester-home"))
+    unknown_id = "file_unknown_does_not_exist_xyz"
+    u_status, u_payload, u_captured = await _request_file_id(route, unknown_id)
+    c_status, c_payload, c_captured = await _request_file_id(route, cross_id)
+    assert u_status == 404 and c_status == 404
+    assert u_payload == c_payload
+    assert u_payload["error"]["code"] == "file_not_found"
+    assert u_payload["error"]["message"] == "Referenced file was not found in this profile."
+    assert unknown_id not in u_payload["error"]["message"]
+    assert cross_id not in c_payload["error"]["message"]
+    assert not u_captured and not c_captured
 
 
 def _files_app(adapter):

@@ -52,7 +52,7 @@ export async function applyNewSessionTitle(
 
       return true
     } catch (error) {
-      notifyError(error, translateNow('sidebar.row.renameFailed'))
+      notifyError(error, translateNow('sidebar.row.renameFailed'), { durationMs: 0 })
 
       return false
     }

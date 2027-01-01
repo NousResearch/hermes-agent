@@ -122,7 +122,14 @@ def _show_compression_section(config: dict[str, Any]) -> None:
             print(f"  Token cap:    {int(tt):,} tokens (takes lower of ratio vs absolute)")
     except (TypeError, ValueError):
         pass
-    print(f"  Target ratio: {compression.get('target_ratio', 0.20) * 100:.0f}% of threshold preserved")
+    tail_mode = str(compression.get('tail_mode', 'lean')).strip().lower()
+    if tail_mode != 'legacy':
+        tail_mode = 'lean'
+    # lean sizes the kept tail from the context window; target_ratio there only sets the re-compaction floor
+    # (idle_compaction_admission, prompt_cache_lifecycle/edge.py::_grew_enough), so say which job it does.
+    print(f"  Tail mode:    {tail_mode}" + (" (kept tail sized from the context window)" if tail_mode == 'lean' else ""))
+    ratio_role = "of threshold preserved" if tail_mode == 'legacy' else "of threshold (re-compaction floor, not tail size)"
+    print(f"  Target ratio: {compression.get('target_ratio', 0.20) * 100:.0f}% {ratio_role}")
     print(f"  Protect last: {compression.get('protect_last_n', 20)} messages")
     print(f"  Protect first: {compression.get('protect_first_n', 3)} non-system head messages")
     aux_comp = config.get('auxiliary', {}).get('compression', {})

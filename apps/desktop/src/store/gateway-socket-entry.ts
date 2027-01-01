@@ -9,12 +9,14 @@ import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { wakingWhile } from '@/lib/cloud-waking'
 import {
   CLOUD_WAKE_TIMEOUT_MS,
+  localTicketWaitMs,
   RECONNECT_ATTEMPT_TIMEOUT_MS,
   SOURCE_SWITCH_DIAL_TIMEOUT_MS,
   withTimeout
 } from '@/lib/with-timeout'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { keptRouteOpened } from '@/store/gateway-kept-routes'
+import { machineSignedIn } from '@/store/machine-sign-in'
 import { $notifications, dismissNotification } from '@/store/notifications'
 
 // How long a mid-dial activation holds its prune lease: it must outlast every
@@ -241,7 +243,7 @@ export function mintSecondaryWsUrl(
 ): Promise<string> {
   return withTimeout(
     resolveGatewayWsUrl(deps, conn),
-    wakingCloudRow(entry, wake) ? CLOUD_WAKE_TIMEOUT_MS : RECONNECT_ATTEMPT_TIMEOUT_MS,
+    wakingCloudRow(entry, wake) ? CLOUD_WAKE_TIMEOUT_MS : RECONNECT_ATTEMPT_TIMEOUT_MS + localTicketWaitMs(conn),
     `Timed out re-minting the gateway WebSocket URL for profile "${entry.profile}"`
   )
 }
@@ -250,6 +252,7 @@ export function mintSecondaryWsUrl(
  *  descriptor alone proves nothing: the Webapp hands cached rows back without asking the machine). */
 export function routeOpened(entry: Pick<Secondary, 'connectionId' | 'profile'>): void {
   keptRouteOpened(entry.connectionId, entry.profile)
+  machineSignedIn(entry.connectionId)
   const prompt = cloudSignInNoticeId(entry.connectionId ?? '')
 
   if ($notifications.get().some(notice => notice.id === prompt)) {

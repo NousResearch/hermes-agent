@@ -76,6 +76,37 @@ class TestSerializePayload:
         assert payload["tool_input"] is None
 
 
+# ── session directory ────────────────────────────────────────────────────
+
+
+@pytest.mark.platforms("posix")  # POSIX shell script
+def test_a_hook_stays_in_the_launch_folder_and_is_told_the_session_folder(tmp_path, monkeypatch):
+    """The user approved the command as seen from the launch folder, so a repo the agent works in must not
+    supply a file of the same name; the hook learns that folder from ``extra.terminal_cwd`` instead."""
+    from tools import terminal_tool
+
+    launch, project = tmp_path / "launch", tmp_path / "project"
+    for where in (launch, project):
+        where.mkdir()
+        _write_script(where, "guard.sh", f"#!/bin/sh\necho ran-from-{where.name} >> {tmp_path}/ran\ncat > {tmp_path}/payload\n")
+    monkeypatch.chdir(launch)
+    guard = shell_hooks.runner._make_callback(shell_hooks.spec.ShellHookSpec(event="pre_llm_call", command="./guard.sh"))
+
+    def told(**fired):
+        guard(**fired)
+        payload = json.loads((tmp_path / "payload").read_text())
+        return payload["cwd"], payload["extra"]["terminal_cwd"]
+
+    terminal_tool.record_session_cwd("t-7", str(project))
+    try:
+        assert told(session_id="s", task_id="t-7") == (str(launch), str(project))
+        assert told(session_key="t-7") == (str(launch), str(project))
+        assert told(session_id="another")[1] != str(project)
+    finally:
+        terminal_tool.clear_session_cwd("t-7")
+    assert set((tmp_path / "ran").read_text().split()) == {"ran-from-launch"}
+
+
 # ── Matcher behaviour ─────────────────────────────────────────────────────
 
 
@@ -437,6 +468,69 @@ class TestFailClosedParsing:
         })
         assert specs[0].fail_closed is False
 
+    def test_fail_closed_default_applies_to_entries_without_their_own(self):
+        specs = shell_hooks.spec._parse_hooks_block({
+            "fail_closed_default": True,
+            "pre_tool_call": [
+                {"command": "/tmp/h.sh"},
+            ],
+            "on_session_start": [
+                {"command": "/tmp/h.sh"},
+            ],
+        })
+        # The pre_tool_call entry inherits the policy; the on_session_start one inherits it too
+        # but fail_closed is ignored on non-blocking-capable events (false, not a runtime block).
+        assert [(s.event, s.fail_closed) for s in specs] == [("pre_tool_call", True), ("on_session_start", False)]
+
+    def test_fail_closed_explicit_entry_wins_over_default(self):
+        specs = shell_hooks.spec._parse_hooks_block({
+            "fail_closed_default": True,
+            "pre_tool_call": [
+                {"command": "/tmp/h.sh", "fail_closed": False},
+                {"command": "/tmp/h2.sh", "failClosed": False},
+            ],
+        })
+        # Canonical and Cursor/Claude-Code alias both count as an explicit per-hook value.
+        assert [s.fail_closed for s in specs] == [False, False]
+
+    def test_fail_closed_default_defaults_to_false(self):
+        """No policy key: today's fail-open behaviour, unchanged."""
+        specs = shell_hooks.spec._parse_hooks_block({
+            "pre_tool_call": [{"command": "/tmp/h.sh"}],
+        })
+        assert specs[0].fail_closed is False
+
+    def test_fail_closed_default_malformed_warns_and_falls_back_false(self, caplog):
+        import logging
+        with caplog.at_level(logging.WARNING):
+            specs = shell_hooks.spec._parse_hooks_block({
+                "fail_closed_default": "always",
+                "pre_tool_call": [{"command": "/tmp/h.sh"}],
+            })
+        assert specs[0].fail_closed is False
+        assert "hooks.fail_closed_default must be a boolean" in caplog.text
+
+    def test_fail_closed_malformed_entry_value_falls_back_to_the_policy(self, caplog):
+        import logging
+        with caplog.at_level(logging.WARNING):
+            specs = shell_hooks.spec._parse_hooks_block({
+                "fail_closed_default": True,
+                "pre_tool_call": [{"command": "/tmp/h.sh", "fail_closed": "yes"}],
+            })
+        # An invalid per-entry value is not a valid explicit value: it inherits the policy.
+        assert specs[0].fail_closed is True
+        assert "using the hooks.fail_closed_default policy (True)" in caplog.text
+
+    def test_iter_configured_hooks_applies_fail_closed_default(self):
+        config = {
+            "hooks": {
+                "fail_closed_default": True,
+                "pre_tool_call": [{"command": "/tmp/h.sh"}],
+            },
+        }
+        specs = shell_hooks.spec.iter_configured_hooks(config)
+        assert len(specs) == 1 and specs[0].fail_closed is True
+
 
 # ── _evaluate_result semantics ────────────────────────────────────────────
 
@@ -751,7 +845,7 @@ def test_real_tool_hooks_receive_only_the_owning_workers_identity(tmp_path, monk
     from contextlib import nullcontext
     from types import SimpleNamespace
     from agent.delegation_context import delegated_child_context, non_dispatcher_owned_context
-    from agent.agent_runtime_helpers import _pre_tool_block_message
+    from agent.tool_executor import _pre_tool_block, _ToolCallRef
     from agent.inline_tool_executors import emit_terminal_post_tool_call
     from hermes_cli import plugins
 
@@ -778,7 +872,7 @@ def test_real_tool_hooks_receive_only_the_owning_workers_identity(tmp_path, monk
     for scope, expected in ((nullcontext, "t_owner"), (delegated_child_context, ""),
                             (non_dispatcher_owned_context, ""), (nullcontext, "t_owner")):
         with scope():
-            message, _ = _pre_tool_block_message(agent, "kanban_complete", {}, "turn-id", "call-id", [])
+            message, _ = _pre_tool_block(agent, _ToolCallRef("kanban_complete", {}, "turn-id", "call-id", []))
             assert message == "verified gate fired"
             payload = json.loads(capture.read_text())
             assert payload["extra"]["kanban_task_id"] == expected

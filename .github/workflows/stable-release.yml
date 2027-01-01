@@ -1470,3 +1470,48 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           COMPLETE_RESULT: ${{ needs.complete.result }}
         run: node tests/install/e2e-assets/red-tracker.mjs --run-id "$RUN_ID" --conclusion "$COMPLETE_RESULT"
+
+  notify-canary-discord:
+    name: Post the canary status to Discord
+    # One line in #hermes-agent per finished canary, green or red. Here rather than in
+    # canary-release.yml, which only dispatches this run and ends long before the build does.
+    # Reads the tag, not admit's policy: a canary refused at admission has no policy output and
+    # is still a failed build. A cancelled run posts nothing.
+    # At most one message per canary, the first verdict: a re-run of this run is a later attempt,
+    # and a retry or a nightly that resumes the claim is a later run with the same title.
+    needs: [admit, complete]
+    if: always() && !cancelled() && startsWith(inputs.tag, 'canary.') && github.run_attempt == 1
+    continue-on-error: true
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    # Holds DISCORD_WEBHOOK_URL; the webhook itself decides the channel.
+    environment: trusted-automation
+    permissions:
+      actions: read # this canary's earlier runs
+    steps:
+      - name: Post the status line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          CANARY_TAG: ${{ inputs.tag }}
+          COMPLETE_RESULT: ${{ needs.complete.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$COMPLETE_RESULT" = success ]; then status='✅ Canary checks succeeded'; else status='❌ Canary checks failed'; fi
+          line="$status: [$CANARY_TAG]($RUN_URL)"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "::warning::DISCORD_WEBHOOK_URL is not set in the trusted-automation environment; nothing was posted."
+            exit 0
+          fi
+          earlier="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/stable-release.yml/runs?branch=main&event=workflow_dispatch&per_page=100" \
+            --jq '[.workflow_runs[] | select(.display_title == "Canary release " + env.CANARY_TAG and .id < (env.RUN_ID | tonumber) and .conclusion != "cancelled")] | length')"
+          if [ "$earlier" != 0 ]; then
+            echo "::notice::An earlier run already reported $CANARY_TAG; nothing was posted."
+            exit 0
+          fi
+          # No --retry: after a timeout Discord may already have the message, and a retry would post it twice.
+          # flags 4 = SUPPRESS_EMBEDS: no link preview card under the line.
+          jq -n --arg content "$line" '{content: $content, flags: 4, allowed_mentions: {parse: []}}' |
+            curl -sS --fail --max-time 30 -o /dev/null -H 'Content-Type: application/json' --data-binary @- "$DISCORD_WEBHOOK_URL"

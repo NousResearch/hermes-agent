@@ -84,16 +84,46 @@ describe('parseMcpImport', () => {
       ])
     })
 
-    it.each([
-      ['"C:\\Users\\me\\My Files"', 'C:\\Users\\me\\My Files'],
-      ['"\\\\server\\share\\My Files"', '\\\\server\\share\\My Files'],
-      ['"C:\\My Files\\\\"', 'C:\\My Files\\'],
-      ['"say \\"hi\\""', 'say "hi"'],
-      ['"a\\\\\\"b"', 'a\\"b'],
-      ['"Bearer \\${TOKEN}"', 'Bearer ${TOKEN}']
-    ])('reads the double-quoted argument %s as %s', (pasted, argument) => {
-      expect(parseMcpImport(`npx server ${pasted}`)).toEqual([
-        { config: { args: ['server', argument], command: 'npx' }, name: 'server' }
+    it('keeps the backslashes of a double-quoted Windows path', () => {
+      expect(parseMcpImport('npx -y @modelcontextprotocol/server-filesystem "C:\\Users\\me\\My Files"')).toEqual([
+        {
+          config: {
+            args: ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\Users\\me\\My Files'],
+            command: 'npx'
+          },
+          name: 'filesystem'
+        }
+      ])
+    })
+
+    it('keeps every other backslash inside double quotes literal', () => {
+      expect(parseMcpImport('npx -y @modelcontextprotocol/server-filesystem "\\\\server\\share"')).toEqual([
+        {
+          config: { args: ['-y', '@modelcontextprotocol/server-filesystem', '\\\\server\\share'], command: 'npx' },
+          name: 'filesystem'
+        }
+      ])
+    })
+
+    it('still unescapes a double quote inside double quotes', () => {
+      expect(parseMcpImport('npx -y @scope/server-filesystem "say \\"hi\\" now"')).toEqual([
+        { config: { args: ['-y', '@scope/server-filesystem', 'say "hi" now'], command: 'npx' }, name: 'filesystem' }
+      ])
+    })
+
+    it('ends a double-quoted path whose backslash run precedes the closing quote', () => {
+      expect(parseMcpImport('npx -y @modelcontextprotocol/server-filesystem "C:\\\\"')).toEqual([
+        {
+          config: { args: ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\'], command: 'npx' },
+          name: 'filesystem'
+        }
+      ])
+
+      expect(parseMcpImport('npx -y @modelcontextprotocol/server-filesystem "C:\\a\\\\"')).toEqual([
+        {
+          config: { args: ['-y', '@modelcontextprotocol/server-filesystem', 'C:\\a\\'], command: 'npx' },
+          name: 'filesystem'
+        }
       ])
     })
 

@@ -196,7 +196,7 @@ def _native_payload_needs_post_admission_enrichment(native: dict) -> bool:
     event: dict[str, object] = raw_event if isinstance(raw_event, dict) else {}
     if event.get('reply_to_text') and event.get('reply_to_message_id'):
         return True
-    if event.get('channel_context'):
+    if event.get('channel_context') or event.get('attachment_note'):
         return True
     if (native.get('message_type') or event.get('message_type')) in ('voice', 'audio', 'video'):
         return True
@@ -267,6 +267,9 @@ def start_user_prompt_payload(row: dict) -> dict:
             native_event = native.get('event') if isinstance(native, dict) else None
             text = native_event.get('text', '') if isinstance(native_event, dict) else ''
         text = _projected_text(text)
+    from gateway.run_inbound_transcription import is_app_voice_note
+    if is_app_voice_note(text):  # the stored row will hold the words instead of the app's failure note
+        out['user_prompt_deferred'] = True
     refs = _media_refs_from_payload(payload)
     if not text.strip() and not refs:
         return out if out.get('user_prompt_deferred') else {}

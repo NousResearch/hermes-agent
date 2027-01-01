@@ -5,6 +5,7 @@ import type { FC, MouseEvent } from 'react'
 
 import { isPastedContentPath } from '@/app/chat/composer/large-paste'
 import { type I18nContextValue, useI18n } from '@/i18n'
+import { markBidiIsolated } from '@/lib/bidi'
 import { ExternalLink, openLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionLinkTitle } from '@/lib/session-link-title'
@@ -18,6 +19,7 @@ import {
   unwrapReferenceValue,
   WIRE_REFERENCE_KINDS
 } from './reference-kinds'
+import type { TranscriptOwner } from './transcript-owner-context'
 
 const HERMES_REF_TYPES = WIRE_REFERENCE_KINDS
 type HermesRefType = (typeof HERMES_REF_TYPES)[number]
@@ -329,16 +331,17 @@ export function refChipLabel(type: string, id: string): string {
  *  it's already a tile/main, otherwise open a stacked tab (never steals main
  *  from under the chat you're reading). Lazy-imports so the composer's rich
  *  editor can pull this module in without booting the profile/REST stack. */
-export function openSessionRef(value: string) {
-  const { sessionId } = parseSessionRefValue(value)
+export function openSessionRef(value: string, source?: null | TranscriptOwner) {
+  const { profile, sessionId } = parseSessionRefValue(value)
 
   if (!sessionId) {
     return
   }
 
   triggerHaptic('selection')
-  // The `tab` intent routes nothing; the visit entry uses the registered live router.
-  void import('@/app/open-session').then(({ openSession }) => openSession(sessionId, () => undefined, 'tab'))
+  void import('@/app/session-ref-scope').then(({ openReferencedSession }) =>
+    openReferencedSession(sessionId, source, profile)
+  )
 }
 
 /** What activating a directive of a given kind does. The single source of truth
@@ -365,7 +368,7 @@ export const DIRECTIVE_ACTIONS: Record<string, DirectiveAction> = {
   session: {
     icon: 'link-external',
     label: t => t.composer.openDirective,
-    run: openSessionRef
+    run: value => openSessionRef(value)
   },
   url: {
     href: value => value,
@@ -384,7 +387,9 @@ export const SessionRefChip: FC<{
 }> = ({ label, value }) => {
   const resolved = useSessionLinkTitle(value, label)
 
-  return <DirectiveChip id={value} label={resolved} onClick={() => openSessionRef(value)} type="session" />
+  return (
+    <DirectiveChip id={value} label={resolved} onClick={() => openSessionRef(value)} type="session" />
+  )
 }
 
 /** A `@session:` reference in assistant markdown (`#session/` links rewritten
@@ -392,18 +397,21 @@ export const SessionRefChip: FC<{
  *  it mid-sentence — with the funnel icon leading the resolved title. */
 export const SessionRefLink: FC<{
   label?: string
+  /** The machine and agent of the chat the link is written in. */
+  source?: null | TranscriptOwner
   value: string
-}> = ({ label, value }) => {
+}> = ({ label, source, value }) => {
   const resolved = useSessionLinkTitle(value, label)
 
   return (
     <a
       {...refAttrs('session', 'wrap-anywhere')}
+      dir="auto"
       href="#"
       onClick={event => {
         event.preventDefault()
         event.stopPropagation()
-        openSessionRef(value)
+        openSessionRef(value, source)
       }}
       title={value}
     >
@@ -416,7 +424,7 @@ export const SessionRefLink: FC<{
 /** A skill referenced inside a sent message — the rendered twin of the
  *  composer's slash pill, so a picked skill stays a chip after send. */
 export const SlashChip: FC<{ kind: SlashChipKind; label: string; value: string }> = ({ kind, label, value }) => (
-  <span {...refAttrs(kind)} data-slot="aui_slash-chip" title={value}>
+  <span {...refAttrs(kind)} data-slot="aui_slash-chip" dir="auto" title={value}>
     <DirectiveIcon type={kind} />
     {label}
   </span>
@@ -452,6 +460,7 @@ export const DirectiveChip: FC<{
     ...refAttrs(type, cn('wrap-anywhere', activate && 'cursor-pointer')),
     'data-directive-id': id,
     'data-slot': 'aui_directive-chip',
+    dir: 'auto',
     title: id
   }
 
@@ -499,3 +508,11 @@ export const DirectiveChip: FC<{
     </button>
   )
 }
+
+// A chip's own label must never vote on the direction of the prose around it —
+// a leading Latin `@file:` before Hebrew text still leaves the line RTL, while
+// the chip itself resolves with `dir="auto"`.
+markBidiIsolated(SessionRefChip)
+markBidiIsolated(SessionRefLink)
+markBidiIsolated(SlashChip)
+markBidiIsolated(DirectiveChip)

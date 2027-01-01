@@ -10,7 +10,7 @@ from agent import audio_eviction_policy, image_replay, media_input, native_video
 from agent.audio_eviction_policy import retire_outbound_audio
 from agent.image_replay import replay_newest_clips, replay_recent_images
 from agent.media_input import MediaDigests, audio_payload_digest, frames_digest
-from agent.compaction.usage_anchor import capture_usage_anchor, set_usage_anchor
+from agent.compaction.context_accounting import capture_usage_anchor, set_usage_anchor
 from session_rules.turns import _durable_content
 from tests.agent.test_image_replay import _PNG, _live_turn
 from tests.agent.test_session_reset_fix import _make_minimal_agent
@@ -62,6 +62,8 @@ def _same_size_and_mtime(path, other):
     before = path.stat()
     path.write_bytes(other)
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    while path.stat().st_ctime_ns == before.st_ctime_ns:  # still the clock tick of the first read, which the margin covers
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     assert (path.stat().st_size, path.stat().st_mtime_ns) == (before.st_size, before.st_mtime_ns)
 
 
@@ -102,7 +104,7 @@ def test_images_out_of_the_window_are_let_go(photo, settled):
 def test_clip_guard_skips_only_chats_without_a_saved_clip(monkeypatch):
     split, real = [], image_replay._saved_clips
     monkeypatch.setattr(image_replay, "_saved_clips", lambda text, takes: split.append(text) or real(text, takes))
-    agent = SimpleNamespace(provider="p", model="m")
+    agent = SimpleNamespace(provider="p", model="m", base_url="")
     plain = [{"role": "user", "content": "hi"}, {"role": "user", "content": [{"type": "text", "text": "x"}, {"type": "image_url"}]},
              {"role": "user", "content": None}]
     replay_newest_clips(agent, plain)
@@ -113,7 +115,7 @@ def test_clip_guard_skips_only_chats_without_a_saved_clip(monkeypatch):
         assert real(saved, {"audio": True, "video": True})
         for content in (saved, [{"type": "text", "text": "x"}, {"type": "text", "text": saved}]):
             split.clear()
-            replay_newest_clips(SimpleNamespace(provider="p", model="m"), [{"role": "user", "content": content}])
+            replay_newest_clips(SimpleNamespace(provider="p", model="m", base_url=""), [{"role": "user", "content": content}])
             assert split
 
 

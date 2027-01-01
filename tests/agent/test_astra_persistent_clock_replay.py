@@ -110,7 +110,7 @@ def test_internal_continuation_row_keeps_the_turns_timing_items(nudge):
 
 
 def test_incomplete_dedup_merge_keeps_prior_timing_items_with_ids():
-    from agent.compaction.native_compaction import merge_interim_reasoning_items
+    from agent.compaction.modes.native import merge_interim_reasoning_items
     prior = [{"type": "reasoning_deadline", "id": "rd_1", "deadline": DEADLINE, "reason": "activated"},
              {"type": "reasoning", "id": "rs_1", "encrypted_content": "a"},
              {"type": "clock_call", "id": "cc_1", "call_id": "k", "status": "completed"}]
@@ -145,7 +145,8 @@ def test_timing_items_minted_by_another_model_or_issuer_are_not_replayed():
 
 
 def test_expired_deadline_finishes_terminally_and_token_truncation_still_continues():
-    from agent.codex_responses_adapter import REASONING_DEADLINE_EXCEEDED, _normalize_codex_response
+    from agent.codex_responses_adapter import _normalize_codex_response
+    from agent.stream_ending import REASONING_DEADLINE_EXCEEDED
 
     expired = NS(status="incomplete", incomplete_details=NS(reason="reasoning_deadline_exceeded"),
                  output=_timing_output())
@@ -163,7 +164,19 @@ def test_expired_deadline_finishes_terminally_and_token_truncation_still_continu
     assert _normalize_codex_response(truncated, issuer_kind="openai_api")[1] == "incomplete"
 
 
-def test_expired_deadline_ends_the_turn_without_continuation(monkeypatch):
+def test_partial_and_final_display_use_the_same_context_fence():
+    from agent.turn_finalizer import fence_result_reply
+
+    text = "Review\n<memory-context>\nfixture\n</memory-context>"
+    result = dict(final_response=text, answer_text=text)
+    fence_result_reply(result)
+    assert result["answer_text"] == result["final_response"] == "Review"
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_expired_deadline_ends_the_turn_without_continuation(monkeypatch, held):
+    from agent import turn_finalizer
+
     import agent.turn_response_intake as intake
 
     def _no_continue(*a, **k):
@@ -177,6 +190,10 @@ def test_expired_deadline_ends_the_turn_without_continuation(monkeypatch):
                                                 "codex_reasoning_items": m.codex_reasoning_items},
         _persist_session=lambda msgs, hist: persisted.append(len(msgs)), _cleanup_task_resources=cleaned.append,
     )
+    if held:
+        agent._hold_stream, agent._held_transforms = True, [object()]
+        agent.model, agent.session_id = "model", "session"
+        monkeypatch.setattr(turn_finalizer, "_run_held_transforms", lambda _, payload, log: payload["response_text"].upper())
     am = NS(content="half done", codex_reasoning_items=[{"type": "reasoning_deadline"}])
     messages: list = [{"role": "user", "content": "go"}]
     result = intake.end_turn_on_expired_deadline(agent, am, "reasoning_deadline_exceeded", messages=messages,
@@ -184,8 +201,11 @@ def test_expired_deadline_ends_the_turn_without_continuation(monkeypatch):
     assert cleaned == ["task-1"]
     assert result["partial"] and not result["completed"]
     assert result["error"] == "reasoning_deadline_exceeded"
-    assert "half done" in result["final_response"] and "deadline" in result["final_response"]
-    assert messages[-1]["content"] == "half done" and persisted == [2]
+    turn_finalizer.settle_held_final(agent, result)
+    expected = "HALF DONE" if held else "half done"
+    assert result["answer_text"] == expected
+    assert expected in result["final_response"] and "deadline" in result["final_response"]
+    assert messages[-1]["content"] == expected and persisted == [2]
     assert agent._codex_incomplete_retries == 0
 
 

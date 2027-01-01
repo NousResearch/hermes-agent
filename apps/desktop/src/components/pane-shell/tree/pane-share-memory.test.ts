@@ -12,6 +12,7 @@ import type { LayoutNode } from '@/components/pane-shell/tree/model'
 describe('tile split-share memory across close/reopen', () => {
   beforeEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     vi.resetModules()
   })
 

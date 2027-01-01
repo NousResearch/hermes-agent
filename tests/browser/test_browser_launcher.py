@@ -519,6 +519,8 @@ def test_packaged_only_flags_never_reach_an_explicit_binary(monkeypatch):
     real = launcher.build_chromium_argv("/c", "/p", packaged=False, headed=True, sandbox_bypass=False)
     assert "--password-store=basic" in packaged and "--password-store=basic" not in real
     assert "--headless=new" in packaged and "--headless=new" not in real
+    # An invisible page never plays through the speakers; a window the person can see keeps its sound.
+    assert "--mute-audio" in packaged and "--mute-audio" not in real
     assert set(launcher.CHROMIUM_SANDBOX_BYPASS_ARGS) <= set(packaged) and set(launcher.CHROMIUM_SANDBOX_BYPASS_ARGS) <= set(dock)
     assert not set(launcher.CHROMIUM_SANDBOX_BYPASS_ARGS) & set(real)  # the user's own browser keeps its sandbox
     for argv in (packaged, dock, real):

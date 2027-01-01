@@ -381,3 +381,44 @@ def test_a_pdf_judged_a_scan_returns_its_text_layer_under_a_warning(tmp_path, mo
             assert ("MISSING" in out) == (not texts[1])
             assert out.endswith("\f".join(texts).rstrip("\n") + "\n") and "contract.pdf" in out
     assert calls == [{}] * 2
+
+
+def _pdf(pages):
+    """A PDF with one Helvetica line per (y, text); (y, text, "bold") is a heading."""
+    objects = ["<< /Type /Catalog /Pages 2 0 R >>",
+               f"<< /Type /Pages /Count {len(pages)} /Kids [{' '.join(f'{5 + 2 * i} 0 R' for i in range(len(pages)))}] >>",
+               "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+               "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"]
+    for i, lines in enumerate(pages):
+        text = "\n".join(f"BT /{'B 18' if bold else 'R 11'} Tf 45 {y} Td ({line}) Tj ET" for y, line, *bold in lines)
+        objects += [f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {6 + 2 * i} 0 R "
+                    "/Resources << /Font << /R 3 0 R /B 4 0 R >> >> >>",
+                    f"<< /Length {len(text)} >>\nstream\n{text}\nendstream"]
+    out, offsets = "%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n{body}\nendobj\n"
+    table = "".join(f"{offset:010d} 00000 n \n" for offset in offsets)
+    size = len(objects) + 1
+    return (f"{out}xref\n0 {size}\n0000000000 65535 f \n{table}"
+            f"trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{len(out)}\n%%EOF\n").encode()
+
+
+def test_pdf_paragraphs_that_start_with_page_and_a_number_are_read_in_place(tmp_path):
+    """Real anydoc deletes them: one clause per vendor (only the amount differs), then most of the last page."""
+    anydoc = pytest.importorskip("anydoc")
+    vendors = ["Acme", "Northwind", "Barton"]
+    clauses = [f"Page {i + 2} of the contract sets the price at {i + 1},500 dollars for each delivery." for i in range(3)]
+    body = [f"Line {i} of the delivery terms says that the supplier sends the goods by month {i}." for i in range(6)]
+    signed = "Signed in Hamburg by both of the parties."
+    pages = [[(720, name, "bold"), (648, clause)] for name, clause in zip(vendors, clauses)]
+    pages.append([(720 - 14 * i, line) for i, line in enumerate(["Page 4", *body])] + [(500, signed)])
+    pdf = tmp_path / "contract.pdf"
+    pdf.write_bytes(_pdf(pages))
+    want = [text for name, clause in zip(vendors, clauses) for text in (f"# {name}", clause)]
+    want = "\n\n".join([*want, " ".join(["Page 4", *body]), signed]) + "\n"
+    assert read_extract._extract_anydoc(str(pdf)) == want
+    assert read_extract._extract_anydoc_bytes(pdf.read_bytes(), "/remote/contract.pdf") == want
+
+    pdf.write_bytes(_pdf([pages[3][1:]]))  # nothing to put back: exactly what anydoc says
+    assert read_extract._extract_anydoc(str(pdf)) == anydoc.to_markdown(str(pdf))

@@ -188,12 +188,19 @@ def _needs_ocr_warning(path: str, pages, hosted_error: str = "", layer_gaps: Opt
         "available (skills_list).]\n")
 
 
-def _finalize_anydoc_text(text: Any, path: str, pdf_note: Callable[[], str]) -> str:
-    """Normalize converter output; PDFs get the coverage note PREPENDED (read_file paginates, so a
-    footer may never be fetched) — this covers PARTIAL scan gaps that raise no NeedsOcrError."""
+def _finalize_anydoc_text(mod: Any, text: Any, path: str, read: Callable[[], bytes],
+                          page_texts: Callable[[], Optional[list[str]]]) -> str:
+    """Normalize converter output; PDFs get paragraphs the converter deleted put back, and the coverage note PREPENDED
+    (read_file paginates, so a footer may never be fetched) — this covers PARTIAL scan gaps that raise no NeedsOcrError."""
     if not isinstance(text, str) or not text.strip():
         raise ExtractionError("Document contains no extractable text")
-    return (pdf_note() if Path(path).suffix.lower() == ".pdf" else "") + text.rstrip("\n") + "\n"
+    note = ""
+    if Path(path).suffix.lower() == ".pdf":
+        pages = page_texts()
+        if pages is None or _lacks_page_number_paragraph(text, pages):
+            text = _restore_page_number_paragraphs(mod, read(), text)
+        note = _pdf_coverage_note(path, pages or [])
+    return note + text.rstrip("\n") + "\n"
 
 
 def _ocr_scanned_pdf(mod: Any, path: str, exc: BaseException, display_path: Optional[str] = None) -> str:
@@ -219,6 +226,53 @@ def _ocr_scanned_pdf(mod: Any, path: str, exc: BaseException, display_path: Opti
     return _needs_ocr_warning(shown_path, pages, hosted_error)  # whole doc is scans: the warning IS it
 
 
+_PLAIN_FONT_NAME = re.compile(rb"(/BaseFont\s*/(?![^\s/<>()\[\]]*Bold)[^\s/<>()\[\]]*)[^\s/<>()\[\]]{6}(?=[\s/<>()\[\]])")
+_PAGE_NUMBER_LINE = re.compile(r"^\W*page\s+\d+(?!\S).*(?:\n+.*\S)?", re.IGNORECASE | re.MULTILINE)
+_PAGE_NUMBER_START = re.compile(r"\*?page\s+\d+(?![^\s*])", re.IGNORECASE)
+_PAGE_NUMBER_ONLY = re.compile(r"\W*page\s+\d+(\W+of\s+\d+)?\W*", re.IGNORECASE)
+
+
+def _letters(text: str) -> str:
+    return "".join(filter(str.isalnum, text))
+
+
+def _lacks_page_number_paragraph(markdown: str, pages: list[str]) -> bool:
+    """True when a line that starts with "Page <number>", with the line after it, is in the PDF but not in ``markdown``."""
+    lines = [match[0] for page in pages for match in _PAGE_NUMBER_LINE.finditer(page)]
+    letters = _letters(markdown) if lines else ""
+    return any(_letters(line) not in letters for line in lines)
+
+
+def _restore_page_number_paragraphs(mod: Any, data: bytes, markdown: str) -> str:
+    """``markdown`` with the paragraphs anydoc 0.2.5 deleted because they start with "Page <number>", as if each were
+    a page number: a whole page, or a clause such as "Page 12 of the contract sets ...". It keeps them in italics, so
+    a second reading with the fonts named Italic (same length: every offset in the file still holds) has them, in
+    place. Unless the two readings otherwise agree letter for letter, ``markdown`` comes back as it was."""
+    italic = _PLAIN_FONT_NAME.sub(rb"\1Italic", data)
+    if italic == data:
+        return markdown
+    try:
+        second = mod.to_markdown_bytes(italic)
+    except mod.ConvertError:
+        return markdown
+    text = markdown.rstrip("\n") + "\n\n"
+    places = [i for i, char in enumerate(text) if char.isalnum()]
+    letters = "".join(text[i] for i in places)
+    out, copied, at = [], 0, 0
+    for block in second.split("\n\n"):
+        block_letters = _letters(block)
+        if letters.startswith(block_letters, at):
+            at += len(block_letters)
+            continue
+        cut = 0 if at == 0 else text.find("\n\n", places[at - 1]) + 2
+        if not _PAGE_NUMBER_START.match(block) or (at < len(places) and cut > places[at]):
+            return markdown
+        if not _PAGE_NUMBER_ONLY.fullmatch(block):
+            out += [text[copied:cut], re.sub(r"(?<![*\w])\*(\S(?:[^*]*\S)?)\*(?![*\w])", r"\1", block), "\n\n"]
+            copied = cut
+    return "".join([*out, text[copied:]]) if at == len(letters) else markdown
+
+
 def _extract_anydoc(path: str) -> str:
     mod = _anydoc()
     if mod is None:
@@ -236,7 +290,7 @@ def _extract_anydoc(path: str) -> str:
             return _ocr_scanned_pdf(mod, path, exc)
         # Any ConvertError subclass (Unsupported/Malformed/Encrypted/...) = "no meaningful text".
         raise ExtractionError(f"{type(exc).__name__}: {exc}") from exc
-    return _finalize_anydoc_text(text, path, lambda: _pdf_coverage_note(path))
+    return _finalize_anydoc_text(mod, text, path, Path(path).read_bytes, lambda: _pdf_page_texts(path))
 
 
 def _extract_anydoc_bytes(data: bytes, path: str) -> str:
@@ -252,7 +306,7 @@ def _extract_anydoc_bytes(data: bytes, path: str) -> str:
             with _temp_copy(data, ".pdf") as temp_path:
                 return _ocr_scanned_pdf(mod, temp_path, exc, display_path=path)
         raise ExtractionError(f"{type(exc).__name__}: {exc}") from exc
-    return _finalize_anydoc_text(text, path, lambda: _pdf_coverage_note_from_bytes(data, path))
+    return _finalize_anydoc_text(mod, text, path, lambda: data, lambda: _pdf_page_texts_from_bytes(data))
 
 
 # ── Scanned-PDF coverage: text-layer extractors return nothing for scanned pages, so a mostly
@@ -281,6 +335,13 @@ def _pdf_page_texts(path: str) -> Optional[list[str]]:
     return pages or None
 
 
+def _pdf_page_texts_from_bytes(data: bytes) -> Optional[list[str]]:
+    """Page texts for backend PDF bytes via a host temp copy (pdftotext needs a path)."""
+    with contextlib.suppress(OSError), _temp_copy(data, ".pdf") as temp_path:
+        return _pdf_page_texts(temp_path)
+    return None
+
+
 def _gap_map(counts: list[int], texts: list[str], empty: list[int]) -> str:
     """Per-gap breakdown labeled with the text before each gap, so the agent picks which to OCR."""
     # Sorted 1-based page numbers -> (start, end) runs; consecutive pages share ``page - index``.
@@ -303,10 +364,10 @@ def _gap_map(counts: list[int], texts: list[str], empty: list[int]) -> str:
     return "\n".join(lines)
 
 
-def _pdf_coverage_note(path: str, display_path: Optional[str] = None) -> str:
-    """Warning header when many pages yielded no text, else ''. ``display_path`` (default ``path``,
-    which may be a host temp file) is what the recovery command shows."""
-    texts = _pdf_page_texts(path)
+def _pdf_coverage_note(path: str, texts: Optional[list[str]] = None) -> str:
+    """Warning header when many pages yielded no text, else ''. ``path`` is what the recovery command shows; pass
+    ``texts`` when it is not the file to read."""
+    texts = _pdf_page_texts(path) if texts is None else texts
     if not texts or len(texts) < 2:
         return ""
     counts = [len(page.strip()) for page in texts]
@@ -316,7 +377,6 @@ def _pdf_coverage_note(path: str, display_path: Optional[str] = None) -> str:
     enough = n_empty / total >= PDF_COVERAGE_MIN_RATIO or n_empty >= PDF_COVERAGE_ABSOLUTE_EMPTY
     if n_empty < PDF_COVERAGE_MIN_EMPTY or not enough:
         return ""
-    shown = display_path or path
     return (
         "[EXTRACTION COVERAGE WARNING: "
         f"{len(empty)} of {total} pages in this PDF yielded no text. "
@@ -327,17 +387,10 @@ def _pdf_coverage_note(path: str, display_path: Optional[str] = None) -> str:
         f"{_gap_map(counts, texts, empty)}\n"
         "Decide which gaps you actually need — do NOT OCR or render "
         "everything. For the gaps that matter, render just that range with "
-        f"`pdftoppm -jpeg -r 150 -f <first> -l <last> {shlex.quote(shown)} $TMPDIR/page` "
+        f"`pdftoppm -jpeg -r 150 -f <first> -l <last> {shlex.quote(path)} $TMPDIR/page` "
         "and inspect each image with the vision_analyze tool, or use the "
         "ocr-and-documents skill (marker-pdf) for bulk OCR of large "
         "ranges.]\n")
-
-
-def _pdf_coverage_note_from_bytes(data: bytes, display_path: str) -> str:
-    """Coverage note for backend PDF bytes via a host temp copy (pdftotext needs a path)."""
-    with contextlib.suppress(OSError), _temp_copy(data, ".pdf") as temp_path:
-        return _pdf_coverage_note(temp_path, display_path=display_path)
-    return ""
 
 
 def _joined(lines: list[str], empty_error: str) -> str:

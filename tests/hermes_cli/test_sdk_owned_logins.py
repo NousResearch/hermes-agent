@@ -17,14 +17,16 @@ import pytest
 import hermes_yaml as yaml
 import providers
 from agent import credential_pool_plugin
+from agent.auxiliary_unavailable import pool_cooldown_message
 from agent.credential_pool import PooledCredential, load_pool
 from agent.runtime_scope import bind_state, scope_for_profile
 from hermes_cli import plugins
 from hermes_cli.auth import _auth_store_lock, _merge_disk_cooldown_state
-from hermes_cli.auth_commands import auth_refresh_command
+from hermes_cli.auth_commands import auth_list_command, auth_refresh_command, auth_remove_command
 from hermes_cli.auth_constants import AuthError
 from hermes_cli.auth_plugin_providers import plugin_auth_handler
 from hermes_cli.plugin_host_wire import PluginHostError
+from hermes_cli.runtime_provider import resolve_runtime_provider, stored_pool
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 
@@ -692,6 +694,247 @@ def test_a_handle_held_through_a_takeover_is_refused_until_the_name_is_its_own_a
         providers.refresh_bound_home()
         with pytest.raises(PermissionError, match="did not publish"):
             held.build_extra_body(provider="acme-plan")
+
+
+def _refresh_plugins(home: Path) -> None:
+    with bind_state(scope_for_profile(home), secrets={}, terminal=False):
+        providers.refresh_bound_home()
+
+
+def _rename(homes: Homes, folder: str, name: str) -> None:
+    package = homes.root / "plugins" / folder
+    package.rename(package.with_name(name))
+    _refresh_plugins(homes.root)
+
+
+def _runtime_login(homes: Homes, provider: str) -> str:
+    """The login a new chat would send, through the resolver every chat uses."""
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        return str(resolve_runtime_provider(requested=provider)["api_key"])
+
+
+_CLI = {"via": "acme-cli", "opener": "external_logins"}
+
+
+@_both_modes(("acme-cli",))
+def test_signing_in_after_a_folder_rename_uses_the_new_cli_login_until_the_folder_is_back(
+    homes: Homes, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("hermes_cli.auth._external_process_spec", lambda config: ("x", [], "process://x", "x", ""))
+    homes.call("add", "dir:/first", kwargs={"label": "first"}, **_CLI)
+    [first] = homes.rows(homes.root, "acme-cli")
+    _rename(homes, "acme-cli", "renamed")
+    assert homes.call("current", **_CLI) is None
+    with pytest.raises(AuthError, match="Sign one in again"):  # never the CLI's own default login
+        _runtime_login(homes, "acme-cli")
+    new = homes.call("add", "dir:/second", kwargs={"label": "second"}, **_CLI)
+    login, reference = homes.call("current", **_CLI)
+    assert (new["state"], login["label"], reference) == ("active", "second", "dir:/second")
+    assert _runtime_login(homes, "acme-cli") == "dir:/second"
+    assert first in homes.rows(homes.root, "acme-cli")
+    _rename(homes, "renamed", "acme-cli")
+    assert homes.call("current", **_CLI)[1] == _runtime_login(homes, "acme-cli") == "dir:/first"
+
+
+@_both_modes(("acme",))
+def test_signing_in_after_a_folder_rename_uses_the_new_oauth_login(homes: Homes) -> None:
+    homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1", "subject": "acct"})
+    _rename(homes, "acme", "renamed")
+    assert homes.call("add", "at-2", kwargs={"label": "b", "subject": "acct"})["state"] == "active"
+    assert _runtime_login(homes, "acme-plan") == "at-2"
+    _rename(homes, "renamed", "acme")
+    assert _runtime_login(homes, "acme-plan") == "at-1"
+
+
+@pytest.mark.parametrize(("homes", "auth_type"), [
+    ((mode, ("acme",), ()), auth_type) for mode in ("in_process", "host")
+    for auth_type in ("oauth_external", "external_process", "api_key")], indirect=["homes"])
+def test_a_package_that_takes_over_the_name_never_runs_on_the_earlier_login(
+    homes: Homes, monkeypatch: pytest.MonkeyPatch, auth_type: str,
+) -> None:
+    monkeypatch.setattr("hermes_cli.auth._external_process_spec", lambda config: ("x", [], "process://x", "x", ""))
+    homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1", "subject": "acct"})
+    before = homes.rows(homes.root)
+    shutil.rmtree(homes.root / "plugins" / "acme")
+    homes.add_package("zzz", _package("acme-plan", auth_type))
+    _refresh_plugins(homes.root)
+    remedy = "Sign one in again" if auth_type == "external_process" else "hermes auth add acme-plan"
+    with pytest.raises(AuthError, match=remedy):
+        _runtime_login(homes, "acme-plan")
+    assert homes.rows(homes.root) == before
+
+
+def _after_a_rename(homes: Homes) -> tuple[dict[str, Any], dict[str, Any]]:
+    """One login saved before the package's folder was renamed, and one saved after."""
+    old = homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1"})
+    _rename(homes, "acme", "renamed")
+    return old, homes.call("add", "at-2", kwargs={"label": "b"})
+
+
+@_both_modes(("acme",))
+def test_rotation_and_leases_never_reach_another_packages_login(homes: Homes, capsys: pytest.CaptureFixture[str]) -> None:
+    old, new = _after_a_rename(homes)
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        pool = load_pool("acme-plan")
+        assert [pool.acquire_lease(), pool.acquire_lease(old["id"])] == [new["id"], None]
+        assert load_pool("acme-plan").peek().id == new["id"]
+        assert pool.mark_exhausted_and_rotate(status_code=429, credential_id=new["id"]) is None
+        pool = load_pool("acme-plan")
+        assert (pool.select(), pool.peek(), pool.has_available()) == (None, None, False)
+        assert "its only credential is cooling down" in str(pool_cooldown_message("acme-plan"))
+        with pytest.raises(AuthError, match="cooling down"):
+            resolve_runtime_provider(requested="acme-plan")
+        pool.reset_status(new["id"])
+        pool.mark_exhausted_and_rotate(status_code=403, credential_id=new["id"])
+        assert pool.next_available_at() < time.time() + 120  # a login with no other to rotate to rests briefly
+        assert pool.next_available_deadline() == (pool.next_available_at(), True)
+
+        auth_list_command(Namespace(provider="acme-plan"))
+        listed = capsys.readouterr().out
+        assert old["id"] in listed and new["id"] in listed
+        auth_remove_command(Namespace(provider="acme-plan", target=old["id"]))
+    assert [row["id"] for row in homes.rows(homes.root)] == [new["id"]]
+
+
+@_both_modes(("acme",))
+def test_a_wait_or_a_stored_login_check_never_counts_another_packages_login(homes: Homes) -> None:
+    expires = time.time() + 86400
+    homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1", "expires_at": expires})
+
+    def stored() -> list[str]:
+        return [entry.access_token for entry in stored_pool("acme-plan").entries()]
+
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        assert stored() == ["at-1"]
+        _rename(homes, "acme", "renamed")
+        assert stored() == []
+        new = homes.call("add", "at-2", kwargs={"label": "b", "expires_at": expires})
+        assert stored() == ["at-2"]
+        pool = load_pool("acme-plan")
+        reset = time.time() + 7200
+        pool.mark_exhausted_and_rotate(status_code=429, credential_id=new["id"], error_context={"reset_at": reset})
+        assert pool.has_available_now() is False
+        assert pool.next_available_deadline() == (reset, False)
+        assert pool.next_available_at() == pool.next_available_at(recorded_only=True) == reset
+        assert stored() == []
+
+
+@_both_modes(("acme",))
+def test_a_chat_running_on_the_earlier_login_keeps_it_until_it_fails(homes: Homes, monkeypatch: pytest.MonkeyPatch) -> None:
+    old = homes.call("add", "at-1", kwargs={"label": "a", "refresh_token": "rt-1"})
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        chat = load_pool("acme-plan")
+        assert chat.select().id == old["id"]
+        _rename(homes, "acme", "renamed")
+        new = homes.call("add", "at-2", kwargs={"label": "b"})
+        monkeypatch.setattr(providers.get_provider_profile("acme-plan"), "refresh_credential",
+                            lambda entry: {"access_token": "at-1b", "refresh_token": "rt-1b"})
+        assert chat.current().id == old["id"]
+        assert chat.try_refresh_matching(credential_id=old["id"], api_key_hint="at-1").access_token == "at-1b"
+        chat = load_pool("acme-plan")
+        rotated = chat.mark_exhausted_and_rotate(status_code=429, credential_id=old["id"], api_key_hint="at-1b")
+        assert rotated.id == new["id"]
+
+
+def test_the_signed_in_check_never_gets_another_packages_login(homes: Homes, monkeypatch: pytest.MonkeyPatch) -> None:
+    login = homes.call("add", "dir:/x", kwargs={"label": "x"}, **_CLI)
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        load_pool("acme-cli").mark_exhausted_and_rotate(
+            status_code=401, credential_id=login["id"], error_context={"reason": "invalid_token"})
+        _rename(homes, "acme-cli", "renamed")
+        asked: list[str] = []
+        monkeypatch.setattr(credential_pool_plugin, "_LAST_RECHECK", {})
+        monkeypatch.setattr(providers.get_provider_profile("acme-cli"), "recheck_signed_out",
+                            lambda entry: asked.append(entry.id), raising=False)
+        with pytest.raises(AuthError, match="Sign one in again"):
+            credential_pool_plugin.external_process_login("acme-cli", mode="select")
+    assert asked == []
+
+
+@_both_modes(("acme",))
+def test_of_two_packages_with_one_name_only_the_live_ones_login_is_used(homes: Homes) -> None:
+    homes.call("add", "at-1", kwargs={"label": "a"})
+    rival = homes.add_package("zzz", _package("acme-plan"))
+    _refresh_plugins(homes.root)
+    with pytest.raises(AuthError, match="hermes auth add acme-plan"):
+        _runtime_login(homes, "acme-plan")  # zzz is live
+    shutil.rmtree(rival)
+    _refresh_plugins(homes.root)
+    assert _runtime_login(homes, "acme-plan") == "at-1"
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):  # an alias takes the name too
+        homes.add_package("yyy", _package("rival-plan").replace("return Plan(", 'return Plan(aliases=("acme-plan",), '))
+        providers.refresh_bound_home()
+        assert providers.get_provider_profile("acme-plan").name == "rival-plan"
+        assert load_pool("acme-plan").select() is None
+
+
+@pytest.mark.parametrize("kind", ["companion", "linked", "nested_folder", "bundled"])
+def test_every_kind_of_package_runs_on_the_logins_it_saves(homes: Homes, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    code = _package("kind-plan")
+    if kind == "companion":
+        homes.add_package("kit/route", code)
+        (homes.root / "plugins" / "kit" / "plugin.yaml").write_text("name: kit\nprovides_model_providers: [route]\n")
+        (homes.root / "plugins" / "kit" / "__init__.py").write_text("def register(ctx): pass\n")
+        config = yaml.safe_load((homes.root / "config.yaml").read_text())
+        config["plugins"]["enabled"].append("kit")
+        (homes.root / "config.yaml").write_text(yaml.safe_dump(config))
+    elif kind == "linked":
+        homes.add_package("../src/target", code)
+        (homes.root / "plugins" / "link").symlink_to(homes.root / "src" / "target", target_is_directory=True)
+    elif kind == "nested_folder":
+        homes.add_package("model-providers/deep", code)
+    else:
+        homes.add_package("../stock/shelf", code)
+        monkeypatch.setattr("hermes_cli.plugins.get_bundled_plugins_dir", lambda: homes.root / "stock")
+        monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", homes.root / "stock")
+    homes.call("add", "at-1", via="kind-plan", kwargs={"label": "a"})
+    folder = {"companion": "kit/route", "linked": "target", "nested_folder": "deep", "bundled": "shelf"}[kind]
+    assert [row["published_by"] for row in homes.rows(homes.root, "kind-plan")] == [folder]
+    assert _runtime_login(homes, "kind-plan") == "at-1"
+
+
+def test_a_publisher_without_a_folder_gets_no_packages_login(homes: Homes) -> None:
+    homes.call("add", "at-1", kwargs={"label": "a"})
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        profile = providers.get_provider_profile("acme-plan")
+        shutil.rmtree(homes.root / "plugins" / "acme")
+        providers.refresh_bound_home()
+        assert load_pool("acme-plan").choose() is not None  # nothing publishes the name: as before
+        providers.register_provider(profile)  # as a pip entry point does
+        assert load_pool("acme-plan").choose() is None
+
+
+@_both_modes(("acme",), ("acme",))
+def test_a_named_profile_runs_on_an_inherited_login_only_of_its_own_package(homes: Homes) -> None:
+    homes.call("add", "at-1", kwargs={"label": "a"})
+
+    def picked() -> str | None:
+        with bind_state(scope_for_profile(homes.work), secrets={}, terminal=False):
+            entry = load_pool("acme-plan").choose()
+        return entry and entry.access_token
+
+    assert picked() == "at-1"
+    (homes.work / "plugins" / "acme").rename(homes.work / "plugins" / "renamed")
+    _refresh_plugins(homes.work)
+    assert picked() is None
+    homes.save_row("acme-plan")
+    assert picked() == "at-old"  # names no package
+
+
+def test_a_pool_without_marks_never_looks_up_the_publisher(homes: Homes, monkeypatch: pytest.MonkeyPatch) -> None:
+    homes.save_row("acme-plan")
+    homes.save_row("acme-plan", id="old-2", access_token="at-old-2")
+    homes.add_package("zzz", _package("acme-plan"))
+    _refresh_plugins(homes.root)
+
+    def refuse(name: str) -> str:
+        raise AssertionError("looked up the publisher")
+
+    monkeypatch.setattr(providers, "publisher_folder", refuse, raising=False)
+    with bind_state(scope_for_profile(homes.root), secrets={}, terminal=False):
+        pool = load_pool("acme-plan")
+        assert [pool.select().id, pool.peek().id, pool.acquire_lease()] == ["old", "old", "old"]
+        assert pool.mark_exhausted_and_rotate(status_code=429, credential_id="old").id == "old-2"
 
 
 @_both_modes(("acme",))

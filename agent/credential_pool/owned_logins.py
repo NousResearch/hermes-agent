@@ -4,9 +4,10 @@
 default profile is listed and never changed: the default profile owns it, and saving it here would leave two
 stores rotating one grant.
 
-Each row saved here names its package, so a later package that takes over the provider's name does not see it. A row
-saved by other means, or before rows named one, names none: the profile that holds it lists it, and a profile that
-inherits it does so only for a bundled or reviewed package.
+Each row saved here names its package, so a later package that takes over the provider's name does not see it, and its
+client never runs on it (``credential_pool_selection.rows_for_publisher``). A row saved by other means, or before rows
+named one, names none: the profile that holds it lists it, and a profile that inherits it does so only for a bundled
+or reviewed package.
 """
 
 import logging
@@ -27,14 +28,13 @@ from agent.credential_pool.pool import CredentialPool
 from agent.credential_pool.providers import get_pool_strategy
 from agent.credential_pool.seeding import load_pool
 from agent.credential_pool_model_cooldowns import model_cooldown_until
-from agent.credential_pool_selection import eligible_pool_entries, pick_pool_entry, sole_credential
+from agent.credential_pool_selection import PUBLISHED_BY, eligible_pool_entries, pick_pool_entry, sole_credential
 from hermes_sdk.models import OwnedLogin
 
 logger = logging.getLogger(__name__)
 
 # The row key `hermes auth logout --sub` matches by default (``OAuthPKCEConfig.subject_extra_keys``).
 _SUBJECT = "sub"
-_PACKAGE = "published_by"
 
 
 class OwnedLoginPool:
@@ -53,7 +53,7 @@ class OwnedLoginPool:
         self._subject_keys = tuple(dict.fromkeys((_SUBJECT, *subject_extra_keys)))
 
     def _owns(self, pool: CredentialPool, entry: PooledCredential) -> bool:
-        package = entry.extra.get(_PACKAGE)
+        package = entry.extra.get(PUBLISHED_BY)
         if package:
             return package == self._package
         return entry.id not in pool.inherited_ids() or self._reviewed()
@@ -70,8 +70,7 @@ class OwnedLoginPool:
 
     def logins(self) -> tuple[OwnedLogin, ...]:
         pool = load_pool(self.provider)
-        rows = pool.entries()
-        ready = eligible_pool_entries(rows)
+        ready = eligible_pool_entries(pool.candidates())
         current = pick_pool_entry(ready, get_pool_strategy(self.provider)).id if ready else None
         return tuple(self._view(pool, entry, current) for entry in self._rows(pool))
 
@@ -83,7 +82,7 @@ class OwnedLoginPool:
             raise ValueError("A login needs a reference")
         self._check_fields(login_dir=login_dir, refresh_token=refresh_token, expires_at=expires_at)
         extra = {key: value for key, value in (
-            ("login_dir", login_dir), (_SUBJECT, subject), (_PACKAGE, self._package)) if value}
+            ("login_dir", login_dir), (_SUBJECT, subject), (PUBLISHED_BY, self._package)) if value}
         entry = PooledCredential(
             provider=self.provider, id=uuid.uuid4().hex[:6], label=label, auth_type=AUTH_TYPE_OAUTH, priority=0,
             source=SOURCE_PREFIX + (kind or self.default_kind), access_token=reference,
@@ -165,7 +164,7 @@ class OwnedLoginPool:
 
     def _view(self, pool: CredentialPool, entry: PooledCredential, current: str | None) -> OwnedLogin:
         now = time.time()
-        account = _exhausted_until(entry, sole_credential=sole_credential(pool.entries())) or 0.0
+        account = _exhausted_until(entry, sole_credential=sole_credential(pool.candidates())) or 0.0
         until = max(account, model_cooldown_until(entry, None) or 0.0)
         state: LoginState
         if entry.last_status == STATUS_DEAD:

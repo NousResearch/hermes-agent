@@ -61,7 +61,7 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
     applies (``fill_first``, the default, stays on one login until it is benched, which keeps one account's prompt
     cache; ``round_robin`` moves on each resolution) and the returned pool is on the picked row. ``peek`` reads the
     row without moving the pool (the auxiliary client, probes). None only for an empty pool (one login per profile,
-    the CLI's own). Rows that are all benched for a usage limit, or all signed out, are not "no pool": the
+    the CLI's own). Rows that are all benched for a usage limit, signed out, or another package's are not "no pool": the
     placeholder would start the CLI on its default login, which is another account or none, and the user would be
     told to sign in. Raises ``AuthError`` naming the soonest reset (code ``model_rate_limited``) or the re-sign-in
     instead; ``refuse=False`` returns None there.
@@ -148,7 +148,7 @@ def revive_signed_back_in(pool: CredentialPool, provider: str) -> bool:
         return False
     revived = False
     home = hermes_home_key()
-    for entry in pool.entries():
+    for entry in pool.candidates():
         if entry.last_status != STATUS_DEAD or _signed_out_on_request(entry):
             continue
         key = (home, provider, entry.id)

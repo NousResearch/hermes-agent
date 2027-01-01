@@ -1052,7 +1052,7 @@ def _interactive_add() -> None:
 def _interactive_remove() -> None:
     provider = _pick_provider("Provider to remove credential from", prefer_stored_pool=True)
     pool = load_pool(provider)
-    if not pool.has_credentials():
+    if not pool.entries():
         print(f"No credentials for {provider}.")
         return
     for i, e in enumerate(pool.entries(), 1):

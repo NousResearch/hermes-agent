@@ -412,7 +412,7 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
             entry = pool.peek()
             candidates = [entry] if entry is not None else []
             try:
-                for extra in pool.entries():
+                for extra in pool.candidates():
                     if extra is not None and getattr(extra, "last_status", None) != STATUS_DEAD and all(extra is not c for c in candidates):
                         candidates.append(extra)
             except Exception:

@@ -49,11 +49,6 @@ class ModelPackage:
             return False
         return True
 
-    def _folder(self) -> str:
-        """The installed folder, recorded on each login saved. The manifest's ``name`` may be another package's."""
-        name = self.directory.name
-        return f"{self.directory.parent.name}/{name}" if self.manifest.companion_of else name
-
     def _publishes(self, provider: str) -> bool:
         """Whether *provider* is this package's in the bound profile, and nobody else's."""
         import providers
@@ -71,6 +66,7 @@ class ModelPackage:
         from hermes_cli.auth import _PROVIDER_ALIASES, BUILTIN_PROVIDER_IDS
         from hermes_cli.auth_commands import _PROVIDER_ALIASES as _COMMAND_ALIASES
         from hermes_cli.auth_plugin_providers import _REGISTRY_PLUGIN_SKIP, registry_lookup
+        from providers import publisher_folder
 
         # The pool folds case, and Hermes signs in to its own providers itself, whoever overrides their profile.
         reserved = BUILTIN_PROVIDER_IDS | _REGISTRY_PLUGIN_SKIP | _PROVIDER_ALIASES.keys() | _COMMAND_ALIASES.keys()
@@ -80,14 +76,15 @@ class ModelPackage:
             raise PermissionError(
                 f"This package did not publish a provider {provider!r} with logins of its own, or the name is also "
                 "used by another package, by Hermes or by an endpoint in config.yaml")
+        package = publisher_folder(provider) or ""  # this one: nobody else publishes the name
         row = registry_lookup(provider)
         auth_type = row.auth_type if row is not None else ""
         options = dict(arguments)
         subject_keys = tuple(cast("Iterable[str]", options.pop("subject_extra_keys", ())))
         if auth_type == "external_process":
-            pool: OwnedLoginPool = ExternalLoginPool(provider, self._folder(), self._reviewed, subject_keys)
+            pool: OwnedLoginPool = ExternalLoginPool(provider, package, self._reviewed, subject_keys)
         elif auth_type.startswith("oauth"):
-            pool = OwnedLoginPool(provider, self._folder(), self._reviewed, subject_keys)
+            pool = OwnedLoginPool(provider, package, self._reviewed, subject_keys)
         else:
             raise ValueError(f"{provider!r} has no account logins: its auth_type is {auth_type!r}")
         run = pool.operations().get(operation)

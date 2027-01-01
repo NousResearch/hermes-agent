@@ -69,6 +69,19 @@ def sole_credential(entries: list[PooledCredential]) -> bool:
     return sum(1 for e in entries if e.last_status != STATUS_DEAD) <= 1
 
 
+PUBLISHED_BY = "published_by"  # row key: the folder of the plugin package that saved the login
+
+
+def rows_for_publisher(provider: str, entries: list[PooledCredential]) -> list[PooledCredential]:
+    """*entries* a new pick may use: all but the logins saved by another package than the one that publishes
+    *provider* now, whose client must not get them. Those stay stored, and count again once it is back."""
+    if not any(e.extra.get(PUBLISHED_BY) for e in entries):  # runs on every model call
+        return entries
+    from providers import publisher_folder
+    folder = publisher_folder(provider)
+    return entries if folder is None else [e for e in entries if e.extra.get(PUBLISHED_BY) in (None, "", folder)]
+
+
 def active_exhaustion(entry: PooledCredential, *, now: float, sole: bool) -> bool:
     """Use the runtime's absolute reset or status-specific TTL without clearing it."""
     from agent.credential_pool import _exhausted_until
@@ -132,6 +145,14 @@ class CredentialPoolSelectionMixin:
     def _usable_rows(self) -> list[PooledCredential]:
         rows = self._entries  # ty: ignore[unresolved-attribute]
         return [e for e in rows if e.id not in self._lent_ids] if self._lending_ended() else rows
+
+    def _candidates(self) -> list[PooledCredential]:
+        """The rows a new pick may use (``rows_for_publisher``); lookups by id and administration see them all."""
+        return rows_for_publisher(self.provider, self._usable_rows())  # ty: ignore[unresolved-attribute]
+
+    def candidates(self) -> list[PooledCredential]:
+        with self._lock:  # ty: ignore[unresolved-attribute]
+            return list(self._candidates())
 
     def _savable_rows(self) -> list[PooledCredential]:
         """The rows a save writes. Once this profile stopped inheriting, none of the default profile's, nor an own
@@ -478,7 +499,8 @@ class CredentialPoolSelectionMixin:
         A write can take the store's newer order and a peer's newer row (a rotated pair, with the status it was given
         there), so rows that passed the availability checks before it are checked again: no refresh, no clearing.
         """
-        return eligible_pool_entries(self._entries, model=model, ids=ids)
+        rows = rows_for_publisher(self.provider, self._entries)  # ty: ignore[missing-attribute]
+        return eligible_pool_entries(rows, model=model, ids=ids)
 
     def _persist_loaded(self, removed_ids: list[str], *, reordered: bool) -> None:
         """``load_pool``'s write of what loading changed (a new seed, a pruned seeded row, normalized priorities).
@@ -609,7 +631,7 @@ class CredentialPoolSelectionMixin:
             "credential exhausted", self.provider,
         )
         self._current_id = None
-        if len(self._entries) == 1:
+        if len(rows_for_publisher(self.provider, self._entries)) == 1:  # ty: ignore[missing-attribute]
             # A single-entry pool cannot rotate: returning its only entry would report a recovery without changing
             # the credential. Key on pool size, not availability (#127722): with siblings cooling, the one available
             # entry still differs from the unmatched failed identity, and repeats stay bounded by the cap above.
@@ -664,7 +686,7 @@ class CredentialPoolSelectionMixin:
         from agent.credential_pool import credential_pool_entry_serves_endpoint
         with self._lock:  # the current entry, else the first available; with ``model``: the current one if available
             current = self._current_unlocked()
-            if current is not None and model is None and (
+            if current is not None and model is None and current in self._candidates() and (
                 endpoint_url is None or credential_pool_entry_serves_endpoint(current, endpoint_url)
             ):
                 return current

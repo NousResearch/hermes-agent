@@ -276,9 +276,9 @@ def _credential_pool_is_usable(provider: str, *, raw_pool_present: bool = False,
     try:
         from agent.credential_pool import STATUS_DEAD, load_pool
         pool = load_pool(provider)
-        if pool.has_credentials():
-            entries = pool.entries()
-            return not _oauth_expiry(entries) and (
+        if pool.entries():
+            entries = pool.candidates()
+            return bool(entries) and not _oauth_expiry(entries) and (
                 (for_picker and any(getattr(e, "last_status", None) != STATUS_DEAD for e in entries))
                 or pool.has_available()
             )

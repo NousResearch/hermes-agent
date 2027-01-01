@@ -20,7 +20,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_bundled_skills_dir, get_hermes_home
 from agent import skill_utils
 from agent.skill_utils import (
     external_skill_roots, is_excluded_skill_path, is_external_skill_path, iter_installed_skill_mds)
@@ -163,6 +163,22 @@ def _read_bundled_names() -> set[str]:
     return {n for n in (line.split(":", 1)[0].strip() for line in lines) if n} | read_suppressed_names()
 
 
+def _content_proven_bundled_names(local_dirs: Optional[dict[str, Path]] = None) -> frozenset[str]:
+    """Shipped names whose EFFECTIVE local copy is a byte-identical package, yet has no
+    manifest entry: restored-from-backup copies that must not read as agent-authored
+    (#129599). One walk of each tree per call; the matcher is sync's ``pristine_bundled_copy``,
+    so a report and a sync agree. Empty when either tree is absent."""
+    base = _skills_dir()
+    bundled_root = get_bundled_skills_dir(Path(__file__).parent.parent / "skills")
+    if not (base.exists() and bundled_root.exists()):
+        return frozenset()
+    # health: allow PLC0415 -- lazy: skills_sync imports this module at import time (cycle)
+    from tools.skills_sync import _discover_bundled_skills, pristine_bundled_copy
+    dirs = _local_skill_dirs() if local_dirs is None else local_dirs
+    return frozenset(name for name, src in _discover_bundled_skills(bundled_root)
+                     if pristine_bundled_copy(name, src, bundled_root, dirs))
+
+
 def _read_hub_installed_names() -> set[str]:
     """Hub-installed names (``.hub/lock.json``) plus the frontmatter name of each in-tree ``install_path``."""
     skills_dir = _skills_dir()
@@ -232,11 +248,17 @@ def _iter_skill_mds(base: Path, *, local_only: bool) -> Iterator[tuple[str, Path
             yield read_skill_name(skill_md, fallback=skill_md.parent.name), skill_md
 
 
-def _scan_local_skills(keep: Callable[[str, Path, set[str], dict[str, Any]], bool]) -> list[str]:
-    """Sorted local skill names passing *keep(name, skill_md, bundled, usage)*; hub/protected names never reach it."""
+def _scan_local_skills(
+    keep: Callable[[str, Path, set[str], dict[str, Any]], bool],
+    *, bundled: Optional[set[str]] = None,
+) -> list[str]:
+    """Sorted local skill names passing *keep(name, skill_md, bundled, usage)*; hub/protected names never reach
+    it. *bundled* is the recorded + content-proven set — reports pass the index's to skip a re-discovery."""
     if not (base := _skills_dir()).exists():
         return []
-    hub, bundled, usage = _read_hub_installed_names(), _read_bundled_names(), load_usage()
+    if bundled is None:
+        bundled = _read_bundled_names() | _content_proven_bundled_names()
+    hub, usage = _read_hub_installed_names(), load_usage()
     return sorted({name for name, skill_md in _iter_skill_mds(base, local_only=True)
                    if name not in hub and not is_protected_builtin(name) and keep(name, skill_md, bundled, usage)})
 
@@ -280,7 +302,12 @@ def is_hub_installed(skill_name: str) -> bool:
 
 
 def is_bundled(skill_name: str) -> bool:
-    return skill_name in _read_bundled_names()
+    """Recorded names answer from the manifest/suppression list alone (no tree walk); only
+    unrecorded names fall back to content — sync's pristine-copy matcher — so a backup-restored
+    built-in still reads as bundled (#129599)."""
+    if skill_name in _read_bundled_names():
+        return True
+    return skill_name in _content_proven_bundled_names()
 
 
 def _external_read_only_message(skill_name: str) -> str:
@@ -298,7 +325,7 @@ def is_curation_eligible(skill_name: str, skill_path: Optional[Path] = None, *,
             or (skill_name in index.hub if index is not None else is_hub_installed(skill_name))):
         return False
     if index is not None:
-        if skill_name in index.bundled:
+        if skill_name in index.bundled or skill_name in index.content_proven:
             return _prune_builtins_enabled()
         return skill_name in index.local or skill_name not in index.external
     if is_bundled(skill_name):
@@ -329,7 +356,8 @@ def list_unmanaged_skill_names() -> list[str]:
     # The scan already left out externally owned files, so eligibility needs the name alone.
     return _scan_local_skills(
         lambda name, _md, bundled, usage: name not in bundled and not _is_curator_managed_record(usage.get(name))
-        and is_curation_eligible(name, index=index))
+        and is_curation_eligible(name, index=index),
+        bundled=set(index.bundled | index.content_proven))
 
 
 def unmanaged_report() -> list[dict[str, Any]]:
@@ -342,8 +370,9 @@ def unmanaged_report() -> list[dict[str, Any]]:
 
 def _adoption_refusals(names: list[str]) -> dict[str, str]:
     """Why each of *names* may not be adopted (absent = adoptable), from one read of the stores."""
-    hub, bundled, local = _read_hub_installed_names(), _read_bundled_names(), _local_skill_dirs()
-    roots, external = external_skill_roots(), None
+    local = _local_skill_dirs()
+    bundled = _read_bundled_names() | _content_proven_bundled_names(local)
+    hub, roots, external = _read_hub_installed_names(), external_skill_roots(), None
     refusals: dict[str, str] = {}
     for name in names:
         if not name:
@@ -672,6 +701,7 @@ def forget(skill_name: str) -> None:
 def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwargs: Any) -> tuple[bool, str]:
     """Move *src* to *dest* for *action* ("archive" | "restore") inside a best-effort audit-ledger entry, then apply
     suppression + state side effects; rename falls back to shutil.move across devices."""
+    bundled = is_bundled(skill_name)  # pre-move capture: ownership must not flip after the pristine copy moves
     try:
         from tools import skill_ledger as _ledger
         _ledger_before = _ledger.capture_before(src, **capture_kwargs)
@@ -698,7 +728,7 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
         # idle skill archived today would already look older than any TTL.
         with suppress(OSError):
             os.utime(dest)
-    if not archiving or is_bundled(skill_name):  # pruning a built-in only sticks if the re-seeder skips it
+    if not archiving or bundled:  # pruning a built-in only sticks if the re-seeder skips it
         _toggle_suppressed_name(skill_name, add=archiving)
     set_state(skill_name, STATE_ARCHIVED if archiving else STATE_ACTIVE)
     with suppress(Exception):
@@ -804,6 +834,7 @@ class _ProvenanceIndex:
     hub: frozenset
     bundled: frozenset
     local: frozenset
+    content_proven: frozenset = frozenset()
 
     @cached_property
     def external(self) -> frozenset:
@@ -825,9 +856,11 @@ def _local_skill_dirs() -> dict[str, Path]:
 
 def _provenance_index() -> _ProvenanceIndex:
     """Every lookup ``provenance()`` needs, resolved in one pass."""
+    local_dirs = _local_skill_dirs()
     return _ProvenanceIndex(hub=frozenset(_read_hub_installed_names()),
                             bundled=frozenset(_read_bundled_names()),
-                            local=frozenset(_local_skill_dirs()))
+                            local=frozenset(local_dirs),
+                            content_proven=_content_proven_bundled_names(local_dirs))
 
 
 def curated_report() -> list[dict[str, Any]]:
@@ -877,8 +910,9 @@ def provenance(skill_name: str, *, index: Optional[_ProvenanceIndex] = None) -> 
     Pass ``index`` (``_provenance_index()``) when labelling a whole report: without it each call
     re-reads the hub lock, the bundled manifest and both trees."""
     if index is not None:
+        bundled = skill_name in index.bundled or skill_name in index.content_proven
         return ("hub" if skill_name in index.hub
-                else "bundled" if skill_name in index.bundled
+                else "bundled" if bundled
                 else "external" if (skill_name not in index.local and skill_name in index.external)
                 else "agent")
     return ("hub" if is_hub_installed(skill_name)

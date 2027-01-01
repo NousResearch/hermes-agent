@@ -17,7 +17,7 @@ import sys
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Set, Tuple
+from typing import Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
 # Force UTF-8 stdout/stderr: GBK-style Windows locales can't encode the glyphs
 # printed here (✓ ↑ →), and install.ps1 parses this script's stdout as UTF-8.
@@ -231,6 +231,54 @@ def _matches_origin_hash(directory: Path, origin_hash: str, user_hash: Optional[
     current = dir_hash(directory, excluded=excluded) if user_hash is None or excluded is not None else user_hash
     return current == origin_hash or dir_hash(
         directory, include_runtime_cache=True, excluded=excluded) == origin_hash
+
+
+def effective_bundled_copy(
+    skill_name: str, skill_src: Path, bundled_dir: Path, local_dirs: Mapping[str, Path]
+) -> Optional[Path]:
+    """The one local copy that counts for *skill_name*: sync's canonical destination for
+    *skill_src* when it is a directory, else the copy the loader opens (*local_dirs*: first
+    match on the loader's own path order). Hub-owned install paths are never candidates (the
+    hub owns them, as rename recovery holds); externally mounted copies never enter
+    *local_dirs*. A pristine sibling can therefore not confer built-in ownership on a
+    customized copy."""
+    dest = _compute_relative_dest(skill_src, bundled_dir)
+    copy = dest if dest.is_dir() else local_dirs.get(skill_name)
+    if copy is None:
+        return None
+    try:
+        rel = _rel_skills_posix(copy)
+    except ValueError:
+        return None
+    return None if rel in _read_hub_install_paths() else copy
+
+
+def pristine_bundled_copy(
+    skill_name: str, skill_src: Path, bundled_dir: Path, local_dirs: Mapping[str, Path]
+) -> bool:
+    """The effective local copy is a byte-identical complete package of the shipped source
+    (runtime caches excluded) — the one ownership proof shared by sync's manifest backfill and
+    the reader's ``is_bundled`` fallback, so both answer the same way for the same tree."""
+    copy = effective_bundled_copy(skill_name, skill_src, bundled_dir, local_dirs)
+    return copy is not None and dir_hash(copy) == dir_hash(skill_src)
+
+
+def _backfill_existing_bundled_provenance(
+    manifest: dict[str, str], bundled_skills: list[tuple[str, Path]], bundled_dir: Path
+) -> None:
+    """Recover manifest entries for pristine bundled copies restored at another path (a backup
+    can restore the tree before a sync wrote the manifest). Name + complete-package hash on the
+    EFFECTIVE copy only; a user-edited copy never regains built-in provenance."""
+    if not _skills_dir().exists():
+        return
+    # health: allow PLC0415 -- lazy: skill_usage imports this module at import time (cycle)
+    from tools.skill_usage import _local_skill_dirs
+    local_dirs = _local_skill_dirs()
+    for skill_name, skill_src in bundled_skills:
+        if skill_name in manifest:
+            continue
+        if pristine_bundled_copy(skill_name, skill_src, bundled_dir, local_dirs):
+            manifest[skill_name] = dir_hash(skill_src)
 
 
 _REFERENCE_INVENTORY = ".bundled_references.json"  # shipped reference paths per origin hash
@@ -519,6 +567,7 @@ def sync_skills(quiet: bool = False) -> dict:
         quiet=quiet,
         reference_inventory=read_reference_inventory(_manifest_file()),
     )
+    _backfill_existing_bundled_provenance(st.manifest, bundled_skills, bundled_dir)
 
     for skill_name, skill_src in bundled_skills:
         # Curator-pruned built-ins must not resurrect on every update; essentials are exempt.

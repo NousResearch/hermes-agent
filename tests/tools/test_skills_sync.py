@@ -411,6 +411,8 @@ class TestSyncSkills:
         stack.enter_context(patch("tools.skills_sync._get_optional_dir", return_value=bundled.parent / "optional-skills"))
         stack.enter_context(patch("tools.skills_sync.SKILLS_DIR", skills_dir))
         stack.enter_context(patch("tools.skills_sync.MANIFEST_FILE", manifest_file))
+        # The backfill keys on the copy the LOADER opens: aim skill_usage at the same tree.
+        stack.enter_context(patch("tools.skill_usage._skills_dir", return_value=skills_dir))
         return stack
 
     def test_suppressed_builtin_not_reseeded(self, tmp_path):
@@ -453,6 +455,97 @@ class TestSyncSkills:
         # v2 manifest: non-empty MD5 hashes for both skills.
         assert len(manifest["new-skill"]) == 32
         assert len(manifest["old-skill"]) == 32
+
+    def test_restored_copy_at_old_path_is_backfilled(self, tmp_path):
+        bundled = tmp_path / "bundled_skills"
+        restored = tmp_path / "user_skills"
+        manifest_file = restored / ".bundled_manifest"
+        source = bundled / "productivity" / "box"
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_text("---\nname: box\n---\n# shipped\n")
+        old_copy = restored / "legacy" / "box"
+        old_copy.mkdir(parents=True)
+        (old_copy / "SKILL.md").write_text((source / "SKILL.md").read_text())
+
+        with self._patches(bundled, restored, manifest_file):
+            sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert manifest["box"] == dir_hash(source)
+        assert (restored / "productivity" / "box").exists()
+        assert not old_copy.exists()
+
+    @pytest.mark.parametrize("customization", ["skill", "support"])
+    def test_same_named_custom_copy_is_not_backfilled_or_overwritten(self, tmp_path, customization):
+        bundled = tmp_path / "bundled_skills"
+        restored = tmp_path / "user_skills"
+        source = bundled / "github"
+        local = restored / "github"
+        for directory in (source, local):
+            directory.mkdir(parents=True)
+            (directory / "SKILL.md").write_text("---\nname: github\n---\n# shipped\n")
+            (directory / "reference.txt").write_text("shipped reference")
+        changed = local / ("SKILL.md" if customization == "skill" else "reference.txt")
+        changed.write_text("---\nname: github\n---\n# independent\n" if customization == "skill" else "user reference")
+        original = {p.name: p.read_bytes() for p in local.iterdir()}
+        manifest_file = restored / ".bundled_manifest"
+        with self._patches(bundled, restored, manifest_file):
+            result = sync_skills(quiet=True)
+            assert "github" not in _read_manifest()
+        assert result["copied"] == []
+        assert result["updated"] == []
+        assert {p.name: p.read_bytes() for p in local.iterdir()} == original
+
+    def test_customized_canonical_copy_is_not_claimed_by_a_pristine_legacy_copy(self, tmp_path):
+        """The backfill checks the EFFECTIVE copy only: a pristine sibling at another path
+        cannot claim the name of a customized canonical copy, and nothing is overwritten."""
+        bundled = tmp_path / "bundled_skills"
+        source = bundled / "box"
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_text("---\nname: box\n---\n# shipped\n")
+        (source / "reference.txt").write_text("shipped reference")
+        skills_dir = tmp_path / "user_skills"
+        canonical = skills_dir / "box"
+        canonical.mkdir(parents=True)
+        (canonical / "SKILL.md").write_text("---\nname: box\n---\n# my own take\n")
+        legacy = skills_dir / "legacy" / "box"
+        legacy.mkdir(parents=True)
+        (legacy / "SKILL.md").write_text((source / "SKILL.md").read_text())
+        (legacy / "reference.txt").write_text("shipped reference")
+        before = {p.name: p.read_bytes() for p in canonical.iterdir()}
+
+        with self._patches(bundled, skills_dir, skills_dir / ".bundled_manifest"):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert "box" not in manifest
+        assert result["copied"] == []
+        assert result["updated"] == []
+        assert {p.name: p.read_bytes() for p in canonical.iterdir()} == before
+        assert legacy.is_dir()
+
+    def test_hub_owned_pristine_copy_is_not_backfilled(self, tmp_path):
+        """A pristine copy on a hub-owned install path stays unclaimed — the hub owns it,
+        exactly as rename recovery holds."""
+        from tools.skills_sync import _backfill_existing_bundled_provenance
+
+        bundled = tmp_path / "bundled_skills"
+        source = bundled / "box"
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_text("---\nname: box\n---\n# shipped\n")
+        skills_dir = tmp_path / "user_skills"
+        legacy = skills_dir / "legacy" / "box"
+        legacy.mkdir(parents=True)
+        (legacy / "SKILL.md").write_text((source / "SKILL.md").read_text())
+
+        with self._patches(bundled, skills_dir, skills_dir / ".bundled_manifest"), \
+                patch("tools.skills_sync._read_hub_install_paths", return_value={"legacy/box"}):
+            manifest = {}
+            _backfill_existing_bundled_provenance(
+                manifest, _discover_bundled_skills(bundled), bundled)
+
+        assert manifest == {}
+        assert (legacy / "SKILL.md").read_text() == "---\nname: box\n---\n# shipped\n"
 
     def test_user_deleted_skill_not_re_added_and_stale_entries_cleaned(self, tmp_path):
         """In manifest but not on disk = user deleted it; don't re-add. And a

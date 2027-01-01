@@ -24,16 +24,15 @@ from __future__ import annotations
 from typing import Any, Protocol, runtime_checkable
 
 from agent.compaction.config import CompactionConfig
-from agent.compaction.host_views import assemble_compaction_config
+from agent.compaction.host_views import ToolsBound, agent_engine, assemble_compaction_config
 from agent.compaction.turn_state import CompactionTurnState
 from agent.compaction.turn_state_access import turn_state_of
 
 __all__ = [
     "AttemptInPlaceSlot", "AttemptRecordedSlot", "CompactionHostDefaults", "CompactionInPlaceSlot",
-    "CompressionReportSlot", "CompressionTimeoutMirror", "CompressorHost", "EngineSessionDbSlot",
-    "PendingEngineNoticeSlot", "ToolSchemaHost", "attempt_in_place", "attempt_recorded", "compacted_in_place",
-    "compression_report", "compression_timeout_mirror", "context_engine_of", "engine_session_db",
-    "pending_engine_notice", "tool_schemas",
+    "CompressionReportSlot", "CompressionTimeoutMirror", "EngineSessionDbSlot", "PendingEngineNoticeSlot",
+    "attempt_in_place", "attempt_recorded", "compacted_in_place", "compression_report",
+    "compression_timeout_mirror", "context_engine_of", "engine_session_db", "pending_engine_notice", "tool_schemas",
 ]
 
 
@@ -64,21 +63,6 @@ class CompressionTimeoutMirror(Protocol):
     """A host carrying the attribute mirror of the owned-compression timeout outcome."""
 
     _last_compression_timed_out: bool | None
-
-
-@runtime_checkable
-class ToolSchemaHost(Protocol):
-    """A host with the tool schemas its requests send (``AIAgent.tools``)."""
-
-    tools: Any
-
-
-@runtime_checkable
-class CompressorHost(Protocol):
-    """A host that owns a context engine. A surface's compaction owner may delegate the whole attempt
-    (``_compress_context``) without one."""
-
-    context_compressor: Any
 
 
 @runtime_checkable
@@ -119,8 +103,9 @@ def compacted_in_place(host: object) -> bool:
 
 
 def context_engine_of(host: object) -> Any:
-    """The host's context engine; None for a host that delegates compaction without one."""
-    return host.context_compressor if isinstance(host, CompressorHost) else None
+    """The host's context engine; None for a surface's compaction owner that delegates the whole attempt
+    (``_compress_context``) without one."""
+    return agent_engine(host)
 
 
 def pending_engine_notice(host: object) -> object | None:
@@ -146,7 +131,7 @@ def compression_timeout_mirror(host: object) -> bool:
 
 def tool_schemas(host: object) -> Any:
     """The host's tool schemas; None for a host that sends none."""
-    return host.tools if isinstance(host, ToolSchemaHost) else None
+    return host.tools if isinstance(host, ToolsBound) else None
 
 
 class CompactionHostDefaults:

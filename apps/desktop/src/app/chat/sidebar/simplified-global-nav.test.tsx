@@ -93,7 +93,7 @@ it.each([
 })
 
 it('lands Routines on its list, even when a routine is open on Routines already', () => {
-  selectRoutine({ id: 'job-brief', profile: 'default' })
+  selectRoutine({ connectionId: null, id: 'job-brief', profile: 'default' })
   const navigate = mount('/cron')
 
   fireEvent.click(screen.getByRole('button', { name: en.cron.title }))

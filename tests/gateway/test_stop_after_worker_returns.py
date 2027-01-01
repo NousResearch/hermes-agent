@@ -80,7 +80,7 @@ async def test_stop_and_steer_after_the_agent_run_returned_reach_only_its_childr
                 return _reply("the answer")
             start_turn_worker(runner, finished, [agent], run_sync)
             response = await runner._run_agent_await_turn_worker(
-                finished, SimpleNamespace(agent_holder=[agent]), asyncio.Event(), None)
+                finished, SimpleNamespace(agent_holder=[agent], persist_user_display_metadata=None), asyncio.Event(), None)
             authority.adopt_agent(sid, claim["generation"], agent)  # the follow-up's TurnRunner
             await park()
             return response

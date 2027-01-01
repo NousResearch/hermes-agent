@@ -515,7 +515,10 @@ function turnRowsMeta(
 function footerGates(message: ChatMessage): { branchRowSessions?: string[]; interim?: true } {
   const sessions = branchRowSessions(message)
 
-  return { ...(message.interim ? { interim: true as const } : {}), ...(sessions ? { branchRowSessions: sessions } : {}) }
+  return {
+    ...(message.interim ? { interim: true as const } : {}),
+    ...(sessions ? { branchRowSessions: sessions } : {})
+  }
 }
 
 // A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it),
@@ -572,7 +575,9 @@ function systemRuntimeMessage(
         ...timelineMeta,
         ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
         ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+        ...(message.processNotice ? { processNotice: true } : {}),
         ...(message.scheduledReport ? { scheduledReport: message.scheduledReport } : {}),
+        ...(message.slashSegments ? { slashSegments: message.slashSegments } : {}),
         ...pluginCardMeta(message),
         ...contentRefusedMeta(message),
         ...failedTurnRetryMeta(message)
@@ -596,6 +601,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   // established channel for per-message extras (attachmentRefs below).
   const reactionMeta = {
     ...(message.rowId !== undefined ? { rowId: message.rowId } : {}),
+    ...(message.reactionRowId !== undefined ? { reactionRowId: message.reactionRowId } : {}),
     ...(message.reactions?.length ? { reactions: message.reactions } : {})
   }
 

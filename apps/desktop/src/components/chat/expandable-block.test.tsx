@@ -57,6 +57,22 @@ describe('ExpandableBlock', () => {
     ).toBeNull()
   })
 
+  it('a code block keeps the fade in the chat surface colour', () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+
+    render(
+      <ExpandableBlock>
+        <pre data-testid="content">{'line\n'.repeat(20)}</pre>
+      </ExpandableBlock>
+    )
+
+    const scroller = screen.getByTestId('content').parentElement!
+    expect(scroller.className).not.toContain('mask-')
+    expect(scroller.parentElement?.querySelector('[data-slot="expandable-bottom-fade"]')?.className).toContain(
+      'ui-chat-surface-background'
+    )
+  })
+
   // Native Desktop draws no sideways cue on a wide block, as on main.
   it('draws no horizontal cue on a wide block in native Desktop', () => {
     vi.stubGlobal('ResizeObserver', TestResizeObserver)

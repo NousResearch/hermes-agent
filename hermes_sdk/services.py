@@ -285,6 +285,10 @@ def _unavailable_directory() -> Path:
     raise RuntimeError("legacy data directory is unavailable")
 
 
+def _unavailable_shared_directory() -> Path:
+    raise RuntimeError("the shared data directory is unavailable")
+
+
 def _unavailable_prefix() -> str:
     raise RuntimeError("the command prefix is unavailable")
 
@@ -550,22 +554,42 @@ class MediaService(Protocol):
         ...
 
     def transcribe(self, path: str, *, model: str | None = None) -> "Transcript":
-        """Transcribe with the profile's selected provider and the host's file and upload checks."""
+        """Transcribe with the profile's selected provider and the host's file and upload checks.
+
+        `Transcript.language` is a two-letter ISO 639-1 code (`en`), or the three-letter ISO 639-3 code
+        of a language without one (`yue`), whichever provider answered. Region and script are dropped:
+        Brazilian Portuguese is `pt`. `Transcript.language_probability` is there only when the provider
+        detected the language itself, not when the user set one.
+
+        TinyASR, faster-whisper and ElevenLabs Scribe report both. For a short clip TinyASR chooses, and
+        rates its choice, among the languages this user is known to speak. xAI, Gemini and OpenAI's
+        `gpt-transcribe` report the language only; Gemini and `gpt-transcribe` leave it out when they
+        heard several. Other built-in providers and command providers report neither. A transcription
+        plugin can report both. A recording split for upload has a language when all its parts agree,
+        and no probability.
+        """
         ...
 
     def transcribe_local(self, path: str, *, model: str | None = None) -> "Transcript":
         """Use an installed local recognizer only. Never installs one or uploads the recording."""
         ...
 
-    def synthesize(self, text: str) -> "SpeechAudio":
-        """Speak with the configured backend. A long reply can produce several files."""
+    def synthesize(self, text: str, *, previous_text: str | None = None) -> "SpeechAudio":
+        """Speak with the configured backend. A long reply can produce several files.
+
+        `previous_text` is what was said just before, so the tone carries over when a plugin speaks an
+        answer sentence by sentence. It is a hint and is never spoken. ElevenLabs uses it, except on its
+        Eleven v3 models; every other provider ignores it.
+        """
         ...
 
-    def stream_pcm(self, text: str, receive: Callable[[bytes, int], bool]) -> bool:
+    def stream_pcm(
+        self, text: str, receive: Callable[[bytes, int], bool], *, previous_text: str | None = None,
+    ) -> bool:
         """Send mono signed PCM16 chunks and their sample rate to a synchronous receiver.
 
         Return anything but `True` from the receiver to stop after that chunk. The result is
-        `False` when no audio was delivered.
+        `False` when no audio was delivered. `previous_text` works as in `synthesize`.
         """
         ...
 
@@ -887,6 +911,28 @@ class SessionReader(Protocol):
         """
         ...
 
+    def record_delivery(
+        self, text: str, *, title: str | None = None, scheduled: bool = False, platform: str | None = None
+    ) -> SessionInfo:
+        """Save a delivered notice as a new session holding one assistant message, and return it.
+
+        For a notification channel that keeps a transcript per delivery: send a preview, and link the
+        full text by `session_id`. Skip it when the message names a session already
+        (`Outbound.metadata["session_id"]`). Hermes picks the ID (`<platform>_delivery_<hex>`) and the
+        source: your platform, or `cron` when `scheduled`. A title is cut to 80 characters and numbered
+        when taken. `platform` is needed only by a plugin that registered several.
+
+        The gateway serving the profile writes it, so this works from its process, `hermes send` and
+        standalone cron alike. It can wait several seconds: in async code, call it from a thread.
+
+        Raises `PermissionError` unless the plugin is bundled or a verified or official catalog install
+        and registered the platform, `ValueError` for empty text or text over 1 MiB, and
+        `SessionStoreError` when no gateway serves the profile, its store failed, or the save is
+        unconfirmed. The message says whether the delivery was not saved, was saved but could not be
+        read back, or is unconfirmed. Repeat the call only when it was not saved.
+        """
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class CronJob:
@@ -1065,7 +1111,7 @@ class ClientInfo:
 
 @dataclass(frozen=True, slots=True)
 class ClientPresence:
-    """One client connection showing the calling session. Reported by the client, not verified."""
+    """One live client connection. Reported by the client, not verified."""
 
     name: str | None = None
     kind: str | None = None
@@ -1088,6 +1134,7 @@ class _CallFacts(Protocol):
     def turn_origin(self) -> str | None: ...
     def turn_client(self) -> ClientInfo | None: ...
     def viewers(self) -> tuple[ClientPresence, ...]: ...
+    def active_clients(self) -> tuple[ClientPresence, ...]: ...
     def webhook_delivery_platforms(self) -> tuple[str, ...] | None: ...
     def in_delegated_child(self, include_subprocesses: bool) -> bool: ...
     def kanban_task_id(self) -> str | None: ...
@@ -1112,6 +1159,9 @@ class _NoFacts:
         return None
 
     def viewers(self) -> tuple[ClientPresence, ...]:
+        return ()
+
+    def active_clients(self) -> tuple[ClientPresence, ...]:
         return ()
 
     def webhook_delivery_platforms(self) -> tuple[str, ...] | None:
@@ -1360,6 +1410,19 @@ class SessionService:
         return self._facts.viewers()
 
     @property
+    def active_clients(self) -> tuple[ClientPresence, ...]:
+        """Every client connected to this gateway now, whichever session or profile it shows.
+
+        Tells whether the user is active anywhere. Each entry has only `kind`, `idle_seconds`, `basis`
+        and `can_alert`: `name` and `connection_id` stay empty. Empty in a delegated child and outside a
+        gateway.
+
+        Raises `PermissionError` unless the plugin is bundled with Hermes or installed from the Hermes
+        plugin catalog at tier verified or official.
+        """
+        return self._facts.active_clients()
+
+    @property
     def webhook_delivery_platforms(self) -> tuple[str, ...] | None:
         """Where a webhook turn already delivers its reply, empty when it is only logged. `None` for a
         turn no webhook started."""
@@ -1458,6 +1521,7 @@ class Services:
     _legacy_directory: Callable[[], Path] = field(default=_unavailable_directory, repr=False)
     _curated_memory: Callable[[CuratedMemory], str] = field(default=_unavailable_memory, repr=False)
     _cli_prefix: Callable[[], str] = field(default=_unavailable_prefix, repr=False)
+    _shared_directory: Callable[[], Path] = field(default=_unavailable_shared_directory, repr=False)
     state: StateService = field(default_factory=_unavailable_state, kw_only=True)
 
     @property
@@ -1514,6 +1578,16 @@ class Services:
     def legacy_data_dir(self) -> Path:
         """Where `ctx.state.data_dir` kept this plugin's files, for moving them to `data_dir`. Not created."""
         return self._legacy_directory()
+
+    @property
+    def shared_data_dir(self) -> Path:
+        """One folder for this plugin across every profile of the install. Not created.
+
+        Only for data that is the same in all profiles, such as one install-wide key. Processes of several
+        profiles can write here at once, so lock or replace files atomically. Raises `PermissionError`
+        unless the plugin is bundled with Hermes or installed from its catalog at tier verified or official.
+        """
+        return self._shared_directory()
 
     def curated_memory(self, target: CuratedMemory) -> str:
         """Text of the serving profile's curated memory file, read-only. Empty when missing or unreadable."""

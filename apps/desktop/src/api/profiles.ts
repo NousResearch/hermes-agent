@@ -9,12 +9,20 @@ import type {
 } from '@/types/hermes'
 
 import { $apiRequestScope, capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
+import { locateSupportFor } from './locate-sessions'
 
 export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
+  const target = scope === undefined ? {} : capabilityScoped(scope)
+  const noteLocateSupport = locateSupportFor(target.connectionId)
+
   return hermesApi<ProfilesResponse>({
-    ...(scope === undefined ? {} : capabilityScoped(scope)),
+    ...target,
     path: '/api/profiles',
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+  }).then(response => {
+    noteLocateSupport(response?.locate_sessions === true)
+
+    return response
   })
 }
 
@@ -64,6 +72,8 @@ function deviceAgent(name: string, scope?: ProfileScope) {
   }
 }
 
+const PROFILE_RENAME_TIMEOUT_MS = 90_000
+
 export async function renameProfile(
   name: string,
   newName: string,
@@ -75,7 +85,9 @@ export async function renameProfile(
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(name)}`,
     method: 'PATCH',
-    body: { new_name: newName }
+    body: { new_name: newName },
+    // The gateway may wait a minute for the agent to come to rest; giving up earlier would bring the old name back.
+    timeoutMs: PROFILE_RENAME_TIMEOUT_MS
   })
 
   if (renamed.ok) {

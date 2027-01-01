@@ -30,6 +30,7 @@ from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
     stamp_message_uid,
 )
+from session_rules.typed_ask import JOB_PROMPT
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
@@ -41,7 +42,7 @@ from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
-    PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, begin_turn_token, stamp_message_timestamp,
+    PERSISTENCE_ONLY_MESSAGE_FIELDS, _set_display_metadata_key, append_message, begin_turn_token, stamp_message_timestamp,
     TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
     data_use_requirement, MERGED_TURN_PREFIX,
 )
@@ -722,6 +723,9 @@ def _refresh_mcp_tools_between_turns(agent: Any) -> None:
         if "tools.connectors.mcp" in sys.modules:
             from tools.connectors.mcp import adopt_late_connections
             adopt_late_connections(agent)
+        if notice := vars(agent).pop("_mcp_left_out_notice", None):
+            from agent.credits_tracker import AgentNotice
+            agent._emit_notice(AgentNotice(notice, kind="ttl", ttl_ms=30_000, key="mcp.left_out"))
         # Import-cost gate: MCP tools are only registered by code that already imported
         # ``tools.mcp.manager``; not in sys.modules => nothing to do.
         if not getattr(agent, "_skip_mcp_refresh", False) and "tools.mcp.manager" in sys.modules:
@@ -838,7 +842,7 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
         time.time() if getattr(agent, "run_budget_seconds", None) else None
     )
     # Reset the streaming context / think scrubbers at the top of each turn.
-    for name in ("_stream_context_scrubber", "_stream_think_scrubber", "_stream_handoff_hold"):
+    for name in ("_stream_context_scrubber", "_stream_think_scrubber", "_stream_dsml_scrubber", "_stream_handoff_hold"):
         scrubber = getattr(agent, name, None)
         if scrubber is not None:
             scrubber.reset()
@@ -880,10 +884,14 @@ def _stage_turn_user_message(
     if supplied_turn_uid:
         user_msg["message_uid"] = persist_user_message_uid
     # A supplied uid still names this turn's own new prompt row, so the turn owns it: reserving the id keeps a
-    # retry after a lost turn-start acknowledgement from inserting the prompt a second time.
+    # retry after a lost turn-start acknowledgement from inserting the prompt a second time. A CLI prompt that
+    # was withdrawn and is re-staged keeps the ownership its first staging recorded.
+    from agent.session_persistence import issued_turn_user_uid
+    restaged = (user_msg is pending_cli_message
+                and issued_turn_user_uid(agent) == (agent.session_id, message_uid_or_none(user_msg)))
     agent._issued_turn_user_uid = (
         (agent.session_id, stamp_message_uid(user_msg))
-        if supplied_turn_uid or message_uid_or_none(user_msg) is None else None)
+        if supplied_turn_uid or message_uid_or_none(user_msg) is None or restaged else None)
     # This turn's identity: every current-turn lookup (re-anchor, export, persist override) selects by it.
     agent._current_turn_message_uid, agent._current_turn_staged = message_uid_or_none(user_msg), user_msg
     agent._current_turn_uids = {agent._current_turn_message_uid}  # staged once per turn, right after the reset
@@ -900,6 +908,9 @@ def _stage_turn_user_message(
     from session_rules.display_kinds import declare_user_presentation
     if metadata := declare_user_presentation(user_msg.get("display_kind"), user_msg.get("display_metadata")):
         user_msg["display_metadata"] = metadata
+    # A scheduled job's own prompt: transcripts and previews show it instead of the frame around it.
+    if job_prompt := _pop_turn_note(agent, "_job_prompt"):
+        _set_display_metadata_key(user_msg, JOB_PROMPT, job_prompt)
     # The platform message id survives the turn-start flush; restart drain-window
     # recovery dedups via ``has_platform_message_id`` against this row.
     if persist_user_platform_id is not None:

@@ -564,7 +564,7 @@
   padding-inline: 0;
 }
 
-.system-status-rows [data-slot='sidebar-status'] > div > button > span.truncate + span.truncate {
+.system-status-rows [data-slot='sidebar-status'] > div > :is(button, div) > span.truncate + span.truncate {
   flex: 0 0 auto;
 }
 

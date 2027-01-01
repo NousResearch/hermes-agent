@@ -102,12 +102,17 @@ export interface BotMeta {
   screenAutoOpen?: boolean
   shape?: string
   title?: string
+  /** Only this stale roster value was cleared. Local cache only. */
+  localClearedTitle?: string
   /** Creation timestamp in ms. Deliberately not copied when duplicating a bot. */
   created?: number
 }
 
 export interface RosterRow {
   name: string
+  /** Set on a group seat whose machine is not certain (`memberProvenAt`), with the member as stored:
+   *  it gets no turn, and no write takes the live row's identity over. */
+  unproven?: { seat?: GroupMember }
   canonical_session?: CanonicalSession | null
   connectionId?: string
   connectionKind?: string
@@ -179,7 +184,10 @@ export type GroupMember = Pick<
   | 'sourceScoped'
   | 'targetProfile'
   | 'title'
+  | 'unproven'
 > & {
+  /** Saved in Manage members, or certain when a message was sent, on this Desktop. Never mirrored. */
+  placed?: boolean
   /** Copied in from another Desktop's room mirror: its connection fields are
    *  that Desktop's names for its connections, never this one's. */
   mirrored?: boolean
@@ -243,6 +251,8 @@ export interface GroupChat {
   members?: GroupMember[]
   /** Immutable identity, so a rename doesn't fork the room. */
   roomId?: null | string
+  /** The room's real name when another room here already uses it (`group-chat-identity.ts`). */
+  sharedName?: string | undefined
   running?: boolean
   /** The immutable owner descriptor captured beside each plumbing session,
    *  keyed the same way as `sessions`. Partial: legacy records hold a bare
@@ -258,6 +268,8 @@ export interface GroupChat {
    *  (or re-mirrored) after a window restart. */
   externalCursors?: Record<string, number>
   syncRevision?: number
+  /** Roster keys the person removed while their machine was not certain: a group name in that agent's own list no longer seats it. */
+  unseated?: string[] | undefined
   /** Left behind when a room is disbanded, so sync can't resurrect it. */
   tombstone?: boolean
   /** Local display order, deliberately excluded from the gateway mirror. */

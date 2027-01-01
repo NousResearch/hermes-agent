@@ -217,14 +217,24 @@ def _elevenlabs_environment_kwargs(el_config: dict[str, Any]) -> dict[str, Any]:
     return {"environment": ElevenLabsEnvironment(base=base_url, wss=wss_url)}
 
 
-def _generate_elevenlabs(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
+def elevenlabs_context(model_id: object, previous_text: Optional[str]) -> dict[str, str]:
+    """The ``previous_text`` request field. Eleven v3 refuses a request that carries it (400 unsupported_model)."""
+    if not previous_text or str(model_id).strip().startswith("eleven_v3"):
+        return {}
+    return {"previous_text": previous_text}
+
+
+def _generate_elevenlabs(
+    text: str, output_path: str, tts_config: dict[str, Any], *, previous_text: Optional[str] = None,
+) -> str:
     api_key = _require_key("ELEVENLABS_API_KEY", "elevenlabs", "Get one at https://elevenlabs.io/")
     el_config = tts_config.get("elevenlabs") or {}
     client = _origin()._import_elevenlabs()(api_key=api_key, **_elevenlabs_environment_kwargs(el_config))
+    model_id = el_config.get("model_id", DEFAULT_ELEVENLABS_MODEL_ID)
     try:
         audio_generator = client.text_to_speech.convert(
             text=text, voice_id=el_config.get("voice_id", DEFAULT_ELEVENLABS_VOICE_ID),
-            model_id=el_config.get("model_id", DEFAULT_ELEVENLABS_MODEL_ID),
+            model_id=model_id, **elevenlabs_context(model_id, previous_text),
             output_format="opus_48000_64" if output_path.endswith(".ogg") else "mp3_44100_128")
         with open(output_path, "wb") as f:
             f.writelines(audio_generator)  # the SDK raises its ApiError on the first chunk

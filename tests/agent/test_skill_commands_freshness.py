@@ -6,6 +6,10 @@ skill command map left ``hermes skills install`` (or a dropped SKILL.md) invisib
 """
 from unittest.mock import patch
 
+import pytest
+
+from hermes_constants import get_hermes_home
+
 
 def _make_skill(skills_dir, name):
     skill_dir = skills_dir / name
@@ -70,11 +74,32 @@ def test_a_skill_installed_under_an_existing_category_subdir_is_served(tmp_path)
         assert before != after  # the skill dir itself gained a child name
 
 
+@pytest.mark.parametrize("installed", [False, True], ids=["add", "remove"])
+def test_catalog_and_commands_follow_deep_skill_file_changes(installed):
+    """Only SKILL.md changes, not the directory names seen by either warm cache."""
+    from agent.skill_commands import get_skill_commands
+    from tools.skills_tool import find_all_skills
+
+    category = get_hermes_home() / "skills/a/b/c/d/e/f"
+    skill_dir = category / "deep"
+    skill_dir.mkdir(parents=True)
+    if installed:
+        _make_skill(category, "deep")
+
+    def visible():
+        return "deep" in {s["name"] for s in find_all_skills()}, "/deep" in get_skill_commands()
+
+    assert visible() == (installed, installed)
+    if installed:
+        (skill_dir / "SKILL.md").unlink()
+    else:
+        _make_skill(category, "deep")
+    assert visible() == (not installed, not installed)
+
+
 def test_only_an_unreadable_skill_root_keeps_the_published_map():
     """A stat failure (OSError) gives no signature and keeps the published map; a bug in the signature
     code raises instead of pinning a stale map for the life of the gateway without a trace."""
-    import pytest
-
     import agent.skill_commands as sc_mod
 
     with patch("tools.skills_tool._skills_scan_signature", side_effect=PermissionError("denied")):

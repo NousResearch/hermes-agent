@@ -24,7 +24,6 @@ from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     EXCLUDED_SKILL_DIRS as _EXCLUDED_SKILL_DIRS,
-    SKILL_SUPPORT_DIRS as _SKILL_SUPPORT_DIRS,
     is_skill_support_path as _is_skill_support_path,
 )
 from tools.skills_tool_setup import (
@@ -45,15 +44,10 @@ from utils.path_safety import validate_within_dir
 
 logger = logging.getLogger(__name__)
 
-# Per-session discovery cache: {cache_key: (signature, timestamp, skills_list)}. Signature =
-# every catalog directory's mtime and child-dir names, walked like the catalog itself (an install
-# under an existing category such as ``mlops/training/`` moves only that dir's mtime) + the disabled
-# set (config-only change, no mtime) + platform; the TTL bounds staleness from in-place SKILL.md
-# edits, which no directory signature can see.
+# An unchanged signature can keep the live slash map past the catalog TTL, so it must
+# cover every directory where discovery can pick up a new SKILL.md.
 _SKILLS_CACHE: dict = per_home({})
 _SKILLS_CACHE_TTL_SECONDS = 30.0
-# Deepest directory the signature descends to below a root (a skill sits at <cat>/<sub>/<skill>/).
-_SIGNATURE_MAX_DEPTH = 6
 
 
 def clear_skills_cache() -> None:
@@ -67,49 +61,31 @@ def clear_skills_cache() -> None:
         _DEVICE_STAMPS_TRUSTED.clear()
 
 
-def _walk_dir_tree_signature(
-    root: str, sig: list, depth: int, ancestors: frozenset[tuple[int, int]], rel: str = "",
-) -> None:
-    """Recursive worker for :func:`_dir_tree_signature` carrying visited ancestor inodes."""
-    try:
-        st = os.stat(root)
-        inode = (st.st_dev, st.st_ino)
-        if inode in ancestors:
-            return
-        with os.scandir(root) as it:
-            entries = list(it)
-    except OSError:
-        return
-    names: list[str] = []
-    skill_md_stamp: tuple[int, int, int, int] | None = None
-    for entry in entries:
-        entry_name = entry.name
-        if entry_name in _EXCLUDED_SKILL_DIRS:
-            continue
-        with suppress(OSError):
-            if entry_name == "SKILL.md":
-                skill_st = entry.stat()
-                skill_md_stamp = (
-                    skill_st.st_mtime_ns, skill_st.st_size, skill_st.st_ino, skill_st.st_ctime_ns,
-                )
-            elif entry.is_dir():
-                names.append(entry_name)
-    is_skill = skill_md_stamp is not None
-    names.sort()
-    sig.append((rel, skill_md_stamp, tuple(names)))
-    if depth <= 0:
-        return
-    next_ancestors = ancestors | {inode}
-    for name in names:
-        if not (is_skill and name in _SKILL_SUPPORT_DIRS):
-            child_rel = f"{rel}/{name}" if rel else name
-            _walk_dir_tree_signature(os.path.join(root, name), sig, depth - 1, next_ancestors, child_rel)
+def _signature_entries(root: str):
+    dirs: list[os.DirEntry] = []
+    has_skill_md = False
+    stamp = None
+    with os.scandir(root) as entries:
+        for entry in entries:
+            if entry.name in _EXCLUDED_SKILL_DIRS:
+                continue
+            try:
+                if entry.is_dir():
+                    dirs.append(entry)
+                elif entry.name == "SKILL.md":
+                    # Discovery prunes support dirs even if this is a dangling link.
+                    has_skill_md = True
+                    st = entry.stat()
+                    stamp = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+            except OSError:
+                continue
+    if len(dirs) > 1:
+        dirs.sort(key=lambda entry: entry.name)
+    return dirs, has_skill_md, stamp
 
 
-def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
-    """Append ``(rel_dir, skill_md_stamp, child_dir_names)`` for *root* and the dirs below it the
-    catalog walks (``iter_skill_index_files``: no excluded dirs, no support dirs of a skill),
-    depth-bounded, symlink-cycle safe, and prefix-independent across symlinked root aliases.
+def _dir_tree_signature(root, sig) -> None:
+    """Append root-relative rows for every directory the catalog walks, including empty ones.
 
     Keying on ``SKILL.md``'s ``(mtime_ns, size, ino, ctime_ns)`` plus non-excluded child dir names
     (rather than each directory's own mtime) lets non-skill churn (images, logs, ``__pycache__``,
@@ -117,7 +93,24 @@ def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
     uninstalls inside one coarse mtime tick, in-place ``SKILL.md`` edits, and atomic same-size
     mtime-preserving replacements immediately (#163930, #165447).
     """
-    _walk_dir_tree_signature(str(root), sig, depth, frozenset())
+    links: dict[str, tuple[str, ...]] = {}
+    pending = [(str(root), "", frozenset())]
+    while pending:
+        path, rel, ancestors = pending.pop()
+        inode = _root_inode_key(path)
+        if inode is None or inode in ancestors:
+            continue
+        try:
+            dirs, has_skill_md, stamp = _signature_entries(path)
+        except OSError:
+            continue
+        sig.append((rel, stamp, tuple(entry.name for entry in dirs)))
+        children = skill_utils.skill_subdirs(path, dirs, has_skill_md, links)
+        if children:
+            branch = ancestors | {inode}
+            for entry in reversed(children):
+                child_rel = f"{rel}/{entry.name}" if rel else entry.name
+                pending.append((entry.path, child_rel, branch))
 
 
 # Per-pass memo of a root's directory-tree signature. A gateway signs every scope a session has

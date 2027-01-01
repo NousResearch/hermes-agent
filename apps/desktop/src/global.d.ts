@@ -383,6 +383,8 @@ declare global {
       /** Whether main can show an OS notification at all (`hermes:notify` answers false when not). Missing
        *  on an older preload and in a browser. */
       notifySupported?: () => Promise<boolean>
+      /** Whether the desktop is in Do Not Disturb. Linux app only. */
+      doNotDisturb?: () => Promise<boolean>
       /** Launch -> ready ms for the first caller per app launch, null afterwards. Absent on older shells. */
       claimStartupLatency?: () => Promise<null | number>
       gatewayConnected?: () => void

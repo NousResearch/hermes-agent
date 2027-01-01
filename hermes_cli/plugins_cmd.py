@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
 from plugins.context_engine import normalize_engine_name
-from hermes_cli.config import cfg_get
+from hermes_cli.config import cfg_get, require_readable_config_before_write
 from hermes_cli.config_store import managed_key_refusal
 from hermes_cli.plugin_capabilities import _child_dict
 from hermes_cli.plugins_manifest import package_manifest_version
@@ -1016,6 +1016,7 @@ def cmd_enable(name: str, allow_tool_override: Optional[bool] = None) -> None:
         except PluginOperationError as exc:
             _fail(console, _literal("Error:", "red").append(f" {exc}"))
 
+    require_readable_config_before_write()
     try:
         changed = _activate_key(key, enable=True, console=console, project=project)
     except PluginOperationError as exc:
@@ -1061,6 +1062,7 @@ def cmd_disable(name: str, *, force: bool = False) -> None:
         key = project[5]
     if key is None:
         _fail(console, _unknown_plugin_message(name))
+    require_readable_config_before_write()
     try:
         changed = _activate_key(key, enable=False, console=console, force=force, project=project)
     except PluginOperationError as exc:

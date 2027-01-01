@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from hermes_cli.config_backend import ConfigWriteError
 
 logger = logging.getLogger(__name__)
 
@@ -239,7 +240,7 @@ def _refuse_empty_read_overwrite(
     """Refuse to overwrite a populated config.yaml from a dict loaded when the file was blank/absent."""
     if not (isinstance(source, EmptyConfigRead) and source._empty and existing):
         return
-    from hermes_cli.config_backend import ConfigWriteError, refuse_ignored_write
+    from hermes_cli.config_backend import refuse_ignored_write
     refuse_ignored_write()
     lost = _lost_on_disk_paths(existing, proposed)
     if not lost:
@@ -273,18 +274,19 @@ def _refuse_failed_read(config_path: Path, data: Any) -> None:
     if isinstance(exc, OSError):
         raise _refuse_overwrite(config_path, "could not be read", exc, _read_error_fix(exc))
     if isinstance(exc, SystemExit):  # ConfigBackendUnavailable: the config backend could not serve it
-        raise RuntimeError(f"The config could not be read, so this change was not saved: {exc.code}")
+        raise ConfigWriteError(
+            f"The config could not be read, so this change was not saved: {exc.code}", code="config_read_refused")
     raise _refuse_overwrite(
         config_path, "has a formatting error", exc, _FIX_YAML.format(backups=_backups_dir_display()))
 
 
-def _refuse_overwrite(config_path: Path, reason: str, exc: Exception, fix: str) -> RuntimeError:
+def _refuse_overwrite(config_path: Path, reason: str, exc: Exception, fix: str) -> ConfigWriteError:
     """Error for a write that must not replace an existing config.yaml. Plain lead + ``Details:``."""
     where = _yaml_error_location(exc)
     at = f" ({where})" if where else ""
-    return RuntimeError(
+    return ConfigWriteError(
         f"Your settings file ({config_path}) {reason}{at}, so this change was not saved. {fix} "
-        f"Details: {_yaml_error_details(exc)}")
+        f"Details: {_yaml_error_details(exc)}", code="config_read_refused")
 
 
 def _backups_dir_display() -> str:

@@ -9,7 +9,7 @@ show and save the defaults view."""
 import sys
 from typing import Any
 
-from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+from hermes_cli.config_backend import ConfigIgnoredError, ConfigWriteError, user_config_ignored
 
 # command -> the argparse values each of its dests must hold for it to run (empty: every form runs).
 _RUNS_IGNORING_CONFIG: dict[str, dict[str, frozenset[Any]]] = {
@@ -35,4 +35,7 @@ def run_command(args: Any) -> Any:
         return args.func(args)
     except ConfigIgnoredError as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except ConfigWriteError as exc:
+        print(f"✗ {exc}", file=sys.stderr)
         raise SystemExit(1) from exc

@@ -3,6 +3,7 @@
 import errno
 import os
 import shutil
+import sys
 
 import pytest
 import hermes_yaml as yaml
@@ -190,6 +191,23 @@ def test_save_refusal_for_bad_yaml_asks_for_an_edit_not_a_retry(home):
     with pytest.raises(RuntimeError, match="has a formatting error") as refusal:
         save_config(cfg)
     assert "hermes config edit" in str(refusal.value) and "Try again" not in str(refusal.value)
+    assert (home / "config.yaml").read_text(encoding="utf-8") == "model: [unclosed\n"
+
+
+@pytest.mark.parametrize("argv", [
+    ["tools", "disable", "web"], ["tools", "enable", "web"], ["memory", "off"],
+    ["plugins", "enable", "disk-cleanup"], ["plugins", "disable", "disk-cleanup"],
+])
+def test_settings_command_on_bad_yaml_exits_with_the_refusal_not_a_traceback(home, monkeypatch, capsys, argv):
+    from hermes_cli.main import main
+    _fresh_process(home, "model: [unclosed\n")
+    monkeypatch.setattr(sys, "argv", ["hermes", *argv])
+    with pytest.raises(SystemExit) as exit_:
+        main()
+    assert exit_.value.code == 1
+    err = capsys.readouterr().err
+    assert "has a formatting error" in err and "so this change was not saved" in err
+    assert "Traceback" not in err
     assert (home / "config.yaml").read_text(encoding="utf-8") == "model: [unclosed\n"
 
 

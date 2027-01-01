@@ -25,9 +25,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from fastapi import (
-    APIRouter, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status as http_status)
+    APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status as http_status)
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from starlette.requests import HTTPConnection
 
 from hermes_cli import kanban_db
 from hermes_cli import kanban_workflow
@@ -41,7 +42,28 @@ from hermes_cli.kanban_db import KANBAN_ATTACHMENT_MAX_BYTES, _collision_free_pa
 
 log = logging.getLogger(__name__)
 
-router = APIRouter()
+
+async def _require_unambiguous_target(connection: HTTPConnection) -> None:
+    """Reject REST URLs whose task or board identity is malformed or ambiguous (400).
+
+    Router dependencies also run for the ``/events`` WebSocket, hence ``HTTPConnection``
+    and the explicit no-op for anything but HTTP.
+    """
+    if connection.scope["type"] != "http":
+        return
+    query = connection.query_params
+    if len(query.getlist("board")) > 1:
+        raise HTTPException(status_code=400, detail="board may be given only once")
+    task_id = connection.path_params.get("task_id")
+    if task_id is None:
+        return
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", task_id):
+        raise HTTPException(status_code=400, detail="malformed task id")
+    if "task" in query or "task_id" in query:
+        raise HTTPException(status_code=400, detail="task identity comes from the path, not the query")
+
+
+router = APIRouter(dependencies=[Depends(_require_unambiguous_target)])
 
 _BOARD_Q = Query(None, description="Kanban board slug (omit for current)")
 

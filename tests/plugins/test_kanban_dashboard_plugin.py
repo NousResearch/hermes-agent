@@ -113,6 +113,42 @@ def test_create_task_appears_on_board(client):
     assert "acme" in data["tenants"]
     assert "researcher" in data["assignees"]
 
+
+def test_rest_target_guard_scope(client):
+    api = "/api/plugins/kanban"
+    task_id = client.post(f"{api}/tasks", json={"title": "x"}).json()["task"]["id"]
+    for query in ("", "?board=", f"?board={kb.DEFAULT_BOARD}"):
+        r = client.get(f"{api}/tasks/{task_id}{query}")
+        assert r.status_code == 200, r.text
+        assert r.json()["task"]["id"] == task_id
+    # No segment, or a safe but unknown id of 1 to 128 chars, is still a plain 404.
+    for segment in ("", "7", "Legacy_id-1", "missing.id", "m" * 128):
+        r = client.post(f"{api}/tasks/{segment}/comments", json={"body": "x"})
+        assert r.status_code == 404, r.text
+    # Off task routes task_id stays an ordinary filter; only a repeated board is refused.
+    assert client.get(f"{api}/home-channels?task_id={task_id}").status_code == 200
+    assert client.get(f"{api}/board?board=default&board=default").status_code == 400
+
+
+@pytest.mark.parametrize("segment, query", [
+    (".missing", ""),
+    ("missing%20id", ""),
+    ("m" * 129, ""),
+    (None, "board=default&board=default"),
+    (None, "board=default&board=other"),
+    (None, "task=other"),
+    (None, "task_id="),
+    (None, "task_id=a&task_id=a"),
+])
+def test_rest_target_guard_rejects_before_side_effects(client, segment, query):
+    api = "/api/plugins/kanban"
+    task_id = client.post(f"{api}/tasks", json={"title": "x"}).json()["task"]["id"]
+    url = f"{api}/tasks/{segment or task_id}"
+    assert client.get(f"{url}?{query}").status_code == 400
+    assert client.post(f"{url}/comments?{query}", json={"body": "must not land"}).status_code == 400
+    assert client.get(f"{api}/tasks/{task_id}").json()["comments"] == []
+
+
 def test_patch_board_sets_project_directory(client, tmp_path):
     """Board-level default_workdir must be editable after creation."""
     kb.create_board("late-config")

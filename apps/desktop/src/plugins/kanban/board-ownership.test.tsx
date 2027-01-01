@@ -65,6 +65,9 @@ function random(seed: number) {
 
 const boardId = (connection: null | string, slug: string) => `${connection ?? 'local'}/${slug}`
 
+/** A card's task id: its title, board included, as one path segment. */
+const cardId = (title: string) => `t_${title.replace(/\W/g, '_')}`
+
 async function openPage(isSlow: (view: string) => boolean, fails: () => boolean) {
   /** board → card title → column */
   const boards = new Map(
@@ -100,7 +103,13 @@ async function openPage(isSlow: (view: string) => boolean, fails: () => boolean)
     const board = boardId(routed.id, url.searchParams.get('board') || 'ops')
 
     if (url.pathname.startsWith('/tasks/') && opts?.method === 'PATCH') {
-      const title = decodeURIComponent(url.pathname.slice('/tasks/'.length))
+      const id = decodeURIComponent(url.pathname.slice('/tasks/'.length))
+      const title = [...boards.get(board)!.keys()].find(known => cardId(known) === id)
+
+      if (!title) {
+        throw new Error(`no task ${id} on ${board}`)
+      }
+
       const refused = refuse
 
       await new Promise(resolve => setTimeout(resolve, SAVE_MS))
@@ -140,7 +149,9 @@ async function openPage(isSlow: (view: string) => boolean, fails: () => boolean)
       assignees: [],
       columns: COLUMNS.map(name => ({
         name,
-        tasks: cards.filter(([, column]) => column === name).map(([title]) => ({ id: title, status: name, title }))
+        tasks: cards
+          .filter(([, column]) => column === name)
+          .map(([title]) => ({ id: cardId(title), status: name, title }))
       })),
       latest_event_id: tail,
       now: 0,
@@ -197,7 +208,7 @@ async function openPage(isSlow: (view: string) => boolean, fails: () => boolean)
       act(async () => {
         refuse = refused
         fireEvent.drop(lanes().find(lane => lane.name === column)!.element, {
-          dataTransfer: { getData: () => title }
+          dataTransfer: { getData: () => cardId(title) }
         })
       }),
     /** Whether the board on screen has its change stream open. */

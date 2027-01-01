@@ -148,6 +148,17 @@ class InMemoryLineageRepository:
         walked = self.chain(session_id)
         return walked[-1] if walked else session_id
 
+    def compression_ancestors(self, session_id: SessionId) -> frozenset[SessionId]:
+        table = _sessions_table(self._backend, self._backend.scope)
+        ids = set()
+        while session_id and session_id not in ids and len(ids) < 200:
+            ids.add(session_id)
+            row = table.get(session_id)
+            if not row or not _compression_child(table, row):
+                break
+            session_id = row["parent_session_id"]
+        return frozenset(ids)
+
     def lineage(self, session_id: SessionId) -> tuple[SessionId, ...]:
         scope = self._backend.scope
         table = _sessions_table(self._backend, scope)

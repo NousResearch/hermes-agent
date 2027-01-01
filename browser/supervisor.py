@@ -898,11 +898,46 @@ class _SupervisorRegistry:
             return self._by_task.pop(task_id, None)
 
     def has_idle_tab(self, task_id: str) -> bool:
-        """Whether ``task_id`` closed its supervisor on idle but kept the tab it drove for THIS profile home:
-        a vault fill or a preview decision must treat that tab as the task's own page even without a socket."""
+        """Fast, no-I/O answer to "did this task keep a tab across an idle close?": the per-turn
+        ``defer_browser_cleanup`` may not block. It says nothing about that browser still being alive —
+        ``has_live_idle_tab`` is the verified answer a page-choosing call wants."""
         with self._lock:
             saved = self._idle_tabs.get(task_id)
         return saved is not None and saved[0] == hermes_home_key()
+
+    def has_live_idle_tab(self, task_id: str) -> bool:
+        """Whether a saved idle selection still names a LIVE page of the CURRENT CDP override: the external
+        browser may have closed, the override may have changed or been removed, and the tab itself may be
+        gone. None of those can become valid again, so a stale selection is discarded and reported as no
+        page. Does I/O: only page-choosing callers (browser_vault's preview default), never the per-turn
+        deferral."""
+        with self._lock:
+            saved = self._idle_tabs.get(task_id)
+        if saved is None or saved[0] != hermes_home_key():
+            return False
+        # health: allow PLC0415 -- the config helper; keeps this low-level module off the session layer
+        from browser.session_cdp import get_cdp_override
+        if get_cdp_override() != saved[1]:
+            return self._drop_idle_tab(task_id, saved)
+        # health: allow PLC0415 -- tools.browser_cdp_tool imports this module, so this is call-time only
+        from tools.browser_cdp_tool import _cdp_call, _run_async
+        try:
+            infos = _run_async(_cdp_call(saved[1], "Target.getTargets", {}, None, 1.0)).get("targetInfos") or []
+        except Exception as exc:  # health: allow BLE001 -- a closed browser means no page; never raise into a tool call
+            logger.debug("idle-tab probe failed for task=%s: %s", task_id, type(exc).__name__)
+            return self._drop_idle_tab(task_id, saved)
+        pages = {t.get("targetId") for t in infos if t.get("type") == "page"}
+        wanted = {tid for tid in saved[2:4] if tid}
+        if not pages or (wanted and not wanted & pages):
+            return self._drop_idle_tab(task_id, saved)
+        return True
+
+    def _drop_idle_tab(self, task_id: str, saved: tuple[str, str, Optional[str], Optional[str]]) -> bool:
+        """Forget a selection that can never become valid again, unless it was replaced meanwhile."""
+        with self._lock:
+            if self._idle_tabs.get(task_id) == saved:
+                del self._idle_tabs[task_id]
+        return False
 
     def retire_idle_tab(self, task_id: str) -> bool:
         """Stop ``task_id``'s supervisor on idle WITHOUT losing the tab it drove: its selection is kept in

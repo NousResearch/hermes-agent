@@ -2,7 +2,8 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { mirrorOrbAppearanceToPortal } from '@/plugins/hermes-bots/data'
+import { mirrorOrbAppearanceToPortal, saveBotMeta } from '@/plugins/hermes-bots/data'
+import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { keepRoute } from '@/store/gateway-kept-routes'
 
@@ -386,33 +387,69 @@ describe('portal agent appearance sync', () => {
     expect(calls).toEqual([])
   })
 
+  const holdRead = (delayed: string) => {
+    const requested = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const answer = gatewayRequest.getMockImplementation()!
+    let held = true
+    gatewayRequest.mockImplementation(async (...args) => {
+      if (held && args[2] === delayed) {
+        held = false
+        requested.resolve()
+        await release.promise
+      }
+
+      return answer(...args)
+    })
+
+    return { release: release.resolve, requested: requested.promise }
+  }
+
+  it('keeps a Bot Mode edit that repeats the cached color and orb', async () => {
+    setPortalAgentAvatar('writer', { color: '#00f279', index: 12, inverted: false }, 'conn-a')
+    rows.push({ name: 'reader', ui_meta: { 'hermes-bots': { shape: 'orb:42' } } })
+    setPortalAgentAvatar('reader', { index: 7, inverted: false }, 'conn-a')
+    const read = holdRead('profiles.list')
+
+    const pending = syncAllProfileAvatarsFromGateway({ ...OWNER, background: true })
+    await read.requested
+    mirrorOrbAppearanceToPortal('reader', { shape: 'orb:7' }, 'conn-a')
+    await saveBotMeta({ connectionId: 'conn-a', name: 'writer' } as RosterRow, { color: '#00f279', shape: 'orb:12' })
+    read.release()
+    await pending
+
+    expect($portalAgentAvatars.get()['conn-a:writer']).toEqual({ color: '#00f279', index: 12, inverted: false })
+    expect($portalAgentAvatars.get()['conn-a:reader']?.index).toBe(42)
+  })
+
   it.each(['profiles.list', 'profiles.get_asset'])(
     'writes shared profile colors when This device becomes active while a background %s is pending',
     async delayed => {
       const local = { connectionId: 'local', profile: 'default' }
-      const requested = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
-      const answer = gatewayRequest.getMockImplementation()!
-      gatewayRequest.mockImplementation(async (...args) => {
-        if (args[2] === delayed) {
-          requested.resolve()
-          await release.promise
-        }
-
-        return answer(...args)
-      })
+      const look = { ui_meta: { 'hermes-bots': { color: '#6d28d9' } } }
+      rows.push({ name: 'reader', ...look }, { name: 'editor', ...look }, { name: 'saver', ...look })
+      setPortalAgentAvatar('editor', { color: '#00f279' }, 'local')
+      const read = holdRead(delayed)
 
       const background = syncAllProfileAvatarsFromGateway({ ...local, background: true })
-      await requested.promise
-      const again = syncAllProfileAvatarsFromGateway({ ...local, background: true })
-      const foreground = [syncAllProfileAvatarsFromGateway(local), syncAllProfileAvatarsFromGateway(local)]
-      release.resolve()
-      await Promise.all([background, again])
-      await Promise.all(foreground)
+      await read.requested
+      await new Promise(resolve => setTimeout(resolve))
+      void syncAllProfileAvatarsFromGateway({ ...local, background: true })
+      expect($profileColors.get()).toEqual({})
+
+      await saveBotMeta('editor', { color: '#00f279' })
+      const foreground = syncAllProfileAvatarsFromGateway(local)
+      await persistPortalAgentAppearance({ connectionId: 'local', profile: 'saver' }, { color: '#00f279' })
+      read.release()
+      await Promise.all([background, foreground])
 
       expect($portalAgentPhotos.get().writer).toBe(PHOTO)
-      expect($profileColors.get().writer).toBe('#6d28d9')
-      expect(calls.filter(call => call.method === 'profiles.list')).toHaveLength(2)
+      expect($profileColors.get()).toEqual({
+        editor: '#00f279',
+        reader: '#6d28d9',
+        saver: '#00f279',
+        writer: '#6d28d9'
+      })
     }
   )
 

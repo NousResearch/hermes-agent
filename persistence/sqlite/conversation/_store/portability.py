@@ -196,7 +196,8 @@ def list_cron_job_runs(holder: StoreHolder, job_id: str, limit: int = 20, offset
     prefix, prefix_hi = prefix_range(f"cron_{job_id}_")
     request_lo, request_hi = cron_request_range(job_id)
     query = _rich_select(
-        f"s.*, {_CRON_EXECUTION_SQL} AS cron_execution_id", f"s.source = 'cron' AND s.id IN ({_CRON_RUN_IDS_SQL})",
+        f"{_listing_session_cols(holder, compact=False)}, {_CRON_EXECUTION_SQL} AS cron_execution_id",
+        f"s.source = 'cron' AND s.id IN ({_CRON_RUN_IDS_SQL})",
         "\n            ORDER BY s.started_at DESC, s.id DESC\n            LIMIT :limit OFFSET :offset",
         prompt_select=f",\n                {_PROMPT_RESOLVED_SQL}",
     )

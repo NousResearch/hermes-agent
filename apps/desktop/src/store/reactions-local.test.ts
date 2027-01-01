@@ -93,6 +93,7 @@ vi.mock('@/store/session-states', async () => {
     clearAllSessionStates: vi.fn()
   }
 })
+vi.mock('@/store/sidebar-snapshot', () => ({ resetSidebarSnapshotLiveState: vi.fn() }))
 vi.mock('@/store/transcript-tail', () => ({ clearTranscriptTailPaging: vi.fn() }))
 vi.mock('@/store/transcript-tail-cache', () => ({ clearTranscriptTails: vi.fn() }))
 

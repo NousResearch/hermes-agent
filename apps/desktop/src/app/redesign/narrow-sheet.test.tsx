@@ -245,3 +245,14 @@ it('ends the tab row with the same tools for a zone minimized in the wide layout
     expect(zones()).toEqual(saved)
   }
 })
+
+it('opens a page in the sheet from a minimized column, which stays minimized in the wide layout', () => {
+  act(() => void openPreview(page('one')))
+  const zone = () => findGroupOfPane($layoutTree.get()!, pane(0))!
+  act(() => $layoutTree.set(setGroupMinimized($layoutTree.get()!, zone().id, true)))
+
+  act(() => void openPreview(page('two')))
+
+  expect(sheet()).toBe(pane(0))
+  expect(zone().minimized).toBe(true)
+})

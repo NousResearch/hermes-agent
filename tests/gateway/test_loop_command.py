@@ -88,6 +88,27 @@ async def test_gateway_loop_create_captures_route(loop_env):
 
 
 @pytest.mark.asyncio
+async def test_loop_creation_does_not_consume_a_due_goal_wake(loop_env):
+    """The deferral note a goal adds to a new /loop is a READ: the answer must not settle a wait that
+    just expired, or the parked goal's own wake finds nothing to resume and the wait is spent for good."""
+    runner = _make_runner()
+    sid = "sid-gateway-loop"
+    goal = goals.GoalManager(sid)
+    goal.set("checkout the deploy")
+    goal.wait_for_seconds(3600, reason="waiting on CI")
+    state = goal.state
+    state.waiting_until = time.time() - 1  # due now: the idle scan's wake is the next turn
+    goals.save_goal(sid, state)
+    deadline = state.waiting_until
+
+    response = await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI"))
+
+    assert "Loop set" in response
+    assert "active /goal" in response  # the note still explains why the loop will defer
+    assert goals.GoalManager(sid).state.waiting_until == deadline  # left to the goal's own wake
+
+
+@pytest.mark.asyncio
 async def test_gateway_loop_status_pause_stop(loop_env):
     runner = _make_runner()
     await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI"))
@@ -482,6 +503,17 @@ async def test_loop_wakeup_watcher_gates_profile_scope_on_active_loops(loop_env,
         work_db.state_meta.set("loop:sid-work-loop", cleared.to_json())
         await _run_one_tick()
         assert entered == [], f"cleared loop row must not open the gate; got {entered}"
+
+        # A parked /goal row opens the gate too: its deadline must be re-read with no loop at all.
+        work_db.state_meta.set("goal:sid-work-goal",
+                               goals.GoalState("ship", waiting_until=time.time() + 60).to_json())
+        await _run_one_tick()
+        assert entered == [work_home], f"profile with a parked goal must be scanned; got {entered}"
+        work_db.state_meta.set("goal:sid-work-goal",
+                               goals.GoalState("ship", status="done").to_json())
+        entered.clear()
+        await _run_one_tick()
+        assert entered == [], f"a finished goal row must not open the gate; got {entered}"
 
         # Fail OPEN: a store the probe cannot open is "unknown", never "idle" — the scan runs.
         monkeypatch.setattr("gateway.run_idle_gates._profile_session_db_probe", lambda _home: None)

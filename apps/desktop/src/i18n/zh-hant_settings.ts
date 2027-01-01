@@ -357,6 +357,9 @@ export const zhHantSettings = {
       hideThreadTimelineDesc: '隱藏每個對話右側邊緣的導覽列。',
       reasoningCollapsedTitle: '預設摺疊推理過程',
       reasoningCollapsedDesc: '保留串流推理內容，但在您開啟前維持摺疊。',
+      turnWorkFoldTitle: '將結束的回合摺疊為一行',
+      turnWorkFoldDesc:
+        '回合結束後，把它的工具呼叫行與其中的說明摺疊成一行「已工作」。關閉後，工作記錄會保留在對話中。',
       uiScaleTitle: '介面縮放',
       uiScaleDesc: (percent: number) =>
         `縮放整個應用程式的文字與介面。也可使用 Cmd/Ctrl 加 +、- 或 0 調整。目前：${percent}%`,
@@ -1143,7 +1146,8 @@ export const zhHantSettings = {
         '遠端主機上未安裝 Hermes。請在遠端安裝（curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh）或設定 Hermes 路徑。',
       sshErrPlatform: '不支援的遠端平台。Hermes Desktop 的 SSH 模式支援 Linux、macOS 和 Windows 遠端主機。',
       sshRetryPaused: (seconds: number) => `重試已暫停，請在 ${seconds} 秒後再試。`,
-      sshErrTimeout: 'SSH 連線逾時。主機可能無法存取或處於睡眠狀態。',
+      sshErrTimeout:
+        'SSH 連線逾時。主機可能無法存取或處於睡眠狀態。如果使用 SSH 金鑰需要核准，請檢查是否有待處理的授權要求。',
       sshErrUpdateRequired: '使用 Desktop SSH 連線前，請更新遠端主機上的 Hermes。',
       sshErrInteractiveAuth:
         'Tailscale SSH 需要互動式瀏覽器驗證。請在終端機執行 `ssh <host> true` 完成驗證後重試——Hermes 以非互動方式執行 SSH。',
@@ -1728,6 +1732,9 @@ export const zhHantSettings = {
       connectAnother: '連結其他提供方',
       otherProviders: '其他提供方',
       removeConfirm: provider => `移除 ${provider}？`,
+      openDefaultProfile: '開啟預設設定檔的帳號',
+      removeInherited: (provider, command) =>
+        `${provider} 的登入保存在預設設定檔中，請在那裡中斷連線。執行 \`${command}\` 可為本設定檔單獨登入。`,
       removeKeyManaged: provider => `${provider} 由 API 金鑰設定。請從 API Keys 中移除。`,
       removedTitle: '帳號已移除',
       removedMessage: provider => `${provider} 已移除。`,

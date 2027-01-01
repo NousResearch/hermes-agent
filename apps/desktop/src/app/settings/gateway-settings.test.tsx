@@ -2,6 +2,8 @@ import { GatewayReauthRequiredError } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import { I18nProvider } from '@/i18n'
+import { de } from '@/i18n/de'
 import { en } from '@/i18n/en'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $notifications } from '@/store/notifications'
@@ -833,13 +835,28 @@ describe('GatewaySettings', () => {
     // "SSH connection failed." fallback the table previously collapsed to.
     // (This file records notification calls, so read what was reported.)
     await waitFor(() =>
-      expect(notifyErrorMock).toHaveBeenCalledWith(
-        expect.objectContaining({ message: expect.stringContaining('ssh <host> true') }),
-        expect.anything()
+      expect(notifyMock).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'error', message: expect.stringContaining('ssh <host> true') })
       )
     )
-    expect(notifyErrorMock.mock.calls.some(([error]) => (error as Error)?.message === 'SSH connection failed.')).toBe(
-      false
+    expect(notifyErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('shows a classified SSH reason that is longer in another language', async () => {
+    getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'ssh', sshHost: 'build-box', sshPort: 22 })
+    const testConnectionConfig = vi.fn().mockResolvedValue({ reachable: false, sshError: 'interactive-auth' })
+    Object.assign(window.hermesDesktop, { testConnectionConfig })
+    const copy = de.settings.gateway
+
+    render(
+      <I18nProvider configClient={null} initialLocale="de">
+        <GatewaySettings />
+      </I18nProvider>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: copy.sshTestConnection }))
+
+    await waitFor(() =>
+      expect($notifications.get().map((n: { message?: string }) => n.message)).toContain(copy.sshErrInteractiveAuth)
     )
   })
 

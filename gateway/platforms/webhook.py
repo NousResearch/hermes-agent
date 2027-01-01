@@ -47,7 +47,8 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
 from gateway.platforms import webhook_replay
 from gateway.platforms.webhook_batch import (
-    CronEventBatcher, handle_batch_control, queue_cron_event, run_cron_batch, validate_batch_config)
+    CronEventBatcher, handle_batch_control, queue_cron_event, recover_pending_cron_batches, run_cron_batch,
+    validate_batch_config)
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
 from gateway.platforms.webhook_mcp_events import (
@@ -368,6 +369,7 @@ class WebhookAdapter(BasePlatformAdapter):
         logger.info("[webhook] Listening on %s:%d — routes: %s", self._host or "* (all interfaces, IPv4+IPv6)",
                     self._port, ", ".join(self._routes.keys()) or "(none configured)")
         self._wire_plugin_handlers(None)
+        await recover_pending_cron_batches(self)
         return True
 
     async def disconnect(self) -> None:

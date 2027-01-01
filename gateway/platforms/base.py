@@ -447,6 +447,7 @@ from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, P
 from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under
 from terminal_backends.environment import get_sandbox_dir
 from gateway.session import SessionSource, build_session_key
+from gateway.session_compression_pause import adapter_paused
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
 from gateway.session_transcript import TranscriptReadError
 from hermes_constants import CONNECTOR_DOWNLOADS_SUBDIR, get_default_hermes_root, get_hermes_dir, get_hermes_home, get_real_home
@@ -3657,10 +3658,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return False
         logger.warning("[%s] Healing stale session lock for %s (owner task done/absent)", self.name, session_key)
         self._active_sessions.pop(session_key, None)
-        self._pending_messages.pop(session_key, None)
+        if not adapter_paused(self, session_key):
+            self._pending_messages.pop(session_key, None)
+            self._discard_text_debounce(session_key)
         self._requeue_counts.pop(session_key, None)
         self._session_tasks.pop(session_key, None)
-        self._discard_text_debounce(session_key)
         return True
 
     def _start_session_processing(self, event: MessageEvent, session_key: str, *,
@@ -3723,6 +3725,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         self, session_key: str, command_guard: asyncio.Event) -> None:
         """Tail of /stop, /new, /reset: release the command-scoped guard, then
         spawn a fresh processing task for any follow-up queued meanwhile."""
+        if adapter_paused(self, session_key):
+            self._release_session_guard(session_key, guard=command_guard)
+            return
         await self._flush_text_debounce_now(session_key)
         pending_event = self._pending_messages.pop(session_key, None)
         self._release_session_guard(session_key, guard=command_guard)
@@ -4175,7 +4180,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _finish_session_task(self, session_key: str, interrupt_event: asyncio.Event) -> None:
         """Requeue late arrivals for a new owner or spawn a drain; release only our own guard."""
-        late_pending = self._pending_messages.pop(session_key, None)
+        late_pending = self.get_pending_message(session_key)
         current_task = asyncio.current_task()
         if late_pending is not None:
             existing_task = self._session_tasks.get(session_key)
@@ -4282,7 +4287,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 "on_processing_complete", event,
                 ProcessingOutcome.SUCCESS if processing_ok else ProcessingOutcome.FAILURE)
             await self._flush_text_debounce_now(session_key)
-            if session_key in self._pending_messages:
+            if session_key in self._pending_messages and not adapter_paused(self, session_key):
                 pending_event = self._pending_messages[session_key]
                 delay = self._requeue_backoff_delay(session_key, pending_event, event)
                 if not delay:  # a backed-off event stays queued until the drain task wakes
@@ -4390,7 +4395,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if delay > 0:
             await asyncio.sleep(delay)
             await self._flush_text_debounce_now(session_key)  # as every other task exit does
-            if (popped := self._pending_messages.pop(session_key, None)) is None:  # consumed elsewhere during the back-off
+            if (popped := self.get_pending_message(session_key)) is None:  # consumed or paused during back-off
                 self._cleanup_finished_session_task(session_key, guard)
                 return
             pending_event = popped
@@ -4404,18 +4409,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _cleanup_finished_session_task(
         self, session_key: str, interrupt_event: Optional[asyncio.Event]) -> None:
-        """Release a finished owner task's guard, dropping its ``_session_tasks`` entry ONLY if the
-        guard was released: after a concurrent guard swap the done-task entry lets
-        ``_session_task_is_stale`` heal the orphan.
-
-        Release-then-conditional-delete is the #48300 fix: when a concurrent path (reset/new command, drain
-        handoff) swapped ``_active_sessions[key]`` to a different guard, ``_release_session_guard`` skips on
-        the guard mismatch and the lock stays installed. If we deleted ``_session_tasks`` unconditionally
-        (the old order), ``_session_task_is_stale`` would later see no owner task and report "not stale", so
-        the orphaned guard would never be healed — a permanent session deadlock. Keeping the done-task entry
-        when the guard survives lets the on-entry self-heal detect the stale lock and clear it on the next
-        inbound message.
-        """
+        """Release only our guard before deleting its task (#48300). A concurrent command's
+        replacement guard keeps the done-task entry so stale-lock healing can detect it."""
         self._release_session_guard(session_key, guard=interrupt_event)
         if session_key not in self._active_sessions:
             self._session_tasks.pop(session_key, None)
@@ -4457,8 +4452,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return interrupts_turn(self._active_sessions.get(session_key), current_run)
 
     def get_pending_message(self, session_key: str) -> Optional[MessageEvent]:
-        """Get and clear any pending message for a session."""
-        return self._pending_messages.pop(session_key, None)
+        """Get and clear pending input, unless compression recovery still holds it."""
+        return None if adapter_paused(self, session_key) else self._pending_messages.pop(session_key, None)
 
     def build_source(
         self, chat_id: str, chat_name: Optional[str] = None, chat_type: str = "dm",

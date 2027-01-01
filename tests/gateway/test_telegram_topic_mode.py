@@ -166,6 +166,15 @@ def _make_runner(session_db=None):
     return runner
 
 
+def _restore_runner(db):
+    from gateway.session import SessionStore
+
+    runner = _make_runner(session_db=db)
+    runner.session_store = SessionStore(db.scope.profile_dir / "sessions", runner.config)
+    runner.session_store._db = db
+    return runner
+
+
 def test_root_dm_auto_transfer_defers_lobby_recovery_until_creation_attempt(tmp_path):
     db = storage_handle(tmp_path)
     _seed_two_topic_bindings(db)
@@ -193,7 +202,7 @@ async def test_topic_restore_quote_never_exposes_compaction_scaffolding(tmp_path
         f"{_SUMMARY_END_MARKER}"
     )
     seed_messages(db, "restorable", {"role": "assistant", "content": summary})
-    runner = _make_runner(session_db=db)
+    runner = _restore_runner(db)
 
     result = await runner._restore_telegram_topic_session(
         _make_event("/topic restorable", thread_id="17585"),
@@ -222,7 +231,7 @@ async def test_topic_restore_quote_unwraps_merged_assistant_carrier(tmp_path):
         f"{_SUMMARY_END_MARKER}"
     )
     seed_messages(db, "restorable", {"role": "assistant", "content": carrier})
-    runner = _make_runner(session_db=db)
+    runner = _restore_runner(db)
 
     result = await runner._restore_telegram_topic_session(
         _make_event("/topic restorable", thread_id="17585"),
@@ -742,7 +751,7 @@ async def test_topic_restore_renames_topic_to_restored_session_title(
     session_db.sessions.set_title("old-session", "Quarterly Tax Planning")
     seed_messages(session_db, "old-session", {"role": "user", "content": "help with taxes"},
                   {"role": "assistant", "content": "Sure, happy to help."})
-    runner = _make_runner(session_db=session_db)
+    runner = _restore_runner(session_db)
     runner._run_agent = AsyncMock(
         side_effect=AssertionError("/topic restore must not enter the agent loop")
     )

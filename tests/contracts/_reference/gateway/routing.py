@@ -643,14 +643,20 @@ class InMemoryRoutingRepository:
     def is_session_linked_to_topic(self, *, session_id: str) -> bool:
         return self.get_topic_binding_for_session(session_id=session_id) is not None
 
-    def delete_topic_binding(self, *, chat_id: str, thread_id: str, profile_name: str = "default") -> int:
+    def delete_topic_binding(self, *, chat_id: str, thread_id: str, profile_name: str = "default",
+                             undo_first_bind: str | None = None) -> int:
         tables = self._topic_tables()
         if tables is None:
             return 0
         modes, bindings = tables
         profile, chat = normalize_topic_profile_name(profile_name), str(chat_id)
-        if bindings.pop((profile, chat, str(thread_id)), None) is None:
+        lane = (profile, chat, str(thread_id))
+        binding = bindings.get(lane)
+        if binding is None or (undo_first_bind is not None and binding.session_id != undo_first_bind):
             return 0
+        del bindings[lane]
+        if undo_first_bind is not None:
+            return 1
         if not any(key[:2] == (profile, chat) for key in bindings) and (row := modes.get((profile, chat))) is not None:
             row.update(enabled=False, updated_at=time.time())
         return 1

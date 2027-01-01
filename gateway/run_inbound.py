@@ -43,6 +43,7 @@ from gateway.run_turn_setup_guard import (
     pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.session_compression_pause import gate_message, route_paused
 from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
@@ -677,6 +678,8 @@ class GatewayInboundMixin(
         """A /stop, /new or /reset past the slash-access gate (and idle, command hooks): the text or media
         burst the receiving adapter still holds is the old chat's, so it never becomes a turn after
         the command (#81370). A refused or hook-denied command leaves the caller's input alone."""
+        if route_paused(self.session_store, self._session_key_for_source(event.source)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return
         if (adapter := self._intake_adapter_for(event.source)) is not None:
             adapter._discard_text_debounce(adapter._event_session_key(event))
 
@@ -687,6 +690,8 @@ class GatewayInboundMixin(
         and ``unknown`` rows are untouched; settled silently, no pause notice), then interrupts the
         claimed generation: a turn still constructing its agent latches the Stop for adopt_agent."""
         from gateway.session_authorities import active_authority
+        if route_paused(self.session_store, _quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return
         authority = active_authority(self)
         sid = authority.logical_owner(self.session_store.peek_session_id(_quick_key)) if authority else None
         if not sid or sid not in authority.sessions:
@@ -1218,6 +1223,8 @@ class GatewayInboundMixin(
         drops it (``reply`` None). Answers to a prompt Hermes is waiting on (clarify, confirm, a
         bare yes/no to a blocking approval) pierce the mute, so the running turn never hangs on
         them; commands pierce it too. Internal events skip both, so completions are never lost."""
+        if _quick_key in getattr(self, "_topic_restores", ()):
+            return False, None  # Let gate_message refuse input before it can answer a prompt.
         if is_internal:
             if source.platform == Platform.LOCAL:
                 from gateway.session_commands import drop_local_confirm
@@ -1386,9 +1393,12 @@ class GatewayInboundMixin(
             return _paused_notice
 
         _quick_key = self._session_key_for_source(source)
+        # A typed answer to /new is a control reply, not another turn on the paused route.
         _answered, _reply = await self._hm_pre_turn_intercepts(event, source, _quick_key, is_internal)
         if _answered:
             return _reply
+        if (notice := await gate_message(self, event, source, _quick_key)) is not None:
+            return notice
 
         _owned, _authority_reply = await self._hm_authority_admission(event, source, _quick_key, is_internal)
         if _owned:

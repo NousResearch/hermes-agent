@@ -4,6 +4,7 @@ import logging
 from typing import Any, Optional
 
 from gateway.config import Platform
+from gateway.session_compression_pause import is_paused
 
 logger = logging.getLogger("gateway.run")
 
@@ -55,6 +56,7 @@ def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) 
                 entry for entry in runner.session_store._entries.values()
                 if entry.resume_pending
                 and not entry.suspended
+                and not is_paused(entry)
                 and entry.origin is not None
                 and entry.resume_reason in runner._AUTO_RESUME_REASONS
                 and (platform is None or entry.origin.platform == platform

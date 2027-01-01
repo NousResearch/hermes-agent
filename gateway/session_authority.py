@@ -1823,7 +1823,7 @@ class SessionAuthority:
             if row == 'held':
                 # Decided in the step the drain exits in: a Resume that landed while a held claim was
                 # being returned found this drain still running (``_schedule`` only set ``rescan``).
-                if session_queue_hold.holds_head(live, first):
+                if session_queue_hold.drain_still_held(self, live, first):
                     return None
                 continue
             if row != 'classic_busy':

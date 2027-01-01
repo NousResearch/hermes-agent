@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone, UTC
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Optional
 
+from gateway.session_compression_pause import is_paused
 from gateway.session_persistence import RESUME_RESET, _apply_to_held_row, _held_row_entry
 from gateway.session_routing_state import SessionStoreHost
 from persistence.conversation.sessions import parse_model_config
@@ -80,7 +81,7 @@ def crash_turn_max_age() -> int:
 def _is_live_turn_marker(entry: SessionEntry, epoch_now: float, max_age_seconds: int) -> bool:
     """A turn marker the dead process left on a non-suspended session, recent enough to resume."""
     started_at = entry.active_turn_started_at
-    if not entry.active_turn_token or started_at is None or entry.suspended:
+    if not entry.active_turn_token or started_at is None or entry.suspended or is_paused(entry):
         return False
     # Epoch arithmetic: a pre-upgrade naive marker reads as local time, an aware one exactly.
     return max_age_seconds <= 0 or epoch_now - started_at.timestamp() <= max_age_seconds
@@ -439,7 +440,7 @@ class SessionLifecycleMixin(SessionStoreHost):
         """Mark a session resumable after a restart interruption (keeps the session_id/transcript,
         unlike ``suspend_session``). True if marked."""
         def _apply(entry: SessionEntry):
-            if entry.suspended:  # never override an explicit ``suspended`` (hard forced-wipe)
+            if entry.suspended or is_paused(entry):  # neither route permits automatic continuation
                 return False
             entry.resume_pending = True
             entry.resume_reason = reason
@@ -563,7 +564,7 @@ class SessionLifecycleMixin(SessionStoreHost):
         cutoff = _now() - timedelta(days=max_age_days)
         def _idle(key: str, entry: SessionEntry) -> bool:
             # The callback is keyed by session_key, NOT session_id.
-            return (not entry.suspended and entry.updated_at < cutoff
+            return (not entry.suspended and not is_paused(entry) and entry.updated_at < cutoff
                     and not self._has_active_processes_safe(key, context="prune"))
 
         self._ensure_loaded()

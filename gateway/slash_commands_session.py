@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import shlex
-from typing import Any, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Literal, Optional, Union
 
 from agent.i18n import t
 from approval import preapproved
@@ -225,6 +225,23 @@ class ManualCompressionOutcome:
     message_count: Optional[int] = None
 
 
+def _failed_recovery() -> ManualCompressionOutcome:
+    from gateway.session_compression_pause import pause_notice
+    return ManualCompressionOutcome("Compaction committed, but routing recovery failed. " + pause_notice(), "failed")
+
+
+async def _recover_after_compress(runner, source, entry, outcome, *, evict=True):
+    from gateway.session_compression_pause import clear_after_compress, is_paused, settle_pause
+    if not is_paused(entry):
+        return outcome
+    try:
+        await settle_pause(clear_after_compress(runner, source, entry, evict=evict))
+    except Exception:
+        logger.warning("Compaction committed but route recovery failed", exc_info=True)
+        return _failed_recovery()
+    return outcome
+
+
 async def _compress_codex_app_server_outcome(
     runner, session_key: str, session_id: str, trigger: Optional[str] = None
 ) -> ManualCompressionOutcome:
@@ -262,6 +279,19 @@ def _is_per_user_matrix_key(key: str, lane: SessionSource) -> bool:
 
 class GatewaySessionCommandsMixin:
     """Session-transcript slash commands (/new, /resume, /branch, /title, /save, /undo, /retry, /topic, /compress)."""
+
+    if TYPE_CHECKING:  # supplied by GatewayRunner and its sibling mixins
+        session_store: Any
+        async_session_store: Any
+        persistence: Any
+        def _invalidate_session_run_generation(self, session_key: str, *, reason: str = "") -> int: ...
+        def _release_running_agent_state(self, session_key: str, *, run_generation: Optional[int] = None) -> bool: ...
+        def _evict_cached_agent(self, session_key: str, *, commit_memory: bool = False,
+                                release_after_turn: bool = False) -> None: ...
+        def _clear_conversation_scope(self, session_key: str, *, reason: str) -> None: ...
+        def _reset_notice_session_info(self, source: SessionSource) -> str: ...
+        def _telegram_topic_new_header(self, source: SessionSource) -> Optional[str]: ...
+        async def _rename_telegram_topic_after_switch(self, source: SessionSource, session_entry, title: str) -> None: ...
 
     # ------------------------------------------------------------------ /new, /reset
 
@@ -343,23 +373,15 @@ class GatewaySessionCommandsMixin:
             authority._publish_route(event.source, sid, session_key)
         return await discard_lost_turns(authority, sid)
 
-    async def _handle_reset_command(self, event: MessageEvent) -> str | EphemeralReply:
-        """Handle /new or /reset command."""
-        event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
-        source = event.source
-        session_key = self._session_key_for_source(source)
-        await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
+    async def _teardown_for_reset(self, session_key, old_entry=None):
+        """Clean up the departing conversation. A paused reset calls this only after commit."""
         self._invalidate_session_run_generation(session_key, reason="session_reset")
         # Evict the running-agent slot now that the generation is bumped: the in-flight run's own
         # guarded release (old generation) returns False and would leave a zombie slot that silently
         # drops all later messages. Idempotent, so the run's finally calling it again is harmless.
         self._release_running_agent_state(session_key)
-        # Snapshot the old entry so on_session_finalize can report the expiring session id.
-        # Evict the running-agent slot now that the generation is bumped. The in-flight run's own guarded
-        # release (run_generation=old) will return False and leave its dead agent behind; clearing here
-        # keeps the slot from becoming a zombie that silently drops all later messages (#28686). Idempotent,
-        # so the run's finally calling it again is harmless.
-        old_entry = self.session_store._entries.get(session_key)
+        if old_entry is None:
+            old_entry = self.session_store._entries.get(session_key)
         # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
         from agent.compaction.modes.prepared import forget_for_agent, forget_saved
         from gateway.run import _cached_agent_for_hygiene
@@ -380,7 +402,20 @@ class GatewaySessionCommandsMixin:
             interrupt_for_session(session_key=session_key, reason="session_reset",
                                   parent_session_id=str(getattr(old_entry, "session_id", "") or ""))
         _reset_process_scoped_tool_state()
+        return old_entry
 
+    async def _handle_reset_command(self, event: MessageEvent) -> str | EphemeralReply:
+        """Handle /new or /reset command."""
+        from gateway.session_compression_pause import is_paused, settle_pause
+        from gateway.slash_commands_session_recovery import reset_paused
+        source = event.source
+        session_key = self._session_key_for_source(source)
+        entry = await self.async_session_store.lookup_by_session_key(session_key)
+        if is_paused(entry):
+            return await settle_pause(reset_paused(self, event, entry))
+        event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
+        await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
+        old_entry = await self._teardown_for_reset(session_key)
         _old_sid = old_entry.session_id if old_entry else None
         from gateway.session_automation import move_route_wakes, route_owner_lock
         # Telegram DM topic lane: the binding follows the route at once, inside the publication, so a message
@@ -395,6 +430,10 @@ class GatewaySessionCommandsMixin:
             if new_entry is None:  # no existing session: create one
                 new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
             await self._bind_topic_after_reset(source, new_entry)
+        return await self._reset_reply(event, session_key, _old_sid, new_entry, had_session, paused_count)
+
+    async def _reset_reply(self, event, session_key, _old_sid, new_entry, had_session, paused_count):
+        source = event.source
         await self._fire_session_reset_hooks(source, session_key, _old_sid,
                                              new_entry.session_id if had_session else None)
         # Scoped to the profile serving this source so a multiplexed /new banner reports the
@@ -402,6 +441,7 @@ class GatewaySessionCommandsMixin:
         try:
             session_info = await asyncio.to_thread(self._reset_notice_session_info, source)
         except Exception:
+            logger.debug("Reset notice could not load session details", exc_info=True)
             session_info = ""
         default_header = t("gateway.reset.header_default" if had_session else "gateway.reset.header_new")
         header = await asyncio.to_thread(self._telegram_topic_new_header, source) or default_header
@@ -415,6 +455,7 @@ class GatewaySessionCommandsMixin:
             from hermes_cli.tips import get_random_tip
             _tip_line = t("gateway.reset.tip", tip=get_random_tip())
         except Exception:
+            logger.debug("Reset notice could not load a tip", exc_info=True)
             _tip_line = ""
         body = f"{header}\n\n{session_info}" if session_info else header
         if paused_count:
@@ -615,7 +656,7 @@ class GatewaySessionCommandsMixin:
         """The Matrix lane *target_id* was last used on, and its session key; None when there is none.
         Read from the row, which a finished turn and a switch rewrite: an older route to the same
         session can stay in the routing table ahead of the current one."""
-        if (store := self.persistence) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if (store := self.persistence) is None:
             return None
         try:
             record = await store.aio.sessions.get(target_id)
@@ -687,6 +728,9 @@ class GatewaySessionCommandsMixin:
 
     async def _handle_retry_command(self, event: MessageEvent) -> str:
         """Handle /retry command - re-send the last user message."""
+        from gateway.session_compression_pause import route_paused, pause_notice
+        if route_paused(self.session_store, self._session_key_for_source(event.source)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return pause_notice()
         # The canonical projection skips bookkeeping rows (role=user + display_kind) and pure
         # handoffs while still recognizing a real ask embedded in a compaction carrier.
         from session_rules.turns import (
@@ -983,14 +1027,18 @@ class GatewaySessionCommandsMixin:
         from agent.compaction.modes.manual import compress_now, render_compress_result
         from agent.compaction.ui.display import engine_outcome
         from gateway.run_turn_hygiene import compaction_agent_scope
+        from gateway.session_compression_pause import is_paused
 
         session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         model, runtime_kwargs = self._resolve_session_agent_runtime(source=source, session_key=session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if str(runtime_kwargs.get("api_mode") or "").lower() == "codex_app_server":
             # Context lives in the server-side thread of the LIVE cached agent; a temporary agent
             # has none (and finally-eviction would destroy the real context).
-            return await _compress_codex_app_server_outcome(
+            outcome = await _compress_codex_app_server_outcome(
                 self, session_key, session_entry.session_id, trigger=trigger)
+            if trigger is None and outcome.status == "compressed":
+                return await _recover_after_compress(self, source, session_entry, outcome, evict=False)
+            return outcome
         if not runtime_kwargs.get("api_key"):
             return ManualCompressionOutcome(t("gateway.compress.no_provider"), "no_provider")
         # FULL transcript (tool results included), like auto-compress: user/assistant-only starves
@@ -1005,7 +1053,7 @@ class GatewaySessionCommandsMixin:
         runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
         tmp_agent = await self._build_manual_compression_agent(session_entry.session_id, model, runtime_kwargs)
-        started_id, tell_viewers = session_entry.session_id, None
+        started_id, tell_viewers, result = session_entry.session_id, None, None
         # The live agent is evicted below: this compaction splices (or waits for) what it prepared ahead, as
         # hygiene does, instead of paying for a second summary. Another session's agent keeps its own.
         live = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -1038,18 +1086,25 @@ class GatewaySessionCommandsMixin:
             tell_viewers = await asyncio.to_thread(publish_compacted_context, self, session_key, compacted_id,
                                                    tmp_agent, result.after_messages, session_agent)
             after_count = len([m for m in result.after_messages if m.get("role") in {"user", "assistant", "tool"}])
+        except Exception:
+            if is_paused(session_entry) and result is not None and result.committed:
+                return _failed_recovery()
+            raise
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)
             cached = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            if cached is None or getattr(cached, "session_id", None) in {started_id, tmp_agent.session_id}:
-                self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files  # ty: ignore[missing-attribute]
+            if not is_paused(session_entry) and (cached is None or getattr(cached, "session_id", None) in {started_id, tmp_agent.session_id}):
+                self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files
             # else a /resume or /new took the key mid-summary: the cached agent is the new session's
             if tell_viewers is not None:  # after the evict: a snapshot then answers the size the frame shows
                 tell_viewers()
             # Off-loop + bounded: teardown can block on subprocess/network/SQLite.
             await self._cleanup_agent_resources_off_loop(tmp_agent, context="manual compression",  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                                                          session_key=session_key)
-        return ManualCompressionOutcome(reply_text, "compressed", message_count=after_count)
+        outcome = ManualCompressionOutcome(reply_text, "compressed", message_count=after_count)
+        if trigger is None:
+            return await _recover_after_compress(self, source, session_entry, outcome)
+        return outcome
 
     async def _build_manual_compression_agent(self, session_id: str, model, runtime_kwargs: dict):
         """Build the throwaway AIAgent that performs a manual /compress rewrite of *session_id*."""
@@ -1101,13 +1156,13 @@ class GatewaySessionCommandsMixin:
         Returns True when adopted/committed, False when an attached route moved on mid-summary."""
         from gateway.session_detached import detached_route_of
 
-        new_session_id, sessions = tmp_agent.session_id, self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        new_session_id, sessions = tmp_agent.session_id, self.async_session_store
         detached = detached_route_of(source) is not None
         if new_session_id != session_entry.session_id:
             if detached:
                 # Register the owner hint BEFORE persisting so secondary-profile by-id writes/reads
                 # resolve to the secondary profile's store rather than the launch home.
-                self.session_store._lazy("_session_owner_hints", dict)[new_session_id] = session_entry.session_key  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                self.session_store._lazy("_session_owner_hints", dict)[new_session_id] = session_entry.session_key
             # Published child is already durable; a rewrite would drop rows cloned at publish.
             if not await sessions.persist_rotated_compression_child(
                     session_entry.session_id, new_session_id, compressed):
@@ -1441,6 +1496,14 @@ class GatewaySessionCommandsMixin:
         conflict = await self._telegram_topic_switch_conflict(source, target_id)
         if conflict is not None:
             return conflict
+        from gateway.session_compression_pause import is_paused
+        if is_paused(current_entry):
+            from gateway.slash_commands_session_recovery import resume_paused
+            from gateway.session_compression_pause import pause_notice, settle_pause
+            new_entry = await settle_pause(resume_paused(self, source, current_entry, target_id, authority, local_owner))
+            if new_entry is None:
+                return "Recovery failed. " + pause_notice()
+            return await self._resume_reply(store, source, new_entry, target_id, name, allow_cross_room, current_entry, 0)
         self._release_running_agent_state(session_key)
         with self._telegram_topic_publication(source):
             new_entry = await self.async_session_store.switch_session(
@@ -1473,6 +1536,9 @@ class GatewaySessionCommandsMixin:
         # Evict so the next turn rebuilds with the right session_id — the cached AIAgent's memory
         # provider cached _session_id at initialize() and would keep writing to the wrong session.
         self._evict_cached_agent(session_key)
+        return await self._resume_reply(store, source, new_entry, target_id, name, allow_cross_room, current_entry, left_count)
+
+    async def _resume_reply(self, store, source, new_entry, target_id, name, allow_cross_room, current_entry, left_count):
         title = await store.aio.sessions.get_title(target_id) or name
         await self._rename_telegram_topic_after_switch(source, new_entry, title)
         left_notice = (t("gateway.reset.paused_left", count=left_count,

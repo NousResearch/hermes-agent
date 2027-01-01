@@ -12,7 +12,7 @@ import threading
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Optional, Tuple, cast
 
 from agent.compaction.ui.display import project_compaction_message_for_display
 from agent.i18n import t
@@ -791,17 +791,56 @@ class GatewayTopicThreadsMixin:
         return "\n".join(lines)
 
     async def _restore_telegram_topic_session(self, event: MessageEvent, raw_session_id: str) -> str:
-        """Restore an existing Telegram-owned Hermes session into this topic."""
+        """Hold admission until the topic and route have settled, even on cancellation."""
+        from gateway.session_compression_pause import settle_pause
+
+        runner = cast("GatewayRunner", self)
         source = event.source
-        db = self.persistence.aio
+        key = runner._session_key_for_source(source)
+        restoring = self.__dict__.setdefault("_topic_restores", set())
+        if key in restoring or runner._is_session_running(key):
+            return "Session is busy changing routes. Please retry."
+        restoring.add(key)
+        try:
+            db = self.persistence
+            layout = await asyncio.to_thread(runner.session_store.topic_restore_layout, key, db)
+            if layout is None:
+                return "Topic restoration could not verify the session store."
+            entry = await asyncio.to_thread(runner.session_store.lookup_by_session_key, key)
+            sid = entry.session_id if entry else None
+            error, target = await settle_pause(
+                self._restore_topic_with_admission(event, raw_session_id, db, key, entry, sid, layout))
+        except TopicAlreadyLinked:
+            return t("gateway.topic.already_linked")
+        except Exception:
+            logger.warning("Topic restoration failed", exc_info=True)
+            return "Session restoration could not be persisted. Please retry."
+        finally:
+            restoring.discard(key)
+            if getattr(event, "_compression_recovered", False) is True:
+                from gateway.session_compression_pause import wake_recovered
+                wake_recovered(self, key, source)
+        if error:
+            return error
+        return await self._restored_topic_reply(db.aio, source, target)
+
+    async def _restore_topic_with_admission(self, event, raw_session_id, handle, key, entry, sid, layout):
+        from gateway.session_lifecycle import is_delegate_child_row
+
+        runner = cast("GatewayRunner", self)
+        source = event.source
+        db = handle.aio
         session_id = await db.sessions.resolve_id(raw_session_id.strip())
         session = await db.sessions.get(session_id) if session_id else None
         if not session:
-            return t("gateway.topic.session_not_found", session_id=raw_session_id.strip())
-        if str(session.source or "") != "telegram":
-            return t("gateway.topic.not_telegram_session")
-        if str(session.user_id or "") != str(source.user_id):
-            return t("gateway.topic.not_your_session")
+            return t("gateway.topic.session_not_found", session_id=raw_session_id.strip()), None
+        if str(session.source or "") != "telegram" or is_delegate_child_row(session.as_session_row()):
+            return t("gateway.topic.not_telegram_session"), None
+        if (not source.user_id or str(session.user_id or "") != str(source.user_id)
+                or (session.profile_name and session.profile_name != handle.scope.name)
+                or not runner.session_store._recovered_row_allowed_for_active_profile(
+                    requested_session_key=key, recovered=session.as_session_row())):
+            return t("gateway.topic.not_your_session"), None
         linked = await db.routing.is_session_linked_to_topic(session_id=session_id)
         topic_profile = self._telegram_topic_profile_name(source)
         current_binding = await db.routing.get_topic_binding(
@@ -809,16 +848,61 @@ class GatewayTopicThreadsMixin:
         )
         already_linked = t("gateway.topic.already_linked")
         if linked and (not current_binding or current_binding.session_id != session_id):
-            return already_linked
-        try:
-            await db.routing.bind_topic(
-                chat_id=str(source.chat_id), thread_id=str(source.thread_id), user_id=str(source.user_id),
-                session_key=self._session_key_for_source(source), session_id=session_id, managed_mode="restored",
-                profile_name=topic_profile,
-            )
-        except TopicAlreadyLinked:
-            return already_linked
-        title = await db.sessions.get_title(session_id) or session_id
+            return already_linked, None
+        if entry and (not entry.origin or entry.origin.user_id != source.user_id
+                      or runner._session_key_for_source(entry.origin) != key):
+            return t("gateway.topic.not_your_session"), None
+        if current_binding and (current_binding.session_id not in (sid, session_id)
+                                or current_binding.session_key != key or current_binding.user_id != str(source.user_id)):
+            return already_linked, None
+        with self._telegram_topic_publication(source):
+            if layout == "secondary":
+                from gateway.session_compression_pause import is_paused, pause_notice
+                if is_paused(entry):
+                    return pause_notice(), None
+            await self._commit_telegram_restore(event, handle, key, entry, sid, session_id, current_binding, layout)
+        return None, session_id
+
+    def _restore_secondary_binding(self, db, entry, sid, fresh, topic):
+        """The profile owns the binding; the launch store owns the route used by commands like /undo."""
+        from gateway.session_compression_pause import is_paused
+
+        store = cast("GatewayRunner", self).session_store
+        key = fresh.session_key
+        lane = dict(profile_name=topic.profile, chat_id=topic.chat_id, thread_id=topic.thread_id)
+
+        def bind(expected, target, mode):
+            if mode is None:  # Undo a first bind without disabling topic mode.
+                return db.routing.delete_topic_binding(**lane, undo_first_bind=expected)
+            if expected is None and db.routing.get_topic_binding(**lane) is not None:
+                return False
+            return db.routing.bind_topic(**lane, user_id=topic.user_id, session_key=key, session_id=target,
+                                         managed_mode=mode, expected_session_id=expected)
+
+        with _TOPIC_SWITCH_BIND_LOCK:
+            if topic.profile != db.scope.name or store.topic_restore_layout(key, db) != "secondary":
+                raise RuntimeError("Topic store changed during restoration")
+            current = store.lookup_by_session_key(key)
+            prior = db.routing.get_topic_binding(**lane)
+            if (current is not entry or is_paused(current) or (current and current.session_id != sid)
+                    or (prior.session_id if prior else None) != topic.expected_id
+                    or (prior and (prior.user_id != topic.user_id or prior.session_key != key))):
+                raise RuntimeError("Topic changed during restoration")
+            target = (topic.binding_id or fresh.session_id) if topic.mode is not None else None
+            if not bind(topic.expected_id, target, topic.mode):
+                raise RuntimeError("Topic changed during restoration")
+            try:
+                return store.commit_topic_route(db, entry, sid, fresh, None)
+            except Exception:
+                # A rejected route must not be resurrected by the next turn's binding heal.
+                if not bind(target, topic.expected_id, prior.managed_mode if prior else None):
+                    raise RuntimeError("Topic changed during restore rollback")
+                raise
+
+    async def _restored_topic_reply(self, db, source, session_id):
+        title = session_id
+        with suppress(Exception):
+            title = await db.sessions.get_title(session_id) or session_id
         # Restored titles bypass auto-titling, so rename the newly bound topic here.
         await self._rename_telegram_topic_for_session_title(source, session_id, title)
         last_assistant = None
@@ -832,3 +916,51 @@ class GatewayTopicThreadsMixin:
                     break
         response = t("gateway.topic.restored", title=title)
         return response + (t("gateway.topic.restored_last_message", text=last_assistant) if last_assistant else "")
+
+    async def _commit_telegram_restore(self, event, db, key, entry, sid, target, binding, layout):
+        from dataclasses import replace
+        from gateway.session import SessionEntry
+        from gateway.session_automation import move_route_wakes, reset_and_rehome_messages
+        from gateway.session_compression_pause import evict_after_recovery, is_paused
+        from gateway.session_identity import transport_profile_of
+        from gateway.session_lifecycle import _now
+        from persistence.gateway.routing import TopicRestore
+
+        runner = cast("GatewayRunner", self)
+        source, store = event.source, runner.session_store
+        topic = TopicRestore(self._telegram_topic_profile_name(source), str(source.chat_id),
+                             str(source.thread_id), str(source.user_id), binding.session_id if binding else None)
+        switch = self._restore_secondary_binding if layout == "secondary" else store.commit_topic_route
+        if target == sid:
+            # Rebinding the same transcript is not recovery from compression exhaustion.
+            await asyncio.to_thread(switch, db, entry, sid, entry, topic)
+            return
+        now = _now()
+        fresh = SessionEntry(session_key=key, session_id=target, created_at=now, updated_at=now,
+                             origin=source, display_name=source.chat_name, platform=source.platform,
+                             chat_type=source.chat_type, transport_profile=transport_profile_of(source))
+
+        def commit():
+            return switch(db, entry, sid, fresh, topic)
+
+        def rollback():
+            undo = replace(topic, expected_id=target, mode=binding.managed_mode if binding else None,
+                           binding_id=binding.session_id if binding else None)
+            switch(db, fresh, target, entry, undo)
+
+        if entry is None:
+            await asyncio.to_thread(commit)
+            await asyncio.to_thread(store.finish_topic_restore, None, fresh)
+            return
+        _, release = await reset_and_rehome_messages(self, key, sid, transition=commit, rollback=rollback)
+        try:
+            await asyncio.to_thread(store.finish_topic_restore, sid, fresh)
+            await move_route_wakes(self, key, sid)
+            queued = list(runner._overflow_queue(key) or ())
+            runner._clear_conversation_scope(key, reason="resume")
+            runner._session_state(key).conversation.queued_events.extend(queued)
+            evict_after_recovery(self, key, source)
+        finally:
+            release()
+        if is_paused(entry):
+            event._compression_recovered = True

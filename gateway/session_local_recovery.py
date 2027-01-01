@@ -298,6 +298,9 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
             # cold restore). An untoggled entry stays None and keeps following the launch policy.
             if current is not None:
                 entry.yolo = current.yolo
+                # Route metadata can change after creation (e.g. a compression pause).
+                # Only the same target's current state supersedes the receipt copy.
+                entry.metadata = dict(current.metadata)
             entry.origin = source
             _publish_local_route_locked(store, entry)
         adapter.policies[chat_id] = policy

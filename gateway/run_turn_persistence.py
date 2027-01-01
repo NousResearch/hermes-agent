@@ -484,6 +484,14 @@ class GatewayTurnPersistenceMixin:
             if guidance not in (response or ""):
                 response = f"{response}\n\n{guidance}" if response else guidance
         elif agent_result.get("compression_exhausted") and session_entry and session_key:
+            from gateway.session_compression_pause import exhaustion_action, set_pause, pause_notice, settle_pause
+            exhausted_id = session_entry.session_id
+            if await asyncio.to_thread(exhaustion_action, self, source) == "pause":
+                durable = await settle_pause(asyncio.to_thread(
+                    set_pause, self.session_store, session_key, exhausted_id, True))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                if event is not None:
+                    event._compression_paused = True
+                return pause_notice(durable=durable), session_entry
             if not self._hmwa_defer_exhaustion_reset(session_entry, session_key, source):
                 session_entry = await self._hmwa_rotate_exhausted_session(session_entry, session_key, source, event)
                 self._hmwa_replay_exhausted_request(event, agent_result, session_entry, session_key, source)
@@ -583,13 +591,20 @@ class GatewayTurnPersistenceMixin:
             session_entry, session_key, source)
         return True
 
-    async def _hmwa_rotate_exhausted_session(self, session_entry, session_key, source, event=None):
+    async def _hmwa_rotate_exhausted_session(self, session_entry, session_key, source, event=None, *, paused_id=None):
         """The compression-exhaustion auto-reset itself; returns the route's (fresh) entry. A steer
         still buffered on the evicted agent runs on the fresh session as its next turn."""
         logger.info("Auto-resetting session %s after compression exhaustion.", session_entry.session_id)
         from gateway.session_automation import move_route_wakes, reset_and_rehome_messages
         # Messages queued behind the exhausted turn still run, on the fresh session (unlike /new).
-        new_entry, release_fresh = await reset_and_rehome_messages(self, session_key, session_entry.session_id)
+        if paused_id is None:
+            new_entry, release_fresh = await reset_and_rehome_messages(self, session_key, session_entry.session_id)
+        else:
+            new_entry, release_fresh = await reset_and_rehome_messages(
+                self, session_key, paused_id,
+                transition=lambda: self.session_store.reset_session(session_key, paused_id=paused_id))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if new_entry is None:
+                raise RuntimeError("paused route changed before reset")
         try:
             await move_route_wakes(self, session_key, session_entry.session_id)
             steer = self._take_steer_before_eviction(session_key, source, event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin

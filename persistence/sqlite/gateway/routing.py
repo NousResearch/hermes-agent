@@ -17,7 +17,7 @@ from persistence import JsonValue, SessionId, SessionRowMissing
 from persistence.core.artifacts import SessionArtifacts
 from persistence.gateway.routing import (
     ORPHAN_ADOPTION_MAX_GAP_S, NeverActivePrune, NeverActiveSession, OrphanReport, RecoveredPeerSession,
-    TopicAlreadyLinked, TopicBinding, normalize_topic_profile_name,
+    RouteChanged, TopicAlreadyLinked, TopicBinding, TopicRestore, normalize_topic_profile_name,
 )
 
 from .._backend import SQLiteStore, register_repository, translated
@@ -42,6 +42,72 @@ logger = logging.getLogger("hermes_state")
 # makes ``json_each`` materialise all of it at once; 5,000 routes a statement keeps the statement count
 # in single digits without holding the index a second time.
 _SAVE_BATCH = 5_000
+
+
+def _bind_topic_row(conn, profile_name, chat_id, thread_id, user_id, session_key, session_id,
+                    managed_mode, now, move_session=False):
+    existing_session = conn.execute("""
+        SELECT profile_name, chat_id, thread_id
+        FROM telegram_dm_topic_bindings
+        WHERE session_id = ?
+        """, (session_id,)).fetchone()
+    if existing_session is not None:
+        linked_profile, linked_chat, linked_thread = existing_session
+        linked = (str(linked_profile), str(linked_chat), str(linked_thread))
+        if linked != (profile_name, chat_id, thread_id):
+            if not move_session or linked[0] != profile_name:  # never across profiles
+                raise TopicAlreadyLinked(session_id)
+            conn.execute("DELETE FROM telegram_dm_topic_bindings WHERE session_id = ?", (session_id,))
+    conn.execute("""
+        INSERT INTO telegram_dm_topic_bindings (
+            profile_name, chat_id, thread_id, user_id, session_key, session_id,
+            managed_mode, linked_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(profile_name, chat_id, thread_id) DO UPDATE SET
+            user_id = excluded.user_id,
+            session_key = excluded.session_key,
+            session_id = excluded.session_id,
+            managed_mode = excluded.managed_mode,
+            updated_at = excluded.updated_at
+        """, (profile_name, chat_id, thread_id, user_id, session_key, session_id, managed_mode, now, now))
+
+
+def _guard_route(conn, scope, key, expected, replacement, topic, now):
+    row = conn.execute("SELECT entry_json FROM gateway_routing WHERE scope=? AND session_key=?",
+                       (scope, key)).fetchone()
+    if (row is None) != (expected is None):
+        raise RouteChanged(key)
+    if row is not None:
+        stored, before = json.loads(row[0]), json.loads(expected)
+        # SessionEntry reloads legacy yolo=False as untoggled, not explicit OFF.
+        # Fill only the missing field; every other edit must still fail the comparison.
+        if (isinstance(stored, dict) and isinstance(before, dict) and "yolo_toggle" in before
+                and isinstance(stored.get("yolo"), bool)):
+            stored.setdefault("yolo_toggle", True if stored["yolo"] else None)
+        if (isinstance(stored, dict) and isinstance(before, dict) and "expiry_finalized" in before
+                and "expiry_finalized" not in stored and isinstance(stored.get("memory_flushed"), bool)):
+            stored["expiry_finalized"] = stored.pop("memory_flushed")
+        if stored != before:
+            raise RouteChanged(key)
+    if topic is None:
+        return
+    lane = (topic.profile, topic.chat_id, topic.thread_id)
+    current = conn.execute("""
+        SELECT user_id, session_key, session_id FROM telegram_dm_topic_bindings
+        WHERE profile_name=? AND chat_id=? AND thread_id=?
+        """, lane).fetchone()
+    if (current is None) != (topic.expected_id is None) or (
+            current and tuple(current) != (topic.user_id, key, topic.expected_id)):
+        raise RouteChanged(key)
+    if topic.mode is None:
+        conn.execute("DELETE FROM telegram_dm_topic_bindings WHERE profile_name=? AND chat_id=? AND thread_id=?", lane)
+        return
+    target = topic.binding_id or json.loads(replacement)["session_id"]
+    if not conn.execute("SELECT 1 FROM sessions WHERE id=? AND source='telegram' AND user_id=? "
+                        "AND (profile_name IS NULL OR profile_name=?)",
+                        (target, topic.user_id, topic.profile)).fetchone():
+        raise RouteChanged(key)
+    _bind_topic_row(conn, *lane, topic.user_id, key, target, topic.mode, now)
 
 
 def _topic_binding_from_row(row) -> TopicBinding:
@@ -130,9 +196,16 @@ class SQLiteRoutingRepository:
                  **route_retired_params(session_key, entry_json, time.time())},
             )
 
-    def replace_routing_entries(self, entries: Mapping[str, str], *, routing_scope: str = "") -> set[str]:
+    def replace_routing_entries(self, entries: Mapping[str, str], *, routing_scope: str = "",
+                                expected_route: tuple[str, str | None] | None = None,
+                                restore_topic: TopicRestore | None = None) -> set[str]:
         now = time.time()
         routes = [(k, v) for k, v in entries.items() if k and v]
+        if restore_topic is not None and expected_route is None:
+            raise ValueError("Topic restore requires an expected route")
+        if expected_route is not None:
+            key = expected_route[0]
+            routes = [(key, entries[key])]
         # Every payload is serialised before the write starts: the transaction below is a fixed
         # handful of set statements per _SAVE_BATCH routes and fetches no route into Python.
         batches = route_save_batches(routes, _SAVE_BATCH)
@@ -146,13 +219,21 @@ class SQLiteRoutingRepository:
                 retired += json.loads(
                     conn.execute(ROUTE_RETIRED_MANY_SQL, route_retired_many_params(wanted, now)).fetchone()[0])
             skip = json.dumps(retired)
-            conn.execute(ROUTE_SAVE_DELETE_SQL, {'scope': routing_scope, 'keys': keys, 'retired': skip})
+            if expected_route is None:
+                conn.execute(ROUTE_SAVE_DELETE_SQL, {'scope': routing_scope, 'keys': keys, 'retired': skip})
+            else:
+                key, before = expected_route
+                if retired:
+                    raise OSError("Retired route")
+                _guard_route(conn, routing_scope, key, before, entries[key], restore_topic, now)
             for wanted in batches:
                 conn.execute(ROUTE_SAVE_UPSERT_SQL,
                              {'scope': routing_scope, 'now': now, 'wanted': wanted, 'retired': skip})
             return set(retired)
         with translated():
             holder = self._store.holder()
+            if restore_topic is not None:
+                apply_telegram_topic_migration(holder)
             return holder._execute_write(_do)
 
     def fence_retired_routes(self, session_ids: Iterable[str], *, namespace: str, expiring: Iterable[str] = ()) -> None:
@@ -356,11 +437,17 @@ class SQLiteRoutingRepository:
             holder = self._store.holder()
             holder._execute_write(_do)
 
-    def delete_topic_binding(self, *, chat_id: str, thread_id: str, profile_name: str = "default") -> int:
+    def delete_topic_binding(self, *, chat_id: str, thread_id: str, profile_name: str = "default",
+                             undo_first_bind: str | None = None) -> int:
         chat_id, thread_id = str(chat_id), str(thread_id)
         profile_name = normalize_topic_profile_name(profile_name)
 
         def _do(conn) -> int:
+            if undo_first_bind is not None:
+                return conn.execute("""
+                    DELETE FROM telegram_dm_topic_bindings
+                    WHERE profile_name=? AND chat_id=? AND thread_id=? AND session_id=?
+                    """, (profile_name, chat_id, thread_id, undo_first_bind)).rowcount
             try:
                 deleted = conn.execute("""
                     DELETE FROM telegram_dm_topic_bindings
@@ -410,30 +497,8 @@ class SQLiteRoutingRepository:
                     ).fetchone()
                     if current is None or str(current[0]) != str(expected_session_id):
                         return False
-                existing_session = conn.execute("""
-                    SELECT profile_name, chat_id, thread_id
-                    FROM telegram_dm_topic_bindings
-                    WHERE session_id = ?
-                    """, (session_id,)).fetchone()
-                if existing_session is not None:
-                    linked_profile, linked_chat, linked_thread = existing_session
-                    linked = (str(linked_profile), str(linked_chat), str(linked_thread))
-                    if linked != (profile_name, chat_id, thread_id):
-                        if not move_session or linked[0] != profile_name:  # never across profiles
-                            raise TopicAlreadyLinked(session_id)
-                        conn.execute("DELETE FROM telegram_dm_topic_bindings WHERE session_id = ?", (session_id,))
-                conn.execute("""
-                    INSERT INTO telegram_dm_topic_bindings (
-                        profile_name, chat_id, thread_id, user_id, session_key, session_id,
-                        managed_mode, linked_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(profile_name, chat_id, thread_id) DO UPDATE SET
-                        user_id = excluded.user_id,
-                        session_key = excluded.session_key,
-                        session_id = excluded.session_id,
-                        managed_mode = excluded.managed_mode,
-                        updated_at = excluded.updated_at
-                    """, (profile_name, chat_id, thread_id, user_id, session_key, session_id, managed_mode, now, now))
+                _bind_topic_row(conn, profile_name, chat_id, thread_id, user_id, session_key, session_id,
+                                managed_mode, now, move_session)
                 return True
             try:
                 return holder._execute_write(_do)

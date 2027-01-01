@@ -570,6 +570,32 @@ class TestFromAgentVisiblePathPerBackend:
         assert to_agent_visible_cache_path(str(outside)) == str(outside)
 
 
+    def test_plugin_cache_path_base_roundtrips(self, tmp_path, monkeypatch):
+        """A plugin backend declaring ``cache_path_base`` renders agent-visible
+        paths through ``to_agent_visible_cache_path``; the inverse must use the
+        same base or the media resolver host-read fast path cannot match."""
+        hermes_home = tmp_path / ".hermes"
+        (hermes_home / "cache" / "images").mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("TERMINAL_ENV", "testbox")
+        import agent.terminal_env_registry as reg
+        from terminal_backends.credential_files import (
+            from_agent_visible_cache_path,
+            to_agent_visible_cache_path,
+        )
+        real_flag = reg.provider_flag
+        monkeypatch.setattr(
+            reg, "provider_flag",
+            lambda backend, name, default=None: (
+                "~/.hermes" if (backend == "testbox" and name == "cache_path_base") else real_flag(backend, name, default)
+            ),
+        )
+        staged = str(hermes_home / "cache" / "images" / "x.png")
+        visible = to_agent_visible_cache_path(staged)
+        assert visible == "~/.hermes/cache/images/x.png"
+        assert from_agent_visible_cache_path(visible) == staged
+
+
 class TestIterCacheFiles:
     """Tests for iter_cache_files()."""
 

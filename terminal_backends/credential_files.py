@@ -426,12 +426,14 @@ def from_agent_visible_cache_path(container_path: str, container_base: str = "/r
     path as "no host file" and falls back to an in-container read.
     """
     backend = _terminal_backend()
-    if backend in ("docker", "modal"):
-        pass  # /root/.hermes default
-    elif backend in _HOME_RELATIVE_BACKENDS:
+    if backend in _HOME_RELATIVE_BACKENDS:
         container_base = "~/.hermes"
-    else:
-        return container_path  # local, singularity, unknown: already a host path
+    elif backend not in ("docker", "modal"):
+        from agent.terminal_env_registry import provider_flag  # health: allow PLC0415 -- terminal_env_registry loads plugin providers; same lazy import to_agent_visible_cache_path uses
+        plugin_base = provider_flag(backend, "cache_path_base", None)
+        if not plugin_base:
+            return container_path  # local, singularity, unknown: already a host path
+        container_base = str(plugin_base)
 
     mapped = _remap_cache_path(container_path, container_base, "container_path", "host_path", lambda root, rel: str(Path(root) / rel))
     return mapped if mapped is not None else container_path

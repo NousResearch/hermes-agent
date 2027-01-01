@@ -96,9 +96,15 @@ async def resolve_image_source(
 
     translated = from_agent_visible_cache_path(candidate)
     if translated != candidate:
+        # ``p`` (host staging path) is for the host-read check ONLY. The sandbox
+        # fallback must still be asked for the container-visible spelling the
+        # model was given: an in-sandbox cache file that was never staged to the
+        # host (or was cleaned up host-side) is only reachable under that name.
         p = Path(translated)
+        container_p = Path(candidate)
     else:
         p = Path(os.path.expanduser(candidate))
+        container_p = p
     host_target = _permitted_host_read_target(p, ctx)
     # Local backend only: under a sandbox a miss must still reach the in-container read, so the
     # confinement boundary in this module's docstring holds.
@@ -116,7 +122,7 @@ async def resolve_image_source(
     if _is_local_terminal_backend():
         # Any path was host-readable, so a miss means the file doesn't exist.
         raise SourceNotFound(f"media file not found: '{p}'", src=s, origin="file")
-    return await _resolve_container_fallback(p, ctx, s, permitted)
+    return await _resolve_container_fallback(container_p, ctx, s, permitted)
 
 
 def _read_host_bytes_bounded(path: Path, src: str, cap: int) -> bytes:

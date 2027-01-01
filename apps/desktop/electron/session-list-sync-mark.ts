@@ -32,3 +32,14 @@ export function carryListSync(from: URLSearchParams, to: URLSearchParams): URLSe
 
   return to
 }
+
+const paged = new WeakSet<object>()
+
+/** Note that `body` was read by cursor to the full depth asked for. */
+export function markPagedByCursor<T extends object>(body: T): T {
+  paged.add(body)
+
+  return body
+}
+
+export const pagedByCursor = (body: unknown): boolean => paged.has(body as object)

@@ -1,6 +1,6 @@
 import { mapWithConcurrency } from './map-with-concurrency'
 import type { RegistrySessionTotals } from './registry-session-merge'
-import { carryListSync, LIST_SYNC_PARAM } from './session-list-sync-mark'
+import { carryListSync, LIST_SYNC_PARAM, pagedByCursor } from './session-list-sync-mark'
 import { deriveProfilesTruncated } from './session-slice-assembly'
 
 export interface SessionListResponse {
@@ -1527,14 +1527,17 @@ async function allProfilesSessionList(url: URL, profiles: readonly string[], fet
 }
 
 async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPage: FetchProfilePage) {
-  // The gateway caps one page; a marked read walks as many pages as it asks for.
-  const most = url.searchParams.has(LIST_SYNC_PARAM) ? Infinity : PROFILE_SESSION_PAGE_CAP
   const cap = (key: string, fallback: number) =>
-    Math.min(Math.max(Number(url.searchParams.get(key)) || fallback, 1), most)
+    Math.min(Math.max(Number(url.searchParams.get(key)) || fallback, 1), PROFILE_SESSION_PAGE_CAP)
 
   const caps = { recents: cap('recents_limit', 20), cron: cap('cron_limit', 50), messaging: cap('messaging_limit', 100) }
 
-  const reads = await readEachProfile(profiles, profile => {
+  // A marked read goes past one page: by cursor, or by offset where the gateway has none.
+  if (url.searchParams.has(LIST_SYNC_PARAM)) {
+    caps.recents = Math.max(Math.floor(Number(url.searchParams.get('recents_limit'))) || 20, 1)
+  }
+
+  const reads = await readEachProfile(profiles, async profile => {
     const params = new URLSearchParams(url.searchParams)
     params.set('recents_profile', profile)
 
@@ -1544,7 +1547,40 @@ async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPa
       params.set('profile', profile)
     }
 
-    return fetchPage(profile, `${url.pathname}?${params}`)
+    const data = (await fetchPage(profile, `${url.pathname}?${params}`)) as any
+    const first = rowsOf(data?.recents)
+    const pageSize = PROFILE_SESSION_PAGE_CAP
+
+    // Without cursors the gateway gives one page plus pins.
+    if (
+      caps.recents <= pageSize ||
+      !Number.isFinite(caps.recents) ||
+      pagedByCursor(data) ||
+      first.length < pageSize ||
+      data.recents.profiles_truncated?.[profile] === false
+    ) {
+      return data
+    }
+
+    const { recents } = buildSidebarSessionSliceParams(params)
+    recents.delete(LIST_SYNC_PARAM)
+    recents.set('include_internal', '1') // Keep the sidebar's explicit source exclusions.
+    const flat = new URL(`/api/profiles/sessions?${recents}`, url)
+
+    try {
+      const tail = await readProfileSessionRows(flat, profile, caps.recents - pageSize, fetchPage, pageSize)
+      const seen = new Set(first.map(profileSessionId))
+      const sessions = first.concat(rowsOf(tail).filter(row => !seen.has(profileSessionId(row))))
+
+      return {
+        ...data,
+        recents: { ...data.recents, sessions },
+        errors: [...(errorsOf(data) ?? []), ...(errorsOf(tail) ?? [])],
+        storage: { ...data.storage, ...tail.storage }
+      }
+    } catch (error) {
+      return { ...data, errors: [...(errorsOf(data) ?? []), { profile, error: errorMessage(error) }] }
+    }
   })
 
   const rows: Record<(typeof SIDEBAR_SLICES)[number], unknown[]> = { recents: [], cron: [], messaging: [] }

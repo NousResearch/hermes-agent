@@ -6,7 +6,7 @@
  *  Everything above (merging machines, per-profile fan-out, reconciliation) is unchanged. A backend without
  *  cursor paging gets the plain read, and that is remembered for that backend alone. */
 
-import { LIST_SYNC_PARAM, type ListSyncMode, stripListSync as strip } from './session-list-sync-mark'
+import { LIST_SYNC_PARAM, type ListSyncMode, markPagedByCursor, stripListSync as strip } from './session-list-sync-mark'
 
 type Row = Record<string, any>
 type Body = Record<string, any>
@@ -333,7 +333,11 @@ async function deepen(win: Window, lanes: Lane[], want: number, get: Get): Promi
     const before = lane.held.size
     await readOn(win, lane, share, get)
 
-    if (lane.cursor !== null && lane.held.size <= before && (lane.cursor === cursor || lane.edge === edge)) {
+    if (
+      lane.cursor !== null &&
+      lane.held.size <= before &&
+      (lane.cursor === cursor || !lane.edge || (edge !== null && compare(lane.edge, edge) === 0))
+    ) {
       throw new Unusable()
     }
   }
@@ -477,7 +481,7 @@ async function answer(win: Window, ask: Ask): Promise<Body> {
     }
   }
 
-  const body: Body = { ...win.body }
+  const body: Body = markPagedByCursor({ ...win.body })
 
   for (const lane of win.lanes) {
     const want = ask.limits[lane.slice!]
@@ -729,7 +733,13 @@ export function createSessionListSync() {
       }
 
       const body = await answer(win, ask)
-      remember(key, win, turn)
+
+      if (ask.offset === 0) {
+        remember(key, win, turn)
+      } else if (windows.get(key) === kept) {
+        // A continuation extends its snapshot, but did not catch up to a newer turn.
+        remember(key, win, stored.get(key)!)
+      }
 
       return body
     } catch (error) {

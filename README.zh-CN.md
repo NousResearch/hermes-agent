@@ -45,17 +45,22 @@ Hermes 会记住你的偏好，检索过去的对话，并将复杂任务的处�
 
 <table dir="ltr">
 <tr>
-  <td width="33%" align="center" valign="top">
+  <td width="25%" align="center" valign="top">
     <a href="https://hermesagent.com/desktop#downloads"><img src="assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
     <p dir="auto">在 macOS、Windows 或 Linux 上使用桌面应用。</p>
     <a href="https://hermesagent.com/desktop#downloads"><strong>下载桌面版 →</strong></a>
   </td>
-  <td width="33%" align="center" valign="top">
+  <td width="25%" align="center" valign="top">
     <a href="#hermes-cli"><img src="assets/install-cli.svg" width="32" height="32" alt=""><br><strong>Hermes CLI</strong></a>
     <p dir="auto">使用终端、运行脚本或通过 SSH 连接。</p>
     <a href="#hermes-cli"><strong>安装命令行工具 →</strong></a>
   </td>
-  <td width="33%" align="center" valign="top">
+  <td width="25%" align="center" valign="top">
+    <a href="#hermes-webapp"><img src="assets/install-webapp.svg" width="32" height="32" alt=""><br><strong>Hermes Webapp</strong></a>
+    <p dir="auto">在任意浏览器中使用 Desktop 工作区。</p>
+    <a href="#hermes-webapp"><strong>打开 Webapp →</strong></a>
+  </td>
+  <td width="25%" align="center" valign="top">
     <a href="https://hermesagent.com/mobile#download"><img src="assets/install-mobile.svg" width="32" height="32" alt=""><br><strong>Hermes Mobile</strong></a>
     <p dir="auto">在 iPhone 或 Android 上继续对话。</p>
     <a href="https://hermesagent.com/mobile#download"><strong>下载移动版 →</strong></a>
@@ -85,6 +90,18 @@ curl -fsSL https://hermesagent.com/install.sh | bash
 source ~/.bashrc    # 重新加载 shell（或: source ~/.zshrc）
 hermes              # 开始对话！
 ```
+
+### Hermes Webapp
+
+Hermes Webapp 就是同一个 Desktop 工作区，由 Hermes 网关提供给普通浏览器使用。它没有单独的安装包：先安装上面的 Hermes CLI，然后运行：
+
+```bash
+hermes webapp       # 安装/构建 Webapp 并在浏览器中打开
+```
+
+首次运行时，`hermes webapp` 会在需要时安装前端依赖并构建 Webapp 包，在 `config.yaml` 中设置 `webapp.enabled: true`，启动监听 `http://127.0.0.1:9120` 的网关，并打开一次性登录链接。全新安装请先运行 `hermes setup` 配置模型提供商。需要强制重新构建时运行 `hermes webapp --force-build`。
+
+Webapp 默认只监听本机回环地址。如需从其他设备访问，请先配置登录方式——LAN/Tailscale 下使用 `hermes auth add nous` 后运行 `hermes webapp register --lan`，公网地址使用 `hermes webapp register --public-url https://<your-domain>`，或用 `hermes webapp password` 设置用户名和密码——再用 `hermes webapp --host 0.0.0.0` 绑定对外地址。详见[在浏览器中使用 Desktop 工作区](https://hermesagent.com/docs/user-guide/desktop#use-the-desktop-workspace-from-a-browser)。
 
 ---
 

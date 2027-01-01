@@ -47,17 +47,22 @@
 
 <table dir="ltr">
 <tr>
-  <td width="33%" align="center" valign="top">
+  <td width="25%" align="center" valign="top">
     <a href="https://hermesagent.com/desktop#downloads"><img src="assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
     <p dir="auto">macOS، Windows یا Linux پر ایپ چلائیں۔</p>
     <a href="https://hermesagent.com/desktop#downloads"><strong>ڈیسک ٹاپ ایپ لیں →</strong></a>
   </td>
-  <td width="33%" align="center" valign="top">
+  <td width="25%" align="center" valign="top">
     <a href="#hermes-cli"><img src="assets/install-cli.svg" width="32" height="32" alt=""><br><strong>Hermes CLI</strong></a>
     <p dir="auto">ٹرمینل میں کام کریں، اسکرپٹ چلائیں یا SSH سے جڑیں۔</p>
     <a href="#hermes-cli"><strong>CLI انسٹال کریں →</strong></a>
   </td>
-  <td width="33%" align="center" valign="top">
+  <td width="25%" align="center" valign="top">
+    <a href="#hermes-webapp"><img src="assets/install-webapp.svg" width="32" height="32" alt=""><br><strong>Hermes Webapp</strong></a>
+    <p dir="auto">کسی بھی براؤزر میں ڈیسک ٹاپ ورک اسپیس استعمال کریں۔</p>
+    <a href="#hermes-webapp"><strong>ویب ایپ کھولیں →</strong></a>
+  </td>
+  <td width="25%" align="center" valign="top">
     <a href="https://hermesagent.com/mobile#download"><img src="assets/install-mobile.svg" width="32" height="32" alt=""><br><strong>Hermes Mobile</strong></a>
     <p dir="auto">آئی فون یا اینڈرائیڈ پر گفتگو جاری رکھیں۔</p>
     <a href="https://hermesagent.com/mobile#download"><strong>موبائل ایپ لیں →</strong></a>
@@ -110,6 +115,22 @@ hermes              # بات چیت شروع کریں!
 ```
 
 </div>
+
+### Hermes Webapp
+
+ہرمیس ویب ایپ وہی ڈیسک ٹاپ ورک اسپیس ہے، جسے ہرمیس گیٹ وے ایک عام براؤزر کو پیش کرتا ہے۔ اس کا کوئی الگ انسٹالر نہیں: اوپر دی گئی ہرمیس CLI انسٹال کریں، پھر چلائیں:
+
+<div dir="ltr">
+
+```bash
+hermes webapp       # ویب ایپ انسٹال/بلڈ کریں اور براؤزر میں کھولیں
+```
+
+</div>
+
+پہلی بار چلانے پر `hermes webapp` ضرورت کے مطابق فرنٹ اینڈ ڈیپینڈنسیز انسٹال کرتا ہے اور ویب ایپ کا بنڈل بناتا ہے، `config.yaml` میں `webapp.enabled: true` سیٹ کرتا ہے، گیٹ وے کو `http://127.0.0.1:9120` پر شروع کرتا ہے، اور ایک بار استعمال ہونے والا سائن اِن لنک کھولتا ہے۔ نئی انسٹالیشن پر پہلے `hermes setup` چلا کر ماڈل پرووائیڈر کنفیگر کریں۔ بنڈل زبردستی دوبارہ بنانے کے لیے `hermes webapp --force-build` چلائیں۔
+
+ویب ایپ بطور ڈیفالٹ صرف لوپ بیک (loopback) پر سنتی ہے۔ کسی دوسرے ڈیوائس سے رسائی کے لیے پہلے سائن اِن سیٹ کریں — LAN/Tailscale کے لیے `hermes auth add nous` کے بعد `hermes webapp register --lan`، عوامی URL کے لیے `hermes webapp register --public-url https://<your-domain>`، یا صارف نام اور پاس ورڈ کے لیے `hermes webapp password` — اور پھر `hermes webapp --host 0.0.0.0` سے بائنڈ کریں۔ [ڈیسک ٹاپ ورک اسپیس کو براؤزر میں استعمال کریں](https://hermesagent.com/docs/user-guide/desktop#use-the-desktop-workspace-from-a-browser) دیکھیں۔
 
 ---
 

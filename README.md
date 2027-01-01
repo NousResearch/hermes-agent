@@ -45,17 +45,22 @@ Use any model you want — [Nous Portal](https://portal.nousresearch.com), OpenR
 
 <table dir="ltr">
 <tr>
-  <td width="33%" align="center" valign="top">
+  <td width="25%" align="center" valign="top">
     <a href="https://hermesagent.com/desktop#downloads"><img src="assets/install-desktop.svg" width="32" height="32" alt=""><br><strong>Hermes Desktop</strong></a>
     <p dir="auto">Use the app on macOS, Windows, or Linux.</p>
     <a href="https://hermesagent.com/desktop#downloads"><strong>Download Desktop →</strong></a>
   </td>
-  <td width="33%" align="center" valign="top">
+  <td width="25%" align="center" valign="top">
     <a href="#hermes-cli"><img src="assets/install-cli.svg" width="32" height="32" alt=""><br><strong>Hermes CLI</strong></a>
     <p dir="auto">Work in a terminal, run scripts, or connect over SSH.</p>
     <a href="#hermes-cli"><strong>Install the CLI →</strong></a>
   </td>
-  <td width="33%" align="center" valign="top">
+  <td width="25%" align="center" valign="top">
+    <a href="#hermes-webapp"><img src="assets/install-webapp.svg" width="32" height="32" alt=""><br><strong>Hermes Webapp</strong></a>
+    <p dir="auto">Use the Desktop workspace in any browser.</p>
+    <a href="#hermes-webapp"><strong>Open the Webapp →</strong></a>
+  </td>
+  <td width="25%" align="center" valign="top">
     <a href="https://hermesagent.com/mobile#download"><img src="assets/install-mobile.svg" width="32" height="32" alt=""><br><strong>Hermes Mobile</strong></a>
     <p dir="auto">Continue a conversation on iPhone or Android.</p>
     <a href="https://hermesagent.com/mobile#download"><strong>Get the app →</strong></a>
@@ -97,6 +102,18 @@ After installation:
 source ~/.bashrc    # reload shell (or: source ~/.zshrc)
 hermes              # start chatting!
 ```
+
+### Hermes Webapp
+
+The Hermes Webapp is the same Desktop workspace, served to a normal browser by the Hermes gateway. There is no separate installer: install the Hermes CLI above, then run:
+
+```bash
+hermes webapp       # install/build the Webapp and open it in your browser
+```
+
+On first launch, `hermes webapp` installs the frontend dependencies and builds the Webapp bundle when needed, sets `webapp.enabled: true` in `config.yaml`, starts the gateway at `http://127.0.0.1:9120`, and opens a one-use sign-in link. On a fresh install, run `hermes setup` first to configure a model provider. Rebuild the bundle explicitly with `hermes webapp --force-build`.
+
+The Webapp listens on loopback only by default. To reach it from another device, configure sign-in first — `hermes auth add nous` followed by `hermes webapp register --lan` for LAN/Tailscale, `hermes webapp register --public-url https://<your-domain>` for a public URL, or `hermes webapp password` for a username and password — then bind with `hermes webapp --host 0.0.0.0`. See [Use the Desktop workspace from a browser](https://hermesagent.com/docs/user-guide/desktop#use-the-desktop-workspace-from-a-browser).
 
 ### Troubleshooting
 

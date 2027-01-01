@@ -32,6 +32,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from collections import Counter
 from datetime import UTC, datetime
@@ -83,6 +84,9 @@ def _pin_environment() -> None:
     # Third-party packages pick a native backend at import time from ``sys.platform``
     # (psutil loads ``_pslinux`` and its POSIX-only imports); load them for the real host first.
     import psutil
+    # sysconfig names its build-data module after ``sys.platform`` the first time it is read, and
+    # zoneinfo reads it on import; on macOS the pin would send it to ``_sysconfigdata__linux_darwin``.
+    sysconfig.get_config_vars()
     sys.platform = "linux"  # skills index ``platforms:`` gate
 
     import hermes_time

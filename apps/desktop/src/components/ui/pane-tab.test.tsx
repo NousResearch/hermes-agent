@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -104,6 +104,98 @@ describe('PaneTab hover close button', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
     expect(onActivate).not.toHaveBeenCalled()
     expect(onPointerDown).not.toHaveBeenCalled()
+  })
+
+  it('ignores a click on the ✕ whose press was on the tab, as a tap makes it', () => {
+    const onClose = vi.fn()
+    render(
+      <PaneTab onClose={onClose}>
+        <PaneTabLabel>tab</PaneTabLabel>
+      </PaneTab>
+    )
+
+    const close = screen.getByRole('button', { name: 'Close' })
+    fireEvent.pointerDown(screen.getByText('tab'), { button: 0 })
+    fireEvent.click(close, { button: 0, detail: 1 })
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(close, { button: 0 })
+    fireEvent.click(close, { button: 0, detail: 1 })
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // The tab may stay open, and then the next tap on it is a new press.
+    fireEvent.pointerDown(screen.getByText('tab'), { button: 0 })
+    fireEvent.click(close, { button: 0, detail: 1 })
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // A screen reader's click: no press, detail 0.
+    fireEvent.click(close, { detail: 0 })
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['keeps the tab on the second tap of a double-tap', 'touch', [300], 0, 0],
+    ['closes on a tap soon after one elsewhere on the tab', 'touch', [300], 60, 1],
+    ['closes on a later tap', 'touch', [600], 0, 1],
+    ['closes for a finger that keeps tapping', 'touch', [200, 400, 600], 0, 1],
+    ['closes on a mouse click at any time', 'mouse', [300], 0, 1]
+  ])('%s', (_name, pointerType, later, away, times) => {
+    const onClose = vi.fn()
+    render(
+      <PaneTab onClose={onClose}>
+        <PaneTabLabel>tab</PaneTabLabel>
+      </PaneTab>
+    )
+
+    const send = (type: 'pointerDown' | 'pointerUp', target: HTMLElement, timeStamp: number, clientX: number) => {
+      const event = createEvent[type](target, { button: 0, clientX, pointerType })
+      Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+      fireEvent(target, event)
+    }
+
+    const close = screen.getByRole('button', { name: 'Close' })
+    // A long first press: the time counts from its release.
+    send('pointerDown', screen.getByText('tab'), 1000, 100)
+    send('pointerUp', screen.getByText('tab'), 1400, 100)
+
+    for (const ms of later) {
+      send('pointerDown', close, 1400 + ms, 100 + away)
+      send('pointerUp', close, 1400 + ms, 100 + away)
+      fireEvent.click(close, { button: 0, detail: 1 })
+    }
+
+    expect(onClose).toHaveBeenCalledTimes(times)
+  })
+
+  it('marks the tab a finger opened for as long as it is in front', () => {
+    const tab = (active: boolean) => (
+      <PaneTab active={active} onClose={vi.fn()}>
+        <PaneTabLabel>tab</PaneTabLabel>
+      </PaneTab>
+    )
+
+    const { rerender } = render(tab(false))
+    const root = screen.getByText('tab').closest('[data-closeable]')!
+
+    const press = (pointerType: string) => {
+      fireEvent.pointerDown(root, { button: 0, pointerType })
+      fireEvent.pointerUp(root, { button: 0, pointerType })
+    }
+
+    press('touch')
+    expect(root.hasAttribute('data-touched')).toBe(false)
+    rerender(tab(true))
+    expect(root.hasAttribute('data-touched')).toBe(true)
+    press('mouse')
+    expect(root.hasAttribute('data-touched')).toBe(false)
+
+    press('touch')
+    rerender(tab(false))
+    // A touch that scrolls the row is cancelled. Something else opens the tab later.
+    fireEvent.pointerDown(root, { button: 0, pointerType: 'touch' })
+    fireEvent.pointerCancel(root, { pointerType: 'touch' })
+    rerender(tab(true))
+    expect(root.hasAttribute('data-touched')).toBe(false)
   })
 
   it('renders no ✕ without an onClose', () => {

@@ -1348,8 +1348,7 @@ def list_sessions_rich(
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
-        include_hidden=include_hidden,
-        exclude_oneshot_runs=exclude_oneshot_runs,
+        include_hidden=include_hidden, exclude_oneshot_runs=exclude_oneshot_runs,
     )
     heads = {}
     from persistence.sqlite.conversation._store.local import exclude_superseded_segments

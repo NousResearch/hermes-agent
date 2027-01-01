@@ -131,6 +131,21 @@ class TestTierInvariants:
     def test_tier1_covers_github_auth(self):
         assert {"GH_TOKEN", "GITHUB_TOKEN"} <= _ALWAYS_STRIP_KEYS
 
+    def test_tier1_covers_gitea_auth(self):
+        """A Gitea PAT is the same class of credential as GH_TOKEN: no spawned child
+        (terminal, background, cron, MCP, code-exec) consumes it. GITEA_TOKEN_FILE is a
+        path pointer that callers legitimately inherit, and GITEA_USER is a label Gitea
+        Basic auth ignores, so neither belongs in the strip set."""
+        assert "GITEA_TOKEN" in _ALWAYS_STRIP_KEYS
+        env = {**_SAFE_SAMPLE, "GITEA_TOKEN": "gitea-pat",
+               "GITEA_TOKEN_FILE": "/run/secrets/gitea-token", "GITEA_USER": "operator"}
+        assert "GITEA_TOKEN" not in _sanitize_subprocess_env(dict(env))
+        with patch.dict(os.environ, env, clear=True):
+            built = build_subprocess_env(scrub_secrets=True)
+            assert "GITEA_TOKEN" not in built
+            assert built["GITEA_TOKEN_FILE"] == "/run/secrets/gitea-token"
+            assert built["GITEA_USER"] == "operator"
+
     def test_tier1_covers_infra_secrets(self):
         assert {"MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "DAYTONA_API_KEY"} <= _ALWAYS_STRIP_KEYS
 

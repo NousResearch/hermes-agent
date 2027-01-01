@@ -231,6 +231,8 @@ class LoopState:
     # /loop --grace: window (seconds) before a due tick in which a human message restarts the
     # wait. -1 = the whole wait; 0 = no grace.
     grace_seconds: int = 0
+    # /loop now: one-shot — the next tick fires regardless of grace; cleared when it fires.
+    grace_skip_once: bool = False
     # Files the loop was set with, ``[{"path", "mime"}]``: every run's text names them, and an active or
     # paused loop's row keeps them on disk (``_admission_media._loop_file_paths``).
     files: list[dict[str, str]] = field(default_factory=list)

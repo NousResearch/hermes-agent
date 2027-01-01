@@ -915,6 +915,19 @@ class LoopManager:
         self._state = None
         return True
 
+    def fire_now(self) -> Optional[LoopState]:
+        """``/loop now`` — make the next tick due immediately (grace bypassed one-shot)."""
+        s = self._state
+        if not s or s.status == "cleared":
+            return None
+        s.status = "active"
+        s.paused_reason = None
+        s.awaiting_response = False
+        s.queued_turn = ""
+        s.next_due_at = time.time()
+        s.grace_skip_once = True
+        return self._save()
+
     def is_due(self, now: Optional[float] = None) -> bool:
         """Cheap check: active, not mid-wakeup, and the clock has passed."""
         s = self._state
@@ -931,7 +944,13 @@ class LoopManager:
         (clamped to the wait) or the whole wait when it is -1. 0 / unset keeps today's behaviour.
         """
         s = self._state
-        if s is None or s.status != "active" or not last_user_at:
+        if s is None or s.status != "active":
+            return False
+        if getattr(s, "grace_skip_once", False):  # /loop now — this tick ignores grace
+            s.grace_skip_once = False
+            self._save()
+            return False
+        if not last_user_at:
             return False
         g = int(getattr(s, "grace_seconds", 0) or 0)
         if g == 0:
@@ -1126,6 +1145,7 @@ LOOP_HELP = (
     "  /loop save <name>                      — write the running loop to $HERMES_HOME/loops/<name>.md\n"
     "  /loop load <name>  (or recall)         — start a saved loop file (live: body re-read each tick)\n"
     "  /loop list                             — list the saved loop files\n"
+    "  /loop now (or fire)                    — fire the next wakeup immediately, grace ignored\n"
     "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
     "The loop also stops itself when the agent replies with "
     f"{LOOP_COMPLETE_MARKER}."
@@ -1142,6 +1162,15 @@ def _resume_output(mgr: LoopManager) -> str:
     state = mgr.resume()
     return ("No loop to resume." if state is None
             else f"▶ Loop resumed ({state.cadence_label()}): {_prompt_display(state.prompt)}")
+
+
+def _fire_now_output(mgr: LoopManager) -> dict[str, Any]:
+    """``/loop now`` — fire the next wakeup immediately, grace ignored."""
+    state = mgr.fire_now()
+    if state is None:
+        return {"output": "No loop to fire.", "created": False}
+    return {"output": f"⚡ Firing now — cadence re-anchors from this wakeup ({state.cadence_label()}).",
+            "created": False}
 
 
 # Control words -> handler returning the output text. Anything else is a new loop spec.
@@ -1224,6 +1253,8 @@ def dispatch_loop_command(
         return _loop_again(mgr, route=route)
     if arg.lower() == "list":  # /loop list — saved loop files
         return _loop_list()
+    if arg.lower() in {"now", "fire", "realign"}:  # /loop now — fire the next wakeup now
+        return _fire_now_output(mgr)
     _w0, _, _w1 = arg.partition(" ")
     if _w0.lower() == "save":  # /loop save <name>
         return _loop_save(mgr, arg[len(_w0):].strip())

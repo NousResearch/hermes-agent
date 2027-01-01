@@ -1371,14 +1371,13 @@ export const host = {
       throw new Error('Persisted session reads require a profile')
     }
 
-    const limit = Math.min(500, Math.max(0, options.limit ?? 200))
-
     const query = new URLSearchParams({
-      limit: String(limit),
+      limit: String(Math.min(500, Math.max(0, options.limit ?? 200))),
       offset: '0',
       min_messages: '0',
       archived: 'exclude',
       order: 'created',
+      include_internal: '1',
       profile
     })
 

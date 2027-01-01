@@ -343,11 +343,13 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
         <ContextMenuItem
           onSelect={() => {
             void ensureBotMetadata(bot)
-              .then(current => {
+              .then(async current => {
                 const pinned = Boolean(current.pinned)
-                void saveBotMeta(bot, {
-                  pinned: !pinned
-                })
+                const result = await saveBotMeta(bot, { pinned: !pinned })
+                if (result.serverOutcome === 'failed' || result.serverOutcome === 'unreachable') {
+                  host.notify({ kind: 'error', message: b.avatar.savedLocally })
+                  return
+                }
                 host.notify({
                   kind: 'info',
                   message: pinned

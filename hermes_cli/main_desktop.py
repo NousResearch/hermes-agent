@@ -21,7 +21,7 @@ import time as _time_mod
 
 from pathlib import Path
 from typing import Callable, Optional
-from hermes_cli import desktop_parked_update as parked_update, main_desktop_swap as mac_swap
+from hermes_cli import desktop_parked_update as parked_update, macos_app_swap as mac_swap
 from hermes_cli.desktop_console import (
     desktop_console_output, desktop_launch_notice, run_attached, tell_after_ctrl_c,
 )

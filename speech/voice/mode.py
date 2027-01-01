@@ -58,7 +58,7 @@ def _recordings_dir() -> str:
 # Never imported at module level: crashes headless environments (SSH, Docker,
 # WSL, no PortAudio).
 
-def _import_audio():
+def _import_audio(*, allow_install: bool = True):
     """Lazy-import (sounddevice, numpy), enabling the ``audio-io`` extra through PM first.
 
     Raises ImportError when the extra cannot be enabled here (lazy installs off, platform
@@ -68,6 +68,8 @@ def _import_audio():
     import pm
 
     if not pm.available("audio-io"):
+        if not allow_install:
+            raise ImportError("microphone support is not installed yet; starting a recording installs it")
         try:
             pm.ensure_import("audio-io")
         except pm.InstallError as exc:
@@ -121,9 +123,9 @@ def _unlink_quietly(path: Optional[str]) -> None:
             os.unlink(path)
 
 
-def _audio_unavailable_reason() -> str:
+def _audio_unavailable_reason(*, allow_install: bool = True) -> str:
     try:
-        _import_audio()
+        _import_audio(allow_install=allow_install)
     except ImportError as exc:
         return _voice_capture_install_hint(exc)
     except OSError as exc:
@@ -131,9 +133,12 @@ def _audio_unavailable_reason() -> str:
     return ""
 
 
-def _audio_available() -> bool:
+def _audio_available(*, allow_install: bool = True) -> bool:
     try:
-        _import_audio()
+        if allow_install:
+            _import_audio()
+        else:
+            _import_audio(allow_install=False)
         return True
     except (ImportError, OSError):
         return False
@@ -315,6 +320,7 @@ def _pulse_socket_reachable() -> bool:
 
 
 def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwarded_audio: bool,
+                           allow_install: bool = True,
                            termux_mic_cmd: Optional[str], termux_app_installed: bool) -> None:
     """Import sounddevice and query devices; append the outcome to warnings/notices.
 
@@ -334,7 +340,7 @@ def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwa
             warnings.append(warning)
 
     try:
-        sd, _ = _import_audio()
+        sd, _ = (_import_audio() if allow_install else _import_audio(allow_install=False))
     except ImportError as exc:
         return outcome("Termux:API microphone recording available (sounddevice not required)",
                        f"Audio libraries not installed ({_voice_capture_install_hint(exc)})", import_failed=True)
@@ -353,7 +359,7 @@ def _probe_audio_libraries(warnings: list[str], notices: list[str], *, has_forwa
                 forwarded_notice="Audio device query failed but host audio forwarding is configured -- continuing")
 
 
-def detect_audio_environment() -> dict:
+def detect_audio_environment(*, allow_install: bool = True) -> dict:
     """Return ``{'available', 'warnings' (hard-fail, block voice), 'notices' (informational)}``.
 
     SSH, containers and WSL normally have no audio devices, but a reachable sound
@@ -413,6 +419,7 @@ def detect_audio_environment() -> dict:
                 "  Then verify: arecord -d 3 test.wav && aplay test.wav")
 
     _probe_audio_libraries(warnings, notices, has_forwarded_audio=has_forwarded_audio,
+                           allow_install=allow_install,
                            termux_mic_cmd=termux_mic_cmd, termux_app_installed=termux_app_installed)
     return {"available": not warnings, "warnings": warnings, "notices": notices}
 
@@ -1635,7 +1642,8 @@ _NATIVE_STT_LABELS = {
 def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
     """Check voice mode requirements: ``{available, audio_available, stt_available,
     missing_packages, details, environment}``. ``list_devices`` (``/voice status`` only, never the
-    record path) appends the configured input/output device and the PortAudio device list."""
+    record path) appends the configured input/output device and the PortAudio device list, and installs
+    nothing: an install rebuilds the environment and prints over a running prompt."""
     from speech.transcription.transcriber import (
         _action_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
     stt_config = _load_stt_config()
@@ -1651,12 +1659,13 @@ def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
     stt_available = stt_enabled and stt_label is not None
 
     termux_capture = _termux_voice_capture_available()
-    has_audio = _audio_available() or termux_capture
-    env_check = detect_audio_environment()
+    allow_install = not list_devices
+    has_audio = _audio_available(allow_install=allow_install) or termux_capture
+    env_check = detect_audio_environment(allow_install=allow_install)
     details = [
         "Audio capture: OK (Termux:API microphone)" if termux_capture
         else "Audio capture: OK" if has_audio
-        else f"Audio capture: MISSING ({_audio_unavailable_reason()})",
+        else f"Audio capture: MISSING ({_audio_unavailable_reason(allow_install=allow_install)})",
         "STT provider: DISABLED in config (stt.enabled: false)" if not stt_enabled
         else f"STT provider: {stt_label}" if stt_label
         else ("STT provider: MISSING (run `hermes tools` and configure "

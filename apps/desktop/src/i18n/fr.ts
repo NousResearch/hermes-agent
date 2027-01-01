@@ -3843,6 +3843,7 @@ export const frOverrides = {
     runAgain: 'Relancer',
     deliveryLabels: {
       local: 'Ce bureau',
+      inbox: 'Boîte de réception',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -4948,6 +4949,7 @@ export const frOverrides = {
   },
   onboarding: frOnboarding,
   pageDescriptions: {
+    inbox: 'Les résultats envoyés par vos agents, les plus récents en premier.',
     library: 'Images, fichiers et liens que vos agents ont créés ou enregistrés, réunis au même endroit.',
     agent: 'Ce que cet agent sait faire, ce qu’il connaît et quand il travaille seul.',
     providers:

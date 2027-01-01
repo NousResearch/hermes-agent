@@ -1250,6 +1250,16 @@ def drop_seeded_nous_stt(config: dict[str, Any]) -> bool:
     return True
 
 
+def nous_stt_moved_note(home) -> str:
+    """What the user of *home* is told when speech-to-text moved off Nous, with the command that goes back."""
+    from hermes_constants import profile_name_for_home
+
+    profile = profile_name_for_home(home) or "default"
+    command = "hermes" if profile == "default" else f"hermes -p {profile}"
+    return ("Voice messages are now turned into text on this machine with TinyASR, for free, instead of through your "
+            f"Nous subscription. To go back: {command} config set stt.provider nous")
+
+
 def _migrate_to_69(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 68 → 69: speech-to-text on a Nous subscription follows the free local default. Until v67 Hermes wrote that
     # selection for signed-in subscribers by itself, and the file cannot say who chose it, so it is unset once.
@@ -1259,12 +1269,9 @@ def _migrate_to_69(config: dict[str, Any], results: dict[str, Any], quiet: bool)
         return
     if not drop_seeded_nous_stt(config):
         return
-    from hermes_constants import get_hermes_home, profile_name_for_home
+    from hermes_constants import get_hermes_home
 
-    profile = profile_name_for_home(get_hermes_home()) or "default"
-    command = "hermes" if profile == "default" else f"hermes -p {profile}"
-    note = ("Voice messages are now turned into text on this machine with TinyASR, for free, instead of through your "
-            f"Nous subscription. To go back: {command} config set stt.provider nous")
+    note = nous_stt_moved_note(get_hermes_home())
     # `hermes update` prints config_added on its quiet path, and a quiet boot shows notices.
     _record(results, quiet, note, f"  ✓ {note}")
     results.setdefault("notices", []).append(note)

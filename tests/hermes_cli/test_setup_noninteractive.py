@@ -1,5 +1,7 @@
 """Tests for non-interactive setup and first-run headless behavior."""
 
+import subprocess
+import sys
 from argparse import Namespace
 from unittest.mock import patch
 
@@ -26,6 +28,18 @@ def _make_chat_args(**overrides):
 class TestNonInteractiveSetup:
     """Verify setup paths exit cleanly in headless/non-interactive environments."""
 
+    @pytest.mark.platforms("windows")
+    def test_setup_treats_nul_as_noninteractive(self):
+        """The Windows CRT reports NUL as a TTY even though it cannot answer prompts."""
+        result = subprocess.run(
+            [sys.executable, "-c", "from hermes_cli.setup import is_interactive_stdin; print(is_interactive_stdin())"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        )
+        assert result.stdout.strip() == "False"
 
     def test_chat_first_run_headless_skips_setup_prompt(self, capsys):
         """Bare `hermes` should not prompt for input when no provider exists and stdin is headless."""

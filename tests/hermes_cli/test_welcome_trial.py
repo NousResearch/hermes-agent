@@ -59,12 +59,7 @@ def test_the_trial_is_never_claimed_outside_a_first_desktop_install(portal, monk
 
 def _person_at_terminal(mp):
     """A person answering ``hermes setup``: a TTY stdin, no container, no CI, not spawned."""
-    import io
-    import sys
-
-    tty = io.StringIO()
-    tty.isatty = lambda: True
-    mp.setattr(sys, "stdin", tty)
+    mp.setattr("hermes_cli.setup.is_interactive_stdin", lambda: True)
     mp.setattr("hermes_constants.is_container", lambda: False)
     mp.delenv("CI", raising=False)
     mp.delenv("HERMES_NONINTERACTIVE", raising=False)

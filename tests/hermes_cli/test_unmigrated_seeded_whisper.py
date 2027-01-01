@@ -233,6 +233,15 @@ def test_unrelated_save_preserves_whisper_fallback_until_migration(root, monkeyp
     assert transcriber._load_stt_config()["local"]["model"] == "tinyasr"
 
 
+def test_resetting_settings_to_defaults_drops_the_seeded_whisper(root, engine, client):
+    work = _write(root / "profiles" / "work", _doc({"_config_version": 59}))
+
+    assert _save(client, client.get("/api/config/defaults").json()).status_code == 200
+
+    assert _read(work)["_config_version"] == CURRENT
+    assert engine(work) == "tinyasr"
+
+
 def test_quick_setup_does_not_stamp_the_seeded_whisper_as_a_choice(root, engine, monkeypatch):
     _write(root, _doc({"_config_version": 59}))
     monkeypatch.setattr(setup, "prompt_checklist", lambda *_a, **_k: [])

@@ -1272,3 +1272,47 @@ async def test_discord_delivered_thread_send_survives_persistence_failure(adapte
 
     persist.assert_awaited_once_with("789")
     assert result.success and result.message_id == "444"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["text", "prompt", "document"])
+async def test_direct_thread_delivery_enables_unmentioned_reply(adapter, monkeypatch, tmp_path, delivery):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    thread = SendableFakeThread(channel_id=812)
+    adapter._client.get_channel = lambda channel_id: thread if channel_id == thread.id else None
+    if delivery == "document":
+        report = tmp_path / "report.txt"
+        report.write_text("weekly report")
+        receipt = SimpleNamespace(id=444, attachments=[SimpleNamespace(filename=report.name)])
+        thread.send = AsyncMock(return_value=receipt)
+        result = await adapter.send_document(str(thread.id), str(report))
+    elif delivery == "prompt":
+        result = await adapter._send_prompt(str(thread.id), None, lambda channel: ({"content": "Continue?"}, None))
+    else:
+        result = await adapter.send(str(thread.id), "scheduled update")
+
+    assert result.success and result.message_id == "444"
+    reply = make_message(channel=thread, content="thanks")
+    monkeypatch.setenv("DISCORD_THREAD_REQUIRE_MENTION", "true")
+    await adapter._handle_message(reply)
+    adapter.handle_message.assert_not_awaited()
+
+    monkeypatch.delenv("DISCORD_THREAD_REQUIRE_MENTION")
+    follow_up = make_message(channel=thread, content="any news?")
+    follow_up.id = reply.id + 1
+    await adapter._handle_message(follow_up)
+    adapter.handle_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_missing_document_attachment_leaves_thread_unmarked(adapter, tmp_path):
+    thread = FakeThread(channel_id=813)
+    thread.send = AsyncMock(return_value=SimpleNamespace(id=445, attachments=[]))
+    adapter._client.get_channel = lambda channel_id: thread
+    report = tmp_path / "report.txt"
+    report.write_text("weekly report")
+
+    result = await adapter.send_document(str(thread.id), str(report))
+
+    assert not result.success and result.message_id == "445"
+    assert str(thread.id) not in adapter._threads

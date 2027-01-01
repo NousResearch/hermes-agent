@@ -89,14 +89,15 @@ def _ogg_opus_duration(data: bytes) -> Optional[float]:
 class DiscordMediaMixin:
     REPLY_FILE_MAX_BYTES = _DISCORD_REPLY_FILE_MAX_BYTES
 
-    async def _mark_outbound_thread(self, thread_id: Any) -> None:
+    async def _mark_outbound_thread(self, thread_id: Any = None, *, channel: Any = None) -> None:
         """Record a thread the bot just posted into as participated, so follow-ups there
         don't need an @mention. Called only after a successful send; a persist failure is
         logged and never turns that delivered send into a failure."""
-        if not thread_id:
-            return
         try:
-            await self._threads.mark_async(str(thread_id))
+            if not thread_id:
+                thread_id, _ = self._thread_id_and_chat_for_channel(channel)
+            if thread_id:
+                await self._threads.mark_async(str(thread_id))
         except Exception:
             logger.warning("[%s] Failed to record thread participation for %s", self.name, thread_id, exc_info=True)
 
@@ -255,6 +256,7 @@ class DiscordMediaMixin:
                 message_id=str(getattr(msg, "id", "") or "") or None,
                 raw_response={"caption_sent": bool(caption)},
             )
+        await self._mark_outbound_thread(channel=channel)
         return SendResult(success=True, message_id=str(msg.id))
 
 
@@ -389,6 +391,7 @@ class DiscordMediaMixin:
                     )
                 else:
                     await channel.send(content=content, files=files)
+                    await self._mark_outbound_thread(channel=channel)
                 delivered = True
             except Exception as e:
                 logger.warning(
@@ -462,6 +465,7 @@ class DiscordMediaMixin:
                     msg = await channel.send(file=file, reference=None)
                 else:
                     raise
+            await self._mark_outbound_thread(channel=channel)
             return SendResult(success=True, message_id=str(msg.id))
         except Exception as e:  # pragma: no cover - defensive logging
             logger.error("[%s] Failed to send audio: %s", self.name, e, exc_info=True)
@@ -511,7 +515,9 @@ class DiscordMediaMixin:
             discord.http.Route("POST", "/channels/{channel_id}/messages", channel_id=channel.id),
             form=form,
         )
-        return SendResult(success=True, message_id=str(msg_data["id"]))
+        message_id = str(msg_data["id"])
+        await self._mark_outbound_thread(channel=channel)
+        return SendResult(success=True, message_id=message_id)
 
 
     async def _send_local_file(self, chat_id, path, caption, *, file_name=None, not_found: str, kind: str, metadata=None):
@@ -569,6 +575,7 @@ class DiscordMediaMixin:
                 if self._is_forum_parent(channel):
                     return await self._forum_post_file(channel, content=(caption or "").strip(), file=file)
                 msg = await channel.send(content=caption if caption else None, file=file)
+                await self._mark_outbound_thread(channel=channel)
                 return SendResult(success=True, message_id=str(msg.id))
         except ImportError:
             logger.warning("[%s] aiohttp not installed, falling back to URL. Run: pip install aiohttp", self.name, exc_info=True)

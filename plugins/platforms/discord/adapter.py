@@ -2562,7 +2562,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     await self._nonconversational_messages.mark_many(message_ids)
                 elif not _looks_like_nonconversational_history_message(content):
                     self._last_self_message_id[_target_id] = message_ids[-1]
-                await self._mark_outbound_thread(thread_id)
+                await self._mark_outbound_thread(thread_id, channel=channel)
             # Connection-shaped failure (WS drop / closed session): use the ledger's runtime-retryable
             # marker so the reconnect sweep can replay this final response instead of stranding it until a
             # process restart (#95382 silent partial loss).
@@ -4960,7 +4960,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             msg = await channel.send(**send_kwargs)
             if view is not None:
                 view._message = msg
-            await self._mark_outbound_thread((metadata or {}).get("thread_id"))
+            await self._mark_outbound_thread((metadata or {}).get("thread_id"), channel=channel)
             return SendResult(success=True, message_id=str(msg.id))
         except Exception as e:
             if fail_log:

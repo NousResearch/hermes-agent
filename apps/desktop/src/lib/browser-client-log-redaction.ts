@@ -202,18 +202,15 @@ function redactUrlParams(input: string): string {
     })
 
     const encodedScrubbed = rawScrubbed.includes('%')
-      ? rawScrubbed.replace(
-          ENCODED_URL_PARAM_RE,
-          (match, sep: string, key: string, eq: string, value: string) => {
-            if (!SENSITIVE_URL_PARAM_NAMES.has(canonicalParamName(key))) {
-              return match
-            }
-
-            const mask = eq === '=' ? '***' : `${eq.slice(0, -2)}2A`.repeat(3)
-
-            return value === mask ? match : `${sep}${key}${eq}${mask}`
+      ? rawScrubbed.replace(ENCODED_URL_PARAM_RE, (match, sep: string, key: string, eq: string, value: string) => {
+          if (!SENSITIVE_URL_PARAM_NAMES.has(canonicalParamName(key))) {
+            return match
           }
-        )
+
+          const mask = eq === '=' ? '***' : `${eq.slice(0, -2)}2A`.repeat(3)
+
+          return value === mask ? match : `${sep}${key}${eq}${mask}`
+        })
       : rawScrubbed
 
     if (encodedScrubbed === text) {
@@ -244,11 +241,22 @@ export function redactBrowserLogText(input: string): string {
 /** Whether `text` holds a credential shape (a vendor key, a bearer token, `password=…`, URL
  *  userinfo…). Emails and `/api/` query strings alone are not credentials. Fails closed. */
 export function hasCredentialShape(text: string): boolean {
-  return Boolean(text) && redactShapes(text, false) !== text
+  const rejected = Boolean(text) && redactShapes(text, false) !== text
+  if (rejected) {
+    // Overwrite V8's last successful match so RegExp.input and $1…$9 don't retain the prompt or credentials.
+    ;/^$/.test('')
+  }
+  return rejected
 }
 
 function redactShapes(input: string, logOnly: boolean): string {
   try {
+    // Detection needs only one positive match. Search the entire input with the
+    // same rule as log masking, without allocating a redacted copy of a paste.
+    if (!logOnly && input.search(BEARER_BASIC_RE) !== -1) {
+      return BROWSER_LOG_REDACTED
+    }
+
     let text = input
 
     if (text.includes('://')) {
@@ -267,7 +275,9 @@ function redactShapes(input: string, logOnly: boolean): string {
     text = text.replace(QUOTED_HEADER_RE, replaceQuotedSecret)
     text = text.replace(COOKIE_HEADER_PAIRS_RE, `$1${BROWSER_LOG_REDACTED}`)
     text = text.replace(BARE_HEADER_RE, `$1${BROWSER_LOG_REDACTED}`)
-    text = text.replace(BEARER_BASIC_RE, `$1${BROWSER_LOG_REDACTED}`)
+    if (logOnly) {
+      text = text.replace(BEARER_BASIC_RE, `$1${BROWSER_LOG_REDACTED}`)
+    }
     text = text.replace(QUOTED_ASSIGNMENT_RE, replaceQuotedSecret)
     text = text.replace(BARE_ASSIGNMENT_RE, `$1${BROWSER_LOG_REDACTED}`)
     text = text.replace(VENDOR_TOKEN_RE, BROWSER_LOG_REDACTED)

@@ -4,6 +4,7 @@ Every verb is one statement on the table's ``UNIQUE(key)`` index. ``list_prefix`
 (an ASCII case-folding ``LIKE``, which cannot seek a BINARY index by itself), so it seeks one key range per case
 spelling of the prefix's first ASCII letters and keeps the ``LIKE`` matches inside them, in rowid order, which is the
 order keys were first stored because an upsert keeps a stored key's row. No key prefix is routed to another table.
+Every read touches state.db alone and says so (``_blame``), so a damaged page it meets marks the store corrupt.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from persistence.housekeeping.state_meta import StateMetaEntry
 
 from .. import sql_registry
 from .._backend import SQLiteV2Store, register_repository, translated
+from .._holder import _blame
 
 __all__ = ["SQLiteV2StateMetaRepository"]
 
@@ -104,7 +106,7 @@ class SQLiteV2StateMetaRepository:
     def get(self, key: str) -> Optional[str]:
         _require_key(key)
         with translated():
-            with self._store.holder().read() as conn:
+            with self._store.holder().read() as conn, _blame("state"):
                 row = conn.execute(_GET, (key,)).fetchone()
         return None if row is None else row[0]
 
@@ -114,7 +116,7 @@ class SQLiteV2StateMetaRepository:
         if any(not key for key in keys):
             raise ValueError("state_meta key must be non-empty")
         with translated():
-            with self._store.holder().read() as conn:
+            with self._store.holder().read() as conn, _blame("state"):
                 rows = conn.execute(_GET_MANY, (json.dumps(list(dict.fromkeys(keys))),)).fetchall()
         found = dict(rows)
         return tuple(found.get(key) for key in keys)
@@ -150,7 +152,7 @@ class SQLiteV2StateMetaRepository:
         if not prefix:
             raise ValueError("state_meta prefix must be non-empty")
         with translated():
-            with self._store.holder().read() as conn:
+            with self._store.holder().read() as conn, _blame("state"):
                 rows = conn.execute(_LIST_PREFIX, (json.dumps(_prefix_ranges(prefix)),
                                                    _like_prefix(prefix))).fetchall()
         return tuple(StateMetaEntry(key, value) for key, value in rows)

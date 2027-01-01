@@ -14,7 +14,7 @@ from typing import Any, Callable, Iterator
 import pytest
 
 import persistence_assembly
-from persistence import PermanentStoreError, PersistenceError
+from persistence import CorruptStoreError, PermanentStoreError, PersistenceError
 from persistence.core.health import StorageHealth, StorageState
 from persistence.housekeeping.state_meta import StateMetaEntry, StateMetaRepository
 from persistence.sqlite_v2 import _ddl, _holder, _lineage, _registry, health, sql_registry
@@ -465,3 +465,22 @@ def test_a_sweep_waits_for_a_holder_still_closing(home: Path, monkeypatch: pytes
     releasing.join(30)
     sweeping.join(30)
     assert seen == [True]
+
+
+# ------------------------------------------------------------------ a damaged state_meta page
+
+def test_a_damaged_state_meta_page_latches_the_store(home: Path):
+    """``state_meta``'s root page is overwritten under an open store; the schema stays readable."""
+    with _backend(home) as handle:
+        store: Any = handle
+        store.state_meta.set("k", "v")
+        with closing(sqlite3.connect(home / "state.db")) as conn:
+            assert conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+            page = conn.execute("SELECT rootpage FROM sqlite_master WHERE name = 'state_meta'").fetchone()[0]
+            size = conn.execute("PRAGMA page_size").fetchone()[0]
+        with open(home / "state.db", "r+b") as file:
+            file.seek((page - 1) * size)
+            file.write(b"\xff" * size)
+        with pytest.raises(CorruptStoreError):
+            store.state_meta.get_many(("k",))
+        assert store.health.storage_state() is StorageState.CORRUPT

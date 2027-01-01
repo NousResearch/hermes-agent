@@ -35,6 +35,10 @@ def deliver_kept_startup_notices(agent) -> None:
         return
     from agent.compaction.ui.display import offer_codex_native_compaction
     offer_codex_native_compaction(agent)
+    # Claiming consumes the profile's queue. A quiet turn must leave it for the next
+    # eligible viewer, even for success receipts that would bypass a warning-only sink.
+    if not agent._warning_presentation_enabled():
+        return
     from hermes_cli.left_core_migration import claim_kept_notices
     for message in claim_kept_notices(shared=getattr(agent, "_shared_chat_turn", False)):
         agent._emit_startup_warning(message)

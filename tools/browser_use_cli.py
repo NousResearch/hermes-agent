@@ -585,7 +585,8 @@ def _attach_vault_supervisor(env: dict, task_id: Optional[str]) -> None:
         from browser.supervisor import SUPERVISOR_REGISTRY
         policy, timeout_s = get_dialog_policy_config()
         SUPERVISOR_REGISTRY.get_or_start(task_id=task_id or "default", cdp_url=resolve_cdp_override(cdp),
-                                         dialog_policy=policy, dialog_timeout_s=timeout_s)
+                                         dialog_policy=policy, dialog_timeout_s=timeout_s,
+                                         local_browser=_exec_local_engine.get() is not None)
     except Exception as exc:
         logger.debug("browser_exec: CDP supervisor attach failed (non-fatal): %s", exc)
 

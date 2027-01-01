@@ -112,6 +112,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self.cdp_url = cdp_url
         self.dialog_policy = dialog_policy
         self.dialog_timeout_s = float(dialog_timeout_s)
+        # A browser Hermes runs on this host, whatever backend is configured (``browser_dialog``'s private-page rule).
+        self.local_browser = False
 
         # State protected by ``_state_lock`` for cross-thread reads.
         self._state_lock = threading.Lock()
@@ -188,9 +190,11 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             )
 
     def respond_to_dialog(self, action: str, *, prompt_text: Optional[str] = None,
-                          dialog_id: Optional[str] = None, timeout: float = 10.0) -> dict[str, Any]:
+                          dialog_id: Optional[str] = None, timeout: float = 10.0,
+                          source_blocked: Optional[Callable[[str], bool]] = None) -> dict[str, Any]:
         """Accept/dismiss a pending dialog (sync bridge onto the supervisor loop). Returns
-        ``{"ok": True, "dialog"}`` or ``{"ok": False, "error"}`` for recoverable errors."""
+        ``{"ok": True, "dialog"}`` or ``{"ok": False, "error"}`` for recoverable errors. A dialog whose
+        ``source_url`` ``source_blocked`` refuses stays open: neither answered nor described."""
         if action not in {"accept", "dismiss"}:
             return _fail(f"action must be 'accept' or 'dismiss', got {action!r}")
         with self._state_lock:
@@ -207,16 +211,30 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 return _fail(f"{len(pending)} pending dialogs; specify dialog_id. Candidates: {[d.id for d in pending]}")
             else:
                 dialog = pending[0]
+        if source_blocked is not None and source_blocked(dialog.source_url):
+            # The address is left out: a data: URL is the page itself, dialog text included.
+            return _fail(f"Blocked: the page that opened dialog {dialog.id} is at a private or internal address, "
+                         "or its address is unknown.")
         loop = self._loop
         if loop is None:
             return _fail("supervisor loop is not running")
+
+        async def _answer() -> bool:
+            # A native answer names no dialog: sent after this one closed, it goes to whichever is open now.
+            with self._state_lock:
+                if self._pending_dialogs.get(dialog.id) is not dialog:
+                    return False
+            await self._handle_dialog_cdp(dialog, accept=(action == "accept"), prompt_text=prompt_text or "")
+            return True
+
         try:
-            coro = self._handle_dialog_cdp(dialog, accept=(action == "accept"), prompt_text=prompt_text or "")
-            _schedule(coro, loop, timeout=timeout)
+            answered = _schedule(_answer(), loop, timeout=timeout)
         except _LoopUnavailable as e:
             return _fail(str(e))
         except Exception as e:
             return _err(e)
+        if not answered:
+            return _fail(f"dialog {dialog.id} closed before it could be answered")
         return {"ok": True, "dialog": dialog.to_dict()}
 
     def evaluate_runtime(self, expression: str, *, return_by_value: bool = True,
@@ -631,9 +649,11 @@ class _SupervisorRegistry:
         return capture(self, task_id, timeout=timeout)
 
     def get_or_start(self, task_id: str, cdp_url: str, *, dialog_policy: str = DEFAULT_DIALOG_POLICY,
-                     dialog_timeout_s: float = DEFAULT_DIALOG_TIMEOUT_S, start_timeout: float = 15.0) -> CDPSupervisor:
+                     dialog_timeout_s: float = DEFAULT_DIALOG_TIMEOUT_S, start_timeout: float = 15.0,
+                     local_browser: bool = False) -> CDPSupervisor:
         """Idempotently ensure a supervisor runs for ``(task_id, cdp_url)``; one bound to a
-        different ``cdp_url`` or unhealthy (dead thread / stopped loop) is stopped and replaced."""
+        different ``cdp_url`` or unhealthy (dead thread / stopped loop) is stopped and replaced.
+        ``local_browser`` is the latest caller's, also on a supervisor that already runs."""
         from hermes_constants import hermes_home_key
         home = hermes_home_key()
         with self._lock:
@@ -642,6 +662,7 @@ class _SupervisorRegistry:
                 thread, loop = existing._thread, existing._loop
                 healthy = thread is not None and thread.is_alive() and loop is not None and loop.is_running()
                 if existing.cdp_url == cdp_url and healthy:
+                    existing.local_browser = local_browser
                     return existing
                 self._by_task.pop(task_id, None)
         if existing is not None:
@@ -649,12 +670,14 @@ class _SupervisorRegistry:
 
         supervisor = CDPSupervisor(task_id=task_id, cdp_url=cdp_url,
                                    dialog_policy=dialog_policy, dialog_timeout_s=dialog_timeout_s)
+        supervisor.local_browser = local_browser
         supervisor.start(timeout=start_timeout)
         with self._lock:
             # Guard against a concurrent get_or_start from another thread.
             already = self._by_task.get(task_id)
             if already is not None and already.cdp_url == cdp_url:
                 supervisor.stop()
+                already.local_browser = local_browser
                 return already
             self._by_task[task_id] = supervisor
             self._home_by_task[task_id] = home

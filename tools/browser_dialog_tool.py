@@ -11,6 +11,7 @@ import json
 from typing import Any, Dict, Optional
 
 from browser.supervisor import SUPERVISOR_REGISTRY
+from tools import browser_url_policy
 from tools.registry import registry
 
 BROWSER_DIALOG_SCHEMA: dict[str, Any] = {
@@ -81,7 +82,10 @@ def browser_dialog(
                 "/browser connect first."
             ),
         })
-    result = supervisor.respond_to_dialog(action=action, prompt_text=prompt_text, dialog_id=dialog_id)
+    # Same private-page rule as browser_cdp's Page.handleJavaScriptDialog, which this tool must not bypass.
+    source_blocked = browser_url_policy.dialog_source_guard(local_browser=supervisor.local_browser)
+    result = supervisor.respond_to_dialog(action=action, prompt_text=prompt_text, dialog_id=dialog_id,
+                                          source_blocked=source_blocked)
     if result.get("ok"):
         return json.dumps({"success": True, "action": action, "dialog": result.get("dialog", {})})
     return json.dumps({"success": False, "error": result.get("error", "unknown error")})

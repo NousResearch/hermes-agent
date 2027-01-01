@@ -15,6 +15,7 @@ import socket
 import urllib.parse
 from typing import Callable, Optional
 
+from browser import session_cdp, session_cloud
 from utils.url_safety import (
     _BLOCKED_HOSTNAMES,
     _authority_ambiguity,
@@ -92,18 +93,19 @@ def url_is_private(url: str) -> bool:
         return False
 
 
-def hybrid_routes_locally(url: str) -> bool:
-    """True when ``url`` belongs on the hybrid LOCAL sidecar instead of the cloud provider: a provider
-    configured, ``browser.auto_local_for_private_urls`` on, a private URL, and no CDP override (it owns
-    the whole session)."""
-    from browser.session_cdp import get_cdp_override_raw
-    from browser.session_cloud import auto_local_for_private_urls, get_cloud_provider
+def hybrid_routing_active() -> bool:
+    """True when private URLs open in a local browser next to the cloud one: a provider configured,
+    ``browser.auto_local_for_private_urls`` on, and no CDP override (it owns the whole session)."""
     return (
-        not get_cdp_override_raw()
-        and get_cloud_provider() is not None
-        and auto_local_for_private_urls()
-        and url_is_private(url)
+        not session_cdp.get_cdp_override_raw()
+        and session_cloud.get_cloud_provider() is not None
+        and session_cloud.auto_local_for_private_urls()
     )
+
+
+def hybrid_routes_locally(url: str) -> bool:
+    """True when ``url`` belongs on the hybrid LOCAL sidecar instead of the cloud provider."""
+    return hybrid_routing_active() and url_is_private(url)
 
 
 def _secret_url_error(url: str) -> Optional[dict]:
@@ -153,6 +155,15 @@ def eval_ssrf_guard_active() -> bool:
 def url_blocked(url: str) -> bool:
     """True when ``url`` hits the always-blocked cloud-metadata floor or fails the SSRF guard."""
     return is_always_blocked_url(url) or not is_safe_url(url)
+
+
+def dialog_source_guard(*, local_browser: bool) -> Optional[Callable[[str], bool]]:
+    """What refuses a dialog by the address of the page that opened it; None = no check. ``local_browser``: the
+    dialog is in a browser Hermes runs on this host. ``browser_exec`` may open private pages there while hybrid
+    routing is on, so only the cloud-metadata floor stays."""
+    if not eval_ssrf_guard_active():
+        return None
+    return is_always_blocked_url if local_browser and hybrid_routing_active() else url_blocked
 
 
 def url_literals(text: str, *, protocol_relative: bool = False) -> list[str]:

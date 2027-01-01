@@ -120,6 +120,9 @@ class PendingDialog:
     frame_id: Optional[str] = None
     # Bridge XHR path: respond via Fetch.fulfillRequest, NOT Page.handleJavaScriptDialog.
     bridge_request_id: Optional[str] = None
+    # URL or origin of the document that opened it, as the BROWSER reported it when it opened: the frame tree
+    # is capped and misses frames loaded before the attach. "" / "null" (opaque origin) = unknown.
+    source_url: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return _dialog_dict(self, ("id", "type", "message", "default_prompt", "opened_at", "frame_id"))
@@ -175,6 +178,7 @@ class DialogSupervisionMixin:
         self._admit_dialog(
             type=str(params.get("type") or ""), message=str(params.get("message") or ""),
             default_prompt=str(params.get("defaultPrompt") or ""), session_id=session_id, frame_id=params.get("frameId"),
+            source_url=str(params.get("url") or ""),
         )
 
     async def _on_fetch_paused(self, params: dict[str, Any], session_id: Optional[str]) -> None:
@@ -193,10 +197,12 @@ class DialogSupervisionMixin:
         self._admit_dialog(
             type=q.get("kind") or "alert", message=q.get("message", ""), default_prompt=q.get("default_prompt", ""),
             session_id=session_id, frame_id=params.get("frameId"), bridge_request_id=str(request_id),
+            # The bridge XHR is cross-origin, so Chromium adds Origin itself; page script cannot set it.
+            source_url=str((params["request"].get("headers") or {}).get("Origin") or ""),
         )
 
     def _admit_dialog(self, *, type: str, message: str, default_prompt: str, session_id: Optional[str],
-                      frame_id: Optional[str], bridge_request_id: Optional[str] = None) -> None:
+                      frame_id: Optional[str], bridge_request_id: Optional[str] = None, source_url: str = "") -> None:
         """Create the dialog and apply the policy: auto-respond, or queue + arm the watchdog.
         Auto policies archive FIRST (tagged ``auto_policy``) so the ``closed`` event that
         follows our own response isn't re-archived as ``remote``."""
@@ -204,7 +210,7 @@ class DialogSupervisionMixin:
         dialog = PendingDialog(
             id=f"d-{self._dialog_seq}", type=type, message=message, default_prompt=default_prompt,
             opened_at=time.time(), cdp_session_id=session_id or self._page_session_id or "",
-            frame_id=frame_id, bridge_request_id=bridge_request_id,
+            frame_id=frame_id, bridge_request_id=bridge_request_id, source_url=source_url,
         )
         auto = {DIALOG_POLICY_AUTO_DISMISS: (False, ""), DIALOG_POLICY_AUTO_ACCEPT: (True, default_prompt)}.get(
             self.dialog_policy

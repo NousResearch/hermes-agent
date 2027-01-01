@@ -1937,7 +1937,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 return False
             source = SessionSource(
                 platform=platform, chat_id=chat_id or "", chat_type=chat_type or "group",
-                user_id=user_id, thread_id=thread_id, is_bot=bool(is_bot), profile=profile_name,
+                user_id=user_id, thread_id=thread_id, is_bot=bool(is_bot),
+                profile=None if self._multiplex_on() else profile_name,  # canonicalized below
             )
             # Same transport provenance as ``build_source``, so policy reads resolve the receiving adapter.
             registry = (
@@ -1953,6 +1954,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 # only an unawaited deny while a pull is pending waits for it here (#99519, #152902).
                 if profile_home is None:
                     return self._is_user_authorized(source)
+                # A ``bot_profile`` route may run this bot's chat on another profile: its pairing store is
+                # consulted, as at message ingress, while allowlists stay under the bot's own home.
+                if self._multiplex_on() and self._canonicalize(source, transport_profile=profile_name) is None:
+                    return False
                 return _prefetch.authorize_under(  # never denies on pending policy (#152902)
                     profile_home, lambda: self._is_user_authorized(source), hydrate_secrets=False)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             # Canonicalize FIRST (callback sources never went through ``build_source``): the routed

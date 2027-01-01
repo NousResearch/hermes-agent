@@ -5,6 +5,7 @@ exercises the real resolvers (no patched predicates).
 """
 
 import asyncio
+import sys
 import threading
 import weakref
 from types import SimpleNamespace
@@ -284,6 +285,41 @@ def test_unregistered_secondary_ignores_launch_profile_pairing_grants(mux):
     assert mux.runner._is_user_authorized(via_team_b) is True
 
 
+def test_secondary_bot_check_follows_its_bot_profile_route_like_ingress(mux):
+    """``team_b``'s Google Chat bot serves one space for ``ops``. The adapter's sender check must reach
+    ingress's verdict there: a sender paired only in ``ops`` is served, so they take the upload slot;
+    one paired only in ``team_b`` is not, and ``team_b``'s own allowlist still counts."""
+    from plugins.platforms.google_chat.adapter import GoogleChatAdapter
+
+    runner, platform = mux.runner, Platform("google_chat")
+    runner.config.profile_routes = parse_profile_routes(
+        [{"name": f"b-to-{profile}", "platform": "google_chat", "profile": profile, "chat_id": space,
+          "bot_profile": "team_b"} for profile, space in (("ops", "spaces/R"), ("unserved", "spaces/U"))])
+    (mux.home / "profiles" / "team_b" / ".env").write_text("GOOGLE_CHAT_ALLOWED_USERS=listed@example.com\n")
+    for profile, user in (("ops", "ops-paired@example.com"), ("team_b", "b-paired@example.com")):
+        store = runner.pairing_stores[profile] = PairingStore(profile=profile)
+        assert store.approve_code("google_chat", store.generate_code("google_chat", user, ""))
+    bot = GoogleChatAdapter(PlatformConfig(enabled=True, extra={"project_id": "p"}))
+    bot.gateway_runner = runner
+    bot.set_owner_profile("team_b")
+    runner._profile_adapters["team_b"][platform] = bot
+    bot.set_authorization_check(runner._make_adapter_auth_check(platform, profile_name="team_b"))
+
+    def _served(user, space):
+        msg = {"name": f"{space}/messages/{user}", "text": "hi", "sender": {"name": "users/1", "email": user}}
+        bot._last_sender_by_chat.clear()
+        event = asyncio.run(bot._build_message_event(msg, {"space": {"name": space, "spaceType": "SPACE"}}))
+        ingress = (runner._canonicalize(event.source, transport_profile="team_b") is not None
+                   and runner._is_user_authorized_for_source(event.source))
+        assert (bot._last_sender_by_chat.get(space) == user) is ingress
+        return ingress
+
+    users = ("ops-paired@example.com", "b-paired@example.com", "listed@example.com", "stranger@example.com")
+    assert [_served(user, "spaces/R") for user in users] == [True, False, True, False]
+    assert [_served(user, "spaces/OWN") for user in users] == [False, True, True, False]
+    assert not any(_served(user, "spaces/U") for user in users)  # ingress drops a route to an unserved profile
+
+
 def test_sender_authorization_never_waits_for_another_profiles_vault_pull(mux, tmp_path, monkeypatch):
     """#152902: team_b's sender check enters team_b's scope on the event loop while another profile's
     secret-source pull is in flight; it must finish without waiting for that pull."""
@@ -558,3 +594,158 @@ def test_async_auth_does_not_admit_on_stale_policy_when_preparation_fails(mux, m
         assert prefetch._last_prepared(team_b) is None
 
     asyncio.run(_run())
+
+
+def _failing_vault(mux, monkeypatch, home):
+    """*home*'s only secret source fails after 0.2 s. Returns the thread of every pull."""
+    pulls = _vault_allowlist(mux, monkeypatch)[2]
+    (home / "config.yaml").write_text("secrets:\n  command:\n    enabled: true\n    command: \"sleep 0.2; exit 1\"\n")
+    return pulls
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+def test_google_chat_texts_share_one_off_loop_pull_of_a_failing_source(mux, monkeypatch):
+    """A failed source never counts as loaded, so a denied sender's check used to pull it again on the
+    event loop, once per text message. Messages that arrive together wait for one worker pull, are judged
+    on what it loaded and keep their order."""
+    from plugins.platforms.google_chat.adapter import GoogleChatAdapter
+
+    pulls = _failing_vault(mux, monkeypatch, mux.home / "profiles" / "team_b")
+    platform = Platform("google_chat")
+    bot = GoogleChatAdapter(PlatformConfig(enabled=True, extra={"project_id": "p"}))
+    bot.gateway_runner = mux.runner
+    bot.set_owner_profile("team_b")
+    mux.runner._profile_adapters["team_b"][platform] = bot
+    bot.set_authorization_check(mux.runner._make_adapter_auth_check(platform, profile_name="team_b"))
+    bot._last_sender_by_chat["spaces/S"] = "owner@example.com"
+    dispatched = []
+
+    async def _handle(event):
+        dispatched.append(event.text)
+
+    monkeypatch.setattr(bot, "handle_message", _handle)
+
+    async def _run():
+        texts = ("hello", "/stop", "/approve", "/setup-files")
+        await asyncio.gather(*(bot._dispatch_message(
+            {"name": f"spaces/S/messages/{i}", "text": text, "sender": {"name": "users/1", "email": "guest@example.com"},
+             "attachment": [{"name": "a"}] if text == "/setup-files" else []},
+            {"space": {"name": "spaces/S", "spaceType": "SPACE"}}) for i, text in enumerate(texts)))
+        assert dispatched == list(texts)
+        return threading.current_thread()
+
+    loop_thread = asyncio.run(_run())
+    assert loop_thread not in pulls
+    assert len(pulls) == 1
+    assert bot._last_sender_by_chat["spaces/S"] == "owner@example.com"
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+@pytest.mark.parametrize("bot", ["primary", "team_b"])
+def test_an_awaited_sender_check_does_not_pull_a_failed_source_on_the_loop(mux, monkeypatch, bot):
+    """The shared idiom of the adapters' attachment checks, on the shared and on a secondary bot. What the
+    wait loaded answers only the check that follows it: a later unawaited one pulls again, as before."""
+    from gateway.platforms.helpers import authorization_ready
+
+    pulls = _failing_vault(mux, monkeypatch, mux.home if bot == "primary" else mux.home / "profiles" / "team_b")
+    adapter = getattr(mux, bot)
+    adapter.set_authorization_check(mux.runner._make_adapter_auth_check(
+        Platform.TELEGRAM, profile_name=None if bot == "primary" else bot))
+
+    async def _run():
+        loop_thread = threading.current_thread()
+        await authorization_ready(adapter)
+        assert adapter._is_sender_authorized("5", "dm", "5") is False
+        assert pulls and loop_thread not in pulls
+        await asyncio.sleep(0)
+        assert adapter._is_sender_authorized("5", "dm", "5") is False
+        assert loop_thread in pulls
+
+    asyncio.run(_run())
+
+
+def test_an_awaited_config_outage_is_not_met_again_on_the_loop(mux, monkeypatch):
+    """A refused config is not loaded a second time on the loop: the check meets the wait's error, until a
+    write retires it. A task the waiting one starts is not answered from that wait."""
+    from gateway import profile_scope_prefetch as prefetch
+    from gateway.platforms.helpers import authorization_ready
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.profile_env import invalidate_env_file_cache
+
+    _failing_vault(mux, monkeypatch, mux.home / "profiles" / "team_b")
+    check = mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b")
+    mux.team_b.set_authorization_check(check)
+
+    async def _refused(_home, *, fresh=False):
+        raise ConfigBackendUnavailable("refused")
+
+    monkeypatch.setattr(prefetch, "prepare_profile_scope", _refused)
+
+    def _verdict():
+        try:
+            return check("5", "dm", "5")
+        except ConfigBackendUnavailable:
+            return "outage"
+
+    async def _child():
+        return _verdict()
+
+    async def _run():
+        await authorization_ready(mux.team_b)
+        assert _verdict() == "outage"
+        child = asyncio.Task(_child(), loop=asyncio.get_running_loop(), **_EAGER)
+        assert _verdict() == "outage"
+        invalidate_env_file_cache()
+        assert _verdict() is False
+        assert await child is False
+
+    asyncio.run(_run())
+
+
+def test_a_passing_error_while_preparing_the_policy_is_not_the_verdict(mux, monkeypatch):
+    """Only a config outage is replayed to the check. After any other failed preparation the check reads
+    the policy itself, so an allowed sender is not refused for a read that would now succeed."""
+    from gateway import profile_scope_prefetch as prefetch
+    from gateway.platforms.helpers import authorization_ready
+
+    _failing_vault(mux, monkeypatch, mux.home / "profiles" / "team_b")
+    (mux.home / "profiles" / "team_b" / ".env").write_text("TELEGRAM_ALLOWED_USERS=5\n")
+    mux.team_b.set_authorization_check(
+        mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b"))
+
+    async def _read_error(_home, *, fresh=False):
+        raise OSError("passing")
+
+    monkeypatch.setattr(prefetch, "prepare_profile_scope", _read_error)
+
+    async def _run():
+        await authorization_ready(mux.team_b)
+        assert mux.team_b._is_sender_authorized("5", "dm", "5") is True
+
+    asyncio.run(_run())
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+def test_a_joined_pull_retired_by_a_write_is_repeated_off_the_loop(mux, monkeypatch):
+    """A message can queue behind others with a pull it joined earlier. When an ``.env`` or config write
+    retires that result meanwhile, the wait pulls once more in a worker, not the check on the loop."""
+    from gateway.platforms.helpers import authorization_ready, join_authorization
+    from hermes_cli.profile_env import invalidate_env_file_cache
+
+    pulls = _failing_vault(mux, monkeypatch, mux.home / "profiles" / "team_b")
+    mux.team_b.set_authorization_check(
+        mux.runner._make_adapter_auth_check(Platform.TELEGRAM, profile_name="team_b"))
+
+    async def _run():
+        joined = join_authorization(mux.team_b)
+        await asyncio.wait([joined])
+        invalidate_env_file_cache()
+        await authorization_ready(mux.team_b, joined)
+        assert mux.team_b._is_sender_authorized("5", "dm", "5") is False
+        return threading.current_thread()
+
+    loop_thread = asyncio.run(_run())
+    assert len(pulls) == 2 and loop_thread not in pulls
+
+
+_EAGER = {"eager_start": True} if sys.version_info >= (3, 12) else {}

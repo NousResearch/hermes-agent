@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
 
@@ -319,7 +320,9 @@ def sender_may_see_activity(adapter: Any, event: Any) -> bool:
     linked as a secondary device on the owner's own number — ``sendTyping`` went to an unauthorized
     contact as the owner, and only then was the message dropped (#149024). Internal events are
     admitted without an allowlist, and a missing runner or a raising verdict keeps the activity:
-    this probe must never be the reason a conversation loses its status bubble."""
+    this probe must never be the reason a conversation loses its status bubble. A config outage
+    hides it but is no verdict, so it is not kept: a turn the runner then admits asks again before its
+    error notice and completion hook."""
     if not isinstance(event, MessageEvent) or getattr(event, "internal", False):
         return True
     runner = getattr(adapter, "gateway_runner", None)
@@ -329,7 +332,8 @@ def sender_may_see_activity(adapter: Any, event: Any) -> bool:
     source = getattr(event, "source", None)
     if source is None or not callable(check):
         return True
-    # One verdict per event: the start and complete hooks must agree (no ✅ without its 👀).
+    # One verdict per event: the start and complete hooks must agree (no ✅ without its 👀), except after
+    # an outage, where completing the turn matters more.
     cached = getattr(event, "_activity_authorized", None)
     if cached is not None:
         return cached
@@ -341,6 +345,9 @@ def sender_may_see_activity(adapter: Any, event: Any) -> bool:
         with launch_scope() if callable(launch_scope) else contextlib.nullcontext():
             # A /mute'd chat sees no typing or 👀 either: its message will be dropped too.
             verdict = bool(check(source)) and not (callable(muted) and muted(event) is True)
+    except ConfigBackendUnavailable:  # a SystemExit: it would end the gateway loop
+        logger.debug("Activity authorization probe met a config outage; no typing/reactions", exc_info=True)
+        return False
     except Exception:
         logger.debug("Activity authorization probe failed; keeping typing/reactions", exc_info=True)
         verdict = True
@@ -727,15 +734,24 @@ def _gate_stt_scope(adapter: Any, source: Any) -> Any:
     return enter(source)
 
 
-async def authorization_ready(adapter: Any) -> bool:
+def join_authorization(adapter: Any) -> Any:
+    """Start, or join, the wait :func:`authorization_ready` makes, for an entry that queues before it
+    awaits: messages that queue together then share one pull. None when there is nothing to wait for."""
+    join = getattr(getattr(adapter, "_authorization_check", None), "join", None)
+    return join() if callable(join) else None
+
+
+async def authorization_ready(adapter: Any, joined: Any = None) -> bool:
     """Wait, off the loop, for the runner-registered authorization check's transport policy
     (``check.prepare``: a cold or reloading secret-source pull) before an async adapter entry calls
     the synchronous predicate, so a button tap or inline query is judged on the loaded policy
-    (#152902). Always True: it only waits; a failed pull leaves the predicate to answer as before."""
+    (#152902). Always True: it only waits. Call the predicate right after it, with no ``await`` between:
+    after a failed pull it is answered from that pull instead of pulling again on the loop (a policy that
+    could not be prepared twice in a row is still read there). *joined* is :func:`join_authorization`'s result."""
     prepare = getattr(getattr(adapter, "_authorization_check", None), "prepare", None)
     if callable(prepare):
         with contextlib.suppress(Exception):  # health: allow BLE001 -- the predicate meets it
-            await prepare()
+            await (prepare() if joined is None else prepare(joined))
     return True
 
 

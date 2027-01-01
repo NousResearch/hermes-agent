@@ -136,7 +136,7 @@ from gateway.config import Platform, PlatformConfig
 # Register the dynamic enum member at import time so ``Platform.GOOGLE_CHAT``
 # resolves before any adapter instance exists.
 Platform("google_chat")
-from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices, authorization_ready
+from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices, authorization_ready, join_authorization
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
@@ -502,6 +502,9 @@ class GoogleChatAdapter(GoogleChatInboundMixin, BasePlatformAdapter):
         self._user_chat_api_by_email: dict[str, Any] = {}
         # chat_id → most-recent inbound sender email (drives per-user token lookup).
         self._last_sender_by_chat: dict[str, str] = {}
+        # Held while a message waits for the sender policy, so a later one cannot overtake it. One lock
+        # for all spaces: they wait for the same policy.
+        self._sender_check_lock = asyncio.Lock()
         self._dedup = MessageDeduplicator()
         self._shutting_down = False
         self._inbound_dispatches: set[Any] = set()  # events taken from Google, not yet at the message handler
@@ -1042,10 +1045,6 @@ class GoogleChatAdapter(GoogleChatInboundMixin, BasePlatformAdapter):
         sender = msg.get("sender") or {}
         sender_name = sender.get("name") or ""
         sender_email = sender.get("email") or ""
-        # Cache the asker's email per space so _send_file picks the right per-user
-        # OAuth token (lower-cased to match the sanitized token-file lookup).
-        if sender_email and space_name:
-            self._last_sender_by_chat[space_name] = _sender_token_key(msg)
         chat_type = "dm" if space_type in {"DIRECT_MESSAGE", "DM"} else "group"
         text = inbound_text(msg)
         # Slash command: emit MessageType.COMMAND with normalized text.
@@ -1077,11 +1076,20 @@ class GoogleChatAdapter(GoogleChatInboundMixin, BasePlatformAdapter):
         media_types: list[str] = []
         undelivered: list[str] = []
         message_type = MessageType.TEXT
+        policy = join_authorization(self)  # before the lock: messages that queue here share one pull
+        async with self._sender_check_lock:
+            await authorization_ready(self, policy)
+            authorized = self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
+                                                    thread_id=session_thread_id)
+            # Cache the asker's email per space so _send_file picks the right per-user OAuth token outside
+            # a turn (lower-cased to match the sanitized token-file lookup). A sender the gateway denies
+            # is not an asker: their message must not move the space's uploads off the owner's token.
+            if sender_email and space_name and authorized is not False:
+                self._last_sender_by_chat[space_name] = _sender_token_key(msg)
         # The fetch spends the bot's credentials and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = msg.get("attachment") or []
-        if attachments and await authorization_ready(self) and self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
-                                                      thread_id=session_thread_id) is not True:
+        if authorized is not True:
             attachments = []
         for att in attachments:
             try:

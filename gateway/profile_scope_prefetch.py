@@ -15,6 +15,8 @@ so the loop never stalls and no sender is refused because a pull had not finishe
 sender check that cannot await follows :func:`authorize_under`: it never denies because policy is
 pending. An allow from the newest loaded snapshot returns at once; a deny, or no snapshot (none yet, or
 dropped by a failed refresh), blocks for the pull exactly as main did and answers from what loaded.
+A failed source never counts as loaded, so what an entry awaited also answers the predicate it calls
+next (:func:`_settle_awaited`): a source that just failed off the loop is not pulled again on it.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import asyncio
 import contextlib
 import logging
 import threading
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -38,6 +41,8 @@ _LAST_PREPARED: dict[str, tuple] = {}
 _LAST_EPOCH: dict[str, int] = {}
 _REFRESHING: dict[str, asyncio.Task] = {}
 _LAST_LOCK = threading.Lock()
+# Home key -> what the refresh this task just awaited ended in (see ``_settle_awaited``).
+_AWAITED: ContextVar[Optional[dict[str, Any]]] = ContextVar("awaited_authorization_refresh", default=None)
 
 
 def _clear_last_prepared(profile_home: Any) -> None:
@@ -85,17 +90,22 @@ def _last_prepared(profile_home: Path) -> Optional[tuple]:
 
 
 def _refresh_off_loop(profile_home: Path) -> asyncio.Task:
-    """The off-loop preparation of *profile_home* in flight, started if none is."""
+    """The off-loop preparation of *profile_home* in flight, started if none is. Its result is
+    ``(scope generation, prepared scope or the config outage it met)``, or None when the scope was
+    invalidated meanwhile or could not be read."""
     key = hermes_home_key(profile_home)
 
-    async def _run_refresh() -> None:
+    async def _run_refresh() -> Optional[tuple]:
         # Contain ConfigBackendUnavailable (SystemExit) inside the task so it never terminates the
         # shared gateway event loop, and drop the stale fallback snapshot on failure.
+        started = scope_generation()
         try:
-            await prepare_profile_scope(Path(profile_home), fresh=True)
-        except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- background refresh must never crash the shared loop
+            secrets, terminal, generation = await prepare_profile_scope(Path(profile_home), fresh=True)
+            return generation, (secrets, terminal)
+        except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- background refresh must never crash the shared loop
             _clear_last_prepared(profile_home)
             logger.debug("Off-loop refresh of %s failed; cleared stale policy", profile_home, exc_info=True)
+            return (started, exc) if isinstance(exc, ConfigBackendUnavailable) else None
 
     with _LAST_LOCK:
         if (running := _REFRESHING.get(key)) is not None:
@@ -110,23 +120,50 @@ def _refresh_off_loop(profile_home: Path) -> asyncio.Task:
     return task
 
 
-async def await_authorization_ready(profile_home: Any) -> None:
+def _settle_awaited(profile_home: Any, refreshed: tuple) -> None:
+    """Let *refreshed*, the result of the refresh this task just awaited, answer the synchronous predicate
+    it calls next. Valid only in this task, until it yields to the loop, so no later check reads an old
+    policy from it."""
+    settled = {hermes_home_key(Path(profile_home)): (asyncio.current_task(), *refreshed)}
+    _AWAITED.set(settled)
+    asyncio.get_running_loop().call_soon(settled.clear)
+
+
+def _awaited_outcome(home: Path) -> Optional[tuple]:
+    """``(scope generation, prepared scope or outage)`` the wait right before this check ended in, or None
+    (nothing awaited, or an ``.env`` or config write since retired it)."""
+    owner, generation, outcome = (_AWAITED.get() or {}).get(hermes_home_key(home), (None, None, None))
+    if owner is None or not _on_loop() or owner is not asyncio.current_task():
+        return None
+    return (generation, outcome) if generation == scope_generation() else None
+
+
+async def await_authorization_ready(profile_home: Any, joined: Optional[asyncio.Task] = None) -> None:
     """For an async adapter entry about to call a synchronous authorization predicate (a button tap, an
     inline query, message intake): wait, off the loop, for *profile_home*'s current secret-source pull
-    (starting one if it is cold), so the predicate then reads the loaded policy. A failed pull (contained
-    by ``_run_refresh``, which drops the stale snapshot) leaves the predicate to answer as main would."""
-    if profile_home is None or authorization_scope_ready(profile_home):
-        return
+    (*joined*, or one started here if it is cold), so the predicate then reads the loaded policy. After a
+    failed pull (``_run_refresh`` drops the stale snapshot) the predicate is answered from what that pull
+    did load, or meets the config outage. A result an ``.env`` or config write retired, or none, is pulled
+    once more here; after that the predicate pulls for itself."""
     with contextlib.suppress(Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the predicate meets it
-        await asyncio.shield(_refresh_off_loop(Path(profile_home)))
+        for running in (joined, None):
+            if profile_home is None or authorization_scope_ready(profile_home):
+                return
+            refreshed = await asyncio.shield(running or _refresh_off_loop(Path(profile_home)))
+            if refreshed is not None and refreshed[0] == scope_generation():
+                return _settle_awaited(profile_home, refreshed)
 
 
 def with_authorization_prepare(check: Any, profile_home: Any) -> Any:
     """Give an adapter authorization predicate its ``prepare()`` coroutine: the off-loop wait for
-    *profile_home*'s policy that async adapter entries await first (``helpers.authorization_ready``)."""
-    async def prepare() -> None:
-        await await_authorization_ready(profile_home)
-    check.prepare = prepare
+    *profile_home*'s policy that async adapter entries await first (``helpers.authorization_ready``), and
+    ``join()``: the refresh to hand to it, started now (None: nothing to wait for)."""
+    async def prepare(joined: Optional[asyncio.Task] = None) -> None:
+        await await_authorization_ready(profile_home, joined)
+
+    def join() -> Optional[asyncio.Task]:
+        return None if authorization_scope_ready(profile_home) else _refresh_off_loop(Path(profile_home))
+    check.prepare, check.join = prepare, join
     return check
 
 
@@ -176,9 +213,22 @@ def authorize_under(profile_home: Path, check: Any, *, hydrate_secrets: bool = T
     or a pull in flight) on the event loop: an allow from the newest loaded snapshot returns at once while
     the refresh runs off the loop; a deny, or no snapshot (none yet, or dropped by a failed refresh, so a
     failed refresh never authorizes from a stale one), blocks for the pull exactly as main did and is
-    answered from the loaded policy. An entry that awaited ``await_authorization_ready`` first is fast;
-    one that did not behaves like main (correct, possibly slow). A falsy result is a deny."""
+    answered from the loaded policy. An entry that awaited ``await_authorization_ready`` first is fast
+    (answered from that wait even when the source failed); one that did not behaves like main (correct,
+    possibly slow). A falsy result is a deny."""
     home = Path(profile_home)
+    awaited = _awaited_outcome(home)
+    if awaited is None or authorization_scope_ready(home):
+        return _authorize_bound(home, check, hydrate_secrets)
+    generation, outcome = awaited
+    if isinstance(outcome, BaseException):
+        raise outcome
+    with remember_prepared(home, outcome, generation):
+        return _authorize_bound(home, check, hydrate_secrets)
+
+
+def _authorize_bound(home: Path, check: Any, hydrate_secrets: bool) -> Any:
+    """:func:`authorize_under`'s rule for a home nothing awaited, or whose awaited scope is recorded."""
     if (ready := authorization_scope_ready(home)) or _last_prepared(home) is not None:
         with authorization_scope(home, hydrate_secrets=hydrate_secrets):
             if (verdict := check()) or ready:  # a deny judged on a snapshot is never final

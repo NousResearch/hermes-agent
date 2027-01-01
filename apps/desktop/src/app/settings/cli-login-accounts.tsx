@@ -9,6 +9,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { listCliLoginAccounts, type ProfileScope, removeCliLoginAccount } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Loader2, Plus, Trash2 } from '@/lib/icons'
+import { formatClock } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
@@ -44,7 +45,7 @@ interface CliLoginAccountsProps {
 /** The accounts an external CLI provider's pool holds in this profile, each with its state, plus the action that
  *  signs another account in (the app runs the CLI's own login against a fresh sign-in folder). */
 export function CliLoginAccounts({ hideWhenEmpty = false, profile, provider }: CliLoginAccountsProps) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const c = t.onboarding.cliSignIn
   const title = providerTitle(provider)
   useStore($activeProfile)
@@ -107,12 +108,7 @@ export function CliLoginAccounts({ hideWhenEmpty = false, profile, provider }: C
       ready: c.stateReady,
       signed_out: c.stateSignedOut,
       rate_limited: c.stateRateLimited(
-        account.reset_at
-          ? new Date(account.reset_at * 1000).toLocaleTimeString([], {
-              hour: 'numeric',
-              minute: '2-digit'
-            })
-          : ''
+        account.reset_at ? formatClock(new Date(account.reset_at * 1000), locale) : ''
       )
     })[account.state]
 

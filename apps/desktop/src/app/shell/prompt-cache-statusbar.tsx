@@ -25,7 +25,8 @@ export function usePromptCacheStatusbarItem(
   warmUntil: number | undefined,
   miss?: PromptCacheMiss,
 ): StatusbarItem {
-  const copy = useI18n().t.shell.statusbar.promptCache;
+  const { locale, t } = useI18n();
+  const copy = t.shell.statusbar.promptCache;
   const { live, timeLeft } = usePromptCacheState(warmUntil);
 
   return useMemo<StatusbarItem>(() => {
@@ -33,7 +34,7 @@ export function usePromptCacheStatusbarItem(
     const state = unknown
       ? copy.unknownTitle
       : live
-        ? copy.liveTitle(promptCacheUntilLabel(warmUntil ?? 0))
+        ? copy.liveTitle(promptCacheUntilLabel(warmUntil ?? 0, locale))
         : copy.coldTitle;
 
     return {
@@ -61,13 +62,13 @@ export function usePromptCacheStatusbarItem(
             menuAlign: "end" as const,
             menuClassName: "w-80 p-1",
             menuContent: (
-              <PromptCacheMissPanel copy={copy} miss={miss} state={state} />
+              <PromptCacheMissPanel copy={copy} locale={locale} miss={miss} state={state} />
             ),
             variant: "menu" as const,
           }
         : { variant: "text" as const }),
     };
-  }, [copy, live, miss, timeLeft, warmUntil]);
+  }, [copy, live, locale, miss, timeLeft, warmUntil]);
 }
 
 // Headings use the menu's label style; the explanation lines are plain sentences, so they keep their case.
@@ -76,11 +77,12 @@ const MUTED = `${LINE} text-(--ui-text-tertiary)`;
 
 interface PanelProps {
   copy: PromptCacheCopy;
+  locale: string;
   miss: PromptCacheMiss;
   state: string;
 }
 
-function PromptCacheMissPanel({ copy, miss, state }: PanelProps) {
+function PromptCacheMissPanel({ copy, locale, miss, state }: PanelProps) {
   const last = miss.last;
   const cause = last
     ? (copy.missCause[last.cause as PromptCacheMissCause] ?? last.cause)
@@ -113,7 +115,7 @@ function PromptCacheMissPanel({ copy, miss, state }: PanelProps) {
             className={`${LINE} text-foreground first-letter:uppercase`}
             data-testid="prompt-cache-miss-last"
           >
-            {cause} · {confidence} · {promptCacheUntilLabel(last.at)}
+            {cause} · {confidence} · {promptCacheUntilLabel(last.at, locale)}
           </div>
           <div className={MUTED}>
             {copy.missLastTokens(

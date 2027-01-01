@@ -530,7 +530,7 @@ function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
 }
 
 /** A chat with no date (an older gateway's) has no age to show, and `toISOString` throws on it. */
-function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute?: string; age: string; iso?: string } {
+function formatRowAge(row: SessionInfo, now: number, t: Translations, locale?: string): { absolute?: string; age: string; iso?: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
 
   if (Number.isNaN(timestamp.getTime())) {
@@ -541,7 +541,7 @@ function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolut
   const units = { day: t.sidebar.row.ageDay, hour: t.sidebar.row.ageHour, minute: t.sidebar.row.ageMin }
   const age = unit === 'second' ? t.sidebar.row.ageNow : `${value}${units[unit]}`
 
-  return { absolute: formatMessageTimestamp(timestamp, t.assistant.thread), age, iso: timestamp.toISOString() }
+  return { absolute: formatMessageTimestamp(timestamp, t.assistant.thread, locale), age, iso: timestamp.toISOString() }
 }
 
 interface SessionRowTrailingMetaProps {
@@ -596,8 +596,8 @@ function SessionRowTrailingMeta({
   row,
   showAgent
 }: SessionRowTrailingMetaProps) {
-  const { t } = useI18n()
-  const { absolute, age, iso } = formatRowAge(row, now, t)
+  const { t, locale } = useI18n()
+  const { absolute, age, iso } = formatRowAge(row, now, t, locale)
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
   const profile =

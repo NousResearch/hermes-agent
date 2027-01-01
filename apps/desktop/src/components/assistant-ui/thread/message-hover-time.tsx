@@ -4,7 +4,7 @@ import type { FC } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { DAY, fmtFullDateTime, relativeTime } from '@/lib/time'
+import { DAY, formatFullDateTime, relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { $displayTimestamps } from '@/store/display-timestamps'
 
@@ -28,9 +28,10 @@ const useMessageTime = (): number | undefined =>
  *  names the day, and an hour-rounded "2 days ago" would contradict a
  *  calendar "Yesterday". */
 const HoverTimeDetail: FC<{ ms: number }> = ({ ms }) => {
-  const full = fmtFullDateTime.format(new Date(ms))
+  const { locale } = useI18n()
+  const full = formatFullDateTime(new Date(ms), locale)
 
-  return <span className="tabular-nums">{Date.now() - ms < DAY ? `${relativeTime(ms)} · ${full}` : full}</span>
+  return <span className="tabular-nums">{Date.now() - ms < DAY ? `${relativeTime(ms, Date.now(), locale)} · ${full}` : full}</span>
 }
 
 const clockOnly = (time: string) => time
@@ -43,7 +44,7 @@ const clockOnly = (time: string) => time
  * transcript already prints every stamp.
  */
 export const MessageHoverTime: FC<{ className?: string }> = ({ className }) => {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const timelineStamps = useStore($displayTimestamps)
   const seconds = useMessageTime()
 
@@ -62,7 +63,7 @@ export const MessageHoverTime: FC<{ className?: string }> = ({ className }) => {
         )}
         dateTime={date.toISOString()}
       >
-        {formatMessageTimestamp(date, { today: clockOnly, yesterday: t.assistant.thread.yesterday })}
+        {formatMessageTimestamp(date, { today: clockOnly, yesterday: t.assistant.thread.yesterday }, locale)}
       </time>
     </Tip>
   )

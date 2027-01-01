@@ -75,10 +75,11 @@ def _codex_curated_models() -> list[str]:
 # Static xAI fallback when the models.dev disk cache is empty (fresh install, offline first run).
 # Mirrors the xAI-direct IDs from $HERMES_HOME/models_dev_cache.json; the cache overrides it on the
 # next refresh. Models xAI retired on 2026-05-15 (grok-4*, grok-4-fast*, grok-4-1-fast*,
-# grok-code-fast-1) are excluded — see docs.x.ai/developers/migration/may-15-retirement.
+# grok-code-fast-1) are excluded — see docs.x.ai/developers/migration/may-15-retirement. So is
+# grok-build-0.1, off the xAI API since 2026-11-19 (docs.x.ai/developers/release-notes).
 _XAI_STATIC_FALLBACK: list[str] = [
-    "grok-4.6", "grok-build-0.1", "grok-4.5", "grok-4.3", "grok-4.20-0309-reasoning",
-    "grok-4.20-0309-non-reasoning", "grok-4.20-multi-agent-0309",
+    "grok-4.6", "grok-4.5", "grok-4.3", "grok-4.20-0309-reasoning", "grok-4.20-0309-non-reasoning",
+    "grok-4.20-multi-agent-0309",
 ]
 
 # Callable via xAI OAuth but omitted from models.dev and /v1/models listings. grok-4.6 / grok-4.5

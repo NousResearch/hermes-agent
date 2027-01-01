@@ -808,7 +808,8 @@ test('an isolated SSH backend scopes every query-guarded destructive route', () 
     ['POST', '/api/skills/hub/confirm'],
     ['POST', '/api/skills/hub/install'],
     ['POST', '/api/skills/hub/uninstall'],
-    ['POST', '/api/skills/hub/update']
+    ['POST', '/api/skills/hub/update'],
+    ['POST', '/api/skills/hub/update-one']
   ]
 
   for (const [method, path] of routes) {

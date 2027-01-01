@@ -367,16 +367,14 @@ export function settleOutline(rect: SVGRectElement, visible: boolean) {
   rect.closest('[data-slot="agent-heading"]')?.toggleAttribute('data-outline-visible', visible)
 }
 
-/** Draw the agent's SVG outline while the device and the agent are open. Collapsing only the chats
- *  keeps the outline visible; hiding the device fades it out without tracing the stroke backwards. */
-export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<SVGRectElement | null> {
+/** Draw the SVG outline on the card of the chat on screen, while its device shows it. Losing either
+ *  fades the outline out without tracing the stroke backwards. */
+export function useAgentOutline(selected: boolean, deviceOpen: boolean): RefObject<SVGRectElement | null> {
   const ref = useRef<SVGRectElement>(null)
   const reduced = useReducedMotion()
   const animation = useRef<Animation | null>(null)
-  const shown = useRef(false)
-  const initialized = useRef(false)
-  const previousOpen = useRef(open)
-  const previousDeviceOpen = useRef(deviceOpen)
+  const shown = useRef<boolean | null>(null)
+  const visible = selected && deviceOpen
 
   useLayoutEffect(() => {
     const rect = ref.current
@@ -385,117 +383,51 @@ export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<S
       return
     }
 
-    const cancel = () => {
+    const settle = () => {
       animation.current?.cancel()
       animation.current = null
-    }
-    const openChanged = open !== previousOpen.current
-    const deviceChanged = deviceOpen !== previousDeviceOpen.current
-
-    previousOpen.current = open
-    previousDeviceOpen.current = deviceOpen
-
-    if (!initialized.current) {
-      initialized.current = true
-      cancel()
-      settleOutline(rect, open && deviceOpen)
-      shown.current = open && deviceOpen
-      return
+      settleOutline(rect, visible)
     }
 
-    if (reduced) {
-      cancel()
-      const keep = deviceOpen && (open || shown.current)
+    const changed = shown.current !== null && shown.current !== visible
+    shown.current = visible
 
-      settleOutline(rect, keep)
-      shown.current = keep
-      return
-    }
-
-    if (!openChanged && !deviceChanged) {
-      return
-    }
-
-    if (typeof rect.animate !== 'function') {
-      cancel()
-      const keep = deviceOpen && (open || shown.current)
-
-      settleOutline(rect, keep)
-      shown.current = keep
-      return
-    }
-
-    if (!deviceOpen) {
-      const opacity = getComputedStyle(rect).opacity
-      const offset = getComputedStyle(rect).strokeDashoffset
-
-      if (!shown.current && computedOpacity(rect) <= 0.001) {
-        cancel()
-        settleOutline(rect, false)
-        shown.current = false
-        return
+    if (!changed || reduced || typeof rect.animate !== 'function') {
+      // An unchanged card leaves a running draw or fade alone; the pause flag settles it.
+      if (changed || reduced || !animation.current) {
+        settle()
       }
 
-      cancel()
-      shown.current = true
-      const next = rect.animate(outlineFadeKeyframes(opacity, offset), {
-        duration: PORTAL_DISCLOSURE_MOTION.outlineDeviceHideMs,
-        easing: OUTLINE_FADE_EASE,
-        fill: 'forwards'
-      })
+      return
+    }
 
-      animation.current = next
-      next.finished
-        .then(() => {
-          if (animation.current !== next) {
-            return
-          }
+    const opacity = getComputedStyle(rect).opacity
+    const offset = getComputedStyle(rect).strokeDashoffset
+    const draw = outlineDrawPlan(computedOpacity(rect), offset || '1', computedOpacity(rect) > 0.001)
 
-          settleOutline(rect, false)
-          shown.current = false
-          next.cancel()
-          animation.current = null
+    animation.current?.cancel()
+
+    if (visible) {
+      rect.closest('[data-slot="agent-heading"]')?.toggleAttribute('data-outline-visible', true)
+    }
+
+    const next = visible
+      ? rect.animate(draw.keyframes, { duration: draw.duration, easing: 'linear', fill: 'forwards' })
+      : rect.animate(outlineFadeKeyframes(opacity, offset), {
+          duration: PORTAL_DISCLOSURE_MOTION.outlineDeviceHideMs,
+          easing: OUTLINE_FADE_EASE,
+          fill: 'forwards'
         })
-        .catch(() => {})
-      return
-    }
-
-    if (!open) {
-      cancel()
-      const keep = shown.current || computedOpacity(rect) > 0.001
-
-      settleOutline(rect, keep)
-      shown.current = keep
-      return
-    }
-
-    const opacity = computedOpacity(rect)
-    const offset = getComputedStyle(rect).strokeDashoffset || '1'
-    const plan = outlineDrawPlan(opacity, offset, shown.current)
-
-    cancel()
-    shown.current = true
-    rect.closest('[data-slot="agent-heading"]')?.toggleAttribute('data-outline-visible', true)
-    const next = rect.animate(plan.keyframes, {
-      duration: plan.duration,
-      easing: 'linear',
-      fill: 'forwards'
-    })
 
     animation.current = next
     next.finished
       .then(() => {
-        if (animation.current !== next) {
-          return
+        if (animation.current === next) {
+          settle()
         }
-
-        settleOutline(rect, true)
-        shown.current = true
-        next.cancel()
-        animation.current = null
       })
       .catch(() => {})
-  }, [deviceOpen, open, reduced])
+  }, [reduced, visible])
 
   useLayoutEffect(
     () => () => {

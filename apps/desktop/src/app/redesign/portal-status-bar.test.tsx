@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
+import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -351,16 +353,17 @@ describe('reordering the redesign’s status bar', () => {
 
       const index = [...(this.parentElement?.children ?? [])].indexOf(this)
       const left = index * 60
+      const width = this.childElementCount ? 50 : 0
 
-      return { bottom: 20, height: 20, left, right: left + 50, toJSON: () => ({}), top: 0, width: 50, x: left, y: 0 }
+      return { bottom: 20, height: 20, left, right: left + width, toJSON: () => ({}), top: 0, width, x: left, y: 0 }
     })
   }
 
-  const renderBar = (items: StatusbarItem[] = CHIPS) => {
+  const renderBar = (items: StatusbarItem[] = CHIPS, contributed: string[] = []) => {
     root = render(
       <MemoryRouter>
         <PortalStatusBar>
-          <PortalStatusBarItems contributed={new Set()} items={items} />
+          <PortalStatusBarItems contributed={new Set(contributed)} items={items} />
         </PortalStatusBar>
       </MemoryRouter>
     ).baseElement
@@ -397,6 +400,81 @@ describe('reordering the redesign’s status bar', () => {
       expect(chipOrder()).toEqual(['cache-hit-rate', 'workspace-cwd', 'approval-mode', 'version-client'])
     )
     expect($statusbarOrder.get().slice(0, 2)).toEqual(['cache-hit-rate', 'workspace-cwd'])
+  })
+
+  it('moves a chip with the keyboard past one that draws nothing', async () => {
+    layOutChipsInARow()
+    renderBar([CHIPS[0], { id: 'kanban:count', render: () => null }, ...CHIPS.slice(1)], ['kanban:count'])
+    $statusbarOrder.set(['workspace-cwd', 'kanban:count', 'cache-hit-rate', 'approval-mode'])
+    await settleMove()
+
+    const workspace = chip('workspace-cwd')
+
+    workspace.focus()
+
+    for (const [code, key] of [['Space', ' '], ['ArrowRight', 'ArrowRight'], ['Space', ' ']]) {
+      fireEvent.keyDown(workspace, { code, key })
+      await settleMove()
+    }
+
+    expect(chipOrder().filter(id => id !== 'kanban:count')).toEqual([
+      'cache-hit-rate',
+      'workspace-cwd',
+      'approval-mode',
+      'version-client'
+    ])
+  })
+
+  // A wide workspace chip, an idle count without a box of its own, and two small chips, 9px apart.
+  const layOutWideRow = (order: string[]) => {
+    const widths: Record<string, number> = { 'approval-mode': 50, 'cache-hit-rate': 40, 'workspace-cwd': 200 }
+    const boxes = new Map<string, { left: number; width: number }>()
+    let end = -9
+
+    for (const id of order) {
+      const width = widths[id] ?? 0
+      boxes.set(id, { left: width ? end + 9 : end, width })
+      end = width ? end + 9 + width : end
+    }
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const { left, width } = boxes.get(this.dataset.statusItem ?? '') ?? { left: 1000, width: 0 }
+
+      return { bottom: 20, height: 20, left, right: left + width, toJSON: () => ({}), top: 0, width, x: left, y: 0 }
+    })
+    renderBar([CHIPS[0], { id: 'kanban:count', render: () => null }, ...CHIPS.slice(1)], ['kanban:count'])
+    $statusbarOrder.set(order)
+  }
+
+  const pressKeys = async (target: HTMLElement, ...keys: string[]) => {
+    for (const code of keys) {
+      fireEvent.keyDown(target, { code, key: code === 'Space' ? ' ' : code })
+      await settleMove()
+    }
+  }
+
+  it.each([
+    ['ArrowRight', ['workspace-cwd', 'kanban:count', 'cache-hit-rate', 'approval-mode'], ['cache-hit-rate', 'workspace-cwd', 'approval-mode']],
+    ['ArrowLeft', ['cache-hit-rate', 'kanban:count', 'workspace-cwd', 'approval-mode'], ['workspace-cwd', 'cache-hit-rate', 'approval-mode']]
+  ])('moves a much wider chip past the empty one with %s', async (arrow, before, after) => {
+    layOutWideRow(before)
+    await settleMove()
+    const workspace = chip('workspace-cwd')
+    workspace.focus()
+    await pressKeys(workspace, 'Space', arrow, 'Space')
+    expect(chipOrder().filter(id => id !== 'kanban:count').slice(0, 3)).toEqual(after)
+  })
+
+  it('keeps the gaps even while a chip moves left past the empty one', async () => {
+    layOutWideRow(['cache-hit-rate', 'kanban:count', 'workspace-cwd', 'approval-mode'])
+    await settleMove()
+    const approval = chip('approval-mode')
+    approval.focus()
+    await pressKeys(approval, 'Space', 'ArrowLeft', 'ArrowLeft')
+    // Both make room for the 50px chip and one 9px gap.
+    expect(chip('cache-hit-rate').style.transform).toContain('59px')
+    expect(chip('workspace-cwd').style.transform).toContain('59px')
+    await pressKeys(approval, 'Escape')
   })
 
   it('keeps the update pills out of the sortable row', () => {
@@ -667,5 +745,77 @@ describe('reordering the redesign’s status bar', () => {
     } finally {
       window.removeEventListener('keydown', onOverlayEscape)
     }
+  })
+})
+
+describe('a contributed chip that draws nothing', () => {
+  // jsdom runs the real cascade over the bar's real stylesheet, so this reads what the user gets.
+  let style: HTMLStyleElement
+
+  beforeAll(() => {
+    stubResizeObserver()
+  })
+
+  beforeEach(() => {
+    style = window.document.createElement('style')
+    style.textContent = readFileSync(resolve(process.cwd(), 'src/app/redesign/portal-status-bar.css'), 'utf8')
+    window.document.head.append(style)
+    window.document.documentElement.dataset.shell = 'portal'
+    $shellChoice.set(true)
+    setInterfaceMode('advanced')
+    setPortalStatusBarOpen(true)
+    $statusbarHiddenIds.set([])
+    $statusbarOrder.set([])
+  })
+
+  afterEach(() => {
+    cleanup()
+    style.remove()
+    delete window.document.documentElement.dataset.shell
+    setInterfaceMode('simple')
+    setPortalStatusBarOpen(true)
+    $shellChoice.set(null)
+  })
+
+  it('takes no slot on the bar until it has something to show', () => {
+    // The kanban count's shape: a render contribution that returns null while nothing runs.
+    const active = atom(0)
+
+    function Count() {
+      const n = useStore(active)
+
+      return n ? <button type="button">{n} running</button> : null
+    }
+
+    const { baseElement } = render(
+      <MemoryRouter>
+        <PortalStatusBar>
+          <PortalStatusBarItems
+            contributed={new Set(['kanban:count', 'other:chip'])}
+            items={[
+              item('approval-mode', { toggleLabel: 'Approval mode' }),
+              { id: 'kanban:count', render: () => <Count /> },
+              { id: 'other:chip', render: () => <span>Other plugin</span> }
+            ]}
+          />
+        </PortalStatusBar>
+      </MemoryRouter>
+    )
+
+    const css = (id: string) =>
+      getComputedStyle(baseElement.querySelector<HTMLElement>(`[data-status-item="${id}"]`)!)
+
+    // Unseen, no keyboard stop, its gap given back; still laid out, since a drag measures every box.
+    expect(css('kanban:count').visibility).toBe('hidden')
+    expect(css('kanban:count').marginInlineStart).toContain('--portal-status-bar-gap')
+    expect(css('kanban:count').display).toBe('flex')
+    expect(css('approval-mode').visibility).toBe('visible')
+    expect(css('other:chip').visibility).toBe('visible')
+
+    act(() => active.set(2))
+
+    expect(screen.getByRole('button', { name: '2 running' })).toBeTruthy()
+    expect(css('kanban:count').visibility).toBe('visible')
+    expect(css('kanban:count').marginInlineStart).not.toContain('--portal-status-bar-gap')
   })
 })

@@ -113,6 +113,8 @@ declare global {
       // re-dialing a dead remote forever. No-op for local backends (they
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
+      /** Let the next connect to this saved SSH machine start its stopped gateway. Absent in the Webapp. */
+      startSshGateway?: (connectionId: string) => Promise<void>
       revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<{ ok: boolean; rebuilt: boolean }>
       getGatewayWsUrl: (
         profile?: null | string,
@@ -1079,9 +1081,10 @@ export interface HermesTerminalSession {
   id: string
   shell: string
   /** No shell was started: the tab's gateway was removed (`missing`), has no
-   *  shell transport (`no-shell`), or runs a Hermes that predates remote host
-   *  terminals (`too-old`). */
-  unavailable?: 'missing' | 'no-shell' | 'too-old' | 'unresolved'
+   *  shell transport (`no-shell`), runs a Hermes that predates remote host
+   *  terminals (`too-old`), uses a surface that disables them
+   *  (`unsupported-surface`), or refused without saying which (`no-terminal`). */
+  unavailable?: 'missing' | 'no-shell' | 'no-terminal' | 'too-old' | 'unresolved' | 'unsupported-surface'
   /** Server-owned process and replay; do not restore renderer scrollback. */
   persistent?: boolean
 }
@@ -1277,12 +1280,16 @@ export interface DesktopUpdateApplyOptions {
   dirtyStrategy?: DesktopUpdateDirtyStrategy
   /** The user has seen the running work an `active-work` refusal named, and installs anyway. */
   confirmActiveWork?: boolean
+  /** The user chose to stop that work instead of waiting for it. */
+  stopActiveWork?: boolean
 }
 
 export interface DesktopUpdateApplyResult {
   ok: boolean
-  /** With error `active-work`: what this machine is running, which Windows would keep Hermes closed for. */
+  /** With error `active-work`: what this machine is running, which would keep Hermes closed. */
   activeWork?: UpdateActiveWorkUnit[]
+  /** macOS/Linux source installs: whether the update can stop that work instead of waiting for it. */
+  canStopActiveWork?: boolean
   /** False when the apply-time check found nothing to install. */
   updateAvailable?: boolean
   branch?: string
@@ -1704,6 +1711,7 @@ export interface DesktopConnectionUpdateResult {
   error?: string
   /** With reason `active-work`: what this device is running. */
   activeWork?: UpdateActiveWorkUnit[]
+  canStopActiveWork?: boolean
 }
 
 /** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS

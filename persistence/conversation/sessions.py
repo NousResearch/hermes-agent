@@ -1256,7 +1256,8 @@ class SessionRepository(Protocol):
         """The newest *limit* LIVE sessions whose ``model_config`` carries ``key``, newest first.
 
         Live excludes a compressed root: its continuation child holds the conversation (and carries the
-        key forward), so a listing built on this cannot return the same item twice. The bounded form
+        key forward), so a listing built on this cannot return the same item twice. A session the user
+        archived is excluded too and takes none of *limit*; the idle sweep's ``auto_archived`` is not. The bounded form
         keeps a marker-backed listing from growing with history.
         """
         ...

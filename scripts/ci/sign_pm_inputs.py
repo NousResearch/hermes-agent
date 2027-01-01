@@ -31,6 +31,7 @@ from scripts.ci.archive_inputs import Archive, InputPin, pinned_inputs
 from scripts.releases import r2
 
 SIGNED_PACKAGES = frozenset({
+    "chromium",
     "hermes-asr",
     "llamacpp-cpu",
     "llamacpp-cuda",

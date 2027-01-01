@@ -44,5 +44,7 @@ export const ruDesktopCommands = {
     '/import устанавливает профиль на хост шлюза, а это не этот компьютер. Выполните `hermes profile import <archive>` на том хосте.',
   timestampsUsage: 'использование: /timestamps [on|off|status]',
   timestampsOn: 'Метки времени: вкл. (только это окно; чтобы сохранить, задайте display.timestamps в config.yaml)',
-  timestampsOff: 'Метки времени: выкл. (только это окно; чтобы сохранить, задайте display.timestamps в config.yaml)'
+  timestampsOff: 'Метки времени: выкл. (только это окно; чтобы сохранить, задайте display.timestamps в config.yaml)',
+  voiceChat: (button: string, shortcuts: string) =>
+    `Чтобы начать голосовой чат, нажмите «${button}» в конце пустого поля сообщения или используйте голосовое сочетание клавиш из раздела «Настройки» → «${shortcuts}».`
 }

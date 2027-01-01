@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { $shellChoice } from '@/store/shell-variant'
 
-import { CatalogFilterBar } from './catalog-filter-bar'
+import { CatalogFilterBar, CatalogToolbar } from './catalog-filter-bar'
 import { EMPTY_FACETS } from './catalog-query'
 
 const renderBar = (sources: string[], onSource = vi.fn(), updateCount = 0) => {
@@ -59,6 +59,41 @@ describe('updates chip', () => {
     renderBar([], vi.fn(), 3)
     expect(screen.getByRole('button', { name: 'Updates · 3' })).toBeTruthy()
   })
+})
+
+it('keeps Added as a view, but still clears agent constraints and installed filters in other catalogs', () => {
+  const props = {
+    categories: [],
+    facets: { ...EMPTY_FACETS, installedOnly: true },
+    installedCount: 1,
+    onCategory: vi.fn(),
+    onClear: vi.fn(),
+    onClearSort: vi.fn(),
+    onInstalled: vi.fn(),
+    onSource: vi.fn(),
+    onTag: vi.fn(),
+    onUpdates: vi.fn(),
+    resultCount: 1,
+    sortActive: false,
+    sortLabel: 'Name',
+    sortMenu: null,
+    sources: [],
+    tags: [],
+    updateCount: 0
+  }
+  const { rerender } = render(<CatalogToolbar {...props} kind="agents" />)
+  const clear = () => screen.queryByRole('button', { name: 'Clear filters' })
+  expect(clear()).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  expect(within(screen.getByRole('dialog')).queryByText('Clear filters')).toBeNull()
+  fireEvent.keyDown(globalThis.document, { key: 'Escape' })
+  rerender(<CatalogToolbar {...props} kind="agents" sortActive />)
+  fireEvent.click(clear()!)
+  expect(props.onClear).toHaveBeenCalledOnce()
+  for (const kind of ['plugins', 'skills'] as const) {
+    rerender(<CatalogToolbar {...props} kind={kind} />)
+    expect(clear()).toBeTruthy()
+  }
 })
 
 const skillsCategories = [

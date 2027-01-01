@@ -4,6 +4,7 @@ import type { TranslationOverrides } from './define-locale'
 import { zhHantDelegationRouting } from './zh-hant_delegation_routing'
 import { zhHantMemoryLayers } from './zh-hant_memory_layers'
 import { zhHantPersonalities } from './zh-hant_personalities'
+import { zhHantPluginSettings } from './zh-hant_plugins'
 import { zhHantUpdateChannel } from './zh-hant_update_channel'
 
 export const zhHantSettings = {
@@ -81,42 +82,7 @@ export const zhHantSettings = {
       billingOverview: '概覽',
       billingPlans: '方案'
     },
-    plugins: {
-      openFolder: '開啟桌面外掛資料夾',
-      installModal: {
-        runInBackground: '在背景執行',
-        installUncertain:
-          'Hermes 已停止等待安裝結果，但外掛可能仍在安裝中。請關閉此視窗，重新掃描外掛清單後再嘗試安裝。',
-        installFromGit: '從 Git 安裝',
-        reviewRepository: '檢查儲存庫',
-        repoPlaceholder: 'https://github.com/owner/repo',
-        toolsConnected: n => `已連線 ${n} 個工具`,
-        skillsReady: names => (names.length === 1 ? `技能 ${names[0]} 已就緒` : `${names.length} 個技能已就緒`),
-        nextChat: '更多工具將在下一次聊天中可用',
-        serverNotConnected: (server, reason) => `MCP 伺服器 ${server} 未連線${reason ? `：${reason}` : '。'}`,
-        verified: '已驗證',
-        unverified: '未驗證',
-        reviewedByNous: '已由 Nous 審核。',
-        installsAndEnables: profile => `安裝到 ${profile}，並立即啟用。`,
-        installsOnly: profile => `安裝到 ${profile}。`,
-        advanced: '進階',
-        versionLabel: '版本',
-        reviewedPin: sha => (sha ? `已審核的固定提交 ${sha}` : '已審核的固定提交'),
-        latestCommit: '最新提交',
-        sourceMoved: sha =>
-          sha
-            ? `自你審閱後儲存庫已變更。請先審閱新版本（提交 ${sha}）再安裝。`
-            : '自你審閱後儲存庫已變更。正在讀取新版本…',
-        legacyBackendConfirm:
-          '此後端比本應用程式舊，無法保證安裝的就是你審閱過的版本：如果儲存庫之後有變更，安裝的會是較新的版本。更新後端即可獲得這項保證。',
-        installAnyway: '仍要安裝',
-        partialInstall: sha =>
-          sha
-            ? `外掛只安裝了一部分：代理部分已安裝在提交 ${sha}，但由於儲存庫在你審閱後有變更，桌面部分未能隨之安裝。在「進階」中開啟強制重新安裝，可用顯示的版本取代兩部分；或取消，只保留代理部分。`
-            : '外掛只安裝了一部分：代理部分已安裝，但由於儲存庫在你審閱後有變更，桌面部分未能隨之安裝。在「進階」中開啟強制重新安裝，可用顯示的版本取代兩部分；或取消，只保留代理部分。',
-        nothingToInstall: '此套件在這裡沒有可安裝的內容。'
-      }
-    },
+    plugins: zhHantPluginSettings.plugins,
     closeSettings: '關閉設定',
     exportConfig: '匯出設定',
     importConfig: '匯入設定',
@@ -124,14 +90,7 @@ export const zhHantSettings = {
     resetConfirm: '要將所有設定恢復為 Hermes 預設值嗎？',
     exportFailed: '匯出失敗',
     resetFailed: '重設失敗',
-    pluginPages: {
-      blurb: '已安裝外掛程式加入的選項。每個外掛程式都有自己的頁面，有些還有子頁面。',
-      empty: '還沒有外掛程式提供設定。',
-      manage: '管理外掛程式',
-      agentSettings: '代理程式設定',
-      pageCount: (n: number) => `${n} 個頁面`,
-      missing: '這個外掛程式沒有設定頁面，可能已停用或解除安裝。'
-    },
+    pluginPages: zhHantPluginSettings.pluginPages,
     nav: {
       providers: '提供方',
       providerAccounts: '帳號',

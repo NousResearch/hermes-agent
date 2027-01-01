@@ -52,6 +52,7 @@ export const arOverrides = {
   },
 
   catalog: {
+    tierLabels: { official: 'رسمي', verified: 'موثّق', community: 'مجتمعي' },
     searchCategories: 'البحث في الفئات',
     noCategoryMatches: (query: string) => `لا توجد فئات تطابق «${query}».`,
     clearSearch: 'مسح البحث',

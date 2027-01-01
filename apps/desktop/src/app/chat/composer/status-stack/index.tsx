@@ -17,6 +17,7 @@ import { type Translations, useI18n } from '@/i18n'
 import { todoTree } from '@/lib/todos'
 import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { sessionBackgroundSummary } from '@/store/background-summary'
 import { $billingBlocks } from '@/store/billing-block'
 import {
   type ComposerStatusItem,
@@ -36,6 +37,7 @@ import { openSessionInNewWindow } from '@/store/windows'
 
 import { useAnimationsDisabled } from '../portal/portal-placeholder'
 
+import { pushBackgroundSummary } from './background-summary-row'
 import { buildVisibleGroups, useDurableStatusItems, useStatusBinding } from './durable-status'
 import { GoalDialogsHost, useGoalDialogOwner } from './goal-dialogs'
 import { PreviewStatusRow } from './preview-row'
@@ -136,6 +138,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const subagentSummary = useStoreSelector($sessionSubagentSummaryById, map => (durableId ? map[durableId] : undefined))
   const retainedTodos = useSessionSlice($retainedTodosBySession, actionSessionId)
   const busy = useStore(view.$busy)
+  const backgroundSummary = useStore(useMemo(() => sessionBackgroundSummary(actionSessionId), [actionSessionId]))
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, displaySessionId)
   const goalOwnerKey = useGoalDialogOwner(binding.goalStoredId, actionSessionId, binding.ownerRouteKey).ownerKey
@@ -318,6 +321,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   }
 
   insertTasksLine(sections, tasks)
+  pushBackgroundSummary(sections, backgroundSummary)
 
   // A settled snapshot is reviewable but never re-enters the live progress
   // feed. Only show this disclosure once the live Todo section has retired.

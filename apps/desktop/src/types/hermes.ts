@@ -1041,6 +1041,8 @@ export interface SessionResumeResult {
 
 export interface SessionRuntimeInfo {
   stored_session_id?: string
+  /** Since when a summary runs beside this chat's turns (epoch seconds); null while none does. */
+  background_summary_started_at?: null | number
   /** No agent is bound yet: the backend answered from the stored row (see `usage`). */
   lazy?: boolean
   pending_submissions?: unknown

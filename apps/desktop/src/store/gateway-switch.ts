@@ -11,6 +11,7 @@ import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { resetAgentChatPages } from '@/store/agent-chat-pages'
 import { resetArchiveUndoHistory } from '@/store/archive-undo'
 import { clearArtifactRegistry } from '@/store/artifacts'
+import { clearBackgroundSummaries } from '@/store/background-summary'
 import { clearClosedErrors } from '@/store/closed-errors'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
@@ -290,6 +291,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // checklist and its review snapshot before any new session is bound.
   clearAllSessionTodos()
   clearAllSessionStates()
+  clearBackgroundSummaries()
   // Structured goal/loop/heartbeat entries are keyed by runtime id, which the
   // next backend re-mints, so a full wipe is exact (and stale-response-safe).
   clearAllSessionControl()

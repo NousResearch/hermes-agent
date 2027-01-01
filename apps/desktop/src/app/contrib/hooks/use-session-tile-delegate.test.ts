@@ -10,6 +10,7 @@ import type { ClientSessionState } from '@/app/types'
 import type * as HermesModule from '@/hermes'
 import { chatMessageText, textPart, toChatMessages } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $backgroundSummaries } from '@/store/background-summary'
 import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import {
   __resetTrackedDesktopChatSessionsForTests,
@@ -1193,8 +1194,9 @@ describe('useSessionTileDelegate resumeTile', () => {
 
     const updateSessionState = vi.fn()
 
+    const info = { fast: true, model: 'gpt-5', provider: 'openai', reasoning_effort: 'high', running: false }
     vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
-      info: { fast: true, model: 'gpt-5', provider: 'openai', reasoning_effort: 'high', running: false },
+      info: { ...info, background_summary_started_at: 5 },
       session_id: 'runtime-model'
     } as never)
 
@@ -1212,6 +1214,8 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(next.reasoningEffort).toBe('high')
     expect(next.reasoningEffortPending).toBe(false)
     expect(next.fast).toBe(true)
+    expect($backgroundSummaries.get()).toEqual({ 'runtime-model': 5_000 })
+    $backgroundSummaries.set({})
   })
 
   it("keeps the tile's effort pending when the deferred-build resume has not reported it (#79807)", async () => {

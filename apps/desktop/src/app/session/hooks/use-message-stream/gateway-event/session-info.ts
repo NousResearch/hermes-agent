@@ -4,6 +4,7 @@ import { finalizeInterruptedMessages } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
 import { reconcileApprovalModeForOwner } from '@/store/approval-mode'
+import { applyBackgroundSummaryEvent } from '@/store/background-summary'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
@@ -584,6 +585,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
     const rebound = maybeRebindPaneToRebuiltRuntime(ctx)
 
     reconcileSessionInfoPendingSubmissions(ctx)
+    applyBackgroundSummaryEvent(sessionId, event)
 
     // Apply session-scoped fields when the event targets the active
     // session, OR when it's a global broadcast and we have no session.

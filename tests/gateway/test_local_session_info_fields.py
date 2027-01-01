@@ -403,3 +403,45 @@ async def test_session_info_names_the_model_the_next_turn_starts_on_after_a_fall
     assert shown() == ('picked', 'anthropic')
     agent._rate_limited_until = hermes_time.deadline_clock() + 60
     assert shown() == ('backup', 'openrouter')
+
+
+@pytest.mark.asyncio
+async def test_a_background_summary_is_in_the_snapshot_and_its_end_reaches_an_idle_chat(tmp_path, monkeypatch):
+    """#181225: a viewer that opens the chat learns since when a summary runs beside its turns. Most end while no
+    turn runs: viewers drop an idle ``session.info`` that does not name the owner's epoch and generation."""
+    from gateway.hygiene_viewer_status import HygieneViewerStatus
+    from gateway.session_contract import SessionRef
+    from gateway.session_local import local_session_info
+    from tests.gateway.test_session_create_tier_cwd import _owner
+    from tui_gateway.contracts.registry import CANONICAL_METHODS
+
+    monkeypatch.chdir(tmp_path)
+    store, runner, authority, owner = _owner(tmp_path / 'owner', monkeypatch, {'model': {'default': 'm'}})
+    try:
+        created = await owner.dispatch({'id': 'c1', 'method': 'session.create', 'params': {
+            'request_id': 'c1', 'source': 'gui', 'cwd': str(tmp_path), 'toolsets': [],
+        }})
+        assert created['result']['info']['background_summary_started_at'] is None
+        ref = SessionRef(authority.profile_id, created['result']['session_id'])
+        live = authority.sessions[ref.session_id]
+        monkeypatch.setattr('gateway.session_authorities.active_authority', lambda _runner: authority)
+        summary = HygieneViewerStatus(runner, live.source)
+
+        summary.release_turn(1234.5, SimpleNamespace(
+            commit_watermark_fenced=True, commit_in_flight=False, is_cancelled=False))
+        # Closed and opened again meanwhile: the summary belongs to the chat, not to the live session.
+        reopened = authority.sessions[ref.session_id] = type(live)(live.source, live.route)
+        info = local_session_info(authority, ref)
+        assert info['background_summary_started_at'] == 1234.5
+        CANONICAL_METHODS['session.info'].result.model_validate({**info, 'profile_name': 'default'})
+
+        frames = []
+        reopened.event_stream.observers.add(lambda frame: frames.append(frame['params']))
+        summary.worker_ended()
+        [end] = [frame['payload'] for frame in frames if frame['type'] == 'session.info']
+        assert end['background_summary_started_at'] is None and end['running'] is False
+        assert end['authority_epoch'] == authority.epoch and isinstance(end['execution_generation'], int)
+        assert local_session_info(authority, ref)['background_summary_started_at'] is None
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

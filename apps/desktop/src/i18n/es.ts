@@ -4509,6 +4509,7 @@ export const esOverrides = {
     previousTodos: (done, total) => `Tareas anteriores ${done}/${total}`,
     running: 'En ejecución',
     tasksRunning: count => `${count} tarea${count === 1 ? '' : 's'} en curso`,
+    backgroundSummary: 'Resumiendo los mensajes anteriores en segundo plano',
     stop: 'Detener',
     dismiss: 'Descartar',
     exit: code => `salida ${code}`,

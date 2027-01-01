@@ -13488,6 +13488,18 @@
             "default": null,
             "title": "Turn Started At"
           },
+          "background_summary_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Background Summary Started At"
+          },
           "yolo": {
             "anyOf": [
               {
@@ -45655,6 +45667,18 @@
             "default": null,
             "title": "Turn Started At"
           },
+          "background_summary_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Background Summary Started At"
+          },
           "title": {
             "default": "",
             "title": "Title",
@@ -46715,6 +46739,18 @@
             ],
             "default": null,
             "title": "Turn Started At"
+          },
+          "background_summary_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Background Summary Started At"
           },
           "title": {
             "default": "",

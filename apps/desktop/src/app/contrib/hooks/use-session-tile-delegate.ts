@@ -20,6 +20,7 @@ import {
 } from '@/lib/chat-messages'
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
+import { applyBackgroundSummarySnapshot } from '@/store/background-summary'
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
@@ -896,6 +897,7 @@ export function useSessionTileDelegate({
         }
 
         const info = resumed?.info
+        applyBackgroundSummarySnapshot(runtimeId, info)
 
         // Clear before publishing (an eviction this publish triggers re-marks the chat),
         // and only when history came back: an empty resume leaves the chat to reload.

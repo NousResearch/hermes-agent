@@ -238,6 +238,8 @@ export type GatewayEventPayload = {
   yolo?: boolean
   running?: boolean
   turn_started_at?: number | null
+  /** session.info: since when a summary runs beside this chat's turns (epoch seconds); null once it ended. */
+  background_summary_started_at?: number | null
   /** message.start / delta / interim: the prompt turn's wire identity (segment-identity.ts). */
   turn_id?: string
   segment?: number

@@ -5,6 +5,7 @@ import { stripAnsi } from '@hermes/shared/ansi'
 import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 
+import { createGatewayEventHandler } from '../app/createGatewayEventHandler.js'
 import { GatewayProvider } from '../app/gatewayContext.js'
 import type { AppLayoutProps, OverlayState, UiState } from '../app/interfaces.js'
 import { patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
@@ -438,6 +439,34 @@ describe('AppLayout status-rule visibility', () => {
     await flush()
 
     expect(layout.output()).toContain('1m 30s')
+  })
+
+  it('shows a summary that runs beside the chat until an idle session.info ends it', async () => {
+    const owner = { execution_epoch: '1', execution_generation: 9 }
+    const info = { ...owner, background_summary_started_at: T0 / 1000, model: 'opus-4.8', skills: {}, tools: {} }
+    const layout = mountLayout({}, { info })
+
+    await flush()
+    expect(layout.output()).toContain('│ compacting')
+
+    layout.clear()
+    const onEvent = createGatewayEventHandler({
+      composer: {},
+      gateway: gatewayStub,
+      session: {},
+      submission: {},
+      system: {},
+      transcript: { appendMessage: () => {}, setHistoryItems: () => {} },
+      voice: {}
+    } as never)
+    onEvent({
+      payload: { ...owner, background_summary_started_at: null, running: false },
+      session_id: 'sid-1',
+      type: 'session.info'
+    } as never)
+    await flush()
+    expect(layout.output()).toContain('~/repo')
+    expect(layout.output()).not.toContain('compacting')
   })
 
   it('arms no clock under a floating model picker while the rule is at the top', async () => {

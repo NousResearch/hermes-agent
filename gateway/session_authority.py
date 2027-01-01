@@ -214,6 +214,7 @@ class SessionAuthority:
         self.persistence = persistence
         self.epoch = epoch
         self.sessions = {}
+        self.background_summaries = {}  # session id -> start (hygiene_viewer_status.publish_background_summary)
         # Detached workers: survivors awaiting drain, holds awaiting verification, re-checks per hold,
         # and in-flight handshakes (True on handoff: a successor inherits the worker rather than stopping it).
         self.detached_resume_slots = {}
@@ -632,11 +633,10 @@ class SessionAuthority:
                 events.publish(ref.session_id, {
                     'stored_session_id': ref.session_id, 'pending': pending, 'authority_epoch': self.epoch,
                     'queue_held': session_queue_hold.queue_held(live, pending),
-                    'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
-                    'running': handle.execution_state == 'running',
+                    'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL, 'running': handle.execution_state == 'running',
                     'turn_started_at': running_turn_started_at(rows),
-                    'execution_generation': handle.execution_generation,
-                    'revision': handle.revision,
+                    'background_summary_started_at': self.background_summaries.get(ref.session_id),
+                    'execution_generation': handle.execution_generation, 'revision': handle.revision,
                 }, event_type='session.info')
                 break
         else:

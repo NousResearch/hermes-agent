@@ -30,7 +30,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret, send_error
 from gateway.platforms.helpers import MessageDeduplicator
 from gateway.platforms._shared import (
-    extra_or_secret as _extra_or_secret, seed_extra_from_env as _seed_extra_from_env
+    aiter_ndjson_lines, extra_or_secret as _extra_or_secret, seed_extra_from_env as _seed_extra_from_env
 )
 from gateway.platforms.send_targets import parse_nonempty
 
@@ -208,7 +208,7 @@ class NtfyAdapter(BasePlatformAdapter):
         ) as response:
             self._fatal_status(response.status_code)
             response.raise_for_status()
-            async for line in response.aiter_lines():
+            async for line in aiter_ndjson_lines(response):
                 if not self._running:
                     return
                 line = line.strip()

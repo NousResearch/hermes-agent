@@ -310,7 +310,9 @@ def _relocate_imported_rows(conn: sqlite3.Connection, slug: str) -> tuple[dict[s
                 _DISPATCHABLE_STATUSES,
             ).fetchall()
         ]
-        conn.execute("UPDATE tasks SET workspace_path = NULL, branch_name = NULL")
+        conn.execute(
+            "UPDATE tasks SET workspace_path = NULL, branch_name = NULL, branch_auto_generated = 0"
+        )
         if parked:
             conn.execute(f"UPDATE tasks SET status = 'triage' WHERE id IN ({_placeholders(parked)})", parked)
             warnings.append(

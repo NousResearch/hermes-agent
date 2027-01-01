@@ -643,6 +643,7 @@ def _cleanup_worktree_workspace(
                 return
         # No --force: git's own dirty guard re-verifies at removal time, so if
         # the tree became dirty since our check (TOCTOU) removal fails safe.
+        checked_branch = _git_current_branch(wp)
         release_lsp_clients(str(worktree_path))
         result = _git(repo_root, "worktree", "remove", str(wp), timeout=60)
         if result.returncode != 0:
@@ -658,7 +659,9 @@ def _cleanup_worktree_workspace(
             return
         _kb._log.debug("Removed worktree workspace: %s", wp)
         branch = (branch_name or "").strip() or f"wt/{task_id}"
-        if branch.startswith("wt/"):
+        if branch.startswith("wt/") or (
+            checked_branch == branch and _is_owned_kanban_branch(repo_root, branch, task_id)
+        ):
             _git(repo_root, "branch", "-D", branch, timeout=30)
     except Exception:
         pass  # best-effort — never block completion
@@ -864,7 +867,41 @@ def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
         current = current.parent
 
 
-def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> None:
+_KANBAN_BRANCH_OWNER_KEY = "hermes-kanban-task"
+
+
+def _record_kanban_branch_owner(repo_root: Path, branch_name: str, task_id: str) -> None:
+    """Stamp *task_id* on a Hermes-created kanban branch in repo-local git config.
+
+    Mirrors ``worktree_ops._record_branch_owner``: the config entry outlives the
+    worktree and is dropped automatically when ``git branch -D`` deletes the ref.
+    Best-effort: an unrecorded branch is simply preserved on teardown.
+    """
+    try:
+        _git(repo_root, "config", f"branch.{branch_name}.{_KANBAN_BRANCH_OWNER_KEY}", task_id, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        _kb._log.debug("Could not record kanban branch owner for %s: %s", branch_name, exc)
+
+
+def _is_owned_kanban_branch(repo_root: Path, branch_name: str, task_id: str) -> bool:
+    """True iff git branch config records *task_id* as the creator of *branch_name*.
+
+    Fails safe toward False so user-supplied and pre-existing/reused branches are
+    never deleted.
+    """
+    try:
+        result = _git(
+            repo_root, "config", "--get", f"branch.{branch_name}.{_KANBAN_BRANCH_OWNER_KEY}", timeout=15
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        _kb._log.debug("Could not read kanban branch owner for %s: %s", branch_name, exc)
+        return False
+    return result.returncode == 0 and (result.stdout or "").strip() == task_id
+
+
+def _ensure_git_worktree(
+    repo_root: Path, target: Path, branch_name: str, *, owner_task_id: Optional[str] = None
+) -> None:
     """Materialize ``target`` as a linked git worktree under ``repo_root``."""
     target = target.expanduser()
     repo_common = _git_common_dir(repo_root)
@@ -880,7 +917,8 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
             "outside any git repo, or inside this one."
         )
     target.parent.mkdir(parents=True, exist_ok=True)
-    if _git_branch_exists(repo_root, branch_name):
+    branch_existed = _git_branch_exists(repo_root, branch_name)
+    if branch_existed:
         args = ["worktree", "add", str(target), branch_name]
     else:
         if seed_first_commit(repo_root):
@@ -893,12 +931,16 @@ def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> Non
         raise RuntimeError(
             f"git worktree add failed for {target} on branch {branch_name}: {stderr}"
         )
+    if owner_task_id and not branch_existed:
+        _record_kanban_branch_owner(repo_root, branch_name, owner_task_id)
 
 
-def _anchored_worktree(repo_root: Path, task_id: str, branch_name: str) -> tuple[Path, str]:
+def _anchored_worktree(
+    repo_root: Path, task_id: str, branch_name: str, *, owner_task_id: Optional[str] = None
+) -> tuple[Path, str]:
     """Materialize the canonical ``<repo>/.worktrees/<task-id>`` worktree."""
     target = repo_root / ".worktrees" / task_path_segment(task_id)
-    _ensure_git_worktree(repo_root, target, branch_name)
+    _ensure_git_worktree(repo_root, target, branch_name, owner_task_id=owner_task_id)
     return target, branch_name
 
 
@@ -908,7 +950,9 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
     every worktree lands under a board-owned repo (``<repo>/.worktrees/<id>``)
     instead of the dispatcher's incidental CWD (whatever dir the gateway was
     launched from); with no anchor configured we fail loudly rather than guess."""
-    branch_name = (task.branch_name or "").strip() or f"wt/{task.id}"
+    raw_branch = (task.branch_name or "").strip()
+    branch_name = raw_branch or f"wt/{task.id}"
+    owner_task_id = task.id if (not raw_branch or getattr(task, "branch_auto_generated", False)) else None
     if not task.workspace_path:
         board_slug = board if board else _kb.get_current_board()
         board_default = (_kb.read_board_metadata(board_slug).get("default_workdir") or "").strip()
@@ -931,7 +975,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
                 f"task {task.id} has workspace_kind=worktree but board "
                 f"{board_slug!r} default_workdir {board_default!r} is not inside a git repo"
             )
-        return _anchored_worktree(repo_root, task.id, branch_name)
+        return _anchored_worktree(repo_root, task.id, branch_name, owner_task_id=owner_task_id)
 
     requested = Path(task.workspace_path).expanduser()
     if not requested.is_absolute():
@@ -956,7 +1000,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
         if fallback_root is not None:
             fallback = fallback_root / ".worktrees" / task_path_segment(task.id)
             if _path_key(fallback.resolve(strict=False)) != _path_key(requested_resolved):
-                _ensure_git_worktree(fallback_root, fallback, branch_name)
+                _ensure_git_worktree(fallback_root, fallback, branch_name, owner_task_id=owner_task_id)
                 return fallback, branch_name
         # No repo to anchor a fallback on (or the occupied path IS this task's
         # own canonical worktree): keep the legacy reuse rather than fail dispatch.
@@ -964,7 +1008,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
 
     repo_root = _git_toplevel(requested)
     if repo_root is not None and _path_key(requested_resolved) == _path_key(repo_root):
-        return _anchored_worktree(repo_root, task.id, branch_name)
+        return _anchored_worktree(repo_root, task.id, branch_name, owner_task_id=owner_task_id)
 
     repo_root = _repo_root_for_worktree_target(requested.parent)
     if repo_root is None:
@@ -972,7 +1016,7 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
             f"task {task.id} worktree path {task.workspace_path!r} is not inside a git repo "
             "and does not point at a git repo root"
         )
-    _ensure_git_worktree(repo_root, requested, branch_name)
+    _ensure_git_worktree(repo_root, requested, branch_name, owner_task_id=owner_task_id)
     return requested, branch_name
 
 

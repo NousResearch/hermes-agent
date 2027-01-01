@@ -1,9 +1,24 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { $favoriteModels, favoriteModelKey, isModelFavorite, toggleFavoriteModel } from './favorite-models'
+import { onPersistenceEvent } from '@/lib/storage'
+
+import {
+  $favoriteModels,
+  favoriteModelKey,
+  isModelFavorite,
+  setFavoriteModels,
+  toggleFavoriteModel
+} from './favorite-models'
 
 const STORAGE_KEY = 'hermes.desktop.favorite-models'
+
+function dispatchStorage(key: null | string, storageArea: Storage = window.localStorage) {
+  const event = new StorageEvent('storage', { key })
+  // The Node 26 test setup's Storage fallback is not a jsdom-branded Storage.
+  Object.defineProperty(event, 'storageArea', { value: storageArea })
+  window.dispatchEvent(event)
+}
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -74,5 +89,67 @@ describe('favorites are provider-scoped', () => {
 
     expect(isModelFavorite('nous', 'claude-opus-5')).toBe(true)
     expect(isModelFavorite('openrouter', 'claude-opus-5')).toBe(false)
+  })
+})
+
+describe('favorites stay in sync across windows', () => {
+  it('adopts external favorites before the next toggle without writing them back', () => {
+    const first = favoriteModelKey('nous', 'opus-5')
+    const second = favoriteModelKey('google', 'gemini-3.1-pro')
+    const writes: string[] = []
+
+    const unsubscribe = onPersistenceEvent(event => {
+      if (event.key === STORAGE_KEY && event.op !== 'read') {
+        writes.push(event.op)
+      }
+    })
+
+    try {
+      // Another renderer has committed the value before its storage event arrives.
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify([first]))
+      dispatchStorage(STORAGE_KEY)
+
+      expect($favoriteModels.get()).toEqual([first])
+      expect(writes).toEqual([])
+
+      toggleFavoriteModel('google', 'gemini-3.1-pro')
+
+      expect($favoriteModels.get()).toEqual([first, second])
+      expect(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? '[]')).toEqual([first, second])
+      expect(writes).toEqual(['write'])
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('refreshes only local favorites changes, including removal and clear', () => {
+    const first = favoriteModelKey('nous', 'opus-5')
+    setFavoriteModels([first])
+
+    window.localStorage.removeItem(STORAGE_KEY)
+    dispatchStorage('hermes.desktop.unrelated')
+    dispatchStorage(STORAGE_KEY, window.sessionStorage)
+    dispatchStorage(null, window.sessionStorage)
+    window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }))
+    expect($favoriteModels.get()).toEqual([first])
+
+    dispatchStorage(STORAGE_KEY)
+    expect($favoriteModels.get()).toEqual([])
+
+    setFavoriteModels([first])
+    window.localStorage.clear()
+    dispatchStorage(null)
+    expect($favoriteModels.get()).toEqual([])
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull()
+
+    // External values use the same validation as initial hydration.
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify([first, '', null, 42]))
+    dispatchStorage(STORAGE_KEY)
+    expect($favoriteModels.get()).toEqual([first])
+
+    window.localStorage.setItem(STORAGE_KEY, '{invalid')
+    dispatchStorage(STORAGE_KEY)
+    expect($favoriteModels.get()).toEqual([])
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe('{invalid')
   })
 })

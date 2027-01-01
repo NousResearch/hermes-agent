@@ -1,3 +1,10 @@
+"""Shared fake-agent harness for ``GatewayRunner._run_agent`` turns that compress and then fail.
+
+The behaviours this file used to test (a failed turn still syncs the compression session split; failure
+metadata survives) are covered zero-mock by
+``tests/agent/compaction/test_compaction_r3_gateway_properties/test_codex_and_failure_sync.py``; the helpers
+stay because ``test_runner_compressed_receipt`` imports them."""
+
 import asyncio
 import sys
 import threading
@@ -21,9 +28,23 @@ class _SessionStore:
         )
         self._entries = {SESSION_KEY: self.entry}
         self.save_calls = 0
+        self.peer_records = []
 
     def _save(self):
         self.save_calls += 1
+
+    def adopt_compression_child(self, session_key, parent_session_id, child_session_id):
+        entry = self._entries.get(session_key)
+        if entry is None or entry.session_id != parent_session_id:
+            return False
+        entry.session_id = child_session_id
+        self._save()
+        return True
+
+    def _record_gateway_session_peer(self, session_id, session_key, source):
+        # #55300 records the child's gateway peer metadata after a compression
+        # split; the fake tracks the call so tests can assert it fired.
+        self.peer_records.append((session_id, session_key, source))
 
 
 class _CompressionThenFailureAgent:
@@ -38,7 +59,9 @@ class _CompressionThenFailureAgent:
         self.session_prompt_tokens = 4321
         self.session_completion_tokens = 0
 
-    def run_conversation(self, user_message, conversation_history=None, task_id=None, **_kwargs):
+    def run_conversation(
+        self, user_message, conversation_history=None, task_id=None, **_kwargs
+    ):
         self.session_id = "session-after-compression"
         return {
             "failed": True,
@@ -92,8 +115,6 @@ def _runner(session_store):
     runner._agent_cache = {}
     runner._agent_cache_lock = threading.Lock()
     runner._running_agents = {}
-    runner._running_agents_ts = {}
-    runner._session_run_generation = {}
     runner._session_model_overrides = {}
     runner._pending_model_notes = {}
     runner._pending_skills_reload_notes = {}
@@ -109,7 +130,7 @@ def _runner(session_store):
         {"provider": "openai-codex", "api_mode": "codex_responses", "base_url": "https://chatgpt.com/backend-api/codex", "api_key": "token"},
     )
     runner._resolve_session_reasoning_config = lambda **_kwargs: None
-    runner._resolve_turn_agent_config = lambda message, model, runtime: {"model": model, "runtime": runtime}
+    runner._resolve_turn_agent_config = lambda message, model, runtime, **kw: {"model": model, "runtime": runtime}
     runner._load_service_tier = lambda: None
     runner._agent_config_signature = lambda *_args, **_kwargs: ("sig",)
     runner._extract_cache_busting_config = lambda _config: ()
@@ -119,24 +140,22 @@ def _runner(session_store):
     return runner
 
 
-def test_failed_turn_still_syncs_compression_session_split(monkeypatch):
+def _install_compression_failure_agent(monkeypatch, agent_cls=_CompressionThenFailureAgent):
     fake_run_agent = types.ModuleType("run_agent")
-    fake_run_agent.AIAgent = _CompressionThenFailureAgent
+    fake_run_agent.AIAgent = agent_cls
     monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
     monkeypatch.setenv("HERMES_TOOL_PROGRESS_MODE", "off")
     monkeypatch.setenv("HERMES_AGENT_TIMEOUT", "0")
-    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: {})
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", dict)
     monkeypatch.setattr("gateway.stream_consumer.GatewayStreamConsumer", _StreamConsumer)
 
-    import hermes_cli.tools_config as tools_config
+    from tools import toolsets
 
-    monkeypatch.setattr(tools_config, "_get_platform_tools", lambda *_args, **_kwargs: {"core"})
+    monkeypatch.setattr(toolsets, "_get_platform_tools", lambda *_args, **_kwargs: {"core"})
 
-    session_store = _SessionStore()
-    runner = _runner(session_store)
-    source = SessionSource(platform=Platform.TELEGRAM, chat_id="12345", chat_type="dm", user_id="user-1")
 
-    result = asyncio.run(
+def _run_compression_failure_turn(runner, source, *, run_generation=None):
+    return asyncio.run(
         asyncio.wait_for(
             runner._run_agent(
                 message="continue",
@@ -145,16 +164,8 @@ def test_failed_turn_still_syncs_compression_session_split(monkeypatch):
                 source=source,
                 session_id="session-before-compression",
                 session_key=SESSION_KEY,
+                run_generation=run_generation,
             ),
-            timeout=2,
+            timeout=30,  # a hang guard: the first turn in a cold worker pays the runner's imports
         )
-    )
-
-    assert result["failed"] is True
-    assert result["session_id"] == "session-after-compression"
-    assert result["history_offset"] == 0
-    assert session_store.entry.session_id == "session-after-compression"
-    assert session_store.save_calls == 1
-    runner._sync_telegram_topic_binding.assert_called_once_with(
-        source, session_store.entry, reason="agent-run-compression"
     )

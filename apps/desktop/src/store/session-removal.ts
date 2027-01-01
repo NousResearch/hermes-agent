@@ -185,7 +185,7 @@ export interface SessionRemovalOwner {
  *  scope the removal was routed to. */
 export type SessionRemovalOwnerSource = SessionOwnerScope | { connection_id?: null | string; profile?: null | string }
 
-function removalOwner(source: SessionRemovalOwnerSource): SessionRemovalOwner | null {
+export function removalOwner(source: SessionRemovalOwnerSource): SessionRemovalOwner | null {
   if (!source) {
     return null
   }

@@ -997,6 +997,16 @@ describe('useComposerDraft — touch never re-enters the editor on its own', () 
     expect(globalThis.document.activeElement).toBe(draft.editorRef.current)
   })
 
+  it('restores a switched chat draft on touch without moving selection into the unfocused composer', () => {
+    stashSessionDraft('touch-clear', 'saved draft', [])
+    const { rerender } = render(<TouchDraft sessionId="touch-focus" />)
+    window.getSelection()?.removeAllRanges()
+    rerender(<TouchDraft sessionId="touch-clear" />)
+
+    expect(draft.editorRef.current?.textContent).toBe('saved draft')
+    expect(draft.editorRef.current?.contains(window.getSelection()?.anchorNode ?? null)).toBe(false)
+  })
+
   // iOS treats a selection placed in a contenteditable during a tap as focus,
   // so clearing after Send must not put the caret back into a blurred editor.
   it('on touch, clears a sent draft without re-entering an editor whose keyboard was put away', () => {

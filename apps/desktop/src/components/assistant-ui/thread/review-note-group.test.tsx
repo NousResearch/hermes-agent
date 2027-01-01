@@ -54,9 +54,9 @@ describe('self-improvement review notices in a row', () => {
     fireEvent.click(groups[0].querySelector('button')!)
 
     expect([...reviewRows(container)].map(row => row.textContent)).toEqual([
-      "Self-improvement reviewSkill 'note-1' patched",
-      "Self-improvement reviewSkill 'note-2' patched",
-      "Self-improvement reviewSkill 'note-3' patched"
+      "Self-improvement review Skill 'note-1' patched",
+      "Self-improvement review Skill 'note-2' patched",
+      "Self-improvement review Skill 'note-3' patched"
     ])
   })
 

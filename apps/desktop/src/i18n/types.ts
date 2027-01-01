@@ -1855,6 +1855,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       disconnectInTerminal: string
       removeConfirm: (provider: string) => string
       removeExternalGeneric: (provider: string) => string
+      openDefaultProfile: string
+      removeInherited: (provider: string, command: string) => string
       removeKeyManaged: (provider: string) => string
       removeTerminalConfirm: (provider: string, command: string) => string
       removeTerminalRunning: (provider: string) => string
@@ -2364,6 +2366,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       adoptFailed: string
       toggleFailed: (enabled: boolean) => string
       noneAvailable: string
+      otherConnection: (machine: string) => string
+      unclearConnection: string
+      madeElsewhere: (machine: string) => string
     }
     generatePet: {
       title: string
@@ -2538,6 +2543,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       installedDetail: string
       installFailed: (name: string) => string
       lazyOff: string
+      pluginNeedsPackage: (module: string) => string
+      pluginNotLoaded: string
       runCommand: string
     }
     search: string
@@ -3302,6 +3309,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceAccessNextNone: string
     /** The profile holds the other credential, but the choice excludes it. */
     voiceAccessNextPinned: string
+    voiceAccessVoiceChatGptOnly: string
+    voiceAccessVoiceIgnored: string
     voiceEngineChangeFailed: string
     voiceEngineChainedShort: string
     voiceEngineLiveShort: string
@@ -3574,6 +3583,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noChanges: string
       notRepo: string
       noDiff: string
+      noDiffBecause: Record<'failed' | 'outside' | 'refused', string>
       scopeUncommitted: string
       scopeBranch: string
       scopeLastTurn: string
@@ -4820,7 +4830,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         | 'session_search'
         | 'skill_manage'
         | 'skill_view'
-        | 'skills_list',
+        | 'skills_list'
+        | 'text_to_speech',
         { done: string; pending: string }
       >
       actions: {
@@ -4937,6 +4948,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string
+    rewindTargetUnknown: string
     resumeFailed: string
     readOnlyTranscriptTitle: string
     readOnlyTranscriptBody: string
@@ -5010,6 +5022,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       systemNote: (platform: string) => string
       failed: (error: string) => string
       timedOut: string
+      waitingForLogin: (platform: string) => string
       startMessaging: string
     }
   }

@@ -52,12 +52,12 @@ from hermes_cli.web_server_sessions import (
 from gateway.session_persistence import owner_rule
 from persistence import AuthorityRefusal, DeclarativeDrift, SessionId, StorageState
 from persistence.conversation.sessions import SessionQuery, SessionWindow
-from persistence_assembly import profile_scope, storage_health, store_location
+from persistence_assembly import open_persistence_reader, profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
     ProfileCreate, ProfileActiveUpdate, ProfileExport, ProfileImport, ProfileRename,
     ProfileSoulUpdate, ProfileDescriptionUpdate, ProfileModelUpdate, ProfileDescribeAuto,
-    SessionPrScanBody)
+    SessionLocateBody, SessionPrScanBody)
 from hermes_cli.web_server_profiles import _hermes_home_scope
 from hermes_cli.profile_provision import write_profile_model as _write_profile_model
 
@@ -1093,6 +1093,11 @@ def _merge_profile_tree(
         if existing.get("isAuto") and not project.get("isAuto"):
             existing, project = project, existing
             merged[key] = existing
+        # Archived in one profile only: the folder is still in use in the other.
+        if not project.get("inArchivedProject"):
+            existing.pop("inArchivedProject", None)
+        if linked := {*(existing.get("linkedCwds") or []), *(project.get("linkedCwds") or [])}:
+            existing["linkedCwds"] = sorted(linked)
 
         repos: dict[str, dict[str, Any]] = {r["id"]: r for r in existing.get("repos") or []}
         _merge_by_id(repos, project.get("repos") or [], "groups")
@@ -1216,6 +1221,67 @@ def post_profiles_sessions_pull_requests(body: SessionPrScanBody, profile: Optio
     return {"pull_requests": found, "scanned": wanted}
 
 
+def _agents_locate_cannot_read(read: set[str]) -> list[dict[str, str]]:
+    """The agents ``_profile_targets`` leaves out whose chats may still exist: one a plugin runs elsewhere
+    and one whose delete did not finish. Asking either by id is refused too, never "not found"."""
+    from hermes_cli import profiles as profiles_mod
+    from hermes_cli.profiles_remove import unfinished_deletes
+    try:
+        names = [name for name, _home in profiles_mod.profiles_to_serve(
+            multiplex=True, include_standalone=True, include_parked=True, include_run_elsewhere=True)]
+        names += [name for name, _home in unfinished_deletes()]
+    except Exception:  # health: allow BLE001 -- an unlisted agent proves nothing missing, whatever broke
+        _log.exception("POST /api/profiles/sessions/locate: profile enumeration failed")
+        return [{"profile": "all", "error": "Could not list the profiles."}]
+    left_out = [name for name in dict.fromkeys(names) if name not in read]
+    return [{"profile": name, "error": "This profile is not served here."}
+            for name in scope_to_launch_profile(left_out)]
+
+
+def _locate_sessions(wanted: list[str]) -> dict[str, Any]:
+    found: dict[str, list[str]] = {}
+    agents: list[str] = []
+    errors: list[dict[str, str]] = []
+
+    for name, home in _profile_targets("POST /api/profiles/sessions/locate"):
+        try:
+            db_path = _profile_state_db(home)
+            if db_path is None or not db_path.stat().st_size:
+                raise FileNotFoundError("the session store is not initialized")
+            # Not ``_read_profile_db``: its opener may add columns to a store that lags this version.
+            with open_persistence_reader(db_path, check_drift=True) as store:
+                held = [sid for sid in wanted if store.sessions.resolve_id(sid)]
+        except Exception as exc:  # health: allow BLE001 -- one unread store is that agent's error, never the others'
+            _warn_profile_read_error(name, exc)
+            errors.append({"profile": name, "error": "Could not read the session store."})
+            continue
+        agents.append(name)
+        for sid in held:
+            found.setdefault(sid, []).append(name)
+
+    errors += _agents_locate_cannot_read({*agents, *(err["profile"] for err in errors)})
+    return {"found": found, "missing": [] if errors else [sid for sid in wanted if sid not in found],
+            "agents": agents, "errors": errors}
+
+
+@sessions_router.post("/api/profiles/sessions/locate")
+async def post_profiles_sessions_locate(body: SessionLocateBody):
+    """Which agents hold each of these chats, answered as ``GET /api/sessions/{id}?profile=`` would for every
+    agent. ``agents`` are the ones whose store was read. ``missing`` is empty while any agent is in
+    ``errors``: a chat is only proven gone by every store. Asking creates, migrates and repairs nothing.
+    With ``rows``, also what that read answers for each holder; one that fails is left out."""
+    answer = await run_in_threadpool(_locate_sessions, list(dict.fromkeys(body.ids)))
+    if body.rows:
+        from hermes_cli.web_routers.sessions import get_session_detail
+        rows: dict[str, dict[str, Any]] = {}
+        for sid, holders in answer["found"].items():
+            for name in holders:
+                with contextlib.suppress(HTTPException):  # deleted since: the caller asks that agent by id
+                    rows.setdefault(sid, {})[name] = await get_session_detail(sid, profile=name)
+        answer["rows"] = rows
+    return answer
+
+
 @functools.partial(coalesced_read, thread_runner=lambda func: run_in_threadpool(func))
 def _read_profiles():
     from hermes_cli import profiles as profiles_mod
@@ -1234,6 +1300,7 @@ def _read_profiles():
         _log.exception("GET /api/profiles failed; falling back to profile directory scan")
         profiles = _fallback_profile_dicts(profiles_mod)
     return {"profiles": scope_to_launch_profile(profiles, lambda row: row.get("name")),
+            "locate_sessions": True,  # a client asks ``sessions/locate`` only of a gateway that says so
             "unfinished_deletes": scope_to_launch_profile(_unfinished_delete_rows(), lambda row: row["name"])}
 
 

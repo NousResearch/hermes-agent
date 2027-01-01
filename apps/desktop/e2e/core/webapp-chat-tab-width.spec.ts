@@ -63,8 +63,11 @@ const settle = (page: Page) =>
 async function open(width: number, query: Record<string, number | string>) {
   const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 600, width } })
   const search = new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)]))
-  await page.goto(`${url}?${search}`)
-  await expect(page.locator('[data-tree-tab="workspace"]')).toBeAttached()
+  // A network change on the host drops the page's modules (ERR_NETWORK_CHANGED): load it again.
+  await expect(async () => {
+    await page.goto(`${url}?${search}`)
+    await expect(page.locator('[data-tree-tab]').first()).toBeAttached({ timeout: 15_000 })
+  }).toPass()
   await page.evaluate(() => document.fonts.ready)
   await settle(page)
 
@@ -155,6 +158,63 @@ test('a second press at the same spot on a plugin tab keeps it and closes no tab
 
     expect(Object.keys(await widths(page)), `no tab closed at ${width}`).toEqual(ids)
     await expect(tab(page, PLUGIN)).toHaveAttribute('aria-selected', 'true')
+    await page.close()
+  }
+})
+
+test('the close button of a tool or plugin tab keeps its side and never covers the name', async () => {
+  for (const [chats, front] of [
+    [0, 'files'],
+    [0, 'scribe:pane'],
+    [2, 'scribe:pane'],
+    [2, 'terminal']
+  ] as const) {
+    const page = await open(900, { chats, extra: 'files,extension,terminal', front })
+
+    for (const id of ['files', 'scribe:pane']) {
+      const where = `${id} with ${front} in front, ${chats} chats`
+      await tab(page, id).hover()
+      await settle(page)
+      const close = (await tab(page, id).locator('[data-slot="pane-tab-close"]').boundingBox())!
+      const name = (await tab(page, id).locator('[data-slot="pane-tab-label"] > span').boundingBox())!
+      expect(close.x + close.width, where).toBeLessThanOrEqual(name.x + 1)
+    }
+
+    const ids = Object.keys(await widths(page))
+    const name = (await tab(page, 'scribe:pane').locator('[data-slot="pane-tab-label"] > span').boundingBox())!
+
+    for (const x of [name.x + 2, name.x + name.width - 2]) {
+      await page.mouse.dblclick(x, name.y + name.height / 2, { delay: 60 })
+      await settle(page)
+      expect(Object.keys(await widths(page)), `no tab closed, ${front} in front`).toEqual(ids)
+    }
+
+    await tab(page, 'scribe:pane').locator('[data-slot="pane-tab-close"] button').click()
+    await expect(tab(page, 'scribe:pane')).toHaveCount(0)
+    await page.close()
+  }
+})
+
+test('a page and Logs have no plugin icon and close at the end, beside a plugin tab', async () => {
+  for (const [chats, front] of [
+    [0, 'route-tile:/artifacts'],
+    [0, 'logs'],
+    [2, 'scribe:pane'],
+    [2, 'workspace']
+  ] as const) {
+    const page = await open(1200, { chats, extra: 'page,logs,extension', front })
+
+    for (const id of ['route-tile:/artifacts', 'logs']) {
+      const where = `${id} with ${front} in front, ${chats} chats`
+      await tab(page, id).hover()
+      await settle(page)
+      const box = (await tab(page, id).boundingBox())!
+      const close = (await tab(page, id).locator('[data-slot="pane-tab-close"]').boundingBox())!
+      expect(close.x - box.x, where).toBeGreaterThan(box.width / 2)
+      await expect(tab(page, id).locator('.pane-tab-content .codicon'), where).toHaveCount(0)
+    }
+
+    await expect(tab(page, 'scribe:pane').locator('.pane-tab-content .codicon-extensions')).toHaveCount(1)
     await page.close()
   }
 })

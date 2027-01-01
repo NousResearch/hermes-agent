@@ -1687,7 +1687,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/SessionParams"
+            "$ref": "#/components/schemas/HandoffStateParams"
           }
         }
       ],
@@ -14832,6 +14832,21 @@
             "default": null,
             "title": "Output"
           },
+          "segments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReplySegment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Segments"
+          },
           "target": {
             "anyOf": [
               {
@@ -24886,9 +24901,48 @@
         "title": "HandoffRequestResult",
         "type": "object"
       },
+      "HandoffStateParams": {
+        "additionalProperties": false,
+        "description": "``wait``: sent only after a reply said ``waiting``; the client goes on waiting for the login.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "wait": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Wait"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "HandoffStateParams",
+        "type": "object"
+      },
       "HandoffStateResult": {
         "additionalProperties": false,
-        "description": "``state`` is pending | running | completed | failed, or '' when nothing was requested.",
+        "description": "``state`` is pending | running | completed | failed, or '' when nothing was requested.\n``waiting``: pending until the platform's bot has logged in.",
         "properties": {
           "state": {
             "title": "State",
@@ -24901,6 +24955,18 @@
           "error": {
             "title": "Error",
             "type": "string"
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting"
           }
         },
         "required": [
@@ -29685,6 +29751,18 @@
             ],
             "default": null,
             "title": "Usage Free Models"
+          },
+          "unreachable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unreachable"
           },
           "limit": {
             "anyOf": [
@@ -37616,6 +37694,33 @@
             "title": "Isnoproject",
             "type": "boolean"
           },
+          "inArchivedProject": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Inarchivedproject"
+          },
+          "linkedCwds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Linkedcwds"
+          },
           "folders": {
             "anyOf": [
               {
@@ -41028,6 +41133,43 @@
           "reloaded"
         ],
         "title": "ReloadMcpStatus",
+        "type": "string"
+      },
+      "ReplySegment": {
+        "additionalProperties": false,
+        "description": "One run of a command's answer without its Markdown marks; no ``style`` is plain text. Text a\nperson or a plugin wrote (a chat title, a personality name) arrives verbatim, whatever marks it holds.",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "style": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplyStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ReplySegment",
+        "type": "object"
+      },
+      "ReplyStyle": {
+        "description": "How a run of a command's answer is set. ``link``: the text is an address of Hermes' own.",
+        "enum": [
+          "strong",
+          "em",
+          "code",
+          "link"
+        ],
+        "title": "ReplyStyle",
         "type": "string"
       },
       "RepoDiscoveryPolicy": {
@@ -49201,6 +49343,30 @@
             "default": null,
             "title": "Error Code"
           },
+          "other_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Other Provider"
+          },
+          "other_provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Other Provider Label"
+          },
           "free_tier_route": {
             "anyOf": [
               {
@@ -51139,6 +51305,21 @@
             ],
             "default": null,
             "title": "Output"
+          },
+          "segments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReplySegment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Segments"
           },
           "warning": {
             "anyOf": [

@@ -285,8 +285,9 @@ function trackFocus(event: FocusEvent) {
     keyboardNavigation ||
     fromFloatingLayer ||
     keepsOwnFocus(target) ||
-    // Only a keyboard answer to the approval before it focuses a card itself.
-    target.matches('[data-slot="tool-approval-card"]') ||
+    // Only a keyboard answer to the approval before it focuses a card itself; one replaced under the
+    // keyboard leaves it on the waiting stack.
+    target.matches('[data-slot="tool-approval-card"], [data-stack-waiting]') ||
     (pointerDownTarget && target.contains(pointerDownTarget))
   ) {
     flushSync(() => selectSurface(id))

@@ -252,7 +252,15 @@ def end_idle_local_session(holder, *, epoch, session_id, target_id, reason, requ
         if stale:
             sql += stale
             params += (POLICY_PREFIX + session_id, target_id)
-        return _end_and_bump(holder, conn, sql, params, target_id, reason)
+        stamped = _end_and_bump(holder, conn, sql, params, target_id, reason)
+        if not stamped and reason not in ("ws_orphan_reap", "startup_orphan_reap"):
+            # A close someone asked for supersedes the reaper's stamp: the ended_at stays (the
+            # conversation never reopened) and no generation is bumped, so returning 0 keeps the
+            # close's own finalization from running a second time.
+            conn.execute(
+                "UPDATE sessions SET end_reason=? WHERE id=? AND ended_at IS NOT NULL "
+                "AND end_reason IN ('ws_orphan_reap','startup_orphan_reap')" + stale, params[1:])
+        return stamped
     return holder._execute_write(write)
 
 

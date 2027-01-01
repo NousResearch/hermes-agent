@@ -1,4 +1,8 @@
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import { en } from '@/i18n/en'
+import { providePortalPresentation } from '@/store/shell-presentation'
 
 import SLASH_EXEC from '../../../shared/src/slash-exec-verdicts.json'
 
@@ -416,6 +420,13 @@ describe('desktop slash command curation', () => {
     expect(desktopSlashUnavailableMessage('/login')).toBe('/login is managed from the desktop sidebar.')
     // User-activated extensions are never hidden.
     expect(isDesktopSlashSuggestion('/gif-search')).toBe(true)
+  })
+
+  it('/voice names the button that starts a voice chat, as each shell labels it', () => {
+    providePortalPresentation(atom(true))
+    expect(desktopSlashUnavailableMessage('/voice')).toContain(en.composer.talkToHermes)
+    providePortalPresentation(atom(false))
+    expect(desktopSlashUnavailableMessage('/voice')).toContain(en.composer.startVoice)
   })
 
   // Every registry command the popover offers takes a route that runs: a local action, picker or

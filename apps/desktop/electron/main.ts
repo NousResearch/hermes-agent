@@ -64,7 +64,7 @@ import {
 } from './api-transport'
 import { installAppEntryNavigationGuard } from './app-entry-navigation'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
-import { createAppPrompts } from './app-question'
+import { createAppPrompts, isAskingIn } from './app-question'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
 import {
   appVersionInfo,
@@ -5663,7 +5663,7 @@ function sendBackendExit(payload) {
 
 // ⌘W to the window it was typed in (default: main, for the menu / deep link). See close-request-route.ts.
 function sendClosePreviewRequested(target: BrowserWindow | null = mainWindow) {
-  deliverCloseRequest(target, {
+  deliverCloseRequest(isAskingIn(target?.webContents) ? null : target, {
     // A closing (or superseded) HUD must not send a second ⌘W during its 1.5s close grace.
     closeHud: win => win === hudWindow && closeHudWindow(),
     isBrowserPopout: win => windowChrome.kindOf(win) === 'browser',
@@ -5679,7 +5679,7 @@ function sendClosePreviewRequested(target: BrowserWindow | null = mainWindow) {
 function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload', target = mainWindow) {
   // The user is inside the page itself — main is the only party that can see
   // that, so act here and never round-trip.
-  if (commandFocusedGuest(command, electronWebContents.getFocusedWebContents())) {
+  if (isAskingIn(target?.webContents) || commandFocusedGuest(command, electronWebContents.getFocusedWebContents())) {
     return
   }
 

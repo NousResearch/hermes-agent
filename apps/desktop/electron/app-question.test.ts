@@ -4,6 +4,8 @@ import type { BrowserWindow } from 'electron'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { APP_QUESTION_CHANNEL, APP_QUESTION_REPLY_CHANNEL, createAppPrompts, SHOWN_MS } from './app-question'
+import { installBrowserNavGestures } from './browser-nav-gestures'
+import { installFindShortcut } from './find-in-page'
 import { confirmQuit } from './unsaved-edits-guard'
 
 beforeEach(() => void vi.useFakeTimers())
@@ -141,6 +143,30 @@ it('answers no to a question that a later one replaces', async () => {
   one.reply('confirm', undefined, one.sent[1][1].id)
   expect(await later).toBe(true)
   expect(one.showMessageBox).not.toHaveBeenCalled()
+})
+
+it('holds back what main does by itself while a window asks: history gestures and Find', async () => {
+  const one = ask()
+  const window = one.win as unknown as BrowserWindow
+  const guest = { getType: () => 'webview', isDestroyed: () => false, reload: vi.fn() }
+  installBrowserNavGestures(window, { focusedWebContents: () => guest as never })
+  installFindShortcut(window, () => false)
+  const preventDefault = vi.fn()
+
+  const press = () => {
+    one.win.emit('app-command', { preventDefault }, 'browser-backward')
+    one.webContents.emit('before-input-event', { preventDefault }, { control: true, key: 'f', type: 'keyDown' })
+  }
+
+  press()
+  one.win.emit('swipe', {}, 'left')
+  expect(preventDefault).toHaveBeenCalledTimes(2)
+  expect(one.sent).toHaveLength(1)
+
+  one.reply('keep')
+  await one.answer
+  one.webContents.emit('before-input-event', { preventDefault }, { control: true, key: 'f', type: 'keyDown' })
+  expect(one.sent.at(-1)?.[0]).toBe('hermes:open-find-bar')
 })
 
 it('ignores a reply from another window, from a frame, or to an earlier question', async () => {

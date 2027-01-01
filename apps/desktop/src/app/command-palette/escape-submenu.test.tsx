@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
 import { en } from '@/i18n/en'
-import { $isAppQuestionOpen } from '@/store/app-question'
+import { $appQuestion } from '@/store/app-question'
 import {
   $commandPaletteOpen,
   closeCommandPalette,
@@ -97,11 +97,11 @@ it('steps back again once Back has left the page it was opened on', async () => 
 })
 
 it('waits for the question whether to quit when something opens it meanwhile', async () => {
-  $isAppQuestionOpen.set(true)
+  $appQuestion.set({ keep: () => undefined })
   renderPalette()
   act(() => openCommandPalette())
   expect(screen.queryByRole('combobox')).toBeNull()
 
-  act(() => $isAppQuestionOpen.set(false))
+  act(() => $appQuestion.set(null))
   expect(await screen.findByRole('combobox')).toBeTruthy()
 })

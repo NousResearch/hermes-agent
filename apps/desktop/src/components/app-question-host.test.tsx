@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { isTourActive, startTour } from '@/lib/tour/run-tour'
+import { installAppQuestionInputGate } from '@/store/app-question'
 import { $confirmRequest, confirm } from '@/store/confirm'
 import { clearAllPrompts, setSudoRequest } from '@/store/prompts'
 
@@ -16,11 +17,13 @@ const original = desktop.hermesDesktop
 const reply = vi.fn()
 let ask: (question: AppQuestionEvent) => void
 let host: ReturnType<typeof render>
+let removeGate: () => void
 const PROMPT = { buttons: ['Cancel', 'Quit Without Saving'], detail: '• notes.md', message: 'Unsaved changes' } as const
 const answers = () => reply.mock.calls.map(([id, answer]) => `${id} ${answer}`)
 
 beforeEach(() => {
   reply.mockClear()
+  removeGate = installAppQuestionInputGate()
   desktop.hermesDesktop = {
     onAppQuestion: (callback: typeof ask) => {
       ask = question => act(() => callback(question))
@@ -39,6 +42,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  removeGate()
   $confirmRequest.set(null)
   desktop.hermesDesktop = original
 })
@@ -112,18 +116,30 @@ it('keeps the password prompt of a running chat waiting too', async () => {
   act(() => clearAllPrompts())
 })
 
-it('takes Escape as staying, before anything that opened since takes the key', async () => {
-  const findBar = vi.fn((event: KeyboardEvent) => event.stopPropagation())
-  window.addEventListener('keydown', findBar, { capture: true })
+it('lets no key and no mouse back button past it, and takes Escape as staying', async () => {
+  const behind = vi.fn((event: Event) => event.stopPropagation())
+  const events = ['keydown', 'mousedown', 'mouseup']
+  events.forEach(name => window.addEventListener(name, behind, { capture: true }))
 
   try {
     ask({ id: 1, prompt: PROMPT })
-    fireEvent.keyDown(await screen.findByRole('button', { name: 'Cancel' }), { key: 'Escape' })
+    const cancel = await screen.findByRole('button', { name: 'Cancel' })
+    fireEvent.keyDown(cancel, { ctrlKey: true, key: 'k' })
+    // Not prevented: the browser still presses the focused button.
+    expect(fireEvent.keyDown(cancel, { key: ' ' })).toBe(true)
+    expect(fireEvent.mouseDown(cancel, { button: 3 })).toBe(false)
+
+    fireEvent.keyDown(cancel, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(answers()[1]).toBe('1 keep')
-    expect(findBar).not.toHaveBeenCalled()
+    expect(fireEvent.mouseUp(window, { button: 3 })).toBe(false)
+    expect(behind).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(window, { ctrlKey: true, key: 'k' })
+    fireEvent.mouseDown(window, { button: 3 })
+    expect(behind).toHaveBeenCalledTimes(2)
   } finally {
-    window.removeEventListener('keydown', findBar, { capture: true })
+    events.forEach(name => window.removeEventListener(name, behind, { capture: true }))
   }
 })
 

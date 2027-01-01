@@ -11,7 +11,6 @@ import { sessionWindowKey } from '@/lib/browser-window'
 import { resolveDeepLinkAction } from '@/lib/deeplink-routes'
 import { pathFromHermesDeepLink, resolveHermesOpenPath } from '@/lib/hermes-open-target'
 import { storedSessionIdForNotification } from '@/lib/session-ids'
-import { $isAppQuestionOpen } from '@/store/app-question'
 import { recordAction } from '@/store/desktop-metrics'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -585,7 +584,7 @@ export function useDesktopIntegrations({
       // claimed the keystroke (before-input-event), so re-deliver the ^W byte
       // to the PTY instead of closing the pane and killing the shell (#65457).
       // Read-only agent mirrors and everything else keep the close meaning.
-      if ($isAppQuestionOpen.get() || wordEraseFocusedTerminal()) {
+      if (wordEraseFocusedTerminal()) {
         return
       }
 
@@ -601,11 +600,6 @@ export function useDesktopIntegrations({
   // before main walks the window's history for an otherwise unclaimed swipe.
   useEffect(() => {
     const unsubscribe = window.hermesDesktop?.onPreviewNav?.(command => {
-      // Whether to quit is being asked: a reload would lose what the question is about.
-      if ($isAppQuestionOpen.get()) {
-        return true
-      }
-
       if (command === 'hard-reload') {
         return runUserChord('mod+shift+r') || commandFocusedPreview(command)
       }

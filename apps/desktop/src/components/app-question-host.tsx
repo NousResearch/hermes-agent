@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { $tourActive } from '@/lib/tour/tour-active'
-import { $isAppQuestionOpen } from '@/store/app-question'
+import { $appQuestion } from '@/store/app-question'
 
 import type { AppQuestionEvent, AppQuestionReply } from '../../electron/app-question'
 
@@ -19,6 +19,12 @@ export function AppQuestionHost() {
   // Kept after the answer, so the dialog does not go blank while it fades out.
   const [question, setQuestion] = useState<null | Question>(null)
   const openId = question?.isOpen ? question.id : null
+
+  const keep = useCallback((id: number) => {
+    // After a confirm this comes second, and only the first answer counts.
+    reply(id, 'keep')
+    setQuestion(current => (current?.id === id ? { ...current, isOpen: false } : current))
+  }, [])
 
   useEffect(
     () =>
@@ -39,7 +45,7 @@ export function AppQuestionHost() {
       return
     }
 
-    $isAppQuestionOpen.set(true)
+    $appQuestion.set({ keep: () => keep(openId) })
     reply(openId, 'shown')
 
     // A tour covers everything and takes every click, whenever it starts.
@@ -51,37 +57,10 @@ export function AppQuestionHost() {
 
     return () => {
       stopWatching()
-      $isAppQuestionOpen.set(false)
+      $appQuestion.set(null)
       reply(openId, 'gone')
     }
-  }, [openId])
-
-  const keep = () => {
-    if (question) {
-      // After a confirm this comes second, and only the first answer counts.
-      reply(question.id, 'keep')
-      setQuestion({ ...question, isOpen: false })
-    }
-  }
-
-  const keepRef = useRef(keep)
-  keepRef.current = keep
-
-  // Listening from the start, so it comes before whatever opens later and takes Escape for itself, such as
-  // the find bar behind the question.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.isComposing && $isAppQuestionOpen.get()) {
-        event.preventDefault()
-        event.stopImmediatePropagation()
-        keepRef.current()
-      }
-    }
-
-    window.addEventListener('keydown', onKeyDown, { capture: true })
-
-    return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
-  }, [])
+  }, [keep, openId])
 
   if (!question) {
     return null
@@ -98,7 +77,7 @@ export function AppQuestionHost() {
       destructive
       dismissOnConfirm
       key={id}
-      onClose={keep}
+      onClose={() => keep(id)}
       onConfirm={() => reply(id, 'confirm')}
       open={isOpen}
       overEverything

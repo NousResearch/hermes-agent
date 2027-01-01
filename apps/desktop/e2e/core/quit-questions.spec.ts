@@ -113,6 +113,14 @@ const closeWindow = (app: ElectronApplication, page: Page) =>
     .browserWindow(page)
     .then(window => window.evaluate((one: { close: () => void }) => void setImmediate(() => one.close())))
 
+/** Ctrl or Cmd with `keyCode`, as the keyboard sends it: Playwright's own keys do not pass through main. */
+const pressInMain = async (app: ElectronApplication, page: Page, keyCode: string) =>
+  (await app.browserWindow(page)).evaluate(
+    (window, { code, modifier }) =>
+      window.webContents.sendInputEvent({ keyCode: code, modifiers: [modifier], type: 'keyDown' }),
+    { code: keyCode, modifier: process.platform === 'darwin' ? ('meta' as const) : ('control' as const) }
+  )
+
 /** Has the agent link a file, opens it from the chat and types in it without saving. */
 async function editFile({ provider, sandbox }: Journey, page: Page): Promise<string> {
   const file = path.join(sandbox.home, 'notes.md')
@@ -166,16 +174,18 @@ test('an unsaved edit holds up a quit and a close in the app itself, until the u
     for (const leave of [quit, closeWindow]) {
       await leave(app, page)
       await expect(question).toContainText('notes.md')
-      // Nothing opens behind the question, where it would take Enter.
-      await page.keyboard.press('Control+k')
-      await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
+      // Nothing opens behind the question, where it would take Enter, or comes up after it.
+      await page.keyboard.press('ControlOrMeta+k')
+      const isQuit = leave === quit || process.platform !== 'darwin'
+      await expect(question.getByRole('button', { name: isQuit ? 'Cancel' : 'Keep Editing' })).toBeFocused()
       await page.keyboard.press('Enter')
       await expect(question).toHaveCount(0)
       await expect(page.locator('.cm-content').first()).toContainText('unsaved words')
+      await expect(page.getByPlaceholder('Search chats, views, and actions')).toHaveCount(0)
     }
 
     // Search, and a full-screen state such as "connecting", may be up: the question is still in reach.
-    await page.keyboard.press('Control+k')
+    await page.keyboard.press('ControlOrMeta+k')
     await expect(page.getByPlaceholder('Search chats, views, and actions')).toBeVisible()
     await page.evaluate(() => {
       const cover = document.createElement('div')
@@ -354,7 +364,6 @@ test('closing one of two windows asks about text in the page docked in it', asyn
   await withPage('close-docked', async ({ app, one, page, site }) => {
     await site.locator('#from').click()
     await site.keyboard.type('Utrecht')
-    await page.locator('[data-tree-tab]').filter({ hasText: 'Overview' }).filter({ visible: true }).click()
     await page.evaluate(
       () => void (window as unknown as { hermesDesktop: { openWindow: () => void } }).hermesDesktop.openWindow()
     )
@@ -363,19 +372,25 @@ test('closing one of two windows asks about text in the page docked in it', asyn
       .toBe(2)
 
     const question = page.getByRole('dialog').filter({ hasText: 'Leave this page?' })
-    await closeWindow(app, page)
-    await expect(question).toContainText('Timetable')
-    // With the page in a background tab this key reloads the window, and the text would be gone with it.
-    // Main ignores it right after a window got the focus, and a reload takes a moment.
-    await page.waitForTimeout(1_000)
-    const frame = await app.browserWindow(page)
-    await frame.evaluate(window =>
-      window.webContents.sendInputEvent({ keyCode: 'R', modifiers: ['control'], type: 'keyDown' })
-    )
-    await page.waitForTimeout(1_000)
-    await question.getByRole('button', { name: 'Stay' }).click()
-    await expect(question).toHaveCount(0)
-    expect(await site.locator('#from').inputValue()).toBe('Utrecht')
+    const tab = (name: string) => page.locator('[data-tree-tab]').filter({ hasText: name }).filter({ visible: true })
+
+    // Main takes these keys itself. A reload goes to the page in front, or to the window when the page is in
+    // the background; either would lose the text that is being asked about.
+    for (const front of ['Timetable', 'Overview']) {
+      await tab(front).click()
+      await closeWindow(app, page)
+      await expect(question).toContainText('Timetable')
+      // Right after a window got the focus they are ignored, and a reload takes a moment.
+      await page.waitForTimeout(1_000)
+      await pressInMain(app, page, 'R')
+      await pressInMain(app, page, 'W')
+      await page.waitForTimeout(1_000)
+      await expect(page.getByText('Reloading can lose')).toHaveCount(0)
+      await question.getByRole('button', { name: 'Stay' }).click()
+      await expect(question).toHaveCount(0)
+      await expect(tab(front)).toHaveCount(1)
+      expect(await site.locator('#from').inputValue()).toBe('Utrecht')
+    }
 
     await closeWindow(app, page)
     const closed = page.waitForEvent('close')

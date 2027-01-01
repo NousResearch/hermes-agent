@@ -5,7 +5,7 @@
  * the caller then uses the native box: a question nobody can see would leave the app impossible to quit.
  */
 
-import type { BrowserWindow, Dialog, Event, IpcMain, IpcMainEvent, MessageBoxSyncOptions } from 'electron'
+import type { BrowserWindow, Dialog, Event, IpcMain, IpcMainEvent, MessageBoxSyncOptions, WebContents } from 'electron'
 
 import type { QuitPrompt } from './quit-guard'
 import { isOnScreen } from './unsaved-edits-guard'
@@ -32,6 +32,14 @@ interface AppPromptsOptions {
 }
 
 let lastId = 0
+const askingContents = new WeakSet<WebContents>()
+
+/**
+ * Whether `contents` is a window with a question up. Main takes some commands itself (reload, back, Close Tab,
+ * Find), before the page could hold them back (src/store/app-question.ts), and they must not act behind it.
+ */
+export const isAskingIn = (contents: null | undefined | WebContents): boolean =>
+  Boolean(contents && askingContents.has(contents))
 
 export function createAppPrompts({ dialog, ipc, isLeaving }: AppPromptsOptions) {
   const hosts = new WeakSet<BrowserWindow>()
@@ -89,6 +97,7 @@ export function createAppPrompts({ dialog, ipc, isLeaving }: AppPromptsOptions) 
     // The window shows one question: the later one, as when a quit comes while an update asks.
     pending.get(win)?.()
     pending.set(win, onClosed)
+    askingContents.add(webContents)
 
     ipc.on(APP_QUESTION_REPLY_CHANNEL, onReply)
     win.on('unresponsive', giveUp)
@@ -106,6 +115,7 @@ export function createAppPrompts({ dialog, ipc, isLeaving }: AppPromptsOptions) 
 
       if (pending.get(win) === onClosed) {
         pending.delete(win)
+        askingContents.delete(webContents)
       }
 
       if (!win.isDestroyed()) {

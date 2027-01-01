@@ -120,6 +120,31 @@ def worker_birth(proc) -> float:
     return process_birth(proc)
 
 
+def ancestor_pids(proc, hops: int = 3) -> list[int]:
+    """Return up to ``hops`` ancestor PIDs without psutil's ``parents()``.
+
+    Android/Termux denies ``/proc/stat``, so ``parents()`` and ``boot_time()`` can raise
+    ``AccessDenied``. Walk ``ppid()`` directly, compare :func:`worker_birth` to stop before a
+    recycled parent, and stop cleanly on a vanished or unreadable hop.
+    """
+    import psutil
+
+    pids: list[int] = []
+    for _ in range(hops):
+        try:
+            ppid = proc.ppid()
+            if ppid <= 0:
+                break
+            parent = psutil.Process(ppid)
+            if parent.pid == proc.pid or worker_birth(parent) > worker_birth(proc):
+                break
+        except (psutil.NoSuchProcess, psutil.ZombieProcess, psutil.AccessDenied, ValueError):
+            break
+        pids.append(parent.pid)
+        proc = parent
+    return pids
+
+
 def boot_start(proc) -> Optional[float]:
     """Seconds from boot to the start of the ``psutil.Process`` *proc* on Linux; ``None`` elsewhere.
 

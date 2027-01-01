@@ -533,3 +533,130 @@ def test_spawned_by_this_process_fails_closed_when_macos_psutil_raises_systemerr
     fake = types.SimpleNamespace(Process=lambda pid: proc, Error=_FakeNoSuchProcess)
     with patch.dict(sys.modules, {"psutil": fake}):
         assert pi.spawned_by_this_process(4242) is False
+
+
+# ---------------------------------------------------------------------------
+# Worker ancestor walk (#175942: Android/Termux denies /proc/stat)
+# ---------------------------------------------------------------------------
+
+
+class _AncestorFakeError(Exception):
+    pass
+
+
+class _AncestorNoSuchProcess(_AncestorFakeError):
+    pass
+
+
+class _AncestorZombieProcess(_AncestorFakeError):
+    pass
+
+
+class _AncestorAccessDenied(_AncestorFakeError):
+    pass
+
+
+class _AncestorProc:
+    """Fake psutil.Process with working ppid() and monotonic birth, denied parents()/boot_time()."""
+
+    def __init__(self, pid, birth, ppid=0):
+        self.pid = pid
+        self._birth = birth
+        self._ppid = ppid
+        self._proc = types.SimpleNamespace(create_time=self._monotonic_birth)
+
+    def _monotonic_birth(self, monotonic=False):
+        if not monotonic:
+            raise _AncestorAccessDenied("boot_time unreadable")
+        return self._birth
+
+    def ppid(self):
+        return self._ppid
+
+    def parents(self):
+        raise _AncestorAccessDenied("parents unreadable")
+
+    def create_time(self):
+        raise _AncestorAccessDenied("boot_time unreadable")
+
+
+class _AncestorPsutil:
+    LINUX = True
+    MACOS = False
+    Error = _AncestorFakeError
+    NoSuchProcess = _AncestorNoSuchProcess
+    ZombieProcess = _AncestorZombieProcess
+    AccessDenied = _AncestorAccessDenied
+
+    def __init__(self, procs):
+        self._procs = procs
+
+    def Process(self, pid=None):
+        target = self._procs.get(pid)
+        if isinstance(target, type) and issubclass(target, BaseException):
+            raise target(f"pid {pid} vanished")
+        if target is None:
+            raise self.NoSuchProcess(f"pid {pid} missing")
+        return target
+
+    def boot_time(self):
+        raise self.AccessDenied("/proc/stat unreadable")
+
+
+def test_ancestor_pids_walks_ppid_chain_up_to_max_launcher_hops(monkeypatch):
+    from gateway.session_worker_reservation import MAX_LAUNCHER_HOPS
+
+    procs = {
+        100: _AncestorProc(100, 10.0, ppid=200),
+        200: _AncestorProc(200, 9.0, ppid=300),
+        300: _AncestorProc(300, 8.0, ppid=400),
+        400: _AncestorProc(400, 7.0, ppid=500),
+        500: _AncestorProc(500, 6.0, ppid=0),
+    }
+    monkeypatch.setitem(sys.modules, "psutil", _AncestorPsutil(procs))
+
+    assert pi.ancestor_pids(procs[100], hops=MAX_LAUNCHER_HOPS) == [200, 300, 400]
+    assert pi.ancestor_pids(procs[100], hops=MAX_LAUNCHER_HOPS + 1) == [200, 300, 400, 500]
+
+
+def test_ancestor_pids_uses_ppid_when_parents_and_boot_time_denied(monkeypatch):
+    procs = {
+        100: _AncestorProc(100, 10.0, ppid=200),
+        200: _AncestorProc(200, 9.0, ppid=300),
+        300: _AncestorProc(300, 8.0, ppid=0),
+    }
+    fake = _AncestorPsutil(procs)
+    monkeypatch.setitem(sys.modules, "psutil", fake)
+
+    with pytest.raises(_AncestorAccessDenied):
+        procs[100].parents()
+    with pytest.raises(_AncestorAccessDenied):
+        fake.boot_time()
+    assert pi.ancestor_pids(procs[100], hops=2) == [200, 300]
+
+
+def test_ancestor_pids_stops_before_recycled_parent(monkeypatch):
+    procs = {
+        100: _AncestorProc(100, 10.0, ppid=200),
+        200: _AncestorProc(200, 9.0, ppid=300),
+        300: _AncestorProc(300, 11.0, ppid=400),  # born after its child: recycled PID
+        400: _AncestorProc(400, 1.0, ppid=0),
+    }
+    monkeypatch.setitem(sys.modules, "psutil", _AncestorPsutil(procs))
+
+    assert pi.ancestor_pids(procs[100], hops=4) == [200]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_AncestorNoSuchProcess, _AncestorZombieProcess, _AncestorAccessDenied],
+)
+def test_ancestor_pids_stops_cleanly_when_ancestor_vanishes(monkeypatch, error):
+    procs = {
+        100: _AncestorProc(100, 10.0, ppid=200),
+        200: _AncestorProc(200, 9.0, ppid=300),
+        300: error,
+    }
+    monkeypatch.setitem(sys.modules, "psutil", _AncestorPsutil(procs))
+
+    assert pi.ancestor_pids(procs[100], hops=4) == [200]

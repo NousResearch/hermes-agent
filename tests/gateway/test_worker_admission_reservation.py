@@ -273,6 +273,52 @@ def test_reservation_survives_a_boot_time_reanchor_on_linux(tmp_path, monkeypatc
         process.stdout.close()
         db.close()
 
+
+@pytest.mark.platforms("linux")
+def test_managed_worker_hello_walks_ppid_when_parents_and_boot_time_denied(monkeypatch):
+    """#175942: Android/Termux denies /proc/stat, but hello still reports ancestors."""
+    from agent.managed_worker import hello as worker_hello
+    from hermes_cli.process_identity import ancestor_pids
+    expected = ancestor_pids(psutil.Process(), hops=3)
+
+    def denied_parents(self, *args, **kwargs):
+        raise psutil.AccessDenied(self.pid)
+
+    def denied_boot_time():
+        raise PermissionError("AccessDenied reading /proc/stat")
+
+    monkeypatch.setattr(psutil.Process, "parents", denied_parents)
+    monkeypatch.setattr(psutil, "boot_time", denied_boot_time)
+    frame = worker_hello()
+    assert frame["pid"] == os.getpid()
+    assert frame["ancestors"] == expected
+
+
+@pytest.mark.platforms("linux")
+def test_verify_worker_identity_walks_ppid_when_parents_and_boot_time_denied(monkeypatch):
+    """#175942: the owner verifies a worker without calling psutil parents()/boot_time()."""
+    from gateway.session_worker_reservation import verify_worker_identity
+    from hermes_cli.process_identity import worker_birth
+    process = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        frame = {'type': 'hello', 'pid': process.pid,
+                 'birth': worker_birth(psutil.Process(process.pid)), 'ancestors': []}
+
+        def denied_parents(self, *args, **kwargs):
+            raise psutil.AccessDenied(self.pid)
+
+        def denied_boot_time():
+            raise PermissionError("AccessDenied reading /proc/stat")
+
+        monkeypatch.setattr(psutil.Process, "parents", denied_parents)
+        monkeypatch.setattr(psutil, "boot_time", denied_boot_time)
+        assert verify_worker_identity(process, frame) == (process.pid, frame['birth'])
+    finally:
+        process.stdin.close()
+        process.wait(timeout=5)
+
+
 def test_process_birth_is_create_time_where_psutil_applies_no_reference():
     """Linux and Windows read ``create_time()`` unchanged, so every stored fingerprint and ledger
     row written before KB-6 still matches there; on macOS with no step psutil returns the kernel

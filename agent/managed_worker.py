@@ -719,9 +719,9 @@ def hello():
     the ancestor chain it observes. Launchers (uv's venv python.exe) put the owner's Popen
     handle one or two hops above; the owner, never this process, decides whether they match."""
     import psutil
-    from hermes_cli.process_identity import worker_birth
+    from hermes_cli.process_identity import ancestor_pids, worker_birth
     me = psutil.Process()
-    return {'pid': me.pid, 'birth': worker_birth(me), 'ancestors': [p.pid for p in me.parents()[:3]]}
+    return {'pid': me.pid, 'birth': worker_birth(me), 'ancestors': ancestor_pids(me, hops=3)}
 
 
 def _claim_stdin_control():

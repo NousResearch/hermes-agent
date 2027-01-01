@@ -29,7 +29,9 @@ from agent.memory_cron_retention import CronRunRetention
 from agent.memory_manager.prefetch import ProviderPrefetch
 from agent.memory_manager_tools import normalize_tool_schema
 from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, RecallOutcome, SessionMemory, ctx_bound
-from session_rules.turns import extract_user_instruction_from_skill_message
+from session_rules.turns import (
+    _SKILL_INVOCATION_PREFIX, describe_skill_invocation, extract_user_instruction_from_skill_message,
+)
 from hermes_constants import hermes_home_key
 from agent.hook_output_spill import get_spill_config
 from tools.registry import tool_error
@@ -577,6 +579,10 @@ class MemoryManager:
             return
         providers = list(self._providers)
         clean_user_content = self._strip_skill_scaffolding(user_content) if providers else None
+        if (providers and not clean_user_content and isinstance(user_content, str)
+                and user_content.startswith(_SKILL_INVOCATION_PREFIX)):
+            # A bare /skill carries no instruction, but its reply is a real turn: keep the command as typed.
+            clean_user_content = describe_skill_invocation(user_content)
         if not clean_user_content or not self._owner_allows("sync_turn"):
             return
         queued_at = time.monotonic()

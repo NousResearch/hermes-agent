@@ -1253,6 +1253,50 @@ ClawRouter requires a USDC-funded wallet on Base or Solana for payment. All requ
 
 ---
 
+### AIHubMix — Multi-Provider Aggregator
+
+[AIHubMix](https://aihubmix.com) fronts models from many vendors behind a single
+OpenAI-compatible endpoint and a single API key. Create the key in the AIHubMix
+dashboard, then check its model list for the exact IDs available to your
+account. There are two ways to connect, and each reads the key from a
+different place.
+
+**Custom endpoint** — no plugin needed. The key goes in `config.yaml` with the
+rest of the `custom` provider settings:
+
+```yaml
+model:
+  default: gpt-5.6-sol
+  provider: custom
+  base_url: https://aihubmix.com/v1
+  api_key: your-aihubmix-key
+```
+
+**Community plugin** — the
+[`aihubmix`](https://hermesagent.com/marketplace/aihubmix) entry in the
+[plugin catalog](../user-guide/features/plugin-catalog.md) registers a named
+`aihubmix` provider, so `--provider aihubmix` works and the `/model` picker is
+filtered to entries that advertise tool calling. Install it by name; the
+catalog pins the reviewed commit and subdirectory:
+
+```bash
+hermes plugins install aihubmix
+```
+
+The plugin does not use the `custom` settings above. It requires
+`AIHUBMIX_API_KEY`, so add it to `~/.hermes/.env`:
+
+```bash
+AIHUBMIX_API_KEY=your-aihubmix-key
+```
+
+Then start Hermes with `--provider aihubmix` (for example
+`hermes --provider aihubmix --model gpt-5.6-sol`); `hermes doctor` checks the
+key. See
+[Model Provider Plugins](../developer-guide/model-provider-plugin.md).
+
+---
+
 ### Other Compatible Providers
 
 Any service with an OpenAI-compatible API works. Some popular options:
@@ -1265,6 +1309,7 @@ Any service with an OpenAI-compatible API works. Some popular options:
 | [Fireworks AI](https://fireworks.ai) | `https://api.fireworks.ai/inference/v1` | Fast open model hosting |
 | [GMI Cloud](https://www.gmicloud.ai/) | `https://api.gmi-serving.com/v1` | Managed OpenAI-compatible inference |
 | [Actual Computer](https://actual.inc) | `https://api.actual.inc/v1` | Private relay to your own cluster; local daemon at `http://127.0.0.1:8080/v1` |
+| [AIHubMix](https://aihubmix.com) | `https://aihubmix.com/v1` | Multi-vendor aggregator, one OpenAI-compatible key |
 | [Cerebras](https://cerebras.ai) | `https://api.cerebras.ai/v1` | Wafer-scale chip inference |
 | [Mistral AI](https://mistral.ai) | `https://api.mistral.ai/v1` | Mistral models |
 | [OpenAI](https://openai.com) | `https://api.openai.com/v1` | Direct OpenAI access |

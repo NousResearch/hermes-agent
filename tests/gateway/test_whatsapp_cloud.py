@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from gateway.config import Platform
@@ -787,6 +788,16 @@ class TestSendVoice:
 # Inbound media — Graph two-step download (Phase 4)
 # ---------------------------------------------------------------------------
 
+def _media_client(meta: dict, body) -> httpx.AsyncClient:
+    """A real httpx client over a fake Graph: metadata from graph.facebook.com, ``body`` (bytes, or an
+    async iterator sent without a Content-Length) from the media URL in it."""
+    def _serve(request):
+        if request.url.host == "graph.facebook.com":
+            return httpx.Response(200, json=meta)
+        return httpx.Response(200, content=body)
+    return httpx.AsyncClient(transport=httpx.MockTransport(_serve))
+
+
 class TestDownloadMedia:
     """Two-step Graph media download: meta -> temp URL -> bytes."""
 
@@ -795,22 +806,15 @@ class TestDownloadMedia:
         from plugins.platforms.whatsapp_cloud import adapter as wac
 
         adapter = _make_adapter()
-        adapter._http_client = MagicMock()
-
-        # Step 1 — metadata returns temp URL + mime
-        meta_resp = MagicMock(status_code=200)
-        meta_resp.json = MagicMock(return_value={
+        # Step 1 — metadata returns temp URL + mime; step 2 — bytes
+        adapter._http_client = _media_client({
             "url": "https://lookaside.fbsbx.com/whatsapp/m/...",
             "mime_type": "image/jpeg",
             "sha256": "abc",
             "file_size": 12345,
             "id": "media_xyz",
             "messaging_product": "whatsapp",
-        })
-        # Step 2 — bytes
-        blob_resp = MagicMock(status_code=200, content=b"\xff\xd8\xff\xe0jpegdata")
-
-        adapter._http_client.get = AsyncMock(side_effect=[meta_resp, blob_resp])
+        }, b"\xff\xd8\xff\xe0jpegdata")
 
         with _patch.object(wac, "_INBOUND_MEDIA_CACHE", tmp_path):
             local_path, mime = await adapter._download_media_to_cache("media_xyz")
@@ -821,6 +825,37 @@ class TestDownloadMedia:
         assert _os.path.basename(local_path).startswith("media_xyz")
         assert _os.path.basename(local_path).endswith(".jpg")
         assert await asyncio.to_thread(Path(local_path).read_bytes) == b"\xff\xd8\xff\xe0jpegdata"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("declared", (True, False), ids=("content-length", "no-content-length"))
+    async def test_media_over_the_inbound_limit_is_not_read_or_cached(self, tmp_path, declared):
+        """``gateway.max_inbound_media_bytes`` bounds what is held in memory, not just what is written."""
+        from hermes_constants import get_hermes_home
+        from plugins.platforms.whatsapp_cloud import adapter as wac
+
+        (get_hermes_home() / "config.yaml").write_text("gateway:\n  max_inbound_media_bytes: 2048\n", encoding="utf-8")
+        sent = 0
+
+        async def _chunks():
+            nonlocal sent
+            for _ in range(64):
+                sent += 1024
+                yield b"x" * 1024
+
+        client = _media_client({"url": "https://lookaside.fbsbx.com/x", "mime_type": "image/jpeg"}, _chunks())
+        if declared:
+            async def _declare(response):
+                if response.request.url.host == "lookaside.fbsbx.com":
+                    response.headers["content-length"] = str(64 * 1024)
+            client.event_hooks = {"response": [_declare]}
+        adapter = _make_adapter()
+        adapter._http_client = client
+
+        with _patch.object(wac, "_INBOUND_MEDIA_CACHE", tmp_path / "media"):
+            assert await adapter._download_media_to_cache("media_big") == (None, None)
+
+        assert sent == (0 if declared else 3 * 1024)
+        assert not (tmp_path / "media").exists()
 
     @pytest.mark.asyncio
     async def test_metadata_failure_returns_none(self):
@@ -852,14 +887,8 @@ class TestInboundMediaDispatch:
         adapter.handle_message = _capture
 
         text_content = b"hello\nthis is the file\n"
-        meta_resp = MagicMock(status_code=200)
-        meta_resp.json = MagicMock(return_value={
-            "url": "https://lookaside.fbsbx.com/whatsapp/m/doc",
-            "mime_type": "text/plain",
-        })
-        blob_resp = MagicMock(status_code=200, content=text_content)
-        adapter._http_client = MagicMock()
-        adapter._http_client.get = AsyncMock(side_effect=[meta_resp, blob_resp])
+        adapter._http_client = _media_client(
+            {"url": "https://lookaside.fbsbx.com/whatsapp/m/doc", "mime_type": "text/plain"}, text_content)
 
         payload = {
             "object": "whatsapp_business_account",
@@ -907,12 +936,8 @@ class TestInboundMediaDispatch:
         """The per-attachment flag must track whether the text was injected, so the document
         note never claims the content is inlined when the >100 KB gate skipped it."""
         adapter = _make_adapter(app_secret="key")
-        adapter._http_client = MagicMock()
-        adapter._http_client.get = AsyncMock(side_effect=[
-            MagicMock(status_code=200, json=MagicMock(return_value={
-                "url": "https://lookaside.fbsbx.com/whatsapp/m/doc", "mime_type": "text/plain"})),
-            MagicMock(status_code=200, content=content),
-        ])
+        adapter._http_client = _media_client(
+            {"url": "https://lookaside.fbsbx.com/whatsapp/m/doc", "mime_type": "text/plain"}, content)
         raw_message = {
             "from": "1555", "id": "wamid.doc2", "timestamp": "0", "type": "document",
             "document": {"id": "media_doc_abc", "mime_type": "text/plain", "filename": "notes.txt"},
@@ -1473,10 +1498,7 @@ async def test_media_cache_skips_a_deleted_or_renamed_profile_home(tmp_path, mov
 
     home = dead_named_home(tmp_path, move)
     adapter = _make_adapter()
-    adapter._http_client = MagicMock()
-    meta = MagicMock(status_code=200)
-    meta.json = MagicMock(return_value={"url": "https://lookaside.fbsbx.com/x", "mime_type": "image/jpeg"})
-    adapter._http_client.get = AsyncMock(side_effect=[meta, MagicMock(status_code=200, content=b"jpeg")])
+    adapter._http_client = _media_client({"url": "https://lookaside.fbsbx.com/x", "mime_type": "image/jpeg"}, b"jpeg")
     with _patch.object(wac, "_INBOUND_MEDIA_CACHE", home / "platforms" / "whatsapp_cloud" / "media"):
         assert await adapter._download_media_to_cache("media_dead") == (None, None)
     assert not home.exists()

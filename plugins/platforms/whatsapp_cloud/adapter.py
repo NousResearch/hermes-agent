@@ -45,7 +45,8 @@ from gateway.platforms._shared import secrets_match
 from agent.context_references import inert_references
 from agent.i18n import t
 from gateway.platforms.base import (
-    BasePlatformAdapter, ExecApprovalPrompt, SendResult, approval_expired_text, approval_kind_scope, transcode_to_ogg_opus)
+    BasePlatformAdapter, ExecApprovalPrompt, SendResult, approval_expired_text, approval_kind_scope, read_httpx_body_with_limit,
+    transcode_to_ogg_opus)
 from gateway.platforms.base_exec_approval import ea_header_text
 from gateway.platforms.helpers import bounded_put, caption_is_command
 from gateway.platforms.event import MessageEvent, MessageType
@@ -701,6 +702,20 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return None
         return resp
 
+    async def _fetch_media_bytes(self, url: str, headers: dict[str, str], media_id: str) -> Optional[bytes]:
+        """Stream one media file, stopping at ``gateway.max_inbound_media_bytes``; None (logged) on failure."""
+        try:
+            async with self._http_client.stream("GET", url, headers=headers) as resp:  # ty: ignore[missing-union-attribute]  # caller checked
+                if resp.status_code != 200:
+                    logger.warning("[whatsapp_cloud] media bytes fetch failed (id=%s, status=%d)", media_id, resp.status_code)
+                    return None
+                return await read_httpx_body_with_limit(resp, media_type="media")
+        except ValueError as exc:  # over the limit
+            logger.warning("[whatsapp_cloud] media not downloaded (id=%s): %s", media_id, exc)
+        except Exception:
+            logger.exception("[whatsapp_cloud] media bytes fetch raised (id=%s)", media_id)
+        return None
+
     async def _download_media_to_cache(self, media_id: str, *, ext_hint: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
         """Two-step Graph download: ``GET /<id>`` → signed temp URL (~5 min) → bytes.
         Returns ``(local_path, mime_type)`` or ``(None, None)`` on any failure (logged)."""
@@ -724,13 +739,13 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         if not temp_url:
             return None, None
         # Auth is required even though the URL is signed (Meta documents this).
-        blob_resp = await self._graph_get(temp_url, headers, "bytes", media_id)
-        if blob_resp is None:
+        blob = await self._fetch_media_bytes(temp_url, headers, media_id)
+        if blob is None:
             return None, None
         out_path = _INBOUND_MEDIA_CACHE / f"{media_id}{ext_hint or _ext_for_mime(mime) or '.bin'}"
         try:
             mkdir_under_hermes_home(_INBOUND_MEDIA_CACHE)  # a dead profile home drops the media
-            out_path.write_bytes(blob_resp.content)
+            out_path.write_bytes(blob)
         except OSError:
             logger.exception("[whatsapp_cloud] failed to write cached media (id=%s)", media_id)
             return None, None

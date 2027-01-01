@@ -29,16 +29,12 @@ def test_inline_document_text_keeps_a_command_caption_first(caption, injection, 
 @pytest.mark.asyncio
 async def test_whatsapp_cloud_command_caption_on_a_text_file_stays_a_command(tmp_path, monkeypatch):
     from plugins.platforms.whatsapp_cloud import adapter as wac
-    from tests.gateway.test_whatsapp_cloud import _make_adapter
+    from tests.gateway.test_whatsapp_cloud import _make_adapter, _media_client
 
     monkeypatch.setenv("WHATSAPP_ALLOW_ALL_USERS", "true")  # the dispatch-mechanics opt-in its test file uses
     adapter = _make_adapter(app_secret="key")
-    adapter._http_client = MagicMock()
-    adapter._http_client.get = AsyncMock(side_effect=[
-        MagicMock(status_code=200, json=MagicMock(return_value={
-            "url": "https://lookaside.fbsbx.com/whatsapp/m/doc", "mime_type": "text/plain"})),
-        MagicMock(status_code=200, content=b"quarterly numbers: 42"),
-    ])
+    adapter._http_client = _media_client(
+        {"url": "https://lookaside.fbsbx.com/whatsapp/m/doc", "mime_type": "text/plain"}, b"quarterly numbers: 42")
     raw_message = {
         "from": "1555", "id": "wamid.doc3", "timestamp": "0", "type": "document",
         "document": {"id": "media_doc_abc", "mime_type": "text/plain", "filename": "report.txt",

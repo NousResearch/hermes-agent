@@ -88,8 +88,9 @@ async def test_cloud_attachment_notes(tmp_path, monkeypatch, mode, kind, mime):
     adapter._api_version = 'v1'
     adapter._auth_headers = lambda **kw: {}
     adapter._should_process_message = MagicMock(return_value=True)
-    adapter._graph_get = AsyncMock(side_effect=[SimpleNamespace(json=lambda: {'url': 'https://example.org', 'mime_type': mime}),
-                                                SimpleNamespace(content=b'example')])
+    adapter._graph_get = AsyncMock(return_value=SimpleNamespace(
+        json=lambda: {'url': 'https://example.org', 'mime_type': mime}))
+    adapter._fetch_media_bytes = AsyncMock(return_value=b'example')
     adapter.build_source = MagicMock(side_effect=lambda **kw: SessionSource(platform=Platform.WHATSAPP_CLOUD, **kw))
     event = await adapter._build_message_event_from_cloud({'type': kind, 'from': '42', kind: {
         'id': '1234', 'mime_type': mime, 'filename': 'report.pdf', 'voice': False, 'caption': 'summary'}}, {}, {})

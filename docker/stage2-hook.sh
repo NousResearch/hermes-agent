@@ -867,7 +867,7 @@ print("[stage2] collected", len(removed), "unused dependency generations")
 }
 _pm_refresh_failed=""
 _pm_retry=retry
-case " $_pm_repaired " in *" cache/uv "*) _pm_retry="" ;; esac
+case " ${_pm_repaired:-} " in *" cache/uv "*) _pm_retry="" ;; esac
 _pm_refresh=$(pm_refresh "$_pm_retry") || _pm_refresh_failed=1
 # A root-owned file inside a package hermes owns passes the quick check, and a rebuild that only
 # reads the cache is not held for the full one. When that build cannot read such a file, check the

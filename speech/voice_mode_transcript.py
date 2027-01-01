@@ -80,17 +80,23 @@ def _spoken_words(text: str) -> str:
     return " ".join("".join(" " if unicodedata.category(ch)[0] == "P" else ch for ch in folded).split())
 
 
+def _after_phrase(words: str, phrase: str) -> Optional[str]:
+    """What follows *phrase* at the start of *words*; None when it is not there as words of its own
+    ("bonbon" is not "bon"). Scripts without capital letters may write no space ("停止停止")."""
+    rest = words.removeprefix(phrase)
+    if rest == words or (rest and rest[0] != " " and phrase != phrase.upper()):
+        return None
+    return rest.removeprefix(" ")
+
+
 def _only_repeats(words: str, phrase: str) -> bool:
-    """True when *words* is *phrase* one or more times, each time optionally addressed to Hermes. The
-    space between two is optional: several scripts write none ("停止停止")."""
-    while words:
-        if not words.startswith(phrase):
-            address = next((a for a in _ADDRESS_PREFIXES if words.startswith(a)), "")
-            words = words[len(address):]
-            if not address or not words.startswith(phrase):
-                return False
-        words = words[len(phrase):].removeprefix(" ")
-    return True
+    """True when *words* is *phrase* one or more times, each time optionally addressed to Hermes."""
+    rest: Optional[str] = words
+    while rest:
+        address = next((a for a in _ADDRESS_PREFIXES if rest.startswith(a)), "")
+        bare = _after_phrase(rest, phrase)
+        rest = _after_phrase(rest[len(address):], phrase) if bare is None else bare
+    return rest == ""
 
 
 def is_voice_stop_phrase(transcript: str, stop_phrases: Optional[tuple] = None) -> bool:

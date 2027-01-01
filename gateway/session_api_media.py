@@ -149,7 +149,7 @@ def rehydrate_api_images(content, media):
         if url.startswith(RETAINED):
             try:
                 path = Path(restore_native_media([reference])[0]) if reference else None
-            except AuthorityRefusal:
+            except (AuthorityRefusal, OSError, ValueError):
                 path = None
             if path is None:
                 part = {'type': 'text', 'text': '[Image no longer retained]'}

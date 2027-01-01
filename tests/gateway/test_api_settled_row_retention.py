@@ -135,22 +135,29 @@ def test_rehydrate_retained_images_restores_committed_bytes_and_degrades_on_miss
     assert rehydrate_retained_images(plain) == plain
 
 
-@pytest.mark.parametrize('error', [OSError('document cache unavailable'), ValueError('unusable root')],
-                         ids=['oserror', 'valueerror'])
-def test_rehydrate_retained_images_degrades_when_store_root_fails(monkeypatch, error):
+@pytest.mark.parametrize('error', [OSError, ValueError], ids=['oserror', 'valueerror'])
+@pytest.mark.parametrize('root', ['native_inputs_root', '_media_root'], ids=['history', 'admitted'])
+def test_rehydrate_retained_images_degrades_when_store_root_fails(monkeypatch, tmp_path, error, root):
     import hashlib
     from gateway import session_ingress_media
-    from gateway.session_api_media import rehydrate_retained_images
+    from gateway.session_api_media import rehydrate_api_images, rehydrate_retained_images
     from session_rules.api_payloads import RETAINED
 
     def _unavailable():
-        raise error
+        raise error('unusable root')
 
-    monkeypatch.setattr(session_ingress_media, 'native_inputs_root', _unavailable)
-    digest = hashlib.sha256(b'root unavailable').hexdigest()
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    digest = hashlib.sha256(IMAGE).hexdigest()
+    path = session_ingress_media.native_inputs_store() / digest / ('api_' + digest[:32] + '.png')
+    path.parent.mkdir(parents=True)
+    path.write_bytes(IMAGE)
+    media = [{'sha256': digest, 'path': str(path), 'size': len(IMAGE)}]
+    monkeypatch.setattr(session_ingress_media, root, _unavailable)
     content = [{'type': 'image_url', 'image_url': {'url': RETAINED + digest}},
                {'type': 'text', 'text': 'kept'}]
-    assert rehydrate_retained_images(content) == [
+    restored = (rehydrate_api_images(content, media) if root == '_media_root'
+                else rehydrate_retained_images(content))
+    assert restored == [
         {'type': 'text', 'text': '[Image no longer retained]'},
         {'type': 'text', 'text': 'kept'}]
 

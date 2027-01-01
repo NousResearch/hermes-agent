@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import { type DescriptorHost, detectDeviceFacts, shellPath } from './descriptor'
@@ -26,6 +28,9 @@ function host(overrides: Partial<DescriptorHost>): DescriptorHost {
     ...overrides
   }
 }
+
+// The app joins these paths with this computer's separator, whichever system the host describes.
+const installedDriver = (root: string, version: string) => join(root, `cua-driver-${version}-linux-x64`, 'cua-driver')
 
 describe('detectDeviceFacts', () => {
   it('describes Windows with Git Bash in shell path form', () => {
@@ -78,7 +83,7 @@ describe('detectDeviceFacts', () => {
   it('reads the Linux name from os-release and finds a PM-installed cua-driver', () => {
     const facts = detectDeviceFacts(
       host({
-        exists: file => file === '/bin/bash' || file === '/h/tools/cua-driver-0.52.0-linux-x64/cua-driver',
+        exists: file => file === '/bin/bash' || file === installedDriver('/h/tools', '0.52.0'),
         hermesToolsDirs: ['/h/tools'],
         readText: () => 'NAME="Ubuntu"\nPRETTY_NAME="Ubuntu 26.04 LTS"\n',
         readdir: () => ['cua-driver-0.21.0-linux-x64', 'cua-driver-0.52.0-linux-x64']
@@ -87,11 +92,11 @@ describe('detectDeviceFacts', () => {
     )
 
     expect(facts.descriptor).toMatchObject({ computer_use: true, os_version: 'Ubuntu 26.04 LTS', shell: '/bin/bash' })
-    expect(facts.cuaDriver).toBe('/h/tools/cua-driver-0.52.0-linux-x64/cua-driver')
+    expect(facts.cuaDriver).toBe(installedDriver('/h/tools', '0.52.0'))
   })
 
   it('prefers the pinned PM cua-driver over a stale one on PATH', () => {
-    const pinned = '/h/tools/cua-driver-0.52.0-linux-x64/cua-driver'
+    const pinned = installedDriver('/h/tools', '0.52.0')
     const facts = detectDeviceFacts(
       host({
         exists: file => file === '/bin/bash' || file === pinned,
@@ -106,7 +111,7 @@ describe('detectDeviceFacts', () => {
   })
 
   it('finds the cua-driver bundled with the app when no Hermes tools dir has one', () => {
-    const bundled = '/app/resources/agent-payload/tools/cua-driver-0.52.0-linux-x64/cua-driver'
+    const bundled = installedDriver('/app/resources/agent-payload/tools', '0.52.0')
     const facts = detectDeviceFacts(
       host({
         bundledToolsDir: '/app/resources/agent-payload/tools',
@@ -122,8 +127,8 @@ describe('detectDeviceFacts', () => {
   })
 
   it('prefers the bundled cua-driver over an older PM copy left in a Hermes tools dir', () => {
-    const bundled = '/app/resources/agent-payload/tools/cua-driver-0.52.0-linux-x64/cua-driver'
-    const leftover = '/h/tools/cua-driver-0.21.0-linux-x64/cua-driver'
+    const bundled = installedDriver('/app/resources/agent-payload/tools', '0.52.0')
+    const leftover = installedDriver('/h/tools', '0.21.0')
     const facts = detectDeviceFacts(
       host({
         bundledToolsDir: '/app/resources/agent-payload/tools',
@@ -141,7 +146,7 @@ describe('detectDeviceFacts', () => {
   })
 
   it('falls back to the Hermes tools dir when the bundled payload has no cua-driver', () => {
-    const pinned = '/h/tools/cua-driver-0.52.0-linux-x64/cua-driver'
+    const pinned = installedDriver('/h/tools', '0.52.0')
     const facts = detectDeviceFacts(
       host({
         bundledToolsDir: '/app/resources/agent-payload/tools',

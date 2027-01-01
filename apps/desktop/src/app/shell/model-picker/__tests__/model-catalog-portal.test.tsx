@@ -151,6 +151,25 @@ describe('the portal picker filters the displayed catalog', () => {
     expect(select).not.toHaveBeenCalled()
   })
 
+  it('opens with the sort and the provider filter the user chose last', async () => {
+    renderMenu()
+    await screen.findByText('Gemini 3.1 Pro')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Most recently used' }))
+    fireEvent.click(screen.getByRole('button', { name: 'All providers' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'OpenRouter' }))
+    await waitFor(() => expect(screen.queryByText('Gemini 3.1 Pro')).toBeNull())
+    cleanup()
+
+    renderMenu()
+    await screen.findByRole('menuitem', { name: /Provider filter: OpenRouter/ })
+    expect(screen.queryByText('Gemini 3.1 Pro')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+
+    expect(screen.getByRole('radio', { name: 'Most recently used' }).getAttribute('aria-checked')).toBe('true')
+  })
+
   it('portals the Filter menu and closes only it on Escape, never the parent picker', async () => {
     const { onOpenChange, select } = renderMenu()
 

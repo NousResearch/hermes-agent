@@ -746,11 +746,14 @@ export function useComposerActions({
         }
 
         if (!path) {
-          if (!silent) {
+          // Said after Ctrl+V too: the user did copy something.
+          const pathless = await window.hermesDesktop?.clipboardHoldsPathlessFile?.()
+
+          if (pathless || !silent) {
             notify({
               kind: 'warning',
               title: copy.clipboard,
-              message: copy.noClipboardImage
+              message: pathless ? copy.clipboardFileElsewhere : copy.noClipboardImage
             })
           }
 
@@ -768,7 +771,14 @@ export function useComposerActions({
         return false
       }
     },
-    [attachImagePath, copy.clipboard, copy.clipboardPasteFailed, copy.noClipboardImage, scope]
+    [
+      attachImagePath,
+      copy.clipboard,
+      copy.clipboardFileElsewhere,
+      copy.clipboardPasteFailed,
+      copy.noClipboardImage,
+      scope
+    ]
   )
 
   /**

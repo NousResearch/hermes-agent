@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Callable
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,56 @@ def _claim_notices(home: Path, *, shared: bool = False) -> list[str]:
         except ValueError:  # a line from outside Hermes: skip it only
             continue
     return messages
+
+
+def withdraw_kept_notices(match: Callable[[str], bool], *, home: Path | None = None) -> int:
+    """Drop every notice kept for *home* that *match* selects, returning how many were withdrawn.
+
+    The rewrite happens under the notice lock (the same one appends and claims take), so a claimant
+    never reads a half-written file and an append never lands in a file that is then replaced
+    whole. Only a JSON string *match* selects is withdrawn; another line, or one from outside Hermes
+    (not UTF-8, not JSON, or not a JSON string), stays byte for byte as it was. No notice file is a
+    no-op; the file is removed when nothing is left.
+    """
+    import json
+
+    from utils import atomic_write_bytes
+
+    if home is None:
+        from hermes_constants import get_hermes_home
+        home = Path(get_hermes_home())
+    home = Path(home)
+    if not _notice_file(home).exists():  # the common case: no lock taken
+        return 0
+    try:
+        with _notices_locked(home) as path:
+            # Unselected lines stay byte for byte: a CRLF or a missing final newline is its writer's, not ours.
+            # Bytes end to end: text mode would translate CRLF on Windows, and one foreign line that is not
+            # UTF-8 must not cost every other line its withdrawal.
+            raw_lines = path.read_bytes().splitlines(keepends=True)
+            kept: list[bytes] = []
+            withdrawn = 0
+            for index, raw_line in enumerate(raw_lines):
+                try:
+                    line = raw_line.decode("utf-8-sig" if index == 0 else "utf-8")
+                    message = json.loads(line.strip())
+                except (UnicodeDecodeError, ValueError):  # a line from outside Hermes: keep it untouched
+                    kept.append(raw_line)
+                    continue
+                if not isinstance(message, str) or not match(message):
+                    kept.append(raw_line)
+                    continue
+                withdrawn += 1
+            if not withdrawn:
+                return 0
+            if kept:
+                atomic_write_bytes(path, b"".join(kept))
+            else:
+                path.unlink()
+    except OSError as exc:  # unwritable home or lock timeout: notices stay
+        logger.debug("left-core notices not withdrawn for %s: %s", home, exc)
+        return 0
+    return withdrawn
 
 
 def claim_kept_notices(*, shared: bool = False) -> list[str]:

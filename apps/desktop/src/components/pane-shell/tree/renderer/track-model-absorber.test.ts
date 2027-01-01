@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { allFixedAbsorberIndex } from './track-model'
+import { group, split } from '../model'
+
+import { allFixedAbsorberIndex, fixedTrackSize, type TrackContext } from './track-model'
 
 describe('allFixedAbsorberIndex', () => {
   it('picks the last uncapped track', () => {
@@ -26,5 +28,20 @@ describe('allFixedAbsorberIndex', () => {
     const max = () => '20rem'
 
     expect(allFixedAbsorberIndex(growable, max)).toBe(-1)
+  })
+})
+
+describe('fixedTrackSize', () => {
+  const sizes: Record<string, object> = { workspace: { placement: 'main' }, terminal: { width: '380px' }, files: { width: '380px' } }
+
+  const ctx: TrackContext = {
+    overrides: {},
+    paneFor: id => ({ area: 'panes', data: sizes[id], id, render: () => null }),
+    paneGone: () => false
+  }
+
+  it('leaves the chat column flexible with a tool docked under the chat', () => {
+    expect(fixedTrackSize(split('column', [group(['workspace']), group(['terminal'])]), 'row', ctx)).toBeNull()
+    expect(fixedTrackSize(split('column', [group(['files']), group(['terminal'])]), 'row', ctx)).toBe('380px')
   })
 })

@@ -558,7 +558,8 @@ export function useModelControls({
   // confirmation (warning with Confirm action already shown, pill rolled back)
   // or a real failure (error toast). Callers must NOT treat `false` as a
   // generic failure: for `pending` the gateway intentionally returned
-  // `confirm_required` and no error should be surfaced.
+  // `confirm_required` and no error should be surfaced. With
+  // `selection.awaitOutcome` the answer waits for that dialog instead.
   // The composer model is plain UI state: with no live session it's just
   // stored (and shipped on the next session.create); with one it's scoped to
   // that session via config.set. It NEVER writes the profile default — that
@@ -693,7 +694,11 @@ export function useModelControls({
       const pickToken = beginModelPick(pickKey, before, readSnapshot(), baseRevision)
       pending(true)
 
+      let superseded = false
+
       const handleApplied = (token: number, result?: ModelSwitchResponse) => {
+        // Read before settling: the ledger forgets a session's picks with its last pending one.
+        superseded = isPickSuperseded(pickKey, token)
         const receipt = receiptFromSwitchResult(selection, result)
 
         const settlement = settleModelPick(pickKey, token, true, {
@@ -883,12 +888,13 @@ export function useModelControls({
           }
 
           let retryToken: null | number = null
+          let confirmedByEvent = false
           // ONE shared applier for guarded switches (#95293): the same
           // confirm flow the Bots editor routes through — never fork this
           // logic per surface.
-          // Not awaited: `selectModel` answers "was the switch applied NOW",
-          // and that answer only exists once the user answers the dialog.
-          void surfaceModelSwitchConfirm({
+          // Only awaited on request: `selectModel` answers "was the switch applied
+          // NOW", and that answer only exists once the user answers the dialog.
+          const answered = surfaceModelSwitchConfirm({
             confirmMessage: result.confirm_message,
             owner,
             failureMessage: copy.modelSwitchFailed,
@@ -942,18 +948,22 @@ export function useModelControls({
               }
 
               if (isConfirmedRouteTimeout(confirmedSameRoute, err)) {
+                confirmedByEvent = true
+
                 return 'confirmed'
               }
             }
           })
 
-          return false
+          return selection.awaitOutcome
+            ? answered.then(applied => (applied || confirmedByEvent) && !superseded)
+            : false
         }
 
         handleApplied(pickToken, result)
         finishSwitch(result, pickToken)
 
-        return true
+        return !(selection.awaitOutcome && superseded)
       } catch (err) {
         // An OLDER gateway refuses a mid-turn switch outright (4009) instead of
         // deferring it. Don't punish the user for a backend they haven't
@@ -981,7 +991,7 @@ export function useModelControls({
           notifyModelSwitchError(err, copy.modelSwitchFailed, owner)
         }
 
-        return false
+        return Boolean(selection.awaitOutcome) && isConfirmedRouteTimeout(confirmedSameRoute, err)
       }
     },
     [

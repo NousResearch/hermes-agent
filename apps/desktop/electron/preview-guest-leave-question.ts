@@ -23,7 +23,8 @@ const LINK_MS = 5_000
 export const LEAVE_MS = 2_000
 
 export type GuestCommand = 'back' | 'forward' | 'reload'
-export type LeaveKind = 'close' | 'open' | GuestCommand
+/** `move`: into or out of a window of its own, where the page loads anew. */
+export type LeaveKind = 'close' | 'move' | 'open' | GuestCommand
 
 export interface PreviewLeaveEvent {
   /** What was announced: by the window, or by a gesture main ran in the page itself. */
@@ -36,7 +37,7 @@ export interface PreviewLeaveEvent {
 }
 
 export interface PreviewNavigationNotice {
-  /** Nothing starts: it only ends a Leave that is still open. */
+  /** Nothing starts: it only ends a Leave that is still open. With a `question`: that one went away unanswered or with Stay. */
   kind: 'none' | LeaveKind
   /** The question the user answered with Leave. */
   question?: number
@@ -67,6 +68,8 @@ interface Leaving {
 }
 
 const leavingByGuest = new WeakMap<WebContents, Leaving>()
+/** Closes on hold, by question. */
+const moves = new Map<number, (leaves: boolean) => void>()
 let nextQuestion = 0
 
 export function watchPreviewGuestLeave(guest: WebContents): void {
@@ -175,12 +178,14 @@ const isSameEntry = (a: NavigationEntry, b: NavigationEntry) => a.url === b.url 
 function announce(guest: WebContents, leaving: Leaving, { kind, question, url }: PreviewNavigationNotice): void {
   const isAnswer = question !== undefined && question >= leaving.oldest
   leaving.allowedUntil = 0
-  // Something newer is done with the page: no earlier question may send it away any more.
-  leaving.oldest = nextQuestion + 1
 
+  // The agent did something in the page: the user can still answer the question that is on screen.
   if (kind === 'none') {
     return
   }
+
+  // The page is sent somewhere else: no earlier question may send it away any more.
+  leaving.oldest = nextQuestion + 1
 
   const history = guest.navigationHistory
   const isStep = kind === 'back' || kind === 'forward'
@@ -212,9 +217,24 @@ export function announcePreviewNavigation(
 ): void {
   const leaving = leavingFor(sender, guest)
 
-  if (guest && leaving) {
+  const settle = leaving && moves.get(notice.question ?? 0)
+
+  if (settle) {
+    moves.delete(notice.question ?? 0)
+    settle(notice.kind === 'move')
+  } else if (guest && leaving) {
     announce(guest, leaving, notice)
   }
+}
+
+/** Asks in `guest`'s own window whether it may close. */
+export function askToMove({ hostWebContents: owner, id: webContentsId }: WebContents): Promise<boolean> {
+  const question = ++nextQuestion
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  moves.set(question, resolve)
+  owner?.send(PREVIEW_LEAVE_CHANNEL, { command: 'move', question, webContentsId } satisfies PreviewLeaveEvent)
+
+  return promise
 }
 
 /** Leave, on a Back or Forward: to the entry it was for, wherever the page has moved since. False when

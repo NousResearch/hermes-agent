@@ -134,6 +134,7 @@ export function toolLabels(args: ToolCallMessagePart['result']): ToolLabel[] {
     const app = connectorText(row.app)
     const text = connectorText(row.text)
     const kind = connectorText(row.kind)
+    const preview = connectorText(row.preview)
 
     return app !== undefined && text !== undefined
       ? [
@@ -143,7 +144,7 @@ export function toolLabels(args: ToolCallMessagePart['result']): ToolLabel[] {
             emoji: connectorText(row.emoji) ?? '',
             kind: TOOL_LABEL_KINDS.find(known => known === kind) ?? 'tool',
             name: connectorText(row.name) ?? '',
-            preview: connectorText(row.preview) ?? '',
+            ...(preview !== undefined && { preview }),
             text
           }
         ]

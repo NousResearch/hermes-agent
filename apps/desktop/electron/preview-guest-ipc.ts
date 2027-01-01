@@ -26,6 +26,7 @@ import {
   executePreviewGuestScript,
   isPreviewGuestSession
 } from './preview-guest-throttle'
+import { allPreviewGuests, unsavedAmong } from './preview-guest-unsaved'
 import { watchPreviewPageIcon } from './preview-page-icon'
 
 /** Windows never asks: it has one switch for all desktop apps, and a page would fail without a word. */
@@ -117,6 +118,17 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
   ipcMain.handle('hermes:preview-leave:step', (event, webContentsId: unknown, question: unknown) =>
     repeatPreviewStep(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, Number(question))
   )
+
+  // By id for the pages of the asking window, by tab for those in a window of their own (`?tab=`).
+  ipcMain.handle('hermes:preview-leave:unsaved', async (event, webContentsIds: unknown, poppedTabIds: unknown) => {
+    const isAsked = ({ hostWebContents: owner, id }: Electron.WebContents) =>
+      owner === event.sender
+        ? Array.isArray(webContentsIds) && webContentsIds.includes(id)
+        : Array.isArray(poppedTabIds) &&
+          poppedTabIds.includes(URL.parse(owner?.getURL() ?? '')?.searchParams.get('tab') ?? '')
+
+    return (await unsavedAmong(allPreviewGuests().filter(isAsked))).length > 0
+  })
 
   ipcMain.on('hermes:preview-guest-machine', (event, webContentsId: unknown, machine: unknown, tabId: unknown) =>
     notePreviewGuestMachine(

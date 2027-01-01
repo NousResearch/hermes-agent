@@ -15,10 +15,14 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInSubmit: 'サインイン',
   siteSignInPopup: 'このページが開いたウィンドウからの要求です。',
   leaveTitle: 'このページを離れますか？',
+  commentsAdded: (count, chat) =>
+    `コメント ${count} 件を「${chat}」に追加しました`,
   leaveAsk: {
     back: '戻ると、このページに入力した内容が失われる可能性があります。',
+    chat: 'このチャットを削除するとページが閉じ、入力した内容が失われる可能性があります。',
     close: 'このタブを閉じると、このページに入力した内容が失われる可能性があります。',
     forward: '進むと、このページに入力した内容が失われる可能性があります。',
+    move: 'ページは別のウィンドウで再読み込みされるため、入力した内容が失われる可能性があります。',
     open: address => `${address} を開くと、このページに入力した内容が失われる可能性があります。`,
     reload: '再読み込みすると、このページに入力した内容が失われる可能性があります。'
   },

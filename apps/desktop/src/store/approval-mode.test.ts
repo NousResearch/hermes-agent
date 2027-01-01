@@ -128,6 +128,41 @@ describe('agent-scoped approval mode cache', () => {
     expect(approvalModeForOwner(on('default'))).toBe('smart')
   })
 
+  it.each(['read', 'write'] as const)(
+    'rolls back a failed write when the refresh also fails (%s fails first)',
+    async first => {
+      const owner = on('work')
+      reconcileApprovalModeForOwner(owner, 'manual')
+      const read = deferred()
+      const write = deferred()
+      const saving = setApprovalModeForOwner(() => write.promise, owner, 'smart')
+      const refreshing = syncApprovalModeForOwner(() => read.promise, owner)
+      expect(approvalModeForOwner(owner)).toBe('smart')
+
+      const failures = Promise.all([
+        expect(saving).rejects.toThrow('offline'),
+        expect(refreshing).rejects.toThrow('offline')
+      ])
+      for (const request of first === 'read' ? [read, write] : [write, read]) {
+        request.reject(new Error('offline'))
+      }
+      await failures
+      expect(approvalModeForOwner(owner)).toBe('manual')
+    }
+  )
+
+  it('keeps a successful refresh when the earlier write subsequently fails', async () => {
+    const owner = on('work')
+    reconcileApprovalModeForOwner(owner, 'manual')
+    const write = deferred()
+    const saving = setApprovalModeForOwner(() => write.promise, owner, 'smart')
+    await syncApprovalModeForOwner(async () => ({ value: 'off' }), owner)
+
+    write.reject(new Error('offline'))
+    await expect(saving).rejects.toThrow('offline')
+    expect(approvalModeForOwner(owner)).toBe('off')
+  })
+
   it('lets a backend event supersede an optimistic write and its later failure', async () => {
     const write = deferred<{ value: string }>()
 

@@ -161,7 +161,7 @@ export async function syncApprovalModeForOwner(
   owner: ApprovalOwner
 ): Promise<ApprovalMode> {
   const key = approvalModeKey(owner)
-  const revision = nextRevision(key)
+  const revision = revisions.get(key)
   const managedRevision = nextManagedRevision(key)
 
   const result = (await requestGateway(
@@ -174,13 +174,13 @@ export async function syncApprovalModeForOwner(
 
   const mode = normalizeApprovalMode(result?.value)
 
-  if (revisions.get(key) === revision) {
-    confirmedModes.set(key, mode)
-    cacheApprovalMode(key, mode)
-  }
-
-  // `session.info` updates mode without carrying `managed`, so keep its revision separate.
   if (managedRevisions.get(key) === managedRevision) {
+    // Only a successful refresh supersedes a pending write and its rollback.
+    if (revisions.get(key) === revision) {
+      reconcileApprovalModeForOwner(owner, mode)
+    }
+
+    // A newer session.info may supply the mode without carrying managed.
     setApprovalModeManaged(key, result?.managed === true)
   }
 

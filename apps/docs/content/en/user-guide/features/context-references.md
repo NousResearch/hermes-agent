@@ -93,7 +93,7 @@ All paths are resolved relative to the working directory. References that resolv
 
 ### Binary File Detection
 
-Binary files are detected via MIME type and null-byte scanning. Known text extensions (`.py`, `.md`, `.json`, `.yaml`, `.toml`, `.js`, `.ts`, etc.) bypass MIME-based detection. Binary files are rejected with a warning.
+Binary files are detected by known binary and document extensions and by their contents. A text file is attached as text even when its MIME type is not `text/*` (`.sh`, `.tex`, `.php`, or `.csv` on Windows with Office installed). A binary file is not inlined: the agent gets its path on disk and opens it with its tools.
 
 ## Platform Availability
 
@@ -134,7 +134,7 @@ Invalid references produce inline warnings rather than failures:
 | Condition | Behavior |
 |-----------|----------|
 | File not found | Warning: "file not found" |
-| Binary file | Warning: "binary files are not supported" |
+| Binary or non-UTF-8 file | Not inlined; the agent gets the file's type, size and path on disk |
 | Folder not found | Warning: "folder not found" |
 | Git command fails | Warning with git stderr |
 | URL returns no content | Warning: "no content extracted" |

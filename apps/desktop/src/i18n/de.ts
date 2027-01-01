@@ -543,6 +543,7 @@ export const deOverrides = {
       microphoneNeedsHttps:
         'Das Mikrofon braucht eine sichere Verbindung. Öffne die Webapp über HTTPS oder über einen SSH-Tunnel zu 127.0.0.1, um es zu nutzen.',
       microphonePermissionDenied: 'Die Mikrofonberechtigung wurde verweigert.',
+      microphoneBlockedByWindows: 'Windows blockiert das Mikrofon. Schalte Hermes Agent (oder Desktop-Apps) in den Windows-Einstellungen unter Datenschutz und Sicherheit > Mikrofon ein.',
       microphoneStartFailed: 'Mikrofonaufnahme konnte nicht gestartet werden.',
       microphoneUnsupported: 'Diese Laufzeitumgebung unterstützt keine Mikrofonaufnahme.',
       noMicrophone: 'Es wurde kein Mikrofon gefunden.',
@@ -3839,6 +3840,7 @@ export const deOverrides = {
     runAgain: 'Erneut ausführen',
     deliveryLabels: {
       local: 'Dieser Desktop',
+      inbox: 'Posteingang',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -4941,6 +4943,7 @@ export const deOverrides = {
   },
   onboarding: deOnboarding,
   pageDescriptions: {
+    inbox: 'Ergebnisse, die deine Agenten dir geschickt haben, neueste zuerst.',
     library: 'Bilder, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
     agent: 'Was dieser Agent kann, was er weiß und wann er selbstständig arbeitet.',
     providers:

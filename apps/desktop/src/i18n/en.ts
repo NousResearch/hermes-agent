@@ -501,6 +501,7 @@ export const en: Translations = {
       microphoneNeedsHttps:
         'The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.',
       microphonePermissionDenied: 'Microphone permission was denied.',
+      microphoneBlockedByWindows: 'Windows is blocking the microphone. Turn on Hermes Agent (or desktop apps) in Windows Settings > Privacy & security > Microphone, then try again.',
       microphoneStartFailed: 'Could not start microphone recording.',
       microphoneUnsupported: 'This runtime does not support microphone recording.',
       noMicrophone: 'No microphone was found.',
@@ -3291,6 +3292,7 @@ export const en: Translations = {
     runAgain: 'Run again',
     deliveryLabels: {
       local: 'This desktop',
+      inbox: 'Inbox',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -5619,6 +5621,7 @@ export const en: Translations = {
   },
 
   pageDescriptions: {
+    inbox: 'Results your agents sent you, newest first.',
     library: 'Images, files and links your agents made or saved, all in one place.',
     agent: 'What this agent can do, what it knows, and when it works on its own.',
     providers: 'The AI services this agent runs on. Sign in with an account or add a key.',

@@ -334,6 +334,8 @@
     --z-onboarding-popover: 1310;
     --z-setup: 1400;
     --z-crash: 1500;
+    /* Whether to quit: an answer hidden by any surface above would leave the app impossible to quit. */
+    --z-app-question: 1550;
     --ui-bg-chrome: color-mix(
       in srgb,
       var(--theme-background-seed) var(--theme-mix-chrome),

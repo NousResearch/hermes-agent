@@ -26,11 +26,12 @@ import {
 } from '@/store/prompts'
 import { clearReplyTarget, setReplyTarget } from '@/store/reply-target'
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
-import { $connection } from '@/store/session'
+import { $connection, setSessions } from '@/store/session'
 import { $setupBeatRequests, parkSetupBeat } from '@/store/setup-beat'
 import { $shellChoice } from '@/store/shell-variant'
+import type { SessionInfo } from '@/types/hermes'
 
-import { type ComposerTarget, requestComposerSubmit } from '../focus'
+import { composerSubmitOutcome, type ComposerTarget, requestComposerSubmit } from '../focus'
 import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
 import type { returnSlashFiles } from './return-slash-files'
@@ -315,6 +316,46 @@ describe('useComposerSubmit external request routing', () => {
     }
   )
 
+  // A preview form shows "Sent" from this answer (#163477).
+  it.each([true, false])('answers an idle hidden request with whether the chat accepted it (%s)', async accepted => {
+    renderSubmitHook().onSubmit.mockResolvedValue(accepted)
+
+    await act(async () => {
+      requestComposerSubmit('Plan B', { target: 'main', displayKind: 'hidden' })
+      expect(await composerSubmitOutcome()).toBe(accepted)
+    })
+  })
+
+  it('refuses a hidden request a running scheduled job will not take, instead of queueing it', async () => {
+    setSessions([{ id: 'stored-session', source: 'cron' } as SessionInfo])
+    renderSubmitHook({ busy: true }).onSteerHidden.mockResolvedValue(false)
+
+    await act(async () => {
+      requestComposerSubmit('Plan B', { target: 'main', displayKind: 'hidden' })
+      expect(await composerSubmitOutcome()).toBe(false)
+    })
+
+    expect(getQueuedPrompts('stored-session')).toEqual([])
+    setSessions([])
+  })
+
+  it.each([
+    ['has finished', { source: 'cron', ended_at: 1_800_000_000 }],
+    ['was continued as a chat', { source: 'local', ended_at: null }]
+  ])('queues a hidden request a scheduled run refuses to steer once it %s', async (_case, row) => {
+    setSessions([{ id: 'stored-session', ...row } as SessionInfo])
+    renderSubmitHook({ busy: true }).onSteerHidden.mockResolvedValue(false)
+
+    await act(async () => {
+      requestComposerSubmit('Plan B', { target: 'main', displayKind: 'hidden' })
+      expect(await composerSubmitOutcome()).toBe(true)
+    })
+
+    expect(getQueuedPrompts('stored-session').map(entry => entry.text)).toEqual(['Plan B'])
+    clearQueuedPrompts('stored-session')
+    setSessions([])
+  })
+
   it('drops an idle hidden request the gateway rejects instead of restoring it into the draft', async () => {
     const { onSteer, onSubmit, loadIntoComposer, stashAt } = renderSubmitHook({ busy: false })
     onSubmit.mockResolvedValue(false)
@@ -536,6 +577,7 @@ describe('useComposerSubmit external request routing', () => {
     requestComposerSubmit('do not send this', { target: 'main' })
 
     expect(disabled.onSubmit).not.toHaveBeenCalled()
+    expect(composerSubmitOutcome()).toBe(false)
   })
 })
 

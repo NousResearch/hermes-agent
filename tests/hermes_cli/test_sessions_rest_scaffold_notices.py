@@ -272,3 +272,21 @@ def test_rest_projection_shows_an_image_turn_without_its_injected_context(row, i
     assert "PLUGIN-CTX" not in str(shown) and "memory-context" not in str(shown)
     if inline_images:
         assert projected["content"] == row["content"]  # export and inspection keep the stored row
+
+
+@pytest.mark.parametrize("metadata", [
+    {"job_prompt": "run the report", "typed_ask": "scheduler instructions"},
+    '{"job_prompt": "run the report", "typed_ask": "scheduler instructions"}',
+])
+def test_rest_projection_preserves_scheduled_job_prompt_over_typed_ask(metadata):
+    row = {
+        "role": "user",
+        "id": 43,
+        "content": "scheduler instructions\nrun the report\ninternal context",
+        "display_metadata": metadata,
+    }
+    [projected] = _project_for_display([row])
+    assert projected["display_content"] == "run the report"
+    assert projected["content"] == row["content"]
+    assert row["display_metadata"] == metadata
+    assert "display_content" not in row

@@ -839,10 +839,12 @@ class CLITuiMixin:
         with self._voice_lock:
             self._voice_continuous = True
 
+        call = self._voice_call()  # ty: ignore[missing-attribute]
+
         # play_beep(sd.wait), AudioRecorder.start(lock) and config I/O must never block the loop.
         def _start_recording():
             try:
-                self._voice_start_recording()
+                self._voice_start_recording(call)
                 if hasattr(self, '_app') and self._app:
                     self._app.invalidate()
             except Exception as e:

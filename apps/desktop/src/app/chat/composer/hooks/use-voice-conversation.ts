@@ -37,6 +37,7 @@ import { type AskedCard, askedPrompt, cardToRead, hearsItself, readCard, stopsCh
 import { capturedWords, type HearsItself, isDoubtAnswered, takenWords } from './voice-conversation-heard'
 import { firstAcks, useConversationLanguage } from './voice-conversation-language'
 import {
+  armVoiceTurnCap,
   type ConversationListener,
   createConversationListener,
   type ListenTake,
@@ -881,12 +882,12 @@ export function useVoiceConversation({
       // transcription paths await before submitting audio.
       conversation.warmup = syncSttLease(VOICE_INPUT_LEASE, true, conversation.owner)
       // Clear any prior turn-timeout before arming a fresh one. Each listen
-      // cycle reassigns turnTimeoutRef; without clearing first, a stale 60s
+      // cycle reassigns turnTimeoutRef; without clearing first, a stale turn
       // timer from an earlier cycle survives and later fires handleTurn() in
       // the middle of a new listen, cutting it short (or, after enough idle
       // re-listens, wedging the loop into a state it doesn't re-arm from).
       clearTurnTimeout()
-      turnTimeoutRef.current = window.setTimeout(() => void handleTurn(), 60_000)
+      turnTimeoutRef.current = armVoiceTurnCap(conversation.owner, () => void handleTurn())
     } catch (error) {
       if (takeRef.current === take) {
         take?.cancel()

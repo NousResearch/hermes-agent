@@ -338,6 +338,7 @@ export const zhOverrides = {
       microphoneInUse: '麦克风正被其他应用占用。',
       microphoneNeedsHttps: '麦克风需要安全连接。请通过 HTTPS 或到 127.0.0.1 的 SSH 隧道打开 Webapp 后使用。',
       microphonePermissionDenied: '麦克风权限被拒绝。',
+      microphoneBlockedByWindows: 'Windows 正在阻止使用麦克风。请在 Windows 设置 > 隐私和安全性 > 麦克风中开启 Hermes Agent（或桌面应用），然后重试。',
       microphoneStartFailed: '无法开始麦克风录音。',
       microphoneUnsupported: '当前运行环境不支持麦克风录音。',
       noMicrophone: '未找到麦克风。',
@@ -3300,6 +3301,7 @@ export const zhOverrides = {
     },
     deliveryLabels: {
       local: '此桌面',
+      inbox: '收件箱',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -4367,6 +4369,7 @@ export const zhOverrides = {
   onboarding: zhOnboarding,
 
   pageDescriptions: {
+    inbox: '你的智能体发来的结果，最新的在最前面。',
     library: '你的智能体生成或保存的图片、文件和链接，都集中在这里。',
     agent: '这个智能体可以做什么、知道什么，以及何时自主工作。',
     providers: '此智能体所依赖的 AI 服务。使用账号登录或添加密钥。',

@@ -543,6 +543,7 @@ export const frOverrides = {
       microphoneNeedsHttps:
         "Le micro nécessite une connexion sécurisée. Ouvrez la Webapp en HTTPS, ou via un tunnel SSH vers 127.0.0.1, pour l'utiliser.",
       microphonePermissionDenied: "L'autorisation du microphone a été refusée.",
+      microphoneBlockedByWindows: 'Windows bloque le microphone. Activez Hermes Agent (ou les applications de bureau) dans Paramètres > Confidentialité et sécurité > Microphone.',
       microphoneStartFailed: "Impossible de démarrer l'enregistrement du microphone.",
       microphoneUnsupported: "Ce runtime ne prend pas en charge l'enregistrement micro.",
       noMicrophone: "Aucun microphone n'a été trouvé.",
@@ -3843,6 +3844,7 @@ export const frOverrides = {
     runAgain: 'Relancer',
     deliveryLabels: {
       local: 'Ce bureau',
+      inbox: 'Boîte de réception',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
@@ -4948,6 +4950,7 @@ export const frOverrides = {
   },
   onboarding: frOnboarding,
   pageDescriptions: {
+    inbox: 'Les résultats envoyés par vos agents, les plus récents en premier.',
     library: 'Images, fichiers et liens que vos agents ont créés ou enregistrés, réunis au même endroit.',
     agent: 'Ce que cet agent sait faire, ce qu’il connaît et quand il travaille seul.',
     providers:

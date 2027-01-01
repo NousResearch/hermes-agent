@@ -15,7 +15,16 @@ import { $botMeta, $lastRoster, botRosterKey } from './data'
 import { groupWithoutId, localGroupName, namedInJob, type OldCopy, placeGroupChat, retiredGroupKeys, sharedGroupName } from './group-chat-identity'
 import { durableGroupChatRoom } from './group-chat-record'
 import type { GatewayHosting } from './group-chat-scope'
-import { gatewayHosting, isForeignMirroredRoom, ownsMembership, roomHostedOn, stampMemberHosts } from './group-chat-scope'
+import {
+  gatewayHosting,
+  isForeignMirroredRoom,
+  memberProvenAt,
+  ownProof,
+  ownsMembership,
+  roomHostedOn,
+  servedAgents,
+  stampMemberHosts
+} from './group-chat-scope'
 import type { GroupEngine } from './group-engine'
 import { gatewayGroupEngine, gatewayGroupIdentityConflicts, stickyGroupEngine } from './group-engine'
 import { groupMemberReferencesConnection, markOrphanedGroupMemberDescriptor } from './hygiene'
@@ -402,6 +411,8 @@ export function groupChatSyncSnapshot(
               installId: String(member.installId).slice(0, 128)
             }
           : {}),
+        // Also when it equals the name: a copy without it is an older one (`ownProof`).
+        ...(member?.targetProfile ? { targetProfile: String(member.targetProfile).slice(0, 128) } : {}),
         ...(member?.connectionLabel
           ? {
               connectionLabel: String(member.connectionLabel).slice(0, 128)
@@ -573,9 +584,9 @@ export function mergeGroupChatSyncSnapshots(
     // Either writer's head trim is a lower bound on what the union still lacks.
     const omitted = Math.max(Number(remoteRoom?.omitted || 0), Number(localRoom?.omitted || 0))
 
-    const localRevision = changed.has(key)
-      ? Math.max(0, Number(writeRevision || 0))
-      : Math.max(0, Number(localRoom?.revision || 0))
+    // A changed room withheld from this gateway leaves its copy there as it is. Each gateway counts its own
+    // writes, so one that is behind must not give an edit a lower number than it has here (`groupChatEdited`).
+    const localRevision = Math.max(0, Number(localRoom?.revision || 0), localRoom && changed.has(key) ? writeRevision : 0)
 
     const entries = new Map<string, GroupMessage>()
 
@@ -815,6 +826,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
     )
 
     const seatedHere = groupChatSeatedHere(existing.members)
+    const before = new Map(members)
 
     for (const entry of projected.log) {
       const entryKey = groupChatSyncEntryKey(entry)
@@ -844,6 +856,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
         // included) keeps its trust; any other descriptor is another
         // Desktop's and is marked so (group-chat-scope.ts).
         members.set(groupChatSyncMemberKey(member), {
+          ...ownProof(before.get(groupChatSyncMemberKey(member)), member),
           ...member,
           remoteSource: true,
           ...mirroredMark(seatedHere, member)
@@ -930,9 +943,7 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
       // legitimate higher-revision recreation to protect.
       delete rooms[targetName]
     } else if (!preserved(key.slice(5))) {
-      const deletedRevision = Math.max(0, Number(deletedAt || 0))
-
-      if (deletedRevision >= Number(rooms[targetName]?.syncRevision || 0)) {
+      if (deletedAt >= Number(rooms[targetName]?.syncRevision || 0)) {
         delete rooms[targetName]
       }
     }
@@ -1060,10 +1071,10 @@ function scopeGroupChatSnapshot(snapshot: GroupChatSyncSnapshot | null, hosting:
   return Object.keys(rooms).length < Object.keys(norm.rooms).length ? { ...norm, rooms } : snapshot
 }
 
-/** This Desktop's rooms that belong on `hosting`, as its mirror carries them. */
+/** This Desktop's rooms with a member that is certain to be on `hosting`, as its mirror carries them. */
 function groupChatRoomsFor(hosting: GatewayHosting) {
   return Object.fromEntries(Object.entries($groupChats.get())
-    .filter(([, room]) => roomHostedOn(room, hosting))
+    .filter(([, room]) => (room.members || []).some(member => memberProvenAt(member, { ...hosting, agents: servedAgents($lastRoster.get().find(bot => !bot.ghost && botRosterKey(bot) === botRosterKey(member))) }, room)))
     .map(([name, room]) => [name, stampMemberHosts(room, hosting)]))
 }
 
@@ -1092,20 +1103,15 @@ async function groupChatRemoteSnapshot(job: Pick<GroupChatSyncJob, 'connectionId
   }
 }
 
-/** Pull the shared room projection into this Desktop before it publishes any
- *  local state. This is the receive half of the client-only sync contract. */
-export async function pullGroupChatServerState(connectionId: string = groupChatSyncConnectionId()) {
-  const { snapshot: remote, readStarted } = await groupChatRemoteSnapshot({
-    connectionId
-  })
-
-  if (!remote) {
+/** Take over what a gateway's mirror holds. */
+async function readBackGroupChats(connectionId: string, { readStarted, snapshot }: Awaited<ReturnType<typeof groupChatRemoteSnapshot>>) {
+  if (!snapshot) {
     return false
   }
 
   const pending = groupChatSyncPendingByConnection.get(String(connectionId || ''))
 
-  const merged = mergeRemoteGroupChatSnapshotIntoRooms(remote, $groupChats.get(), {
+  const merged = mergeRemoteGroupChatSnapshotIntoRooms(snapshot, $groupChats.get(), {
     preserveRooms: pending?.changedRooms || [],
     deletedRooms: pending?.deletedRooms || [],
     tombstones: groupChatTombstones,
@@ -1116,6 +1122,12 @@ export async function pullGroupChatServerState(connectionId: string = groupChatS
   await persistGroupChatRooms(merged)
 
   return true
+}
+
+/** Pull the shared room projection into this Desktop before it publishes any
+ *  local state. This is the receive half of the client-only sync contract. */
+export async function pullGroupChatServerState(connectionId: string = groupChatSyncConnectionId()) {
+  return readBackGroupChats(connectionId, await groupChatRemoteSnapshot({ connectionId }))
 }
 
 /** Drop rooms this Desktop only ever received from a gateway mirror and
@@ -1278,20 +1290,7 @@ async function flushGroupChatServerSync(connectionId?: string) {
       !(job.deletedRooms || []).length &&
       groupChatSyncPayloadEqual(snapshot, remoteState.raw)
     ) {
-      if (remoteState.snapshot) {
-        const pending = groupChatSyncPendingByConnection.get(id)
-
-        const mergedRooms = mergeRemoteGroupChatSnapshotIntoRooms(remoteState.snapshot, $groupChats.get(), {
-          preserveRooms: pending?.changedRooms || [],
-          deletedRooms: pending?.deletedRooms || [],
-          tombstones: groupChatTombstones,
-          readStarted: remoteState.readStarted
-        })
-
-        $groupChats.set(mergedRooms)
-        await persistGroupChatRooms(mergedRooms)
-      }
-
+      await readBackGroupChats(id, remoteState)
       groupChatSyncRetryCounts.delete(id)
 
       return
@@ -1335,20 +1334,7 @@ async function flushGroupChatServerSync(connectionId?: string) {
       throw new Error('Group chat ui_meta revision missing after read-back')
     }
 
-    if (confirmedState.snapshot) {
-      const pending = groupChatSyncPendingByConnection.get(id)
-
-      const mergedRooms = mergeRemoteGroupChatSnapshotIntoRooms(confirmedState.snapshot, $groupChats.get(), {
-        preserveRooms: pending?.changedRooms || [],
-        deletedRooms: pending?.deletedRooms || [],
-        tombstones: groupChatTombstones,
-        readStarted: confirmedState.readStarted
-      })
-
-      $groupChats.set(mergedRooms)
-      await persistGroupChatRooms(mergedRooms)
-    }
-
+    await readBackGroupChats(id, confirmedState)
     groupChatSyncRetryCounts.delete(id)
   } catch {
     if (!groupChatSyncDisposed) {
@@ -1700,6 +1686,10 @@ interface UpdateGroupChatOptions {
   sync?: boolean
 }
 
+/** Number of an edit of the name, members or settings: above every copy this Desktop has read, so a copy that
+ *  no edit reaches any more (its machine is not certain) never undoes it. */
+export const groupChatEdited = (room: GroupChat) => Math.max(0, Number(room.syncRevision || 0)) + 1
+
 /** Mutate one group's room state through the atom + persist the durable part. */
 export function updateGroupChat(
   group: string,
@@ -1769,6 +1759,7 @@ export function setGroupChatHoldDetection(group: string, enabled: boolean) {
   return updateGroupChat(group, (room: GroupChatRoom) => ({
     ...room,
     holdDetection: enabled,
+    syncRevision: groupChatEdited(room),
     ...(enabled ? {} : { holds: {} })
   }))
 }
@@ -1776,11 +1767,7 @@ export function setGroupChatHoldDetection(group: string, enabled: boolean) {
 /** Set or clear a group chat's room picture (small data URL, normalized by
  *  the same pipeline as bot avatars). Persists with the room record. */
 export function setGroupChatImage(group: string, image: null | string | undefined) {
-  updateGroupChat(group, (room: GroupChatRoom) => {
-    room.image = image || null
-
-    return room
-  })
+  updateGroupChat(group, (room: GroupChatRoom) => ({ ...room, image: image || null, syncRevision: groupChatEdited(room) }))
 }
 
 function groupChatEntryId(): string {

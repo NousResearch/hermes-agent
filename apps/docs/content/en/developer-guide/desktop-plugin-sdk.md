@@ -1375,9 +1375,10 @@ persists (typed `hidden`) so resume and the session DB keep the full record.
 Prompts are trimmed, capped at 500 chars (`window.hermes.maxLength`), and
 throttled to one per second per frame. Nothing is truncated or dropped
 silently: `send()` returns a Promise that resolves `{ ok: true }` once the
-prompt reaches the chat's composer, or `{ ok: false, error }` where `error` is
+chat has taken the prompt, or `{ ok: false, error }` where `error` is
 `too_long` (with `maxLength`), `throttled` (with `retryAfterMs`), `invalid`,
-`no_user_activity`, or `undelivered` (no visible composer took it). Check it
+`no_user_activity`, or `undelivered` (the chat did not take it: it is still loading, read-only, or a
+scheduled job that is still running). Check it
 before showing a widget as saved. A prompt is taken only within a few seconds
 of a click or key press by the person using the app, and resolves
 `no_user_activity` otherwise. Send from the handler of the click itself: a

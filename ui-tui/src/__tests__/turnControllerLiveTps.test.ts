@@ -39,9 +39,10 @@ describe('turnController live delta-rate sampling', () => {
 
     feedReasoning(40, 50)
 
-    // 40 deltas over 1.95 s elapsed (first delta at 50 ms, last at 2000 ms)
-    // -> 40 / 1.95 = 20.5 d/s.
-    expect(getUiState().liveTps).toBe(20.5)
+    // The first rate waits a full second from the first delta (50 ms); the last
+    // emit is at 1050 ms: 21 deltas over 1 s elapsed -> 21 d/s (2000 ms is still
+    // under the 1 s throttle).
+    expect(getUiState().liveTps).toBe(21)
   })
 
   it('keeps sampling reasoning deltas while display.show_reasoning is off', () => {
@@ -50,14 +51,14 @@ describe('turnController live delta-rate sampling', () => {
 
     feedReasoning(40, 50)
 
-    expect(getUiState().liveTps).toBe(20.5)
+    expect(getUiState().liveTps).toBe(21)
   })
 
   it('drops back to the server average when the stream goes quiet', () => {
     turnController.startMessage()
-    feedReasoning(20, 50)
-    // 20 deltas over 0.95 s elapsed -> 20 / 0.95 = 21.1 d/s.
-    expect(getUiState().liveTps).toBe(21.1)
+    feedReasoning(21, 50)
+    // 21 deltas over the 1 s elapsed since the first one -> 21 d/s.
+    expect(getUiState().liveTps).toBe(21)
 
     // Tool calls and the gap before a content stream can last seconds; a frozen
     // instantaneous rate is worse than no rate at all.
@@ -66,9 +67,34 @@ describe('turnController live delta-rate sampling', () => {
     expect(getUiState().liveTps).toBeNull()
   })
 
+  it('falls back to the server average once a fast burst gives way to a sparse stream', () => {
+    turnController.startMessage()
+
+    // 50 d/s for 3 s.
+    for (let i = 0; i < 150; i++) {
+      vi.advanceTimersByTime(20)
+      turnController.recordReasoningDelta('thinking ')
+    }
+
+    expect(getUiState().liveTps).toBeGreaterThan(40)
+
+    // One delta every 1.5 s (real rate ~0.7 d/s). The first one still sees the
+    // burst tail in the 2 s window; from the second on the window holds fewer
+    // than 3 deltas, so the bar must drop to the server average and stay
+    // there. The 2.2 s decay timer is re-armed by every delta and never fires.
+    vi.advanceTimersByTime(1500)
+    turnController.recordReasoningDelta('thinking ')
+
+    for (let i = 0; i < 6; i++) {
+      vi.advanceTimersByTime(1500)
+      turnController.recordReasoningDelta('thinking ')
+      expect(getUiState().liveTps).toBeNull()
+    }
+  })
+
   it('clears the live rate when the turn starts over', () => {
     turnController.startMessage()
-    feedReasoning(20, 50)
+    feedReasoning(21, 50)
     expect(getUiState().liveTps).not.toBeNull()
 
     turnController.startMessage()

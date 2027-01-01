@@ -907,7 +907,8 @@ class TurnController {
    * frozen at the previous call's average for the whole thinking phase, which is
    * where most of the wall-clock time goes on a reasoning model. One shared
    * counter (reset at turn start) covers both phases as a single continuous
-   * delta rate; see `streamTps.ts` for why it is deltas/s rather than tokens/s.
+   * delta rate; see `streamTps.ts` for why it is deltas/s rather than tokens/s
+   * and for the number / `null` / `undefined` contract of `accumulate`.
    */
   private sampleLiveTps(now: number = Date.now()) {
     const liveTps = this.streamTps.accumulate(now)
@@ -922,9 +923,14 @@ class TurnController {
       patchUiState({ liveTps: null })
     }, WINDOW_MS + 200)
 
-    if (liveTps !== undefined) {
-      patchUiState({ liveTps })
+    // `undefined` = throttled, keep what is shown. `null` = too few deltas in
+    // the window for a valid estimate (sparse stream after a burst): clear so
+    // the bar falls back to the server average instead of freezing.
+    if (liveTps === undefined || (liveTps === null && getUiState().liveTps === null)) {
+      return
     }
+
+    patchUiState({ liveTps })
   }
 
   recordInterimMessage(text: string) {

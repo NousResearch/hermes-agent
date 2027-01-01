@@ -21,6 +21,9 @@
  *     understated; once it is full, the denominator is the window itself;
  *   - emit at most once per {@link THROTTLE_MS} (1 s) so the bar cannot flicker;
  *   - need at least {@link MIN_SAMPLES} deltas before a rate is meaningful;
+ *     fewer than that is reported as `null` (clear the shown rate, even inside
+ *     a throttle period) so a fast burst followed by a sparse stream does not
+ *     leave the burst rate on screen;
  *   - rate = samples / elapsed seconds, rounded to one decimal.
  *
  * Pure and dependency-free: `accumulate(now)` takes the clock as an argument so
@@ -32,8 +35,15 @@ const THROTTLE_MS = 1000
 const MIN_SAMPLES = 3
 
 export interface StreamTpsCounter {
-  /** Record a streamed delta at `now` (ms); returns a delta rate (d/s) or `undefined` when muted. */
-  accumulate(now: number): number | undefined
+  /**
+   * Record a streamed delta at `now` (ms). Returns:
+   *   - a number: fresh delta rate (d/s) to show;
+   *   - `null`: the window holds fewer than MIN_SAMPLES deltas, so there is no
+   *     valid estimate and the caller must clear the live rate (the bar falls
+   *     back to the server average);
+   *   - `undefined`: throttled, keep what is shown.
+   */
+  accumulate(now: number): number | null | undefined
   /** Drop all state; call on turn start and turn end. */
   reset(): void
 }
@@ -44,30 +54,36 @@ export function createStreamTpsCounter(): StreamTpsCounter {
   let lastEmit = 0
 
   return {
-    accumulate(now: number): number | undefined {
+    accumulate(now: number): number | null | undefined {
       while (stamps.length > 0 && stamps[0]! < now - WINDOW_MS) {
         stamps.shift()
       }
 
       // A delta after an empty window starts a fresh burst: its elapsed clock
-      // starts here rather than at the previous burst's first delta.
+      // starts here rather than at the previous burst's first delta, and so
+      // does its throttle: the first rate waits a full THROTTLE_MS, so a few
+      // deltas landing within milliseconds never read as a huge rate.
       if (stamps.length === 0) {
         firstAt = now
+        lastEmit = now
       }
 
       stamps.push(now)
+
+      const samples = stamps.length
+
+      // Checked before the throttle: a stream that thinned out below
+      // MIN_SAMPLES has no valid estimate, and staying silent here would leave
+      // the last burst rate frozen on screen (the caller clears on `null`).
+      if (samples < MIN_SAMPLES) {
+        return null
+      }
 
       if (now - lastEmit < THROTTLE_MS) {
         return undefined
       }
 
       lastEmit = now
-
-      const samples = stamps.length
-
-      if (samples < MIN_SAMPLES) {
-        return undefined
-      }
 
       const elapsedMs = now - firstAt
 

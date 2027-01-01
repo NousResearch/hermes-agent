@@ -25,13 +25,14 @@ describe('turnController merged stream contract', () => {
   it('recordMessageDelta feeds the live delta-rate counter', () => {
     turnController.startMessage()
 
-    for (let i = 1; i <= 20; i++) {
+    for (let i = 1; i <= 21; i++) {
       vi.setSystemTime(i * 50)
       turnController.recordMessageDelta({ text: 'x' })
     }
 
-    // 20 deltas over 0.95 s elapsed (50 ms to 1000 ms) -> 20 / 0.95 = 21.1 d/s.
-    expect(getUiState().liveTps, 'content deltas must be sampled into liveTps').toBe(21.1)
+    // The first rate waits a full second from the first delta (50 ms): at 1050 ms,
+    // 21 deltas over 1 s elapsed -> 21 d/s.
+    expect(getUiState().liveTps, 'content deltas must be sampled into liveTps').toBe(21)
   })
 
   it('paints the first visible content delta immediately', () => {

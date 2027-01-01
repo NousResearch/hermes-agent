@@ -89,6 +89,7 @@ jobs:
       windows_arm64: ${{ steps.gate-lanes.outputs.windows_arm64 }}
       rust: ${{ steps.gate-lanes.outputs.rust }}
       remote_backends: ${{ steps.gate-lanes.outputs.remote_backends }}
+      mcp_conformance: ${{ steps.gate-lanes.outputs.mcp_conformance }}
       catalog: ${{ steps.gate-lanes.outputs.catalog }}
       plugin_catalog: ${{ steps.gate-lanes.outputs.plugin_catalog }}
       docker_meta: ${{ steps.gate-lanes.outputs.docker_meta }}
@@ -290,6 +291,17 @@ jobs:
     with:
       commit: ${{ inputs.commit }}
 
+  mcp-conformance:
+    name: MCP client conformance
+    needs: detect
+    # The official MCP client scenarios against the real MCP client. Only PRs that
+    # touch that client or the MCP SDK pin start it (and every push to main);
+    # required whenever detect selects it.
+    if: needs.detect.outputs.mcp_conformance == 'true'
+    uses: ./.github/workflows/mcp-conformance.yml
+    with:
+      commit: ${{ inputs.commit }}
+
   bootstrap-installer:
     name: Bootstrap installer
     needs: detect
@@ -411,6 +423,7 @@ jobs:
       - js-tests
       - rust-tests
       - remote-backends
+      - mcp-conformance
       - catalog-tests
       - plugin-catalog-ci
       - bootstrap-installer

@@ -64,6 +64,9 @@ Lanes:
   sshd container and the runner's Docker daemon (remote-backends.yml). Every
   other test of those backends is mocked, so a change to the backends, the
   terminal tool, or the real-backend tests runs it on the PR.
+* ``mcp_conformance`` — the official MCP client conformance scenarios against the
+  real MCP client (mcp-conformance.yml). The MCP client, the loopback sign-in
+  listener it uses, the suite itself and ``uv.lock`` (the MCP SDK pin) start it.
 
 ``docker``, ``nix`` and the E2E lanes take most of the larger-runner minutes.
 An ordinary product change does not start them on a pull request. Every push
@@ -335,6 +338,15 @@ _REMOTE_BACKEND_PATHS = (
     "scripts/ci/start_test_sshd.sh",
     "scripts/ci/test_sshd_container_setup.sh",
     "scripts/run_tests.sh",
+)
+
+# The MCP client conformance lane. ``tools/mcp/`` files are seen here under their original names, all of
+# which start with ``tools/mcp``.
+_MCP_CONFORMANCE_PATHS = (
+    "tools/mcp",
+    "hermes_cli/auth_device_flow.py",
+    "tests/conformance/mcp_client/",
+    "uv.lock",
 )
 
 # Windows ARM64 tests run on PRs only when ARM64-relevant packaging, platform,
@@ -853,6 +865,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         "windows_arm64": any(f.startswith(_WINDOWS_ARM64_PATHS) for f in files),
         "rust": any(_is_rust(f) for f in files),
         "remote_backends": any(f.startswith(_REMOTE_BACKEND_PATHS) for f in files),
+        "mcp_conformance": any(f.startswith(_MCP_CONFORMANCE_PATHS) for f in files),
         "catalog": catalog,
         "plugin_catalog": any(f.startswith(_PLUGIN_CATALOG) for f in files),
         **{lane: run_e2e or on for lane, on in _slow_lanes(files).items()},
@@ -877,6 +890,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         ret["windows_arm64"] = True
         ret["rust"] = True
         ret["remote_backends"] = True
+        ret["mcp_conformance"] = True
         ret["catalog"] = True
         ret["plugin_catalog"] = True
         ret.update(dict.fromkeys(_slow_lanes([]), True))

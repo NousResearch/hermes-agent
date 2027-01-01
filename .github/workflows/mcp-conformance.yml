@@ -1,0 +1,51 @@
+name: MCP client conformance
+
+# The official @modelcontextprotocol/conformance client scenarios against
+# Hermes' real MCP client (tests/conformance/mcp_client/), compared check by
+# check with the committed baseline. A check that passes in the baseline and
+# fails here fails the job.
+#
+# ci.yaml calls this only when a PR touches the MCP client or the MCP SDK pin
+# (the classifier's `mcp_conformance` lane) and on every push to main. The
+# scenario servers run on loopback. No secrets are involved and none may be
+# added: ci.yaml runs PR-controlled code.
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: Commit to test. Empty keeps the triggering commit.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-conformance-${{ (github.ref_type == 'tag' || inputs.commit != '') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && inputs.commit == '' }}
+
+jobs:
+  mcp-conformance:
+    name: MCP client conformance
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      # Node too: the scenario servers run under npx.
+      - name: Set up locked Python, Node and test dependencies
+        uses: ./.github/actions/setup-pm
+        with:
+          toolchain: all
+          extras: '[]'
+          test-environment: 'true'
+          prune-python-cache: true
+          cache-node: 'false'
+
+      - name: Run the conformance scenarios
+        run: '"$HERMES_PYTHON" tests/conformance/mcp_client/run.py'

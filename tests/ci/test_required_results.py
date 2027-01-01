@@ -47,6 +47,7 @@ def test_status_policy(result, ordinary, release):
     ("desktop_core_deflake", ("e2e-desktop-core",)),
     ("e2e_desktop_update", ("e2e-desktop-update",)),
     ("remote_backends", ("remote-backends",)),
+    ("mcp_conformance", ("mcp-conformance",)),
     ("catalog", ("catalog-tests",)),
     ("plugin_catalog", ("plugin-catalog-ci",)),
 ])

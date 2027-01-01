@@ -53,6 +53,7 @@ DEFAULT = {
     "windows_arm64": True,
     "rust": True,
     "remote_backends": True,
+    "mcp_conformance": True,
     "catalog": True,
     "plugin_catalog": True,
 }
@@ -60,7 +61,7 @@ DEFAULT = {
 SLOW_LANES = {"docker", "nix", "e2e", "e2e_upgrade", "e2e_desktop_core", "e2e_desktop_update"}
 
 
-def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, windows_arm64=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e=False, e2e_upgrade=False, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, catalog=False, plugin_catalog=False) -> dict[str, bool]:
+def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_lock=False, npm_lock=False, bootstrap=False, desktop_updater=False, windows_arm64=False, rust=False, docker_meta=False, python_prod=None, nix=False, docker=None, e2e=False, e2e_upgrade=False, e2e_desktop_core=False, e2e_desktop_update=False, remote_backends=False, mcp_conformance=False, catalog=False, plugin_catalog=False) -> dict[str, bool]:
     # python_prod tracks python except for tests-only diffs; default it to
     # python so the majority of cases don't need to spell it out.
     #
@@ -90,6 +91,7 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
         "windows_arm64": windows_arm64,
         "rust": rust,
         "remote_backends": remote_backends,
+        "mcp_conformance": mcp_conformance,
         "catalog": catalog,
         "plugin_catalog": plugin_catalog,
     }
@@ -137,7 +139,7 @@ CASES = {
         ["pyproject.toml"],
         _lanes(python=True, scan=True, deps=True, uv_lock=True, desktop_updater=True, windows_arm64=True, docker=True, nix=True, e2e_upgrade=True),
     ),
-    "uv.lock → python": (["uv.lock"], _lanes(python=True, uv_lock=True, windows_arm64=True, docker=True, nix=True, e2e_upgrade=True)),
+    "uv.lock → python": (["uv.lock"], _lanes(mcp_conformance=True, python=True, uv_lock=True, windows_arm64=True, docker=True, nix=True, e2e_upgrade=True)),
     "ts package → frontend": (["apps/desktop/src/app.tsx"], _lanes(frontend=True)),
     "ui-tui → frontend": (["ui-tui/src/entry.ts"], _lanes(frontend=True)),
     # Lockfile bump shifts every TS package's tree, but not the Python suite.
@@ -377,6 +379,10 @@ CASES = {
         ["scripts/ci/start_test_sshd.sh"], _lanes(python=True, remote_backends=True)),
     "sshd container setup → remote_backends": (
         ["scripts/ci/test_sshd_container_setup.sh"], _lanes(python=True, remote_backends=True)),
+    "MCP client → mcp_conformance": (
+        ["tools/mcp/auth/flows.py"], _lanes(python=True, scan=True, mcp_conformance=True)),
+    "MCP conformance baseline → mcp_conformance": (
+        ["tests/conformance/mcp_client/baseline.json"], _lanes(python=True, python_prod=False, mcp_conformance=True)),
     "other tool → no remote_backends": (["tools/builtin/files/tool.py"], _lanes(python=True, scan=True)),
     "gateway python → no slow lane": (["gateway/run.py", "agent/x.py"], _lanes(python=True, scan=True)),
     "desktop renderer → no slow lane": (["apps/desktop/src/app/chat/composer.tsx"], _lanes(frontend=True)),
@@ -522,6 +528,7 @@ def test_every_slow_lane_path_matches_a_tracked_file():
     files = [_mod.original_path(f) for f in tracked.stdout.splitlines()]
     tables = {**_mod._E2E_LANES, "docker": _mod._DOCKER_PATHS, "nix": _mod._NIX_LANE_PATHS,
               "remote_backends": _mod._REMOTE_BACKEND_PATHS,
+              "mcp_conformance": _mod._MCP_CONFORMANCE_PATHS,
               "windows_arm64": _mod._WINDOWS_ARM64_PATHS}
     dead = {
         (lane, prefix)
@@ -696,6 +703,7 @@ _REAL_UPDATE_LANES = (
     ("tests-os.yml", "install-update-e2e", "windows-install-update-e2e.yml", "e2e_upgrade"),
     # Not an update suite, but the same contract: the real SSH/Docker backend lane.
     ("ci.yaml", "remote-backends", "remote-backends.yml", "remote_backends"),
+    ("ci.yaml", "mcp-conformance", "mcp-conformance.yml", "mcp_conformance"),
     # Catalog-only PRs skip the suite, so their catalog tests must gate the merge.
     ("ci.yaml", "catalog-tests", "catalog-tests.yml", "catalog"),
     # The admission checks for catalog entries: schema and pinned source.

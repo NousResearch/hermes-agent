@@ -86,7 +86,13 @@ def test_correlation_ids_go_only_with_send_consent(send):
         return
     assert first["x-nous-hermes-turn"] == "turn-1" and first["x-nous-hermes-tool-call"] == "call-1"
     assert first["x-request-id"] != second["x-request-id"]  # one id per HTTP attempt
-    assert not any(k.startswith("x-hermes-") for k in first)  # the gateway strips only x-nous-
+    assert {k: v for k, v in first.items() if k.startswith("x-hermes-")} == {"x-hermes-profile": "default"}
+
+
+@pytest.mark.parametrize(("pinned", "sent"), [("work", "work"), ("not a profile ID", "default")])
+def test_the_profile_is_the_pinned_one_unless_that_is_no_profile_id(monkeypatch, pinned, sent):
+    monkeypatch.setenv("HERMES_PROFILE", pinned)
+    assert connector_headers()["x-hermes-profile"] == sent
 
 
 def test_session_header_is_the_conversation_root(monkeypatch):

@@ -1,0 +1,21 @@
+name: dsh-context
+repo: https://github.com/tanrong928108221-boop/dsh-context
+sha: a3888663646f8cb7b2f29782534f3ac4ed7179e2
+subdir: portable/dsh-context
+description: >-
+  Cross-AI task progress tracking, evidence capture, and multi-agent context
+  coordination through a local stdio MCP server, plus a Desktop Context Insight
+  sidebar panel showing objective progress, missing tasks, and agent context
+  usage. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/ +
+  desktop/plugin.js), no credentials or API keys required.
+maintainer: tanrong928108221-boop
+tier: community
+category: desktop
+docs_url: https://github.com/tanrong928108221-boop/dsh-context#readme
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -120,6 +120,9 @@ class _HomeLayer:
     trees: dict[str, tuple[str, str]] = field(default_factory=dict)
     owner: dict[str, str] = field(default_factory=dict)
     publications: dict[str, _HomeLayer] = field(default_factory=dict)
+    # versioned module name -> every provider name and alias that tree registered when it was loaded, also once a
+    # folder of the same label replaced it (``user_provider_package``)
+    published_names: dict[str, frozenset[str]] = field(default_factory=dict)
     # plugin module base name -> the package directory last loaded under it: a scan that no longer loads it
     # (removed, disabled, recalled, or its parent plugin is off) disposes of it
     packages: dict[str, Path] = field(default_factory=dict)
@@ -237,7 +240,10 @@ def user_provider_package(name: str) -> Path | None:
     """The ``$HERMES_HOME`` package that alone publishes *name* in the bound home, else None.
 
     None too while anything else Hermes loaded uses *name* as a provider's name or alias, whichever of them is
-    live: the saved logins under it may be the other one's."""
+    live: the saved logins under it may be the other one's. Raises ``PermissionError`` when a folder that shares the
+    package's label has code Hermes did not load as it is now: nobody knows whether that publishes *name*."""
+    from providers.plugin_reload import tree_fingerprint
+
     layer = _home_layer()
     with _HOME_LAYERS_LOCK:
         owner = layer.owner.get(name, "")
@@ -245,10 +251,28 @@ def user_provider_package(name: str) -> Path | None:
         contested = name in _REGISTRY or name in _ALIASES or any(
             name in staged.registry or name in staged.aliases
             for base, staged in layer.publications.items() if base != owner)
-    # A package of the same folder name under ``model-providers/`` is replaced by this one, not listed beside it.
-    if package is None or contested or _has_manifest(package.parent / "model-providers" / package.name):
+    if package is None or contested:
         return None
-    return package
+    twin = _same_label_folder(package) if owner == _user_module_name(package.name, _bound_home_layer()[2]) else None
+    if twin is None:
+        return package
+    # One of the two replaced the other's publication, so go by what the twin registered when it was loaded.
+    names = layer.published_names.get(f"{owner}_{tree_fingerprint(twin)}")
+    if names is None:
+        raise PermissionError(
+            f"The folder {'/'.join(twin.parts[-2:])} has the same name as this package and its code is not loaded, so "
+            f"Hermes cannot tell whether it also publishes {name!r}. Remove that folder, or fix it and restart Hermes")
+    return None if name in names else package
+
+
+def _same_label_folder(package: Path) -> Path | None:
+    """The other folder that loads under the label of *package*, a folder of its own in ``plugins/`` or
+    ``plugins/model-providers/``. None when Hermes would load no provider code from it."""
+    if package.parent.name == "model-providers":
+        twin = package.parent.parent / package.name
+        return twin if (twin / "__init__.py").exists() and _declares_model_provider_kind(twin) else None
+    twin = package.parent / "model-providers" / package.name
+    return twin if (twin / "__init__.py").exists() else None
 
 
 def publisher_folder(name: str) -> str | None:

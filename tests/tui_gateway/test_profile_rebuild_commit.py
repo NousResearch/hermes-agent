@@ -141,6 +141,30 @@ def test_rebuild_finishing_after_close_closes_the_replacement_and_its_handle(tmp
     assert closed == ["agent", "db"]
 
 
+def test_rebuild_releases_replaced_agent_after_transferring_its_dedicated_handle(monkeypatch):
+    """The agent a rebuild replaces is released through release_clients(), never close(): the replacement
+    just inherited its spawning ids and close()'s _close_task_resources() kill set matches on them. The
+    dedicated handle moves to the replacement FIRST and stays open for the continuing conversation."""
+    from tui_gateway import server
+
+    events: list[str] = []
+    handle = SimpleNamespace(close=lambda: events.append("handle-close"))
+    old = SimpleNamespace(_session_db=handle, _owns_session_db=True, _process_owner_task_ids={"old-turn"},
+                          release_clients=lambda: events.append(f"release owns_db={old._owns_session_db}"),
+                          close=lambda: events.append("old-close"))
+    monkeypatch.setattr(server, "_make_agent", lambda _sid, _key, session_db=None, **_kw: SimpleNamespace(
+        _session_db=session_db, _owns_session_db=False, close=lambda: events.append("replacement-close")))
+    monkeypatch.setattr(server, "_config_model_target", lambda: "default-a")
+    session = {"agent": old, "session_key": "k"}
+
+    server._rebuild_session_agent("sid", session)
+
+    assert session["agent"] is not old
+    assert session["agent"]._session_db is handle and session["agent"]._owns_session_db
+    assert old._owns_session_db is False
+    assert events == ["release owns_db=False"], "released after the ownership transfer, and never close()d"
+
+
 def test_bot_capability_refresh_preserves_bound_turn_session_route(monkeypatch):
     """A first-turn capability refresh must not erase its async delivery route."""
     from gateway.session_context import get_session_env, reset_session_vars, set_session_vars

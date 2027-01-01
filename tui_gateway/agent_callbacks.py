@@ -645,6 +645,16 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
                 session_db.close()
             _release_persistence(persistence)
         raise RuntimeError("session was closed while its agent was being rebuilt")
+    # The replaced agent leaves the session here, so its memory providers, LLM clients and child agents
+    # must not outlive it: every rebuild otherwise leaves one more provider handle set behind (#130325).
+    # release_clients(), not close(): the replacement just inherited the old agent's spawning ids, and
+    # close() runs _close_task_resources(), whose kill set matches on exactly those ids — it would kill
+    # the background processes the handoff preserves, plus the VM / browser / computer-use state the
+    # continuing conversation still uses. release_clients() keeps that tool state and never touches the
+    # session row or the handle the replacement now owns. The profile scope covers provider shutdown.
+    if old_agent is not None and old_agent is not agent and hasattr(old_agent, "release_clients"):
+        with contextlib.suppress(Exception), _session_profile_runtime_scope(session):
+            old_agent.release_clients()
     return agent
 
 

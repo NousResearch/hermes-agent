@@ -16,6 +16,7 @@ import re
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 _FILENAME = "prompt_suggestion_habits.json"
 _SCHEMA_VERSION = 1
 MAX_ENTRIES = 256
+MAX_PROMOTED = 192  # Reserves at least 64 slots for one-hit candidates so new habits can always emerge.
 PROMOTE_MIN_COUNT = 2
 DEFAULT_TOP_LIMIT = 8
 _MIN_CHARS = 2
@@ -31,16 +33,48 @@ _MAX_CHARS = 80
 _MAX_WORDS = 10
 _HALF_LIFE_DAYS = 7.0
 
-# Reject URLs, emails/at-refs, filesystem paths, assignments, and long token/secret-shaped runs.
+# Reject URLs, emails/at-refs, filesystem paths, assignments, bracketed system/kanban notifications,
+# and credential/token-shaped runs (in addition to the shared prompt-history credential classifier).
 _SECRET_PREFIX = re.compile(
-    r"(?:^|[\s'\"`])(?:sk-|pk-|rk-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|xox[baprs]-|AIza|AKIA|glpat-|hf_)",
+    r"(?:^|[\s'\"`(])(?:sk-|pk-|rk-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|xox[baprs]-|AIza|AKIA|glpat-|hf_"
+    r"|bearer\s+|basic\s+|(?:password|passwd|pwd|pass|secret|token|api[_\s-]?key)\s*:\s*\S)",
     re.IGNORECASE,
 )
-_PATH_LIKE = re.compile(r"(?:^|\s)(?:~/|/[\w.~-]+|\.\.?/[\w.~-]+|[A-Za-z]:\\)")
-_LONG_OPAQUE_TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{24,}")
+_PATH_LIKE = re.compile(r"(?:^|[\s'\"`(\[{])(?:~/|/[\w.~-]+|\.\.?/[\w.~-]+|[A-Za-z]:[\\/])")
+_LONG_OPAQUE_TOKEN = re.compile(r"[A-Za-z0-9+/=_.-]{24,}")
 
 _LOCKS_GUARD = threading.Lock()
 _PATH_LOCKS: dict[str, threading.Lock] = {}
+
+
+@dataclass(frozen=True)
+class HabitEntry:
+    """Validated on-disk record for one recurring short user phrase."""
+
+    text: str
+    count: int
+    last_seen: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"text": self.text, "count": self.count, "last_seen": self.last_seen}
+
+    @classmethod
+    def parse(cls, row: Any) -> Optional[HabitEntry]:
+        if not isinstance(row, dict):
+            return None
+        text = clean_habit_phrase(row.get("text"))
+        count = row.get("count")
+        last_seen = row.get("last_seen")
+        if (
+            text
+            and isinstance(count, int)
+            and not isinstance(count, bool)
+            and count > 0
+            and isinstance(last_seen, (int, float))
+            and not isinstance(last_seen, bool)
+        ):
+            return cls(text=text, count=count, last_seen=float(last_seen))
+        return None
 
 
 def _lock_for(path: Path) -> threading.Lock:
@@ -62,6 +96,15 @@ def habits_path(hermes_home: Optional[Path] = None) -> Path:
     return get_hermes_home() / _FILENAME
 
 
+def _has_credential_shape(phrase: str) -> bool:
+    try:
+        from gateway.session_prompt_history import _carries_credential
+    except ImportError:
+        logger.debug("prompt suggestion habits: credential classifier unavailable", exc_info=True)
+        return False
+    return bool(_carries_credential(phrase))
+
+
 def clean_habit_phrase(text: Optional[str]) -> Optional[str]:
     """Normalize a user message into a safe, short single-line habit candidate, or None."""
     if not isinstance(text, str):
@@ -74,7 +117,7 @@ def clean_habit_phrase(text: Optional[str]) -> Optional[str]:
         return None
     if len(phrase.split()) > _MAX_WORDS:
         return None
-    if phrase[0] in "/!":
+    if phrase[0] in "/![":
         return None
     if "://" in phrase or "@" in phrase or "=" in phrase:
         return None
@@ -82,10 +125,12 @@ def clean_habit_phrase(text: Optional[str]) -> Optional[str]:
         return None
     if not any(ch.isalpha() for ch in phrase):
         return None
+    if _has_credential_shape(phrase):
+        return None
     return phrase
 
 
-def _load_entries(path: Path) -> dict[str, dict[str, Any]]:
+def _load_entries(path: Path) -> dict[str, HabitEntry]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
@@ -96,31 +141,40 @@ def _load_entries(path: Path) -> dict[str, dict[str, Any]]:
     entries = raw.get("entries") if isinstance(raw, dict) else None
     if not isinstance(entries, dict):
         return {}
-    cleaned: dict[str, dict[str, Any]] = {}
+    cleaned: dict[str, HabitEntry] = {}
     for key, row in entries.items():
-        if not isinstance(key, str) or not isinstance(row, dict):
+        if not isinstance(key, str):
             continue
-        text = clean_habit_phrase(row.get("text"))
-        count = row.get("count")
-        last_seen = row.get("last_seen")
-        if text and isinstance(count, int) and count > 0 and isinstance(last_seen, (int, float)):
-            cleaned[text.casefold()] = {"text": text, "count": count, "last_seen": float(last_seen)}
+        parsed = HabitEntry.parse(row)
+        if parsed is not None:
+            cleaned[parsed.text.casefold()] = parsed
     return cleaned
 
 
-def _prune(entries: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def _score(entry: HabitEntry, now: float) -> float:
+    age_days = max(0.0, (now - entry.last_seen) / 86400.0)
+    return float(entry.count) / (1.0 + age_days / _HALF_LIFE_DAYS)
+
+
+def _prune(entries: dict[str, HabitEntry], now: float) -> dict[str, HabitEntry]:
     if len(entries) <= MAX_ENTRIES:
         return entries
-    ranked = sorted(
-        entries.items(),
-        key=lambda item: (item[1]["count"] >= PROMOTE_MIN_COUNT, item[1]["last_seen"], item[1]["count"]),
-        reverse=True,
+    promoted = [(k, e) for k, e in entries.items() if e.count >= PROMOTE_MIN_COUNT]
+    candidates = [(k, e) for k, e in entries.items() if e.count < PROMOTE_MIN_COUNT]
+    promoted.sort(key=lambda item: (_score(item[1], now), item[1].last_seen, item[1].count), reverse=True)
+    kept_promoted = promoted[:MAX_PROMOTED]
+    candidate_budget = MAX_ENTRIES - len(kept_promoted)
+    candidates.sort(key=lambda item: item[1].last_seen, reverse=True)
+    kept_candidates = candidates[:candidate_budget]
+    return dict(kept_promoted + kept_candidates)
+
+
+def _write_entries(path: Path, entries: dict[str, HabitEntry]) -> None:
+    payload = json.dumps(
+        {"version": _SCHEMA_VERSION, "entries": {k: e.to_dict() for k, e in entries.items()}},
+        ensure_ascii=False,
+        separators=(",", ":"),
     )
-    return dict(ranked[:MAX_ENTRIES])
-
-
-def _write_entries(path: Path, entries: dict[str, dict[str, Any]]) -> None:
-    payload = json.dumps({"version": _SCHEMA_VERSION, "entries": entries}, ensure_ascii=False, separators=(",", ":"))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".prompt_habits_", suffix=".tmp", dir=str(path.parent))
     try:
@@ -150,21 +204,16 @@ def record_user_prompt(
         with _lock_for(path):
             entries = _load_entries(path)
             prev = entries.get(key)
-            entries[key] = {
-                "text": phrase,
-                "count": (prev["count"] if prev is not None else 0) + 1,
-                "last_seen": max(ts, prev["last_seen"]) if prev is not None else ts,
-            }
-            _write_entries(path, _prune(entries))
+            entries[key] = HabitEntry(
+                text=phrase,
+                count=(prev.count if prev is not None else 0) + 1,
+                last_seen=max(ts, prev.last_seen) if prev is not None else ts,
+            )
+            _write_entries(path, _prune(entries, ts))
         return True
     except Exception:
         logger.debug("prompt suggestion habits: write failed for %s", path, exc_info=True)
         return False
-
-
-def _score(entry: dict[str, Any], now: float) -> float:
-    age_days = max(0.0, (now - float(entry["last_seen"])) / 86400.0)
-    return float(entry["count"]) / (1.0 + age_days / _HALF_LIFE_DAYS)
 
 
 def top_habits(
@@ -177,9 +226,9 @@ def top_habits(
     path = habits_path(hermes_home)
     with _lock_for(path):
         entries = _load_entries(path)
-    promoted = [row for row in entries.values() if row["count"] >= PROMOTE_MIN_COUNT]
-    promoted.sort(key=lambda row: (_score(row, ts), row["last_seen"], row["count"]), reverse=True)
-    return [row["text"] for row in promoted[:limit]]
+    promoted = [row for row in entries.values() if row.count >= PROMOTE_MIN_COUNT]
+    promoted.sort(key=lambda row: (_score(row, ts), row.last_seen, row.count), reverse=True)
+    return [row.text for row in promoted[:limit]]
 
 
 def format_habit_context(habits: list[str]) -> str:

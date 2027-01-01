@@ -157,7 +157,7 @@ def score_previous_offer(agent: Any, messages: list[dict[str, Any]]) -> None:
     if state is not None and state.offered is not None:
         _score_offer(state, messages)
     if enabled():
-        from agent.prompt_suggestion_habits import record_user_prompt
+        from agent.prompt_suggestion.habits import record_user_prompt
 
         record_user_prompt(_last_user_text(messages))
 
@@ -182,7 +182,7 @@ def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str,
     """On the turn thread, after a text reply: keep this turn's request inputs for the owner's
     idle prediction, or clear the previous turn's when this one does not qualify. Pass an existing
     ``SideQuestionCapture`` when the turn already built one, to avoid copying the transcript twice."""
-    from agent.prompt_suggestion_habits import record_user_prompt
+    from agent.prompt_suggestion.habits import record_user_prompt
     from agent.side_question_request import capture_turn
 
     setattr(agent, _ATTR, None)
@@ -235,7 +235,7 @@ def clean_suggestion(text: Optional[str], messages: list[dict[str, Any]]) -> Opt
 
 def build_prediction_prompt() -> str:
     """The trailing uncached prediction prompt, enriched with promoted cross-session user habits."""
-    from agent.prompt_suggestion_habits import format_habit_context, top_habits
+    from agent.prompt_suggestion.habits import format_habit_context, top_habits
 
     return PROMPT + format_habit_context(top_habits())
 

@@ -194,7 +194,16 @@ export function focusComposerEnd(input: RefObject<HTMLTextAreaElement | null>) {
  *  the strings parseGroupChatMentions resolves. Keyboard: Up/Down navigate,
  *  Enter/Tab insert (Enter falls through to submit when the popover is
  *  closed), Escape dismisses. */
-export function GroupMentionInput({ handleFor, labelFor, members, onChange, onSubmitDraft, ref, value, ...inputProps }: GroupMentionInputProps) {
+export function GroupMentionInput({
+  handleFor,
+  labelFor,
+  members,
+  onChange,
+  onSubmitDraft,
+  ref,
+  value,
+  ...inputProps
+}: GroupMentionInputProps) {
   const b = useBots()
   const { t } = useI18n()
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
@@ -282,7 +291,13 @@ export function GroupMentionInput({ handleFor, labelFor, members, onChange, onSu
   return (
     <div className="relative min-w-0 flex-1">
       {open ? (
-        <div aria-label={t.common.suggestions} className="absolute bottom-full left-0 z-50 mb-1 max-h-48 w-64 overflow-y-auto rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-elevated) py-1 shadow-lg" data-room-mention-popover="" id={listId} role="listbox">
+        <div
+          aria-label={t.common.suggestions}
+          className="absolute bottom-full left-0 z-50 mb-1 max-h-48 w-64 overflow-y-auto rounded-md border border-(--ui-stroke-secondary) bg-(--ui-bg-elevated) py-1 shadow-lg"
+          data-room-mention-popover=""
+          id={listId}
+          role="listbox"
+        >
           {options.map((option, index) => (
             <RowButton
               aria-selected={index === active}
@@ -414,8 +429,10 @@ export function GroupClarifyCard({ entry, members }: GroupClarifyCardProps) {
   const { t } = useI18n()
 
   const approvalLabels: Record<string, string> = {
-    once: b.canonical.allowOnce, deny: b.canonical.deny,
-    session: t.assistant.approval.allowSession, always: t.assistant.approval.alwaysAllow
+    once: b.canonical.allowOnce,
+    deny: b.canonical.deny,
+    session: t.assistant.approval.allowSession,
+    always: t.assistant.approval.alwaysAllow
   }
 
   const { group } = entry

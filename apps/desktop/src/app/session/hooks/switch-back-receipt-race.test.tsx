@@ -246,7 +246,11 @@ it('continues the restored reply in its own bubble after a switch back', async (
   const hook = mount({ ...activated, inflight: { user: 'U2 b', assistant: 'A2 finished ', streaming: true } })
 
   act(() => {
-    hook.result.current.cache.updateSessionState(runtimeId, state => ({ ...state, messages: streaming.slice(0, 3) }), storedId)
+    hook.result.current.cache.updateSessionState(
+      runtimeId,
+      state => ({ ...state, messages: streaming.slice(0, 3) }),
+      storedId
+    )
   })
 
   await act(async () => hook.result.current.actions.resumeSession(storedId, true))

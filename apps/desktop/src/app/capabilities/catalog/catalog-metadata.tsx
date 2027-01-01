@@ -53,7 +53,12 @@ export function CatalogSourceBadge({ source, label, onSource, selected }: Catalo
   return (
     <Badge asChild={Boolean(onSource)} className="max-w-full" size="xs" variant={SOURCE_TONE[source] ?? 'muted'}>
       {onSource ? (
-        <button aria-pressed={selected} className="market-tier relative z-10 cursor-pointer" onClick={() => onSource(source)} type="button">
+        <button
+          aria-pressed={selected}
+          className="market-tier relative z-10 cursor-pointer"
+          onClick={() => onSource(source)}
+          type="button"
+        >
           {content}
         </button>
       ) : (
@@ -107,14 +112,19 @@ export function CatalogRating({ entry }: { entry: CatalogEntry }) {
 
   if ((entry.usage ?? 0) > 0) {
     return (
-      <span className="flex shrink-0 items-center gap-0.5 text-[0.65rem] text-(--ui-text-tertiary)" title={t.skills.usageCount(entry.usage!)}>
+      <span
+        className="flex shrink-0 items-center gap-0.5 text-[0.65rem] text-(--ui-text-tertiary)"
+        title={t.skills.usageCount(entry.usage!)}
+      >
         <Codicon name="pulse" size="0.65rem" />
         {compactNumber(entry.usage!)}
       </span>
     )
   }
 
-  if (entry.stars === null || entry.stars <= 0) {return null}
+  if (entry.stars === null || entry.stars <= 0) {
+    return null
+  }
 
   return (
     <span className="flex shrink-0 items-center gap-0.5 text-[0.65rem] text-(--ui-text-tertiary)">

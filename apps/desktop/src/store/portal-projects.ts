@@ -302,7 +302,9 @@ export const $portalProjectSharingSupport = atom<Record<string, boolean>>({})
 export function recordPortalProjectSharingSupport(owner: AgentSidebarOwner, supported: boolean): void {
   const key = agentSidebarKey(owner)
   const current = $portalProjectSharingSupport.get()
-  if (current[key] === supported) { return }
+  if (current[key] === supported) {
+    return
+  }
   $portalProjectSharingSupport.set({ ...current, [key]: supported })
 }
 export function ownerSupportsProjectSharing(
@@ -442,10 +444,7 @@ export function legacyPortalProjectImportCandidates(
 
 /** Remove settled legacy `localStorage` `sessionProject` entries for one owner without touching
  *  other local-only projects or unsettled entries. */
-export function clearLegacyPortalSessionProjectEntries(
-  owner: AgentSidebarOwner,
-  sessionIds: Iterable<string>
-): void {
+export function clearLegacyPortalSessionProjectEntries(owner: AgentSidebarOwner, sessionIds: Iterable<string>): void {
   const drop = new Set(sessionIds)
 
   if (drop.size === 0) {
@@ -614,9 +613,7 @@ export function isPortalSyncCurrent(owner: AgentSidebarOwner, snapshot: PortalSy
     return false
   }
 
-  const currentConnectionEpoch = snapshot.connectionId
-    ? (connectionSyncEpochs.get(snapshot.connectionId) ?? 0)
-    : 0
+  const currentConnectionEpoch = snapshot.connectionId ? (connectionSyncEpochs.get(snapshot.connectionId) ?? 0) : 0
 
   return currentConnectionEpoch === snapshot.connectionEpoch
 }
@@ -849,9 +846,7 @@ function buildPagedPortalProjectEntry(
   sessionCount: number,
   removalSnapshot?: SessionTombstoneGenerationSnapshot
 ): PortalProjectBackendSessions {
-  const freshRows = dedupeSessionsById(
-    (node.previewSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner))
-  )
+  const freshRows = dedupeSessionsById((node.previewSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner)))
   const shelfSessions = dedupeSessionsById(
     (node.shelfSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner))
   )

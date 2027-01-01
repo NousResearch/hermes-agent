@@ -16,7 +16,9 @@ vi.mock('@/api/client', async importOriginal => ({
   hermesApi: vi.fn(),
   hermesApiAs: vi.fn()
 }))
-vi.mock('@/app/session/hooks/use-prompt-actions/utils', () => ({ blobToDataUrl: async () => 'data:audio/webm;base64,' }))
+vi.mock('@/app/session/hooks/use-prompt-actions/utils', () => ({
+  blobToDataUrl: async () => 'data:audio/webm;base64,'
+}))
 vi.mock('@/lib/voice-client-direct', () => ({
   DirectSttError: Error,
   fetchVoiceClientConfigFor: vi.fn(async () => null),
@@ -67,7 +69,9 @@ it.each([
   const [provider, base_url, model, gateway, expected] = row
   const take = new Blob([new Uint8Array(20 * 240_000)], { type: 'audio/webm' })
   vi.mocked(hermesApiAs).mockResolvedValue({ stt: { enabled: true } })
-  vi.mocked(fetchVoiceClientConfigFor).mockResolvedValue({ stt: { base_url, mode: 'direct', model, provider } } as never)
+  vi.mocked(fetchVoiceClientConfigFor).mockResolvedValue({
+    stt: { base_url, mode: 'direct', model, provider }
+  } as never)
 
   if (gateway === 'down') {
     vi.mocked(transcribeAudio).mockRejectedValueOnce(new Error('400: {"detail":"Connection error"}'))

@@ -585,10 +585,21 @@ test('provider review and confirm keep secondary profiles on the scoped host bac
     ['POST', '/api/skills/hub/confirm']
   ]) {
     const opts = { primaryProfile: 'default', globalRemote: false, requestMethod: method, requestPath: path }
-    assert.deepEqual(resolveProfileBackendRoute('research', opts), { backend: 'primary', descriptorProfile: 'research', scopePath: true })
-    assert.equal(pathWithGlobalRemoteProfile(path, 'research', opts), `${path}${path.includes('?') ? '&' : '?'}profile=research`)
+    assert.deepEqual(resolveProfileBackendRoute('research', opts), {
+      backend: 'primary',
+      descriptorProfile: 'research',
+      scopePath: true
+    })
+    assert.equal(
+      pathWithGlobalRemoteProfile(path, 'research', opts),
+      `${path}${path.includes('?') ? '&' : '?'}profile=research`
+    )
     // A window's primary may itself be a secondary of the multiplexing owner.
-    assert.deepEqual(resolveProfileBackendRoute('research', { ...opts, primaryProfile: 'research' }), { backend: 'primary', descriptorProfile: 'research', scopePath: true })
+    assert.deepEqual(resolveProfileBackendRoute('research', { ...opts, primaryProfile: 'research' }), {
+      backend: 'primary',
+      descriptorProfile: 'research',
+      scopePath: true
+    })
   }
 })
 
@@ -832,7 +843,10 @@ test('a v1 per-profile SSH override names its remote profile on guarded routes',
   }
 
   assert.equal(
-    pathWithGlobalRemoteProfile('/api/memory/pending/2d143d90/approve', 'mara', { ...sshOverride, backendProfile: 'default' }),
+    pathWithGlobalRemoteProfile('/api/memory/pending/2d143d90/approve', 'mara', {
+      ...sshOverride,
+      backendProfile: 'default'
+    }),
     '/api/memory/pending/2d143d90/approve?profile=default'
   )
   assert.equal(
@@ -841,10 +855,7 @@ test('a v1 per-profile SSH override names its remote profile on guarded routes',
   )
 
   // No request profile still names the serve's own profile.
-  assert.equal(
-    pathWithGlobalRemoteProfile('/api/memory/reset', '', sshOverride),
-    '/api/memory/reset?profile=default'
-  )
+  assert.equal(pathWithGlobalRemoteProfile('/api/memory/reset', '', sshOverride), '/api/memory/reset?profile=default')
 
   // A URL/cloud override (or a plugin launcher) is not SSH and keeps the old path.
   assert.equal(
@@ -857,7 +868,7 @@ test('a v1 per-profile SSH override names its remote profile on guarded routes',
   )
 })
 
-test('a file request naming a chat names its profile on that profile\'s URL override only (#174620)', () => {
+test("a file request naming a chat names its profile on that profile's URL override only (#174620)", () => {
   const chatFile = '/api/fs/read-data-url?path=%2Fworkspace%2Fa.png&session_id=s1'
   const override = { mode: 'remote', remoteKind: 'url', source: 'profile' }
   const routed = { primaryProfile: 'default', profileRemoteOverride: true }
@@ -902,8 +913,13 @@ test("a save naming its chat in the body reaches the profile's URL override with
 test('a /api/profiles/<name>/… path already names its profile: no ambient scope is appended (#140791)', () => {
   for (const backend of [{ mode: 'local' }, { sharedPrimary: true }, { sharedRemote: true }]) {
     for (const ambient of ['default', '__all__', 'beta']) {
-      for (const path of ['/api/profiles/p2/soul', '/api/profiles/p2', '/api/profiles/p2/model',
-        '/api/profiles/projects/soul', '/api/profiles/sessions/soul']) {
+      for (const path of [
+        '/api/profiles/p2/soul',
+        '/api/profiles/p2',
+        '/api/profiles/p2/model',
+        '/api/profiles/projects/soul',
+        '/api/profiles/sessions/soul'
+      ]) {
         assert.equal(pathForRegistryBackendRequest(path, ambient, backend), path)
       }
 
@@ -915,21 +931,33 @@ test('a /api/profiles/<name>/… path already names its profile: no ambient scop
   }
 
   const catalog = '/api/profiles/catalog'
-  for (const [suffix, method] of [['setup?id=studio&name=artist', 'GET'], ['setup', 'POST'], ['update', 'POST']]) {
+  for (const [suffix, method] of [
+    ['setup?id=studio&name=artist', 'GET'],
+    ['setup', 'POST'],
+    ['update', 'POST']
+  ]) {
     const path = `${catalog}/${suffix}`
     assert.equal(pathWithProfileScope(path, 'other', method), path)
     assert.equal(pathWithGlobalRemoteProfile(path, 'other', { globalRemote: true, requestMethod: method }), path)
   }
-  assert.equal(pathWithProfileScope(`${catalog}/setup?id=studio`, 'other', 'GET'), `${catalog}/setup?id=studio&profile=other`)
+  assert.equal(
+    pathWithProfileScope(`${catalog}/setup?id=studio`, 'other', 'GET'),
+    `${catalog}/setup?id=studio&profile=other`
+  )
   assert.equal(pathWithProfileScope('/api/profiles/p2/soul', 'default'), '/api/profiles/p2/soul')
   // Method-aware: PATCH/DELETE of a profile NAMED active/import/sessions names that profile.
-  for (const [path, method] of [['/api/profiles/active', 'PATCH'], ['/api/profiles/import', 'DELETE'],
-    ['/api/profiles/sessions', 'DELETE']]) {
+  for (const [path, method] of [
+    ['/api/profiles/active', 'PATCH'],
+    ['/api/profiles/import', 'DELETE'],
+    ['/api/profiles/sessions', 'DELETE']
+  ]) {
     assert.equal(pathForRegistryBackendRequest(path, 'beta', { mode: 'local' }, method), path)
   }
 
-  assert.equal(pathForRegistryBackendRequest('/api/profiles/active', 'beta', { mode: 'local' }, 'GET'),
-    '/api/profiles/active?profile=beta')
+  assert.equal(
+    pathForRegistryBackendRequest('/api/profiles/active', 'beta', { mode: 'local' }, 'GET'),
+    '/api/profiles/active?profile=beta'
+  )
 })
 
 test('registry model reads and writes retain each profile on a shared local backend', () => {

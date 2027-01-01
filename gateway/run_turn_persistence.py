@@ -423,6 +423,32 @@ class GatewayTurnPersistenceMixin:
         store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         await store.append_to_transcript(session_id, row)
 
+    def _interactive_local_turn(self, source, event) -> bool:
+        # Bot DMs also arrive on LOCAL. Follow the reset policy for their bot: identity.
+        return (getattr(source, "platform", None) == Platform.LOCAL
+                and not getattr(event, "internal", False) and self._keeps_exhausted_session(source, event))
+
+    async def _hmwa_close_local_overflow(self, prepared):
+        """A viewer can miss the live error. Close a flushed input without copying the rejected payload."""
+        from agent.error_surface import build_error_surface_from_result
+        from gateway.run import _context_overflow_reply
+        from persistence.core.errors import PersistenceError
+
+        if not prepared.persistence_owner or not prepared.persistence_session_id:
+            return
+        # Provider errors can echo the entire request. Only keep bounded, localized guidance.
+        notice = _context_overflow_reply()
+        surface = build_error_surface_from_result({"failure_reason": "context_overflow", "failure_retryable": False})
+        try:
+            await cast("GatewayRunner", self).async_session_store.close_owned_turn(
+                prepared.persistence_session_id, prepared.persistence_owner, {
+                    "role": "assistant", "content": notice, "timestamp": time.time(),
+                    "display_kind": FAILED_TURN_DISPLAY_KIND,
+                    "display_metadata": {"error": notice, "error_surface": surface},
+                })
+        except PersistenceError:
+            logger.warning("Could not verify or close a local overflow turn", exc_info=True)
+
     def _hmwa_classify_turn_failure(self, agent_result, history, session_entry):
         """Classify a finished turn for transcript persistence. Returns
         ``(agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure)``.
@@ -445,7 +471,7 @@ class GatewayTurnPersistenceMixin:
         is_context_overflow_failure = is_context_overflow_failure_result(agent_result, len(history))
         if is_context_overflow_failure:
             logger.info(
-                "Skipping transcript persistence for context-overflow "
+                "Skipping input persistence for context-overflow "
                 "failure in session %s to prevent session growth loop.", session_entry.session_id,
             )
         elif agent_failed_early:
@@ -739,7 +765,7 @@ class GatewayTurnPersistenceMixin:
         prepared, response, agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure,
     ):
         """Persist this turn to the transcript (session_meta on first turn, user-only on transient
-        failure, nothing on context overflow), update last_prompt_tokens, and re-baseline the
+        failure, only a local failure notice on overflow), update last_prompt_tokens, and re-baseline the
         cached agent's message count."""
         from gateway.run import _resolve_gateway_model
         ts = time.time()  # Unix epoch float — consistent with DB storage
@@ -760,7 +786,11 @@ class GatewayTurnPersistenceMixin:
         _user_row = self._hmwa_user_transcript_entry(event, prepared, ts)
 
         if is_context_overflow_failure:
-            pass  # Skip all transcript writes — don't grow a broken session
+            # Never append the rejected input (#1630). A deferred compression is still in progress.
+            if (not agent_result.get("compression_deferred") and self._interactive_local_turn(source, event)
+                    and (agent_result.get("compression_exhausted")
+                         or agent_result.get("failure_reason") == "context_overflow")):
+                await self._hmwa_close_local_overflow(prepared)
         elif agent_failed_early and not agent_persisted and not _user_row["content"]:
             pass  # Restart recovery sends a blank event; refused before an agent, it said nothing.
         elif agent_result.get("failure_reason") == "content_policy_blocked":
@@ -1057,9 +1087,12 @@ class GatewayTurnPersistenceMixin:
         last_prompt_tokens = getattr(session_entry, "last_prompt_tokens", 0)
         if is_context_overflow_exception(e, prepared.history, last_prompt_tokens):
             # Context overflow / payload too large: a deterministic rejection (#107567), and the same
-            # no-grow rule as the persist path (#1630) — nothing is written into an oversized session.
+            # no-grow rule as the persist path (#1630) — never append the rejected input.
             from gateway.run import _context_overflow_reply
             from gateway.session_results import record_unexecuted_failure
+            if self._interactive_local_turn(source, event):
+                await self._hmwa_close_local_overflow(prepared)
+                return record_unexecuted_failure(_context_overflow_reply(), reason="context_overflow")
             return record_unexecuted_failure(_context_overflow_reply())
         if is_content_policy_exception(e, prepared.history, last_prompt_tokens):
             return await self._hmwa_content_policy_error_reply(e, event, source, session_entry, session_key, prepared)

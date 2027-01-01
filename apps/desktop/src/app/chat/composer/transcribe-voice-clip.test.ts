@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { hermesApiAs } from '@/api/client'
 import { transcribeAudio } from '@/hermes'
 import { STT_GATE_TIMEOUT_MS } from '@/lib/stt-gate'
-import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
+import { fetchVoiceClientConfigFor, transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 
 import { transcribeVoiceClip } from './transcribe-voice-clip'
 
@@ -17,7 +17,11 @@ vi.mock('@/api/client', async importOriginal => ({
   hermesApiAs: vi.fn()
 }))
 vi.mock('@/app/session/hooks/use-prompt-actions/utils', () => ({ blobToDataUrl: async () => 'data:audio/webm;base64,' }))
-vi.mock('@/lib/voice-client-direct', () => ({ transcribeAudioClientDirect: vi.fn(async () => 'from the provider') }))
+vi.mock('@/lib/voice-client-direct', () => ({
+  DirectSttError: Error,
+  fetchVoiceClientConfigFor: vi.fn(async () => null),
+  transcribeAudioClientDirect: vi.fn(async () => 'from the provider')
+}))
 
 const clip = new Blob(['x'], { type: 'audio/webm' })
 const tileAgent = { connectionId: 'remote-1', profile: 'quiet' }
@@ -51,11 +55,23 @@ it("a tile's take refuses when its agent's config read fails or stalls", async (
   expect(transcribeAudioClientDirect).not.toHaveBeenCalled()
 })
 
-// A provider called directly cuts or refuses a take over its length limit; the gateway splits it.
-it('a long take goes to the gateway, a short one straight to the provider', async () => {
+// OpenAI and Mistral cut or refuse a take over their length limit, and only the gateway splits it. Any other
+// server may be one that only this machine can reach.
+it.each([
+  ['openai', 'https://api.openai.com/v1', 'gpt-4o-transcribe', 'up', 'from the relay'],
+  ['openai', 'https://api.openai.com/v1', 'gpt-4o-transcribe', 'down', 'from the provider'],
+  ['openai', 'https://api.openai.com/v1', 'gpt-transcribe', 'up', 'from the provider'],
+  ['openai', 'http://192.168.1.20:8000/v1', 'whisper-1', 'up', 'from the provider'],
+  ['groq', 'https://api.groq.com/openai/v1', 'whisper-large-v3-turbo', 'up', 'from the provider']
+])('a 20 minute take with %s at %s, %s, its way out of the gateway %s, comes %s', async (...row) => {
+  const [provider, base_url, model, gateway, expected] = row
+  const take = new Blob([new Uint8Array(20 * 240_000)], { type: 'audio/webm' })
   vi.mocked(hermesApiAs).mockResolvedValue({ stt: { enabled: true } })
-  const minutes = (count: number) => new Blob([new Uint8Array(count * 240_000)], { type: 'audio/webm' })
+  vi.mocked(fetchVoiceClientConfigFor).mockResolvedValue({ stt: { base_url, mode: 'direct', model, provider } } as never)
 
-  await expect(transcribeVoiceClip(minutes(2), tileAgent)).resolves.toBe('from the provider')
-  await expect(transcribeVoiceClip(minutes(20), tileAgent)).resolves.toBe('from the relay')
+  if (gateway === 'down') {
+    vi.mocked(transcribeAudio).mockRejectedValueOnce(new Error('400: {"detail":"Connection error"}'))
+  }
+
+  await expect(transcribeVoiceClip(take, tileAgent)).resolves.toBe(expected)
 })

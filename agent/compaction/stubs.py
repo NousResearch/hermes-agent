@@ -29,6 +29,7 @@ from agent.compaction.host_views import prompt_cache_event
 from agent.compaction.protocols import ArchiveCompactor, PrunedRowRewriter, SessionBound, class_provides
 from agent.compaction.turn_state_access import turn_state_of
 from agent.compaction.attempt import is_demoted_stub, without_skill_safety_rule
+from agent.compaction.kept_rows import keep_frozen_rows, retain_instruction_reads
 from session_rules.recovery import tool_may_have_side_effect
 from session_rules.tool_outcomes import is_unfinished_tool_result
 
@@ -479,20 +480,6 @@ def signed_replay_span(messages: list[Message]) -> range:
     return range(max(last_user, 0), last_signed + 1) if last_signed >= 0 else range(0)
 
 
-def keep_frozen_rows(
-    messages: list[Message], pruned: list[Message], frozen: Iterable[int],
-) -> tuple[list[Message], int]:
-    """*pruned* with every index in *frozen* put back to its original row, and how many shortened rows that
-    restored. A prune never adds, drops or reorders rows, so indices line up."""
-    out = list(pruned)
-    restored = 0
-    for idx in frozen:
-        if 0 <= idx < min(len(messages), len(out)) and out[idx] is not messages[idx]:
-            restored += out[idx] != messages[idx]
-            out[idx] = messages[idx]
-    return out, restored
-
-
 def _keep_running_turn(
     messages: list[Message], pruned: list[Message], turn_start: int | None,
 ) -> tuple[list[Message], int] | None:
@@ -666,7 +653,7 @@ class ProactivePruneMixin:
         results larger than ``min_prune_chars`` (the only floor ``proactive_prune_min_result_chars`` raises);
         (3) truncate oversized tool_call arguments on non-tail assistant messages; (3.5) retire image payloads on all
         but the newest ``_MAX_KEEP_TOOL_IMAGES`` image-bearing tool results, except a pending round that fits the hard
-        share (#92699).
+        share (#92699). The last delivered instruction-file reads stay whole (``kept_rows``).
         """
         if not (cold_cache or self.would_proactively_prune(current_tokens)):
             return messages, 0
@@ -694,7 +681,7 @@ class ProactivePruneMixin:
         pruned_msgs, restored = kept
         # Signed thinking / encrypted reasoning replays against the turn's prefix as the model saw it.
         pruned_msgs, restored_signed = keep_frozen_rows(messages, pruned_msgs, signed_replay_span(messages))
-        pruned_count -= restored + restored_signed
+        pruned_count -= restored + restored_signed + retain_instruction_reads(messages, pruned_msgs)
         if pruned_count <= 0:
             return self._skipped_prune(messages, "nothing_eligible", current_tokens)
         # Prompt-cache hysteresis: commit only when the reclaim is meaningful. The warm gate lowers the cold one

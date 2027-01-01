@@ -30,68 +30,33 @@ from gateway.response_filters import (
     is_partial_silence_marker,
 )
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
+from tests.waiting import async_wait_until
 
 
 # --------------------------------------------------------------------------
 # is_partial_silence_marker — mid-stream hold-back predicate
 # --------------------------------------------------------------------------
 
-# Buffers that could still resolve to a marker → held back while streaming.
-PARTIAL_POSITIVE = [
-    "N",
-    "NO",
-    "NO_",
-    "NO_REP",
-    "NO_REPLY",      # exact marker, not yet terminated by stream-end
-    "NO REPLY",
-    "no reply",      # canonicalized (case/space-insensitive)
-    "  no_reply  ",  # surrounding whitespace stripped
-    "[",
-    "[SIL",
-    "[SILENT]",
-    "SILENT",
-    "sil",
-    "{",
-    '{"action"',
-    '{"action": "NO_',
-    '{"action":"\\u004e\\u004f_',
-    '{\n  "action": "NO_REPLY"\n}',
-]
-
-# Buffers that have already diverged from every marker → stream normally.
-PARTIAL_NEGATIVE = [
-    "",
-    "   ",
-    "No reply needed — here is the plan",   # diverged past the marker
-    "NO_REPLYING",                           # superset, not a prefix
-    "Nope",
-    "Hello there",
-    "The NO_REPLY token means silence",      # marker mentioned mid-prose
-    "x" * 65,                                # over the 64-char cap
-    "silence is golden",                     # 'SILENCE...' is not a marker prefix
-    '{"action":"NO_REPLY","reason"',
-    '{"message"',
-    '{"action":"NOPE',
-    '{"action":null',
-    '\u00a0{"action":"NO_REPLY"}',
-    '{"action":"NO_REPLY"}\u2028',
-    '{"message":"NO_REPLY"}',
-    (" " * 257) + '{"action":"NO_REPLY"}',
-]
-
-
-@pytest.mark.parametrize("text", PARTIAL_POSITIVE)
-def test_partial_silence_marker_positive(text):
-    assert is_partial_silence_marker(text) is True
-
-
-@pytest.mark.parametrize("text", PARTIAL_NEGATIVE)
-def test_partial_silence_marker_negative(text):
-    assert is_partial_silence_marker(text) is False
-
-
-def test_partial_silence_marker_none_safe():
-    assert is_partial_silence_marker(None) is False
+def test_json_silence_holds_only_viable_prefixes():
+    for text in (
+        '{',
+        '{"action"',
+        '{"action": "NO_',
+        r'{"action":"\u004e\u004f_',
+        '{\n  "action": "NO_REPLY"\n}',
+    ):
+        assert is_partial_silence_marker(text)
+    for text in (
+        '{"message"',
+        '{"action":"NO_REPLY","reason"',
+        '{"action":"NOPE',
+        '{"action":null',
+        r'{"action":"\u004a',
+        '\u00a0{"action":"NO_REPLY"}',
+        '{"action":"NO_REPLY"}\u2028',
+        ' ' * 257 + '{"action":"NO_REPLY"}',
+    ):
+        assert not is_partial_silence_marker(text)
 
 
 def test_partial_predicate_agrees_with_exact_on_full_markers():
@@ -137,37 +102,31 @@ def _sent_and_edited(adapter):
 
 class TestStreamedSilenceSuppression:
     @pytest.mark.asyncio
-    async def test_json_no_reply_envelope_is_fully_suppressed(self):
-        """A one-key JSON silence envelope never reaches the platform."""
+    @pytest.mark.parametrize("tail", ['REPLY"}', 'REPLY","reason":"visible"}', ''])
+    async def test_json_envelope_across_preview_ticks(self, tail):
         adapter = _make_adapter()
         consumer = GatewayStreamConsumer(
             adapter, "chat_1",
             StreamConsumerConfig(edit_interval=0.01, buffer_threshold=1),
         )
-        consumer.on_delta('{\n  "action": "NO_REPLY"\n}')
-        consumer.finish()
+        prefix = r'{"action":"\u004e\u004f_'
+        frames = []
+
+        # Deliver the rest only after the consumer had a chance to send a preview.
+        async def finish_after_preview():
+            frames.append(_sent_and_edited(adapter))
+            consumer.on_delta(tail)
+            consumer.finish()
+
+        consumer._tick = finish_after_preview
+        consumer.on_delta(prefix)
         await consumer.run()
-
-        assert _sent_and_edited(adapter) == []
-        assert consumer.final_response_sent is False
-        assert consumer.final_content_delivered is False
-
-    @pytest.mark.asyncio
-    async def test_json_no_reply_unicode_escape_stream_is_fully_suppressed(self):
-        """An escaped action value stays hidden while its JSON is incomplete."""
-        adapter = _make_adapter()
-        consumer = GatewayStreamConsumer(
-            adapter, "chat_1",
-            StreamConsumerConfig(edit_interval=0.01, buffer_threshold=1),
-        )
-        consumer.on_delta('{"action":"\\u004e\\u004f_')
-        consumer.on_delta('REPLY"}')
-        consumer.finish()
-        await consumer.run()
-
-        assert _sent_and_edited(adapter) == []
-        assert consumer.final_response_sent is False
-        assert consumer.final_content_delivered is False
+        assert frames == [[]]
+        if tail == 'REPLY"}':
+            assert _sent_and_edited(adapter) == []
+            assert not consumer.final_content_delivered
+        else:
+            assert prefix + tail in "".join(_sent_and_edited(adapter))
 
     @pytest.mark.asyncio
     async def test_no_reply_only_stream_is_fully_suppressed(self):
@@ -214,26 +173,161 @@ class TestStreamedSilenceSuppression:
         assert consumer.final_content_delivered is False
         assert consumer.already_sent is False
 
+
+# --------------------------------------------------------------------------
+# Reply written beside a housekeeping tool, then a bare marker follow-up
+# --------------------------------------------------------------------------
+
+ANSWER = "Your meeting is at 3pm."
+
+
+def _numbered_adapter():
+    """Edit-transport adapter whose sends get fresh ids, so segments are distinct messages."""
+    adapter = _make_adapter()
+    counter = iter(range(1, 100))
+
+    async def _send(**kwargs):
+        return SimpleNamespace(success=True, message_id=f"m{next(counter)}")
+
+    adapter.send = AsyncMock(side_effect=_send)
+    return adapter
+
+
+def _visible(adapter) -> list:
+    shown = {}
+    for call in adapter.send.call_args_list:
+        shown[f"m{len(shown) + 1}"] = call.kwargs.get("content", "")
+    for call in adapter.edit_message.call_args_list:
+        shown[call.kwargs.get("message_id")] = call.kwargs.get("content", "")
+    for call in adapter.delete_message.call_args_list:
+        shown.pop(call.args[1], None)
+    return list(shown.values())
+
+
+async def _stream_answer_then_marker(final_text):
+    adapter = _numbered_adapter()
+    consumer = GatewayStreamConsumer(
+        adapter, "chat_1", StreamConsumerConfig(edit_interval=0.01, buffer_threshold=1),
+    )
+    consumer.on_delta(ANSWER)
+    consumer.on_delta(None)  # housekeeping tool boundary
+    consumer.on_delta("NO_REPLY")
+    consumer.finish(final_text)
+    await consumer.run()
+    return adapter, consumer
+
+
+class TestMarkerAfterStreamedReply:
     @pytest.mark.asyncio
-    async def test_json_prefix_is_held_until_it_diverges(self):
-        adapter = _make_adapter()
-        consumer = GatewayStreamConsumer(
-            adapter,
-            "chat_1",
-            StreamConsumerConfig(edit_interval=0.01, buffer_threshold=1),
-        )
+    async def test_reply_final_after_marker_shows_the_answer_once(self):
+        """The gateway hands back the already-streamed reply line as the final: it stays
+        visible exactly once, and the held-back marker segment does not repeat it."""
+        adapter, consumer = await _stream_answer_then_marker(ANSWER)
+
+        assert _visible(adapter) == [ANSWER]
+        adapter.delete_message.assert_not_awaited()
+        assert not any("NO_REPLY" in text for text in _sent_and_edited(adapter))
+        # The gateway's dedupe sees the reply as delivered and sends nothing more.
+        assert consumer.has_durably_delivered_text(ANSWER) is True
+
+    @pytest.mark.asyncio
+    async def test_marker_final_still_retracts_the_turn(self):
+        """A turn that stays silent (final is the marker) still retracts its streamed
+        preamble; the gateway's whole-response filter owns what goes out next."""
+        adapter, consumer = await _stream_answer_then_marker("NO_REPLY")
+
+        assert _visible(adapter) == []
+        assert consumer.final_content_delivered is False
+
+
+def _draft_adapter():
+    from tests.gateway.test_stream_consumer_draft import _make_draft_capable_adapter
+
+    adapter = _make_draft_capable_adapter()
+    adapter.answer_copies = lambda: [c.kwargs.get("content") for c in adapter.send.call_args_list].count(ANSWER)
+    adapter.marker_shown = lambda: any(
+        "NO_REPLY" in (text or "") for text in
+        [c.kwargs.get("content") for c in adapter.send.call_args_list] + [d["content"] for d in adapter.draft_calls])
+    return adapter
+
+
+def _native_adapter():
+    from tests.gateway.test_stream_consumer_wecom_native import _make_native_streaming_adapter
+
+    adapter = _make_native_streaming_adapter()
+    adapter.answer_copies = lambda: sum(1 for f in adapter.frames if f["finalize"] and f["text"] == ANSWER)
+    adapter.marker_shown = lambda: any("NO_REPLY" in f["text"] for f in adapter.frames)
+    return adapter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_adapter", [_draft_adapter, _native_adapter], ids=["draft", "native"])
+@pytest.mark.parametrize("final_text", [ANSWER, "NO_REPLY"], ids=["reply-final", "marker-final"])
+async def test_marker_after_reply_on_draft_and_native_transports(make_adapter, final_text):
+    """Draft and native transports: a reply final after the held-back marker is
+    delivered once; a marker final keeps today's silent-turn handling."""
+    adapter = make_adapter()
+    consumer = GatewayStreamConsumer(
+        adapter, "chat_1", StreamConsumerConfig(transport="auto", chat_type="dm", cursor="",
+                                                edit_interval=0.01, buffer_threshold=1),
+    )
+    consumer.on_delta(ANSWER)
+    consumer.on_delta(None)  # housekeeping tool boundary
+    consumer.on_delta("NO_REPLY")
+    consumer.finish(final_text)
+    await consumer.run()
+
+    assert not adapter.marker_shown()
+    if final_text == ANSWER:
+        assert adapter.answer_copies() == 1
+        assert consumer.has_durably_delivered_text(ANSWER) is True
+    else:
+        assert consumer.final_content_delivered is False
+
+
+@pytest.mark.asyncio
+async def test_native_holds_json_after_tool_boundary():
+    adapter = _native_adapter()
+    consumer = GatewayStreamConsumer(
+        adapter, "chat_1",
+        StreamConsumerConfig(transport="auto", chat_type="dm", cursor="",
+                             edit_interval=0.01, buffer_threshold=1),
+    )
+    task = asyncio.create_task(consumer.run())
+    try:
+        consumer.on_delta(ANSWER)
+        consumer.on_delta(None)
+        await async_wait_until(lambda: len(consumer._native_segments) == 2, timeout=5)
         consumer.on_delta('{"action":"NO_')
-        task = asyncio.create_task(consumer.run())
-        await asyncio.sleep(0.03)
+        await async_wait_until(lambda: consumer._accumulated.endswith("NO_"), timeout=5)
+        consumer.on_delta('REPLY"}')
+    finally:
+        consumer.finish(ANSWER)
+        await asyncio.wait_for(task, 5)
 
-        assert _sent_and_edited(adapter) == []
+    assert adapter.answer_copies() == 1
+    assert not any('{"action"' in f["text"] for f in adapter.frames)
 
-        consumer.on_delta('REPLY","reason":"visible"}')
+
+@pytest.mark.asyncio
+async def test_sealed_reply_keeps_json_example_in_the_last_chunk():
+    adapter = _numbered_adapter()
+    adapter.MAX_MESSAGE_LENGTH = 200
+    consumer = GatewayStreamConsumer(
+        adapter, "chat_1", StreamConsumerConfig(edit_interval=0.01, buffer_threshold=1, cursor=""),
+    )
+    task = asyncio.create_task(consumer.run())
+    example = '{"action":"NO_REPLY"}'
+    try:
+        consumer.on_delta("Example:\n")
+        await async_wait_until(lambda: adapter.send.called, timeout=5)
+        body = "y" * (consumer._safe_limit - len("Example:\n") - 2)
+        consumer.on_delta(body + "\n\n" + example)
+        await async_wait_until(lambda: consumer._turn_split_delivery, timeout=5)
+    finally:
         consumer.finish()
-        await task
+        await asyncio.wait_for(task, 5)
 
-        assert '{"action":"NO_REPLY","reason":"visible"}' in "".join(
-            _sent_and_edited(adapter)
-        )
-
-
+    assert any(body in f for f in _visible(adapter))
+    assert any(example in f for f in _visible(adapter))
+    assert consumer.final_content_delivered

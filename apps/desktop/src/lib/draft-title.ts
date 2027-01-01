@@ -1,14 +1,17 @@
-import { SLASH_COMMAND_RE } from './chat-runtime'
+import { SLASH_COMMAND_RE } from '@hermes/shared'
 
 /** Matches `agent/title_generator.py`'s MAX_DERIVED_TITLE_CHARS, so a draft
  *  doesn't visibly reflow the moment the backend's derived title replaces it. */
 const MAX_DRAFT_TITLE_CHARS = 48
 
+/** A line that is only a code-fence delimiter or only images, as in the backend's `_MARKUP_LINE_RE`. */
+const MARKUP_LINE_RE = /^(?:(?:`{3,}|~{3,})\s*[^\s`]*|!\[[^\]]*\]\(\S*\)(?:\s+!\[[^\]]*\]\(\S*\))*)$/
+
 /**
  * Name a draft after what the user has typed into it.
  *
- * The client-side twin of the backend's `derive_title`: first meaningful line,
- * whitespace collapsed, cut on a word boundary. It runs before any session
+ * The client-side twin of the backend's `derive_title`: first line that is more
+ * than markup (a fence delimiter, an image) or else the first line, whitespace collapsed, cut on a word boundary. It runs before any session
  * exists, so it can't reach the real titler — a draft has no persisted row and
  * no opening message yet, which is exactly what `apply_instant_title` needs.
  *
@@ -16,11 +19,11 @@ const MAX_DRAFT_TITLE_CHARS = 48
  * rather than showing a title that says less than the placeholder.
  */
 export function deriveDraftTitle(text: string): string {
-  const line =
-    text
-      .split('\n')
-      .find(candidate => candidate.trim())
-      ?.trim() ?? ''
+  const lines = text
+    .split('\n')
+    .map(candidate => candidate.trim())
+    .filter(Boolean)
+  const line = lines.find(candidate => !MARKUP_LINE_RE.test(candidate)) ?? lines[0]
 
   if (!line) {
     return ''

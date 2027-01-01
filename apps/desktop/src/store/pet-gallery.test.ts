@@ -1,7 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $connectionsRegistry } from './connection-registry-state'
 import { $petInfo, setPetInfo } from './pet'
-import { $petGallery, adoptPet, type GatewayRequest, loadPetGallery, resetPetGallery } from './pet-gallery'
+import {
+  $petGallery,
+  $petGalleryError,
+  $petGalleryStatus,
+  adoptPet,
+  type GatewayRequest,
+  loadPetGallery,
+  removePet,
+  resetPetGallery,
+  setPetScale
+} from './pet-gallery'
+import { $petGenError, generateDrafts, resetPetGen } from './pet-generate'
+import { $activeGatewayProfile, $newChatProfile, $newChatRoute, pinNewChatProfile } from './profile'
+import { $selectedStoredSessionId, setConnection, setSessions } from './session'
 
 function localGallery() {
   return {
@@ -206,5 +220,160 @@ describe('pet gallery pet.info sync', () => {
     const methods = requestMock.mock.calls.map(([method]) => method)
     expect(methods).toEqual(['pet.select', 'pet.info.meta'])
     expect($petInfo.get().spritesheetBase64).toBe('large-sprite-payload')
+  })
+})
+
+describe('pet RPCs stay with the agent they started for (HADESK-675)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    resetPetGallery()
+    setPetInfo({ enabled: false })
+    $newChatProfile.set(null)
+    $newChatRoute.set(null)
+    $selectedStoredSessionId.set(null)
+    $activeGatewayProfile.set('default')
+    setConnection(null)
+  })
+
+  it('a debounced resize persists to the pet that was resized, not the chat focused 200 ms later', async () => {
+    vi.useFakeTimers()
+    setConnection({ mode: 'local' } as never)
+    $activeGatewayProfile.set('default')
+    setPetInfo({ enabled: true, scale: 0.33, slug: 'dot', spritesheetBase64: 'x' })
+
+    const calls: Array<[string, Record<string, unknown>]> = []
+    const request = (async (method: string, params: Record<string, unknown> = {}) => {
+      calls.push([method, params])
+
+      return { ok: true, scale: params.scale }
+    }) as unknown as GatewayRequest
+
+    setPetScale(request, 0.5)
+    // Another agent's chat takes focus before the debounce fires.
+    pinNewChatProfile('bravo')
+    await vi.advanceTimersByTimeAsync(250)
+
+    expect(calls).toEqual([['pet.scale', { profile: 'default', scale: 0.5 }]])
+  })
+
+  it("drops a gallery reply that lands after another agent's pet took the screen", async () => {
+    setConnection({ mode: 'local' } as never)
+    $activeGatewayProfile.set('default')
+
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => (release = resolve))
+    const request = (async (method: string) => {
+      if (method === 'pet.gallery') {
+        await gate
+
+        return localGallery()
+      }
+
+      return { enabled: false }
+    }) as unknown as GatewayRequest
+
+    const load = loadPetGallery(request)
+    pinNewChatProfile('bravo')
+    release()
+    await load
+
+    expect($petGallery.get()).toBeNull()
+  })
+
+  describe('with a stored chat in front', () => {
+    const unnamed = { baseUrl: 'http://env-box:9119/', mode: 'remote' }
+    const machines = [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'homelab', kind: 'remote', label: 'Studio box', url: 'http://studio:9119' },
+      { id: 'env-box', kind: 'remote', label: 'Env box', url: 'http://env-box:9119' }
+    ]
+
+    const change = async (connection: object | null, owner?: string) => {
+      setConnection(connection as never)
+      $connectionsRegistry.set({ connections: machines } as never)
+      setSessions([{ connection_id: owner, id: 'chat-1', profile: 'default' }] as never)
+      $selectedStoredSessionId.set('chat-1')
+      const request = vi.fn(async (_method: string, _params?: object) => ({ ok: true }))
+      const done: boolean[] = []
+
+      for (const run of [adoptPet, removePet]) {
+        $petGallery.set(localGallery())
+        done.push(await run(request as unknown as GatewayRequest, 'boba', 'failed'))
+      }
+
+      return { done, error: $petGalleryError.get(), sent: request.mock.calls.map(([method]) => method) }
+    }
+
+    afterEach(() => {
+      $selectedStoredSessionId.set(null)
+      $newChatRoute.set(null)
+      setSessions([])
+      $connectionsRegistry.set(null)
+      setConnection(null)
+    })
+
+    it.each([
+      ['homelab', 'Studio box'],
+      ['local', 'This device']
+    ])('a remote primary without a name gets no pet change for a chat of %s', async (owner, label) => {
+      const { done, error, sent } = await change(unnamed, owner)
+
+      expect(done).toEqual([false, false])
+      expect(error).toContain(label)
+      expect(sent).toEqual([])
+    })
+
+    it.each([
+      ['an untagged chat of the unnamed remote', unnamed, undefined],
+      ['a chat of the same remote, saved by address', unnamed, 'env-box'],
+      ['a chat of the named primary', { baseUrl: 'http://studio:9119', connectionId: 'homelab', mode: 'remote' }, 'homelab'],
+      ["the Webapp's local id", { baseUrl: 'http://served:9119', connectionId: 'local', mode: 'remote' }, 'local'],
+      ['a connection that is not known yet', null, 'homelab']
+    ])('%s still changes its pet', async (_name, connection, owner) => {
+      const { done, sent } = await change(connection, owner)
+
+      expect(done).toEqual([true, true])
+      expect(sent).toEqual(expect.arrayContaining(['pet.select', 'pet.remove']))
+    })
+
+    it('a plain draft on the unnamed remote still changes its pet, whatever machine is saved for startup', async () => {
+      setConnection(unnamed as never)
+      $connectionsRegistry.set({ connections: machines, launchMode: 'primary', primary: 'homelab' } as never)
+      $petGallery.set(localGallery())
+      const request = vi.fn(async () => ({ ok: true }))
+
+      await expect(adoptPet(request as unknown as GatewayRequest, 'boba', 'failed')).resolves.toBe(true)
+    })
+  })
+
+  it('sends no selection while the focused chat belongs to another connection', async () => {
+    setConnection({ mode: 'local' } as never)
+    $connectionsRegistry.set({ connections: [{ id: 'homelab', label: 'Studio box' }] } as never)
+    $newChatRoute.set({ connectionId: 'homelab', profile: 'default' })
+    $petGallery.set(localGallery())
+    const request = vi.fn(async () => ({ ok: true }))
+
+    const send = request as unknown as GatewayRequest
+    await expect(adoptPet(send, 'boba', 'failed')).resolves.toBe(false)
+    await expect(generateDrafts(send, { prompt: 'a fox' })).resolves.toBe(false)
+
+    expect(request).not.toHaveBeenCalled()
+    expect($petGalleryError.get()).toContain('Studio box')
+    expect($petGenError.get()).toContain('Studio box')
+
+    // Back on a chat of this window's machine the picker works again and the notice is gone.
+    $newChatRoute.set(null)
+    await loadPetGallery(send)
+    $petGallery.set(localGallery())
+    $petGalleryStatus.set('ready')
+    $petGalleryError.set('old notice')
+    await loadPetGallery(send)
+    expect($petGalleryError.get()).toBeNull()
+    await expect(adoptPet(send, 'boba', 'failed')).resolves.toBe(true)
+    expect(request).toHaveBeenCalledWith('pet.select', { profile: 'default', slug: 'boba' })
+
+    resetPetGen()
+    $connectionsRegistry.set(null)
+    setConnection(null)
   })
 })

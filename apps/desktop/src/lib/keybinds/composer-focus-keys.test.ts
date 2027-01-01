@@ -1,13 +1,17 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $floatingComposerOwner } from '@/app/chat/composer/floating-state'
 import { $workspaceIsPage } from '@/app/routes'
+import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { $switcherOpen, closeSwitcher } from '@/store/session-switcher'
 
 import {
   composerFocusBlockedBySurface,
   composerFocusKeysAllowed,
   isActivateOnEnterTarget,
-  typeToFocusChar
+  typeToFocusChar,
+  visibleClarifyCard
 } from './composer-focus-keys'
 
 function keydown(init: KeyboardEventInit & { target?: EventTarget }): KeyboardEvent {
@@ -121,9 +125,29 @@ describe('typeToFocusChar', () => {
 })
 
 describe('composerFocusKeysAllowed', () => {
+  // The clarify resolver reads the zone ladder, so these have to start neutral.
+  const resetZones = () => {
+    $activeTreeGroup.set(null)
+    $hoveredTreeGroup.set(null)
+    $floatingComposerOwner.set(null)
+  }
+
+  /** A live clarify card inside its own split zone, both on screen. */
+  function cardInZone(zone: string): HTMLElement {
+    const group = document.createElement('div')
+    group.setAttribute('data-tree-group', zone)
+    const card = document.createElement('div')
+    card.setAttribute('data-clarify-choices', '2')
+    group.append(card)
+    document.body.append(group)
+
+    return card
+  }
+
   beforeEach(() => {
     $workspaceIsPage.set(false)
     closeSwitcher()
+    resetZones()
     document.body.replaceChildren()
     vi.spyOn(document, 'activeElement', 'get').mockReturnValue(document.body)
   })
@@ -131,6 +155,7 @@ describe('composerFocusKeysAllowed', () => {
   afterEach(() => {
     $workspaceIsPage.set(false)
     closeSwitcher()
+    resetZones()
     document.body.replaceChildren()
     vi.restoreAllMocks()
   })
@@ -144,13 +169,14 @@ describe('composerFocusKeysAllowed', () => {
     expect(composerFocusKeysAllowed(keydown({ key: 'h', code: 'KeyH', target: document.body }), 'type')).toBe(true)
   })
 
-  it('refuses editables; refuses Enter on buttons but allows / and typing', () => {
+  it('refuses editables; leaves Enter and Space to buttons but allows / and typing', () => {
     const input = document.createElement('input')
     const button = document.createElement('button')
     document.body.append(input, button)
 
     expect(composerFocusKeysAllowed(keydown({ key: 'a', code: 'KeyA', target: input }), 'type')).toBe(false)
     expect(composerFocusKeysAllowed(keydown({ key: 'Enter', code: 'Enter', target: button }), 'enter')).toBe(false)
+    expect(composerFocusKeysAllowed(keydown({ key: ' ', code: 'Space', target: button }), 'type')).toBe(false)
     expect(composerFocusKeysAllowed(keydown({ key: '/', code: 'Slash', target: button }), '/')).toBe(true)
     expect(composerFocusKeysAllowed(keydown({ key: 'a', code: 'KeyA', target: button }), 'type')).toBe(true)
   })
@@ -199,5 +225,53 @@ describe('composerFocusKeysAllowed', () => {
 
     expect(composerFocusKeysAllowed(keydown({ key: 'a', target: document.body }), 'type')).toBe(true)
     expect(composerFocusKeysAllowed(keydown({ key: 'Enter', target: document.body }), 'enter')).toBe(true)
+  })
+
+  it('picks the focused zone when a split shows two visible cards', () => {
+    const cardA = cardInZone('zone-a')
+    const cardB = cardInZone('zone-b')
+
+    // Document order would pin this to zone-a forever, so zone-b's card could
+    // never take its own shortcut. Both directions are asserted for that reason.
+    $activeTreeGroup.set('zone-b')
+    expect(visibleClarifyCard()).toBe(cardB)
+
+    $activeTreeGroup.set('zone-a')
+    expect(visibleClarifyCard()).toBe(cardA)
+  })
+
+  it('answers in the focused card or the chat in use, never the one under the pointer', () => {
+    const cardA = cardInZone('zone-a')
+    const cardB = cardInZone('zone-b')
+
+    $activeTreeGroup.set('zone-a')
+    $hoveredTreeGroup.set('zone-b')
+    expect(visibleClarifyCard()).toBe(cardA)
+
+    const choice = document.createElement('button')
+    cardB.append(choice)
+    vi.spyOn(document, 'activeElement', 'get').mockReturnValue(choice)
+    expect(visibleClarifyCard()).toBe(cardB)
+  })
+
+  it('leaves the keys to the chat in use when only another chat asks something', () => {
+    const cardB = cardInZone('zone-b')
+
+    $activeTreeGroup.set('zone-a')
+    $hoveredTreeGroup.set('zone-b')
+    expect(visibleClarifyCard()).toBeNull()
+    expect(composerFocusKeysAllowed(keydown({ key: '2', target: document.body }), 'type')).toBe(true)
+
+    // Another panel (files) is in use: the question of the last chat still takes its keys.
+    $floatingComposerOwner.set({ groupId: 'zone-b', id: 'b', target: 'tile:b' })
+    expect(visibleClarifyCard()).toBe(cardB)
+  })
+
+  it('takes the first card when no zone is in use yet', () => {
+    const cardA = cardInZone('zone-a')
+    cardInZone('zone-b')
+
+    expect(visibleClarifyCard()).toBe(cardA)
+    expect(composerFocusKeysAllowed(keydown({ key: 'Enter', target: document.body }), 'enter')).toBe(false)
   })
 })

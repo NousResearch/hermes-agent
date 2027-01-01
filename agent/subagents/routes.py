@@ -474,7 +474,9 @@ def _route_conflict(task_list: list[dict[str, Any]], routes: list[TaskRoute], re
 
 
 def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, Any], parent_agent: Any,
-                        requested: Optional[Mapping[str, Any]] = None) -> tuple[list[TaskRoute], Optional[str]]:
+                        requested: Optional[Mapping[str, Any]] = None, *,
+                        resume_subagent_id: Optional[str] = None,
+                        resume_delegation_id: Optional[str] = None) -> tuple[list[TaskRoute], Optional[str]]:
     """One :class:`TaskRoute` per task from the backend the session's ``delegate_task`` was built from (else
     ``delegation.backend``), or ``([], error)`` when that backend cannot run (fails closed, never another backend).
     A task the backend cannot route gets a route with ``error`` set; its siblings are unaffected. A task naming a
@@ -489,6 +491,10 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
         return [], str(exc)
     declared = _declared_parameters(provider, config)
     context = route_context() if _takes_context(provider) else None
+    if context is not None and resume_subagent_id is not None:
+        context = replace(context, resume_subagent_id=resume_subagent_id,
+                          resume_delegation_id=resume_delegation_id,
+                          resume_parent_session_id=getattr(parent_agent, "session_id", None))
     cache: dict[str, TaskRoute] = {}
     routes: list[TaskRoute] = []
     for i, task in enumerate(task_list):

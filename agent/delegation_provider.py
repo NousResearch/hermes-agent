@@ -82,6 +82,12 @@ class RouteContext:
     source: str
     owner_chat: Optional[bool] = None
     cron: bool = False
+    # Only for a route rebuilt after a durable claim. The previous delegation
+    # may be unknown on older rows. The parent is the continuing caller, not
+    # necessarily the original owner. These IDs are not permission to run.
+    resume_subagent_id: Optional[str] = None
+    resume_delegation_id: Optional[str] = None
+    resume_parent_session_id: Optional[str] = None
 
 
 class DelegationProvider(ProviderBase):

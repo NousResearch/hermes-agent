@@ -33,6 +33,13 @@ READ_ONLY_SHELL_CHECK = ("[ -O \"$t\" ] && [ ! -w \"$tmp\" ] && { printf 'Permis
 FOLDER_TARGET_ERROR = "no file can be created in its folder"
 NO_TEMP_SHELL_ERROR = ("[ -n \"$tmp\" ] || { [ -w \"$d\" ] || printf 'Permission denied: '; "
                        f"printf '%s (%s %s)' \"$t\" '{FOLDER_TARGET_ERROR}' \"$d\"; exit 1; }}; ")
+# A file this user may write can sit where nothing may replace it: a folder that takes no new file, or a file mounted on
+# its own (`docker run -v f:/work/f`). The shell writer then stages the content in the temp folder and copies it over.
+STAGE_ELSEWHERE_SHELL = ("[ -n \"$tmp\" ] || [ -w \"$d\" ] || [ ! -f \"$t\" ] || [ ! -w \"$t\" ] || "
+                         "tmp=\"$(mktemp \"${TMPDIR:-/tmp}/.hermes-copy.XXXXXX\" 2>/dev/null || true)\"; ")
+SWAP_SHELL = ("case \"$tmp\" in */.hermes-copy.*) r=copy;; *) r=\"$(mv -f \"$tmp\" \"$t\" 2>&1)\" && r= || r=\"${r:-$t could not be replaced}\";; esac; "
+              "if [ -n \"$r\" ]; then { [ -f \"$t\" ] && [ -w \"$t\" ]; } || { printf '%s' \"$r\"; exit 1; }; "
+              "cat \"$tmp\" > \"$t\"; rm -f \"$tmp\"; fi; ")
 
 
 def _open_regular(path: str) -> Optional[int]:
@@ -150,6 +157,26 @@ def uses_changed_link(path: str, links: Mapping[str, bool]) -> bool:
     return False
 
 
+def _overwrite(target: str, data: bytes) -> None:
+    with open(target, "r+b") as fh:
+        fh.write(data)
+        fh.truncate()
+
+
+def _write_in_place(target: str, data: bytes, refused: OSError) -> None:
+    """Write into ``target`` itself when it cannot be replaced (``refused``) but this user may write it. Not atomic,
+    so the old content is put back if the new one does not fit."""
+    if refused.errno not in (errno.EACCES, errno.EPERM, errno.EBUSY, errno.EROFS) or not os.path.isfile(target) or not os.access(target, os.W_OK):
+        raise refused
+    old = Path(target).read_bytes()
+    try:
+        _overwrite(target, data)
+    except OSError:
+        with contextlib.suppress(OSError):
+            _overwrite(target, old)
+        raise
+
+
 def atomic_write(path: str, data: bytes) -> Optional[str]:
     """Replace ``path`` with ``data`` atomically; None on success, else an error message.
 
@@ -163,7 +190,7 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
     through a wider temp (the shell script's ``mktemp`` 0600 temp gave the same guarantee).
 
     A rename needs only the directory's permission, so a file its owner made read-only is refused first
-    (``write_refusal``)."""
+    (``write_refusal``). The reverse, a writable file that cannot be replaced, is written in place."""
     target = os.path.realpath(path) if os.path.islink(path) else path
     if os.path.isdir(target):
         return f"{target} {DIRECTORY_TARGET_ERROR}"
@@ -186,7 +213,10 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
                      0o666 if mode is None else 0o600)
     except OSError as e:
-        return f"{e.strerror or e}: {target} ({FOLDER_TARGET_ERROR} {parent})"
+        try:
+            return _write_in_place(target, data, e)
+        except OSError as failed:
+            return f"{failed.strerror or failed}: {target}" + (f" ({FOLDER_TARGET_ERROR} {parent})" if failed is e else "")
     try:
         if mode is not None:
             try:
@@ -195,7 +225,11 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
                 pass  # best effort, as in the shell script (the temp then stays 0o600)
         with open(fd, "wb") as fh:
             fh.write(data)
-        os.replace(tmp, target)
+        try:
+            os.replace(tmp, target)
+        except OSError as e:
+            _write_in_place(target, data, e)
+            os.unlink(tmp)
     except OSError as e:
         with contextlib.suppress(OSError):
             os.unlink(tmp)

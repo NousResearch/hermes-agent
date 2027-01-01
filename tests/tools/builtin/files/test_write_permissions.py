@@ -125,6 +125,25 @@ def test_a_folder_that_takes_no_new_file_is_named_instead_of_the_temp(root, monk
     assert f"no file can be created in its folder {root / 'a'}" in error and ".hermes-tmp" not in error
 
 
+@not_root
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+def test_a_writable_file_in_a_folder_that_takes_no_new_file_is_edited_in_place(root, monkeypatch, native):
+    """As for one file of this user's in a root-owned folder: replacing it is impossible, writing it is not."""
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    conf = root / "a/app.conf"
+    conf.write_text("old, and a longer line than the new one\n", encoding="utf-8")
+    conf.chmod(0o640)
+    (root / "a").chmod(0o555)
+    try:
+        _j(read_file_tool(str(conf), task_id="perm"))
+        written = _j(write_file_tool(str(conf), "old\n", task_id="perm"))
+        patched = _j(patch_tool(path=str(conf), old_string="old", new_string="new", task_id="perm"))
+    finally:
+        (root / "a").chmod(0o755)
+    assert "error" not in written and "error" not in patched, (written, patched)
+    assert _files(root / "a") == {"app.conf": "new"} and stat.S_IMODE(conf.stat().st_mode) == 0o640
+
+
 def _foreign(root, someone_elses, name="shared/foreign.txt"):
     path = root / name
     path.parent.mkdir(exist_ok=True)

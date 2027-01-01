@@ -291,18 +291,22 @@ def _parse_quotes(section: str) -> list[CarriedQuote]:
 
 
 def carried_sections(summary: str) -> CarriedSections:
-    """The quotes and anchor entries *summary*'s code-built sections hold (every copy, each once)."""
-    quotes: dict[str, CarriedQuote] = {}
+    """The quotes and anchor entries *summary*'s code-built sections hold, without copied sections."""
+    quotes: list[CarriedQuote] = []
+    seen_quote_texts: set[str] = set()
     anchors: dict[tuple[str, str], AnchorEntry] = {}
     for start, end, heading in _code_built_section_spans(summary or ""):
         section = summary[start:end]
         if heading == _LEAN_USER_MESSAGES_HEADING:
-            for carried in _parse_quotes(section):
-                quotes.setdefault(carried.text, carried)
+            section_quotes = _parse_quotes(section)
+            # Identical text within one section can be distinct turns, including the original brief.
+            # Suppress copies from earlier sections, not repetitions within the rendered chronology.
+            quotes.extend(q for q in section_quotes if q.text not in seen_quote_texts)
+            seen_quote_texts.update(q.text for q in section_quotes)
         elif heading == _LEAN_ANCHOR_HEADING:
             for entry in anchor_index_entries(section):
                 anchors.setdefault((entry.label, entry.value), entry)
-    return CarriedSections(tuple(quotes.values()), tuple(anchors.values()))
+    return CarriedSections(tuple(quotes), tuple(anchors.values()))
 
 
 # The Goal line only a deterministic fallback writes. A model-written summary must not keep it: the claim is the

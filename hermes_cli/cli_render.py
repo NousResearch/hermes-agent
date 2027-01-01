@@ -272,10 +272,14 @@ def _detect_light_mode_uncached() -> bool:
 # Light-mode equivalents of skin colors unreadable on cream backgrounds. Only colors used
 # as STANDALONE foregrounds: ones paired with a dark bg (status bar text on #1a1a2e) would
 # become invisible the other direction, hence #C0C0C0/#888888/#555555/#8B8682 are skipped.
+# #FFFFFF joins the near-white ladder rather than being skipped: it is the answer-body color a
+# dark-tuned skin authors (banner_text is printed as the reply text), so it must not survive
+# the flip as white-on-cream.
 _LIGHT_MODE_REMAP: dict[str, str] = {
     "#FFF8DC": "#1A1A1A", "#FFD700": "#9A6B00", "#FFBF00": "#8A5A00", "#B8860B": "#5C4500",
     "#DAA520": "#6B4F00", "#F1E6CF": "#1A1A1A", "#c9d1d9": "#24292F", "#EAF7FF": "#0F1B26",
-    "#F5F5F5": "#1A1A1A", "#FFF0D4": "#1A1A1A", "#CD7F32": "#8A4F1A", "#FFEFB5": "#3A2A00",
+    "#F5F5F5": "#1A1A1A", "#FFFFFF": "#1A1A1A", "#FFF0D4": "#1A1A1A", "#CD7F32": "#8A4F1A",
+    "#FFEFB5": "#3A2A00",
 }
 
 

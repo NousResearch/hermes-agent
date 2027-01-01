@@ -176,6 +176,32 @@ class TestSkinConfigHook:
         assert skin.get_color("banner_text") == "#1A1A1A"
         assert skin.get_color("response_border") == "#9A6B00"
 
+    def test_pure_white_answer_text_flips_in_light_mode(self, cli_mod):
+        """``banner_text: #FFFFFF`` is the answer-body color a dark-terminal skin authors
+        (cli_chat_turn_mixin reads it for the reply text). Without a table entry it survived
+        the flip untouched, so a skin tuned for dark rendered white-on-cream."""
+        from hermes_cli.skin_engine import SkinConfig
+
+        cli_mod._LIGHT_MODE_CACHE = True
+        skin = SkinConfig(name="white", colors={"banner_text": "#FFFFFF"})
+        assert skin.get_color("banner_text") == "#1A1A1A"
+        # Authored case is free-form: the table is upper-cased once, not per lookup.
+        lower = SkinConfig(name="white", colors={"banner_text": "#ffffff"})
+        assert lower.get_color("banner_text") == "#1A1A1A"
+
+    def test_pure_white_stands_in_dark_mode(self, cli_mod, monkeypatch):
+        """The flip is light-mode only; a dark terminal keeps the authored white."""
+        from hermes_cli.skin_engine import SkinConfig
+
+        for var in ("HERMES_TUI_LIGHT", "HERMES_TUI_THEME",
+                    "HERMES_TUI_BACKGROUND", "COLORFGBG"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("HERMES_LIGHT", "0")
+        cli_mod._LIGHT_MODE_CACHE = None
+        assert cli_mod._detect_light_mode() is False
+        skin = SkinConfig(name="white", colors={"banner_text": "#FFFFFF"})
+        assert skin.get_color("banner_text") == "#FFFFFF"
+
 @pytest.mark.platforms("linux")
 class TestOsc11DrainGuard:
     """Regression: a late-arriving OSC 11 reply must not leak into

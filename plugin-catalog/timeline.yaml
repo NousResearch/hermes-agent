@@ -1,0 +1,24 @@
+name: timeline
+repo: https://github.com/EdisonYu777/hermes-tasktree
+sha: 393535cbc960310f208abf6b361906ee8a086b97
+title: Task Tree
+description: 'Task Tree (任务树): the agent breaks a multi-step task into a hierarchical tree of leaf tasks with timeline_* tools; Hermes Desktop renders it as a right-sidebar panel (overview card with status, pause button and segmented progress, tree list, task detail page with discussion and revision history, progress reports) and as a progress bar above the composer. Pause/resume works on the whole tree or on a single branch (a task and its descendants). State is local: one JSON file per session under $HERMES_HOME/plugin-data/timeline/; the desktop half reads it through the plugin backend (/api/plugins/timeline); no network requests. The Python half registers the six timeline_* tools; the desktop half adds a right-sidebar pane and a composer strip. Design inspired by @deepseek-ai/dsh-timeline (MIT), independent implementation.'
+maintainer: EdisonYu777
+tier: community
+category: desktop
+version: "1.0.0"
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/EdisonYu777/hermes-tasktree#readme
+image: https://raw.githubusercontent.com/EdisonYu777/hermes-tasktree/393535cbc960310f208abf6b361906ee8a086b97/docs/tasktree-panel.png
+platforms: []
+capabilities:
+  provides_tools:
+    - timeline_pull
+    - timeline_read
+    - timeline_reply
+    - timeline_report
+    - timeline_tasks
+    - timeline_tree
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

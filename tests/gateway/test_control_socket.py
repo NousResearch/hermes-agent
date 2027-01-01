@@ -413,6 +413,71 @@ def test_unstatable_socket_in_home_is_replaced_only_when_stale(short_home: Path,
     assert not (home / "gateway.sock.path").exists()
 
 
+def test_home_answering_eperm_listens_on_private_fallback(short_home: Path, monkeypatch):
+    """sshfs (colima) and podman machine virtiofs (#144696): bind() on the in-home path fails with
+    EPERM, and a leftover socket inode can be unstatable the same way as on Docker Desktop virtiofs.
+    Bootstrap treats a missing listener as fatal, so the server must move to the private temp-dir
+    socket + 0600 pointer, and both discovery clients must reach it."""
+    import os
+    import stat
+
+    from hermes_cli.gateway_runtime_discovery import query_identify
+
+    home = short_home.resolve()  # the server resolves its home; macOS /tmp is a symlink to /private/tmp
+    home.chmod(0o700)
+    stale = home / "gateway.sock"
+    attempts = _refusing_start_unix_server(monkeypatch, refuse_under=home, err=errno.EPERM)
+    for name in ("lstat", "stat"):
+        real = getattr(os, name)
+
+        def unstatable(path, *a, _real=real, **k):
+            if os.fspath(path) == str(stale):
+                raise OSError(errno.EPERM, "Operation not permitted", str(stale))
+            return _real(path, *a, **k)
+
+        monkeypatch.setattr(os, name, unstatable)
+
+    async def scenario():
+        server = GatewayControlServer(home, verb_handlers={"identify": lambda: {"pid": 12}})
+        assert await server.start()
+        try:
+            pointer = home / "gateway.sock.path"
+            target = Path(pointer.read_text(encoding="utf-8-sig"))
+            assert server._bind_path == target and target.name == "control.sock"
+            assert stat.S_IMODE(pointer.lstat().st_mode) == 0o600
+            assert stat.S_IMODE(target.parent.lstat().st_mode) == 0o700
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(None, lambda: (query_identify(home, timeout=3), identify_gateway(home)))
+        finally:
+            await server.stop()
+
+    assert _run(scenario()) == ({"pid": 12}, {"pid": 12})
+    assert attempts[-1].endswith("/control.sock")  # the in-home attempt, if made, was refused
+    assert not (home / "gateway.sock.path").exists()
+
+
+def test_socket_owned_by_another_user_does_not_fall_back(short_home: Path, monkeypatch, caplog):
+    # The ownership refusal is a PermissionError without an errno: a foreign inode at the socket
+    # name is a collision to report, not a filesystem that cannot hold sockets. EPERM on bind()
+    # must not turn that collision into a fallback.
+    import logging
+    import os
+
+    home = short_home.resolve()
+    (home / "gateway.sock").touch()
+    attempts = _refusing_start_unix_server(monkeypatch, refuse_under=home, err=errno.EPERM)
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(home).st_uid + 1)
+
+    async def scenario():
+        return await GatewayControlServer(home).start()
+
+    with caplog.at_level(logging.WARNING, logger="gateway.control_socket"):
+        assert _run(scenario()) is False
+    assert attempts == []
+    assert "belongs to another user" in caplog.text
+    assert not (home / "gateway.sock.path").exists()
+
+
 def test_long_home_end_to_end_via_pointer(tmp_path: Path):
     deep = tmp_path / ("p" * 120) / ".hermes"
     deep.mkdir(parents=True)

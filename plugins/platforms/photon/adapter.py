@@ -389,9 +389,13 @@ def _reinstall_sidecar_deps() -> None:
     normal ``_start_sidecar`` readiness check reports the real error.
     """
     import pm
+    from terminal_backends.local import hermes_subprocess_env
 
     try:
-        npm, env = pm.npm_command()
+        # Package install scripts are third-party code: scrubbed env, never Hermes' credentials.
+        env = hermes_subprocess_env()
+        env["HOME"] = os.environ.get("HOME") or env["HERMES_REAL_HOME"]  # npm reads ~/.npmrc: proxy, CA, registry
+        npm, env = pm.npm_command(env)
     except (pm.InstallError, OSError) as exc:
         logger.warning("[photon] cannot prepare sidecar dependencies: %s", exc)
         return
@@ -1244,7 +1248,13 @@ class PhotonAdapter(BasePlatformAdapter):
         await asyncio.to_thread(_check_sidecar_node, self._node_bin, windows_hide_flags())
         await self._ensure_sidecar_deps()
         await self._reap_stale_sidecar()
-        env = with_hermes_node_path()
+        from terminal_backends.local import hermes_subprocess_env
+        # The sidecar is a networked Node process with third-party deps: it gets its own project
+        # credentials below, never Hermes' other ones.
+        env = with_hermes_node_path(hermes_subprocess_env())
+        for name in ("PHOTON_TELEMETRY", "PHOTON_READ_RECEIPTS"):  # withheld with the plugin's declared names
+            if (value := _get_scoped_secret(name)) is not None:
+                env[name] = value
         env.update({
             "PHOTON_PROJECT_ID": self._project_id, "PHOTON_PROJECT_SECRET": self._project_secret,
             "PHOTON_SIDECAR_PORT": str(self._sidecar_port), "PHOTON_SIDECAR_BIND": self._sidecar_bind,

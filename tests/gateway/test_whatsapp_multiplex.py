@@ -321,7 +321,7 @@ def test_concurrent_bridge_workers_install_once(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(module, "_bridge_token_lock", observe_lock)
-    monkeypatch.setattr("pm.npm_command", lambda: ("npm", {}))
+    monkeypatch.setattr("pm.npm_command", lambda env=None: ("npm", {}))
     monkeypatch.setattr(subprocess, "run", install)
     with ThreadPoolExecutor(max_workers=2) as pool:
         worker = pool.submit(first._ensure_bridge_deps, tmp_path)
@@ -350,7 +350,7 @@ def test_bridge_lock_failure_never_installs_unlocked(tmp_path, monkeypatch, fail
             raise OSError("lock busy")
 
         monkeypatch.setattr(module, "_bridge_token_lock", busy)
-    monkeypatch.setattr("pm.npm_command", lambda: pytest.fail("must not install unlocked"))
+    monkeypatch.setattr("pm.npm_command", lambda env=None: pytest.fail("must not install unlocked"))
 
     ready = adapter._ensure_bridge_deps(tmp_path)
     assert ready is (current and failure == "open")

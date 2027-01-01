@@ -243,21 +243,36 @@ _reserved_sockets: dict[int, socket.socket] = {}
 _MAX_RESERVED_SOCKETS = 8
 
 
+def _bound_loopback_socket(port: int, reuse: bool) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if reuse:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
 def _bind_reserved(port: int, *, reuse: bool = False) -> int | None:
     """Bind ``127.0.0.1:port`` (0 = ephemeral) and park it until the waiter adopts it; None if taken.
     The cap evicts ephemeral parks only: losing a pinned CIMD port (the only ones the published
     document declares) mid-flow would reopen the race. *reuse* is for a port that listens at once: a parked
     one must refuse a sibling, but a repeat sign-in must get past the last one's TIME_WAIT."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    if reuse:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        sock.bind(("127.0.0.1", port))
+        sock = _bound_loopback_socket(port, reuse)
     except OSError:
-        sock.close()
-        if port:
+        if not port:
+            raise
+        if reuse or sys.platform != "linux":  # elsewhere the flag can also bind over a live listener
             return None
-        raise
+        # Only a finished sign-in's TIME_WAIT gives way to the flag; dropped again so siblings are still refused.
+        try:
+            sock = _bound_loopback_socket(port, True)
+        except OSError:
+            return None
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
     bound = sock.getsockname()[1]
     while len(_reserved_sockets) >= _MAX_RESERVED_SOCKETS:
         stale_port = next((p for p in _reserved_sockets if p not in _CIMD_PORTS), None)
@@ -281,6 +296,8 @@ def _listen_before_redirect(port: int) -> None:
     needs no click redirects at once, and the waiter only starts listening after the browser call returned.
     Early callbacks queue on the socket the waiter adopts. A port already taken is reported by the waiter."""
     if port and (port in _reserved_sockets or _bind_reserved(port, reuse=True) is not None):
+        if sys.platform == "linux":  # rebinds over a TIME_WAIT only if that connection inherited the flag too
+            _reserved_sockets[port].setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         _reserved_sockets[port].listen()
 
 

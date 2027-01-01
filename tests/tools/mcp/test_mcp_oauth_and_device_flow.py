@@ -6,6 +6,7 @@ import asyncio
 import io
 import json
 import socket
+import sys
 import threading
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -190,7 +191,8 @@ def test_oauth_callback_server_and_query_parsing() -> None:
 @pytest.mark.parametrize("parked", [True, False])
 def test_redirect_that_arrives_while_the_browser_opens_signs_in(monkeypatch, parked) -> None:
     """A provider that needs no click redirects before ``webbrowser.open`` has even returned. *parked*: the port
-    was reserved for this sign-in; otherwise it is the one saved from an earlier sign-in, used twice in a row."""
+    was reserved for this sign-in; otherwise it is the one saved from an earlier sign-in. A second sign-in right
+    after the first uses the port again, and another process can still reserve it, for itself only."""
     port = flows._reserve_callback_port()
     if not parked:
         flows._reserved_sockets.pop(port).close()
@@ -210,7 +212,7 @@ def test_redirect_that_arrives_while_the_browser_opens_signs_in(monkeypatch, par
         await flows._make_redirect_handler(port, state_sink=sink)("https://as.example/authorize?state=st-1")
         return await flows._make_callback_waiter(port, timeout=5.0, expected_state=sink)()
 
-    for _ in range(1 if parked else 2):
+    for _ in range(2):
         with force_interactive_oauth():
             answer = asyncio.run(sign_in())
         assert redirects, "the redirect was refused"
@@ -219,6 +221,13 @@ def test_redirect_that_arrives_while_the_browser_opens_signs_in(monkeypatch, par
             pass
         conn.close()
         assert (answer.code if hasattr(answer, "code") else answer[0]) == "early"
+    if sys.platform != "linux":
+        return
+    assert flows._bind_reserved(port) == port
+    with socket.socket() as sibling:
+        sibling.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        with pytest.raises(OSError):
+            sibling.bind(("127.0.0.1", port))
 
 
 def _callback_status(port: int, query: str) -> int:

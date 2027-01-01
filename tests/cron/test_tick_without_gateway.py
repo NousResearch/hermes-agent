@@ -8,6 +8,7 @@ the agent job is skipped (not failed), keeps its due instant, and one warning na
 from contextlib import asynccontextmanager
 from datetime import timedelta
 import os
+import sys
 import time
 
 import pytest
@@ -41,10 +42,15 @@ def _make_due(job_id: str) -> None:
     J.save_jobs(stored)
 
 
-def _due_script(home):
+def _counter_script(home):
     counter = home / "fires.txt"
     (home / "scripts" / "fire.py").write_text(
         f"with open({str(counter)!r}, 'a') as f:\n    f.write('fired\\n')\nprint('fired')\n", encoding="utf-8")
+    return counter
+
+
+def _due_script(home):
+    counter = _counter_script(home)
     job = J.create_job(prompt=None, schedule="every 1h", script="fire.py", no_agent=True, deliver="local")
     _make_due(job["id"])
     return counter
@@ -122,6 +128,95 @@ def test_drain_between_scan_and_admission_restores_only_the_refused_slot(cron_ho
     assert len(admitted) == 1
     assert J.get_job(job_id)["last_status"] == "ok"
     assert executions.latest_execution(job_id)["status"] == "completed"
+
+
+def test_refused_submit_does_not_repeat_a_prepared_script(cron_home, monkeypatch):
+    counter = _counter_script(cron_home)
+    job_id = J.create_job(prompt="report", script="fire.py", schedule="every 24h", deliver="local")["id"]
+    _make_due(job_id)
+    submits = []
+
+    class Owner:
+        async def rpc(self, method, **params):
+            if method == "cron.recover":
+                marker = scheduler_authority.journal_path(job_id, params["request_id"]).with_suffix(".pregate")
+                if marker.exists():
+                    return {"status": "missing", "consumes_prepared": marker.read_text(encoding="utf-8")}
+                return {"status": "missing"}
+            assert method == "cron.submit"
+            submits.append(params["request_id"])
+            raise gateway_client.GatewayRPCError("runtime_draining")
+
+    @asynccontextmanager
+    async def connect():
+        yield Owner()
+
+    monkeypatch.setattr(gateway_client, "connect_gateway", connect)
+    S.tick(verbose=False)
+    S.tick(verbose=False)
+    assert counter.read_text(encoding="utf-8").splitlines() == ["fired"]
+    assert len(submits) == 1
+    assert executions.latest_execution(job_id)["status"] == "failed"
+    assert not J.get_job(job_id).get("fire_claim")
+
+
+@pytest.mark.parametrize("crash", ["after_refusal", "during_submit"])
+def test_live_parent_recovers_only_a_journaled_refusal(cron_home, monkeypatch, crash):
+    from gateway.systemd_scope import GatewayChildDispatch
+
+    job_id = J.create_job(prompt="daily report", schedule="every 24h", deliver="local")["id"]
+    _make_due(job_id)
+    before = J.get_job(job_id)
+    worker = """
+import os, sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from cron import scheduler, scheduler_gateway_gate
+from hermes_cli import gateway_client
+
+class Owner:
+    async def rpc(self, method, **params):
+        if method == "cron.submit":
+            if sys.argv[3] == "during_submit":
+                os._exit(137)
+            raise gateway_client.GatewayRPCError("runtime_draining")
+        assert method == "cron.recover"
+        return {"status": "missing"}
+
+@asynccontextmanager
+async def connect():
+    yield Owner()
+
+gateway_client.connect_gateway = connect
+scheduler_gateway_gate.defer_refused_slot = lambda *a, **kw: os._exit(137)
+scheduler._run_external_worker_payload(Path(sys.argv[1]), Path(sys.argv[2]))
+"""
+
+    def dispatch(command, **kwargs):
+        payload = command[command.index("--external-worker-file") + 1]
+        ack = command[command.index("--ack-file") + 1]
+        return GatewayChildDispatch("degraded", [sys.executable, "-c", worker, payload, ack, crash])
+
+    with monkeypatch.context() as child:
+        child.setattr("gateway.systemd_scope.restart_safe_gateway_child_argv", dispatch)
+        S.tick(verbose=False)
+    held = J.get_job(job_id)
+    attempt = executions.latest_execution(job_id)
+    journal = scheduler_authority.journal_path(job_id, attempt["id"])
+    if crash == "during_submit":
+        assert attempt["status"] == "unknown" and journal.exists()
+        assert held["next_run_at"] != before["next_run_at"]
+        return
+    assert attempt["status"] == "missed", attempt
+    assert not journal.exists()
+    assert held["next_run_at"] == before["next_run_at"] and not held.get("fire_claim")
+    assert held["last_run_at"] is None and not held.get("failure_streak")
+    assert held["repeat"] == before["repeat"]
+    monkeypatch.setattr(scheduler_authority, "run_canonical_job", lambda *a, **kw: (True, "report", "done", None))
+    assert S.tick(verbose=False) == 1
+    assert S.tick(verbose=False) == 0
+    assert executions.latest_execution(job_id)["scheduled_instant"] == attempt["scheduled_instant"]
+    assert J.get_job(job_id)["last_status"] == "ok"
 
 
 def test_tick_without_gateway_skips_agent_jobs_without_spawning_or_drift(cron_home, monkeypatch, caplog):

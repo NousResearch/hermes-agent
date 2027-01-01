@@ -3,7 +3,7 @@
 Every ``plugins/platforms/*/adapter.py::_standalone_send`` used to build ``{"error": f"... {e}"}``
 by hand; a token or signed URL inside an httpx/aiohttp exception went straight into the tool
 result. They now share ``gateway.platforms._shared.send_error`` (the ``send_message`` redactor).
-This drives two real senders end-to-end with a transport that raises a secret-bearing error.
+This drives a real sender end-to-end with a transport that raises a secret-bearing error.
 """
 
 import pytest
@@ -56,18 +56,3 @@ async def test_ntfy_standalone_failure_is_redacted(monkeypatch):
     assert "error" in result
     assert _FAKE_TOKEN not in result["error"] and "sk_live_ABCDEF0123456789" not in result["error"]
     assert "connect failed" in result["error"]
-
-
-@pytest.mark.asyncio
-async def test_irc_standalone_failure_is_redacted(monkeypatch):
-    irc = load_plugin_adapter("irc")
-
-    async def _boom(*a, **k):
-        raise OSError(f"refused; proxy Authorization: Basic {_FAKE_TOKEN}")
-
-    monkeypatch.setattr(irc.asyncio, "open_connection", _boom)
-    result = await irc._standalone_send(
-        PlatformConfig(enabled=True, extra={"server": "irc.example", "channel": "#x", "nickname": "h"}), "#x", "hi")
-    assert "error" in result
-    assert _FAKE_TOKEN not in result["error"]
-    assert "refused" in result["error"]

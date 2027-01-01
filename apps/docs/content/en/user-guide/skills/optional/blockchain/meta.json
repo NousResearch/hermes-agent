@@ -1,0 +1,8 @@
+{
+  "title": "blockchain",
+  "pages": [
+    "blockchain-evm",
+    "blockchain-hyperliquid",
+    "blockchain-solana"
+  ]
+}

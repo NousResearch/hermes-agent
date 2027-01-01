@@ -1,6 +1,6 @@
 ---
 name: hermes-agent
-description: "Use, configure, theme, extend, and orchestrate Hermes Agent."
+description: "Change how you or this app behave; set up and extend Hermes."
 version: 3.3.0
 author: Hermes Agent + Teknium
 license: MIT
@@ -28,7 +28,42 @@ What makes Hermes different:
 
 **This skill is a hub.** The body covers identity, quick start, spawning/orchestration, and hard invariants. Everything else lives in reference files — **load the matching reference (below) before answering**; do not answer detail questions from the body alone.
 
-**Docs:** https://hermes-agent.nousresearch.com/docs/
+**Docs:** https://hermesagent.com/docs/
+
+**Answer setup questions in the user's terms.** The commands and paths below are for you. Lead with what you can do and the next step the user needs to take. Give technical details when asked or necessary. If the request is ambiguous, ask one short question and stop. Do not make the user choose between internal concepts. For example, if someone asks to bring their bots over, the entire first reply can be: “Let’s start with one. Paste its instructions here without secrets, or tell me what it does, and I’ll help recreate it.” Don't list bot types, explain storage, promise to transfer history or assume an importer.
+
+## Change or find a setting
+
+When the user wants something about you or the app to be different from now on, it is almost always a real setting. Promising it, or saving it to memory, changes nothing. An instruction for one answer, task or chat is not a setting. Neither is what to call them, the language you reply in or how they like things written: just do it, and save a memory if it should last.
+
+1. Find the key below, else in `references/configuration.md`, else `hermes config get <section>`.
+2. Asked to change it, or complaining about it: run `hermes config set <key> <value>`, and change nothing they did not ask for. Asked where it is: change nothing. Link rows: never change them unasked; the user picks on that page.
+3. Show it, depending on where you are:
+   - **Telegram and every other chat app, the CLI, the TUI, scheduled jobs:** say in words what changed, or where it is. Never write a `::setting` line there: it shows up as raw text.
+   - **Desktop and the Webapp only** (your instructions mention `::preview`): always end the reply with the setting itself, on its own line after a blank line, in place of a command or a menu path. The app draws the real switch or link there. Copy this form exactly and change only the key; one line per setting, at most three:
+
+     `::setting{key="display.show_reasoning"}`
+
+| They mean | Key |
+|---|---|
+| showing or hiding your thinking (a display switch, nothing private) | `display.show_reasoning` |
+| replies read aloud | `voice.auto_tts` (set it, and say that the app's own switch, drawn beside it, is theirs to flip) |
+| long spoken answers; greeting at the start of a call | `voice.concise_responses`; `voice.greeting` |
+| voice notes repeated back; recording cut off (seconds) | `stt.echo_transcripts`; `voice.max_recording_seconds` |
+| being remembered between chats; a profile of them | `memory.memory_enabled`; `memory.user_profile_enabled` |
+| how much is remembered (characters): notes; about them | `memory.memory_char_limit`; `memory.user_char_limit` |
+| wrong local time | `timezone` (`Europe/Paris`) |
+| commands stopped too early (seconds) | `terminal.timeout` |
+| helpers at once; time each gets (seconds) | `delegation.max_concurrent_children`; `delegation.child_timeout_seconds` |
+| long chats shortened too soon (0-1); newest messages kept | `compression.threshold`; `compression.protect_last_n` |
+| how much of a file, or of command output, you read | `file_read_max_chars`; `tool_output.max_bytes` |
+| the app looking for projects | `desktop.repo_scan_enabled` |
+| **Link:** another or cheaper model, for this chat or always (draws a button with the model list: they pick, you set nothing and name none) | `model` |
+| **Link:** backup model | `fallback_providers` |
+| **Link:** API keys and sign-ins | `providers` |
+| **Link:** speaking voice or engine; dictation engine | `tts.provider`; `stt.provider` |
+| **Link:** permission prompts; hiding secrets | `approvals.mode`; `security.redact_secrets` |
+| **Link:** personality; dark mode, text size, theme | `display.personality`; `appearance` |
 
 ## Scope & Verification
 
@@ -36,7 +71,7 @@ This skill is a concise operating guide, not the complete source of truth for ev
 
 Good verification targets, cheapest first:
 
-- **Every shipped feature, one line each: https://hermes-agent.nousresearch.com/docs/llms.txt.** Start here for any "can Hermes do X?" or "how do I do X?" — it indexes the entire documentation set with a link to the page that answers. It is generated from the docs tree on every build, so it is never behind the product. Fetch it with `web_extract`, or `curl -s https://hermes-agent.nousresearch.com/docs/llms.txt` when web tools are off. The whole documentation set in one file is at `/docs/llms-full.txt`.
+- **Every shipped feature, one line each: https://hermesagent.com/docs/llms.txt.** Start here for any "can Hermes do X?" or "how do I do X?" — it indexes the entire documentation set with a link to the page that answers. It is generated from the docs tree on every build, so it is never behind the product. Fetch it with `web_extract`, or `curl -s https://hermesagent.com/docs/llms.txt` when web tools are off. The whole documentation set in one file is at `/docs/llms-full.txt`.
 - CLI commands: `hermes --help`, `hermes <command> --help`, and `hermes_cli/main.py`
 - Source tree: https://github.com/NousResearch/hermes-agent
 
@@ -46,7 +81,7 @@ Never answer "Hermes can't do that" from memory. Hermes ships far more than this
 
 ```bash
 # Install (shell installer — bootstraps PM, Python, dependencies, and the launcher)
-curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+curl -fsSL https://hermesagent.com/install.sh | bash
 
 # Interactive chat (default surface; set display.interface: tui to launch the Ink TUI instead)
 hermes
@@ -89,7 +124,7 @@ Profiles use `~/.hermes/profiles/<name>/` with the same layout. When a profile i
 
 | User wants... | Load |
 |---|---|
-| **Anything not listed below — "can Hermes do X?", "how do I set up X?"** | **https://hermes-agent.nousresearch.com/docs/llms.txt** |
+| **Anything not listed below — "can Hermes do X?", "how do I set up X?"** | **https://hermesagent.com/docs/llms.txt** |
 | Bot Mode: agents that chat, run routines, share group chats, or message each other (Agents sidebar in Desktop & Webapp; classic Bots tab) | docs: `/user-guide/bot-mode` |
 | CLI commands, subcommands, flags, "how do I run X" | `references/cli-reference.md` |
 | In-session slash commands | `references/slash-commands.md` |
@@ -104,6 +139,7 @@ Profiles use `~/.hermes/profiles/<name>/` with the same layout. When a profile i
 | A custom theme/skin ("synthwave theme", "change the gold ●") | `references/themes.md` + `templates/skin.yaml` |
 | A desktop app UI element (pane, widget, ⌘K command, page) | `references/desktop-plugins.md` + `templates/plugin.js` |
 | A live TUI panel or modal widget (ticker, clock, dashboard) | `references/tui-widgets.md` + `templates/clock.mjs` |
+| Writing or migrating a Python plugin (tools, hooks, commands, providers) | docs: `/developer-guide/plugins/sdk-guide` |
 | Pet mascots — install, select, scale, diagnose | `references/petdex.md` |
 | Windows-specific issues (keybinds, WinError 10106, BOM) | `references/windows-quirks.md` |
 | Debugging: voice, tools missing, gateway, aux models | `references/troubleshooting.md` |
@@ -215,11 +251,11 @@ terminal(command="tmux new-session -d -s resumed 'hermes --resume 20260225_14305
 
 ## Surfaces (quick orientation)
 
-- **Desktop app** (`hermes desktop` / `hermes gui`) — native Electron app for macOS/Linux/Windows: streaming chat, session list, Cmd+K palette, drag-and-drop files, native notifications, and a machine-level gateway registry (Settings → Gateways → Saved connections). Adding a remote backend is **Add connection → Remote gateway** there (or **Primary gateway → Connection mode → Remote gateway** to replace the app's own backend: Remote URL, auto-probed Sign in or token field, **Save and reconnect**). The Add-connection editor offers only **Session token** (default) or **Sign in** (the OAuth path; its label becomes **Sign in with `<provider>`** after the provider probe, or stays the generic **Sign in** for a password-only backend, which opens the dashboard's `/login` page in an app window — the editor itself has no username/password fields), and SSH entries dial one composite `user@host:port` field. Non-interactive attach needs both `HERMES_DESKTOP_REMOTE_URL` and `HERMES_DESKTOP_REMOTE_TOKEN`; on a single-gateway setup only, a profile can also be pointed at its own backend from the profile rail (**Connect to a remote host…**, hidden once more than one gateway is registered). Extend it with UI plugins — `references/desktop-plugins.md`.
+- **Desktop app** (`hermes desktop` / `hermes gui`) — native Electron app for macOS/Linux/Windows: streaming chat, session list, Cmd+K palette, drag-and-drop files, native notifications, and a machine-level registry (Settings → Machines → Saved connections). Adding a remote backend is **Add connection → Remote machine** there (or **Primary machine → Connection mode → Remote machine** to replace the app's own backend: Machine URL, auto-probed Sign in or token field, **Save and reconnect**). The Add-connection editor offers only **Session token** (default) or **Sign in** (the OAuth path; its label becomes **Sign in with `<provider>`** after the provider probe, or stays the generic **Sign in** for a password-only backend, which opens the gateway Webapp's `/login` page in an app window — the editor itself has no username/password fields), and SSH entries dial one composite `user@host:port` field. Non-interactive attach needs both `HERMES_DESKTOP_REMOTE_URL` and `HERMES_DESKTOP_REMOTE_TOKEN`; on a single-machine setup only, an agent can also be pointed at its own backend from the agent rail (**Connect to a remote machine…**, hidden once more than one machine is registered). Extend it with UI plugins — `references/desktop-plugins.md`.
 - **Webapp** (`hermes webapp`) — the same redesigned Desktop workspace served in a browser by the gateway (including Bot Mode: **Agents** and **Group chats** in the sidebar, **Routines**, **Library**, **Hermes Market**, file tree, Git review, previews, and host terminal — not the standalone Web Dashboard). Native-only features (global shortcuts, HUD/always-on-top overlays, OS-window inspection, external-terminal launch, updater) stay in Electron; Agent Screen and microphone/clipboard features need HTTPS or `127.0.0.1` (`localhost`).
 - **Web dashboard** (`hermes dashboard`) — full admin panel: messaging channels, MCP servers, webhooks, memory, profile builder, plus an embedded `hermes --tui` chat. Secured behind an OAuth/token gate.
 - **Ink TUI** (`hermes --tui` or `display.interface: tui`) — terminal UI with docked widget apps — `references/tui-widgets.md`.
-- **OpenAI-compatible proxy** (`hermes proxy`) — a local OpenAI API backed by whichever OAuth provider you're signed into. Point Codex CLI, Aider, Cline, or any script at it — no API key.
+- **OpenAI-compatible proxy** (`hermes proxy`) — a local OpenAI API backed by whichever OAuth provider you're signed into. Point Codex CLI, Aider, Cline, or any script at it, using the API key `hermes proxy start` prints (also in `$HERMES_HOME/proxy_token`).
 
 ## Hard Invariants (never violate, regardless of what you loaded)
 

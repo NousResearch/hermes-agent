@@ -127,8 +127,7 @@ def test_admission_applies_the_entry_review_only_at_its_pin(tmp_path):
         return ok, detail, report.warnings
 
     sp.run(["git", "checkout", "-q", reviewed_sha], cwd=repo, check=True, env=_GIT_ENV)
-    blocked = "dangerous: env_exfil_curl (SKILL.md:4)"
-    assert scan_check(None)[:2] == (False, blocked)
+    assert scan_check(None)[:2] == (False, f"dangerous: env_exfil_curl ({_REVIEWED_FILE}:4)")
     ok, _detail, warnings = scan_check(_entry(repo, reviewed_sha))
     assert ok, warnings
     assert any("reviewed by catalog maintainers: vendor key" in w and _REVIEWED_FILE in w for w in warnings)
@@ -138,7 +137,7 @@ def test_admission_applies_the_entry_review_only_at_its_pin(tmp_path):
     assert not ok and any("reviewed_scan_findings not applied" in w for w in warnings)
     # A re-pin keeping the list: the reviewed finding still applies, the new one blocks.
     ok, detail, _ = scan_check(_entry(repo, head_sha))
-    assert not ok and detail == blocked
+    assert not ok and detail == "dangerous: env_exfil_curl (skills/other/SKILL.md:4)"
     # A listed finding that no longer occurs warns (it lets nothing in) and never fails the entry.
     (repo / _REVIEWED_FILE).write_text("# Search\n")
     (repo / "skills" / "other" / "SKILL.md").unlink()
@@ -185,8 +184,17 @@ def world(request, tmp_path, monkeypatch):
         if isinstance(plugins, StagedUpdate):
             change = StagedPlugin(dict(plugins.data))
         else:
+            from hermes_cli.config_backend import config_exists
+            from hermes_cli.config_version_stamp import stamp_new_config
+
             assert isinstance(plugins, Selection)
-            change = PluginSelection(dict(plugins.data))
+            data = dict(plugins.data)
+            target_home = Path(data["home"])
+            if not config_exists(target_home / "config.yaml") and "created_config" not in data:
+                created: dict = {}
+                stamp_new_config(target_home, created)
+                data["created_config"] = created
+            change = PluginSelection(data)
         change.publish(paths.repo_root())
         finish_publication(paths.repo_root())
 

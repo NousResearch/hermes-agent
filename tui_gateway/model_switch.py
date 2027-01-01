@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import threading
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -20,6 +21,7 @@ def _snapshot_agent_model_runtime(agent) -> dict:
     from agent.route_verdicts import primary_runtime_for_restore
     return {**{k: getattr(agent, k, "") for k in _RUNTIME_KEYS},
             "reasoning_config": copy.deepcopy(getattr(agent, "reasoning_config", None)),
+            "pre_agent_fallback": getattr(agent, "_pre_agent_fallback", False) is True,
             "primary_runtime": primary_runtime_for_restore(agent)}
 
 
@@ -38,6 +40,7 @@ def _restore_agent_model_runtime(agent, snapshot: dict | None) -> None:
             agent._fallback_activated = True
             agent._rate_limited_until = 0
             if agent._restore_primary_runtime():
+                agent._pre_agent_fallback = snapshot.get("pre_agent_fallback", False)
                 if "reasoning_config" in snapshot:
                     agent.reasoning_config = snapshot["reasoning_config"]
                 return
@@ -48,6 +51,7 @@ def _restore_agent_model_runtime(agent, snapshot: dict | None) -> None:
         agent.switch_model(
             new_model=model, new_provider=provider, api_key=api_key, base_url=base_url,
             api_mode=api_mode, capabilities=snapshot.get("capabilities"))
+        agent._pre_agent_fallback = snapshot.get("pre_agent_fallback", False)
         # Endpoint-stamped, so this applies only when the switch landed on the primary's URL; the model
         # check keeps a fallback that shares that URL from inheriting the primary's verdicts.
         if isinstance(primary, dict) and primary.get("model") == model:
@@ -145,15 +149,6 @@ def _restart_completed_failed_agent_build(sid: str, session: dict, failed_ready:
         if (session.get("agent") is not None or session.get("agent_error") is None
                 or session.get("agent_ready") is not failed_ready or not failed_ready.is_set()):
             return False
-        model_override = session.get("model_override")
-        resume_overrides = session.get("resume_runtime_overrides")
-        if isinstance(model_override, dict) and isinstance(resume_overrides, dict):
-            resume_overrides = {**resume_overrides, "model_override": model_override}
-            if provider := model_override.get("provider"):
-                resume_overrides["provider_override"] = provider
-            else:
-                resume_overrides.pop("provider_override", None)
-            session["resume_runtime_overrides"] = resume_overrides
         session["agent_error"] = None
         session["agent_error_surface"] = None
         session["agent_ready"] = threading.Event()
@@ -188,8 +183,11 @@ def _switch_request(raw_input: str, parsed_flags, persist_override) -> tuple[str
 def _current_model_runtime(agent, explicit_provider: str) -> tuple:
     """(provider, model, base_url, api_key) to switch from: live agent, else configured runtime."""
     if agent:
-        return tuple(
+        from hermes_cli.providers import managed_local_identity
+        provider, model, base_url, api_key = (
             getattr(agent, k, "") or "" for k in ("provider", "model", "base_url", "api_key"))
+        provider = managed_local_identity(provider, base_url, getattr(agent, "requested_provider", None))
+        return provider, model, base_url, api_key
     current_model = _resolve_model()
     if explicit_provider:
         return explicit_provider.strip(), current_model, "", ""
@@ -239,9 +237,10 @@ def _expensive_model_confirm(result, current_base_url: str, current_api_key, age
     try:
         from hermes_cli.model_selection_guards import (
             combined_selection_warning, selection_context_for_agent)
+        from hermes_cli.runtime_provider_missing_key import switch_probe_key
         warning = combined_selection_warning(
             result.new_model, provider=result.target_provider, base_url=result.base_url or current_base_url,
-            api_key=result.api_key or current_api_key, model_info=result.model_info,
+            api_key=switch_probe_key(result, current_api_key, current_base_url), model_info=result.model_info,
             selection_context=selection_context_for_agent(agent))
     except Exception:
         warning = None
@@ -283,17 +282,37 @@ def _commit_agent_switch(sid: str, session: dict, agent, result, current_model: 
             session.pop("one_turn_model_restore", None)
 
 
+class AgentBuildOvertookPick(Exception):
+    """The chat's first build started while the pick was being resolved: it may run on the route before the pick."""
+
+
+def _pin_before_build(session: dict, agent, override: dict) -> None:
+    """Store a pick for a chat that had no *agent* when it was made, in one step with the check that its first
+    build has not started (``_start_agent_build`` takes the same lock first, and reads the pin after it)."""
+    if agent:
+        return
+    with session.setdefault("agent_build_lock", threading.Lock()):
+        ready = session.get("agent_ready")
+        if session.get("agent") is not None or (
+                session.get("agent_build_started") and ready is not None and not ready.is_set()):
+            raise AgentBuildOvertookPick
+        session["model_override"] = override
+
+
 def _apply_model_switch(
     sid: str, session: dict, raw_input: str, *, confirm_expensive_model: bool = False,
     pin_session_override: bool = True, parsed_flags: Any | None = None,
-    persist_override: bool | None = None, count_switch: bool = True) -> dict:
-    """``count_switch=False``: an internal swap (config adoption, MoA one-shot and its restore), not a
-    user's /model pick, so it stays out of the shared-metrics switch count."""
+    persist_override: bool | None = None, count_switch: bool = True, queued: dict | None = None) -> dict:
+    """*queued*: the pick from the queue this switch carries out. ``count_switch=False``: an internal swap (config
+    adoption, MoA one-shot and its restore), not a user's /model pick, so it stays out of the shared-metrics switch
+    count."""
     from hermes_cli.model_switch import parse_model_switch_args, switch_model
+    from hermes_cli.runtime_provider_custom import local_pick_error, route_origin
     if parsed_flags is None:
         parsed_flags = parse_model_switch_args(raw_input)
+    replaced = queued or session.get("pending_model_switch")  # else a pick kept from a refused turn
     if getattr(parsed_flags, "is_reset", False):
-        return _reset_session_model_override(sid, session)
+        return _reset_session_model_override(sid, session, replaced)
     model_input, explicit_provider, one_turn, persist_global, reasoning_effort = _switch_request(
         raw_input, parsed_flags, persist_override)
     if persist_global:  # refused before switch_model() touches the live session
@@ -317,6 +336,8 @@ def _apply_model_switch(
         explicit_provider=explicit_provider, user_providers=user_provs,
         custom_providers=custom_provs)
     if not result.success:
+        if result.local_pick_failed:
+            raise local_pick_error(result.local_pick_failed, result.error_message)
         raise ValueError(result.error_message or "model switch failed")
     if persist_global:  # the exact plan, incl. conditional clears: still before any confirm or commit
         _refuse_managed_model_pick(reasoning_effort, result)
@@ -327,6 +348,14 @@ def _apply_model_switch(
         confirm = _expensive_model_confirm(result, current_base_url, current_api_key, agent)
         if confirm is not None:
             return confirm
+    # PER-SESSION override so a rebuild of THIS session (/new, resume) re-derives the model.
+    # Deliberately NOT written to process-global env (HERMES_MODEL & co.): the desktop hosts
+    # every same-profile session in one process, so os.environ would leak the switch to all.
+    override = {
+        "model": result.new_model, "provider": result.target_provider,
+        "base_url": result.base_url, "api_key": result.api_key, "api_mode": result.api_mode,
+        "route_origin": route_origin(result.target_provider, result.target_provider, result.base_url)}
+    _pin_before_build(session, agent, override)
     records_composer_override = (
         pin_session_override and isinstance(session, dict) and not one_turn
         and not persist_global and session.get("follow_profile_config"))
@@ -347,19 +376,15 @@ def _apply_model_switch(
             else:
                 session.pop("composer_override_profile", None)
         raise
-    # PER-SESSION override so a rebuild of THIS session (/new, resume) re-derives the model.
-    # Deliberately NOT written to process-global env (HERMES_MODEL & co.): the desktop hosts
-    # every same-profile session in one process, so os.environ would leak the switch to all.
     if pin_session_override and isinstance(session, dict) and not one_turn:
-        session["model_override"] = {
-            "model": result.new_model, "provider": result.target_provider,
-            "base_url": result.base_url, "api_key": result.api_key, "api_mode": result.api_mode}
+        session["model_override"] = override
     if persist_global:
         from hermes_cli.model_switch import persist_model_selection
         persist_model_selection(result)
     if reasoning_effort:
         _apply_switch_reasoning(sid, session, agent, reasoning_effort, persist_global=persist_global, one_turn=one_turn)
     if count_switch:
+        _drop_replaced_pick(session, replaced)
         from hermes_cli.observability.shared_metrics_events import record_model_switch
 
         record_model_switch(
@@ -372,7 +397,29 @@ def _apply_model_switch(
         "scope": "once" if one_turn else ("global" if persist_global else "session")}
 
 
-def _reset_session_model_override(sid: str, session: dict) -> dict:
+def _moves_to_local(session: dict, raw: str) -> bool:
+    """Whether the switch *raw*, which did not take effect, was to the managed local model from another route:
+    the message being sent was then typed for the local model. An unreadable answer counts as yes."""
+    from hermes_cli.model_switch import parse_model_switch_args
+    from hermes_cli.providers import pick_moves_to_local
+    try:
+        flags = parse_model_switch_args(raw)
+        model = "reset" if getattr(flags, "is_reset", False) else flags.model_input
+        current = _current_model_runtime(session.get("agent"), "")[0]
+        return pick_moves_to_local(model, flags.explicit_provider or "", current, _load_cfg() or {})  # ty: ignore[unresolved-reference]  # server globals
+    except Exception:
+        logger.exception("Could not tell where the model switch %r leads", raw)  # ty: ignore[unresolved-reference]
+        return True
+
+
+def _drop_replaced_pick(session: dict, replaced: dict | None) -> None:
+    """Take *replaced* out of the queue, never a newer pick accepted while its successor was being resolved."""
+    with _history_lock(session):  # ty: ignore[unresolved-reference]  # server globals
+        if session.get("pending_model_switch") is replaced:
+            session.pop("pending_model_switch", None)
+
+
+def _reset_session_model_override(sid: str, session: dict, replaced: dict | None = None) -> dict:
     """``/model reset`` (typed, ``config.set model``, Desktop's slash mirror, or a pick queued
     mid-turn): drop this session's pin and any armed ``--once`` restore, adopt config.yaml's model
     through the config-sync switch (no new pin, never written back), and persist the row so
@@ -383,6 +430,7 @@ def _reset_session_model_override(sid: str, session: dict) -> dict:
         had_override = bool(session.get("model_override"))
         session.pop("model_override", None)
         session.pop("one_turn_model_restore", None)
+        _drop_replaced_pick(session, replaced)
         session.pop("config_model_seen", None)  # the pinned sync recorded the target without adopting it
         if "composer_override_profile" in session:
             session["composer_override_profile"] = None  # persisted as a removal
@@ -411,6 +459,11 @@ def _apply_switch_reasoning(sid: str, session, agent, effort: str, *, persist_gl
     parsed = parse_reasoning_effort(effort)
     if parsed is None:
         return
+    from hermes_cli.reasoning_persistent import persistent_rejection
+    if agent is not None and persistent_rejection(
+            effort, getattr(agent, "provider", None), getattr(agent, "model", None),
+            getattr(agent, "base_url", None), getattr(agent, "api_mode", None)) is not None:
+        return  # GPT-6.3 Astra's Persistent does not ride onto another route
     if agent is not None:
         agent.reasoning_config = parsed
     if one_turn or not isinstance(session, dict):
@@ -452,7 +505,12 @@ def _sync_bot_capabilities(sid: str, session: dict) -> None:
     except Exception:
         return
     try:
-        tokens = _set_session_context(sid, cwd=_session_cwd(session))
+        from gateway.session_context import get_session_env
+        # Turn preparation already owns this scope when the session key is bound. clear_session_vars()
+        # is deliberately non-nestable, so opening and clearing another scope would erase the outer
+        # routing context from the remainder of the first post-capability-change turn.
+        tokens = [] if get_session_env("HERMES_SESSION_KEY", "") == session["session_key"] else (
+            _set_session_context(session["session_key"], cwd=_session_cwd(session), ui_session_id=sid))
         try:
             new_agent = _rebuild_session_agent(sid, session, session_id=session["session_key"],
                                                platform_override=_session_source(session))
@@ -499,13 +557,21 @@ def _sync_agent_model_with_config(sid: str, session: dict) -> None:
             _persist_live_session_runtime(session)
         return
     raw = f"{model} --provider {provider}" if provider else model
+    from hermes_cli.runtime_provider_custom import LocalPickPendingError, LocalRuntimeUnavailableError
     try:
         # This sync ADOPTS a config.yaml change; it must never write config back (that is
         # how `hermes --tui -m` once leaked into config.yaml).
         _apply_model_switch(
             sid, session, raw, confirm_expensive_model=True, pin_session_override=False,
             persist_override=False, count_switch=False)
+    except LocalRuntimeUnavailableError:
+        # The profile now runs on the local model: its message must not go out on the previous one.
+        session["config_model_seen"] = seen
+        raise
     except Exception as e:
+        if _moves_to_local(session, raw):
+            session["config_model_seen"] = seen
+            raise LocalPickPendingError(str(e)) from e
         logger.warning("Configured model %s could not be adopted for session %s: %s", model, sid, e)
         from gateway.warning_notifications import render_notification
         render_notification(

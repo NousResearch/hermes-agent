@@ -138,6 +138,7 @@ async def test_native_admission_does_not_rehash_captured_media_on_the_loop(tmp_p
     """After the off-loop capture, admission derives the route's source without re-verifying the
     captured bytes on the owner loop (B1-07 remainder); execution still verifies them."""
     import hashlib
+    import gateway.session_ingress_media as media
     from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
     monkeypatch.setenv('WHATSAPP_ALLOWED_USERS', '15551234567')
     monkeypatch.setattr(SessionAuthority, '_schedule', lambda self, ref: None)
@@ -148,6 +149,13 @@ async def test_native_admission_does_not_rehash_captured_media_on_the_loop(tmp_p
         on_loop.append(threading.current_thread() is loop_thread)
         return real_digest(*a, **k)
     monkeypatch.setattr(hashlib, 'file_digest', digest)
+    # Execution verifies committed bytes through the streamed helper rather than ``file_digest``.
+    real_stream = media._streamed_digest
+
+    def streamed(*a, **k):
+        on_loop.append(threading.current_thread() is loop_thread)
+        return real_stream(*a, **k)
+    monkeypatch.setattr(media, '_streamed_digest', streamed)
     runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions'))
     adapter = WhatsAppAdapter(PlatformConfig(enabled=True, extra={'session_path': str(tmp_path / 'wa')}))
     runner.adapters = {Platform.WHATSAPP: adapter}

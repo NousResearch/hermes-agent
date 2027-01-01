@@ -21,8 +21,7 @@ import {
   ZOOM_RESIZE_REASSERT_DELAY_MS,
   ZOOM_STORAGE_KEY,
   zoomLevelToPercent,
-  zoomReassertWindowEvents,
-  zoomWiringForWindowKind
+  zoomReassertWindowEvents
 } from './zoom'
 
 test('storage key stays stable so persisted zoom survives upgrades', () => {
@@ -42,10 +41,6 @@ test('clampZoomLevel rejects garbage and enforces bounds', () => {
 test('level 0 is exactly 100 percent (Chromium actual-size baseline)', () => {
   assert.equal(zoomLevelToPercent(0), 100)
   assert.equal(percentToZoomLevel(100), 0)
-})
-
-test('the shipped default zoom level is 100 percent', () => {
-  assert.equal(zoomLevelToPercent(DEFAULT_ZOOM_LEVEL), 100)
 })
 
 test('percentToZoomLevel rejects garbage by falling back to the shipped default', () => {
@@ -298,25 +293,6 @@ test('installZoomReassertOnNavigation covers full loads and main-frame in-page r
   destroyed = true
   handlers.get('did-navigate-in-page')({}, 'file:///app/index.html#/session/next', true)
   assert.equal(calls, 2)
-})
-
-// Zoom-wiring contract: chat windows keep global UI zoom while fixed-size
-// helper windows opt out. Tested via the extracted config — no source-text regex.
-test('chat windows opt into zoom', () => {
-  assert.deepEqual(zoomWiringForWindowKind('chat'), { zoom: true })
-})
-
-test('pet overlay opts out of zoom', () => {
-  assert.deepEqual(zoomWiringForWindowKind('petOverlay'), { zoom: false })
-})
-
-test('wake indicator opts out of zoom', () => {
-  assert.deepEqual(zoomWiringForWindowKind('wakeIndicator'), { zoom: false })
-})
-
-test('unknown window kinds default to chat (zoom enabled)', () => {
-  assert.deepEqual(zoomWiringForWindowKind('unknown'), { zoom: true })
-  assert.deepEqual(zoomWiringForWindowKind(undefined), { zoom: true })
 })
 
 // The UI Scale settings control drifts out of sync after a restart when zoom

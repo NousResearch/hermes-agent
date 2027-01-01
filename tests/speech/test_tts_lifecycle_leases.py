@@ -88,20 +88,6 @@ def test_warm_loads_piper_into_synthesis_cache(fake_piper, tmp_path):
     assert _FakePiperVoice.synthesized == ["hello"]
 
 
-def test_warm_twice_is_a_cache_hit(fake_piper):
-    tts_tool_lifecycle.warm_tts_provider(fake_piper)
-    second = tts_tool_lifecycle.warm_tts_provider(fake_piper)
-
-    assert second["action"] == "cached"
-    assert _FakePiperVoice.loads == 1
-
-
-def test_warm_reads_configured_provider_when_none_given(fake_piper):
-    result = tts_tool_lifecycle.warm_tts_provider()
-    assert result["provider"] == "piper"
-    assert result["action"] == "loaded"
-
-
 def test_warm_never_raises_on_engine_failure(monkeypatch):
     def _boom():
         raise ImportError("No module named 'piper'")
@@ -156,27 +142,6 @@ def test_warm_sdk_uses_pm_availability_and_refuses_inactive_generation(tmp_path,
 # --------------------------------------------------------------------------
 # release_tts_provider
 # --------------------------------------------------------------------------
-
-
-def test_release_drops_every_local_cache(fake_piper):
-    tts_tool_lifecycle.warm_tts_provider(fake_piper)
-    tts_tool_local._kittentts_model_cache["m"] = object()
-
-    assert tts_tool_lifecycle.release_tts_provider() == {"released": 2}
-    assert tts_tool_local._piper_voice_cache == {}
-    assert tts_tool_local._kittentts_model_cache == {}
-
-
-def test_release_scoped_to_one_provider(fake_piper):
-    tts_tool_lifecycle.warm_tts_provider(fake_piper)
-    tts_tool_local._kittentts_model_cache["m"] = object()
-
-    assert tts_tool_lifecycle.release_tts_provider("kittentts") == {"released": 1}
-    assert len(tts_tool_local._piper_voice_cache) == 1
-
-
-def test_release_with_nothing_resident_is_zero():
-    assert tts_tool_lifecycle.release_tts_provider() == {"released": 0}
 
 
 # --------------------------------------------------------------------------

@@ -19,6 +19,7 @@ from rich.markup import escape as _escape
 from agent.i18n import t
 from utils import base_url_host_matches
 from hermes_cli.cli_agent_setup_mixin import _retire_agent
+from hermes_cli.runtime_provider_missing_key import switch_probe_key
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,7 @@ _RUNTIME_FIELDS = (
 
 _SWITCH_INIT_FIELDS = (
     "_reasoning_user_set", "_model_is_default", "acp_command", "acp_args", "_credential_pool", "_provider_source",
+    "_credential_source",
     "_credentials_rate_limited", "_credentials_terminal", "_active_agent_route_signature")
 
 
@@ -55,18 +57,45 @@ def _runtime_fields(cli) -> dict:
     return {key: getattr(cli, key, None) for key in _RUNTIME_FIELDS}
 
 
-def _resolve_cli_reasoning(cli) -> None:
+def _resolve_cli_reasoning(cli, keep_persistent: bool = False) -> None:
     """Re-resolve the CLI-level ``reasoning_config`` for ``cli.model`` through the shared chokepoint
     (per-model ``reasoning_overrides`` > global ``agent.reasoning_effort``). Startup resolves it once
     for the launch model; every path that moves ``cli.model`` must call this BEFORE the agent branch,
     because a lazily built agent inherits this field — an always-thinking model then goes out with
     the launch model's effort and 400s (#112921, #96012). ``agent.switch_model`` re-resolves its own
-    copy for the live-agent path."""
+    copy for the live-agent path. ``keep_persistent``: a model pick inside the chat. The session keeps
+    a committed Persistent selection across it, so this window keeps showing it: ``/reasoning`` names
+    the effort the new model is sent, and Persistent again back on a model that offers it."""
     from cli import CLI_CONFIG
+    from hermes_cli.reasoning_persistent import is_persistent
     from hermes_constants import resolve_reasoning_config
+    held = getattr(cli, "reasoning_config", None)
+    if (keep_persistent and not getattr(cli, "_reasoning_user_set", False) and isinstance(held, dict)
+            and held.get("enabled") is not False and is_persistent(held.get("effort"))):
+        return
     # getattr: tests drive /new unbound on a SimpleNamespace without ``model`` (blank -> config default).
     cli.reasoning_config = resolve_reasoning_config(CLI_CONFIG, getattr(cli, "model", None) or "")
     cli._reasoning_user_set = False
+
+
+def _follow_refused_persistent(cli, result) -> None:
+    """A turn the endpoint refused as Persistent, after which the chat's owner turned the level off
+    (``failure_reason`` ``persistent_rejected``): this window's own level, what ``/reasoning`` prints and a
+    rebuilt agent starts from, becomes the chat's ordinary effort too. Nothing is sent to the session.
+    A level that only that turn carried (``/model X --once --reasoning persistent``) is already restored
+    when this runs: a window whose own level is another one keeps it."""
+    if not isinstance(result, dict) or result.get("failure_reason") != "persistent_rejected":
+        return
+    from cli import CLI_CONFIG
+    from hermes_cli.reasoning_persistent import is_persistent, ordinary_reasoning_config
+    held = getattr(cli, "reasoning_config", None)
+    if not (isinstance(held, dict) and held.get("enabled") is not False and is_persistent(held.get("effort"))):
+        return
+    cli.reasoning_config = ordinary_reasoning_config(CLI_CONFIG, getattr(cli, "model", None) or "")
+    cli._reasoning_user_set = False
+    restore = getattr(getattr(cli, "agent", None), "restore_reasoning", None)
+    if callable(restore):
+        restore(cli.reasoning_config)
 
 
 def stored_session_route(session_meta, *, current_model, current_provider):
@@ -86,7 +115,8 @@ def stored_session_route(session_meta, *, current_model, current_provider):
     base_url = runtime.base_url or None
     api_mode = runtime.api_mode or None
     stored_provider = runtime.provider or None
-    provider = _heal_bare_custom_provider(stored_provider, base_url=base_url, model=stored_model)
+    typed = runtime.origin == "typed"
+    provider = stored_provider if typed else _heal_bare_custom_provider(stored_provider, base_url=base_url, model=stored_model)
     if provider != stored_provider:
         # A healed entry resolves its own current endpoint. A route that didn't heal is gone with its
         # endpoint and wire, which must not ride on the ambient provider.
@@ -94,7 +124,7 @@ def stored_session_route(session_meta, *, current_model, current_provider):
         if provider is None or not stored_provider:
             # An empty provider's saved wire came from turns that went to the wrong provider (#132648).
             api_mode = None
-    provider_changed = bool(provider) and provider != current_provider
+    provider_changed = typed or (bool(provider) and provider != current_provider)  # ``custom`` names no address
     if stored_model == current_model and not provider_changed:
         return None
     from hermes_cli.runtime_provider import is_foreign_provider_endpoint
@@ -117,8 +147,13 @@ def stored_session_route(session_meta, *, current_model, current_provider):
 def _main_slot_serves(model) -> bool:
     """An empty provider means the row ran on the profile's route; it is lost only once that route
     targets another model (#132648)."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.model_normalize import same_served_model
+    from hermes_cli.route_identity import configured_model_base_url
     from hermes_cli.runtime_provider import _get_model_config
-    return str(_get_model_config().get("default") or "").strip() == str(model or "").strip()
+    main = _get_model_config()
+    return same_served_model(main.get("default"), model,
+                             main.get("base_url") or configured_model_base_url(load_config_readonly() or {}))
 
 
 def _heal_bare_custom_provider(provider, *, base_url, model):
@@ -161,7 +196,8 @@ def _merge_preflight_warning(cli, result, custom_providers) -> None:
         logger.debug("preflight-compression switch warning failed: %s", exc)
 
 
-def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_context: bool) -> None:
+def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_context: bool,
+                          probe_key: str | None = None) -> None:
     """Record the next-turn switch note and print the "Model switched" block.
 
     The note is prepended to the next user message (a mid-history system message would break
@@ -196,7 +232,7 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         ctx = resolve_display_context_length(
             result.new_model, result.target_provider,
             base_url=result.base_url or cli.base_url or "",
-            api_key=result.api_key or cli.api_key or "", model_info=mi,
+            api_key=switch_probe_key(result, cli.api_key, cli.base_url) if probe_key is None else probe_key, model_info=mi,
             config_context_length=getattr(agent, "_config_context_length", None) if agent else None,
             custom_providers=getattr(agent, "_custom_providers", None) if agent else None)
     except Exception:
@@ -204,7 +240,7 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
             raise
         ctx = None
     if ctx:
-        from agent.context_pin import context_window_suffix
+        from agent.compaction.context_accounting import context_window_suffix
         _cprint(f"    {t('gateway.model.context_label', tokens=f'{ctx:,}')}" + context_window_suffix(
             ctx, getattr(agent, '_config_context_length', None) if agent else None, model=result.new_model,
             provider=result.target_provider, base_url=result.base_url or cli.base_url or ""))
@@ -225,8 +261,10 @@ def _switch_model_from(
     cli, raw_input, *, is_global, explicit_provider, user_providers, custom_providers):
     """``switch_model`` seeded with this CLI's live route."""
     from hermes_cli.model_switch import switch_model
+    from hermes_cli.providers import managed_local_identity
+    provider = managed_local_identity(cli.provider or "", cli.base_url or "", getattr(cli, "requested_provider", None))
     return switch_model(
-        raw_input=raw_input, current_provider=cli.provider or "", current_model=cli.model or "",
+        raw_input=raw_input, current_provider=provider, current_model=cli.model or "",
         current_base_url=cli.base_url or "", current_api_key=cli.api_key or "", is_global=is_global,
         explicit_provider=explicit_provider, user_providers=user_providers,
         custom_providers=custom_providers)
@@ -258,7 +296,7 @@ def _one_turn_selection_context(cli):
     live = selection_context_for_agent(agent)
     if live is not None:
         return live
-    from agent.usage_anchor import persisted_anchor_tokens
+    from agent.compaction.context_accounting import persisted_anchor_tokens
     db = getattr(cli, "_session_db", None)
     sid = getattr(cli, "session_id", None)
     if db is None or not sid or not callable(getattr(db, "get_messages_as_conversation", None)):
@@ -309,11 +347,16 @@ def _configured_default_route() -> tuple[str, str]:
             "" if provider.lower() == "auto" else provider)
 
 
-def _picker_reasoning_rows() -> list[tuple[str, str]]:
+def _picker_reasoning_rows(result=None) -> list[tuple[str, str]]:
     """``(value, label)`` rows for the picker's effort step: the canonical ladder, the off state,
-    then a keep-current row (empty value = leave the effort alone)."""
+    then a keep-current row (empty value = leave the effort alone). ``persistent`` rides only for a
+    pick (``result``, a ``ModelSwitchResult``) whose route runs GPT-6.3 Astra Persistent."""
     from hermes_constants import VALID_REASONING_EFFORTS
-    rows = [(lvl, lvl) for lvl in VALID_REASONING_EFFORTS]
+    from hermes_cli.reasoning_persistent import filter_persistent
+    levels = filter_persistent(
+        VALID_REASONING_EFFORTS, getattr(result, "target_provider", None), getattr(result, "new_model", None),
+        getattr(result, "base_url", None), getattr(result, "api_mode", None))
+    rows = [(lvl, lvl) for lvl in levels]
     rows.append(("none", t("cli.model.effort_none")))
     rows.append(("", t("cli.model.effort_keep_current")))
     return rows
@@ -337,6 +380,14 @@ def _apply_reasoning_after_switch(cli, effort: str, *, persist_global: bool, one
     from cli import CLI_CONFIG, _cprint, _parse_reasoning_config, save_config_value
     parsed = _parse_reasoning_config(effort)
     if parsed is None:
+        return
+    from hermes_cli.reasoning_persistent import persistent_rejection
+    agent = getattr(cli, "agent", None)
+    refusal = persistent_rejection(
+        effort, getattr(cli, "provider", None), getattr(cli, "model", None),
+        getattr(cli, "base_url", None), getattr(agent, "api_mode", None))
+    if refusal is not None:  # the switch stands; the effort it carried does not fit the new route
+        _cprint(f"    {refusal}")
         return
     cli.reasoning_config = parsed
     if one_turn:
@@ -377,6 +428,8 @@ def _commit_model_switch(
         _cprint(f"    {ConfigIgnoredError()}")
         persist_global = False
     old_model, old_provider = cli.model, getattr(cli, "provider", None)
+    # Staging moves cli.base_url even for a keyless switch, leaving the old key beside the new host.
+    probe_key = switch_probe_key(result, getattr(cli, "api_key", None), getattr(cli, "base_url", None))
     # A second ``--once`` before the turn restores to the route before the first one.
     snapshot = (getattr(cli, "_pending_one_turn_model_restore", None)
                 or cli._snapshot_model_runtime()) if one_turn else None
@@ -403,7 +456,7 @@ def _commit_model_switch(
         cli._pending_one_turn_model_restore = snapshot
         if snapshot is not None and getattr(result, "resolved_via_alias", ""):
             snapshot["one_turn_alias"] = result.resolved_via_alias  # the agent chat rebuilds carries it
-    _print_switch_summary(cli, result, old_model, one_turn=one_turn, strict_context=not picker)
+    _print_switch_summary(cli, result, old_model, one_turn=one_turn, strict_context=not picker, probe_key=probe_key)
     if reasoning_effort:
         _apply_reasoning_after_switch(cli, reasoning_effort, persist_global=persist_global and not one_turn,
                                       one_turn=one_turn)
@@ -425,10 +478,15 @@ def _show_model_picker(cli, ctx, force_refresh: bool) -> None:
     """``/model`` with no args: open the picker, or print usage when nothing is authed."""
     from cli import _cprint
     from hermes_cli.inventory import build_models_payload
+    from hermes_cli.model_catalog import revalidate_if_stale
     from hermes_cli.providers import get_label
     try:
         if ctx is None:
             raise RuntimeError("inventory context unavailable")
+        # This picker never redraws a replaced list, so a stale manifest gets one short conditional
+        # request before it opens (--refresh has already revalidated it).
+        if not force_refresh:
+            revalidate_if_stale(wait=1.5)
         providers = build_models_payload(
             ctx, probe_custom_providers=force_refresh,
             probe_current_custom_provider=not force_refresh,
@@ -491,10 +549,11 @@ class CLIModelSwitchMixin:
 
         try:
             from hermes_cli.model_normalize import (
-                _AGGREGATOR_PROVIDERS, normalize_model_for_provider)
+                _AGGREGATOR_PROVIDERS, normalize_model_for_provider, strip_ollama_prefix)
             if resolved_provider not in _AGGREGATOR_PROVIDERS:
                 _adopt(
-                    normalize_model_for_provider(current_model, resolved_provider),
+                    normalize_model_for_provider(
+                        strip_ollama_prefix(current_model, getattr(self, "base_url", "")), resolved_provider),
                     lambda new: t("cli.model.normalized_model", old=current_model, new=new, provider=resolved_provider))
         except Exception:
             pass
@@ -645,7 +704,9 @@ class CLIModelSwitchMixin:
             self._explicit_base_url = stored_base_url
             try:
                 from hermes_cli.runtime_provider import resolve_runtime_provider
-                resolved = resolve_runtime_provider(requested=stored_provider, target_model=self.model or None)
+                # Bare ``custom`` without its address is the ``providers.custom`` entry, with that entry's key.
+                resolved = resolve_runtime_provider(requested=stored_provider, target_model=self.model or None,
+                                                    explicit_base_url=stored_base_url if stored_provider == "custom" else None)
                 if resolved.get("api_key"):
                     self.api_key = resolved["api_key"]
                     self._credential_pool = resolved.get("credential_pool")
@@ -702,7 +763,7 @@ class CLIModelSwitchMixin:
             warning = combined_selection_warning(
                 result.new_model, provider=result.target_provider,
                 base_url=result.base_url or self.base_url or "",
-                api_key=result.api_key or self.api_key or "", model_info=result.model_info,
+                api_key=switch_probe_key(result, self.api_key, self.base_url), model_info=result.model_info,
                 selection_context=primed if primed is not None else selection_context_for_agent(
                     getattr(self, "agent", None)))
         except Exception:
@@ -861,7 +922,9 @@ class CLIModelSwitchMixin:
         # Always overwrite explicit overrides so stale credentials from the previous provider
         # (e.g. Ollama api_key/base_url) don't leak into the next resolution.
         self._explicit_api_key = result.api_key
-        self._explicit_base_url = result.base_url
+        # The managed local server's address is its supervisor's to give, at every turn.
+        self._explicit_base_url = None if (
+            result.target_provider == "llamacpp" and not result.alias_endpoint_applied) else result.base_url
         if result.api_key:
             self.api_key = result.api_key
         if result.base_url:
@@ -869,7 +932,7 @@ class CLIModelSwitchMixin:
         if result.api_mode:
             self.api_mode = result.api_mode
         try:
-            _resolve_cli_reasoning(self)
+            _resolve_cli_reasoning(self, keep_persistent=True)
             if cold_init:
                 # An explicit pick must not initialize a different fallback and then commit this pick.
                 if not self._init_agent(allow_fallback=False):
@@ -885,6 +948,9 @@ class CLIModelSwitchMixin:
                 if getattr(self, "_model_switch_one_turn", False):
                     # The CLI and agent show the resolved model; the admission sends the alias.
                     fields.update(once=True, alias=getattr(result, "resolved_via_alias", "") or "")
+                elif (result.target_provider == "custom" and result.alias_endpoint_applied
+                      and hasattr(getattr(self, "agent", None), "connection")):
+                    fields["alias"] = result.resolved_via_alias
                 if self.agent.switch_model(**fields) is False:
                     # Declined at the gateway owner's guard prompt: nothing was committed.
                     _rollback_model_switch(self, snapshot, previous_agent)
@@ -983,8 +1049,8 @@ class CLIModelSwitchMixin:
                 return
             self._close_model_picker()
         if stage == "reasoning":
-            rows = _picker_reasoning_rows()
             result = state.get("switch_result")
+            rows = _picker_reasoning_rows(result)
             if selected == len(rows):  # ← Back to the model list
                 state.update(stage="model", selected=0, _scroll_offset=0, switch_result=None)
                 self._invalidate(min_interval=0.0)
@@ -1051,11 +1117,11 @@ class CLIModelSwitchMixin:
             request.is_global, request.is_session, is_once=one_turn,
             explicit_provider=request.explicit_provider)
 
-        # --refresh: wipe the picker cache so every authed provider's /v1/models is re-fetched.
+        # --refresh: wipe the picker cache so every authed provider's /v1/models and the manifest are re-fetched.
         if request.force_refresh:
             try:
-                from hermes_cli.models import clear_provider_models_cache
-                clear_provider_models_cache()
+                from hermes_cli.model_catalog import refresh_catalogs
+                refresh_catalogs()
                 _cprint(f"  {t('cli.model.cleared_picker_cache')}")
             except Exception:
                 pass

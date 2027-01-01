@@ -10,22 +10,23 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from difflib import unified_diff
 from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
 from utils import safe_json_loads
+from utils.line_diff import unified_diff
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
 from tools.results import (
-    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal)
+    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_user_decline)
 
 logger = logging.getLogger(__name__)
 
 _ANSI_RESET = "\033[0m"
 _MAX_INLINE_DIFF_FILES = 6
 _MAX_INLINE_DIFF_LINES = 80
+_MAX_SNAPSHOT_BYTES = 1024 * 1024
 
 
 def _display_url(value: Any) -> str:
@@ -110,6 +111,9 @@ class LocalEditSnapshot:
     """Pre-tool filesystem snapshot used to render diffs locally after writes."""
     paths: list[Path] = field(default_factory=list)
     before: dict[str, str | None] = field(default_factory=dict)
+    # Paths that existed but were not read (non-regular, oversized, not text): a None
+    # before-state for them is not "the file was missing".
+    skipped: set[str] = field(default_factory=set)
 
 
 # Configurable tool preview length; set once at startup from display.tool_preview_length.
@@ -498,9 +502,15 @@ def build_tool_preview(tool_name: str, args: dict, max_len: int | None = None) -
         return None
     args = redact_tool_args_for_display(tool_name, args) or args
     builder = _PREVIEW_BUILDERS.get(tool_name)
-    if builder is not None:
-        return builder(args, max_len)
-    return _primary_arg_preview(tool_name, args, max_len)
+    preview = builder(args, max_len) if builder is not None else _primary_arg_preview(tool_name, args, max_len)
+    if not preview:
+        return None
+    from tools.user_device.descriptor import remote_device_name  # health: allow PLC0415 -- leaf descriptor helper
+    if dev := remote_device_name(args):
+        preview = f"[{dev}] {preview}"
+        if max_len > 0 and len(preview) > max_len:
+            preview = _tail_trunc(preview, max_len)
+    return preview
 
 
 def _primary_arg_preview(tool_name: str, args: dict, max_len: int) -> str | None:
@@ -630,15 +640,15 @@ def build_tool_label(tool_name: str, args: dict, max_len: int | None = None) -> 
 
 # ── Inline diff previews for write actions ────────────────────────────────
 
-def _resolved_path(path: str) -> Path:
-    """Resolve a possibly-relative filesystem path against the current cwd."""
-    return Path.cwd() / Path(os.path.expanduser(path))  # a `/` with an absolute rhs keeps the rhs
-
-
 def _snapshot_text(path: Path) -> str | None:
-    """Return UTF-8 file content, or None for missing/unreadable files."""
+    """Return UTF-8 file content, or None for missing/unreadable, non-regular or oversized files."""
     try:
-        return path.read_text(encoding="utf-8-sig")
+        # A FIFO or device read can block or never end, and a huge file stalls the diff renderer.
+        if not path.is_file() or path.stat().st_size > _MAX_SNAPSHOT_BYTES:
+            return None
+        with path.open(encoding="utf-8-sig") as handle:
+            text = handle.read(_MAX_SNAPSHOT_BYTES + 1)  # st_size can lie: /proc files report 0
+        return None if len(text) > _MAX_SNAPSHOT_BYTES else text
     except (FileNotFoundError, IsADirectoryError, UnicodeDecodeError, OSError):
         return None
 
@@ -673,6 +683,37 @@ def _resolve_skill_manage_paths(args: dict) -> list[Path]:
     return [skill_dir / "SKILL.md"] if action in {"edit", "patch"} else []
 
 
+def edit_runs_on_local_backend(function_args: dict, task_id: str) -> bool:
+    """Whether this edit positively runs on this host's local backend. A call routed to the user's
+    device, a hosted sandbox, a terminal policy that cannot be read or parsed, or any non-local
+    backend all mean the path names a file that is not this host's to read."""
+    if function_args.get("device") not in (None, "", "agent"):
+        return False
+    try:
+        from terminal_backends.hosted_scope import hosted_scope
+        from terminal_backends.workspace_paths import _terminal_env_type_for_task
+        from tools.terminal_tool import _planned_backends
+
+        # _planned_backends parses the policy the call runs under and raises where the tool would
+        # refuse it; _terminal_env_type_for_task alone falls back to the launch env on such errors.
+        return (hosted_scope() is None and _planned_backends(task_id) == frozenset({"local"})
+                and _terminal_env_type_for_task(task_id) == "local" and _cached_env_is_local(task_id))
+    except Exception:  # health: allow BLE001 -- an unknown backend means no host read
+        return False
+
+
+def _cached_env_is_local(task_id: str) -> bool:
+    """Whether the env the file tools would reuse for *task_id*, if any, is this host's. They look
+    only under the container key; an env there without a backend tag (a slotted provider
+    sandbox) is reused even under a local plan."""
+    from terminal_backends.local import LocalEnvironment
+    from tools.terminal_tool import _cached_env_on_backend, _env_lock, _resolve_container_task_id
+
+    with _env_lock:
+        env = _cached_env_on_backend(_resolve_container_task_id(task_id), frozenset({"local"}))
+    return env is None or isinstance(env, LocalEnvironment)
+
+
 def _resolve_local_edit_paths(tool_name: str, function_args: dict | None, task_id: str | None = None) -> list[Path]:
     """Resolve local filesystem targets for write-capable tools."""
     if not isinstance(function_args, dict):
@@ -680,15 +721,14 @@ def _resolve_local_edit_paths(tool_name: str, function_args: dict | None, task_i
     if tool_name == "skill_manage":
         return _resolve_skill_manage_paths(function_args)
     path = function_args.get("path") if tool_name in {"write_file", "patch"} else None
-    if path and task_id is not None:
-        from terminal_backends.workspace_paths import _resolve_path_for_task, _terminal_env_type_for_task
+    # A remote target may happen to exist on this host too. Never persist a preview of that
+    # unrelated file; patch can still supply its own diff. Without the turn's task id the
+    # backend is unknown, so nothing is read.
+    if not path or not task_id or not edit_runs_on_local_backend(function_args, task_id):
+        return []
+    from terminal_backends.workspace_paths import _resolve_path_for_task
 
-        # A remote target may happen to exist on this host too. Never persist a
-        # preview of that unrelated file; patch can still supply its own diff.
-        if _terminal_env_type_for_task(task_id) != "local":
-            return []
-        return [Path(_resolve_path_for_task(path, task_id))]
-    return [_resolved_path(path)] if path else []
+    return [Path(_resolve_path_for_task(path, task_id))]
 
 
 def capture_local_edit_snapshot(
@@ -698,7 +738,9 @@ def capture_local_edit_snapshot(
     paths = _resolve_local_edit_paths(tool_name, function_args, task_id)
     if not paths:
         return None
-    return LocalEditSnapshot(paths=paths, before={str(path): _snapshot_text(path) for path in paths})
+    before = {str(path): _snapshot_text(path) for path in paths}
+    skipped = {key for key, text in before.items() if text is None and os.path.lexists(key)}
+    return LocalEditSnapshot(paths=paths, before=before, skipped=skipped)
 
 
 def _result_succeeded(result: str | None) -> bool:
@@ -715,13 +757,15 @@ def _diff_from_snapshot(snapshot: LocalEditSnapshot | None) -> str | None:
         return None
     chunks: list[str] = []
     for path in snapshot.paths:
+        if str(path) in snapshot.skipped:
+            continue  # unread before-state (too big, not text): no honest diff, so the file is not reopened
         before, after = snapshot.before.get(str(path)), _snapshot_text(path)
-        if before == after:
-            continue
+        if before == after or (after is None and path.exists()):
+            continue  # unreadable after-state: not a deletion
         display_path = _display_diff_path(path)
         diff = "".join(unified_diff(
             (before or "").splitlines(keepends=True), (after or "").splitlines(keepends=True),
-            fromfile=f"a/{display_path}", tofile=f"b/{display_path}",
+            f"a/{display_path}", f"b/{display_path}",
         ))
         if diff:
             chunks.append(diff if diff.endswith("\n") else diff + "\n")
@@ -755,19 +799,63 @@ def _emit_inline_diff(diff_text: str, print_fn) -> bool:
         return False
 
 
-# Unified-diff line prefix -> diff color key (checked in order; "--- "/"+++ " handled first).
+# Unified-diff line prefix -> diff color key (checked in order; file headers handled first).
 _DIFF_LINE_COLORS = (("@@", "hunk"), ("-", "minus"), ("+", "plus"), (" ", "dim"))
+
+
+_HUNK_RANGES = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def diff_file_header_rows(lines: list[str]) -> set[int]:
+    """Indexes of the real ``--- a/x`` / ``+++ b/x`` rows. Inside a hunk the same prefixes are content (a removed
+    SQL/Lua ``-- note`` reads ``--- note``), so rows still owed to the ``@@`` line counts are skipped. difflib
+    fuses the last rows of a file without a final newline, leaving a count unpaid: a header pair right before
+    ``@@`` that would not settle the counts is the next file."""
+    rows: set[int] = set()
+    old = new = 0  # lines the current hunk still owes to each side
+    for i, line in enumerate(lines):
+        if ((old, new) != (1, 1) and line.startswith("--- ") and "".join(lines[i + 1:i + 2]).startswith("+++ ")
+                and "".join(lines[i + 2:i + 3]).startswith("@@ -")):
+            old = new = 0
+        if old > 0 or new > 0:
+            if not line.startswith("\\"):  # "\\ No newline at end of file" counts for neither side
+                old -= not line.startswith("+")
+                new -= not line.startswith("-")
+        elif match := _HUNK_RANGES.match(line):
+            old, new = (int(count) if count else 1 for count in match.groups())
+        elif line.startswith(("--- ", "+++ ")):
+            rows.add(i)
+    return rows
+
+
+# C0 controls (tab kept), DEL and C1: in a preview they would clear the screen, retitle the
+# terminal or ring the bell. Shown as Control Pictures (ESC -> ␛) / ``\x9b``; display copy only.
+_DIFF_CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+
+
+def _visible_control(match: re.Match) -> str:
+    code = ord(match.group())
+    return chr(0x2400 + code) if code < 0x20 else "\u2421" if code == 0x7F else f"\\x{code:02x}"
+
+
+def _diff_rows(diff: str) -> list[str]:
+    """The diff's rows without their line ends. ``splitlines`` also breaks at VT, FF, FS-RS, NEL and a lone CR,
+    which are bytes of the file: those stay on the row they end, so the preview can show them."""
+    return [re.sub(r"(?:\r?\n|[\u2028\u2029])\Z", "", row) for row in diff.splitlines(keepends=True)]
 
 
 def _render_inline_unified_diff(diff: str) -> list[str]:
     """Render unified diff lines in Hermes' inline transcript style."""
     rendered: list[str] = []
     from_file = to_file = None
-    for raw_line in diff.splitlines():
-        if raw_line.startswith("--- "):
+    lines = _diff_rows(diff)
+    headers = diff_file_header_rows(lines)
+    for i, raw_line in enumerate(lines):
+        raw_line = _DIFF_CONTROL_RE.sub(_visible_control, raw_line)
+        if i in headers and raw_line.startswith("--- "):
             from_file = raw_line[4:].strip()
             continue
-        if raw_line.startswith("+++ "):
+        if i in headers:
             to_file = raw_line[4:].strip()
             if from_file or to_file:
                 rendered.append(f"{_diff_ansi()['file']}{from_file or 'a/?'} → {to_file or 'b/?'}{_ANSI_RESET}")
@@ -783,11 +871,13 @@ def _render_inline_unified_diff(diff: str) -> list[str]:
 def _split_unified_diff_sections(diff: str) -> list[str]:
     """Split a unified diff into per-file sections."""
     sections: list[list[str]] = [[]]
-    for line in diff.splitlines():
-        if line.startswith("--- ") and sections[-1]:
+    lines = diff.splitlines(keepends=True)
+    headers = diff_file_header_rows(lines)
+    for i, line in enumerate(lines):
+        if i in headers and line.startswith("--- ") and sections[-1]:
             sections.append([])
         sections[-1].append(line)
-    return ["\n".join(section) for section in sections if section]
+    return ["".join(section) for section in sections if section]
 
 
 def _summarize_rendered_diff_sections(
@@ -995,9 +1085,11 @@ def _trim_error(msg: str) -> str:
     """Shrink an error message for inline display (long 'File not found' paths -> filename)."""
     msg = msg.strip()
     if "File not found:" in msg:
-        tail = msg.partition("File not found:")[2].strip()
-        if "/" in tail:
-            msg = t("display.failure.file_not_found", name=tail.rsplit("/", 1)[-1])
+        tail = msg.partition("File not found:")[2].strip().split("\n", 1)[0]  # read_file adds a folder note below
+        if "/" in tail or "\\" in tail:  # Windows: C:\repo\foo.py
+            msg = t("display.failure.file_not_found", name=tail.replace("\\", "/").rsplit("/", 1)[-1])
+        else:
+            msg = msg.split("\n", 1)[0]
     return _tail_trunc(msg, _ERROR_SUFFIX_MAX_LEN)
 
 
@@ -1038,7 +1130,8 @@ def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
     # A harness REFUSAL of a redundant call (repeated identical read/search) is not a
     # failed call. This is the ``failed`` the executor hands the loop guardrail, so
     # counting it would escalate refusals into ``repeated_exact_failure_steer``.
-    if is_guardrail_refusal(data):
+    # A user's Deny on an approval card is an answer, not a failed call (``is_user_decline``).
+    if is_guardrail_refusal(data) or is_user_decline(data):
         return False, ""
 
     # A denied/timed-out approval carries one human sentence; show it instead of the model-facing

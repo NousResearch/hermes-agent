@@ -14,9 +14,6 @@ export const GLOBAL_NAV_EXPAND_SNAP_PX = 120
 export const GLOBAL_NAV_RUBBER_MAX_PX = 16
 /** The over-drag distance over which the rubber band approaches its maximum. */
 export const GLOBAL_NAV_RUBBER_SLACK_PX = 40
-/** Motion budget for a full 80↔200 snap, scaled by the distance actually travelled. */
-export const GLOBAL_NAV_EXPAND_MS = 240
-export const GLOBAL_NAV_COLLAPSE_MS = 150
 
 /** How far along the collapsed→expanded width range a pixel width sits, clamped to [0, 1]. */
 export function globalNavProgress(width: number): number {
@@ -60,15 +57,6 @@ export function clampGlobalNavWidth(width: number): number {
   return Math.round(Math.min(GLOBAL_NAV_MAX_WIDTH, Math.max(GLOBAL_NAV_MIN_WIDTH, width)))
 }
 
-/** A snap's duration: base expand/collapse timing, scaled 0.6×–1.2× by the distance travelled. */
-export function globalNavSnapDuration(from: number, to: number, collapsing: boolean): number {
-  const base = collapsing ? GLOBAL_NAV_COLLAPSE_MS : GLOBAL_NAV_EXPAND_MS
-  const full = GLOBAL_NAV_MIN_WIDTH - GLOBAL_NAV_COLLAPSED_WIDTH
-  const scale = Math.min(1.2, Math.max(0.6, Math.abs(to - from) / full))
-
-  return base * scale
-}
-
 /** Remembered expanded width (200–240px), persisted across sessions. */
 export const $globalNavWidth = persistentAtom<number>(
   'hermes.desktop.globalNavWidth.v1',
@@ -105,9 +93,6 @@ export const $globalNavEffectiveWidth = computed(
   }
 )
 
-/** Shared open trigger for the sidebar's 240px Settings popover menu (HADESK-265 §5). */
-export const $globalSettingsMenuOpen = atom(false)
-
 export function setGlobalNavWidth(width: number): void {
   $globalNavWidth.set(clampGlobalNavWidth(width))
 }
@@ -118,8 +103,4 @@ export function setGlobalNavCollapsed(collapsed: boolean): void {
 
 export function toggleGlobalNavCollapsed(): void {
   $globalNavCollapsed.set(!$globalNavCollapsed.get())
-}
-
-export function openGlobalSettingsMenu(): void {
-  $globalSettingsMenuOpen.set(true)
 }

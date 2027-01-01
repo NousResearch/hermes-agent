@@ -56,6 +56,26 @@ it('names the page and exposes its tabs as one tab list with a single selected t
   expect(screen.getByRole('tab', { name: /Skills/ }).getAttribute('aria-selected')).toBe('false')
 })
 
+it('orders the H1, description and actions so a narrow pane stacks them title-first', () => {
+  const { container } = render(
+    <PageHeader
+      actions={<button type="button">Create agent</button>}
+      description="Every agent on this device."
+      title="Agents"
+    />
+  )
+
+  const heading = screen.getByRole('heading', { level: 1, name: 'Agents' })
+  const description = screen.getByText('Every agent on this device.')
+  const actions = container.querySelector<HTMLElement>('.portal-page-header-actions')!
+
+  // The compact layout (container query, portal-page-header.css) paints these rows in source order:
+  // a full-width title, then its description, then the actions. Nothing is reordered visually.
+  expect(heading.compareDocumentPosition(description) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(description.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(actions.contains(screen.getByRole('button', { name: 'Create agent' }))).toBe(true)
+})
+
 it('keeps only the selected tab in the tab order and moves selection with arrow, Home and End keys', () => {
   render(<Page />)
   const tab = (name: RegExp) => screen.getByRole('tab', { name })
@@ -220,4 +240,13 @@ it('leaves the bar unpinned at rest in a pane too short to show the sentinel', (
   // Once it does scroll past the stick line, the bar pins as before.
   act(() => observer.emit(-50))
   expect(bar().getAttribute('data-pinned')).toBe('')
+})
+
+
+it('keeps the sticky bar free of a second compact navigation trigger (HADESK-999)', () => {
+  const { container } = render(<PageStickyBar title="Capabilities" />)
+  const bar = container.querySelector<HTMLElement>('[data-slot="page-sticky-bar"]')!
+
+  expect(bar.querySelector('[data-slot="page-nav-toggle"]')).toBeNull()
+  expect(bar.querySelector('[data-slot="compact-nav-toggle"]')).toBeNull()
 })

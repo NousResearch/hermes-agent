@@ -1,0 +1,46 @@
+name: research-desk
+version: "1.0.0"
+description: "Get a sourced answer and see what evidence would change it."
+author: Mark (unsupportedpastels), Hermes Agent
+license: MIT
+connectors:
+  - slug: notion
+    name: "Notion"
+    description: "Optional workspace to publish approved briefs alongside local Markdown notes."
+    required: false
+  - slug: slack
+    name: "Slack"
+    description: "Optional delivery channel when new evidence changes a tracked answer."
+    required: false
+marketplace:
+  title: Research Desk
+  category: research
+  toolsets: [web, file, memory, session_search, skills, cronjob, clarify]
+  job: "I check the evidence behind a decision and flag new findings that could change your mind."
+  not_my_job: "I won’t put private notes in a public search or share a brief without your approval."
+  instructions: >-
+    Bring a question or a few notes. I’ll give you the short answer first, link
+    the evidence and show you the best case against it.
+  starters:
+    - label: "Try a quick brief"
+      prompt: "Would a four-day week help us keep staff? Give me the short answer, a study I can read and one reason to be cautious."
+    - label: "Compare my notes"
+      prompt: "I have two vendor proposals. Ask what matters most, then compare only the material I share."
+    - label: "Follow a question"
+      prompt: "Help me choose sources for tracking changes to train service on my route. Show me a baseline before we discuss updates."
+  playbooks:
+    - name: research-intake
+      title: "Frame the question"
+      description: "Decide what evidence would change your choice."
+    - name: deep-brief
+      title: "Write a brief"
+      description: "Weigh the best evidence for and against an answer."
+    - name: evidence-delta
+      title: "Revisit an answer"
+      description: "Find out whether new evidence changes the conclusion."
+    - name: source-audit
+      title: "Check the sources"
+      description: "Trace a claim back to the original data."
+  routines:
+    - id: weekly-evidence-delta
+      description: "Check whether new primary sources change an answer you’re following."

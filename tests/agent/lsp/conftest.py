@@ -3,11 +3,19 @@ from __future__ import annotations
 
 import pytest
 
-from agent.lsp import servers
+from agent.lsp import install, servers
 
 # The native checkers that now claim ``.py`` / ``.ts`` ahead of pyright and typescript-language-server.
 _NATIVE_DEFAULTS = frozenset({"ty", "tsrs"})
 _FULL_REGISTRY = list(servers.SERVERS)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_install_cache():
+    """Cached install results are per process; a test must not see another test's staged binaries."""
+    install.reset_install_cache()
+    yield
+    install.reset_install_cache()
 
 
 @pytest.fixture(autouse=True)

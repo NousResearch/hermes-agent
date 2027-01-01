@@ -102,8 +102,18 @@ export function PageToolbar({
           </Button>
         </Tip>
       )}
-      <div className="flex min-w-0 flex-1 items-center justify-center gap-2 [-webkit-app-region:no-drag]">
-        {children}
+      <div
+        className="flex min-w-0 flex-1 items-center justify-center gap-2"
+        data-slot="page-toolbar-center"
+      >
+        {children ? (
+          <div
+            className="flex min-w-0 items-center justify-center gap-2 [-webkit-app-region:no-drag]"
+            data-slot="page-toolbar-children"
+          >
+            {children}
+          </div>
+        ) : null}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">{actions}</div>}
       {folded && simple && <PanelRevealButton label={t.simplifiedAgents.showPanel} onReveal={toggleSidebarOpen} />}

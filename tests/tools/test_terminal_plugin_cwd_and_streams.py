@@ -9,7 +9,8 @@ import pytest
 
 from agent import terminal_env_registry as reg
 from agent.terminal_env_provider import TerminalEnvironmentProvider
-from tools import file_tools, terminal_tool
+from tools import terminal_tool
+from tools.builtin.files import tool as file_tools
 from terminal_backends import workspace_paths as file_tools_paths
 from bots.desktop import placement
 from terminal_backends import streams

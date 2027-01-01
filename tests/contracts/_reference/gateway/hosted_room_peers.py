@@ -5,6 +5,7 @@ Reference limits: the probe reads memory and cannot fail, so ``RoomProbeUnavaila
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
@@ -36,7 +37,7 @@ _IDENTITY_COLUMNS = (
     "target_profile", "task_id", "execution_generation")
 _LINK_COLUMNS = (
     "room_id", "member_id", "target_url", "target_profile", "grant", "catalog_json", "cancellation_scope_id",
-    "trace_id", "transport_security", "status", "updated_at")
+    "trace_id", "transport_security", "status", "updated_at", "connection_id")
 _DUE_COLUMNS = ("room_id", "member_id", "grant_digest", "target_url", "grant", "attempts")
 _RECEIPT_COLUMNS = (
     "room_id", "home_install_id", "authority_gateway_id", "authority_epoch", "member_id", "task_id",
@@ -96,7 +97,7 @@ class InMemoryHostedRoomPeerRepository:
     def __init__(self, store: Any) -> None:
         self._store = store
 
-    def upsert_room_link_record(self, *, placement: HostedPlacement, record: RoomLinkRecord, max_links: int, hold_replaced: bool = False) -> None:
+    def upsert_room_link_record(self, *, placement: HostedPlacement, record: RoomLinkRecord, max_links: int, hold_replaced: bool = False, repin_member: bool = False) -> None:
         with write_tables(self._store, placement) as tables:
             links = tables["hosted_room_links"]
             existing = links.get(record.room_id, {}).get(record.member_id)
@@ -106,6 +107,11 @@ class InMemoryHostedRoomPeerRepository:
                     and room_grant_hard_expiry(existing["grant"]) > room_grant_hard_expiry(record.grant)):
                 _owe_revoke(tables, room_id=record.room_id, member_id=record.member_id, target_url=existing["target_url"],
                             grant=existing["grant"], expires_at=room_grant_hard_expiry(existing["grant"]), now=rules.clock(None), held=True)
+            if repin_member:
+                room = room_row(tables, record.room_id, include_disbanded=False)
+                members = rules.repin_peer_member(json.loads(room["members_json"]), record)
+                if members is not None:
+                    room.update(members_json=rules.validate_members(members)[1], revision=room["revision"] + 1)
             tables.rows("hosted_room_links", record.room_id)[record.member_id] = {column: getattr(record, column) for column in _LINK_COLUMNS}
             key = (record.room_id, record.member_id, grant_digest(record.grant))
             _delete_owed(tables, lambda row: (row["room_id"], row["member_id"], row["grant_digest"]) != key or not row["held"])

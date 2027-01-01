@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Find plugin-catalog entries whose repository is gone or whose pinned commit no longer exists.
+"""Find plugin and agent catalog entries whose repository is gone or whose pinned commit no longer exists.
 
-An entry like that can no longer be installed: ``hermes plugins install`` clones the repo and checks
-out the pin. The weekly ``catalog-dead-repos.yml`` workflow delists them (deletes the entry file,
-per plugin-catalog/README.md; never ``removed.yaml``, which is the security blocklist) in one PR.
+An entry like that can no longer be installed: an install clones the repo and checks out the pin.
+Agents bundled with Hermes have no repo and are never looked up. The weekly ``catalog-dead-repos.yml`` workflow delists them (deletes the entry file,
+per each catalog's README.md; never ``removed.yaml``, which is the security blocklist) in one PR.
 
 Only a definitive answer counts. GitHub repos are looked up in GraphQL batches, and a miss is
 confirmed over REST, which follows rename and transfer redirects, so a moved repo is never listed.
-Other hosts are probed with ``git ls-remote`` and only a clean "not found" counts; their pins are
+Other hosts are probed with ``git ls-remote`` for missing or non-public repos; their pins are
 not checked. Any lookup that does not answer cleanly (timeout, 5xx, rate limit) aborts the run with
 nothing delisted, and so does a run that finds more than ``--max-dead`` entries: that shape is an
 outage or a token problem, not one week of deleted repos.
 
-    catalog_dead_repos.py [--catalog plugin-catalog] [--max-dead 25] [--delete] [--report out.md]
+    catalog_dead_repos.py [--catalog plugin-catalog]... [--max-dead 25] [--delete] [--report out.md]
 
 Reads ``GH_TOKEN``. ``--delete`` removes the dead entry files; ``--report`` writes the PR body.
 Exit 0 = done (possibly nothing dead), 1 = refused, 2 = usage.
@@ -58,7 +58,7 @@ class Dead:
     reason: str
 
 
-REPO_GONE = "repository deleted"
+REPO_GONE = "repository deleted or no longer public"
 PIN_GONE = "pinned commit no longer exists"
 
 
@@ -132,7 +132,12 @@ def check_other_host(entry: Entry) -> Dead | None:
                        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true"})
     if p.returncode == 0:
         return None
-    if any(w in p.stderr.lower() for w in _GONE_WORDS):
+    # GitLab.com challenges anonymous git for both missing and private projects.
+    # Neither is publicly installable. Other hosts may require login even for reads.
+    err = p.stderr.lower()
+    if any(w in err for w in _GONE_WORDS) or (
+        entry.repo.startswith("https://gitlab.com/") and "fatal: authentication failed for" in err
+    ):
         return Dead(entry, REPO_GONE)
     raise LookupFailed(f"{entry.repo}: {p.stderr.strip()[-200:]}")
 
@@ -148,9 +153,9 @@ def find_dead(entries: list[Entry], fetch: Fetch,
 
 
 def report(dead: list[Dead]) -> str:
-    rows = "\n".join(f"| `{d.entry.path.stem}` | {d.entry.repo} | `{d.entry.sha[:12]}` | {d.reason} |"
+    rows = "\n".join(f"| `{d.entry.path.parent.name}/{d.entry.path.stem}` | {d.entry.repo} | `{d.entry.sha[:12]}` | {d.reason} |"
                      for d in dead)
-    return ("These catalog entries can no longer be installed: their repository was deleted, or the commit "
+    return ("These catalog entries can no longer be installed: their repository is no longer public, or the commit "
             "they pin was removed from it. Delisting deletes the entry file only. Anyone who already "
             "installed one keeps it, and the author can resubmit with a live repository and pin.\n\n"
             "| Entry | Repository | Pin | Why |\n|---|---|---|---|\n" + rows + "\n\n"
@@ -158,8 +163,8 @@ def report(dead: list[Dead]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Delist plugin-catalog entries whose repo or pin is gone.")
-    ap.add_argument("--catalog", type=Path, default=Path("plugin-catalog"))
+    ap = argparse.ArgumentParser(description="Delist catalog entries whose repo or pin is gone.")
+    ap.add_argument("--catalog", type=Path, action="append", help="repeatable; default plugin-catalog")
     ap.add_argument("--max-dead", type=int, default=25)
     ap.add_argument("--delete", action="store_true")
     ap.add_argument("--report", type=Path)
@@ -168,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     if not token:
         print("::error::GH_TOKEN is required", file=sys.stderr)
         return 2
-    entries = load_entries(args.catalog)
+    entries = [e for catalog in args.catalog or [Path("plugin-catalog")] for e in load_entries(catalog)]
     try:
         dead = find_dead(entries, github_fetch(token))
     except LookupFailed as e:

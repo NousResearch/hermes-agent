@@ -1,0 +1,59 @@
+name: apa
+repo: https://github.com/xiaohei-info/awesome-personal-agent
+sha: 17f5e673d5d1a91658fea032e05373540c23fa08
+subdir: plugins/hermes
+version: "0.2.4"
+description: "Self-hosted personal assistant workbench and task ledger for Hermes (APA / awesome-personal-agent): tracks tasks, todos, goals, projects, reminders, and decisions across sessions, injects your live workbench context, wraps the `apa` CLI as 34 native tools, records background delegations and results, captures conversation candidates, and wakes your main chat for deliveries. Disclosure — requires the external `apa` CLI and a self-hosted APA kernel using the Agent key from `apa login --as hermes` in a minimal environment. On session end, it sends conversation text (your messages and Hermes' replies), working directory, and hostname to your APA kernel for capture. After you confirm its declaration in APA Web, the kernel can run background `hermes chat --oneshot` jobs, including a \"full\" level with `--yolo` (no per-command approval) and file/terminal tools. Chat wake requires `session_key` and `allow_gateway_injection: true` under `plugins.entries.apa`. No telemetry, self-updater, or core monkey-patching."
+maintainer: xiaohei-info
+tier: community
+category: automation
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/xiaohei-info/awesome-personal-agent/blob/17f5e673d5d1a91658fea032e05373540c23fa08/plugins/hermes/README.md
+image: https://raw.githubusercontent.com/xiaohei-info/awesome-personal-agent/17f5e673d5d1a91658fea032e05373540c23fa08/plugins/hermes/assets/cover.png
+readme: true
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+    - apa_read_file
+    - apa_list_dir
+    - apa_material_commit
+    - apa_decide
+    - apa_accept
+    - apa_dismiss
+    - apa_item_transition
+    - apa_reminder_list
+    - apa_reminder_read
+    - apa_propose
+    - apa_ask
+    - apa_executors
+    - apa_report
+    - apa_item_update
+    - apa_attach
+    - apa_item_list
+    - apa_item_show
+    - apa_item_thread
+    - apa_project_list
+    - apa_project_show
+    - apa_material_list
+    - apa_material_show
+    - apa_source_event
+    - apa_search
+    - apa_item_comment
+    - apa_source_propose
+    - apa_source_ignore
+    - apa_source_remind
+    - apa_source_attach
+    - apa_proposals_apply
+    - apa_delegate
+    - apa_dispatch
+    - apa_item_history
+    - apa_declare_headless
+  provides_hooks:
+    - on_session_end
+    - post_api_request
+    - post_compaction
+    - post_llm_call
+    - post_tool_call
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

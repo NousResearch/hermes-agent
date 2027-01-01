@@ -7,7 +7,7 @@ from functools import partial
 
 from persistence.core.errors import AuthorityRefusal
 
-METHODS = ('connection.respond', 'connectors.operation.status', 'connectors.operation.wake', 'connectors.connect')
+METHODS = ('connection.respond', 'connection.sign_in', 'connectors.operation.status', 'connectors.operation.wake', 'connectors.connect')
 
 
 class ConnectorRefusal(AuthorityRefusal):
@@ -86,6 +86,8 @@ async def _handle(connection, method, _ref, params):
         return {'status': 'ok'}
     if method == 'connection.respond':
         return await asyncio.to_thread(_respond, operation, answer)
+    if method == 'connection.sign_in':
+        return await asyncio.to_thread(_sign_in, connection, ref, operation, request)
     return await asyncio.to_thread(_retry, authority, ref, operation, request)
 
 
@@ -97,6 +99,28 @@ def _respond(operation, answer):
         return {'status': 'ok', 'settled': respond(operation, answer.model_dump_json(exclude_none=True))}
     except IllegalTransition as exc:
         raise ConnectorRefusal(*INVALID_ANSWER) from exc
+
+
+def _sign_in(connection, ref, operation, request):
+    from tui_gateway.connector_refusals import sign_in
+    authority = connection.authority
+    # Where the asking browser is served, read before the chat's agent (its home, its config) is entered.
+    public_base = '' if request.client_redirect_uri else _public_base(connection)
+    with _session_context(authority, ref):
+        result, refusal = sign_in(operation, request, public_base)
+    if refusal is not None:
+        raise ConnectorRefusal(*refusal)
+    return result
+
+
+def _public_base(connection):
+    """Where the browser on this connection is served, else the listener's configured public address, "" for neither."""
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_constants import get_process_hermes_home
+    from tui_gateway.connector_refusals import socket_browser_base
+    app = getattr(getattr(connection.authority.runner, 'session_api', None), 'app', None)
+    with bind_profile_scope(get_process_hermes_home(), hydrate_secrets=False):
+        return socket_browser_base(getattr(connection.transport, 'ws', None)) or getattr(app, 'public_url', '') or ''
 
 
 def _retry(authority, ref, operation, request):
@@ -114,7 +138,11 @@ def _retry(authority, ref, operation, request):
                                    or request.connection_id not in (None, target.repair_id, target.connection_id)):
             raise ConnectorRefusal(*UNKNOWN_TARGET_REFUSAL)
     with _session_context(authority, ref):
-        _require_connectors(authority, ref)
+        is_non_hosted = bool(request.connectors) and all(
+            (target := operation.target(name)) is not None and target.kind != 'connector'
+            for name in request.connectors
+        )
+        _require_connectors(authority, ref, require_hosted=not is_non_hosted)
         try:
             reason = run.reissue(operation, request.connectors)
         except AuthorityRefusal:
@@ -128,13 +156,12 @@ def _retry(authority, ref, operation, request):
     return _view(operation)
 
 
-def _require_connectors(authority, ref):
-    """The sidecar's ``_session_connector_gate``: connectors on, and ``manage_connections`` in the session's tools."""
+def _require_connectors(authority, ref, *, require_hosted: bool = True):
     from tools import toolsets
     from tools.connectors import connectors_available
     from tui_gateway import connector_refusals as refusals
     enabled, disabled = _session_toolsets(authority, ref)
-    if 'manage_connections' not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or not connectors_available():
+    if 'manage_connections' not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or (require_hosted and not connectors_available()):
         raise ConnectorRefusal(*refusals.CONNECTORS_UNAVAILABLE)
 
 

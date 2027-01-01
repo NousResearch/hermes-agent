@@ -25,15 +25,21 @@ import uuid
 from collections.abc import Set as AbstractSet
 from typing import Any, Dict, List, Optional, Tuple
 
-from tools.context import propagate_context_to_thread
+from terminal_backends.credential_files import to_agent_visible_cache_path
+from tools.context import hard_stop_pending, propagate_context_to_thread, script_stop_scope
 from tools.registry import registry, tool_error
+from tools.results import POLICY_STOP_KEY
 
 from hermes_time import get_timezone_name
 from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
 from tools.code_execution_rpc import (
-    _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
+    RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, in_flight_fields,
+    tool_errors_since,
 )
+from agent.redaction.as_read import strip_codes
+from agent.redaction.cut import clean_cut
 from tools.results import head_tail_split, truncation_notice
+from tools.code_output_advice import saved_output_advice
 
 logger = logging.getLogger(__name__)
 
@@ -73,9 +79,16 @@ def _truncate_stdout_text(stdout_text: str, env: Any = None) -> tuple[str, dict[
     spill_path = _spill_full_stdout(stdout_text, env)
     if spill_path:
         metadata["stdout_spill_path"] = spill_path
-        metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the "
-                               f"script did run. FULL output saved to {spill_path} — page it "
-                               f'with read_file(path="{spill_path}", offset=...) instead of re-running.')
+        if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
+            # The spill file holds only a prefix: never call it the full output (#109757 class).
+            metadata["stdout_spill_capped"] = True
+            metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the script did run. "
+                                   f"Only the start of the output was saved to {spill_path}: the file is "
+                                   "INCOMPLETE, so treat it as partial; " + saved_output_advice(spill_path, stdout_text))
+        else:
+            metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the "
+                                   f"script did run. FULL output saved to {spill_path} — "
+                                   + saved_output_advice(spill_path, stdout_text))
     return text, metadata
 
 
@@ -87,14 +100,17 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
     the inline text, and is owner-only (cache/exec is never bind-mounted into a backend):
     files 0600, a new dir 0700; an existing dir loses only its world bits.
     In a hosted scope the file goes into the agent's own sandbox (*env*) or nowhere: the
-    output is the tenant's and this host keeps none of it."""
+    output is the tenant's and this host keeps none of it.
+    Past ``MAX_SPILLED_STDOUT_BYTES`` the file is a capped prefix (the caller flags it)."""
     try:
         import hashlib
         from hermes_constants import get_hermes_dir
         from utils.spill_safety import ensure_spill_dir, write_text_exclusive
         from tools.results import _persist_hosted
         if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
-            stdout_text = (stdout_text[:MAX_SPILLED_STDOUT_BYTES]
+            from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+            end = clean_cut(stdout_text, MAX_SPILLED_STDOUT_BYTES, redact_code_output, keep="head")
+            stdout_text = (stdout_text[:end]
                            + f"\n\n[... spill capped at {MAX_SPILLED_STDOUT_BYTES:,} bytes ...]")
         stdout_text = _sanitize_output_text(stdout_text)
         digest = hashlib.sha256(stdout_text.encode("utf-8", errors="replace")).hexdigest()[:12]
@@ -103,7 +119,7 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
         cache_dir = ensure_spill_dir(get_hermes_dir("cache/exec", "exec_spill"), keep_group=True)
         path = cache_dir / f"stdout-{digest}.txt"
         write_text_exclusive(path, stdout_text, overwrite=True)
-        return str(path)
+        return to_agent_visible_cache_path(str(path), host_spill=True)
     except Exception as exc:
         logger.debug("Failed to spill execute_code stdout: %s", exc)
         return None
@@ -144,7 +160,7 @@ _TOOL_STUBS = {
         '"""Targeted find-and-replace (path + old_string + new_string) or a V4A multi-file patch (patch alone). Returns dict with status."""',
         '{"path": path, "old_string": old_string, "new_string": new_string, "replace_all": replace_all, "mode": mode, "patch": patch, "cross_profile": cross_profile}'),
     "terminal": ("command: str, timeout: int = None, workdir: str = None",
-        '"""Run a shell command (foreground only). Returns dict with "output" and "exit_code"."""',
+        '"""Run a shell command (foreground only). Returns dict with "output" (whole up to 5,000,000 chars by default) and "exit_code"."""',
         '{"command": command, "timeout": timeout, "workdir": workdir}'),
 }
 
@@ -412,31 +428,33 @@ def _get_or_create_env(task_id: str):
     """``(env, env_type)`` — the environment the terminal/file tools share for *task_id*, created on
     first use (same double-checked per-task lock pattern as file_tools._get_file_ops)."""
     from terminal_backends.backends import (_container_config_from_config, _create_environment,
-                                              _local_config_from_config, _ssh_config_from_config)
+                                              _local_config_from_config, _ssh_config_from_config,
+                                              task_env_type)
     from tools.terminal_tool import (
-        _active_environments, _env_lock, _get_env_config, _last_activity,
+        _active_environments, _env_lock, _get_env_config, _last_activity, _lookup_active_env,
         _start_cleanup_thread, _creation_locks, _creation_locks_lock, _task_env_overrides,
         _resolve_container_task_id, _resolve_task_host_cwd, _is_container_backend, _select_image,
+        _task_backends, resolve_task_overrides,
     )
     effective_task_id = _resolve_container_task_id(task_id)
-    from terminal_backends.hosted_scope import admit_env
+    # The backend the terminal and file tools plan for this task: a cached env on another one is
+    # never reused, and a bound backend (``device``) is created as such, not as the configured one.
+    config = _get_env_config()
+    task_overrides = resolve_task_overrides(task_id)
+    env_type = task_env_type(config, task_overrides)
+    backends = _task_backends(env_type, task_overrides)
     def _cached():
         with _env_lock:
-            env = admit_env(_active_environments.get(effective_task_id))
-            if env is not None:
-                _last_activity[effective_task_id] = time.time()
-        return env
+            return _lookup_active_env(effective_task_id, None, backends)
     env = _cached()
     if env is not None:
-        return env, _get_env_config()["env_type"]
+        return env, env_type
     with _creation_locks_lock:
         task_lock = _creation_locks.setdefault(effective_task_id, threading.Lock())
     with task_lock:
         env = _cached()
         if env is not None:
-            return env, _get_env_config()["env_type"]
-        config = _get_env_config()
-        env_type = config["env_type"]
+            return env, env_type
         overrides = _task_env_overrides.get(effective_task_id, {})
         container_config = None
         if _is_container_backend(env_type):
@@ -516,9 +534,8 @@ def _format_interrupted_output(stdout_text: str) -> str:
 def _sanitize_output_text(text: str) -> str:
     """ANSI strip + secret redaction for tool-bound output text. Output often echoes source/config,
     so redact_code_output keeps code_file=True except on env-dump-shaped lines."""
-    from utils.text import strip_ansi
-    from agent.redact import redact_code_output
-    return redact_code_output(strip_ansi(text))
+    from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+    return redact_code_output(strip_codes(text, redact_code_output))
 
 
 def _clean_output(stdout_text: str, env: Any = None) -> tuple[str, dict[str, Any]]:
@@ -534,17 +551,19 @@ def _with_timeout_notice(stdout_text: str, timeout_msg: str) -> str:
 
 
 def _error_result(error: str, *, tool_calls_made: int = 0, duration: float = 0,
-                  user_summary: Optional[str] = None) -> str:
+                  user_summary: Optional[str] = None, policy_stop: bool = False) -> str:
     body = {"status": "error", "error": error, "tool_calls_made": tool_calls_made, "duration_seconds": duration}
     if user_summary:
         body["user_summary"] = user_summary  # one human sentence; surfaces show it before the model text
+    if policy_stop:
+        body[POLICY_STOP_KEY] = True
     return json.dumps(body, ensure_ascii=False)
 
 
 def _remote_failure(exc: BaseException, exec_start: float, tool_calls_made: int) -> str:
     duration = round(time.monotonic() - exec_start, 2)
     logger.error("execute_code remote failed after %ss with %d tool calls: %s: %s",
-                 duration, tool_calls_made, type(exc).__name__, exc, exc_info=True)
+                 duration, tool_calls_made, type(exc).__name__, exc, exc_info=exc)
     return _error_result(str(exc), tool_calls_made=tool_calls_made, duration=duration)
 
 
@@ -583,8 +602,18 @@ def _finish_remote_kernel_result(kernel_result: dict[str, Any], *,
     result = _remote_result(kernel_result.get("status", "error"), stdout_text, exec_start,
                             {"tool_calls_made": kernel_result.get("tool_calls_made", 0)},
                             kernel=kernel_result.get("kernel", {"remote": True}), env=env)
+    if kernel_result.get("stdout_clipped"):  # the remote runner sent back only the head, so any saved file is partial
+        result["stdout_truncated"] = True
+        result["warning"] = ("Only the start of the cell's stdout came back from the remote backend. "
+                             "If you need the rest, print a narrower slice.")
+        for unknown in ("stdout_bytes_total", "stdout_bytes_omitted"):  # they count only what came back
+            result.pop(unknown, None)
+        if path := result.get("stdout_spill_path"):
+            result["stdout_spill_capped"] = True
+            result["warning"] += f" The file at {path} is INCOMPLETE too."
     if kernel_result.get("tool_errors"):
         result["tool_errors"] = kernel_result["tool_errors"]
+    result.update(kernel_result.get("in_flight") or {})
     if result["status"] == "timeout":
         _apply_timeout(result, f"Cell timed out after {timeout}s; the remote session kernel was "
                                "killed and its state was lost. The next call starts fresh.")
@@ -612,7 +641,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     serve file-RPC from a polling thread, run, clean up."""
     sandbox_dir = f"{_env_temp_dir(env)}/hermes_exec_{uuid.uuid4().hex[:12]}"
     quoted_sandbox_dir = shlex.quote(sandbox_dir)
-    tool_call_counter, tool_call_log, stop_event, rpc_thread = [0], [], threading.Event(), None
+    tool_call_counter, tool_call_log, stop_event, rpc_thread = [0], RpcLog(), threading.Event(), None
     try:
         # Private dirs: the sandbox lives under a shared temp dir and carries the
         # RPC token (in req files) and tool results. Fail closed on setup
@@ -646,6 +675,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     except Exception as exc:
         return _remote_failure(exc, exec_start, tool_call_counter[0])
     finally:
+        in_flight = in_flight_fields(tool_call_log)
         stop_event.set()
         if rpc_thread is not None:
             rpc_thread.join(timeout=5)
@@ -658,6 +688,8 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     tool_errors = tool_errors_since(tool_call_log)
     if tool_errors:
         result["tool_errors"] = tool_errors
+    if status != "success" or exit_code != 0:
+        result.update(in_flight or in_flight_fields(tool_call_log))
     if status == "timeout":
         _apply_timeout(result, f"Script timed out after {timeout}s and was killed.")
         logger.warning("execute_code (remote) timed out after %ss (limit %ss) with %d tool calls",
@@ -670,6 +702,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     return json.dumps(result, ensure_ascii=False)
 
 
+@script_stop_scope()
 def _execute_remote(code: str, task_id: Optional[str], enabled_tools: Optional[list[str]],
                     reset: bool = False, session_id: Optional[str] = None,
                     turn_id: Optional[str] = None, conversation_id: Optional[str] = None) -> str:
@@ -780,12 +813,17 @@ def execute_code(
     _guard = check_execute_code_guard(code, env_type, has_host_access=_docker_has_host_access(_env_config))
     if not _guard.get("approved", False):
         return _error_result(_guard.get("message") or "execute_code blocked by approval guard.",
-                             user_summary=_guard.get("user_summary"))
+                             user_summary=_guard.get("user_summary"), policy_stop=_guard.get(POLICY_STOP_KEY) is True)
     # Clear a stale interrupt bit that landed during the blocking approval-wait so it can't
     # kill the just-approved run on the first poll. A genuine post-clear interrupt re-sets it.
+    # An explicit stop is not stale: do not start.
     if _guard.get("user_approved"):
         from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
+    if hard_stop_pending():
+        return json.dumps({"status": "interrupted", "output": _format_interrupted_output(""),
+                           "error": "The code did not run: a stop was requested before it started.",
+                           "tool_calls_made": 0, "duration_seconds": 0}, ensure_ascii=False)
     from hermes_cli.observability.shared_metrics_loop import record_execution_backend
     from terminal_backends.hosted_scope import hosted_scope
     # A hosted agent's code runs only in its sandbox, never in a kernel on this host.
@@ -801,7 +839,7 @@ def execute_code(
     _mode = _get_execution_mode()
     _child_cwd, _missing_cwd = _child_cwd_ladder(_mode, "", task_id=task_id or "")
     return record_execution_backend("code", "local", execute_in_session_kernel(
-        code, task_id=task_id or "", mode=_mode, child_python=_resolve_child_python(_mode),
+        code, task_id=task_id or "", mode=_mode, child_python=_resolve_child_python(_mode, _child_cwd),
         child_cwd=_child_cwd, missing_cwd=_missing_cwd,
         sandbox_tools=frozenset(_sandbox_tools_for(enabled_tools)),
         timeout=_cfg.get("timeout", DEFAULT_TIMEOUT),
@@ -863,6 +901,18 @@ _TOOL_DOC_LINES = [
 ]
 
 
+def _schema_limits() -> str:
+    # Match the execution defaults without interpolating arbitrary config text into prompts.
+    cfg = _load_config()
+    timeout = cfg.get("timeout", DEFAULT_TIMEOUT)
+    calls = cfg.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS)
+    duration = f"{timeout}-second" if type(timeout) is int and timeout > 0 else "configured"
+    if type(timeout) is int and timeout == DEFAULT_TIMEOUT:
+        duration = "5-minute"
+    maximum = f"max {calls} tool calls" if type(calls) is int and calls > 0 else "configured tool limit"
+    return f"Limits: {duration} timeout, {maximum} per call. "
+
+
 def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = None,
                               mode: str | None = None) -> dict:
     """execute_code schema listing only *enabled_sandbox_tools* — a disabled tool (e.g. web off)
@@ -901,7 +951,7 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
         "work instead of re-loading it. A timed-out or interrupted call loses that state.\n\n"
         "Available via `from hermes_tools import ...` (each returns a dict):\n\n"
         f"{tool_lines}\n\n"
-        "Limits: 5-minute timeout, max 50 tool calls per call. Stdout over "
+        f"{_schema_limits()}Stdout over "
         "50KB shows head/tail inline; the FULL text is auto-saved to a file whose path rides in the result.\n\n"
         f"{cwd_note}\n\n"
         "Helpers require imports: `from hermes_tools import json_parse, shell_quote, retry`. "

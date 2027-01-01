@@ -4,6 +4,11 @@ type ThreadCopy = Translations['assistant']['thread']
 
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const enErrorCodes: ThreadCopy['errorCodes'] = {
+  compression_deferred: {
+    title: 'This chat has to be summarized first',
+    body: 'Hermes shortens a long chat before it can answer. Nothing is lost. Send your message again in a moment.',
+    bodyNoRetry: 'Some tools may have run. Check their results before continuing.'
+  },
   auth: {
     title: provider => `${provider} rejected your API key`,
     body: () => 'The saved key is invalid or was revoked. Update it, then send your message again.'
@@ -75,6 +80,11 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
     body: provider =>
       `Your ${provider} privacy settings exclude every endpoint for this model. Change them on ${provider}, or choose another model.`
   },
+  data_policy_denied: {
+    title: "This chat needs a model that doesn't train on your data",
+    body: (provider, model) =>
+      `This chat holds a result from a connected app. ${model || 'This model'} on ${provider} may train on your data, so Hermes didn't send it. Choose a model that doesn't, or start a new chat.`
+  },
   content_policy_blocked: {
     title: provider => `${provider} declined this message`,
     body: provider => `${provider}'s safety filter refused it. Edit the message and send it again.`
@@ -121,11 +131,19 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
     title: "This chat's API key changed",
     body: 'This chat started with an API key that has since changed or been removed, so your message was not sent. An open chat never switches to a different key on its own. Start a new session to use your current key.'
   },
+  local_model_not_found: {
+    title: (_provider, model) => `${model || 'This local model'} wasn't found on this computer`,
+    body: 'It may have been deleted, or its name mistyped. Your message was not sent to any model. Choose another model.'
+  },
+  local_pick_pending: {
+    title: "The switch to the local model isn't finished",
+    body: 'Your message was not sent to any model. Retry to finish the switch and confirm it if asked, or pick another model.'
+  },
   local_runtime_unavailable: {
     title: "Can't reach the local model server",
     body: "The local model server isn't serving yet: it may still be starting. Retry in a moment, or switch to another model.",
     bodyNoRetry:
-      'The local model server is turned off. Start it from the Hermes desktop app or `hermes model` in a terminal, or switch to another model.'
+      'In the Hermes desktop app, choose Install runtime if it’s missing, or Turn on if it’s installed. You can also run `hermes model` in a terminal or switch models.'
   },
   SESSION_OWNER_UNCONFIRMED: {
     title: 'Your message may already be queued',
@@ -152,7 +170,7 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
   },
   free_tier_rate_limited: {
     title: 'Free allowance used up',
-    body: "It refreshes shortly. Sign in with a Nous account for a bigger allowance, it's free."
+    body: 'Sign in or sign up for Nous Portal to keep going, or connect a different provider.'
   },
   free_tier_at_capacity: {
     title: 'Free tier is busy',

@@ -31,9 +31,10 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { upsertDesktopActionTask } from '@/store/activity'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
-import { $pinnedSessionIds, pinSession, SIDEBAR_SESSIONS_PAGE_SIZE, unpinSession } from '@/store/layout'
+import { $pinnedSessionIds, pinSession, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import { $sessionProfilesTruncated, $sessions, sessionPinId } from '@/store/session'
+import { unpinSessionDurable } from '@/store/session-pin-sync'
 import { confirmSharedGatewayRestart } from '@/store/system-actions'
 
 import { SidebarLoadMoreRow } from '../chat/sidebar/load-more-row'
@@ -408,7 +409,9 @@ export function CommandCenterView({
                     <ul>
                       {filteredSessions.map(session => {
                         const pinId = sessionPinId(session)
-                        const pinned = pinnedSessionIds.includes(pinId)
+                        // The server flag counts too: a pin the local set has not adopted is
+                        // still shown here, and the toggle must unpin it rather than re-pin.
+                        const pinned = pinnedSessionIds.includes(pinId) || session.pinned === true
 
                         return (
                           <li className="group flex items-center gap-2 py-2" key={session.id}>
@@ -426,7 +429,7 @@ export function CommandCenterView({
                             </button>
                             <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                               <RowIconButton
-                                onClick={() => (pinned ? unpinSession(pinId) : pinSession(pinId))}
+                                onClick={() => (pinned ? unpinSessionDurable(pinId, session) : pinSession(pinId))}
                                 title={pinned ? cc.unpinSession : cc.pinSession}
                               >
                                 {pinned ? <BookmarkFilled className="size-3.5" /> : <Bookmark className="size-3.5" />}
@@ -484,7 +487,7 @@ export function CommandCenterView({
                             <span
                               className={cn(
                                 'size-2 shrink-0 rounded-full',
-                                status.gateway_running ? 'bg-emerald-500' : 'bg-amber-500'
+                                status.gateway_running ? 'bg-ds-success' : 'bg-ds-warning'
                               )}
                             />
                             <span className="text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
@@ -651,10 +654,11 @@ export function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePa
             {cc.dailyTokens}
           </span>
           <span className="flex items-center gap-3 text-[0.65rem] text-(--ui-text-tertiary)">
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 capitalize">
               <span className="size-2 rounded-[1px] bg-[color:var(--dt-primary)]/60" /> {cc.input}
             </span>
-            <span className="inline-flex items-center gap-1">
+            {/* The output series' chart hue (with its bars below), not a success status. */}
+            <span className="inline-flex items-center gap-1 capitalize">
               <span className="size-2 rounded-[1px] bg-emerald-500/70" /> {cc.output}
             </span>
           </span>

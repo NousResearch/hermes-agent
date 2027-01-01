@@ -4,6 +4,7 @@ import * as React from 'react'
 import { Codicon } from '@/components/ui/codicon'
 import { type ControlVariantProps, controlVariants } from '@/components/ui/control'
 import { usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
+import { useFieldLabel } from '@/components/ui/field-label'
 import {
   menuItemClass,
   menuItemFocusClass,
@@ -11,6 +12,7 @@ import {
   menuMotionClass,
   menuSurfaceClass
 } from '@/components/ui/menu'
+import { useWindowChromeCollision } from '@/components/ui/window-chrome-collision'
 import { cn } from '@/lib/utils'
 
 function Select({ ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
@@ -23,6 +25,8 @@ function SelectTrigger({
   size,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Trigger> & ControlVariantProps) {
+  const labelledBy = useFieldLabel(props)
+
   return (
     <SelectPrimitive.Trigger
       className={cn(
@@ -30,8 +34,10 @@ function SelectTrigger({
         'flex items-center justify-between gap-2 whitespace-nowrap data-placeholder:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0',
         className
       )}
+      data-field-size={size ?? 'default'}
       data-slot="select-trigger"
       {...props}
+      aria-labelledby={labelledBy}
     >
       {children}
       <SelectPrimitive.Icon asChild>
@@ -50,6 +56,7 @@ function SelectContent({
   children,
   collisionPadding = 8,
   position = 'popper',
+  ref,
   sideOffset = 4,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
@@ -58,6 +65,7 @@ function SelectContent({
   // when the dropdown is dismissed. Falls back to the browser portal host on
   // the Webapp and document.body on native Desktop.
   const container = usePopoverPortalContainer(undefined, 'select')
+  const chrome = useWindowChromeCollision(collisionPadding, ref)
 
   return (
     <SelectPrimitive.Portal container={container}>
@@ -70,9 +78,10 @@ function SelectContent({
             'max-h-[min(18rem,var(--radix-select-content-available-height))] origin-(--radix-select-content-transform-origin)',
           className
         )}
-        collisionPadding={position === 'popper' ? collisionPadding : undefined}
+        collisionPadding={position === 'popper' ? chrome.collisionPadding : undefined}
         data-slot="select-content"
         position={position}
+        ref={chrome.ref}
         sideOffset={position === 'popper' ? sideOffset : undefined}
         {...props}
       >
@@ -97,7 +106,15 @@ function SelectLabel({ className, ...props }: React.ComponentProps<typeof Select
   return <SelectPrimitive.Label className={cn(menuLabelClass, className)} data-slot="select-label" {...props} />
 }
 
-function SelectItem({ className, children, ...props }: React.ComponentProps<typeof SelectPrimitive.Item>) {
+function SelectItem({
+  className,
+  children,
+  hint,
+  ...props
+}: React.ComponentProps<typeof SelectPrimitive.Item> & {
+  /** Muted text after the label, in the open list only (the trigger shows the label alone). */
+  hint?: React.ReactNode
+}) {
   return (
     <SelectPrimitive.Item
       className={cn(
@@ -118,6 +135,7 @@ function SelectItem({ className, children, ...props }: React.ComponentProps<type
         </SelectPrimitive.ItemIndicator>
       </span>
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+      {hint ? <span className="ml-2 text-muted-foreground">{hint}</span> : null}
     </SelectPrimitive.Item>
   )
 }

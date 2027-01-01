@@ -474,3 +474,41 @@ def test_capped_document_read_skips_shell_and_keeps_aliased_locks(tmp_path, monk
     finally:
         conn.close()
         env.cleanup()
+
+
+def _chrome_style_pdf(text: str, producer: str = "Skia/PDF m159") -> bytes:
+    """A one-page PDF as Chrome prints it: glyph numbers of the full font, one string per character."""
+    gid = {ch: ord(ch) - 29 for ch in text}  # Arial, Times and their free twins number ASCII this way
+    chars = "".join(f"<{g:04X}> <{ord(ch):04X}>\n" for ch, g in sorted(gid.items()))
+    cmap = ("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapType 2 def\n1 begincodespacerange\n"
+            f"<0000> <FFFF>\nendcodespacerange\n{len(gid)} beginbfchar\n{chars}endbfchar\nendcmap\nend\nend")
+    page = "BT /F4 12 Tf 72 700 Td " + " 7 0 Td ".join(f"<{gid[ch]:04X}> Tj" for ch in text) + " ET"
+    objects = [
+        f"<</Producer ({producer})>>", "<</Type /Catalog /Pages 3 0 R>>", "<</Type /Pages /Count 1 /Kids [4 0 R]>>",
+        "<</Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources <</Font <</F4 6 0 R>>>>>>",
+        f"<</Length {len(page)}>> stream\n{page}\nendstream",
+        "<</Type /Font /Subtype /Type0 /BaseFont /AAAAAA+Arial /Encoding /Identity-H "
+        "/DescendantFonts [7 0 R] /ToUnicode 8 0 R>>",
+        "<</Type /Font /Subtype /CIDFontType2 /BaseFont /AAAAAA+Arial /CIDToGIDMap /Identity /W [0 [750]] /DW 583>>",
+        f"<</Length {len(cmap)}>> stream\n{cmap}\nendstream"]
+    out, offsets = "%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n{body}\nendobj\n"
+    rows = "".join(f"{at:010d} 00000 n \n" for at in offsets)
+    return (f"{out}xref\n0 9\n0000000000 65535 f \n{rows}trailer\n<</Size 9 /Root 2 0 R /Info 1 0 R>>\n"
+            f"startxref\n{len(out)}\n%%EOF\n").encode()
+
+
+@pytest.mark.parametrize("extract", [
+    lambda pdf: read_extract._extract_anydoc(str(pdf)),
+    lambda pdf: read_extract._extract_anydoc_bytes(pdf.read_bytes(), "/remote/invoice.pdf"),
+], ids=["path", "backend-bytes"])
+def test_figures_in_a_pdf_printed_by_chrome_keep_their_digits(tmp_path, monkeypatch, extract):
+    """The real converter, without pdftotext to lean on."""
+    pytest.importorskip("anydoc")
+    monkeypatch.setattr(read_extract, "_pdf_page_texts", lambda path: None)
+    pdf = tmp_path / "invoice.pdf"
+    text = "Invoice 20726 to Orchard Foods Ltd, dated 2026-07-12, amount due 1,284.50 by 30 July"
+    pdf.write_bytes(_chrome_style_pdf(text))
+    assert " ".join(extract(pdf).split()) == text

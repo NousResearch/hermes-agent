@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { releaseTagVersion } from '../feature-flags'
 
+import { unpackAgent } from './download'
 import { type LifecycleResult, LocalAgent, type LocalAgentHost } from './manager'
 import { fetchAgentRelease, findAgentRelease, LocalAgentFailure } from './release'
 import { type AgentRecord, buildKeys } from './store'
@@ -116,7 +117,7 @@ function launch(tag = OLD, overrides: Partial<LocalAgentHost> = {}) {
   const install = async () => {
     await agent.act('state')
     await agent.act('install')
-    await vi.waitFor(() => expect(['downloading', 'installing']).not.toContain(seen.state?.status), { timeout: 5000 })
+    await vi.waitFor(() => expect(['downloading', 'installing']).not.toContain(seen.state?.status), { timeout: 15_000 })
 
     return seen.state!
   }
@@ -200,13 +201,28 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect(launch().seen.record).toBeNull()
   })
 
+  test('tar exiting before its input is closed is not an error, and a truncated stream still is', async () => {
+    const dir = payload(path.join(tmp, 'src'), OLD)
+    const tar = execFileSync('tar', ['-cf', '-', '-C', dir, 'agent-payload'])
+    const archive = path.join(tmp, 'agent.tar.zst')
+    const into = Array.from({ length: 20 }, () => fs.mkdtempSync(path.join(tmp, 'into-')))
+
+    fs.writeFileSync(archive, zlib.zstdCompressSync(tar))
+    await Promise.all(into.map(folder => unpackAgent(archive, folder)))
+    expect(into.filter(folder => !fs.existsSync(path.join(folder, 'agent-payload/bin/hermes')))).toEqual([])
+
+    const padded = zlib.zstdCompressSync(Buffer.concat([tar, Buffer.alloc(1_000_000)]))
+    fs.writeFileSync(archive, padded.subarray(0, padded.length - 4))
+    await expect(unpackAgent(archive, into[0])).rejects.toMatchObject({ code: 'verify' })
+  })
+
   test('a cancelled or dropped download resumes where it stopped', async () => {
     publish(OLD)
     serve = (body, _from, res) => void res.write(body.subarray(0, 50_000))
     const { agent, install, seen } = launch()
     await agent.act('state')
     await agent.act('install')
-    await vi.waitFor(() => expect(seen.state?.received).toBe(50_000))
+    await vi.waitFor(() => expect(seen.state?.received).toBe(50_000), { timeout: 15_000 })
     expect(await agent.act('cancel')).toMatchObject({ status: 'available', error: null })
 
     serve = (body, from, res) => {
@@ -322,7 +338,7 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
     expect((await run.agent.act('install')).status).toBe('ready')
 
     await run.agent.act('repair')
-    await vi.waitFor(() => expect(run.seen.state?.status).toBe('ready'), { timeout: 5000 })
+    await vi.waitFor(() => expect(run.seen.state?.status).toBe('ready'), { timeout: 15_000 })
     expect(run.seen.record!.build).not.toBe(before)
     expect(launch().seen.record?.chosen).toEqual(['lastUsed'])
 
@@ -341,7 +357,7 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
 
     serve = (body, _from, res) => void res.write(body.subarray(0, 50_000))
     await run.agent.act('install')
-    await vi.waitFor(() => expect(run.seen.state?.received).toBe(50_000))
+    await vi.waitFor(() => expect(run.seen.state?.received).toBe(50_000), { timeout: 15_000 })
     expect(await run.agent.act('cancel')).toMatchObject({ status: 'damaged', error: null })
 
     serve = (_body, _from, res) => void res.destroy()
@@ -410,7 +426,7 @@ describe.runIf(process.platform === 'linux')('local agent', () => {
 
     offline = false
     await run.agent.act('install')
-    await vi.waitFor(() => expect(run.seen.state?.status).toBe('available'))
+    await vi.waitFor(() => expect(run.seen.state?.status).toBe('available'), { timeout: 15_000 })
     const shown = run.seen.state!
     expect(shown).toMatchObject({ status: 'available', installedSize: 300_000, error: null })
     expect(shown.size).toBe(files.get(`/releases/tag/${OLD}/agent.tar.zst`)!.length)

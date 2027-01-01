@@ -1,0 +1,22 @@
+name: speech-is-cheap
+title: Speech is Cheap
+repo: https://github.com/speechischeap/mcp-plugin
+sha: "a32708fae21fdcac2854400280dc4a03c753893c"
+version: "1.0.0"
+description: "Chat with prerecorded audio and video up to 24 hours long across 100 languages—pull quotes and decisions, follow who said what with speaker diarization, generate SRT/VTT subtitles, and pinpoint passages with word-level timestamps. Disclosure: This plugin runs no local code and connects over Streamable HTTP to the remote Speech is Cheap MCP server (`https://mcp.speechischeap.com/mcp`), which serves its tool list at runtime; it sends your `SIC_API_KEY` as an `Authorization: Bearer` header to `mcp.speechischeap.com` (and the optional `prepare_upload` curl command sends `$SIC_API_KEY` to `https://upload.speechischeap.com` if you run it), is declared `trust: untrusted` so Hermes prompts for approval before calls, and completed transcription jobs are billed to your Speech is Cheap account."
+maintainer: Speech is Cheap
+tier: community
+category: voice
+docs_url: https://docs.speechischeap.com/mcp/hermes/
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+known_issues:
+  - "All tools ask for approval until you approve them for the session or always, and fail closed in unattended runs."
+  - "Local file uploads via prepare_upload require adding SIC_API_KEY to terminal.env_passthrough in ~/.hermes/config.yaml because Hermes strips config_schema secrets from terminal commands by default."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SIC_API_KEY

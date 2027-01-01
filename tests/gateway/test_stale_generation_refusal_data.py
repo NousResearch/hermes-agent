@@ -6,11 +6,16 @@
 retried once against the fresh generation without a ``session.resume`` round trip.
 ``session.interrupt`` and ``session.steer`` (through ``check_approval_generation``) raised a bare
 refusal, so the generation had to be re-read before the retry could be built.
+
+A control whose generation still matches but whose turn is already over is not a generation race:
+that refusal names ``execution_state`` and carries no generation, so a client never adopts a fence
+no turn announcement backs.
 """
 import asyncio
 
 import pytest
 
+from persistence.core.errors import AuthorityRefusal
 from tests.gateway.test_local_desktop_identity import _connect, _request
 
 
@@ -79,3 +84,32 @@ async def test_steer_refusal_carries_the_generation_the_session_resumed_at(tmp_p
             await _settle(conn, session_id, release)
     finally:
         await conn.connection.close()
+
+
+@pytest.mark.asyncio
+async def test_a_late_steer_on_a_settled_turn_names_the_state_not_a_generation(tmp_path, monkeypatch):
+    conn = await _connect(tmp_path, monkeypatch)
+    try:
+        session_id, current, release = await _claimed_turn(conn, monkeypatch)
+        await _settle(conn, session_id, release)
+        reply = await _request(conn, 4, 'session.steer',
+                               {'session_id': session_id, 'text': 'LATE', 'execution_generation': current})
+        assert reply['error']['message'] == 'stale_generation', reply
+        data = reply['error']['data']
+        assert data['field'] == 'execution_state', reply
+        assert 'execution_generation' not in data, reply
+    finally:
+        await conn.connection.close()
+
+
+def test_a_turn_race_stale_generation_logs_debug_while_other_checks_warn(caplog):
+    """A Stop or steer that lost the turn-claim race is the client's own state, not a gateway fault:
+    it stays out of errors.log. A route or deadline stale_generation is the launch diagnostic a
+    report can quote, so that one still warns."""
+    from gateway.session_controls import _log_refusal
+    with caplog.at_level('DEBUG', logger='gateway.session_controls'):
+        levels = []
+        for field in ('execution_generation', 'execution_state', 'route', 'deadline_at'):
+            _log_refusal('owned', 'session.steer', AuthorityRefusal('stale_generation', field=field, detail='why'))
+            levels.append(caplog.records[-1].levelname)
+    assert levels == ['DEBUG', 'DEBUG', 'WARNING', 'WARNING']

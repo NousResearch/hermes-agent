@@ -75,7 +75,10 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     A refusal that names the check that fired is a launch diagnostic (warning). A bare reason code is
     the client's own state: ``permission_denied`` on a submit, ``not_found``, ``session_busy`` are
     routine, and a retrying client must not be able to flood the gateway log, so those stay at debug
-    where they were silent before. ``admission_conflict field=request_id`` is a client's explicit retry of
+    where they were silent before. A ``stale_generation`` naming the turn's ``execution_generation`` or
+    ``execution_state`` is the same client state (a Stop or steer that lost the turn-claim race), so it
+    stays at debug; a route or deadline one is a launch diagnostic and warns.
+    ``admission_conflict field=request_id`` is a client's explicit retry of
     a send already admitted (the dedupe working), so it is info: expected, never in errors.log; so is
     ``admission_started field=admission_id``, an exact steer retry after its turn ended. Any other
     reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning.
@@ -88,7 +91,9 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
             f' field={exc.field}' if getattr(exc, 'field', None) else '',
             f' detail={exc.detail}' if getattr(exc, 'detail', None) else '')
     field = getattr(exc, 'field', None)
-    if exc.reason == 'session_busy' or not (field or getattr(exc, 'detail', None)):
+    if (exc.reason == 'session_busy'
+            or (exc.reason == 'stale_generation' and field in {'execution_generation', 'execution_state'})
+            or not (field or getattr(exc, 'detail', None))):
         logger.debug(line, *args)
     elif (field, exc.reason) in (('request_id', 'admission_conflict'), ('admission_id', 'admission_started')):
         logger.info(line, *args)

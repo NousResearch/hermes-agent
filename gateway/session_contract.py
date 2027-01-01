@@ -50,6 +50,17 @@ def stale_generation(handle: SessionHandle) -> AuthorityRefusal:
     return refusal
 
 
+def generation_refusal(handle: SessionHandle, generation: int) -> AuthorityRefusal:
+    """The refusal for a control whose own generation no longer runs: a moved generation is named so
+    the client retries against it without a ``session.resume``, while a current one only names the
+    state — that fence already matches the client's, and re-sending it as fresh would move a cache no
+    event announced."""
+    if handle.execution_generation == generation:
+        return AuthorityRefusal('stale_generation', field='execution_state',
+                                detail=f'the session is {handle.execution_state}, expected running')
+    return stale_generation(handle)
+
+
 @dataclass(frozen=True)
 class SessionCreate:
     request_id: str

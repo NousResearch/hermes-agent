@@ -20,7 +20,7 @@ import uuid
 
 from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
-    SessionRef, Submission, SubscriptionSnapshot, stale_generation)
+    SessionRef, Submission, SubscriptionSnapshot, generation_refusal, stale_generation)
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
@@ -1485,7 +1485,7 @@ class SessionAuthority:
     def check_approval_generation(self, session_id, generation):
         handle = self._handle(SessionRef(self.profile_id, session_id))
         if handle.execution_generation != generation or handle.execution_state != "running":
-            raise stale_generation(handle)
+            raise generation_refusal(handle, generation)
 
     def with_running_generation(self, session_id, generation, apply):
         """Run *apply()* under ``live.event_stream.lock`` while *generation* is running, with no storage

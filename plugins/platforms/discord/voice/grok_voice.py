@@ -64,8 +64,13 @@ class DiscordVoiceCallTransport:
         try:
             client = getattr(adapter, "_client", None)
             guild = client.get_guild(guild_id) if client is not None else None
-            drained = [(user_id, pcm) for user_id, pcm in receiver.drain_pending()
-                       if adapter._is_allowed_user(str(user_id), guild=guild, is_dm=False)]
+            allow_speaker = getattr(adapter, "_is_allowed_voice_speaker", None)
+            if callable(allow_speaker):
+                drained = [(user_id, pcm) for user_id, pcm in receiver.drain_pending()
+                           if allow_speaker(user_id, guild=guild)]
+            else:
+                drained = [(user_id, pcm) for user_id, pcm in receiver.drain_pending()
+                           if adapter._is_allowed_user(str(user_id), guild=guild, is_dm=False)]
             if not drained:
                 return
             # One chunk per speaker for the same window; the bridge sums them. Attribution follows

@@ -20,6 +20,7 @@ _PASTED_USER_ENTRY = re.compile(r"<@!?([0-9]+)>|[Uu][Ss][Ee][Rr]:([0-9]+)")
 _LIVE_GATE_EXTRA_KEYS = (
     "allow_from", "allowed_users", "allowed_roles", "allowed_channels", "ignored_channels",
     "no_thread_channels", "free_response_channels", "allow_all_users", "allow_bots",
+    "bots_require_inline_mention",
 )
 
 
@@ -27,6 +28,9 @@ class DiscordLiveGatesMixin:
     _gate_raw: Callable[..., Any]
     _gate_csv_set: Callable[[Any], set]
     _snapshot_gate_env: Callable[[], None]
+    _get_allow_bots: Callable[[], str]
+    _discord_bots_require_inline_mention: Callable[[], bool]
+    _is_allowed_user: Callable[..., bool]
 
     def allowlist_user_id_alias(self, entry: str) -> str | None:
         """The user ID a DISCORD_ALLOWED_USERS / ``allow_from`` entry names: a pasted ``<@123>``,
@@ -93,3 +97,18 @@ class DiscordLiveGatesMixin:
         """``(user_ids, role_ids)`` as of now, for component views built before an edit."""
         self._refresh_live_gates()
         return self._allowed_user_ids, self._allowed_role_ids
+
+    def _is_allowed_voice_speaker(self, user_id: Any, *, guild: Any = None) -> bool:
+        """Gate a Discord voice-channel speaker mirroring typed-message admission: bots follow
+        ``allow_bots``/``bots_require_inline_mention`` (bypassing the human allowlist); humans
+        delegate to ``_is_allowed_user``."""
+        self._refresh_live_gates()
+        member = None
+        if guild is not None:
+            try:
+                member = guild.get_member(int(user_id))
+            except (TypeError, ValueError):
+                member = None
+        if getattr(member, "bot", None) is True:
+            return self._get_allow_bots() == "all" and not self._discord_bots_require_inline_mention()
+        return self._is_allowed_user(str(user_id), guild=guild, is_dm=False)

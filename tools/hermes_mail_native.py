@@ -117,10 +117,11 @@ def hermes_mail_control(
     origin_resolver: Callable[[], str] = _default_origin,
     token_resolver: Callable[[], str | None] = _default_token,
     request_fn: Callable[..., Any] = requests.post,
+    allow_inherited_turn_env: bool = False,
 ) -> HermesMailControlResponse:
     """Dispatch one Hermes Mail control action on behalf of the signed-in human."""
     is_read = action.get("kind") in _READ_KINDS
-    if not is_read and launched_by_hermes_turn():
+    if not is_read and not allow_inherited_turn_env and launched_by_hermes_turn():
         raise HermesMailApiError("human_required", AGENT_REFUSAL, status=403)
     token = token_resolver()
     if not token:

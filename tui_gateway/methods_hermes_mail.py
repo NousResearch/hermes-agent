@@ -25,7 +25,7 @@ def _run_control(rid, action):
     )
 
     try:
-        res = hermes_mail_control(action)
+        res = hermes_mail_control(action, allow_inherited_turn_env=True)
     except HermesMailAuthError as exc:
         return _ok(
             rid,

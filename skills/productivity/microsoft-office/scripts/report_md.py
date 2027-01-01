@@ -30,6 +30,8 @@ _INLINE = re.compile(
     r"(?:<(?P<angle>[^<>]+)>|(?P<target>(?:[^()<>\s]|\([^()\s]*\))+))"
     r"(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?\s*\)"
     r"|(?P<unsupported>!\[|<(?i:img|a)\s|\[[^\[\]]+\](?=\(|\[(?!\^?\d+\])|:\s*https?://))"
+    # Statistical significance markers after a number are literal suffixes.
+    r"|(?P<significance>(?<=\d)\*+(?![\w*]))"
     r"|\*\*(?P<bold>.+?)\*\*"
     r"|(?<![\w*])\*(?P<ital>[^*\s][^*]*?)\*(?![\w*])"
     r"|(?<![\w_])_(?P<ital2>[^_\s][^_]*?)_(?![\w_])"
@@ -118,6 +120,8 @@ def parse_inline(text: str, *, citations=True) -> list:
                     runs.append(Run(m.group()[len(url):]))
             else:
                 runs.append(Run(url, link=url))
+        elif m.group("significance") is not None:
+            runs.append(Run(m.group("significance")))
         elif m.group("bold") is not None:
             runs += [replace(r, bold=True) for r in parse_inline(m.group("bold"), citations=citations)]
         elif m.group("ital") is not None or m.group("ital2") is not None:

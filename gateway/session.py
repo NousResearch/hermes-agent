@@ -117,6 +117,9 @@ class SessionSource:
     # (gateway/session_detached.py). It replaces the chat's key, so nothing keyed by route reaches
     # the chat's current conversation, and delivery goes nowhere.
     detached_route: Optional[str] = field(default=None, repr=False, compare=False)
+    # Transport-local: ``dm`` is only the adapter's fallback for a chat whose type the platform did not
+    # say. Others may read it, so an unauthorized sender gets no answer there (no pairing code).
+    dm_unconfirmed: bool = field(default=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # Mirror scope_id/guild_id onto each other (scope_id wins) so readers of EITHER agree.

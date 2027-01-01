@@ -831,14 +831,18 @@ class TeamsAdapter(BasePlatformAdapter):
             text = re.sub(r"<at>[^<]*</at>\s*", "", text).strip()
         from_account = activity.from_
         user_id = getattr(from_account, "aad_object_id", None) or getattr(from_account, "id", "")
+        chat_type = _CHAT_TYPES.get(getattr(conv, "conversation_type", None) or "")
         source = self.build_source(
             chat_id=conv.id,
             chat_name=getattr(conv, "name", None) or "",
-            chat_type=_CHAT_TYPES.get(getattr(conv, "conversation_type", None) or "", "dm"),
+            chat_type=chat_type or "dm",
             user_id=str(user_id),
             user_name=getattr(from_account, "name", None) or "",
             guild_id=getattr(conv, "tenant_id", None) or self._tenant_id,
             message_id=msg_id)
+        # The SDK leaves the type optional. A conversation of unknown type keeps the DM scope (session key,
+        # allow_from, admin list), but others may read it, so a stranger there gets no pairing code.
+        source.dm_unconfirmed = chat_type is None
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit True
         # permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = getattr(activity, "attachments", None) or []

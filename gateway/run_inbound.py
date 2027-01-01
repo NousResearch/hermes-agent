@@ -249,6 +249,8 @@ class GatewayInboundMixin(
                 # answering one mid-cooldown is outbound traffic.
                 pairable_dm = source.chat_type == "dm" and not getattr(source, "is_bot", False)
                 behavior = self._get_unauthorized_dm_behavior(source.platform, profile=source.profile) if pairable_dm else None
+                if pairable_dm and getattr(source, "dm_unconfirmed", False) is True:
+                    behavior = "ignore"  # others may read this chat: tell the owner, not the sender
                 if behavior == "pair":
                     logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
                     await self._hm_offer_pairing_code(source)

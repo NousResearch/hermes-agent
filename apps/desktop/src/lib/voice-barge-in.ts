@@ -564,11 +564,28 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
         const offLevel = shared.onLevel(onLevel as MicLevelListener)
         const offFailure = shared.onFailure(failMeter)
         const offTalk = shared.onTalk(onTalk)
+
+        // Words already being captured end with the old microphone; otherwise record the new one.
+        const offSwitch = shared.onSwitch(() => {
+          stream = shared.stream
+
+          if (tripped || doubt) {
+            return
+          }
+
+          if (recorder?.state === 'recording') {
+            rotateSegment()
+          } else {
+            startSegment()
+          }
+        })
+
         stopMeter = offLevel
         stopShared = () => {
           offLevel()
           offFailure()
           offTalk()
+          offSwitch()
         }
 
         if (shared.failed) {

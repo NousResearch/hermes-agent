@@ -122,6 +122,24 @@ it('restarts where it is when the added local agent is removed, even after its s
   expect(window.location.hash).toBe('#/chat-on-b')
 })
 
+it.each([
+  ['remote', '#/chat-here'],
+  ['local', '#/']
+] as const)('when the added local agent is removed under an unnamed %s gateway', async (mode, hash) => {
+  stop()
+  vi.stubGlobal('hermesDesktop', { connections: { list }, localAgent: {}, remoteOnlyBackend: true })
+  stop = followSavedGateways()
+  setPrimaryGatewayConnectionId(null, mode)
+  publish(null)
+  window.history.replaceState(null, '', '#/chat-here')
+  const left = saved(['a', 'b'], 'a')
+  save({ ...left, connections: left.connections.filter(row => row.id !== 'local') })
+  await settle()
+  expect(window.location.hash).toBe(hash)
+  expect(vi.mocked(reloadWithoutLaunchRoute).mock.calls).toHaveLength(mode === 'remote' ? 1 : 0)
+  expect(vi.mocked(restartOnConnection).mock.calls).toEqual(mode === 'remote' ? [] : [['a']])
+})
+
 it('restarts once, however many changes follow before the page is gone', async () => {
   save(saved(['b', 'c']))
   await settle()

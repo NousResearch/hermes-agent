@@ -9,7 +9,13 @@ import {
   $pendingConnectionId,
   refreshConnectionsRegistry
 } from '@/store/connections'
-import { $gateway, activeGatewayConnectionId, activeGatewayRoute } from '@/store/gateway'
+import {
+  $gateway,
+  activeGatewayConnectionId,
+  activeGatewayRoute,
+  dialedGatewayModeFor,
+  primaryGatewayProfile
+} from '@/store/gateway'
 import { $dirtyPreviewUrls } from '@/store/preview-edit'
 import {
   isMainWindow,
@@ -81,6 +87,16 @@ function isGone(registry: DesktopConnectionsRegistry | null): boolean {
   return Boolean(id && registry && !registry.connections.some(row => row.id === id))
 }
 
+/** The window is on its own remote that was never saved, such as one named in the environment. */
+function onUnsavedRemote(): boolean {
+  return (
+    !activeGatewayConnectionId() &&
+    !$opening.get() &&
+    !$pendingConnectionId.get() &&
+    dialedGatewayModeFor(null, primaryGatewayProfile()) === 'remote'
+  )
+}
+
 /** Light: a window never stays on a gateway that is no longer saved, whoever removed it and however the
  *  window came to it. It restarts on a saved one. A switch in place would leave the removed gateway
  *  usable until the next one answers. Full Desktop falls back to its own agent instead, and a pop-out
@@ -118,7 +134,13 @@ export function followSavedGateways(): () => void {
       if (registry && mustLeave(registry) && !hasUnsavedEdits()) {
         // The page is on its way out. A second navigation on top of this one can crash it.
         stop()
-        restartOnSaved(registry, isGone(registry) ? undefined : (activeGatewayConnectionId() ?? undefined))
+
+        if (onUnsavedRemote()) {
+          // Only the local agent can have gone. A launch opens that remote again.
+          reloadWithoutLaunchRoute()
+        } else {
+          restartOnSaved(registry, isGone(registry) ? undefined : (activeGatewayConnectionId() ?? undefined))
+        }
       }
     } catch (error) {
       console.warn('[connections] Could not leave a removed gateway', error)

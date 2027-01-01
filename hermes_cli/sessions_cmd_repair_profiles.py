@@ -10,7 +10,8 @@ import sys
 from typing import Dict, List
 
 from hermes_cli.sessions_repair_profiles import (
-    Finding, default_snapshot, enumerate_stores, live_gateway_homes, scan_stores,
+    Finding, carry_ask_decisions, default_snapshot, enumerate_stores, live_gateway_homes,
+    resolve_ask_decisions, scan_stores,
 )
 
 _KIND_LABELS = {
@@ -51,6 +52,13 @@ def cmd_repair_profiles(args) -> int:
     apply = bool(getattr(args, "apply", False))
     as_json = bool(getattr(args, "json", False))
     legacy_main = getattr(args, "legacy_main", None) or "report"
+    include_standalone = bool(getattr(args, "include_standalone", False))
+    if include_standalone and legacy_main != "rekey":
+        # The claim only changes what rekey does to standalone stores; with any other mode it
+        # would silently mean nothing (ask already opens them per-row), so say so instead.
+        print("--include-standalone only matters with --legacy-main rekey; ignoring it.",
+              file=sys.stderr)
+        include_standalone = False
 
     if apply:
         # Before any store is opened for write: a writable open runs schema init, and a live
@@ -63,8 +71,39 @@ def cmd_repair_profiles(args) -> int:
                   file=sys.stderr)
             return 1
 
-    plan, session = scan_stores(stores, legacy_main=legacy_main, read_only=not apply)
+    interactive = legacy_main == "ask" and not as_json and apply
+    if interactive:
+        # Ask runs against READ-ONLY handles so the prompt never holds a write lock: an operator
+        # can take as long as they like at each row. The chosen fixes capture Store objects, not
+        # handles, so they survive the reopen below; apply then opens the stores writable.
+        plan, session = scan_stores(stores, legacy_main=legacy_main, read_only=True,
+                                    include_standalone=include_standalone)
+        decisions = {}
+        try:
+            decisions = resolve_ask_decisions(plan, session) or {}
+        finally:
+            session.close()
+        # A gateway may have started while the operator was typing: re-run the live check.
+        live = live_gateway_homes(stores)
+        if live:
+            names = ", ".join(f"{profile} (pid {pid})" for profile, pid in live)
+            print(f"A gateway is running for: {names}. It holds the routing index in memory and would "
+                  "write it back over this repair. Stop it (`hermes gateway stop`), then re-run --apply.",
+                  file=sys.stderr)
+            return 1
+        plan, session = scan_stores(stores, legacy_main=legacy_main, read_only=False,
+                                    include_standalone=include_standalone)
+        # The rescan rebuilt the findings: put the operator's answers back on the fresh plan.
+        carry_ask_decisions(plan, decisions)
+    else:
+        plan, session = scan_stores(stores, legacy_main=legacy_main, read_only=not apply,
+                                    include_standalone=include_standalone)
     try:
+        if legacy_main == "ask" and not as_json and not apply:
+            # Report-only ask: decisions are recorded against the read-only plan; --apply took the
+            # interactive path above. --json skips the prompts entirely: automation reads the
+            # report, it does not answer it.
+            resolve_ask_decisions(plan, session)
         findings = plan.findings
         repairable = plan.repairable
         if as_json and not apply:

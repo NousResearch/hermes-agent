@@ -190,7 +190,7 @@ def test_the_plugin_check_record_an_update_clears_is_advisory(tmp_path, monkeypa
     if profiles_dir:
         snap["_profiles_dir"] = profiles_dir
 
-    monkeypatch.setattr(plugins_auto_update, "catalog_pins_behind", lambda _home: ["google"])
+    monkeypatch.setattr(plugins_auto_update, "catalog_pins_behind", lambda _home, _newest: ["google"])
     plugins_auto_update.report_catalog_updates_after_hermes_update(Path(profile), [])
     report = _verify(home, snap)
     assert report["ok"], report

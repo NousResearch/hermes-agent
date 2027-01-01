@@ -137,6 +137,14 @@ structure, just not visuals.
 
 ## Pitfalls
 
+- **An overfilled body placeholder is silent**: `pptx_read.py` still shows
+  every bullet when a slide holds more text than its content placeholder.
+  PowerPoint normally shrinks the text to fit; other renderers or templates
+  may clip it. `pptx_create.py` estimates the unscaled text height and lists
+  likely problems in `overflow_warnings` (`slide_index` is zero-based; an
+  empty list means none were found). Render each flagged slide first, then
+  split it, shorten bullets, or set smaller per-bullet `"size"` values if
+  needed. Only slides using the `title_content` layout are estimated.
 - **Run splitting**: PowerPoint fragments paragraph text into runs at
   spell-check and edit boundaries. `--replace-text` first merges adjacent
   runs whose formatting is identical, so matches split across such runs
@@ -175,6 +183,8 @@ structure, just not visuals.
 
 1. After any create/edit, run `pptx_read.py OUT.pptx --outline` and check
    slide count, texts, tables, notes, and chart values match intent.
+   If `pptx_create.py` reported `overflow_warnings`, render those slides
+   (step 3) before delivering the deck.
 2. `--images DIR` then file-size check confirms pictures embedded.
 3. Render every slide with `pptx_render.py deck.pptx --outdir ./render`
    and review each PNG with `vision_analyze` — this catches overlapping

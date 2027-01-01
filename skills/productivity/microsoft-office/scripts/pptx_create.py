@@ -45,6 +45,8 @@ from pptx.enum.chart import XL_CHART_TYPE
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.util import Inches, Pt
 
+from pptx_overflow import estimate_bullets_overflow
+
 LAYOUTS = {"title": 0, "title_content": 1, "section": 2,
            "two_content": 3, "title_only": 5, "blank": 6}
 CHART_TYPES = {"bar": XL_CHART_TYPE.COLUMN_CLUSTERED,
@@ -114,7 +116,32 @@ def set_slide_title(slide, text, slide_width):
     return shape
 
 
-def build_slide(prs, spec):
+def add_body(prs, slide, spec, layout_idx, warnings=None):
+    """Write the bullets into the slide's body, noting a likely overflow."""
+    body = next((ph for ph in slide.placeholders
+                 if ph.placeholder_format.idx != 0), None)
+    if body is None:
+        # This text box grows with its content, so it can't overflow.
+        body = slide.shapes.add_textbox(Inches(0.5), Inches(1.5),
+                                        Inches(9), Inches(5))
+        add_bullets(body.text_frame, spec["bullets"])
+        return
+    add_bullets(body.text_frame, spec["bullets"])
+    # The estimator models the master's body sizes. Other layouts override
+    # them, so estimating those would give false positives. Unknown layout
+    # names fall back to title_content, hence the check on the index.
+    if warnings is None or layout_idx != LAYOUTS["title_content"]:
+        return
+    estimate = estimate_bullets_overflow(
+        spec["bullets"],
+        frame_width_in=(body.width or 0) / 914400 or None,
+        frame_height_in=(body.height or 0) / 914400 or None)
+    if estimate:
+        warnings.append({"slide_index": len(prs.slides) - 1,
+                         "title": spec.get("title") or "", **estimate})
+
+
+def build_slide(prs, spec, warnings=None):
     layout_idx = LAYOUTS.get(spec.get("layout", "title_content"), 1)
     slide = prs.slides.add_slide(prs.slide_layouts[layout_idx])
 
@@ -137,12 +164,7 @@ def build_slide(prs, spec):
                 ph.text = spec["subtitle"]
                 break
     if spec.get("bullets"):
-        body = next((ph for ph in slide.placeholders
-                     if ph.placeholder_format.idx != 0), None)
-        if body is None:
-            body = slide.shapes.add_textbox(Inches(0.5), Inches(1.5),
-                                            Inches(9), Inches(5))
-        add_bullets(body.text_frame, spec["bullets"])
+        add_body(prs, slide, spec, layout_idx, warnings)
 
     for img in spec.get("images", []):
         kwargs = {}
@@ -215,12 +237,17 @@ def main(argv=None):
     else:
         prs.slide_width, prs.slide_height = Inches(10), Inches(7.5)
 
+    overflow_warnings = []
     for slide_spec in spec.get("slides", []):
-        build_slide(prs, slide_spec)
+        build_slide(prs, slide_spec, warnings=overflow_warnings)
 
     prs.save(args.output)
-    print(json.dumps({"ok": True, "output": args.output,
-                      "slides": len(prs.slides._sldIdLst)}))
+    result = {"ok": True, "output": args.output,
+              "slides": len(prs.slides),
+              # slide_index values are zero-based; empty when every
+              # placeholder fits its estimated rendered height.
+              "overflow_warnings": overflow_warnings}
+    print(json.dumps(result))
     return 0
 
 

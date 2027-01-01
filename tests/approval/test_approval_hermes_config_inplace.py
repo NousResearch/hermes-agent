@@ -233,6 +233,17 @@ def test_a_piped_cd_does_not_move_the_shell(command):
 
 
 @pytest.mark.parametrize("command", [
+    # A word inside the `cd`'s own still-open command (`$(true)` here) must not settle that `cd`
+    # early: the `| cat` after it is what makes the `cd` a pipeline stage, so this shell keeps the
+    # directory the earlier `cd` reached.
+    "cd ~/.hermes && cd /tmp/$(true) | cat; sed -i s/a/b/ config.yaml",
+    "cd ~/.hermes; cd /tmp/$(true) | cat; sed -i s/a/b/ config.yaml",
+])
+def test_a_cd_argument_does_not_settle_the_cd_before_its_operators(command):
+    assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
     # A relative operand after the `cd`, expanded in place.
     "cd ~/.hermes && sed -i s/a/b/ config.yaml${u}",
     # A globbed profile, and a glob on the file name after a globbed profile.

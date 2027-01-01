@@ -356,8 +356,8 @@ class InPlaceHermesEditMatcher:
 
     def _walk(self, text: str, depth: int = 0) -> str | None:
         from approval.detection.patterns import (
-            _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
-            _shell_command_segment, _shell_segment_tokens,
+            _COMMAND_WRAPPER_WORDS, _deobfuscate_shell_word_for_detection,
+            _iter_shell_command_word_spans, _shell_command_segment, _shell_segment_tokens,
         )
         from approval.detection.self_repo_guard import _scope_keys
 
@@ -371,8 +371,16 @@ class InPlaceHermesEditMatcher:
         for word_start, word_end, word in spans:
             scope = scopes[word_start]
             chain = [scope[:depth_] for depth_ in range(len(scope), -1, -1)]
+            segment = _shell_command_segment(text, word_start)
+            deobfuscated = _deobfuscate_shell_word_for_detection(word)
+            # A wrapper's segment runs on into the program after it, so only a program word ends a
+            # command; the end is what tells a later word it is inside this one.
+            command_end = (word_end if _basename(deobfuscated) in _COMMAND_WRAPPER_WORDS
+                           else word_start + len(segment))
             gap = text[max(last_end.get(key, 0) for key in chain):word_start]
             for key in chain:
+                if word_start < last_end.get(key, 0):
+                    continue  # inside that scope's still-open command: the `$(true)` of `cd /tmp/$(true)`
                 # The `cd` this scope was about to reach: an operator between it and this command (a
                 # pipe binding the command that ran it) means it never moved this shell.
                 if key in pending:
@@ -380,11 +388,10 @@ class InPlaceHermesEditMatcher:
                         pending.pop(key)
                     else:
                         directories[key] = pending.pop(key)
-                last_end[key] = word_end
+                last_end[key] = command_end
             directory = _carried(chain, directories)
             directories[scope] = directory
-            segment = _shell_command_segment(text, word_start)
-            name = _command_name(_deobfuscate_shell_word_for_detection(word))
+            name = _command_name(deobfuscated)
             if name is None:
                 continue
             tokens = _shell_segment_tokens(segment, 0)

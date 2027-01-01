@@ -154,11 +154,7 @@ const isTextList = (value: unknown): value is string[] =>
 /** The paths of *patch* that hold a list of texts. */
 const textListPaths = (patch: HermesConfigRecord, at: readonly string[] = []): string[][] =>
   Object.entries(patch).flatMap(([key, value]) =>
-    isTextList(value)
-      ? [[...at, key]]
-      : isPlainObject(value)
-        ? textListPaths(value, [...at, key])
-        : []
+    isTextList(value) ? [[...at, key]] : isPlainObject(value) ? textListPaths(value, [...at, key]) : []
   )
 
 /** *patch* with each edited list applied to the one saved right now. A save replaces a whole list, and the

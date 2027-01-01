@@ -100,7 +100,18 @@ function CatalogCardFooter({ entry, action, hero, meta }: CatalogCardFooterProps
   )
 }
 
-export const CatalogCard = memo(function CatalogCard({ entry, action, meta, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
+export const CatalogCard = memo(function CatalogCard({
+  entry,
+  action,
+  meta,
+  accentIndex,
+  onOpen,
+  onCategory,
+  onTag,
+  onSearch,
+  variant = 'default',
+  style
+}: CatalogCardProps) {
   return (
     <article
       className={cn(
@@ -113,13 +124,19 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, meta, acce
       data-entry-id={entry.id}
       style={style}
     >
-      {showsCardImage(entry) && <CatalogImage className="catalog-card-image aspect-[2/1]" key={entry.imageUrl!} src={entry.imageUrl!} />}
-      {variant !== 'default' && <div className="catalog-card-topline">
-        <span className="min-w-0 truncate" title={catalogAuthor(entry) || undefined}>{catalogAuthor(entry)}</span>
-        {/* z-10: this slot precedes the title button, whose card-wide ::after
+      {showsCardImage(entry) && (
+        <CatalogImage className="catalog-card-image aspect-[2/1]" key={entry.imageUrl!} src={entry.imageUrl!} />
+      )}
+      {variant !== 'default' && (
+        <div className="catalog-card-topline">
+          <span className="min-w-0 truncate" title={catalogAuthor(entry) || undefined}>
+            {catalogAuthor(entry)}
+          </span>
+          {/* z-10: this slot precedes the title button, whose card-wide ::after
             would otherwise paint over it and swallow the click. */}
-        {variant !== 'hero' && action && <span className="relative z-10 shrink-0">{action}</span>}
-      </div>}
+          {variant !== 'hero' && action && <span className="relative z-10 shrink-0">{action}</span>}
+        </div>
+      )}
       <div className="catalog-card-copy flex min-h-0 w-full flex-col gap-2 p-3">
         <div className="flex min-w-0 items-center gap-2.5">
           {/* Its ::after stretches over the whole card, so any empty spot opens the
@@ -130,7 +147,9 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, meta, acce
             className="catalog-card-trigger min-w-0 flex-1 text-left font-semibold leading-snug after:absolute after:inset-0 focus-visible:outline-none"
             onClick={() => onOpen(entry)}
           >
-            <span className="catalog-card-title line-clamp-2 min-w-0 break-words text-lg">{variant === 'default' ? entry.name : catalogLabel(entry.name)}</span>
+            <span className="catalog-card-title line-clamp-2 min-w-0 break-words text-lg">
+              {variant === 'default' ? entry.name : catalogLabel(entry.name)}
+            </span>
           </RowButton>
           {variant === 'default' && action && (
             <span className="relative shrink-0 opacity-[.66] transition-opacity group-hover:opacity-100 group-hover:transition-none group-focus-within:opacity-100 group-focus-within:transition-none">
@@ -140,11 +159,13 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, meta, acce
         </div>
         {/* In a fixed-height grid cell the description is what gives way. */}
         <div className="flex min-h-0 min-w-0 flex-col gap-2">
-          {variant === 'default' && <span className="flex w-full items-center gap-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-            <span className="min-w-0 flex-1 truncate">{catalogAuthor(entry)}</span>
-            <CatalogHeaderMeta entry={entry} />
-            <CatalogRating entry={entry} />
-          </span>}
+          {variant === 'default' && (
+            <span className="flex w-full items-center gap-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+              <span className="min-w-0 flex-1 truncate">{catalogAuthor(entry)}</span>
+              <CatalogHeaderMeta entry={entry} />
+              <CatalogRating entry={entry} />
+            </span>
+          )}
           <span className="catalog-card-description line-clamp-4 min-h-0 text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-secondary)">
             {entry.description}
           </span>
@@ -170,7 +191,9 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, meta, acce
           ) : null}
         </div>
       )}
-      {variant !== 'default' && <CatalogCardFooter action={action} entry={entry} hero={variant === 'hero'} meta={meta} />}
+      {variant !== 'default' && (
+        <CatalogCardFooter action={action} entry={entry} hero={variant === 'hero'} meta={meta} />
+      )}
     </article>
   )
 })

@@ -51,7 +51,10 @@ export function installGuestPrint(bridge: MainWorldBridge, ask: (isPart: boolean
       const { ask, part, whole } = {
         ask(ofPart: boolean) {
           const { isTrusted, type = '' } = window.event ?? {}
-          askHost(ofPart, isTrusted === true && /^(click|submit|(key|mouse|pointer|touch)(down|end|press|up))$/.test(type))
+          askHost(
+            ofPart,
+            isTrusted === true && /^(click|submit|(key|mouse|pointer|touch)(down|end|press|up))$/.test(type)
+          )
         },
         part() {
           ask(true)

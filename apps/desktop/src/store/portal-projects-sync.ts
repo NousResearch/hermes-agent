@@ -22,11 +22,7 @@ import {
   nextDeltaFenceTick,
   recordDeltaRefreshCommit
 } from '@/store/delta-refresh-watermarks'
-import {
-  activeGatewayConnectionId,
-  gatewayRouteState,
-  requestGatewayForAgent
-} from '@/store/gateway'
+import { activeGatewayConnectionId, gatewayRouteState, requestGatewayForAgent } from '@/store/gateway'
 import { backgroundReadProfile } from '@/store/gateway-ssh-home'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
@@ -232,7 +228,10 @@ function normalizedShareConnection(connectionId: null | string): null | string {
 
 /** Every agent a project share change can affect on *owner*'s machine: the profiles the Desktop
  * knows for that connection plus owners already holding a Portal project cache entry. */
-export function portalOwnersOnConnection(owner: AgentSidebarOwner, agents: readonly string[] = []): AgentSidebarOwner[] {
+export function portalOwnersOnConnection(
+  owner: AgentSidebarOwner,
+  agents: readonly string[] = []
+): AgentSidebarOwner[] {
   const names = new Set(agents.map(name => name.trim()).filter(Boolean))
   const connectionId = normalizedShareConnection(owner.connectionId)
   const source = connectionId ?? LOCAL_CONNECTION_ID
@@ -311,9 +310,7 @@ export function sessionRowMatchesPortalOwner(
   const ownerConn = owner.connectionId ?? null
 
   return (
-    rowConn === ownerConn ||
-    (ownerConn === 'local' && rowConn === null) ||
-    (ownerConn === null && rowConn === 'local')
+    rowConn === ownerConn || (ownerConn === 'local' && rowConn === null) || (ownerConn === null && rowConn === 'local')
   )
 }
 
@@ -755,13 +752,15 @@ export async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: 
   )
 
   $sessions.set(
-    $sessions.get().map(row =>
-      sessionMatchesStoredId(row, sessionId) &&
-      (row.connection_id ?? null) === (owner.connectionId ?? null) &&
-      (row.profile || 'default').toLowerCase() === (owner.profile || 'default').toLowerCase()
-        ? { ...row, cwd }
-        : row
-    )
+    $sessions
+      .get()
+      .map(row =>
+        sessionMatchesStoredId(row, sessionId) &&
+        (row.connection_id ?? null) === (owner.connectionId ?? null) &&
+        (row.profile || 'default').toLowerCase() === (owner.profile || 'default').toLowerCase()
+          ? { ...row, cwd }
+          : row
+      )
   )
   refreshActiveProjectStores(owner)
 }
@@ -784,7 +783,9 @@ function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSid
 }
 
 async function agentSupportsProjectSessionsPaging(connectionId: null | string, profile: string): Promise<boolean> {
-  const { gateway } = gatewayRouteState?.(connectionId, backgroundReadProfile(connectionId, profile)) ?? { gateway: null }
+  const { gateway } = gatewayRouteState?.(connectionId, backgroundReadProfile(connectionId, profile)) ?? {
+    gateway: null
+  }
 
   if (!gateway) {
     return false
@@ -803,7 +804,9 @@ async function refreshAgainOnceGatewayPages(
   syncEpoch: PortalSyncEpoch,
   refresh: () => Promise<void>
 ): Promise<void> {
-  const known = Boolean(gatewayRouteState?.(owner.connectionId, backgroundReadProfile(owner.connectionId, owner.profile))?.gateway)
+  const known = Boolean(
+    gatewayRouteState?.(owner.connectionId, backgroundReadProfile(owner.connectionId, owner.profile))?.gateway
+  )
   await refresh()
 
   if (
@@ -1837,7 +1840,8 @@ function applyDetachedLookupResult(params: {
   if (result.status === 'fulfilled' && result.value?.id) {
     const hasBackendProjectId = Object.hasOwn(result.value, 'project_id')
     const [row] = keepLandedPortalMemberships([detachedOwnerRow(result.value, owner)], fetchMembershipEpoch)
-    const removed = row.archived || row.hidden || tombstoneRowIds(row).some(id => sessionRemovalIntersected(tombstones, id))
+    const removed =
+      row.archived || row.hidden || tombstoneRowIds(row).some(id => sessionRemovalIntersected(tombstones, id))
 
     if (removed) {
       forgetIds.push(detachedId)

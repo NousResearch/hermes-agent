@@ -36,7 +36,12 @@ describe('preview annotate host', () => {
   })
 
   it('never hands on a pick without a place, or something that is no event', async () => {
-    const answers: unknown[] = [{ type: 'pick-area' }, { rect: { height: 1, width: 1, x: 1 }, type: 'reposition' }, { __zone_symbol__state: null }, null]
+    const answers: unknown[] = [
+      { type: 'pick-area' },
+      { rect: { height: 1, width: 1, x: 1 }, type: 'reposition' },
+      { __zone_symbol__state: null },
+      null
+    ]
     const guest = { executeJavaScript: async () => answers.shift(), withActivity: withoutScheduling }
 
     expect(await waitAnnotateEvent(guest)).toEqual({ type: 'lost' })

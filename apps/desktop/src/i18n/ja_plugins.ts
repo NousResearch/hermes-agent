@@ -30,7 +30,8 @@ export const jaPluginSettings = {
       desktopTargetFromPackage: '上のパッケージからこのアプリに読み込みます。すべてのプロファイルで共通です',
       desktopOnlyNote: 'デスクトップ専用のパッケージは、バックエンドのエージェントプラグインをインストールしません。',
       desktopUnavailable: 'この環境ではデスクトッププラグインをインストールできません。',
-      insecureWarning: 'この URL は安全でないスキームまたはローカルのスキームを使っています。本番環境では https:// または git@ を使ってください。',
+      insecureWarning:
+        'この URL は安全でないスキームまたはローカルのスキームを使っています。本番環境では https:// または git@ を使ってください。',
       install: 'インストール',
       installing: 'インストール中…',
       probing: 'リポジトリを確認中…',
@@ -76,8 +77,7 @@ export const jaPluginsTab = {
   capabilitiesTitle: 'ホストの権限',
   pinInspectionFailed: (pin, reason) => `コミット ${pin} を検査できませんでした: ${reason}`,
   pinInspectionMismatch: pin => `コミット ${pin} は未検査です。インストール前に再確認してください。`,
-  pageBlurb:
-    'プラグインはこのアプリ、エージェント、または両方を拡張できます。それぞれに独立したスイッチがあります。',
+  pageBlurb: 'プラグインはこのアプリ、エージェント、または両方を拡張できます。それぞれに独立したスイッチがあります。',
   restartRequired: '再起動が必要',
   restartRequiredTip: 'このプラグインを有効にするには Hermes を再起動してください。',
   restartRequiredToast: (name: string) => `${name} をオンにしました。反映するには Hermes を再起動してください。`,

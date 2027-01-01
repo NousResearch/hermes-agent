@@ -208,7 +208,9 @@ describe('GPT-Live voices on the Voice page (#170142)', () => {
 
   it('says so when a changed route no longer has the saved voice', async () => {
     const notice = () => screen.queryByText(/only works with a ChatGPT sign-in/)
-    const saved = (auth: string, voice = 'spruce') => ({ voice: { ...VOICE, gpt_live: { ...VOICE.gpt_live, auth, voice } } })
+    const saved = (auth: string, voice = 'spruce') => ({
+      voice: { ...VOICE, gpt_live: { ...VOICE.gpt_live, auth, voice } }
+    })
     readStatus.mockResolvedValue(statusWith({ api_key: true, nous: true, subscription: true }))
 
     for (const [auth, voice, shown] of [

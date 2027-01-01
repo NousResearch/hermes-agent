@@ -636,8 +636,7 @@ const OVERFLOW_TIP_EPSILON = 2
  *  clip on the block axis, horizontal strips on the inline axis. */
 function isTruncated(el: HTMLElement): boolean {
   return (
-    el.scrollWidth - el.clientWidth > OVERFLOW_TIP_EPSILON ||
-    el.scrollHeight - el.clientHeight > OVERFLOW_TIP_EPSILON
+    el.scrollWidth - el.clientWidth > OVERFLOW_TIP_EPSILON || el.scrollHeight - el.clientHeight > OVERFLOW_TIP_EPSILON
   )
 }
 

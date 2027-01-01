@@ -3,10 +3,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib'
-import {
-  CHAT_HEADER_IDENTITY_AREA,
-  type ChatHeaderIdentityContribution
-} from '@/lib/chat-header-identity'
+import { CHAT_HEADER_IDENTITY_AREA, type ChatHeaderIdentityContribution } from '@/lib/chat-header-identity'
 import { publishSimpleChatChipHost, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -211,9 +208,9 @@ describe('ChatIdentityChip', () => {
       renderChip()
 
       expect(within(host).getByTestId('chat-agent-chip')).toBeTruthy()
-      expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
-        'band'
-      )
+      expect(
+        screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')
+      ).toBe('band')
     } finally {
       previewInterfaceMode(null)
       unpublish()
@@ -229,9 +226,9 @@ describe('ChatIdentityChip', () => {
 
     try {
       renderChip()
-      expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
-        'floating'
-      )
+      expect(
+        screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')
+      ).toBe('floating')
 
       // The band comes back with the chat after a full page (Library, Market) stood it down.
       window.document.body.append(host)
@@ -241,9 +238,9 @@ describe('ChatIdentityChip', () => {
       unpublish()
       host.remove()
       await waitFor(() =>
-        expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
-          'floating'
-        )
+        expect(
+          screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')
+        ).toBe('floating')
       )
     } finally {
       previewInterfaceMode(null)
@@ -351,7 +348,12 @@ describe('ChatIdentityChip', () => {
     $profiles.set([DEFAULT])
     $sessions.set([])
     $sessionTiles.set([
-      { storedSessionId: 'hidden-bot-chat', workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
+      {
+        storedSessionId: 'hidden-bot-chat',
+        workspaceMode: 'bots',
+        workspaceOwnerKey: 'bot:ada',
+        workspaceTabTitle: 'Bot Chat'
+      }
     ])
     registerIdentity(botIdentityContribution)
     previewInterfaceMode('advanced')

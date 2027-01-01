@@ -79,6 +79,16 @@ def test_siblings_program_text_and_untracked_operands_stay_clean(command):
     "ruby -i -rjson -e 'gsub(/a/, \"b\")' ~/.hermes/.env",
     # ruby's -E is an encoding with a value, not an eval flag.
     "ruby -E utf-8 -i -e 'gsub(/a/, \"b\")' ~/.hermes/.env",
+    # -0/-x (perl) and -K (ruby) take their value attached, so the -i after them is a flag.
+    "perl -0 -i -pe 's/a/b/' ~/.hermes/.env",
+    "perl -x -i -pe 's/a/b/' ~/.hermes/.env",
+    "ruby -K -i -pe 'gsub(/a/, \"b\")' ~/.hermes/.env",
+    # An emptied value (`-I ''` reaches the word walk as `-I`) must not take the next flag as its value.
+    "perl -I '' -pi -e 's/a/b/' ~/.hermes/.env",
+    "ruby -I '' -pi -e 'gsub(/a/, \"b\")' ~/.hermes/.env",
+    "perl -F '' -api -e 's/a/b/' ~/.hermes/.env",
+    # Every emptied program word is kept, so the later `-e` cannot displace the file.
+    "sed -i -e '' ~/.hermes/config.yaml -e 's/a/b/'",
 ])
 def test_short_option_clusters_name_the_program_correctly(command):
     assert _hit(command) == DESCRIPTION, command
@@ -148,11 +158,37 @@ def test_a_cd_that_did_not_reach_this_shell_is_not_tracked(command):
 
 
 @pytest.mark.parametrize("command", [
+    # The shell moves the directory but a nested `$(cd ...)` does not move it back out here.
+    "cd ~/.hermes && echo $(cd /tmp) && sed -i 's/a/b/' config.yaml",
+    # An operator inside a word is a word, not an operator.
+    "cd ~/.hermes && FOO=\"|\" sed -i 's/a/b/' config.yaml",
+    "cd ~/.hermes && FOO=\")\" sed -i 's/a/b/' config.yaml",
+    # `&` backgrounds the command before it, so this `cd` still runs in the shell.
+    "sleep 1 & cd ~/.hermes && sed -i 's/a/b/' config.yaml",
+    # A digits-only directory name is a directory, not the fd of a redirection.
+    "cd ~/.hermes/profiles && cd 123 && sed -i 's/a/b/' config.yaml",
+    # A `&>` redirection, or a `2>` one, does not become the `cd`'s target.
+    "cd &>/dev/null ~/.hermes && sed -i 's/a/b/' config.yaml",
+    "cd 2>/dev/null ~/.hermes && sed -i 's/a/b/' config.yaml",
+    # The expansion's own tail can hold a slash.
+    'sed -i s/a/b/ "$HERMES_HOME/config.yaml${u/x/ }"',
+])
+def test_a_shell_scope_that_reaches_the_editor_keeps_its_directory(command):
+    assert _hit(command) == DESCRIPTION, command
+
+
+@pytest.mark.parametrize("command", [
     "ssh workstation 'sed -i s/a/b/ ~/.hermes/config.yaml'",
     "ssh box 'cd ~/.hermes && sed -i s/a/b/ config.yaml'",
     "ssh -p 22 box \"cd ~/.hermes && sed -i s/a/b/ config.yaml\"",
     "ssh -i ./key -o StrictHostKeyChecking=no box 'sed -i s/a/b/ ~/.hermes/.env'",
     "ssh -t box 'sudo sed -i s/a/b/ ~/.hermes/.env'",
+    # ssh's own option syntax: a value glued to a short cluster, a bare value flag, and an option
+    # after the host (which ssh reads again).
+    "ssh -tp 22 box 'sed -i s/a/b/ ~/.hermes/config.yaml'",
+    "ssh -B eth0 box 'sed -i s/a/b/ ~/.hermes/config.yaml'",
+    "ssh box -t 'sed -i s/a/b/ ~/.hermes/config.yaml'",
+    "ssh -- box 'sed -i s/a/b/ ~/.hermes/config.yaml'",
     "ssh box sed -i s/a/b/ ~/.hermes/config.yaml",
 ])
 def test_an_ssh_payload_is_read_as_the_remote_command(command):
@@ -163,6 +199,8 @@ def test_an_ssh_payload_is_read_as_the_remote_command(command):
     "ssh box 'cat ~/.hermes/config.yaml'",
     "ssh box 'sed -i s/a/b/ /tmp/notes.txt'",
     "ssh box 'sed -i s|~/.hermes/config.yaml|x| README.md'",
+    # A redirect among ssh's own words leaves the payload unreadable as argv: it is read as text.
+    "ssh 2>/dev/null box 'cat ~/.hermes/config.yaml'",
 ])
 def test_benign_ssh_payloads_stay_clean(command):
     assert _hit(command) is None, command

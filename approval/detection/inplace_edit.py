@@ -10,7 +10,7 @@ approvals — while a path inside a quoted replacement program
 This matcher reads the command shape instead: a `cd` carries into the commands of its own shell scope,
 the in-place flag and every operand come from the option grammar, and only a program or file operand
 that resolves to the protected file counts — a heredoc body, a quoted replacement program, a `.bak`
-sibling or an `ssh` payload's prose therefore reads as what it is.
+sibling or the prose of an `ssh` payload therefore reads as what it is.
 
 Note it stays inside the dangerous (approvable) layer: nothing here is a hardline floor.
 """
@@ -21,6 +21,7 @@ import posixpath
 import re
 
 from approval.detection.parser_budget import _scan_shell
+from approval.detection.remote_power import UNREADABLE, _remote_command
 
 IN_PLACE_HERMES_EDIT_DESCRIPTION = "in-place edit of Hermes config/env"
 
@@ -31,18 +32,18 @@ _EDITOR_HINT_RE = re.compile(r"\b(?:sed|perl|ruby)")
 # Short letters that take the PROGRAM as their value: sed's -e script / -f file, perl's -e / -E
 # script, ruby's -e script (its -E is an encoding, a plain value below).
 _SCRIPT_SOURCE_SHORT = {"sed": frozenset("ef"), "perl": frozenset("eE"), "ruby": frozenset("e")}
-# Short letters whose value is the rest of the token (or the next word): sed's -l LINE_LENGTH,
-# perl's -I/-M/-m/-F/-0/-x, ruby's -I/-r/-C/-E/-F/-K. The value is data, so it ends the flag cluster
-# (`-Mfeature`, `-rpathname`, `-I/tmp/dir` are not -f/-e flags).
-_VALUE_SHORT = {"sed": frozenset("l"), "perl": frozenset("IMmF0x"), "ruby": frozenset("ICEKr")}
+# Short letters whose value is the rest of the token or the next word: sed's -l lines, perl's
+# -I/-M/-m/-F, ruby's -I/-C/-E/-r/-F. A value is data, so it ends the flag cluster (`-Mfeature`,
+# `-I/tmp/dir` are not more flags).
+_VALUE_SHORT = {"sed": frozenset("l"), "perl": frozenset("IMmF"), "ruby": frozenset("ICEFr")}
+# perl's -0/-x and ruby's -K attach their value to the flag itself, so the cluster ends without
+# taking the next word (`perl -0 -i -pe` keeps -i a flag instead of reading it as the separator).
+_ATTACHED_VALUE_SHORT = {"perl": frozenset("0x"), "ruby": frozenset("K")}
 _SCRIPT_SOURCE_LONG = frozenset({"--expression", "--file"})
 _IN_PLACE_EDITORS = frozenset(_SCRIPT_SOURCE_SHORT)
 # Commands that may run another shell command: `ssh host '<shell>'` is inspected the same way.
 _CARRIERS = frozenset({"cd", "ssh"})
 _MAX_REMOTE_DEPTH = 3
-# ssh's short options that take the next word as their value (`-p 22`, `-i key`, `-o K=V`), so that
-# value is never mistaken for the destination host.
-_SSH_SHORT_WITH_VALUE = frozenset("bcDEeFIiJLlmOoPpQRSW")
 # The Hermes home in the canonical form _resolve() returns, and the file names it (or a profile)
 # keeps the approval policy and credentials in. Neighbours (config.yaml.bak, .env.example) are not
 # them. `.op.env` is the operator-set env file the path patterns also protect.
@@ -88,18 +89,16 @@ def _carry(
 ) -> _Pending | str | None:
     """Apply the shell syntax between two commands to the `cd` state; the new pending is returned.
 
-    A `cd` reaches the next command through `&&`, `;` and a newline, and keeps its directory across
-    a `||` (whose right side runs only when the `cd` failed, so the success path still moved). `|`
-    and `&` run what follows in another process, so they clear it. `(` opens a subshell that
-    inherits the directory its parent already reached and keeps its own `cd`s to itself; `)` gives
-    the parent's back."""
-    index = 0
-    while index < len(gap):
-        char = gap[index]
-        if char == "#":  # a comment runs to the end of the line
-            newline = gap.find("\n", index)
-            index = len(gap) if newline < 0 else newline
+    A `cd` reaches the next command through `&&`, `;` and a newline, and keeps its directory across a
+    `||` (whose right side runs only when the `cd` failed, so the success path still moved). `|` and
+    `&` run what follows in another process, so they clear it. `(` opens a subshell that inherits the
+    directory its parent already reached and keeps its own `cd`s to itself; `)` gives the parent's
+    back. Only unquoted operators count: a `|` inside `FOO="|"` or `2>"/tmp/a|b"` is a word."""
+    skip = -1
+    for kind, index, _end, quote in _scan_shell(gap, subst="uq", brace=True, comments=True):
+        if kind != "char" or quote is not None or index == skip:
             continue
+        char = gap[index]
         if char == "(":
             if pending is not _NO_PENDING:  # the parent shell ran that `cd` before opening the group
                 scopes[-1], pending = pending, _NO_PENDING
@@ -110,19 +109,17 @@ def _carry(
             pending = _NO_PENDING
         elif char in "|&":
             repeated = gap.startswith(char * 2, index)
-            index += repeated
+            skip = index + 1 if repeated else skip
             if not repeated:
                 pending = _NO_PENDING
-        index += 1
     return pending
 
 
-def _pipelines_into(gap: str) -> bool:
-    """The gap ends with `|` / `&` (not `&&` / `||`): the next command runs in another process."""
+def _pipes_into(gap: str) -> bool:
+    """True when the gap ends in a pipe (`|`, `|&`), so the next command runs in a subshell. A single
+    `&` only backgrounds the command BEFORE it (`sleep 1 & cd X && ...` still moves this shell)."""
     tail = gap.rstrip()
-    if tail.endswith("|"):
-        return not tail.endswith("||")
-    return tail.endswith("&") and not tail.endswith("&&")
+    return tail.endswith("|&") or (tail.endswith("|") and not tail.endswith("||"))
 
 
 def _command_name(word: str) -> str | None:
@@ -160,22 +157,17 @@ def _resolve(word: str, cwd: str | None) -> str | None:
     return None if path.startswith("..") else path
 
 
-def _protected_name(directory: str, name: str) -> bool:
-    """*directory* holds *name*, an exact protected file name or a prefix of one that expands to it."""
-    if _is_protected(f"{directory}/{name}"):
-        return True
-    spliced = _EXPANSION_TAIL_RE.split(name, maxsplit=1)[0]
-    return spliced != name and _is_protected(f"{directory}/{spliced}")
-
-
 def _protected_word(word: str, cwd: str | None) -> bool:
-    """Whether a file operand names a protected file, exactly or through a suffix that can become it."""
+    """Whether an operand is the Hermes policy/credential path, or a word that can expand into it.
+
+    The suffix can hold a slash of its own (`config.yaml${u/x/ }`), which splitting the last name
+    alone would leave behind, so the split runs on the resolved path — already folded, so a
+    `$HERMES_HOME` / `$HOME` spelling arrives here as `~/.hermes` / `~`."""
     path = _resolve(word, cwd)
-    if path is not None and _protected_name(*posixpath.split(path)):
-        return True
-    # The suffix can hold a slash of its own (`config.yaml${u/x/ }`), so read the word's own tail too.
-    spliced = _EXPANSION_TAIL_RE.split(word, maxsplit=1)[0]
-    return spliced != word and _is_protected(_resolve(spliced, cwd) or "")
+    if path is None:  # the directory itself is unknown: only a word that resolves once spliced helps
+        spliced = _EXPANSION_TAIL_RE.split(word, maxsplit=1)[0]
+        return spliced != word and _is_protected(_resolve(spliced, cwd) or "")
+    return _is_protected(_EXPANSION_TAIL_RE.split(path, maxsplit=1)[0])
 
 
 def _is_protected(path: str) -> bool:
@@ -191,17 +183,19 @@ def _is_protected(path: str) -> bool:
 def _cd_target(args: list[str], cwd: str | None) -> str | None:
     """Directory a `cd` lands in (`~` for a bare `cd`), or ``None`` when it cannot be resolved."""
     redirect_target = False
-    for token in args:
-        if redirect_target:  # the word a redirection writes to is not the directory
-            redirect_target = False
-            continue
-        if not token.strip("<>&"):
+    for index, token in enumerate(args):
+        if not token.strip("<>&"):  # a redirection operator (`2>`, `&>`, `>&1`)
             redirect_target = True
             continue
-        if token.isdigit() or token.startswith("-") and token != "-":
-            continue  # an fd number, or -L / -P / -e
+        if redirect_target:  # its target is a file, not the directory
+            redirect_target = False
+            continue
+        if token.startswith("-") and token != "-":
+            continue  # -L / -P / -e
         if token == "-":
             return None  # OLDPWD is not known here
+        if token.isdigit() and args[index + 1:index + 2] and args[index + 1][:1] in "<>":
+            continue  # the fd number of the redirection that follows (`2>`), not a directory name
         return _resolve(token, cwd)
     return "~"
 
@@ -213,29 +207,46 @@ def _is_in_place_long(editor: str, option: str) -> bool:
     return editor == "sed" and len(option) >= 3 and "--in-place".startswith(option)
 
 
-def _file_operands(editor: str, args: list[str]) -> tuple[bool, str | None, list[str]]:
-    """``(in-place flag, program word, FILE operand words)`` of one sed/perl/ruby invocation.
+def _option_value(args: list[str], index: int) -> tuple[str | None, int]:
+    """The word an option takes as its value, unless there is none or it is itself an option.
 
-    Option grammar, not text search: `-e`/`--expression`/`-f`/`--file` take the program (the rest of
-    the token, or the next word), and sed/perl/ruby take one program operand when none of those was
-    given (sed's script, perl/ruby's script file). `-i` takes its backup suffix the same way, so the
-    rest of that token is a suffix, not more flags. Everything after `--` is an operand."""
-    script_short, value_short = _SCRIPT_SOURCE_SHORT[editor], _VALUE_SHORT[editor]
-    in_place, program, operands, program_seen, options = False, None, [], False, True
+    An empty value is already gone (`''` is deleted by the normalizer), so the word after such an
+    option can be the FILE operand: keeping it as a program word is what makes
+    `sed -i -e '' ~/.hermes/config.yaml` prompt, and never taking a dash-led word keeps
+    `perl -I '' -pi` reading `-pi` as flags."""
+    following = args[index] if index < len(args) else None
+    if following is None or following.startswith("-"):
+        return None, index
+    return following, index + 1
+
+
+def _file_operands(editor: str, args: list[str]) -> tuple[bool, list[str], list[str]]:
+    """``(in-place flag, program words, FILE operand words)`` of one sed/perl/ruby invocation.
+
+    Option grammar, not text search: `-e`/`--expression`/`-f`/`--file` take a program (the rest of the
+    token, or the next word), and sed/perl/ruby take one program operand when none of those was given
+    (sed's script, perl/ruby's script file). `-i` takes a backup suffix the same way, so the rest of
+    its token is a suffix and not another option. Everything after `--` is a file operand."""
+    script_short = _SCRIPT_SOURCE_SHORT[editor]
+    value_short = _VALUE_SHORT[editor]
+    attached_only = _ATTACHED_VALUE_SHORT.get(editor, frozenset())
+    in_place, programs, operands, script_seen, options = False, [], [], False, True
     index = 0
     while index < len(args):
         token = args[index]
         index += 1
         if options and token == "--":
             options = False
-        elif options and token.startswith("-") and token != "-":
+            continue
+        if options and token.startswith("-") and token != "-":
             if token.startswith("--"):
                 option, equals, _ = token.partition("=")
                 if option in _SCRIPT_SOURCE_LONG:
-                    program_seen = True
+                    script_seen = True
                     if not equals:
-                        program = args[index] if index < len(args) else None
-                        index += 1
+                        value, index = _option_value(args, index)
+                        if value is not None:
+                            programs.append(value)
                 elif _is_in_place_long(editor, option):
                     in_place = True
                 continue
@@ -243,33 +254,36 @@ def _file_operands(editor: str, args: list[str]) -> tuple[bool, str | None, list
                 if char == "i":
                     in_place = True  # -i[SUFFIX]: the rest of the token is the backup suffix
                     break
+                if char in attached_only:
+                    break
                 if char not in script_short and char not in value_short:
                     continue
-                ends_value = position == len(token) - 2
                 if char in script_short:
-                    program_seen = True
-                    if ends_value:
-                        program = args[index] if index < len(args) else None
-                index += ends_value
+                    script_seen = True
+                if position == len(token) - 2:  # the option ends the token: its value is the next word
+                    value, index = _option_value(args, index)
+                    if char in script_short and value is not None:
+                        programs.append(value)
                 break
-        elif not program_seen:
-            program_seen, program = True, token  # the program itself, not a file to rewrite
+        elif not script_seen:  # the program itself, not a file to rewrite
+            script_seen = True
+            programs.append(token)
         else:
             operands.append(token)
-    return in_place, program, operands
+    return in_place, programs, operands
 
 
 def _editor_hit(editor: str, args: list[str], cwd: str | None) -> str | None:
     """The protected path one in-place editor invocation rewrites, if any."""
-    in_place, program, operands = _file_operands(editor, args)
+    in_place, programs, operands = _file_operands(editor, args)
     if not in_place:
         return None
-    # The program word is normally a script. An in-place editor spelled with the policy file there
-    # (`sed${IFS}-i ~/.hermes/config.yaml`, or an `--expression ''` whose empty value the normalizer
-    # drops) rewrites it just as badly, and the rows this replaced prompted for it.
-    for operand in (*operands, *((program,) if program else ())):
-        if _protected_word(operand, cwd):
-            return operand
+    # A program word is normally a script, but an in-place editor spelled with the policy file there
+    # (`sed${IFS}-i ~/.hermes/config.yaml`, or an `-e ''` the normalizer empties) rewrites it too, and
+    # the rows this replaced prompted for it.
+    for word in (*operands, *programs):
+        if _protected_word(word, cwd):
+            return word
     return None
 
 
@@ -294,10 +308,11 @@ class InPlaceHermesEditMatcher:
     """An in-place editor whose FILE operand is a Hermes ``config.yaml`` / env file.
 
     The walk resolves operands the way the shell would: a `cd` into the home (or a profile) sets the
-    directory for the following `&&` / `;` commands, so `cd ~/.hermes && sed -i s/a/b/ config.yaml`
-    and `cd $HERMES_HOME && perl -pi -e s/a/b/ .env` are the policy file. An absolute or home-relative
-    operand needs no `cd`; `sed -i s/a/b/ README.md` and `~/.hermes/config.yaml.bak` stay clean. An
-    `ssh host '<command>'` payload is inspected as the remote shell command it is.
+    directory for the command that follows it in the same shell, so
+    `cd ~/.hermes && sed -i s/a/b/ config.yaml` and `cd $HERMES_HOME && perl -pi -e s/a/b/ .env` are
+    the policy file. An absolute or home-relative operand needs no `cd`; `sed -i s/a/b/ README.md` and
+    `~/.hermes/config.yaml.bak` stay clean. An `ssh host '<command>'` payload is inspected as the
+    remote shell command it is.
     """
 
     def search(self, text: str) -> str | None:
@@ -323,12 +338,13 @@ class InPlaceHermesEditMatcher:
         scopes: list[str | None] = [None]  # the directory of each open shell scope, outermost first
         pending: _Pending | str | None = _NO_PENDING
         previous_end = 0
-        for word_start, _word_end, word in _iter_shell_command_word_spans(text):
+        for word_start, word_end, word in _iter_shell_command_word_spans(text):
             gap = text[previous_end:word_start]
             pending = _carry(gap, scopes, pending)
             if pending is not _NO_PENDING:
                 scopes[-1], pending = pending, _NO_PENDING
             segment = _shell_command_segment(text, word_start)
+            nested = word_start < previous_end  # a word inside the segment just read: `echo $(cd /tmp)`
             previous_end = max(previous_end, word_start + len(segment))
             name = _command_name(_deobfuscate_shell_word_for_detection(word))
             if name is None:
@@ -338,22 +354,22 @@ class InPlaceHermesEditMatcher:
                 if name in _IN_PLACE_EDITORS and _protected_path_re().search(segment):
                     return segment
             elif name == "cd":
-                # A `cd` piped or backgrounded (`ls | cd X && ...`) never reaches this shell.
-                pending = (_NO_PENDING if _pipelines_into(gap)
-                           else _cd_target(tokens[1:], scopes[-1]))
+                # A `cd` nested in the command just read, or piped/backgrounded from another process
+                # (`ls | cd X`), never moves this shell.
+                if not nested and not _pipes_into(gap):
+                    pending = _cd_target(tokens[1:], scopes[-1])
             elif name == "ssh":
-                if (hit := self._remote_hit(tokens[1:], depth)) is not None:
+                if (hit := self._remote_hit(_shell_command_segment(text, word_end), depth)) is not None:
                     return hit
             elif (hit := _editor_hit(name, tokens[1:], scopes[-1])) is not None:
                 return hit
         return None
 
-    def _remote_hit(self, args: list[str], depth: int) -> str | None:
-        """The protected path a `ssh [options] host <command>` payload rewrites, read as the remote shell would."""
+    def _remote_hit(self, rest: str, depth: int) -> str | None:
+        """The protected path an `ssh [options] host <command>` payload rewrites, read as ssh does."""
         if depth >= _MAX_REMOTE_DEPTH:
             return None
-        index = 0
-        while index < len(args) and args[index].startswith("-"):
-            # -p 22 (a separate value) versus -p22 / --option=K=V (attached); the value is not the host.
-            index += 2 if len(args[index]) == 2 and args[index][1] in _SSH_SHORT_WITH_VALUE else 1
-        return self._walk(" ".join(args[index + 1:]), depth + 1)  # args[index] is the destination
+        remote = _remote_command(rest)
+        if remote == UNREADABLE:  # a redirect among ssh's own words: read the text instead
+            return _text_hit(rest)
+        return self._walk(remote, depth + 1) if remote else None

@@ -1179,6 +1179,9 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
         # user config (api_mode, headers, explicit key_env) wins. Hermes overlay rows are the
         # exception: they merge providers.<overlay>.models into the overlay row (#27989), so a
         # same-slug user provider keeps the origin/main skip instead of replacing that row.
+        # An entry without base_url/api/url is no endpoint of its own: resolve_user_provider
+        # treats it as tuning for the built-in (request_timeout_seconds & co.), so the built-in
+        # row and its model list must stay and the entry adds no row (seen_slugs skip).
         slug_lower = ep_name.lower()
         if slug_lower in b.seen_slugs:
             _idx = next((i for i, r in enumerate(b.results)
@@ -1188,7 +1191,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
                 _src = b.results[_idx].get("source")
                 if _src == "hermes":
                     continue
-                if _src in ("built-in", "canonical"):
+                if _src in ("built-in", "canonical") and _entry_base_url(ep_cfg, ("base_url", "api", "url")):
                     b.results.pop(_idx)
                     b.seen_slugs.discard(slug_lower)
                 else:

@@ -330,7 +330,9 @@ function provenRow(bot: RosterRow, seat: GroupMember | undefined, room: GroupCha
     return { ...bot, unproven: { seat } }
   }
 
-  return seat?.placed || installId !== bot.installId ? { ...bot, installId, placed: seat?.placed } as GroupMember : bot
+  return seat?.placed || installId !== bot.installId
+    ? ({ ...bot, installId, placed: seat?.placed } as GroupMember)
+    : bot
 }
 
 /** Seat a group's member roster: local bots whose meta names the group, plus
@@ -350,7 +352,11 @@ export function groupChatMemberBots(
   // A group name in an agent's metadata alone is no proof: another machine's agent can be in a group chat of
   // the same name, so it is asked about. With such a group chat here, the name seats nobody.
   const local = (namesakes(group, rooms).length ? [] : roster || [])
-    .filter(bot => botGroups(botRosterMeta(bot, metaByName)).includes(sharedGroupName(group, room)) && !room?.unseated?.includes(botRosterKey(bot)))
+    .filter(
+      bot =>
+        botGroups(botRosterMeta(bot, metaByName)).includes(sharedGroupName(group, room)) &&
+        !room?.unseated?.includes(botRosterKey(bot))
+    )
     .map(bot => provenRow(bot, seats.get(botRosterKey(bot)), room))
 
   const seated = new Set(local.map(botRosterKey))
@@ -385,21 +391,33 @@ export function groupChatMemberBots(
 }
 
 /** Other rooms here with the real name of this one. While there is one, only the stored member list seats a bot: `groups[]` holds a name. */
-const namesakes = (group: string, rooms = $groupChats.get()) => roomsNamed(sharedGroupName(group, rooms[group]), rooms, group)
+const namesakes = (group: string, rooms = $groupChats.get()) =>
+  roomsNamed(sharedGroupName(group, rooms[group]), rooms, group)
 
-const isInStoredList = (group: string, bot: RosterRow) => groupChatMemberBots(group, $lastRoster.get(), {}).some(seat => botRosterKey(seat) === botRosterKey(bot))
+const isInStoredList = (group: string, bot: RosterRow) =>
+  groupChatMemberBots(group, $lastRoster.get(), {}).some(seat => botRosterKey(seat) === botRosterKey(bot))
 
-export const seatedInNamesake = (group: string, bot: RosterRow) => namesakes(group).some(name => isInStoredList(name, bot))
+export const seatedInNamesake = (group: string, bot: RosterRow) =>
+  namesakes(group).some(name => isInStoredList(name, bot))
 
 /** Whether the bot's `groups[]` seats it in this room. */
 export function isSeatedByName(group: string, bot: RosterRow, meta: BotMeta | null | undefined) {
-  return botGroups(meta).includes(sharedGroupName(group, $groupChats.get()[group])) && (!namesakes(group).length || isInStoredList(group, bot))
+  return (
+    botGroups(meta).includes(sharedGroupName(group, $groupChats.get()[group])) &&
+    (!namesakes(group).length || isInStoredList(group, bot))
+  )
 }
 
 /** The one live row on the machine the seat names, whatever its connection is called here. */
 function rowOfInstall(member: GroupMember, roster: RosterRow[]) {
-  const rows = (roster || []).filter(bot => !bot.ghost && member.installId && bot.installId === member.installId &&
-    bot.name === member.name && servedAgents(bot)?.includes(member.targetProfile || member.name))
+  const rows = (roster || []).filter(
+    bot =>
+      !bot.ghost &&
+      member.installId &&
+      bot.installId === member.installId &&
+      bot.name === member.name &&
+      servedAgents(bot)?.includes(member.targetProfile || member.name)
+  )
 
   return rows.length === 1 ? rows[0] : null
 }
@@ -411,10 +429,24 @@ export function rowOfSeat(group: string, seat: GroupMember, roster: RosterRow[],
   const row = rowOfInstall(seat, roster) || resolveLegacyMemberDescriptor(seat, roster)
   const stored = rooms[group]?.members || []
 
-  if (has(roster, row) || namesakes(group, rooms).length || stored.some(other => other !== seat && other.name === seat.name && !has(roster, other))) {return row}
+  if (
+    has(roster, row) ||
+    namesakes(group, rooms).length ||
+    stored.some(other => other !== seat && other.name === seat.name && !has(roster, other))
+  ) {
+    return row
+  }
 
-  return roster.find(bot => !bot.ghost && bot.name === seat.name && !has(stored, bot) && !rooms[group]?.unseated?.includes(botRosterKey(bot)) &&
-    botGroups(botRosterMeta(bot, $botMeta.get())).includes(sharedGroupName(group, rooms[group]))) || row
+  return (
+    roster.find(
+      bot =>
+        !bot.ghost &&
+        bot.name === seat.name &&
+        !has(stored, bot) &&
+        !rooms[group]?.unseated?.includes(botRosterKey(bot)) &&
+        botGroups(botRosterMeta(bot, $botMeta.get())).includes(sharedGroupName(group, rooms[group]))
+    ) || row
+  )
 }
 
 /** Stored descriptor resolved against the live roster when its `name` is not a real slug (#92794). Exact matches pass through; unmatched keys re-try by friendly name, then previous profile names (#110200) — unresolvable ones return as-is, visible-but-degraded ghosts never used as a `profile:` target. */
@@ -479,89 +511,93 @@ function resolveLegacyMemberDescriptor(descriptor: RosterRow, roster: RosterRow[
  *  here is what keeps the same room intact across machines. */
 export function durableGroupChatMembers(bots: RosterRow[]): GroupMember[] {
   // A member that is not certain keeps its descriptor; one without gets it without the machine's id, and so stays uncertain.
-  return (bots || []).map(row => (row.unproven ? { ...row, installId: undefined } : row)).map(bot => {
-    if (bot.unproven?.seat) {return bot.unproven.seat}
+  return (bots || [])
+    .map(row => (row.unproven ? { ...row, installId: undefined } : row))
+    .map(bot => {
+      if (bot.unproven?.seat) {
+        return bot.unproven.seat
+      }
 
-    // Persistence pass over the whole seated roster: an orphaned member
-    // (connection deleted) keeps its identity and simply persists with no
-    // route — the same degraded shape the hydrate annotate produces. The
-    // strict throw here would lose the entire room update over one row.
-    const route = resolveBotConnectionRoute(bot).route
+      // Persistence pass over the whole seated roster: an orphaned member
+      // (connection deleted) keeps its identity and simply persists with no
+      // route — the same degraded shape the hydrate annotate produces. The
+      // strict throw here would lose the entire room update over one row.
+      const route = resolveBotConnectionRoute(bot).route
 
-    // Keep the friendly identity on the stored descriptor: after a
-    // connection switch the live roster row may be gone, and renamed-tag
-    // mentions must still resolve against the persisted member.
-    const title = heldOrRowTitle(bot, botRosterMeta(bot, $botMeta.get()))
+      // Keep the friendly identity on the stored descriptor: after a
+      // connection switch the live roster row may be gone, and renamed-tag
+      // mentions must still resolve against the persisted member.
+      const title = heldOrRowTitle(bot, botRosterMeta(bot, $botMeta.get()))
 
-    const rawTag = botMentionTag(bot)
-    const boundedTag = rawTag && rawTag.length <= 128 ? rawTag : ''
+      const rawTag = botMentionTag(bot)
+      const boundedTag = rawTag && rawTag.length <= 128 ? rawTag : ''
 
-    return {
-      name: bot.name,
-      handle: boundedTag || botHandle(bot.name, bot) || bot.handle || bot.name,
-      // The stored handle alone cannot say why a default is not @hermes, and
-      // botHandle re-derives 'hermes' for it: keep the claim, or a room whose
-      // live row is gone tells two bots they are both @hermes. A live row
-      // (groupChatMemberBots prefers it) recomputes this from the roster.
-      ...(bot.hermesHandleTaken
-        ? {
-            hermesHandleTaken: true
-          }
-        : {}),
-      ...(title
-        ? {
-            title
-          }
-        : {}),
-      ...(bot.display_name
-        ? {
-            display_name: bot.display_name
-          }
-        : {}),
-      // Previous profile names ride along so @-mentions using a pre-rename
-      // handle still resolve after the descriptor heals to the new slug,
-      // even when the live roster row is unreachable (#110200).
-      ...(Array.isArray(bot.previous_names) && bot.previous_names.length > 0
-        ? {
-            previous_names: [...bot.previous_names]
-          }
-        : {}),
-      connectionId: bot.connectionId,
-      connectionKind: bot.connectionKind,
-      connectionLabel: bot.connectionLabel,
-      // The gateway's own identity: the one member token other Desktops can
-      // check, which keeps the mirror on the machines a member runs on.
-      ...(bot.installId
-        ? {
-            installId: bot.installId
-          }
-        : {}),
-      // A descriptor another Desktop mirrored in keeps saying so: its
-      // connection id is that Desktop's name, not one of ours.
-      ...((bot as GroupMember).mirrored
-        ? {
-            mirrored: true
-          }
-        : {}),
-      ...((bot as GroupMember).placed ? { placed: true } : {}),
-      ...(route
-        ? {
-            route,
-            targetProfile: route.targetProfile
-          }
-        : {}),
-      // A swept/annotated member keeps its degraded mark across the rebuild —
-      // otherwise the next room send would silently un-mark an orphaned row.
-      ...(bot.sourceMissing
-        ? {
-            sourceMissing: true,
-            sourceReachable: false
-          }
-        : {}),
-      remoteSource: true,
-      sourceScoped: Boolean(route)
-    }
-  })
+      return {
+        name: bot.name,
+        handle: boundedTag || botHandle(bot.name, bot) || bot.handle || bot.name,
+        // The stored handle alone cannot say why a default is not @hermes, and
+        // botHandle re-derives 'hermes' for it: keep the claim, or a room whose
+        // live row is gone tells two bots they are both @hermes. A live row
+        // (groupChatMemberBots prefers it) recomputes this from the roster.
+        ...(bot.hermesHandleTaken
+          ? {
+              hermesHandleTaken: true
+            }
+          : {}),
+        ...(title
+          ? {
+              title
+            }
+          : {}),
+        ...(bot.display_name
+          ? {
+              display_name: bot.display_name
+            }
+          : {}),
+        // Previous profile names ride along so @-mentions using a pre-rename
+        // handle still resolve after the descriptor heals to the new slug,
+        // even when the live roster row is unreachable (#110200).
+        ...(Array.isArray(bot.previous_names) && bot.previous_names.length > 0
+          ? {
+              previous_names: [...bot.previous_names]
+            }
+          : {}),
+        connectionId: bot.connectionId,
+        connectionKind: bot.connectionKind,
+        connectionLabel: bot.connectionLabel,
+        // The gateway's own identity: the one member token other Desktops can
+        // check, which keeps the mirror on the machines a member runs on.
+        ...(bot.installId
+          ? {
+              installId: bot.installId
+            }
+          : {}),
+        // A descriptor another Desktop mirrored in keeps saying so: its
+        // connection id is that Desktop's name, not one of ours.
+        ...((bot as GroupMember).mirrored
+          ? {
+              mirrored: true
+            }
+          : {}),
+        ...((bot as GroupMember).placed ? { placed: true } : {}),
+        ...(route
+          ? {
+              route,
+              targetProfile: route.targetProfile
+            }
+          : {}),
+        // A swept/annotated member keeps its degraded mark across the rebuild —
+        // otherwise the next room send would silently un-mark an orphaned row.
+        ...(bot.sourceMissing
+          ? {
+              sourceMissing: true,
+              sourceReachable: false
+            }
+          : {}),
+        remoteSource: true,
+        sourceScoped: Boolean(route)
+      }
+    })
 }
 
 /** Existing group names, alphabetical — feeds the Manage-groups dialog. */

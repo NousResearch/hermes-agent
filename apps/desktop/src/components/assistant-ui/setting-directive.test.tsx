@@ -149,7 +149,10 @@ describe('::setting', () => {
     $activeSessionId.set('rt-mini')
     const dispose = registry.register({
       area: TRANSCRIPT_DIRECTIVE_AREA,
-      data: { name: 'setting', render: ({ attrs }: { attrs: Record<string, string> }) => <SettingDirective attrs={attrs} /> },
+      data: {
+        name: 'setting',
+        render: ({ attrs }: { attrs: Record<string, string> }) => <SettingDirective attrs={attrs} />
+      },
       id: 'test.setting'
     })
     const outside = (owner?: ReturnType<typeof groupMessageOwner>) =>
@@ -166,8 +169,15 @@ describe('::setting', () => {
     cleanup()
 
     // A room message is its writer's, and only when the writer's machine is certain.
-    const member = { installId: 'box-1', name: 'work', route: { connectionId: 'local', mode: 'local' as const, profile: 'work', targetProfile: 'work' }, sourceScoped: true }
-    const line = (gateway?: string) => ({ from: { gateway, kind: 'member' as const, name: 'work', source: 'This device' } })
+    const member = {
+      installId: 'box-1',
+      name: 'work',
+      route: { connectionId: 'local', mode: 'local' as const, profile: 'work', targetProfile: 'work' },
+      sourceScoped: true
+    }
+    const line = (gateway?: string) => ({
+      from: { gateway, kind: 'member' as const, name: 'work', source: 'This device' }
+    })
     expect(groupMessageOwner(line(), [member])).toBeNull()
     expect(groupMessageOwner(line('box-2'), [member])).toBeNull()
 
@@ -199,7 +209,9 @@ describe('::setting', () => {
     finish()
 
     await waitFor(() => expect(saves).toHaveLength(3))
-    await waitFor(() => expect(disk.work).toMatchObject({ display: { show_reasoning: false }, memory: { memory_char_limit: 3000 } }))
+    await waitFor(() =>
+      expect(disk.work).toMatchObject({ display: { show_reasoning: false }, memory: { memory_char_limit: 3000 } })
+    )
     await waitFor(() => expect(queryClient.isFetching()).toBe(0))
     expect([first, second].map(view => reasoning(view).getAttribute('aria-checked'))).toEqual(['false', 'false'])
     expect(limit.value).toBe('3000')

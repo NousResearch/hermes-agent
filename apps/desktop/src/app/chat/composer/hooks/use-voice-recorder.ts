@@ -234,7 +234,12 @@ export function useVoiceRecorder({
       }
 
       if (!transcript && !quiet && live()) {
-        notify({ kind: 'warning', durationMs: 0, title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
+        notify({
+          kind: 'warning',
+          durationMs: 0,
+          title: voiceCopy.noSpeechDetected,
+          message: voiceCopy.tryRecordingAgain
+        })
       }
 
       settle(transcript)
@@ -269,7 +274,12 @@ export function useVoiceRecorder({
         if (!text && dictation.heard) {
           offerRetry(null, dictation, audio)
         } else if (!text) {
-          notify({ kind: 'warning', durationMs: 0, title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
+          notify({
+            kind: 'warning',
+            durationMs: 0,
+            title: voiceCopy.noSpeechDetected,
+            message: voiceCopy.tryRecordingAgain
+          })
         } else if (!land && !dictation.heard) {
           onTranscript(text, dictation)
         } else if (!(await land?.(text, dictation, dictation.heard))) {
@@ -384,7 +394,14 @@ export function useVoiceRecorder({
         setPartial(text)
       }
     })
-    dictation = { heard: '', live: stream.session, liveComplete: stream.complete, owner, send: false, warmup: Promise.resolve() }
+    dictation = {
+      heard: '',
+      live: stream.session,
+      liveComplete: stream.complete,
+      owner,
+      send: false,
+      warmup: Promise.resolve()
+    }
     dictationRef.current = dictation
     countDictation(1)
     onDictationChange?.(true)
@@ -584,7 +601,18 @@ export function useVoiceRecorder({
     status: voiceStatus
   }
 
-  return { cancel, dictate, finishDictation, haltDictation, hasDictation, leave, stopAndSend, takeBackSend, voiceActivityState, voiceStatus }
+  return {
+    cancel,
+    dictate,
+    finishDictation,
+    haltDictation,
+    hasDictation,
+    leave,
+    stopAndSend,
+    takeBackSend,
+    voiceActivityState,
+    voiceStatus
+  }
 }
 
 /** The dictation owner's cap. Bot tiles can outlive foreground profile changes, so it comes from

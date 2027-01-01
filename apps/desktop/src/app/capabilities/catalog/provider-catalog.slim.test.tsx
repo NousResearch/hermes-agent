@@ -16,7 +16,8 @@ afterEach(() => queryClient.clear())
 
 it('keeps parsed provider entries identical across remounts over the same cached pages', async () => {
   window.hermesDesktop = { api: vi.fn().mockResolvedValue(search) } as unknown as typeof window.hermesDesktop
-  const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: queryClient }, children)
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client: queryClient }, children)
   const mount = () => renderHook(() => useProviderCatalog(sources as never, profile, ''), { wrapper })
   const hook = mount()
   await waitFor(() => expect(hook.result.current.entries).toHaveLength(search.results.length))

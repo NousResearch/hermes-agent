@@ -4,13 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { readActivePreview } from '@/app/chat/right-rail/preview-reader'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $rightRailActiveTabId } from '@/store/layout'
-import {
-  $previewTabs,
-  $visiblePreviewTabs,
-  closeRightRail,
-  openPreview,
-  previewTabIdsVisibleTo
-} from '@/store/preview'
+import { $previewTabs, $visiblePreviewTabs, closeRightRail, openPreview, previewTabIdsVisibleTo } from '@/store/preview'
 import { askPageBeforeClose } from '@/store/preview-page-close'
 import { noteRoomMemberSession, trackRoomView } from '@/store/room-views'
 import { setActiveSessionId, setSelectedStoredSessionId } from '@/store/session'

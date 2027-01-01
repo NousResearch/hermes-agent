@@ -5,7 +5,9 @@ import { MarkdownPreview, PreviewSelectAllScroller } from './preview-file'
 
 // A rendered note beside the chat used to hold one element per code token and over a hundred per
 // equation for the whole file, and every key typed in the composer paid for them (#167992).
-const NOTE = ['```typescript', 'const offscreen: number = 42', '```', '', 'The flow $\\alpha_7 + 1$ is bounded.'].join('\n')
+const NOTE = ['```typescript', 'const offscreen: number = 42', '```', '', 'The flow $\\alpha_7 + 1$ is bounded.'].join(
+  '\n'
+)
 
 const observers: { notify: IntersectionObserverCallback; root: unknown; targets: Set<Element> }[] = []
 

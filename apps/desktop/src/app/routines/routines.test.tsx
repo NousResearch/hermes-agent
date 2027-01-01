@@ -39,7 +39,14 @@ import { RUNS_BATCH } from './routine-runs'
 import { routinesByAgent } from './routines-by-agent'
 import { routinesCopy } from './routines-copy'
 import { RoutinesPage } from './routines-page'
-import { $routineSelection, $routineSheet, closeRoutineSheet, openRoutineSheet, refOf, selectRoutine } from './routines-store'
+import {
+  $routineSelection,
+  $routineSheet,
+  closeRoutineSheet,
+  openRoutineSheet,
+  refOf,
+  selectRoutine
+} from './routines-store'
 
 const api = vi.hoisted(() => ({
   createCronJob: vi.fn(),
@@ -737,53 +744,62 @@ describe('creating a routine', () => {
     )
   })
 
-  it.each(['resolve', 'reject', 'replace'])('ignores a delayed paused lookup after opening another sheet (%s)', async outcome => {
-    const lookup = deferred<{ install_id: string; profile: string }>()
-    api.getPausedCronTarget.mockReturnValueOnce(lookup.promise)
-    api.createPausedCronJob.mockResolvedValue({ ...paused, id: 'old', profile: 'default', next_run_at: null })
-    const first = renderPage()
-    const created = await openNewRoutine()
-    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
-    fireEvent.change(within(created).getByLabelText(copy.instruction), { target: { value: 'Old draft' } })
-    fireEvent.click(within(created).getByRole('combobox', { name: copy.frequency }))
-    fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.daily }))
-    fireEvent.click(screen.getByRole('button', { name: copy.savePaused }))
-    expect(api.getPausedCronTarget).toHaveBeenCalledTimes(1)
+  it.each(['resolve', 'reject', 'replace'])(
+    'ignores a delayed paused lookup after opening another sheet (%s)',
+    async outcome => {
+      const lookup = deferred<{ install_id: string; profile: string }>()
+      api.getPausedCronTarget.mockReturnValueOnce(lookup.promise)
+      api.createPausedCronJob.mockResolvedValue({ ...paused, id: 'old', profile: 'default', next_run_at: null })
+      const first = renderPage()
+      const created = await openNewRoutine()
+      fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
+      fireEvent.change(within(created).getByLabelText(copy.instruction), { target: { value: 'Old draft' } })
+      fireEvent.click(within(created).getByRole('combobox', { name: copy.frequency }))
+      fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.daily }))
+      fireEvent.click(screen.getByRole('button', { name: copy.savePaused }))
+      expect(api.getPausedCronTarget).toHaveBeenCalledTimes(1)
 
-    if (outcome !== 'replace') {
-      first.unmount()
-      await waitFor(() => expect($routineSheet.get().mode).toBe('closed'))
-    }
-    const selection = refOf({ id: failing.id, profile: 'ops' })
-    act(() => {
-      selectRoutine(selection)
-      openRoutineSheet({ mode: 'edit', ref: selection })
-    })
-    if (outcome !== 'replace') {
-      renderPage()
-    }
-
-    const next = await screen.findByRole('dialog', { name: copy.editTitle('Flight price monitor') })
-    await act(async () => {
-      if (outcome !== 'reject') {
-        lookup.resolve({ install_id: 'machine', profile: 'default' })
-      } else {
-        lookup.reject(new Error('old request failed'))
+      if (outcome !== 'replace') {
+        first.unmount()
+        await waitFor(() => expect($routineSheet.get().mode).toBe('closed'))
       }
-    })
-    expect.soft($routineSelection.get()).toEqual(selection)
-    expect.soft($routineSheet.get()).toEqual({ mode: 'edit', ref: selection })
-    expect.soft(next.isConnected).toBe(true)
-    expect.soft(api.createPausedCronJob).not.toHaveBeenCalled()
-    expect.soft(notify).not.toHaveBeenCalled()
-    expect(notifyError).not.toHaveBeenCalled()
-  })
+      const selection = refOf({ id: failing.id, profile: 'ops' })
+      act(() => {
+        selectRoutine(selection)
+        openRoutineSheet({ mode: 'edit', ref: selection })
+      })
+      if (outcome !== 'replace') {
+        renderPage()
+      }
+
+      const next = await screen.findByRole('dialog', { name: copy.editTitle('Flight price monitor') })
+      await act(async () => {
+        if (outcome !== 'reject') {
+          lookup.resolve({ install_id: 'machine', profile: 'default' })
+        } else {
+          lookup.reject(new Error('old request failed'))
+        }
+      })
+      expect.soft($routineSelection.get()).toEqual(selection)
+      expect.soft($routineSheet.get()).toEqual({ mode: 'edit', ref: selection })
+      expect.soft(next.isConnected).toBe(true)
+      expect.soft(api.createPausedCronJob).not.toHaveBeenCalled()
+      expect.soft(notify).not.toHaveBeenCalled()
+      expect(notifyError).not.toHaveBeenCalled()
+    }
+  )
 
   it('saves a new routine paused in its one create request, then opens it to inspect before it is armed', async () => {
     const target = { install_id: 'machine', profile: 'main-ops' }
     const lookup = deferred<typeof target>()
     api.getPausedCronTarget.mockReturnValueOnce(lookup.promise)
-    api.createPausedCronJob.mockResolvedValue({ ...paused, next_run_at: null, id: 'job-staged', name: 'Inbox sweep', profile: target.profile })
+    api.createPausedCronJob.mockResolvedValue({
+      ...paused,
+      next_run_at: null,
+      id: 'job-staged',
+      name: 'Inbox sweep',
+      profile: target.profile
+    })
     openRoutineSheet({ mode: 'create', profile: 'ops' })
     renderPage()
     const created = await screen.findByRole('dialog', { name: copy.createTitle })
@@ -814,7 +830,9 @@ describe('creating a routine', () => {
     expect($routineSelection.get()).toEqual(refOf({ id: 'job-staged', profile: target.profile }))
   })
 
-  it('keeps the paused draft in its sheet when the save fails, and never sends an armed copy', async ({ onTestFinished }) => {
+  it('keeps the paused draft in its sheet when the save fails, and never sends an armed copy', async ({
+    onTestFinished
+  }) => {
     const before = $apiRequestScope.get()
     onTestFinished(() => $apiRequestScope.set(before))
     $apiRequestScope.set({ ...before, connectionId: 'gateway' })
@@ -843,7 +861,12 @@ describe('creating a routine', () => {
     }
 
     await act(async () => fireEvent.submit(form))
-    expect(api.createPausedCronJob).toHaveBeenLastCalledWith(key, { ...payload, prompt: 'Updated draft' }, owner, target)
+    expect(api.createPausedCronJob).toHaveBeenLastCalledWith(
+      key,
+      { ...payload, prompt: 'Updated draft' },
+      owner,
+      target
+    )
     for (const change of [{ profile: 'remapped' }, { install_id: 'different' }]) {
       api.getPausedCronTarget.mockResolvedValueOnce({ ...target, ...change })
       await act(async () => fireEvent.submit(form))
@@ -934,7 +957,11 @@ describe('editing a routine', () => {
     fireEvent.change(within(edit).getByLabelText(new RegExp(`^${copy.name}`)), { target: { value: 'Flights' } })
     await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.saveRoutine })))
 
-    expect(api.updateCronJob).toHaveBeenCalledWith(failing.id, expect.objectContaining({ name: 'Flights' }), listedBy('ops'))
+    expect(api.updateCronJob).toHaveBeenCalledWith(
+      failing.id,
+      expect.objectContaining({ name: 'Flights' }),
+      listedBy('ops')
+    )
     expect(vi.mocked(notify)).toHaveBeenCalledWith(expect.objectContaining({ title: en.cron.updated }))
   })
 })
@@ -991,7 +1018,15 @@ describe('asking for a routine in words', () => {
 })
 
 describe('sending a routine to the Inbox', () => {
-  const sweep = { ...brief, deliver: 'local', id: 'job-sweep', name: 'Disk sweep', no_agent: true, prompt: '', script: 'sweep.sh' } as CronJob
+  const sweep = {
+    ...brief,
+    deliver: 'local',
+    id: 'job-sweep',
+    name: 'Disk sweep',
+    no_agent: true,
+    prompt: '',
+    script: 'sweep.sh'
+  } as CronJob
 
   beforeEach(() => {
     api.getOwnerCronDeliveryTargets.mockResolvedValue([
@@ -1017,7 +1052,11 @@ describe('sending a routine to the Inbox', () => {
     fireEvent.click(await within(edit).findByRole('checkbox', { name: 'Inbox' }))
     await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.saveRoutine })))
 
-    expect(api.updateCronJob).toHaveBeenCalledWith(brief.id, expect.objectContaining({ deliver: 'inbox' }), listedBy('default'))
+    expect(api.updateCronJob).toHaveBeenCalledWith(
+      brief.id,
+      expect.objectContaining({ deliver: 'inbox' }),
+      listedBy('default')
+    )
   })
 
   it('still says no channel is connected when the Inbox is the only place besides the agent’s chat', async () => {
@@ -1134,9 +1173,9 @@ describe('dismissing a failure', () => {
 
     expect(inAttention()).toContain('Mail sweep')
     expect(inAttention()).not.toContain('Flight price monitor')
-    expect(screen.getByRole('heading', { level: 2, name: copy.groups.scheduled }).closest('section')?.textContent).toContain(
-      'Flight price monitor'
-    )
+    expect(
+      screen.getByRole('heading', { level: 2, name: copy.groups.scheduled }).closest('section')?.textContent
+    ).toContain('Flight price monitor')
 
     // The dismissed routine opens without its banner; nothing was written to the backend.
     fireEvent.click(screen.getByRole('button', { name: /^Flight price monitor/ }))

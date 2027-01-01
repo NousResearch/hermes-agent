@@ -35,16 +35,19 @@ describe('tabStripScrollLeft', () => {
   it.each([
     ['start', { end: 374, start: 356 }, 350],
     ['end', { end: 744, start: 726 }, 450]
-  ])('keeps the close button at the %s of a wide tab in the strip, wherever it was scrolled', (_side, close, offset) => {
-    for (const scrollLeft of [0, 350, 400, 450, 600]) {
-      expect(strip({ close, scrollLeft, tabEnd: 750, tabStart: 350 })).toBe(offset)
-    }
+  ])(
+    'keeps the close button at the %s of a wide tab in the strip, wherever it was scrolled',
+    (_side, close, offset) => {
+      for (const scrollLeft of [0, 350, 400, 450, 600]) {
+        expect(strip({ close, scrollLeft, tabEnd: 750, tabStart: 350 })).toBe(offset)
+      }
 
-    // As the last tab, with the "+" behind it: that scrolls along only as far as the button allows.
-    const at = strip({ close, last: true, scrollWidth: 778, tabEnd: 750, tabStart: 350 })
-    expect(at).toBeLessThanOrEqual(close.start)
-    expect(at + 300).toBeGreaterThanOrEqual(close.end)
-  })
+      // As the last tab, with the "+" behind it: that scrolls along only as far as the button allows.
+      const at = strip({ close, last: true, scrollWidth: 778, tabEnd: 750, tabStart: 350 })
+      expect(at).toBeLessThanOrEqual(close.start)
+      expect(at + 300).toBeGreaterThanOrEqual(close.end)
+    }
+  )
 
   it('leaves a tab that cannot be closed to the "+" behind it', () => {
     expect(strip({ last: true, scrollWidth: 430, tabEnd: 400, tabStart: 0 })).toBe(130)

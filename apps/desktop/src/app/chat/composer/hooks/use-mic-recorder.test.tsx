@@ -231,7 +231,9 @@ describe('useMicRecorder voice.input_device hint', () => {
 
 describe('useMicRecorder recording size', () => {
   const optionsWith = async (supported: string) => {
-    vi.spyOn(FakeMediaRecorder, 'isTypeSupported').mockImplementation(((type: string) => type === supported) as () => boolean)
+    vi.spyOn(FakeMediaRecorder, 'isTypeSupported').mockImplementation(
+      ((type: string) => type === supported) as () => boolean
+    )
     const { result } = renderHook(() => useMicRecorder(copy))
     await act(async () => result.current.handle.start())
 

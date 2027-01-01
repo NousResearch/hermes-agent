@@ -34,8 +34,11 @@ const agent = {
   targetProfile: 'garden'
 }
 
-const sessions = ['Refactor the nightly export job so it streams rows', 'Compare the two quotes for the new kitchen floor'].map(
-  (title, index) => makeCwdSession('/www/app', { connection_id: 'local', id: `chat-${index}`, profile: 'default', title })
+const sessions = [
+  'Refactor the nightly export job so it streams rows',
+  'Compare the two quotes for the new kitchen floor'
+].map((title, index) =>
+  makeCwdSession('/www/app', { connection_id: 'local', id: `chat-${index}`, profile: 'default', title })
 )
 
 $shellChoice.set(true)

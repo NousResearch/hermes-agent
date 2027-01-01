@@ -475,12 +475,10 @@ export function useStatusbarItems({
       return JSON.stringify(modelOptionsQueryKey(profile, activeSessionId, owner))
     }
   )
-  const cachedModelOptions = useSyncExternalStore(
-    subscribeQueryCache,
-    () =>
-      focusedStoredSessionId && !activeSessionId
-        ? undefined
-        : queryClient.getQueryData<ModelOptionsResult>(JSON.parse(focusedCatalogKey) as unknown[])
+  const cachedModelOptions = useSyncExternalStore(subscribeQueryCache, () =>
+    focusedStoredSessionId && !activeSessionId
+      ? undefined
+      : queryClient.getQueryData<ModelOptionsResult>(JSON.parse(focusedCatalogKey) as unknown[])
   )
   const accountPlanGauge = useMemo(
     () => planGaugeFromPlanUsage(cachedModelOptions?.providers.find(provider => provider.slug === 'nous')?.plan_usage),
@@ -834,12 +832,7 @@ export function useStatusbarItems({
       },
       {
         // Window plans only: today's allowance (else the one that binds) at a glance; opens Billing.
-        className:
-          planUsed >= 0.8
-            ? 'text-ds-danger'
-            : planUsed >= 0.5
-              ? 'text-ds-warning'
-              : undefined,
+        className: planUsed >= 0.8 ? 'text-ds-danger' : planUsed >= 0.5 ? 'text-ds-warning' : undefined,
         hidden: !planGauge,
         icon: <Activity className="size-3" />,
         id: 'plan-usage',

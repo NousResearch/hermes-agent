@@ -162,13 +162,16 @@ describe('the spoken acknowledgement', () => {
     ['en', '明日のリスボンの天気を教えて', '请帮我查询明天北京的天气', '请稍等。'],
     ['en', '明日のリスボンの天気を教えて', '明天里斯本的天气怎么样', '请稍等。'],
     ['en', '明日のリスボンの天気を教えて', '東京 天気', '少々お待ちください。']
-  ] as [Locale, string, string, string][])('interface in %s, after "%s": "%s" gets "%s"', async (locale, before, said, line) => {
-    const { ask, answered } = await call(locale)
+  ] as [Locale, string, string, string][])(
+    'interface in %s, after "%s": "%s" gets "%s"',
+    async (locale, before, said, line) => {
+      const { ask, answered } = await call(locale)
 
-    await ask(before)
-    await answered()
-    // A catalog not in memory yet loads while the first line is due.
-    await loadBundledCatalog('zh')
-    expect(await ask(said)).toBe(line)
-  })
+      await ask(before)
+      await answered()
+      // A catalog not in memory yet loads while the first line is due.
+      await loadBundledCatalog('zh')
+      expect(await ask(said)).toBe(line)
+    }
+  )
 })

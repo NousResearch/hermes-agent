@@ -196,8 +196,11 @@ def clear_launch_env_override(name: str) -> Optional[str]:
         prior_bridge = (bridged_allow_all_users() if name == "GATEWAY_ALLOW_ALL_USERS"
                         else os.environ.get(name) if bridge_owns_env(name) else None)
         # A live value wins the bridge round ("already the YAML value"/operator precedence), so the .env
-        # value has to go before the reload can publish what config.yaml says.
-        os.environ.pop(name, None)
+        # value has to go before the reload can publish what config.yaml says. A value the bridge itself
+        # owns stays: the load's transaction retracts it when the YAML dropped it, and a cancelled refresh
+        # (a failing plugin discovery) must not take a setting the operator never touched with it.
+        if prior_bridge is None or name == "GATEWAY_ALLOW_ALL_USERS":
+            os.environ.pop(name, None)
         # The deleted line stops vouching for the key: while dotenv's non-blank record stands, every later
         # load reads the bridged value as the operator's and never refreshes or retracts it.
         release_dotenv_claim(name)

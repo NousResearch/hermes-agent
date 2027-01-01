@@ -700,3 +700,26 @@ class TestLaunchProfileEnvPublish:
             assert self.KEY not in (current_secret_scope() or {})
 
         assert os.environ.get(self.KEY) is None
+
+    def test_cancelled_launch_refresh_keeps_yaml_list(self, monkeypatch, isolated_profiles):
+        """A plugin-discovery failure cancels the refresh: the YAML-bridged list must survive in the live env
+        and the launch scope (a cancelled reload is not evidence the operator deleted the setting)."""
+        from hermes_cli import plugins
+        from hermes_cli.config import remove_env_value
+        from hermes_constants import get_hermes_home
+        from tui_gateway.launch_profile_policy import launch_secret_scope
+
+        default_home = isolated_profiles["default"]
+        self._boot_multiplexed_launch(monkeypatch, default_home, config={"telegram": {"allow_from": [111]}})
+        assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+        discover = plugins.discover_plugins
+
+        def _discovery_failed():
+            raise RuntimeError("plugin discovery failed")
+
+        monkeypatch.setattr(plugins, "discover_plugins", _discovery_failed)
+        remove_env_value("TELEGRAM_ALLOWED_USERS")
+        monkeypatch.setattr(plugins, "discover_plugins", discover)
+
+        assert os.environ.get("TELEGRAM_ALLOWED_USERS") == "111"
+        assert launch_secret_scope(get_hermes_home()).get("TELEGRAM_ALLOWED_USERS") == "111"

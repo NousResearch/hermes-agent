@@ -108,9 +108,9 @@ def retry_matches(committed: dict, request: dict) -> bool:
     rules = committed.get('client_env_rules_json')
     try:
         sent = normalise_client_env(request['client_env'], None if rules is None else json.loads(rules))
+        return sent == json.loads(stored)
     except ValueError:
         return False
-    return sent == json.loads(stored)
 
 
 @contextmanager

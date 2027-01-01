@@ -44,8 +44,7 @@ METRIC_FIX = {
     " move an existing function or class into a topic module there (moved code keeps its cap)."
     " A root or `acp_adapter/` module's new package joins pyproject's `packages.find` include, or"
     " the wheel drops it. A test file splits into `tests/<area>/<stem>/test_<topic>.py` files"
-    " (with `__init__.py`). Flat siblings, tools and facades: root AGENTS.md § Packages and"
-    " Python shape",
+    " (with `__init__.py`). Flat siblings, tools and facades stay until touched.",
     "MEASURE": "the file must parse and measure (a file that cannot be measured cannot be"
     " judged); fix the syntax, or report the measurer bug",
 }

@@ -156,20 +156,41 @@ it('keeps both the match and the partial-read notice for a cut-short file', asyn
   expect(within(problems).getByText('too large, only the first part was searched')).toBeTruthy()
 })
 
-it('hides "No matches" only on the tabs where inside-file hits are shown', async () => {
+it('hides "No matches" only where inside-file hits are shown, and searches the files of the tab in front', async () => {
   // The tab press scrolls its own button into view; jsdom has no scrollIntoView.
   Element.prototype.scrollIntoView = vi.fn()
 
-  fireEvent.click(await search('cobalt orchard'))
-  await screen.findByText('Searched 4 text files.')
+  // One more file holds the phrase: a JSON file, which is listed under Other.
+  const listed = (await getLibraryItems()) as { items: ReturnType<typeof libraryRow>[] }
+  const others = read
+
+  getLibraryItems.mockResolvedValue({
+    items: [...listed.items, libraryRow('/out/data.json', { profile: 'design', session_id: 'art', timestamp: 1000 })]
+  })
+  read = async path => (path === '/out/data.json' ? { path, text: '{"cover": "Cobalt orchard"}' } : others(path))
+  render(
+    <MemoryRouter initialEntries={['/']}>
+      <LibraryPage />
+    </MemoryRouter>
+  )
+  await screen.findByText('brief.md')
+  type('cobalt orchard')
+  fireEvent.click(await screen.findByRole('button', { name: 'Search inside 5 text files' }))
+  await screen.findByText('Searched 5 text files.')
   expect(screen.queryByText('No matches')).toBeNull()
 
   // An image's tab has no room for a passage found in a text file.
   fireEvent.click(screen.getByRole('tab', { name: /^Images and videos/ }))
   expect(await screen.findByText('No matches')).toBeTruthy()
 
+  // Another tab ends that search. Documents offers its own files, and reads none of Other's.
   fireEvent.click(screen.getByRole('tab', { name: /^Documents/ }))
-  await waitFor(() => expect(screen.queryByText('No matches')).toBeNull())
+  reads = []
+  fireEvent.click(await screen.findByRole('button', { name: 'Search inside 4 text files' }))
+  await screen.findByText('Searched 4 text files.')
+  expect(reads.map(fileOf)).not.toContain('/out/data.json')
+  expect(screen.getByRole('button', { name: /brief\.md.*Cobalt orchard/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /data\.json/ })).toBeNull()
 })
 
 it('searches a file an agent on another machine wrote here on this computer', async () => {

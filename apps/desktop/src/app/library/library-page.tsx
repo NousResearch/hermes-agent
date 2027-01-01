@@ -25,7 +25,7 @@ import { normalize } from '@/lib/text'
 import { DAY, fmtDate, startOfLocalDay } from '@/lib/time'
 import { drawsArtifactsInline } from '@/store/hosted-artifact-list'
 import type { IndexedChat } from '@/store/library-items'
-import type { SavedSearch } from '@/store/library-keep'
+import { sameSearch, type SavedSearch } from '@/store/library-keep'
 
 import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord, FILTER_OF_KIND } from '../artifacts/artifact-utils'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
@@ -38,8 +38,10 @@ import { ItemSourceDialog } from './item-source-dialog'
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
 import {
   type ArtifactBrowse,
+  artifactBrowseOf,
   ArtifactCards,
   ArtifactsTab,
+  browseArtifacts,
   type HostedArtifactsView,
   initialArtifactBrowse,
   matchingArtifacts,
@@ -199,6 +201,8 @@ interface LibraryBodyProps {
   found: Record<FileTab, ArtifactRecord[]>
   artifacts: HostedArtifactsView
   foundArtifacts: HostedArtifact[]
+  /** Of those, what the Artifacts tab's own choices leave. */
+  tabArtifacts: HostedArtifact[]
   artifactBrowse: ArtifactBrowse
   onArtifactBrowse: (next: ArtifactBrowse) => void
   /** Days apply to a list in time order; one sorted by name is a single run. */
@@ -230,7 +234,8 @@ function LibraryBody({
   onPage,
   onTab,
   page,
-  tab
+  tab,
+  tabArtifacts
 }: LibraryBodyProps) {
   const copy = useLibraryCopy()
   const { locale } = useI18n()
@@ -240,7 +245,15 @@ function LibraryBody({
     return (
       <>
         {foundArtifacts.length > 0 && (
-          <Shelf items={foundArtifacts} label={copy.tabs.artifact} onViewAll={() => onTab('artifact')}>
+          <Shelf
+            items={foundArtifacts}
+            label={copy.tabs.artifact}
+            onViewAll={() => {
+              // The shelf shows every artifact found, so the tab it leads to does too.
+              onArtifactBrowse({ ...artifactBrowse, access: '', scope: 'all' })
+              onTab('artifact')
+            }}
+          >
             {row => <ArtifactCards items={row} {...artifactCards} />}
           </Shelf>
         )}
@@ -259,7 +272,7 @@ function LibraryBody({
   if (tab === 'artifact') {
     return (
       <PageSection className="library-section">
-        <ArtifactsTab browse={artifactBrowse} items={foundArtifacts} onBrowse={onArtifactBrowse} {...artifactCards} />
+        <ArtifactsTab browse={artifactBrowse} items={tabArtifacts} onBrowse={onArtifactBrowse} {...artifactCards} />
       </PageSection>
     )
   }
@@ -407,6 +420,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const { noteOpened, setView } = keep
   const [browse, setBrowse] = useState(initialBrowse)
   const [artifactBrowse, setArtifactBrowse] = useState(initialArtifactBrowse)
+  const [held, setHeld] = useState<null | SavedSearch>(null)
   // A source filter must not rebuild the list from the chats' own items: that would drop the saved
   // list's rules. Scope each chat to the view's items, including older saved ones it no longer lists.
   const viewChats = useMemo(() => scopedChats(items, chats), [chats, items])
@@ -417,19 +431,14 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const filters = reconcileBrowse(browseChats, browse)
   const ordered = useMemo(() => browseItems(items, browseChats, filters), [browseChats, filters, items])
   const selection = useLibrarySelection(items, chats)
+  // The saved search in front, for as long as nothing it holds was changed.
+  const saved = heldSearch(held, { artifacts: artifactBrowse, browse, query: searchText, tab: routeTab, view: keep.view })
   // Artifacts are the account's, not a chat's: a saved list or a chat filter holds none.
-  const artifacts = shownArtifacts(keep.view, filters, hosted.items)
-
-  // The browse filters decide which files a search may read; its sort is only a display order, so
-  // the newest files are still the ones the 200-file cap keeps.
-  const searchable = useMemo(
-    () => (filters.sort === 'newest' ? ordered : [...ordered].sort((a, b) => b.timestamp - a.timestamp)),
-    [filters.sort, ordered]
-  )
+  const filesOnly = Boolean(saved?.files)
+  const artifacts = filesOnly ? NO_ARTIFACTS : shownArtifacts(keep.view, filters, hosted.items)
 
   const typed = useDeferredValue(searchText).trim()
   const query = normalize(typed)
-  const inside = useLibraryTextSearch(searchable, chats, typed, browseScope(filters))
   const loading = listIsLoading(items.length, index)
 
   // A kind with nothing has no tab. What the address names is kept while the list is still on its way.
@@ -438,7 +447,13 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       ARTIFACT_FILTERS.filter(kind => kind === 'all' || (kind === 'artifact' ? artifacts.length > 0 : kinds[kind] > 0)),
     [artifacts.length, kinds]
   )
-  const tab = loading || tabs.includes(routeTab) ? routeTab : 'all'
+  // A saved search keeps its kind when nothing of that kind is left: it finds nothing, and no other kind.
+  const tab = loading || saved || tabs.includes(routeTab) ? routeTab : 'all'
+
+  // The tab in front, the saved list and the browse filters decide which files a search may read:
+  // another tab or list is another search.
+  const searchable = useMemo(() => filesToSearch(ordered, filters.sort, tab), [filters.sort, ordered, tab])
+  const inside = useLibraryTextSearch(searchable, chats, typed, `${tab}|${keep.view}|${browseScope(filters)}`)
 
   const refreshItems = useCallback(() => {
     inside.clear()
@@ -454,19 +469,20 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     const found: Record<FileTab, ArtifactRecord[]> = { document: [], media: [], other: [] }
 
     for (const item of ordered) {
-      if (matches(item, chatOfItem(chats, item), query)) {
+      if (matches(item, chatOfItem(chats, item), query) && !(filesOnly && item.kind === 'image')) {
         found[FILTER_OF_KIND[item.kind]].push(item)
       }
     }
 
     return found
-  }, [chats, ordered, query])
+  }, [chats, filesOnly, ordered, query])
 
   const foundArtifacts = useMemo(() => matchingArtifacts(artifacts, query), [artifacts, query])
+  const tabArtifacts = useMemo(() => browseArtifacts(foundArtifacts, artifactBrowse), [artifactBrowse, foundArtifacts])
 
   const counts: Record<ArtifactFilter, number> = {
     all: foundArtifacts.length + found.media.length + found.document.length + found.other.length,
-    artifact: foundArtifacts.length,
+    artifact: tabArtifacts.length,
     document: found.document.length,
     media: found.media.length,
     other: found.other.length
@@ -626,12 +642,14 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   }, [beside, preview, scrollNode])
 
   const openSearch = useCallback(
-    ({ browse: saved, query: text, tab, view }: SavedSearch) => {
+    (search: SavedSearch) => {
       closePreview()
-      setView(view)
-      setBrowse(saved)
-      setTab(tab)
-      setSearchText(text)
+      setHeld(search)
+      setView(search.view)
+      setBrowse(search.browse)
+      setArtifactBrowse(artifactBrowseOf(search.artifacts))
+      setTab(search.tab)
+      setSearchText(search.query)
       setPages(FIRST_PAGES)
     },
     [setTab, closePreview, setView]
@@ -670,7 +688,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // An item picked in another's details: list its own kind unfiltered, so its preview has a place.
   const openRelated = useCallback(
     (item: ArtifactRecord) => {
-      const listed = items.find(entry => entry.id === item.id)
+      const listed = items.find(entry => entry.id === item.id && entry.profile === item.profile)
 
       if (!listed || (item.kind !== 'image' && !filePreviewKind(item))) {
         void openFileItem(item, chatOfItem(chats, item))
@@ -722,6 +740,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         onTab={selectTab}
         page={page}
         tab={tab}
+        tabArtifacts={tabArtifacts}
       />
     </LibrarySelectionScope>
   )
@@ -778,7 +797,10 @@ export function LibraryPage(props: ComponentProps<'section'>) {
             >
               <NewItems hosted={hosted} index={index} />
               {search}
-              <SavedMenu onSearch={openSearch} search={{ browse, query: searchText, tab }} />
+              <SavedMenu
+                onSearch={openSearch}
+                search={{ artifacts: artifactBrowse, browse, query: searchText, tab, ...(filesOnly && { files: true }) }}
+              />
               <RefreshButton onRefresh={() => void refreshItems()} refreshing={index.refreshing || hosted.refreshing} />
             </PageStickyBar>
             {showsBrowse(tab, items.length, browse) && (
@@ -827,6 +849,20 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 }
 
 const NO_ARTIFACTS: HostedArtifact[] = []
+
+/** The saved search that was opened, while the page still says what it holds: its kind, and an earlier
+ *  Library's "files only", outlast a kind that has no tab now. */
+function heldSearch(held: null | SavedSearch, now: Omit<SavedSearch, 'id'>): null | SavedSearch {
+  return held && sameSearch(held, { ...now, files: held.files }) ? held : null
+}
+
+/** The files of one tab, newest first: a search inside files reads the newest up to its cap, whatever
+ *  order the list is shown in. */
+function filesToSearch(ordered: ArtifactRecord[], sort: string, tab: ArtifactFilter): ArtifactRecord[] {
+  const shown = tab === 'all' ? ordered : ordered.filter(item => FILTER_OF_KIND[item.kind] === tab)
+
+  return sort === 'newest' ? shown : [...shown].sort((a, b) => b.timestamp - a.timestamp)
+}
 
 /** The artifact that fills the page. It stays open only while it is still this connection's account's:
  *  after a sign-out, a lost feature or another connection, nothing of it stays on screen. */

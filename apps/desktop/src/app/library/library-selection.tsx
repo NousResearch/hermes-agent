@@ -32,7 +32,10 @@ import { downloadLibraryPicks } from './library-zip'
 
 interface LibrarySelection {
   clear: () => void
+  /** The selected items, each by `keyOf`. */
   ids: ReadonlySet<string>
+  /** One item of one agent on one machine: a chat copied to another agent names the same file under the same id. */
+  keyOf: (item: ArtifactRecord) => string
   picks: readonly LibraryPick[]
   toggle: (id: string, event: ReactMouseEvent<HTMLElement>) => void
 }
@@ -48,9 +51,14 @@ export function useLibrarySelection(
   const [ids, setIds] = useState<ReadonlySet<string>>(() => new Set())
   const anchorRef = useRef<null | string>(null)
 
+  const keyOf = useCallback(
+    (item: ArtifactRecord) => `${chatOfItem(chats, item)?.connectionId ?? ''}\n${item.profile}\n${item.id}`,
+    [chats]
+  )
+
   const picks = useMemo(
-    () => items.filter(item => ids.has(item.id)).map(item => ({ chat: chatOfItem(chats, item), item })),
-    [chats, ids, items]
+    () => items.filter(item => ids.has(keyOf(item))).map(item => ({ chat: chatOfItem(chats, item), item })),
+    [chats, ids, items, keyOf]
   )
 
   const clear = useCallback(() => {
@@ -80,7 +88,7 @@ export function useLibrarySelection(
     })
   }, [])
 
-  return useMemo(() => ({ clear, ids, picks, toggle }), [clear, ids, picks, toggle])
+  return useMemo(() => ({ clear, ids, keyOf, picks, toggle }), [clear, ids, keyOf, picks, toggle])
 }
 
 /** The list whose items can be selected, then what to do with the selected ones. */
@@ -103,7 +111,10 @@ export function useLibraryDrag(item: ArtifactRecord, chat: IndexedChat | undefin
     draggable: true,
     onDragEnd: endLibraryDrag,
     onDragStart: (event: ReactDragEvent<HTMLElement>) =>
-      startLibraryDrag(event.dataTransfer, selection?.ids.has(item.id) ? selection.picks : [{ chat, item }])
+      startLibraryDrag(
+        event.dataTransfer,
+        selection?.ids.has(selection.keyOf(item)) ? selection.picks : [{ chat, item }]
+      )
   }
 }
 
@@ -111,13 +122,15 @@ export function LibrarySelectBox({ item }: { item: ArtifactRecord }) {
   const selection = useContext(SelectionContext)
   const copy = useLibrarySelectionCopy()
 
+  const key = selection?.keyOf(item) ?? ''
+
   return selection ? (
     <Checkbox
       aria-label={copy.select(item.label)}
-      checked={selection.ids.has(item.id)}
+      checked={selection.ids.has(key)}
       className="library-select"
-      data-library-select={item.id}
-      onClick={event => selection.toggle(item.id, event)}
+      data-library-select={key}
+      onClick={event => selection.toggle(key, event)}
     />
   ) : null
 }

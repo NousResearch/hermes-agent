@@ -84,7 +84,7 @@ export function itemTypeTag(item: ArtifactRecord): string {
 /** What a read of an item's file depends on. A refresh rebuilds every item and chat, so a read follows
  *  these values and not the objects: a card already drawn is not read again. */
 function useItemPlace(item: ArtifactRecord, chat: IndexedChat | undefined) {
-  const { sessionId, value } = item
+  const { sessionId, timestamp, value } = item
   const onUserDevice = Boolean(item.onUserDevice)
   const connectionId = itemOwner(chat)?.connectionId
   const profile = chat?.profile ?? item.profile
@@ -92,14 +92,15 @@ function useItemPlace(item: ArtifactRecord, chat: IndexedChat | undefined) {
   return useMemo(
     () => ({
       connectionId,
-      // The same path in another chat, profile or machine is another file.
-      key: JSON.stringify([desktopFsCacheKey(), connectionId, sessionId, value, profile]),
+      // The same path in another chat, profile or machine is another file, and so is the same path
+      // written again: the time its chat last made it is part of what was read.
+      key: JSON.stringify([desktopFsCacheKey(), connectionId, sessionId, value, profile, timestamp]),
       onUserDevice,
       profile,
       sessionId,
       value
     }),
-    [connectionId, onUserDevice, profile, sessionId, value]
+    [connectionId, onUserDevice, profile, sessionId, timestamp, value]
   )
 }
 
@@ -352,7 +353,7 @@ export function ItemCards({ chats, items, onOpen }: ItemCardsProps) {
   return (
     <div className="library-grid">
       {items.map(item => (
-        <ItemCard chat={chatOfItem(chats, item)} item={item} key={item.id} onOpen={onOpen} />
+        <ItemCard chat={chatOfItem(chats, item)} item={item} key={`${item.profile}\n${item.id}`} onOpen={onOpen} />
       ))}
     </div>
   )
@@ -500,7 +501,7 @@ export function ItemTable({ chats, items, onAttach, onOpen, onOpenChat }: ItemTa
               compact={compact}
               copyPathLabel={copy.copyPath}
               item={item}
-              key={item.id}
+              key={`${item.profile}\n${item.id}`}
               onAttach={onAttach}
               onOpen={onOpen}
               onOpenChat={onOpenChat}

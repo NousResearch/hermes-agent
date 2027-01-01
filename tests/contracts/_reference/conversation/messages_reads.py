@@ -9,6 +9,7 @@ from dataclasses import replace
 
 from persistence import ProfileScope, RowVisibility
 from session_rules.media import ARCHIVE_POINTER_MARKERS
+from session_rules.reply_media import auto_media_lines
 from session_rules.turns import STEER_DISPLAY_KIND, describe_skill_invocation, steer_display_text
 from persistence.conversation.messages import (
     CONTENT_JSON_PREFIX,
@@ -324,7 +325,8 @@ class MessageReadsMixin(MessageBase):
     def read_reply_rows(self, session_ids: Sequence[SessionId]) -> tuple[ReplyRow, ...]:
         return tuple(
             ReplyRow(id=MessageId(row.id), session_id=SessionId(sid), timestamp=row.epoch,
-                     content=row.message.content if isinstance(row.message.content, str) else "",
+                     content=(row.message.content if isinstance(row.message.content, str) else "")
+                     + auto_media_lines({"role": "assistant", "display_metadata": row.message.display_metadata}),
                      tool_calls=tuple(row.message.tool_calls or ()))
             for sid, row in self._pairs(self._backend.scope, [str(s) for s in session_ids if s])
             if row.message.role == "assistant" and row.visibility is not RowVisibility.REWOUND

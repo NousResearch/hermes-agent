@@ -20,6 +20,7 @@ from persistence.conversation.messages import (
     UnseenReaction, UserTurnRewind, Watermark,
 )
 from persistence.core.identity import JsonValue, MessageId, SessionId
+from session_rules.reply_media import auto_media_lines
 from session_rules.turns import (
     _DB_PERSISTED_MARKER, MERGED_DURABLE_ROWS, OWN_ROW, RETIRED_DURABLE_ROWS, RETIRED_ROW, UNNAMED_DURABLE_ROWS, message_uid_or_none,
 )
@@ -724,12 +725,13 @@ class SQLiteMessageRepository:
             for start in range(0, len(ids), 900):  # SQLite's bound-variable ceiling.
                 chunk = ids[start:start + 900]
                 rows.extend(holder._read_all(
-                    f"""SELECT id, session_id, content, tool_calls, timestamp FROM messages
+                    f"""SELECT id, session_id, content, tool_calls, timestamp, display_metadata FROM messages
                         WHERE session_id IN ({", ".join("?" * len(chunk))}) AND role = 'assistant'
                           AND (active = 1 OR compacted = 1) AND _compressed_summary = 0""", chunk))
         return tuple(ReplyRow(
             id=MessageId(int(row[0])), session_id=SessionId(row[1]),
-            content=row[2] if isinstance(row[2], str) and not row[2].startswith(CONTENT_JSON_PREFIX) else "",
+            content=(row[2] if isinstance(row[2], str) and not row[2].startswith(CONTENT_JSON_PREFIX) else "")
+            + auto_media_lines({"role": "assistant", "display_metadata": row[5]}),
             tool_calls=_stored_tool_calls(row[3]), timestamp=float(row[4])) for row in sorted(rows, key=lambda row: row[0]))
 
     def latest_todo_result(self, session_id: SessionId, *, max_chars: int) -> Optional[str]:

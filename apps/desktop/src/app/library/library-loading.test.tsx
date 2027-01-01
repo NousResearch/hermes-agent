@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { _resetLibraryItemsForTests } from '@/store/library-items'
+import { _resetLibraryItemsForTests, noteLibraryChanged } from '@/store/library-items'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { libraryRow } from './library-items.test-util'
@@ -84,6 +84,18 @@ it('reads an image only when its card comes near the visible part of the list', 
 
   expect(readPaths()).toEqual([`/out/shot-${IMAGES - 1}.png`])
   await waitFor(() => expect(newest.querySelector('img')?.getAttribute('src')).toBe(SRC))
+
+  // The same chat writes that file again. Once its new version is shown, its card reads the file again.
+  const listed = (await getLibraryItems()) as { items: ReturnType<typeof libraryRow>[] }
+
+  getLibraryItems.mockResolvedValue({
+    items: listed.items.map(row => (row.value.endsWith(`shot-${IMAGES - 1}.png`) ? { ...row, timestamp: 5000 } : row))
+  })
+  vi.mocked(window.hermesDesktop.api).mockClear()
+  act(() => noteLibraryChanged())
+  fireEvent.click(await screen.findByRole('button', { name: '1 new' }))
+
+  await waitFor(() => expect(readPaths()).toEqual([`/out/shot-${IMAGES - 1}.png`]))
 })
 
 it('keeps a thumbnail it read when a preview closes, and reads it again after Refresh', async () => {

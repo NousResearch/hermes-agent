@@ -70,12 +70,24 @@ export const DEFAULT_SAVED_BROWSE: SavedBrowse = {
   sort: 'newest'
 }
 
+/** Whose artifacts, how widely shared and in what order: the Artifacts tab's own choices. */
+export interface SavedArtifactBrowse {
+  access: string
+  scope: string
+  sort: string
+}
+
 export interface SavedSearch {
   browse: SavedBrowse
   id: string
   query: string
   tab: ArtifactFilter
   view: LibraryView
+  /** Kept with a search of the Artifacts tab. */
+  artifacts?: SavedArtifactBrowse
+  /** Saved on the Files tab of an earlier Library, which has no tab now: everything but pictures and
+   *  hosted artifacts. */
+  files?: true
 }
 
 export interface LibraryKeep {
@@ -133,6 +145,7 @@ type Raw = Record<string, unknown>
 
 const isRaw = (value: unknown): value is Raw => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0
+const textOf = (value: unknown) => (typeof value === 'string' ? value : '')
 
 /** A search saved before browse filters existed reads as the default browse. */
 function decodeBrowse(raw: unknown): SavedBrowse {
@@ -140,14 +153,12 @@ function decodeBrowse(raw: unknown): SavedBrowse {
     return DEFAULT_SAVED_BROWSE
   }
 
-  const text = (value: unknown) => (typeof value === 'string' ? value : '')
-
   return {
-    chat: text(raw.chat),
-    connection: text(raw.connection),
-    days: text(raw.days),
-    profile: text(raw.profile),
-    sort: text(raw.sort) || DEFAULT_SAVED_BROWSE.sort
+    chat: textOf(raw.chat),
+    connection: textOf(raw.connection),
+    days: textOf(raw.days),
+    profile: textOf(raw.profile),
+    sort: textOf(raw.sort) || DEFAULT_SAVED_BROWSE.sort
   }
 }
 
@@ -168,6 +179,14 @@ function decodeList(raw: unknown): KeepList {
     : {}
 }
 
+/** The documents and videos among files, as the gateway classes them (hermes_cli/library_items.py). */
+const KIND_OF_ENDING: Record<string, ArtifactKind> = Object.fromEntries([
+  ...'mp4 mov webm mkv avi m4v'.split(' ').map(ending => [ending, 'video']),
+  ...'pdf md markdown txt rtf doc docx odt ppt pptx xls xlsx ods csv tsv html htm epub'
+    .split(' ')
+    .map(ending => [ending, 'document'])
+])
+
 function decodeRecord(raw: unknown): KeptRecord | null {
   if (!isRaw(raw) || !isText(raw.connectionId) || !isRaw(raw.item)) {
     return null
@@ -186,12 +205,15 @@ function decodeRecord(raw: unknown): KeptRecord | null {
     return null
   }
 
+  // An earlier Library called every file that is not a picture `file`: what it saved is classed by its ending.
+  const ending = kind === 'file' && isText(value) ? (/\.([a-z0-9]+)$/i.exec(value)?.[1]?.toLowerCase() ?? '') : ''
+
   return {
     connectionId: raw.connectionId,
     item: {
       href: isText(href) ? href : '',
       id,
-      kind: kind as ArtifactKind,
+      kind: KIND_OF_ENDING[ending] ?? (kind as ArtifactKind),
       label,
       profile: isText(profile) ? profile : 'default',
       sessionId,
@@ -253,7 +275,15 @@ export function decodeLibraryKeep(text: null | string): LibraryKeep {
             id: entry.id,
             query: entry.query,
             tab: SAVED_TABS[entry.tab],
-            view: entry.view as LibraryView
+            view: entry.view as LibraryView,
+            ...(isRaw(entry.artifacts) && {
+              artifacts: {
+                access: textOf(entry.artifacts.access),
+                scope: textOf(entry.artifacts.scope),
+                sort: textOf(entry.artifacts.sort)
+              }
+            }),
+            ...((entry.tab === 'file' || entry.files === true) && { files: true as const })
           }
         : null
     )
@@ -753,10 +783,16 @@ export function restoreCollection(id: string, before: LibraryKeep) {
 export const collectionNameTaken = (keep: LibraryKeep, name: string, exceptId?: string): boolean =>
   keep.collections.some(entry => entry.id !== exceptId && entry.name.toLowerCase() === name.trim().toLowerCase())
 
+/** The Artifacts tab's choices a search was saved with; they tell nothing apart on another tab. */
+const artifactChoices = ({ artifacts, tab }: Omit<SavedSearch, 'id'>) =>
+  tab === 'artifact' && artifacts ? `${artifacts.access}\n${artifacts.scope}\n${artifacts.sort}` : ''
+
 export const sameSearch = (left: Omit<SavedSearch, 'id'>, right: Omit<SavedSearch, 'id'>): boolean =>
   left.query.trim().toLowerCase() === right.query.trim().toLowerCase() &&
   left.tab === right.tab &&
   left.view === right.view &&
+  Boolean(left.files) === Boolean(right.files) &&
+  artifactChoices(left) === artifactChoices(right) &&
   (Object.keys(DEFAULT_SAVED_BROWSE) as Array<keyof SavedBrowse>).every(
     key => left.browse[key] === right.browse[key]
   )

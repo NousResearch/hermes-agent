@@ -30,7 +30,7 @@ from utils import atomic_json_write, read_json_or_empty
 
 _log = logging.getLogger(__name__)
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 #: A chat keeps its newest items up to this many; a value longer than the limit is not an address worth keeping.
 MAX_ITEMS_PER_CHAT = 400
 MAX_VALUE_CHARS = 2048

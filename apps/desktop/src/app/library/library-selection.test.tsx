@@ -113,6 +113,24 @@ it('attaches all selected files or none, and keeps the selection when one cannot
   await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Selected items' })).toBeNull())
 })
 
+it('checks the copy of the profile it is shown for, when a copied chat names the same file in another profile', async () => {
+  getLibraryItems.mockResolvedValue({
+    items: ['default', 'work'].map(profile =>
+      libraryRow('/a/notes.md', { profile, session_id: 'chat-a', session_title: 'chat-a', timestamp: 2000 })
+    )
+  })
+  render(
+    <MemoryRouter initialEntries={['/?tab=document']}>
+      <LibraryPage />
+    </MemoryRouter>
+  )
+  await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(2))
+  fireEvent.click(screen.getAllByRole('checkbox')[0]!)
+
+  expect(screen.getByText('1 selected')).toBeTruthy()
+  expect(screen.getAllByRole('checkbox').map(box => box.getAttribute('data-state'))).toEqual(['checked', 'unchecked'])
+})
+
 it('refuses files of two profiles before reading either', async () => {
   getLibraryItems.mockResolvedValue(made('work'))
   await selectAll(3)

@@ -237,6 +237,26 @@ it('keeps an older saved item previewable when its chat left the index', async (
 
   expect(await screen.findByRole('heading', { name: 'old.txt' })).toBeTruthy()
   await waitFor(() => expect(screen.getByRole('heading', { name: 'old.txt' })).toBeTruthy())
+
+  // An earlier Library called every file that is not a picture `file`. Its saved PDF is a document,
+  // under the key it was saved with.
+  cleanup()
+  _resetLibraryKeepForTests()
+
+  const pdf = { ...oldSaved, href: '/out/old.pdf', id: 'gone:/out/old.pdf', kind: 'file', label: 'old.pdf', value: '/out/old.pdf' }
+  const key = keepKey('local', pdf as unknown as typeof oldSaved)
+
+  window.localStorage.setItem(
+    'hermes:library-keep:v1:local',
+    JSON.stringify({ favorites: { [key]: 5 }, records: { [key]: { connectionId: 'local', item: pdf } } })
+  )
+  mount()
+  await pickSaved('menuitemradio', /^Favorites/)
+
+  expect(file('old.pdf')).toBeTruthy()
+  expect(screen.getByRole('tab', { name: /^Documents/ })).toBeTruthy()
+  expect(screen.queryByRole('tab', { name: /^Other/ })).toBeNull()
+  expect(Object.keys($libraryKeep.get().local.favorites)).toEqual([key])
 })
 
 it('remembers each item stepped through in the preview', async () => {
@@ -341,4 +361,30 @@ it('runs a saved search over what the Library holds now', async () => {
   expect(file('brief.txt')).toBeTruthy()
   expect(file('brief-2.txt')).toBeTruthy()
   expect(Object.values($libraryKeep.get().local.searches)).toHaveLength(1)
+
+  // No document is left, only a picture with the same word. The search is still of documents: it
+  // finds nothing, is still the one ticked, and can be removed.
+  cleanup()
+  storeIndex(chat('Moodboard', ['/out/brief.png']))
+  mount()
+  await pickSaved('menuitemcheckbox', /brief/)
+
+  expect(await screen.findByText('No matches')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /brief\.png/ })).toBeNull()
+  await pickSaved('menuitem', /^Remove this saved search/)
+  expect($libraryKeep.get().local.searches).toEqual([])
+})
+
+it('a search saved on the Files tab of an earlier Library still leaves pictures out', async () => {
+  storeIndex(chat('Moodboard', ['/out/brief.txt', '/out/brief.png', '/out/brief.mp4']))
+  window.localStorage.setItem(
+    'hermes:library-keep:v1:local',
+    JSON.stringify({ searches: [{ browse: DEFAULT_SAVED_BROWSE, id: 'old', query: 'brief', tab: 'file', view: 'all' }] })
+  )
+  mount()
+  await pickSaved('menuitemcheckbox', /brief/)
+
+  // The text file and the video, and not the picture beside them.
+  await waitFor(() => expect(screen.getByRole('button', { name: /brief\.mp4/ })).toBeTruthy())
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['All2', 'Images and videos1', 'Documents1'])
 })

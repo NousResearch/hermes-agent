@@ -151,3 +151,43 @@ it('shows no picture of an artifact that was suspended after its picture was dra
   await screen.findByText(/Suspended/)
   expect(shown(view.container).pictures).toBe(0)
 })
+
+it('counts and saves the artifacts the filters leave, and View all shows the whole shelf', async () => {
+  Element.prototype.scrollIntoView = vi.fn()
+  api.getHostedArtifacts.mockResolvedValue(answer([PLAN, artifact('art_theirs', 'Plan of theirs', { relation: 'reader' })]))
+  mount()
+  await card()
+
+  const pick = async (from: string, option: string) => {
+    fireEvent.click(screen.getByRole('combobox', { name: from }))
+    fireEvent.click(await screen.findByRole('option', { name: option }))
+  }
+
+  const saved = async (role: string, name: RegExp) => {
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Saved' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole(role, { name }))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  }
+
+  const cards = () => screen.getAllByRole('button', { name: /lan/ }).filter(node => node.matches('.library-card'))
+
+  fireEvent.change(screen.getByLabelText(/^Search/), { target: { value: 'plan' } })
+  await pick('Whose artifacts', 'Mine')
+  expect(screen.getByRole('tab', { name: /^Artifacts/ }).textContent).toContain('1')
+  expect(cards()).toHaveLength(1)
+  await saved('menuitem', /^Save this search/)
+
+  // All shows the whole shelf, and View all keeps that promise.
+  fireEvent.click(screen.getByRole('tab', { name: /^All/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /^View all/ }))
+  await waitFor(() => expect(cards()).toHaveLength(2))
+  expect(screen.getByRole('tab', { name: /^Artifacts/ }).textContent).toContain('2')
+
+  // The saved search brings its own choice back, and is the one ticked.
+  await pick('Whose artifacts', 'Shared with me')
+  await saved('menuitemcheckbox', /plan/)
+  await waitFor(() => expect(cards()).toHaveLength(1))
+  expect(cards()[0]!.textContent).toContain('Launch plan')
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Saved' }), { key: 'Enter' })
+  expect((await screen.findByRole('menuitemcheckbox', { name: /plan/ })).getAttribute('data-state')).toBe('checked')
+})

@@ -817,7 +817,8 @@ class PrUrlHit:
 
 @dataclass(frozen=True, slots=True)
 class ReplyRow:
-    """One assistant row as a scan of what a chat produced reads it: the text and the stored tool calls, without
+    """One assistant row as a scan of what a chat produced reads it: the text as it was delivered (the reply's own
+    words, then the ``MEDIA:`` lines the gateway added for files it left out) and the stored tool calls, without
     reasoning or any tool result."""
 
     id: MessageId

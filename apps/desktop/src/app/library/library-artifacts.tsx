@@ -306,13 +306,26 @@ export interface ArtifactBrowse {
 
 export const initialArtifactBrowse: ArtifactBrowse = { access: '', scope: 'all', sort: 'updated' }
 
+/** The choices a saved search kept, read back: a value this build does not know is its default. */
+export function artifactBrowseOf(saved?: { access: string; scope: string; sort: string }): ArtifactBrowse {
+  const known = <T extends string>(value: string | undefined, values: object, fallback: T) =>
+    value !== undefined && Object.hasOwn(values, value) ? (value as T) : fallback
+
+  return {
+    access: known<ArtifactBrowse['access']>(saved?.access, ACCESS_ICON, ''),
+    scope: known<ArtifactScope>(saved?.scope, IN_SCOPE, 'all'),
+    sort: known<ArtifactSort>(saved?.sort, { created: 0, title: 0, updated: 0 }, 'updated')
+  }
+}
+
 const IN_SCOPE: Record<ArtifactScope, (item: HostedArtifact) => boolean> = {
   all: () => true,
   mine: item => item.relation === 'owner',
   shared: item => item.relation === 'reader'
 }
 
-function browseArtifacts(items: readonly HostedArtifact[], { access, scope, sort }: ArtifactBrowse): HostedArtifact[] {
+/** What whose, how widely shared and the order leave of `items`: the tab's cards, and its count. */
+export function browseArtifacts(items: readonly HostedArtifact[], { access, scope, sort }: ArtifactBrowse): HostedArtifact[] {
   const shown = items.filter(item => IN_SCOPE[scope](item) && (!access || item.audience === access))
 
   if (sort === 'title') {
@@ -332,10 +345,9 @@ interface ArtifactsTabProps extends ArtifactCardsProps {
 }
 
 /** The Artifacts tab: whose, how widely shared and in what order, then every card. `items` already
- *  holds only what the page's search matches. */
-export function ArtifactsTab({ browse, items, onBrowse, ...cards }: ArtifactsTabProps) {
+ *  holds only what the page's search and these choices leave (`browseArtifacts`). */
+export function ArtifactsTab({ browse, items: shown, onBrowse, ...cards }: ArtifactsTabProps) {
   const copy = useLibraryArtifactsCopy()
-  const shown = useMemo(() => browseArtifacts(items, browse), [browse, items])
   const access = new Map<string, string>([['', copy.anyAccess], ...Object.entries(copy.access)])
 
   return (

@@ -1599,9 +1599,6 @@ export const ruOverrides = {
       quickstartDetailReadyOn: (model, machine) =>
         `Один щелчок сделает ${model} моделью по умолчанию для новых чатов. Всё работает на ${machine}.`
     },
-    customEndpoints: {
-      emptyDescription: 'У каждого агента свои эндпоинты. Добавьте ниже эндпоинт, совместимый с OpenAI.'
-    },
     profileScope: {
       appliesTo: 'Применяется к',
       editsProfile: profile => `Изменения на этой странице применяются к профилю «${profile}».`
@@ -4506,12 +4503,6 @@ export const ruOverrides = {
       sendFailed: 'Не удалось отправить ответ на настройку MCP',
       reloadFailed: 'Сервер сохранён, но перезагрузка MCP-инструментов не удалась — они загрузятся в следующем сеансе',
       gatewayDisconnected: 'Шлюз Hermes не подключён'
-    },
-    reactions: {
-      loading: 'Загрузка эмодзи…',
-      empty: 'Эмодзи не найдены.',
-      more: 'Ещё эмодзи',
-      reactedByHermes: 'Реакция от Hermes'
     },
     reactions: {
       loading: 'Загрузка эмодзи…',

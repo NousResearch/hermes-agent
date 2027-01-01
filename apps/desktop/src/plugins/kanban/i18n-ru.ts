@@ -128,7 +128,7 @@ export const ru: KanbanMessages = {
   evtCreated: (where, assignee) =>
     `создана${where ? ` в колонке «${where}»` : ''}${assignee ? ` · исполнитель: ${assignee}` : ''}`,
   evtMovedTo: col => `перемещена в колонку «${col}»`,
-  evtParentReopened: card => `карточка «${card}» снова открыта`,
+  evtCardReopened: card => `карточка «${card}» снова открыта`,
   evtAssignedTo: assignee => `назначен исполнитель ${assignee}`,
   evtUnassigned: 'исполнитель снят',
   evtCommentBy: author => `комментарий от ${author}`,

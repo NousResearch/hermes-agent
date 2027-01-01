@@ -15,6 +15,7 @@ import { getUiState } from './uiStore.js'
 import {
   describeSlashExecError,
   isUnsupportedCommand,
+  refusesAttachments,
   RPC_UNKNOWN_METHOD,
   shouldFallbackToDispatch
 } from './userMessages.js'
@@ -231,10 +232,35 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     }
 
     countTyped()
-    gw.request<SlashExecResponse>('slash.exec', { command: cmd.slice(1), session_id: sid })
+    // /loop keeps its files for every run, so they go with the command: no `send` follows to carry them.
+    const loopFiles = gw?.isCanonical && parsed.name === 'loop' ? (submission?.attachments ?? []) : []
+    // Without the image labels: `stop [[ Image 1 ]]` must still read as `stop`.
+    const command = loopFiles.length ? `loop ${submission!.expand(parsed.arg)}`.trim() : cmd.slice(1)
+
+    const exec = (attachments: typeof loopFiles) =>
+      gw.request<SlashExecResponse>('slash.exec', {
+        command,
+        session_id: sid,
+        ...(attachments.length ? { attachments } : {})
+      })
+
+    exec(loopFiles)
+      // A gateway from before loops kept files: the loop starts without them.
+      .catch((err: unknown) => {
+        if (loopFiles.length && refusesAttachments(err)) {
+          return exec([])
+        }
+
+        throw err
+      })
       .then(r => {
         if (stale()) {
           return
+        }
+
+        if (loopFiles.length && !r?.attachments_used) {
+          submission?.restoreImages?.()
+          sys('/loop did not use the attached files; they are back in the composer')
         }
 
         if (parseCommandDispatch(r)) {
@@ -248,6 +274,10 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       .catch((execErr: unknown) => {
         if (stale()) {
           return
+        }
+
+        if (loopFiles.length) {
+          submission?.restoreImages?.()
         }
 
         // Only "slash.exec does not own this command" refusals (4011/4018) may

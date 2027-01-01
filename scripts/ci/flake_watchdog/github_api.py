@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -40,6 +41,7 @@ _MAX_ARTIFACT_BYTES = 25 * 1024 * 1024
 _GH_TIMEOUT_S = 120
 _MAX_RUN_PAGES = 20
 _MAX_ARTIFACT_PAGES = 20
+_JOBS_PER_PAGE = 50  # GitHub answers 502 to 100 jobs of a release run, however often it is asked.
 _MAX_ISSUE_PAGES = 50
 
 
@@ -65,7 +67,7 @@ def _urlopen_bytes(req: urllib.request.Request, *, timeout: float = 30.0) -> byt
             if exc.code not in _RETRY_STATUSES or attempt == _MAX_ATTEMPTS:
                 break
             time.sleep(_retry_wait_s(exc.headers, attempt))
-        except urllib.error.URLError as exc:
+        except (OSError, http.client.HTTPException) as exc:  # also a body that stalls or is cut off
             last_err = exc
             if attempt == _MAX_ATTEMPTS:
                 break
@@ -87,7 +89,10 @@ def _api_get_json(path: str, token: str, params: dict[str, Any] | None = None) -
         },
     )
     raw = _urlopen_bytes(req)
-    parsed = json.loads(raw.decode("utf-8-sig"))
+    try:
+        parsed = json.loads(raw.decode("utf-8-sig"))
+    except ValueError as exc:
+        raise RuntimeError(f"GitHub API answered {url} with something other than JSON: {exc}") from exc
     return parsed if isinstance(parsed, dict) else {}
 
 
@@ -253,12 +258,18 @@ def collect_github_observations(
             timestamp = str(run.get("created_at") or "")
             head_sha = str(run.get("head_sha") or "")
 
-            artifacts, truncated = _list_run_items(
-                "artifacts", repo=repo, run_id=run_id, token=token, per_page=per_page, api_get=api_get
-            )
-            jobs, jobs_truncated = _list_run_items(
-                "jobs", repo=repo, run_id=run_id, token=token, per_page=per_page, api_get=api_get
-            )
+            try:
+                artifacts, truncated = _list_run_items(
+                    "artifacts", repo=repo, run_id=run_id, token=token, per_page=per_page, api_get=api_get
+                )
+                jobs, jobs_truncated = _list_run_items(
+                    "jobs", repo=repo, run_id=run_id, token=token, per_page=min(per_page, _JOBS_PER_PAGE),
+                    api_get=api_get,
+                )
+            except RuntimeError as exc:
+                failures += 1
+                print(f"::warning::skipping run {run_id}: {exc}", file=sys.stderr)
+                continue
             if truncated or jobs_truncated:
                 # Reports past the bound are unseen, so this run cannot prove anything recovered.
                 failures += 1

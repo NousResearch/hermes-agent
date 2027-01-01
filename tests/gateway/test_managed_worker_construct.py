@@ -236,3 +236,21 @@ def test_construct_inputs_follow_the_session_mode(tmp_path, monkeypatch):
                 {**empty, 'prefill_messages': ['x']}, []):
         with pytest.raises(ValueError):
             construct_kwargs({'policy': {'request_json': json.dumps({'construct_v1': bad})}})
+
+
+@pytest.mark.parametrize('raw, cause', [('{bad', json.JSONDecodeError), ('[]', None), ('123', None), ('null', None),
+                                        (123, TypeError), ([], TypeError)])
+def test_construct_kwargs_rejects_a_corrupt_request_object(raw, cause):
+    """A corrupt owner ``request_json`` is the same controlled bootstrap failure as a wrong shape."""
+    from gateway.session_worker_construct import construct_kwargs
+    with pytest.raises(ValueError, match='^invalid_managed_worker_bootstrap$') as raised:
+        construct_kwargs({'policy': {'request_json': raw}})
+    assert (raised.value.__cause__ is not None) is (cause is not None)
+    if cause is not None:
+        assert isinstance(raised.value.__cause__, cause)
+
+
+def test_construct_kwargs_accepts_a_frame_without_the_object():
+    from gateway.session_worker_construct import construct_kwargs
+    for request_json in ('{}', json.dumps({'construct_v1': None}), None):
+        assert construct_kwargs({'policy': {'request_json': request_json}}) == {}

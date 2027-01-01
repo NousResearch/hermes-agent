@@ -29,7 +29,7 @@ from hermes_cli.profiles_export_scrub import (
     copy_unless_vanished, scrub_export_secrets as _scrub_export_secrets)
 from hermes_cli.profiles_run_elsewhere import own_profile_dir_when_unlistable, without_profiles_run_elsewhere
 from hermes_constants import (
-    LOCAL_RUNTIME_ROOT_DIRS, PROFILE_ID_RE, clear_named_profile_deleted, mark_named_profile_deleted,
+    LOCAL_RUNTIME_ROOT_DIRS, PROFILE_ID_RE, SHARED_PLUGIN_DATA_DIR, clear_named_profile_deleted, mark_named_profile_deleted,
     named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted, named_profile_is_live, profile_layout_root,
 )
 from hermes_cli.config_backend import (
@@ -86,7 +86,7 @@ _CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
     # (install/profile bucket split; see test_install_bucket_separation).
     ".hermes-runtime",
     "node",
-}) | LOCAL_RUNTIME_ROOT_DIRS | HOST_MANAGED_ROOT_DIRS
+}) | LOCAL_RUNTIME_ROOT_DIRS | HOST_MANAGED_ROOT_DIRS | {SHARED_PLUGIN_DATA_DIR}  # shared: every profile reads the root copy
 
 # Per-profile history excluded from --clone-all for ANY source: SQLite session store
 # (+wal/shm, can reach many GB), session dirs, `hermes backup` archives, quick-backup
@@ -1422,11 +1422,11 @@ def _purge_identity(canon: str) -> bool:
 
 
 def _live_default_multiplexer() -> bool:
-    """True when a live default gateway has recorded a served-profile set: every dir under
-    profiles/ is then served by it, so a profile-identity change must be unrouted first."""
+    """True when a default gateway is live: it may serve every dir under profiles/, so a profile-identity change must
+    be unrouted first. Its pid, not its served set: a starting gateway owns the homes before it publishes that."""
     try:
-        from hermes_cli.gateway_multiplex_served import recorded_served_profiles
-        return recorded_served_profiles() is not None
+        from hermes_cli.gateway_multiplex_served import live_default_gateway_pid
+        return live_default_gateway_pid() is not None
     except Exception:
         return False
 
@@ -2115,8 +2115,8 @@ def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, 
         return Path(make_targz(base, tmpdir, canon, link_source=profile_dir))  # import refuses absolute links
 
 
-def import_profile(archive_path: str, name: Optional[str] = None, *, sign_ins: bool = True) -> Path:
-    """Import a profile from a tar.gz archive. *sign_ins* False leaves out the OAuth grants an older archive holds."""
+def import_profile(archive_path: str, name: Optional[str] = None, *, sign_ins: bool = True, left_out: Optional[list[str]] = None) -> Path:
+    """Import a profile from a tar.gz archive. *sign_ins* False leaves out the OAuth grants an older archive holds; *left_out* collects the settings it did not keep."""
     archive = Path(archive_path)
     if not archive.exists():
         raise FileNotFoundError(f"Archive not found: {archive}")
@@ -2157,7 +2157,7 @@ def import_profile(archive_path: str, name: Optional[str] = None, *, sign_ins: b
             raise ValueError(f"Profile archive root is missing or invalid: {archive_root}")
         if not sign_ins:
             drop_archived_sign_ins(extracted)
-        prepare_imported_tree(extracted)
+        (left_out if left_out is not None else []).extend(prepare_imported_tree(extracted))
         publish_staging(extracted, profile_dir, lambda: _profile_exists_error(canon, profile_dir))
     clear_named_profile_deleted(profile_dir)
     _notify_multiplexer(canon)  # as a create does: Desktop opens the imported agent at once

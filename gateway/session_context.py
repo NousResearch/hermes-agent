@@ -161,6 +161,17 @@ def scoped_turn_actor(event: Any, turn: Any) -> Iterator[None]:
 
 
 @contextmanager
+def scoped_session_platform(platform: str) -> Iterator[None]:
+    """Bind only the platform a post-turn voice reply goes to; the finished turn's sender, session key and
+    delivery capability stay cleared."""
+    token = _SESSION_PLATFORM.set(platform)
+    try:
+        yield
+    finally:
+        _SESSION_PLATFORM.reset(token)
+
+
+@contextmanager
 def scoped_session_key(session_key: str) -> Iterator[None]:
     """Bind only the route key of the session a call works for (a hook fired for it outside its
     turn) and restore the prior value on exit; never touches ``os.environ``."""
@@ -294,6 +305,14 @@ def bound_webhook_delivery_platforms() -> tuple[str, ...] | None:
     event = _SESSION_TURN_EVENT.get()
     reader = getattr(event, "webhook_delivery_platforms", None)
     return reader() if callable(reader) else None
+
+
+def turn_replies_on_github(event: Any = None) -> bool:
+    """True when the turn this context runs (or *event*, once its context is cleared) posts its reply as
+    a PR/issue comment (``deliver: github_comment``): a public page, so only the model's answer may
+    reach it."""
+    targets = event.webhook_delivery_platforms() if event is not None else bound_webhook_delivery_platforms()
+    return "github_comment" in (targets or ())
 
 
 def bound_session_env(name: str) -> str:

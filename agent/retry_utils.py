@@ -95,13 +95,16 @@ _RESETS_IN_RE = re.compile(
     rf"(?:(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds){_UNIT_END})?"
     rf"(?:(\d+(?:\.\d+)?)\s*(?:ms|msec|milliseconds){_UNIT_END})?", re.IGNORECASE,
 )
-# "resets at 3:00 PM", "try again at 15:00 UTC", "resets at 2026-12-04T03:00:00Z": a stated instant.
+# "resets at 3:00 PM", "try again at 15:00 UTC", "rests until 2026-12-04T03:00:00Z": a stated instant.
 _RESETS_AT_RE = re.compile(
-    r"(?:resets?|try\s+again|retry|available(?:\s+again)?)\s+(?:at|on)\s+"
+    r"(?:resets?|rests?|try\s+again|retry|available(?:\s+again)?)\s+(?:at|on|until)\s+"
     r"(?:(\d{4}-\d{2}-\d{2}[t ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{2}:?\d{2})?)"
     r"|(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?(?:\s*\(?(utc|gmt|z)\)?)?)(?![\d:])",
     re.IGNORECASE,
 )
+# Z.AI's plan limits state their reset in China time without saying so: "Usage limit reached for 5 hour. Your
+# limit will reset at 2026-09-04 19:01:25" (codes 1308/1310, docs.z.ai/api-reference/api-code, #103038).
+_ZAI_PLAN_LIMIT_RE = re.compile(r"limit (?:reached for [^.]{1,40}|exhausted)\.\s*your limit will $", re.IGNORECASE)
 _RETRY_AFTER_SECONDS_RE = re.compile(r"retry\s+(?:after\s+)?(\d+(?:\.\d+)?)\s*(?:sec|secs|seconds|s\b)", re.IGNORECASE)
 # The plan usage-limit body field as it appears once stringified: ``'resets_in_seconds': 30995``.
 # Match a whole field, never the magnitude of a negative or the prefix of a malformed value.
@@ -123,6 +126,11 @@ def _resets_in_seconds(m: re.Match[str]) -> Optional[float]:
     return days * 86400 + hours * 3600 + minutes * 60 + seconds + millis / 1000.0
 
 
+def _unstated_zone(m: re.Match[str]) -> Optional[timezone]:
+    """China time for a zoneless reset in Z.AI's own sentence, None for anyone else's."""
+    return timezone(timedelta(hours=8)) if _ZAI_PLAN_LIMIT_RE.search(m.string[:m.start()]) else None
+
+
 def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
     """Seconds until the instant a "resets at ..." names. A bare clock time is its next occurrence
     (UTC when the text says so, else this host's local time); one with no am/pm or minutes is a bare
@@ -134,7 +142,9 @@ def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
             when = datetime.fromisoformat(iso.upper().replace(" ", "T"))
         except ValueError:
             return None
-        when = when if when.tzinfo else when.astimezone()
+        if when.tzinfo is None:
+            zone = _unstated_zone(m)
+            when = when.replace(tzinfo=zone) if zone else when.astimezone()
         return max(0.0, (when - now).total_seconds())
     if minute is None and meridiem is None:
         return None
@@ -311,7 +321,7 @@ def _absolute_reset_instant(match: "re.Match[str]", now: float) -> Optional[floa
             tzinfo = (UTC if designator.upper() == "Z"
                       else datetime.strptime(designator.replace(":", ""), "%z").tzinfo)
         else:
-            tzinfo = _resolve_message_zone(match.group("zone"))
+            tzinfo = (None if match.group("zone") else _unstated_zone(match)) or _resolve_message_zone(match.group("zone"))
         if tzinfo is None:
             return None
         epoch = instant.replace(tzinfo=tzinfo).timestamp()

@@ -26,7 +26,8 @@ from typing import Any, NamedTuple, Optional
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
-from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, _live_result_entry
+from hermes_cli.catalog_reach import catalog_request
+from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, _live_result_entry, discovery_route
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
@@ -71,7 +72,7 @@ logger = logging.getLogger(__name__)
 
 def _urlopen_model_catalog_request(req: urllib.request.Request, *, timeout: float, ssl_context=None):
     """Open catalog requests without forwarding headers across origins."""
-    return open_credentialed_url(req, timeout=timeout, ssl_context=ssl_context)
+    return catalog_request()(open_credentialed_url)(req, timeout=timeout, ssl_context=ssl_context)
 
 
 def _get_json(
@@ -85,7 +86,6 @@ def _get_json(
         if req.get_header("Accept-encoding") == "gzip" and resp.headers.get("Content-Encoding", "").lower() == "gzip":
             body = gzip.decompress(body)
         return json.loads(body.decode())
-
 
 
 def _read_json_cache(path: Path, *, errors=Exception) -> Optional[dict]:
@@ -617,7 +617,7 @@ _nous_caps_warm_started = False
 _nous_caps_vision_refreshed = False
 
 
-from agent.reasoning_effort import CODEX_ASTRA_EFFORTS, GPT63_ASTRA_MODEL_IDS, clamp_effort as _clamp_effort, is_astra_model
+from agent.reasoning_effort import CODEX_ASTRA_EFFORTS, GPT63_ASTRA_MODEL_IDS, clamp_effort as _clamp_effort, is_astra_model, is_gpt6_family
 
 
 def clamp_reasoning_effort_to_supported(
@@ -1444,7 +1444,7 @@ def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]
     # Astra is intentionally absent from offline/static catalogs: the official API's
     # account-scoped /models response is the only source that may advertise it.
     discovered.extend(m for m in live if is_astra_model(m) or _is_openai_astra63_model(m))
-    return discovered or curated or live
+    return discovered or CuratedFallbackModels(curated) or live
 
 
 def _custom_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
@@ -1777,9 +1777,8 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
     Failures are swallowed — the stale entry stays served until a later refresh succeeds.
     ``refresh_fn`` (no-args → fresh entry dict or None) lets ``custom:<base_url>`` keys from
     :func:`cached_fetch_api_models` reuse the same inflight-dedupe scaffolding."""
-    # Under a routed profile the inflight key includes the home: the same provider slug names a
-    # different disk cache and credential set per profile, so one profile's refresh must not
-    # suppress another's. Unscoped keeps the bare key (tests inspect the set by slug).
+    # Under a routed profile the inflight key includes the home (its own disk cache and credentials), so
+    # one profile's refresh never suppresses another's. Unscoped keeps the bare key (tests inspect it).
     from hermes_constants import get_hermes_home_override, hermes_home_key
     inflight_key = cache_key if get_hermes_home_override() is None else (hermes_home_key(), cache_key)
     with _swr_refresh_lock:
@@ -1788,19 +1787,20 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
         _swr_refresh_inflight.add(inflight_key)
 
     def _default_refresh():
-        fp = _credential_fingerprint(cache_key)  # before the fetch: a change during it must refetch
+        fp, route = _credential_fingerprint(cache_key), discovery_route(cache_key)  # before the fetch: a change must refetch
         drop_outdated_catalog_memo(cache_key, _load_provider_models_cache().get(cache_key), fp)
         live = provider_model_ids(cache_key, force_refresh=True)
         if live or (cache_key == "ollama" and _ollama_native_probe_reachable()):
-            return _live_result_entry(fp, live or [], _load_provider_models_cache().get(cache_key))
+            return _live_result_entry(fp, live or [], _load_provider_models_cache().get(cache_key), route=route)
         return None
 
     def _refresh() -> None:
         try:
+            from hermes_cli.codex_models import CATALOG_BACKGROUND_TIMEOUT, CATALOG_TIMEOUT
+            CATALOG_TIMEOUT.set(CATALOG_BACKGROUND_TIMEOUT)  # nobody waits here; this copied context ends with the thread
             entry = (refresh_fn or _default_refresh)()
             if entry:
-                # _store_cache_entry re-reads under the write lock: the GUI read path spawns one of these
-                # per stale provider, so a plain load-modify-save would let concurrent warms drop rows.
+                # Re-reads under the write lock: a plain load-modify-save would let concurrent warms drop rows.
                 _store_cache_entry(cache_key, entry)
         except Exception:
             logger.debug("SWR refresh failed for %s", cache_key, exc_info=True)
@@ -2008,9 +2008,9 @@ def cached_provider_model_ids(
         return []
 
     drop_outdated_catalog_memo(normalized, entry, fp)
-    live = provider_model_ids(normalized, force_refresh=force_refresh)
+    route, live = discovery_route(normalized), provider_model_ids(normalized, force_refresh=force_refresh)
     if live:
-        fresh = _live_result_entry(fp, live, entry, now)
+        fresh = _live_result_entry(fp, live, entry, now, route=route)
         if fresh is None:
             # The live fetch degraded to the curated list; the account's real catalog is on disk.
             return _chat_catalog_rows([model for model in (entry["models"] if entry is not None else []) if not _model_requires_account_discovery(normalized, model)])
@@ -2156,9 +2156,9 @@ def _fetch_anthropic_models(
 
 def azure_foundry_model_api_mode(model_name: Optional[str]) -> Optional[str]:
     """``"codex_responses"`` for families that only accept the Responses API on Azure Foundry (GPT-5.x
-    incl. gpt-5-mini, codex, o1/o3/o4), else None. Any ``vendor/`` prefix is stripped first."""
+    incl. gpt-5-mini, GPT-6.x, codex, o1/o3/o4), else None. Any ``vendor/`` prefix is stripped first."""
     raw = str(model_name or "").strip().lower().rsplit("/", 1)[-1]
-    return "codex_responses" if raw and raw.startswith(tuple(_AZURE_FOUNDRY_RESPONSES_PREFIXES)) else None
+    return "codex_responses" if raw.startswith(_AZURE_FOUNDRY_RESPONSES_PREFIXES) or is_gpt6_family(raw) else None
 
 
 _OPENCODE_FAMILIES = ("opencode-go", "opencode-zen")

@@ -10,8 +10,10 @@ import type { ReadableAtom } from 'nanostores'
 import type { ReactElement, ReactNode, PointerEvent as ReactPointerEvent } from 'react'
 
 import { setTreePaneParked, startTreePaneBody, startTreePaneOffscreen } from '@/components/pane-shell/tree/parked-panes'
+import { rememberPlace } from '@/components/pane-shell/tree/parked-places'
 import type { TabActionsMenu } from '@/components/pane-shell/tree/renderer/track-model'
 import {
+  $layoutTree,
   adoptContributedPanes,
   registerPaneCloser,
   removeTreePane,
@@ -90,6 +92,9 @@ export interface PaneMirror<T> {
    *  parked-panes.ts), and it re-docks with the same body when it returns.
    *  Asked again on every sync, so a tile that stops qualifying is disposed. */
   retain?: (key: string) => boolean
+  /** Asked as a tile leaves the source: true when it is only out of view (not closed) and its pane should
+   *  come back to where the user put it. */
+  keepsPlace?: (key: string) => boolean
   /** The latest tile opened while its owner is off screen: its body starts at
    *  once, retained like one that left the screen, instead of waiting for the
    *  tile to be shown. Only tiles `retain` accepts. */
@@ -298,6 +303,16 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     const wanted = new Set(tiles.map(cfg.key))
     let unparked = false
 
+    // A tile whose pane already left the tree (its id changed there first) goes before its
+    // replacement registers, or adoption docks the old pane once more and the splits change size.
+    const inTree = new Set(treePanesWithPrefix(`${cfg.prefix}:`))
+
+    for (const key of [...registered.keys()]) {
+      if (!wanted.has(key) && !inTree.has(paneId(key)) && !cfg.retain?.(key)) {
+        dispose(key)
+      }
+    }
+
     for (const tile of tiles) {
       const key = cfg.key(tile)
       const current = registered.get(key)
@@ -315,6 +330,15 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
 
     if (unparked) {
       adoptContributedPanes()
+    }
+
+    // Read together, before the first one goes: tabs of one zone are each other's place.
+    const tree = $layoutTree.get()
+
+    for (const key of registered.keys()) {
+      if (tree && !wanted.has(key) && inTree.has(paneId(key)) && cfg.keepsPlace?.(key)) {
+        rememberPlace(tree, paneId(key))
+      }
     }
 
     for (const key of [...registered.keys()]) {

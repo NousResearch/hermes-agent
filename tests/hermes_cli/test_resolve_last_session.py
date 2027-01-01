@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from hermes_cli.main import _resolve_last_session
+import os
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from hermes_cli.main import _resolve_last_session, _resolve_workspace_key
 
 
 def test_search_sessions_exposes_last_active_column(tmp_path, monkeypatch):
@@ -103,3 +109,61 @@ def test_resolve_last_session_cli_continues_a_oneshot(monkeypatch, tmp_path):
     monkeypatch.setattr("hermes_cli.main.get_hermes_home", lambda: tmp_path)
     assert _resolve_last_session("cli") == "oneshot_run"
     assert _resolve_last_session("tui") == "tui_chat"
+
+
+@pytest.mark.platforms("linux")
+def test_continue_from_a_subfolder_that_is_not_utf8_keeps_its_repo(tmp_path, monkeypatch):
+    legacy = os.fsdecode('заказ'.encode('cp1251'))
+    for repo, key in ((tmp_path / 'repo', 'root'), (tmp_path / legacy, 'folder')):
+        sub = repo / legacy
+        os.makedirs(sub)
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, stdin=subprocess.DEVNULL)
+        monkeypatch.chdir(sub)
+        # The root's own name decodes: it is the key. Lossily decoded, it would also name another repo.
+        assert _resolve_workspace_key() == str(repo if key == 'root' else sub)
+
+
+@pytest.mark.parametrize("terminal, reply, resumed", [
+    (True, "1", "latest"), (True, "2", "older"), (True, "", None), (False, None, "latest")])
+def test_bare_continue_names_a_chat_open_elsewhere_and_asks(monkeypatch, tmp_path, capsys, terminal, reply, resumed):
+    """`hermes -c` never opens another chat unasked: the open one is named, 1 opens it here too, 2 the one
+    before it, Enter neither. Without a terminal the refusal stays and the next chat's command is shown."""
+    import sys
+
+    from cli import HermesCLI
+    from hermes_cli import active_sessions, main
+    from hermes_cli.active_sessions import try_acquire_active_session
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_holder import raw_holder
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        for at, (sid, text) in enumerate((("older", "Plan the garden"), ("open_too", "Water it"), ("latest", "Fix the login page"))):
+            seed_session(store, sid, "cli")
+            seed_messages(store, sid, {"role": "user", "content": text})
+            raw_holder(store)._execute_write(
+                lambda conn, at=at, sid=sid: conn.execute("UPDATE messages SET timestamp=? WHERE session_id=?", (100.0 + at, sid)))
+    monkeypatch.setattr(main, "_resolve_workspace_key", lambda: None)
+    monkeypatch.setattr(main, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_cli.terminal_breadcrumbs.resolve_breadcrumb_session", lambda: None)
+    monkeypatch.setattr(active_sessions, "shared_session_ids", set())
+    monkeypatch.setattr("hermes_cli.curses_ui.flush_stdin", lambda: None)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: terminal, raising=False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal, raising=False)
+    monkeypatch.setattr("builtins.input", lambda *_: reply)
+    for sid in ("latest", "open_too"):
+        assert try_acquire_active_session(session_id=sid, surface="cli", config={}, metadata={"live_session_id": "other"})[0]
+
+    args = SimpleNamespace(resume=None, continue_last=True, no_restore_cwd=True)
+    if resumed is None:
+        with pytest.raises(SystemExit):
+            main._resolve_chat_session_args(args, use_tui=False)
+    else:
+        main._resolve_chat_session_args(args, use_tui=False)
+        assert args.resume == resumed
+        cli = SimpleNamespace(session_id=args.resume, config={}, _active_session_lease=None, _console_print=print,
+                              _release_active_session=lambda: None)
+        assert HermesCLI._claim_active_session(cli) is terminal
+    said = "".join(capsys.readouterr())
+    assert "Fix the login page" in said and "Plan the garden" in said

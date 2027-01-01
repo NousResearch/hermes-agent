@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -792,3 +792,51 @@ def test_configured_client_record_keeps_its_mark_through_the_auth_method_rewrite
     srv.connect(held)  # its first read is the rewritten record; it signs in again
     assert srv.token_posts == [("https://as1.example.com", "configured", True)] * 2
     assert HermesTokenStorage("coerced").configured_client_issuer("configured") == "https://as1.example.com"
+
+
+def test_a_new_client_secret_keeps_the_sign_in_and_a_new_client_id_drops_it(hermes_home, monkeypatch) -> None:
+    """The provider rotates the secret of the configured client. A refresh token belongs to the client it was
+    issued to, not to the secret, so the stored one renews with the new secret and no browser opens."""
+    srv = _MovingAuthServer(hermes_home, monkeypatch)
+    srv.refresh_tokens = True
+    srv.connect()
+    srv.expire_tokens()
+    srv.configured_secret = srv.SECRET = "rotated"
+    srv.connect()
+    assert srv.grants == ["authorization_code", "refresh_token"]
+    assert srv.token_posts[-1] == ("https://as1.example.com", "configured", True)  # with the new secret
+    srv.provider(client_id="another-client")
+    assert not HermesTokenStorage(srv.name)._tokens_path().exists()
+
+
+@pytest.mark.parametrize(("server", "stored_scope", "refreshes"), [
+    ("https://login.microsoftonline.com/tenant", "api://app-1/access", [None, "api://app-1/access"]),
+    ("https://login.microsoftonline.com/tenant", None, [None]),  # an old sign-in with no recorded scope: as before
+    ("https://as1.example.com", "api://app-1/access", [None]),
+])
+def test_only_entra_gets_the_refresh_again_with_the_granted_scope(
+        hermes_home, monkeypatch, server, stored_scope, refreshes) -> None:
+    """Entra refuses a refresh that names no scope when the client is also the resource (AADSTS90009). It is
+    sent once more with the scope the sign-in was granted, not the one config asks for now."""
+    sent: list[str | None] = []
+
+    class _RefusesUnscopedRefresh(_MovingAuthServer):
+        def _handle(self, request):
+            form = parse_qs(request.content.decode()) if request.url.path.endswith("/token") else {}
+            if form.get("grant_type") == ["refresh_token"]:
+                sent.append(form.get("scope", [None])[0])
+                if sent[-1] is None:
+                    return self.httpx2.Response(400, request=request, json={
+                        "error": "invalid_request", "error_description": "AADSTS90009: requesting a token for itself"})
+            return super()._handle(request)
+
+    srv = _RefusesUnscopedRefresh(hermes_home, monkeypatch)
+    srv.current, srv.refresh_tokens, srv.issued_by_origin = server, True, True
+    srv.connect()
+    srv.expire_tokens()
+    tokens = HermesTokenStorage(srv.name)._tokens_path()
+    stored = {**json.loads(tokens.read_text()), "scope": stored_scope}
+    tokens.write_text(json.dumps({key: value for key, value in stored.items() if value is not None}))
+    srv.connect(srv.provider(scope="api://app-1/access api://app-1/admin"))
+    assert sent == refreshes
+    assert srv.grants.count("authorization_code") == (1 if refreshes[-1] else 2)  # else it signs in again

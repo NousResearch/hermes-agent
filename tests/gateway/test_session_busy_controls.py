@@ -223,3 +223,25 @@ def test_session_yolo_toggle_is_session_scoped_and_revokes_launch_yolo(tmp_path)
                 assert (home / 'config.yaml').read_bytes() == config_before
                 assert not admissions(home) and not peer.requests
         asyncio.run(probe())
+
+
+@pytest.mark.platforms("linux")
+def test_a_yolo_toggle_reaches_every_window_showing_that_chat(tmp_path):
+    """A second window kept showing the asking mode while the chat already ran without prompts."""
+    with owner(tmp_path) as (home, _peer, desc):
+        async def told(ws, sid):
+            async with asyncio.timeout(20):
+                while True:
+                    params = json.loads(await ws.recv()).get('params') or {}
+                    payload = params.get('payload') or {}
+                    if params.get('type') == 'session.info' and params.get('session_id') == sid and 'yolo' in payload:
+                        return payload['yolo']
+
+        async def probe():
+            async with websocket(home, desc) as ws, websocket(home, desc) as other:
+                sid = (await rpc(ws, 'session.create', request_id='two', source='gui', toolsets=[]))['result']['session_id']
+                assert (await rpc(other, 'session.resume', session_id=sid))['result']['info']['yolo'] is False
+                for value, shown in (('1', True), ('0', False)):
+                    assert (await rpc(ws, 'config.set', session_id=sid, key='yolo', value=value))['result']['value'] == value
+                    assert await told(other, sid) is shown
+        asyncio.run(probe())

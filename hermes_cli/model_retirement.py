@@ -86,18 +86,18 @@ def format_retirement_notice(issue: RetiredModelIssue) -> str:
 def warn_retired_models_at_startup(config: dict) -> None:
     """One-shot stderr notices for retired models in ``config``; never blocks startup."""
     from hermes_cli.xai_retirement import (
-        MIGRATION_GUIDE_URL,
-        RETIREMENT_DATE,
         find_retired_xai_refs,
         format_issue,
+        guide_urls,
     )
 
     retired_xai_refs = find_retired_xai_refs(config)
     if retired_xai_refs:
-        sys.stderr.write(f"\033[33m⚠ xAI retires {len(retired_xai_refs)} model(s) in your config on {RETIREMENT_DATE}:\033[0m\n")
+        sys.stderr.write(f"\033[33m⚠ xAI retires {len(retired_xai_refs)} model(s) in your config:\033[0m\n")
         for ref in retired_xai_refs:
             sys.stderr.write(f"  \033[33m⚠\033[0m {format_issue(ref)}\n")
-        sys.stderr.write(f"  \033[2mMigration guide: {MIGRATION_GUIDE_URL}\033[0m\n")
+        for guide in guide_urls(retired_xai_refs):
+            sys.stderr.write(f"  \033[2mMigration guide: {guide}\033[0m\n")
         sys.stderr.write("  \033[2mRun 'hermes doctor' for details.\033[0m\n\n")
     issue = find_retired_primary_model(config)
     if issue is not None:

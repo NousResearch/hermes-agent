@@ -2,7 +2,7 @@ import { atom } from 'nanostores'
 
 import { allPaneIds, findGroupOfPane, type LayoutNode } from '@/components/pane-shell/tree/model'
 import { $layoutTree, moveTreePane } from '@/components/pane-shell/tree/store'
-import { readJson, writeJson } from '@/lib/storage'
+import { readWindowJson, writeWindowJson } from '@/lib/window-storage'
 
 import type { SplitDir } from './session-states'
 
@@ -24,7 +24,7 @@ const TILES_KEY = 'hermes.desktop.routeTiles.v1'
 export const ROUTE_TILE_PREFIX = 'route-tile'
 
 function loadTiles(): RouteTile[] {
-  const parsed = readJson<unknown>(TILES_KEY)
+  const parsed = readWindowJson<unknown>(TILES_KEY)
 
   return Array.isArray(parsed)
     ? parsed
@@ -37,7 +37,7 @@ export const $routeTiles = atom<RouteTile[]>(loadTiles())
 
 function saveTiles(tiles: RouteTile[]) {
   $routeTiles.set(tiles)
-  writeJson(TILES_KEY, tiles.length === 0 ? null : tiles)
+  writeWindowJson(TILES_KEY, tiles.length === 0 ? null : tiles)
 }
 
 /** Which side of the chat `paneId` sits on in the live tree, read at the first split that

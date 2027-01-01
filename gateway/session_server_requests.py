@@ -39,8 +39,9 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("addressed", "answered_by", "declined", "error", "event", "events", "locked", "method", "outcome",
-                 "params", "qids", "recipients", "replay", "result", "session_id", "target", "value")
+    __slots__ = ("addressed", "answered_by", "declined", "error", "event", "events", "locked", "method", "not_shown",
+                 "outcome", "params", "qids", "recipients", "renewed", "replay", "result", "session_id", "target",
+                 "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
         self.event = threading.Event()
@@ -58,6 +59,7 @@ class _Pending:
         # A batch clarify: its question ids and the answers ``clarify.lock`` has locked so far.
         self.qids = tuple(qids) if qids else None
         self.locked = {}
+        self.renewed = False  # someone is answering: the wait starts its timeout again (:func:`renew`)
         # A request sent to ONE connection (the user's device: ``gateway/user_device_bridge.py``): only
         # that transport receives it and only that transport may settle it.
         self.target = target
@@ -71,6 +73,7 @@ class _Pending:
         self.addressed = False
         self.answered_by = None  # the connection whose answer (not its decline) settled it
         self.declined = set()
+        self.not_shown = False  # a window that could act said that it does not show this chat
         self.outcome = None  # set by whoever settles it before the wait ends: resolve, lock_answer, withdraw
 
 
@@ -149,6 +152,7 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
             if transport is None:
                 return True  # a decline no connection can be counted for: the wait goes on
             pending.declined.add(transport)
+            pending.not_shown |= frame["error"]["code"] == NOT_SHOWN_CODE
             if not _all_declined(pending):
                 return True
             pending.outcome = "undelivered"
@@ -180,9 +184,18 @@ def ask_viewer(events, session_id, method, params, *, cancelled=lambda: False, t
     """Send one one-string server→client request (``sudo``, ``secret``: ``ValueResult``) to the
     session's attached viewers and wait for its ``value``; "" on skip, interrupt, timeout or no viewer.
     ``replay=False``: a reconnecting viewer is not handed it again (``open_requests``)."""
-    pending, _outcome = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout,
-                             replay=replay)
-    return pending.value if pending is not None else ""
+    return ask_window(events, session_id, method, params, cancelled=cancelled, timeout=timeout, replay=replay)[0]
+
+
+def ask_window(events, session_id, method, params, *, cancelled=lambda: False, timeout=REQUEST_TIMEOUT_S,
+               replay=False) -> tuple[str, bool]:
+    """:func:`ask_viewer`, and whether it stayed unanswered because no window shows the chat. A client that
+    does not know the request, or never answers, says nothing about that."""
+    pending, outcome = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout,
+                            replay=replay)
+    if pending is None:
+        return "", False
+    return pending.value, outcome == "undelivered" and pending.not_shown
 
 
 def ask_connections(events, session_id, method, params, recipients, *, cancelled=lambda: False,
@@ -274,6 +287,17 @@ def lock_answer(request_id, question_id, answer, *, session_ok=lambda session_id
     return remaining
 
 
+def renew(request_id, events) -> bool:
+    """Someone is filling in the batch *request_id* asked on *events*: its wait gets its whole timeout
+    again from now. False when no such batch is open there."""
+    with _lock:
+        pending = _open.get(request_id)
+        if pending is None or pending.qids is None or pending.events is not events:
+            return False
+        pending.renewed = True
+        return True
+
+
 def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True, target=None,
          recipients=None) -> tuple[_Pending | None, RequestOutcome]:
     """Send the request and wait: ``(pending, outcome)``. *pending* is None when nothing settled it
@@ -308,6 +332,8 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
     reason, outcome = "timeout", "timed_out"
     while not pending.event.wait(_POLL_S):
         waited += _POLL_S
+        if pending.renewed:
+            pending.renewed, waited = False, 0.0
         if cancelled():
             reason, outcome = "interrupted", "cancelled"
             break

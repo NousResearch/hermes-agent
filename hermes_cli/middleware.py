@@ -192,6 +192,23 @@ def run_tool_execution_middleware(
         tool_name=tool_name, args=args, original_args=context.pop("original_args", args), **context)
 
 
+FAIL_CLOSED_ERROR_LIMIT = 200
+
+
+class MiddlewareError(Exception):
+    """Fail-closed execution middleware refused the tool or provider call.
+
+    ``str(self)`` is a bounded ``plugin: ExceptionType`` string so transcripts never copy
+    arbitrary exception text. The original exception stays on ``original`` and ``__cause__``.
+    """
+
+    def __init__(self, plugin: str, reason: str, original: BaseException | None = None) -> None:
+        self.plugin = plugin
+        self.reason = reason
+        self.original = original
+        super().__init__(_public_fail_closed_message(plugin, reason))
+
+
 def run_checked_tool_execution(
     tool_name: str, args: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any,
 ) -> Any:
@@ -219,6 +236,39 @@ class _DownstreamExecutionError(Exception):
     def __init__(self, original: BaseException) -> None:
         super().__init__(str(original))
         self.original = original
+
+
+def _public_fail_closed_message(plugin: str, reason: str) -> str:
+    plugin_text = " ".join(str(plugin or "plugin").split()) or "plugin"
+    reason_text = " ".join(str(reason or "Error").split()) or "Error"
+    text = f"{plugin_text}: {reason_text}"
+    if len(text) > FAIL_CLOSED_ERROR_LIMIT:
+        return text[: FAIL_CLOSED_ERROR_LIMIT - 1] + "…"
+    return text
+
+
+def _middleware_owner_name(manager: Any, kind: str, callback: Callable) -> str:
+    owners = getattr(manager, "_middleware_owners", None) or {}
+    name = owners.get((kind, id(callback)))
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return "plugin"
+
+
+def _callback_is_fail_closed(manager: Any, kind: str, callback: Callable) -> bool:
+    fail_closed = getattr(manager, "_middleware_fail_closed", {})
+    return any(cb is callback for cb in fail_closed.get(kind, ()))
+
+
+def _fail_closed_middleware_error(
+    manager: Any, kind: str, callback: Callable, exc: BaseException,
+) -> MiddlewareError:
+    plugin = _middleware_owner_name(manager, kind, callback)
+    logger.debug(
+        "fail-closed middleware %s for plugin %s raised %s",
+        kind, plugin, type(exc).__name__, exc_info=exc,
+    )
+    return MiddlewareError(plugin, type(exc).__name__, original=exc)
 
 
 def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
@@ -251,9 +301,10 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
         next_called = False
         next_succeeded = False
         next_result: Any = None
+        pending_fail_closed: MiddlewareError | None = None
 
         def next_call(next_payload: Any = None) -> Any:
-            nonlocal next_called, next_succeeded, next_result
+            nonlocal next_called, next_succeeded, next_result, pending_fail_closed
             # Single-use per frame: a second call would re-run the downstream provider/tool, so it
             # is a contract violation, not a retry.
             if next_called:
@@ -273,6 +324,10 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
                     next_result = call_at(index + 1, checked)
                 next_succeeded = True
                 return next_result
+            except MiddlewareError as exc:
+                # Keep fail-closed refusals visible to this frame even if the callback swallows them.
+                pending_fail_closed = exc
+                raise
             except Exception as exc:
                 raise _DownstreamExecutionError(exc) from exc
 
@@ -280,15 +335,25 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
         call_kwargs[payload_key] = payload
         call_kwargs["next_call"] = next_call
         try:
-            return callback(**PluginDispatchMixin._hook_callback_kwargs(callback, call_kwargs))  # narrow signatures, as hooks
+            result = callback(**PluginDispatchMixin._hook_callback_kwargs(callback, call_kwargs))  # narrow signatures, as hooks
+        except MiddlewareError:
+            raise
         except _DownstreamExecutionError as exc:
+            if pending_fail_closed is not None:
+                raise pending_fail_closed
             raise exc.original
         except Exception as exc:
+            if pending_fail_closed is not None:
+                raise pending_fail_closed
             # Runs once per tool/LLM call: a mis-declared callback fails identically every time,
             # so it goes through the manager's warn-once reporter (#111922).
             manager._report_hook_failure(kind, callback, call_kwargs, exc, surface="Middleware")
             if next_succeeded:
                 return next_result
+            if isinstance(exc, (RequestBlocked, SdkMiddlewareError)):
+                raise
+            if _callback_is_fail_closed(manager, kind, callback):
+                raise _fail_closed_middleware_error(manager, kind, callback, exc) from exc
             if next_called or isinstance(callback, SdkMiddleware):
                 if (
                     not next_called
@@ -303,6 +368,9 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
                     ) from exc
                 raise
             return call_at(index + 1, payload)
+        if pending_fail_closed is not None:
+            raise pending_fail_closed
+        return result
 
     return call_at(0, kwargs[payload_key])
 

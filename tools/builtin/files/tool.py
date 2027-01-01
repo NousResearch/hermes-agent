@@ -451,7 +451,7 @@ def clear_file_ops_cache(task_id: str | None = None, *, keep_write_baselines: bo
             _patch_failure_tracker.clear()
 
     if task_id:
-        file_state.get_registry().forget_task(task_id, keep_complete_views=keep_write_baselines)
+        file_state.get_registry().forget_task(task_id, next_turn_reuses_id=keep_write_baselines)
     else:
         file_state.get_registry().clear()
 
@@ -1063,7 +1063,7 @@ def _record_patch_ledger_writes(
             ledger.invalidate(task_id, resolved)
             continue
         if known[resolved] is not None:
-            ledger.wrote(task_id, resolved, after_ver)
+            ledger.wrote(task_id, resolved, after_ver, patched=True)
         else:
             ledger.note_blind_patch(task_id, resolved, after_ver)
     return handled

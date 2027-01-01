@@ -237,6 +237,24 @@ def _slow_link_timeout(env: Mapping[str, str]) -> int:
     return max(_SLOW_LINK_TIMEOUT_S, current * 4)
 
 
+# A cold source sync on Android/Termux compiles Rust extensions on the phone: a
+# 6-core Mi 8 was still building at 1833s when the default 1800s cap killed the
+# sync (#123860). Bionic hosts get a longer wall-clock budget for the same
+# operations; short probes (venv create, cache clean) keep theirs.
+_UV_OPERATION_TIMEOUT_S = 1800
+_BIONIC_UV_OPERATION_TIMEOUT_S = 7200
+
+
+def _operation_timeout(timeout: int) -> int:
+    if timeout < _UV_OPERATION_TIMEOUT_S:
+        return timeout
+    from pm.store import current_target
+
+    if not current_target().endswith("-bionic"):
+        return timeout
+    return max(timeout, _BIONIC_UV_OPERATION_TIMEOUT_S)
+
+
 def _project_name(source: Path) -> str:
     """``[project].name`` of *source*'s pyproject, on any Python that can run the bootstrap.
 
@@ -521,6 +539,7 @@ class PythonEnvironment:
         return venv_python(self.destination)
 
     def _run(self, args: list[str], *, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
+        timeout = _operation_timeout(timeout)
         # Explicit index credentials survive, but cannot redirect the project,
         # interpreter or cache selected by the operation.
         env = _base_environment(self.env)

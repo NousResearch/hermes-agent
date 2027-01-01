@@ -227,6 +227,36 @@ class TestUnifiedCronjobTool:
         assert listing["jobs"][0]["name"] == "Server Check"
         assert listing["jobs"][0]["state"] == "scheduled"
 
+    def test_get_returns_full_prompt_that_list_truncates(self):
+        long_prompt = " ".join(["Summarize overnight alerts."] * 20)  # well past the 100-char preview
+        created = json.loads(cronjob(action="create", prompt=long_prompt, schedule="every 1h", name="Alerts"))
+        listing = json.loads(cronjob(action="list"))
+        assert "prompt" not in listing["jobs"][0]
+        assert listing["jobs"][0]["prompt_preview"].endswith("...")
+
+        got = json.loads(cronjob(action="get", job_id=created["job_id"]))
+        assert got["success"] is True
+        assert got["job"]["prompt"] == long_prompt
+        assert got["job"]["job_id"] == created["job_id"]
+        assert got["job"]["created_at"]
+
+    def test_get_by_name_and_show_alias(self):
+        created = json.loads(cronjob(action="create", prompt="Ping the NAS", schedule="every 1h", name="NAS ping"))
+        by_name = json.loads(cronjob(action="show", job_id="NAS ping"))
+        assert by_name["success"] is True
+        assert by_name["job"]["job_id"] == created["job_id"]
+        assert by_name["job"]["prompt"] == "Ping the NAS"
+
+    def test_get_missing_job_reports_not_found(self):
+        missing = json.loads(cronjob(action="get", job_id="nope"))
+        assert missing["success"] is False
+        assert "not found" in missing["error"]
+
+    def test_get_requires_job_id(self):
+        result = json.loads(cronjob(action="get"))
+        assert result["success"] is False
+        assert "job_id is required" in result["error"]
+
     def test_create_with_natural_weekday_schedule(self):
         # The documented "every monday 9am" form must create a real cron job
         # through the tool path, not error out (issue: parser rejected it).

@@ -853,9 +853,14 @@ def _column_preview(
         return False
     width = _results.get_max_line_length()
     ends = [_whole_mask_end(line, 0, width) if len(line) > width else len(line) for line in lines]
-    content = "\n".join(
-        f"{number}|{line[:end]}{CUT_LINE_MARK if end < len(line) else ''}"
-        for number, (line, end) in enumerate(zip(lines, ends), offset))
+    # Keep the backend's line endings on intact rows. A CR is not a column
+    # of the clipped line, and backends that normalize CRLF stay normalized.
+    original = (result.content or "").split("\n")
+    rows = []
+    for i, (line, end) in enumerate(zip(lines, ends)):
+        cr = "\r" if i < len(original) and original[i].endswith("\r") else ""
+        rows.append(f"{offset + i}|{line[:end]}{CUT_LINE_MARK if end < len(line) else cr}")
+    content = "\n".join(rows)
     if len(content) > max_chars and not is_programmatic_read():
         content = _apply_char_budget(fields, content, offset, result.total_lines, max_chars)
     result.content = fields["content"] = content
@@ -946,6 +951,10 @@ def _format_read_page(
         index = cursor["offset"] - offset
         rows[index] = rows[index][:cursor["column_offset"] - 1]
         result_dict["text"] = "\n".join(rows)
+        if index + 1 < len(rows):
+            result_dict["line_continuation"] += (
+                f" Append each fragment's text to row {index} (zero-based, split text on LF)."
+            )
     return redacted
 
 

@@ -185,7 +185,11 @@ def test_registry_resumes_first_clipped_line_without_skipping_a_character(tmp_pa
     page = dispatch({"path": str(path)})
     cursor = page["next_read"]
     assert cursor["offset"] == 2 and cursor["column_offset"] == 2001
-    assert page["content"] == f"1|head\n2|{line[:2000]}... [truncated]\n3|tail"
+    # The Windows native backend normalizes CRLF. A clipped read must use
+    # the same line endings as ordinary reads from that backend.
+    head = dispatch({"path": str(path), "limit": 1})["content"]
+    tail = dispatch({"path": str(path), "offset": 3})["content"]
+    assert page["content"] == f"{head}\n2|{line[:2000]}... [truncated]\n{tail}"
     end = dispatch(cursor)
     assert end["content"] == "2|" + line[2000:]
     assert "next_read" not in end
@@ -271,7 +275,8 @@ def test_cell_text_rebuilds_a_clipped_json_record_and_keeps_literal_markers(tmp_
             rebuilt += fragment["text"]
             cursor = fragment.get("next_read")
 
-    assert (first, after) == (literal, "tail")
+    marker = "" if os.name == "nt" else ending.removesuffix("\n")
+    assert (first, after) == (literal + marker, "tail" + marker)
     assert json.loads(rebuilt) == json.loads(record)
 
 
@@ -414,3 +419,25 @@ def test_text_placeholder_cursor_fields_match_ordinary_reads(tmp_path):
     # Explicit column 2 with placeholder file_version must still fail closed.
     bad = json.loads(tool.read_file_tool(str(path), offset=1, limit=1, column_offset=2, file_version="null", task_id="ph-bad"))
     assert "error" in bad
+
+
+def test_partial_row_preserves_other_rows_and_reports_the_cell_index(tmp_path):
+    path = tmp_path / "mixed.txt"
+    path.write_bytes(b"skip\nabc\r\nxyz\n" + b"q" * 2401 + b"\r\nefg\r\n")
+    with programmatic_file_read():
+        normal = read({"path": str(path), "offset": 2, "limit": 2})
+        page = read({"path": str(path), "offset": 2, "limit": 4})
+        cursor = page["next_read"]
+        continuation = read(cursor)
+
+    marker = "" if os.name == "nt" else "\r"
+    assert normal["text"] == f"abc{marker}\nxyz"
+    for key in ("text", "content"):
+        rows = page[key].split("\n")
+        assert rows[:2] == normal[key].split("\n")
+        assert rows[3].endswith("efg" + marker)
+    assert (cursor["offset"], cursor["column_offset"]) == (4, 2001)
+    assert "row 2" in page["line_continuation"]
+    rows = page["text"].split("\n")
+    rows[cursor["offset"] - 2] += continuation["text"]
+    assert rows == ["abc" + marker, "xyz", "q" * 2401, "efg" + marker]

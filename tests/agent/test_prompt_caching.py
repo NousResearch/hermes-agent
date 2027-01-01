@@ -10,6 +10,8 @@ from agent.prompt_caching import (
     _apply_cache_marker,
     _can_carry_marker,
     _count_cache_markers,
+    _find_cacheable_part,
+    _is_eligible_cache_part,
     apply_anthropic_cache_control,
     build_prompt_cache_plan,
     catalog_cache_markers,
@@ -744,3 +746,263 @@ def test_only_a_positive_catalog_cache_write_price_buys_markers(cache_write, mar
     with patch("providers.get_provider_profile", return_value=profile), \
             patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value=rows):
         assert catalog_cache_markers("nous", "https://n.example/v1", "m") is markers
+
+
+class TestMediaAndEmptyPartCacheGuard:
+    """Media, file, and empty/whitespace text parts must never carry ``cache_control`` markers."""
+
+    @pytest.mark.parametrize(
+        "media_part",
+        [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+            {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AA=="}},
+            {"type": "audio_url", "audio_url": {"url": "data:audio/mpeg;base64,AA=="}},
+            {"type": "input_audio", "input_audio": {"data": "AA==", "format": "wav"}},
+            {"type": "input_image", "image_url": "data:image/png;base64,AA=="},
+            {"type": "file", "file": {"filename": "doc.pdf", "file_data": "data:application/pdf;base64,AA=="}},
+            {"type": "thinking", "thinking": "internal"},
+            {"type": "redacted_thinking", "data": "opaque"},
+        ],
+    )
+    def test_media_and_unsupported_parts_are_ineligible_on_both_layouts(self, media_part):
+        assert _is_eligible_cache_part(media_part, native_anthropic=False) is False
+        assert _is_eligible_cache_part(media_part, native_anthropic=True) is False
+
+    @pytest.mark.parametrize(
+        "blank_part",
+        [
+            {"type": "text", "text": ""},
+            {"type": "text", "text": "   "},
+            {"type": "text", "text": "\n\t  \r\n"},
+            {"type": "text", "text": None},
+            {"type": "text"},
+            {"type": "text", "text": 123},
+        ],
+    )
+    def test_empty_and_whitespace_text_parts_are_ineligible(self, blank_part):
+        assert _is_eligible_cache_part(blank_part, native_anthropic=False) is False
+        assert _is_eligible_cache_part(blank_part, native_anthropic=True) is False
+
+    def test_nonempty_text_part_is_eligible_on_both_layouts(self):
+        part = {"type": "text", "text": "hello"}
+        assert _is_eligible_cache_part(part, native_anthropic=False) is True
+        assert _is_eligible_cache_part(part, native_anthropic=True) is True
+
+    @pytest.mark.parametrize(
+        "native_block",
+        [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}},
+            {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "AA=="}},
+            {"type": "tool_use", "id": "tu_1", "name": "search", "input": {}},
+            {"type": "tool_result", "tool_use_id": "tu_1", "content": "ok"},
+        ],
+    )
+    def test_native_anthropic_accepts_native_cacheable_blocks_only_on_native_layout(self, native_block):
+        assert _is_eligible_cache_part(native_block, native_anthropic=True) is True
+        assert _is_eligible_cache_part(native_block, native_anthropic=False) is False
+
+    def test_find_cacheable_part_walks_backwards_to_last_eligible_part(self):
+        first = {"type": "text", "text": "first"}
+        second = {"type": "text", "text": "second"}
+        parts = [
+            first,
+            second,
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,xx"}},
+            {"type": "text", "text": "   \n"},
+        ]
+        assert _find_cacheable_part(parts, native_anthropic=False) is second
+        assert _find_cacheable_part(parts, native_anthropic=True) is second
+        assert _find_cacheable_part([], native_anthropic=False) is None
+        assert _find_cacheable_part([first, "trailing raw"], native_anthropic=False) is None
+
+    @pytest.mark.parametrize(
+        "trailing_part",
+        [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,xx"}},
+            {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,xx"}},
+            {"type": "audio_url", "audio_url": {"url": "data:audio/mpeg;base64,xx"}},
+            {"type": "input_audio", "input_audio": {"data": "AA==", "format": "wav"}},
+            {"type": "file", "file": {"filename": "report.pdf", "file_data": "data:application/pdf;base64,xx"}},
+            {"type": "text", "text": ""},
+            {"type": "text", "text": "   \n\t "},
+        ],
+    )
+    @pytest.mark.parametrize("native", [False, True])
+    def test_multimodal_or_trailing_blank_marks_text_part_not_trailing_part(self, trailing_part, native):
+        msg = {
+            "role": "user",
+            "content": [{"type": "text", "text": "Inspect this"}, copy.deepcopy(trailing_part)],
+        }
+        assert _can_carry_marker(msg, native_anthropic=native) is True
+        _apply_cache_marker(msg, MARKER, native_anthropic=native)
+        assert msg["content"][0]["cache_control"] == MARKER
+        assert "cache_control" not in msg["content"][1]
+
+    @pytest.mark.parametrize("native", [False, True])
+    def test_skips_multiple_mixed_trailing_media_and_blank_parts(self, native):
+        msg = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Analyze all attachments"},
+                {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,xx"}},
+                {"type": "audio_url", "audio_url": {"url": "data:audio/mpeg;base64,xx"}},
+                {"type": "input_audio", "input_audio": {"data": "AA==", "format": "wav"}},
+                {"type": "file", "file": {"filename": "a.pdf", "file_data": "data:application/pdf;base64,xx"}},
+                {"type": "text", "text": ""},
+                {"type": "text", "text": "  \t\n "},
+            ],
+        }
+        assert _can_carry_marker(msg, native_anthropic=native) is True
+        _apply_cache_marker(msg, MARKER, native_anthropic=native)
+        assert msg["content"][0]["cache_control"] == MARKER
+        for skipped in msg["content"][1:]:
+            assert "cache_control" not in skipped
+
+    @pytest.mark.parametrize(
+        "uncacheable_content",
+        [
+            [{"type": "image_url", "image_url": {"url": "data:image/png;base64,xx"}}],
+            [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,xx"}}],
+            [{"type": "audio_url", "audio_url": {"url": "data:audio/mpeg;base64,xx"}}],
+            [{"type": "input_audio", "input_audio": {"data": "AA==", "format": "wav"}}],
+            [{"type": "file", "file": {"filename": "a.pdf", "file_data": "data:application/pdf;base64,xx"}}],
+            [{"type": "text", "text": ""}],
+            [{"type": "text", "text": "   \n\t"}],
+            [{"type": "text", "text": ""}, {"type": "text", "text": "   "}],
+            [{"type": "text", "text": "   "}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,xx"}}],
+        ],
+    )
+    @pytest.mark.parametrize("native", [False, True])
+    def test_uncacheable_only_message_is_skipped_and_falls_back_to_earlier_message(
+        self, uncacheable_content, native
+    ):
+        msgs = [
+            {"role": "system", "content": "static prefix\nvolatile suffix"},
+            {"role": "user", "content": "Turn 1"},
+            {"role": "assistant", "content": "Reply 1"},
+            {"role": "user", "content": "Turn 2"},
+            {"role": "assistant", "content": "Reply 2"},
+            {"role": "user", "content": copy.deepcopy(uncacheable_content)},
+        ]
+        before = copy.deepcopy(msgs)
+        assert _can_carry_marker(msgs[-1], native_anthropic=native) is False
+
+        result = apply_anthropic_cache_control(
+            msgs,
+            native_anthropic=native,
+            static_system_prefix="static prefix",
+        )
+
+        # Caller input is never mutated.
+        assert msgs == before
+        # Uncacheable trailing message carries no marker at top level or on any part.
+        assert "cache_control" not in result[-1]
+        if isinstance(result[-1]["content"], list):
+            for part in result[-1]["content"]:
+                assert "cache_control" not in part
+        # Breakpoint budget falls back cleanly to the two preceding eligible messages (Turn 2 & Reply 2).
+        assert result[3]["content"][0]["cache_control"] == MARKER
+        assert result[4]["content"][0]["cache_control"] == MARKER
+        assert _count_cache_markers(result, []) == 4
+
+    def test_multimodal_apply_does_not_mutate_caller_and_is_idempotent(self):
+        cases = [
+            [
+                {"role": "system", "content": "System"},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "What is in this screenshot?"},
+                        {"type": "image_url", "image_url": {"url": "data:image/png;base64,xx"}},
+                    ],
+                },
+            ],
+            [
+                {"role": "system", "content": "System"},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Trailing blank text"},
+                        {"type": "text", "text": ""},
+                    ],
+                },
+            ],
+            [
+                {"role": "system", "content": "System"},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Trailing whitespace text"},
+                        {"type": "text", "text": "   \n"},
+                    ],
+                },
+            ],
+        ]
+        for msgs in cases:
+            before = copy.deepcopy(msgs)
+            round1 = apply_anthropic_cache_control(msgs)
+            assert msgs == before
+            round2 = apply_anthropic_cache_control(copy.deepcopy(round1))
+            assert round1 == round2
+            assert round1[1]["content"][0]["cache_control"] == MARKER
+            assert "cache_control" not in round1[1]["content"][1]
+
+    def test_direct_native_tool_cache_plan_skips_media_only_user_tail(self):
+        tools = _tool_heavy_native_tools()
+        messages = _tool_heavy_native_history() + [
+            {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,xx"}}]},
+        ]
+        before = copy.deepcopy(messages)
+
+        plan = build_prompt_cache_plan(
+            messages,
+            tools,
+            native_anthropic=True,
+            static_system_prefix="stable prefix",
+            direct_native_tool_cache=True,
+        )
+
+        assert messages == before
+        assert "cache_control" not in plan.messages[-1]
+        assert "cache_control" not in plan.messages[-1]["content"][0]
+        assert _count_cache_markers(plan.messages, plan.tools) == 4
+
+    @pytest.mark.parametrize("native", [False, True])
+    @pytest.mark.parametrize("tool_part_markers", [False, True])
+    @pytest.mark.parametrize(
+        "msg",
+        [
+            {"role": "user", "content": "hello"},
+            {"role": "user", "content": ""},
+            {"role": "user", "content": "   \n"},
+            {"role": "user", "content": None},
+            {"role": "user", "content": []},
+            {"role": "user", "content": [{"type": "text", "text": "ok"}, {"type": "image_url", "image_url": {"url": "x"}}]},
+            {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]},
+            {"role": "user", "content": [{"type": "text", "text": "   "}]},
+            {"role": "user", "content": [{"type": "text", "text": "ok"}, "stray raw"]},
+            {"role": "user", "content": [{"type": "image", "source": {"type": "url", "url": "x"}}]},
+            {"role": "assistant", "content": None},
+            {"role": "assistant", "content": ""},
+            {"role": "assistant", "content": "   "},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "f", "input": {}}]},
+            {"role": "tool", "content": "result"},
+            {"role": "tool", "content": ""},
+            {"role": "tool", "content": [{"type": "image_url", "image_url": {"url": "x"}}]},
+        ],
+    )
+    def test_can_carry_marker_always_agrees_with_apply_cache_marker(self, msg, native, tool_part_markers):
+        expected = _can_carry_marker(msg, native_anthropic=native, tool_part_markers=tool_part_markers)
+        mutated = copy.deepcopy(msg)
+        _apply_cache_marker(
+            mutated,
+            MARKER,
+            native_anthropic=native,
+            tool_part_markers=tool_part_markers,
+        )
+        content = mutated.get("content")
+        placed = "cache_control" in mutated or (
+            isinstance(content, list)
+            and any(isinstance(part, dict) and "cache_control" in part for part in content)
+        )
+        assert placed is expected

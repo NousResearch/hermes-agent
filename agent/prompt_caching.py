@@ -50,10 +50,58 @@ def is_one_shot_request(messages: list[dict[str, Any]] | None, tools: list[dict[
     return roles.count("user") <= 1 and not any(r in ("assistant", "tool") for r in roles)
 
 
+_NATIVE_ANTHROPIC_CACHEABLE_PART_TYPES = frozenset({
+    "text",
+    "tool_use",
+    "tool_result",
+    "image",
+    "document",
+})
+
+
+def _is_nonempty_text(value: Any) -> bool:
+    """True when ``value`` is a string containing at least one non-whitespace character."""
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_eligible_cache_part(part: Any, *, native_anthropic: bool) -> bool:
+    """Return True if a single content part can legally carry ``cache_control``.
+
+    OpenAI-compatible media/file parts (``image_url``, ``video_url``, ``audio_url``,
+    ``input_audio``, ``input_image``, ``file``) and empty/whitespace-only text blocks
+    must NEVER receive ``cache_control`` — providers either reject them with HTTP 400
+    or silently drop the breakpoint.
+    On ``native_anthropic=False`` (OpenRouter / OpenAI-wire proxies), only non-empty
+    ``type == "text"`` parts may carry markers. On ``native_anthropic=True``,
+    Anthropic's native cacheable block types (``text``, ``tool_use``, ``tool_result``,
+    ``image``, ``document``) are accepted (with ``text`` still requiring non-whitespace text).
+    """
+    if not isinstance(part, dict):
+        return False
+    ptype = part.get("type")
+    if ptype == "text":
+        return _is_nonempty_text(part.get("text"))
+    return native_anthropic and ptype in _NATIVE_ANTHROPIC_CACHEABLE_PART_TYPES
+
+
+def _find_cacheable_part(content: list, *, native_anthropic: bool = False) -> dict | None:
+    """Walk ``content`` backwards and return the last eligible cacheable part.
+
+    A list whose trailing element is not a dict (malformed content shape) returns None
+    so callers never mark around a stray raw element.
+    """
+    if not content or not isinstance(content[-1], dict):
+        return None
+    for part in reversed(content):
+        if _is_eligible_cache_part(part, native_anthropic=native_anthropic):
+            return part
+    return None
+
+
 def _text_part(text: str, cache_marker: dict | None = None) -> dict:
     part: dict = {"type": "text", "text": text}
     if cache_marker is not None:
-        part["cache_control"] = cache_marker
+        part["cache_control"] = dict(cache_marker)
     return part
 
 
@@ -66,18 +114,21 @@ def _apply_cache_marker(msg: dict, cache_marker: dict, native_anthropic: bool = 
     if role == "tool" and not native_anthropic and not tool_part_markers:
         # LiteLLM-style envelope: a part marker → tool_result.content[0] → non-retryable 400.
         return
-    if (role == "tool" and native_anthropic) or content is None or content == "":
-        # Native role:tool: top-level marker, the adapter moves it inside tool_result. Empty
-        # content: no part can carry it, and OpenRouter rejects a top-level marker on role:tool
-        # (silent hang) and ignores it on empty assistant turns — skip those on the envelope.
-        if not (role in ("tool", "assistant") and not native_anthropic):
-            msg["cache_control"] = cache_marker
+    if (role == "tool" and native_anthropic) or content is None or (isinstance(content, str) and not content.strip()):
+        # Native role:tool: top-level marker, the adapter moves it inside tool_result. Empty or
+        # whitespace-only content: only native Anthropic role:assistant (tool-call / replay turns,
+        # where the adapter relocates the marker onto tool_use or a placeholder) can honor a
+        # top-level marker; envelope routes and native user messages ignore or 400 on it.
+        if native_anthropic and role in ("tool", "assistant"):
+            msg["cache_control"] = dict(cache_marker)
     elif isinstance(content, str):
         # Builder-declared boundary: the scaffold carries the breakpoint and the volatile tail
         # rides unmarked. Request-local only — the stored message stays a string.
         msg["content"] = _scaffold_parts(msg, cache_marker) or [_text_part(content, cache_marker)]
-    elif isinstance(content, list) and content and isinstance(content[-1], dict):
-        content[-1]["cache_control"] = cache_marker
+    elif isinstance(content, list) and content:
+        target = _find_cacheable_part(content, native_anthropic=native_anthropic)
+        if target is not None:
+            target["cache_control"] = dict(cache_marker)
 
 
 def _scaffold_parts(msg: dict, cache_marker: dict | None = None) -> list | None:
@@ -107,16 +158,27 @@ def _split_unmarked_scaffolds(messages: list[dict[str, Any]]) -> None:
 def _can_carry_marker(msg: dict, native_anthropic: bool, tool_part_markers: bool = True) -> bool:
     """True if a marker on this message is actually honored by the provider.
 
-    Native Anthropic honors every message; the envelope layout only honors markers inside
-    content parts (empty content wastes a breakpoint) and ``tool_part_markers=False`` excludes
-    role:tool too (400). Must agree with :func:`_apply_cache_marker` (marks the LAST part).
+    Native Anthropic honors ``role="tool"`` (any content) and ``role="assistant"`` with
+    empty/None content via top-level markers (relocated by the adapter onto ``tool_result`` /
+    ``tool_use``), while list content requires at least one eligible Anthropic block (never
+    OpenAI-compat ``image_url``/``video_url``/``audio_url``/``input_audio``/``input_image``/``file``
+    or blank text). The envelope layout only honors markers inside non-empty, non-whitespace
+    ``type == "text"`` content parts and ``tool_part_markers=False`` excludes ``role="tool"`` too
+    (400). Must agree with :func:`_apply_cache_marker`.
     """
-    if native_anthropic:
-        return True
-    if msg.get("role") == "tool" and not tool_part_markers:
-        return False
+    role = msg.get("role", "")
     content = msg.get("content")
-    return isinstance(content[-1], dict) if isinstance(content, list) and content else isinstance(content, str) and content != ""
+    if role == "tool" and not native_anthropic and not tool_part_markers:
+        return False
+    if native_anthropic and role == "tool":
+        return True
+    if content is None or (isinstance(content, str) and not content.strip()):
+        return native_anthropic and role == "assistant"
+    if isinstance(content, str):
+        return True
+    if isinstance(content, list):
+        return _find_cacheable_part(content, native_anthropic=native_anthropic) is not None
+    return False
 
 
 def _build_marker(ttl: str) -> dict[str, str]:
@@ -367,6 +429,8 @@ def _apply_system_cache_markers(
             return 2 if mark_suffix else 1
     elif not fallback_to_whole:
         return 0
+    if not _can_carry_marker(message, native_anthropic=native_anthropic):
+        return 0
     _apply_cache_marker(message, cache_marker, native_anthropic=native_anthropic)
     return 1
 
@@ -393,9 +457,13 @@ def strip_anthropic_cache_control(api_messages: list[dict[str, Any]]) -> list[di
             continue
         role = msg.get("role")
         user_pair = role == "user" and len(content) == 2 and all(isinstance(p, dict) for p in content)
-        # The skill split is the only decoration marking the FIRST part of a user message, so the
-        # marked shape identifies it even after the prefix registry evicted the entry.
-        first_part_marked = user_pair and "cache_control" in content[0] and "cache_control" not in content[1]
+        # The skill split is the only decoration marking the FIRST part of a user message with a
+        # non-blank tail (``find_stable_prefix`` keeps the tail non-blank), so requiring a non-blank
+        # second part distinguishes it from a user message whose trailing blank text part was skipped.
+        first_part_marked = (
+            user_pair and "cache_control" in content[0] and "cache_control" not in content[1]
+            and _is_nonempty_text(content[1].get("text"))
+        )
         first_system_marked = role == "system" and bool(content) and isinstance(content[0], dict) and "cache_control" in content[0]
         if _has_part_marker(content):
             content = msg["content"] = [

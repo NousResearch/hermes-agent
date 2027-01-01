@@ -1,6 +1,7 @@
 {
   "title": "data-science",
   "pages": [
+    "data-science-data-checksum-seal",
     "data-science-jupyter-notebook"
   ]
 }

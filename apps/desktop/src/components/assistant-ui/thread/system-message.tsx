@@ -3,6 +3,8 @@ import type { ReplySegment, ReplyStyle } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type FC, Fragment, type ReactNode, use, useCallback, useRef, useState } from 'react'
 
+import { requestComposerInsert } from '@/app/chat/composer/focus'
+import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { failedTurnRetryAllowed } from '@/app/session/hooks/use-prompt-actions/utils'
 import { MarkdownTextContent } from '@/components/assistant-ui/markdown-text'
@@ -18,8 +20,10 @@ import { ExpandableBlock } from '@/components/chat/expandable-block'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { CopyButton } from '@/components/ui/copy-button'
 import { LogView } from '@/components/ui/log-view'
 import { ToolIcon } from '@/components/ui/tool-icon'
+import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import type { FailedTurnRetry } from '@/lib/chat-messages'
 import type { ScheduledReportContent } from '@/lib/chat-messages/scheduled-report'
@@ -104,26 +108,77 @@ export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, proc
   )
 }
 
-/** A safety-refused turn kept for display: the user's own message rendered
- *  greyed and non-interactive (no edit, no actions), with a short notice that
- *  the model's safety filter refused it. Right-aligned like the prompt it was,
- *  but a dashed muted card — never the blue user bubble, never a reply. */
-const ContentRefusedNote: FC<{ notice: string; userText: string }> = ({ notice, userText }) => (
-  <MessagePrimitive.Root
-    className="flex w-full min-w-0 max-w-full flex-col items-stretch gap-1 self-end pb-(--conversation-turn-gap)"
-    data-role="system"
-    data-slot="aui_content-refused"
-  >
-    <div className="ml-auto flex min-w-0 max-w-full flex-col gap-1.5 rounded-xl border border-dashed border-(--ui-stroke-tertiary) px-3 py-2 text-left opacity-70">
-      {userText && <UserMessageText className="wrap-anywhere text-(--ui-text-tertiary)" text={userText} />}
-      <span className="flex items-center gap-1.5 text-[0.6875rem] leading-5 text-muted-foreground/70">
-        <Codicon className="shrink-0 text-muted-foreground/60" name="shield" size="0.75rem" />
-        <span className="wrap-anywhere">{notice}</span>
-      </span>
-    </div>
-    <MessageTimelineTimestamp className="self-end pr-1.5" />
-  </MessagePrimitive.Root>
-)
+/** True where nothing can be sent from this transcript: a history page, a watch window, a stored-transcript tile. */
+function useReadOnlyTranscript(): boolean {
+  const { isHistorical } = useTranscriptWindow()
+  const view = useSessionView()
+  const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
+  const readOnlyTranscripts = useStore($readOnlyStoredTranscripts)
+  // Subscribe to the verdict map: a cron run can resolve after the tile opened,
+  // and a read-only verdict must remove the offered button without a remount.
+  const cronVerdicts = useStore($cronRunReadOnlyVerdicts)
+  const threadDisabled = useAuiState(s => s.thread.isDisabled)
+
+  return (
+    isHistorical ||
+    isWatchWindow() ||
+    threadDisabled ||
+    isReadOnlyRuntimeId(runtimeId) ||
+    Boolean(storedId && (readOnlyTranscripts.has(storedId.trim()) || cronVerdicts.get(storedId.trim()) === true))
+  )
+}
+
+/** A safety-refused turn kept for display: the user's own message, greyed, with a short notice that the
+ *  model's safety filter refused it. Right-aligned like the prompt it was, but a dashed muted card: never
+ *  the blue user bubble, never a reply. Edit puts the text back in the composer instead of opening an
+ *  editor here: the refused turn is not in the model's history, so there is nothing to rewind, and the
+ *  text goes out again as one new message. */
+const ContentRefusedNote: FC<{ notice: string; userText: string }> = ({ notice, userText }) => {
+  const copy = useI18n().t.assistant.thread
+  const { target } = useComposerScope()
+  const readOnly = useReadOnlyTranscript()
+
+  return (
+    <MessagePrimitive.Root
+      className="flex w-full min-w-0 max-w-full flex-col items-stretch gap-1 self-end pb-(--conversation-turn-gap)"
+      data-role="system"
+      data-slot="aui_content-refused"
+    >
+      <div className="ml-auto flex min-w-0 max-w-full flex-col gap-1.5 rounded-xl border border-dashed border-(--ui-stroke-tertiary) px-3 py-2 text-left opacity-70">
+        {userText && (
+          <div data-selectable-text="true">
+            <UserMessageText className="wrap-anywhere text-(--ui-text-tertiary)" text={userText} />
+          </div>
+        )}
+        <span className="flex items-center gap-1.5 text-[0.6875rem] leading-5 text-muted-foreground/70">
+          <Codicon className="shrink-0 text-muted-foreground/60" name="shield" size="0.75rem" />
+          <span className="wrap-anywhere">{notice}</span>
+        </span>
+      </div>
+      <div className="flex items-center justify-end gap-1">
+        <MessageTimelineTimestamp className="pr-1.5" />
+        {userText && <CopyButton appearance="icon" text={userText} />}
+        {userText && !readOnly && (
+          <Tip label={copy.editMessage}>
+            <Button
+              aria-label={copy.editMessage}
+              onClick={() => {
+                triggerHaptic('selection')
+                requestComposerInsert(userText, { target })
+              }}
+              size="icon"
+              type="button"
+              variant="ghost"
+            >
+              <Codicon name="edit" />
+            </Button>
+          </Tip>
+        )}
+      </div>
+    </MessagePrimitive.Root>
+  )
+}
 
 /**
  * The failed-turn notice, with its own resend invitation rendered as the
@@ -139,15 +194,6 @@ const FailedTurnRetryNotice: FC<{
 }> = ({ onRetryFailedTurn, payload }) => {
   const { t } = useI18n()
   const copy = t.assistant.thread.failedTurnRetry
-  const { isHistorical } = useTranscriptWindow()
-  const view = useSessionView()
-  const storedId = useStore(view.$storedId)
-  const runtimeId = useStore(view.$runtimeId)
-  const readOnlyTranscripts = useStore($readOnlyStoredTranscripts)
-  // Subscribe to the verdict map: a cron run can resolve after the tile opened,
-  // and a read-only verdict must remove the offered button without a remount.
-  const cronVerdicts = useStore($cronRunReadOnlyVerdicts)
-
   const parentId = useAuiState(s => {
     const index = s.thread.messages.findIndex(message => message.id === s.message.id)
 
@@ -165,14 +211,7 @@ const FailedTurnRetryNotice: FC<{
   })
 
   const running = useAuiState(s => s.thread.isRunning)
-  const threadDisabled = useAuiState(s => s.thread.isDisabled)
-  const readOnly =
-    isHistorical ||
-    isWatchWindow() ||
-    threadDisabled ||
-    isReadOnlyRuntimeId(runtimeId) ||
-    Boolean(storedId && (readOnlyTranscripts.has(storedId.trim()) || cronVerdicts.get(storedId.trim()) === true))
-
+  const readOnly = useReadOnlyTranscript()
   const [retrying, setRetrying] = useState(false)
   const retryingRef = useRef(false)
   const hasPayload = Boolean(payload.prompt || payload.attachmentRefs?.length)
@@ -313,8 +352,8 @@ const SystemMessageBody: FC = () => {
 
   const contentRefused = useAuiState(s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string })
 
-  // A safety-refused turn, kept for display only: the user's own message, greyed
-  // and non-interactive, with a short notice. Not a user bubble, not a reply.
+  // A safety-refused turn, kept for display only: the user's own message, greyed,
+  // with a short notice. Not a user bubble, not a reply.
   if (contentRefused) {
     return (
       <ContentRefusedNote notice={contentRefused.notice ?? t.assistant.thread.contentRefusedNotice} userText={text} />

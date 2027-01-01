@@ -1,7 +1,8 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { cleanup, render } from '@testing-library/react'
-import { afterEach, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
 
+import { onComposerInsertRequest } from '@/app/chat/composer/focus'
 import { en } from '@/i18n/en'
 
 import { stubThreadEnvironment } from '../test-utils'
@@ -13,7 +14,7 @@ stubThreadEnvironment()
 
 // A safety-refused turn arrives (post-hydration) as a `system` row carrying the
 // user's own text plus `metadata.custom.contentRefused`. It must render as the
-// greyed, non-interactive refused block — never a blue user bubble.
+// greyed refused block — never a blue user bubble.
 function Harness({ userText, notice }: { userText: string; notice?: string }) {
   const message = {
     id: 'content-refused-1',
@@ -58,4 +59,21 @@ it('falls back to the i18n notice when the backend sent none', () => {
   expect(block).toBeTruthy()
   expect(block?.textContent).toContain('blocked text')
   expect(block?.textContent).toContain(en.assistant.thread.contentRefusedNotice)
+})
+
+it('copies the refused text, and puts it back in the composer to edit and send again', async () => {
+  const writeText = vi.fn(async () => undefined)
+  vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }))
+  const inserted = vi.fn()
+  const stop = onComposerInsertRequest(inserted)
+
+  render(<Harness userText="the request the filter blocked" />)
+  fireEvent.click(screen.getByRole('button', { name: en.common.copy }))
+  fireEvent.click(screen.getByRole('button', { name: en.assistant.thread.editMessage }))
+
+  await vi.waitFor(() => {
+    expect(writeText).toHaveBeenCalledWith('the request the filter blocked')
+    expect(inserted).toHaveBeenCalledWith(expect.objectContaining({ text: 'the request the filter blocked' }))
+  })
+  stop()
 })

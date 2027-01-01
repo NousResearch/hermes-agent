@@ -471,9 +471,9 @@ def confirm_import(zf: zipfile.ZipFile, home: Path, *, force: bool, keep_host: b
     """
     has_config = (home / "config.yaml").exists()  # config-reader: ok — profile marker for the backup scope (file tooling)
     profile = _profile_replaced_by_default(zf, home, keep_host=keep_host)
+    archive = display_text(str(zf.filename))
+    archive = f'"{archive}"' if " " in archive else archive
     if profile:
-        archive = display_text(str(zf.filename))
-        archive = f'"{archive}"' if " " in archive else archive
         warning = (f"This backup holds several profiles. Importing it into '{profile}' overwrites that profile with "
                    f"the default one.\nTo put every profile back in its own place: hermes -p default import {archive}")
         question = f"Overwrite '{profile}' with the default profile? [y/N] "
@@ -483,6 +483,10 @@ def confirm_import(zf: zipfile.ZipFile, home: Path, *, force: bool, keep_host: b
     elif (has_config or (home / ".env").exists()) and not force:
         warning = ("Target directory already has Hermes configuration.\n"
                    "Importing will overwrite existing files with backup contents.")
+        if (name := profile_of_home(home)) not in (None, "default") and not keep_host:
+            # `hermes backup` always packs the default profile on top, also when it is the only one (#181408).
+            warning += (f"\nIt restores into the profile '{name}'. To restore the default profile instead: "
+                        f"hermes -p default import {archive}")
         question = "Continue? [y/N] "
     else:
         return True

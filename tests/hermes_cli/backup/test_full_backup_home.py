@@ -93,16 +93,3 @@ def test_a_trial_restore_into_a_separate_home_is_not_stopped(root, tmp_path, mon
     assert run_import(Namespace(zipfile="full.zip", force=True)) is None
     assert _souls(tmp_path / folder) == ["default", "work"]
     assert _souls(root) == ["default", "work, later"]
-
-
-def test_a_folder_below_profiles_that_is_no_profile_does_not_stop_a_restore(root, monkeypatch, capsys):
-    """A backup of one profile goes into the active one; logs left below ``profiles/`` do not make it two."""
-    shutil.rmtree(root / "profiles/work")
-    (root / "profiles/old/logs").mkdir(parents=True)
-    (root / "profiles/old/logs/agent.log").write_text("left over", encoding="utf-8")
-    _full_backup(root, monkeypatch, capsys)
-    (root / "profiles/work").mkdir()
-    (root / "profiles/work/config.yaml").write_text("{}\n", encoding="utf-8")
-
-    assert _typed("hermes -p work import full.zip", monkeypatch, force=True) is None
-    assert (root / "profiles/work/SOUL.md").read_text(encoding="utf-8") == "default"

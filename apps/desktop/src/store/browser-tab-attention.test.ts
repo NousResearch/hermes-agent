@@ -95,7 +95,7 @@ describe('flagTabAttention', () => {
 
       flagTabAttention('Question for you')
       expect(document.title).toBe('Question for you')
-      expect(vi.getTimerCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(1)
       expect(images).toHaveLength(1)
       vi.advanceTimersByTime(2000)
       expect(document.title).toBe('Question for you')
@@ -109,6 +109,22 @@ describe('flagTabAttention', () => {
       expect(document.title).toBe('Hermes')
     }
   )
+
+  // Returning into an embedded frame: the parent window gets no focus event, and
+  // the tab may have become visible before it had focus.
+  it.each([false, true])('resets when the focus is back without an event (visibilitychange before it: %s)', early => {
+    flagTabAttention('Approval needed')
+    images[0].onload?.()
+
+    if (early) {
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(document.title).toBe('Approval needed')
+    }
+
+    away = false
+    vi.advanceTimersByTime(1000)
+    expectFullyReset()
+  })
 
   it('does not re-badge the favicon when its load finishes after the user returned', () => {
     flagTabAttention('Approval needed')

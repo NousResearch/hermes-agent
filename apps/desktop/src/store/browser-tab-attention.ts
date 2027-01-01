@@ -10,11 +10,13 @@ import { atom } from 'nanostores'
 
 import { hostHas } from '@/lib/host-capabilities'
 
+const RETURN_CHECK_MS = 1000
 const BADGE_COLOR = '#f59e0b'
 
 /** The attention text shown in place of the normal title; null shows the normal title. */
 export const $tabFlashText = atom<null | string>(null)
 
+let returnCheck: null | ReturnType<typeof setInterval> = null
 const originalIconHrefs = new Map<HTMLLinkElement, string>()
 
 function userIsAway(): boolean {
@@ -88,6 +90,11 @@ export function setTabIcon(href: string): void {
 }
 
 function stop(): void {
+  if (returnCheck) {
+    clearInterval(returnCheck)
+  }
+
+  returnCheck = null
   $tabFlashText.set(null)
   restoreFavicon()
   window.removeEventListener('focus', onReturn)
@@ -112,4 +119,7 @@ export function flagTabAttention(text: string): void {
 
   window.addEventListener('focus', onReturn)
   document.addEventListener('visibilitychange', onReturn)
+  // Coming back into an embedded frame fires neither event here; this only
+  // looks for the return and never touches the text.
+  returnCheck ??= setInterval(onReturn, RETURN_CHECK_MS)
 }

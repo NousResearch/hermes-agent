@@ -1,0 +1,25 @@
+# routing-gate catalog entry — rendered from
+# https://github.com/mtlam1028/hermes-routing-gate/blob/main/catalog/routing-gate.yaml.template
+# pinned at commit 1e64604481a61bbd7f497ee7c0f0aac74201e49d (plugin version 0.1.1, requires_hermes >=1.1.1).
+# Rule 13 disclosure is embedded in `description`; rule 21 name == file stem.
+
+name: routing-gate
+title: Routing Gate
+repo: https://github.com/mtlam1028/hermes-routing-gate
+sha: 1e64604481a61bbd7f497ee7c0f0aac74201e49d
+version: "0.1.1"
+description: "Fail-closed routing gate for Hermes multi-agent dispatch. Every gated dispatch (delegate_task, swarm_dispatch, kanban_create, swarm_admin create) must carry a ROUTING record (scale=T1-4, owner, engine=card|swarm|local|gov, tracks=1-4, basis=<why>; legacy PREGATE: token accepted) in its context or card ROUTING-BASIS, checked against bounds: tracks counts role=worker only and must match the dispatch, verifier <= 1 separate, engine=swarm needs tracks >= 2 (and max_runtime_seconds >= 900 on kanban_create), engine=gov/local never dispatch, non-room profiles allow engine=swarm only at scale=T1 with a recon value (kanban_create is exempt from that T1/recon restriction), tracks/verifier are a cumulative per-swarm budget checked against the active swarm's existing members, judge cards structurally exempt (assignee in judge_profiles or judge flag true, never body text). Optional write guard for write_file/patch/edit (off by default) with always/gov_only/kanban_db/gov_roots/outside tiers; terminal is never blocked, only journaled when a write-looking command touches a governed path. Rooms (profiles listed in rooms) read their own kanban card ROUTING-BASIS instead of model text and never gate delegate_task. /route stages a single-use record (TTL 1 turn, interactive only); /pregate is the legacy alias. Every accept/block appends one JSON line to the journal (default HERMES_HOME/plugin-data/routing-gate/records.jsonl); journal write failure blocks (fail-closed). Kill switch: ROUTING_GATE_DISABLE=1. Disclosure: registers pre_tool_call and pre_llm_call hooks plus the routing-gate.hint system-prompt section (max 320 chars) and the /route and /pregate slash commands; reads the profile's kanban/boards/*/kanban.db read-only for card lookups and the profile's plugin-data/hermes-swarm/swarm.db read-only for the cumulative tracks/verifier budget (missing db = per-call accounting only); appends JSONL to HERMES_HOME/plugin-data/routing-gate/records.jsonl (parent dir created on demand); reads env vars ROUTING_GATE_DISABLE (or the configured kill_switch_env), ROUTING_GATE_JOURNAL, ROUTING_GATE_KANBAN_ROOT, ROUTING_GATE_ENABLED_AT, plus the legacy aliases PREGATE_GATE_DISABLE and ROUTING_GATE_ENABLE_MARKER and TMPDIR for scratch classification; no network calls, no credentials, no shell commands, no model calls."
+maintainer: mtlam1028
+tier: community
+category: automation
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/mtlam1028/hermes-routing-gate#readme
+readme: true
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

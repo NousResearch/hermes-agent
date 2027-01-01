@@ -42,7 +42,7 @@ import { displayPath } from '@/lib/display-path'
 import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
 import { proseLanguage } from '@/lib/prose-language'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
-import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
+import { filedSource, messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
@@ -476,7 +476,7 @@ function sessionRowAccessibleName(
   t: Translations,
   branchCopy: PortalBranchCopy
 ): string {
-  const messagingSource = messagingSessionSource(row.source)
+  const messagingSource = messagingSessionSource(filedSource(row))
   const messagingPlatform = messagingSource ? (sessionSourceLabel(messagingSource) ?? messagingSource) : undefined
 
   return [
@@ -602,7 +602,7 @@ function SessionRowTrailingMeta({
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
   const profile =
     showAgent && agentDetails && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
-  const messagingSource = messagingSessionSource(row.source)
+  const messagingSource = messagingSessionSource(filedSource(row))
   const label = (
     <PortalTypeLabel
       align="end"

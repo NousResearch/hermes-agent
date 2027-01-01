@@ -224,3 +224,13 @@ def test_slack_reads_a_whole_backlog_over_several_checks():
         seen.update(_kept(page))
         listed.insert(0, message(1151 + check))  # still arriving meanwhile
     assert seen == {f"D1:{message(number)['ts']}" for number in range(1, 1154)}
+
+
+@pytest.mark.parametrize("lines, expected", [
+    (["mx.google.com; spf=pass smtp.mailfrom=a.example; dmarc=pass (p=REJECT) header.from=bank.example"], "verified bank.example"),
+    (["mx.google.com; dmarc=fail (p=NONE) header.from=bank.example", "mx.google.com; dmarc=pass header.from=bank.example"],
+     "failed: may be forged"),
+    (["mx.evil.example; dmarc=pass header.from=bank.example"], "not checked"), ([], "not checked")])
+def test_only_googles_own_result_verifies_a_sender(lines, expected):
+    """Anyone can put an Authentication-Results line in a mail; Google adds its own above them."""
+    assert feeds._sender_check([{"name": "Authentication-Results", "value": line} for line in lines]) == expected

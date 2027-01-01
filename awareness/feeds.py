@@ -42,6 +42,7 @@ class Page:
     cursor: str
     app: str = ""
     data_use: set[str] = field(default_factory=set)
+    rest: str = ""  # what this read left: "now" (go on at once) or "later" (it could not be read yet)
 
 
 def _payload(data: Any) -> dict[str, Any]:
@@ -154,6 +155,21 @@ def _user_wrote_in(read: Reader, thread_id: str) -> bool:
     return any("SENT" in (message.get("labelIds") or ()) for message in _list(thread.get("messages")))
 
 
+_GOOGLE_RESULT = re.compile(r"^\s*mx\.google\.com;.*?\bdmarc=(\w+)([^;]*)", re.IGNORECASE | re.DOTALL)
+_DOMAIN = re.compile(r"\bheader\.from=([\w.-]+)", re.IGNORECASE)
+
+
+def _sender_check(headers: list[dict[str, Any]]) -> str:
+    """Google's own DMARC result. Google writes it above everything the sender sent, so only the first line counts:
+    a sender can add more, also in Google's name. No result is never a pass."""
+    first = next((str(h.get("value", "")) for h in headers if str(h.get("name", "")).lower() == "authentication-results"), "")
+    found = _GOOGLE_RESULT.search(first)
+    if not found:
+        return "not checked"
+    domain = _DOMAIN.search(found[2])
+    return f"verified {domain[1] if domain else ''}".strip() if found[1].lower() == "pass" else "failed: may be forged"
+
+
 def _mail(read: Reader, message_id: str, mail: Mapping[str, Any]) -> Item:
     labels = [str(label) for label in mail.get("labelIds") or ()]
     if own := next((reason for label, reason in _OWN_LABELS.items() if label in labels), None):
@@ -169,6 +185,7 @@ def _mail(read: Reader, message_id: str, mail: Mapping[str, Any]) -> Item:
     text = mail.get("messageText") or mail.get("snippet") or _dict(mail.get("preview")).get("body") or ""
     return Item(message_id, {
         "from": sender[:200],
+        "sender_check": _sender_check(_list(_dict(mail.get("payload")).get("headers"))),
         "subject": str(mail.get("subject") or headers.get("subject") or "")[:200],
         "text": clean_body(str(text))}, at=_epoch(mail.get("internalDate") or mail.get("messageTimestamp")))
 
@@ -212,7 +229,7 @@ def _mail_since(read: Reader, state: dict[str, Any]) -> Page:
         token = found.get("nextPageToken")
         if not token:
             return Page(items, state["then"])
-    return Page(items, json.dumps({**state, "page": token}))
+    return Page(items, json.dumps({**state, "page": token}), rest="now")
 
 
 def gmail(read: Reader, cursor: Optional[str], since: float) -> Page:
@@ -246,12 +263,12 @@ def gmail(read: Reader, cursor: Optional[str], since: float) -> Page:
         except ConnectorReadError:
             if done == cursor:
                 raise
-            return Page(list(items.values()), done)
+            return Page(list(items.values()), done, rest="later")
         done = str(record.get("id") or done)
         read.give_up = False  # the next one has not failed for long yet
         if len(items) >= _MAX_MESSAGES and record is not records[-1]:
-            return Page(list(items.values()), done)
-    return Page(list(items.values()), done if token else latest)
+            return Page(list(items.values()), done, rest="now")
+    return Page(list(items.values()), done if token else latest, rest="now" if token else "")
 
 
 # --- Google Calendar -----------------------------------------------------------------------------
@@ -329,7 +346,7 @@ def googlecalendar(read: Reader, cursor: Optional[str], since: float) -> Page:
         if not token:
             return Page(items, json.dumps({"floor": state["floor"], "since": started}))
     # More pages than one check reads: the next one goes on with the same question.
-    return Page(items, json.dumps({**state, "query": query, "page": token, "started": started}))
+    return Page(items, json.dumps({**state, "query": query, "page": token, "started": started}), rest="now")
 
 
 # --- Slack ---------------------------------------------------------------------------------------
@@ -375,7 +392,7 @@ def slack(read: Reader, cursor: Optional[str], since: float) -> Page:
                 "text": clean_body(text)}, skip="" if direct or "<@" in text else "not to the user", at=ts))
         if number >= pages:
             return Page(items, _slack_cursor(floor, newest_seen))
-    return Page(items, f"{floor:.6f} {last:.6f} {number} {newest_seen:.6f}")
+    return Page(items, f"{floor:.6f} {last:.6f} {number} {newest_seen:.6f}", rest="now")
 
 
 FEEDS: Mapping[str, Callable[[Reader, Optional[str], float], Page]] = {

@@ -16,8 +16,8 @@ from datetime import datetime
 from datetime import time as clock
 from typing import Any, Callable, Mapping, Optional
 
-from awareness import consent, store
-from awareness.feeds import Reader, poll
+from awareness import consent, store, triggers
+from awareness.feeds import Page, Reader, poll
 from awareness.sort import fenced, sort_items
 from cron import jobs
 from cron.prompt_scan import _scan_cron_skill_assembled
@@ -34,6 +34,8 @@ _ALERT_ITEMS, _DIGEST_TRIES = 10, 3
 _DIGEST_ITEMS, _DIGEST_LINES = 40, 160  # shown with their text, then as one short line; any others are counted
 _LINE_CHARS = 120
 _GIVE_UP_FAILURES, _GIVE_UP_SECONDS = 5, 3600.0  # both: failed this often and for this long
+_READS_PER_CHECK = 5  # of one account with more new items than one read takes, so that a burst is one sort
+_EVENT_LAG = 900.0  # an item older than this that no event announced: events do not arrive
 _ALL = 100_000
 _DIGEST_TEXT = 300
 _WITHHELD = "(left out: it reads like instructions to an assistant)"
@@ -82,31 +84,54 @@ def _read_accounts(accounts: list[consent.Account], stop: Callable[[], bool], ca
     rows = {account.key: store.account_row(account.key) for account in accounts}
     # The longest unread first, so one slow account cannot keep using up the check's time.
     for account in sorted(accounts, key=lambda a: rows[a.key].get("last_check_at") or 0):
-        if stop():
-            return
-        row = rows[account.key]
-        page = error = None
-        sign_in = False
-        reader = Reader(account.app or account.key, account.connection_id, stop, _gives_up(row))
-        try:
-            page = poll(reader, account.app or row.get("app"), row.get("cursor"), row.get("last_ok_at") or time.time())
-        except ConnectorReadError as exc:
-            error, sign_in = str(exc), exc.sign_in
-        except Exception as exc:  # health: allow BLE001 -- one account's odd answer must not stop the others
-            logger.exception("Watched accounts: reading %s failed", account.label)
-            error = f"Hermes could not read this account ({type(exc).__name__})."
-        if cancelled():
-            return
-        # The lock turning an account off takes: a read that was under way then leaves nothing behind.
-        with jobs._jobs_lock():
-            if account.key not in {a.key for a in consent.watched()}:
-                continue
-            if page is not None:
-                store.commit_check(account.key, page, day)
-            elif stop():
-                store.note_cut_short(account.key)
-            else:
-                store.record_failure(account.key, error or "", sign_in, reader.item_failed)
+        if not triggers.wants_read(account, rows[account.key]):
+            continue
+        for _ in range(_READS_PER_CHECK):
+            if stop():
+                return
+            page = _read_account(account, store.account_row(account.key), stop, cancelled, day)
+            if page is None or page.rest != "now":
+                break
+
+
+def _read_account(account: consent.Account, row: Mapping[str, Any], stop: Callable[[], bool],
+                  cancelled: Callable[[], bool], day: str) -> Optional[Page]:
+    page = error = None
+    sign_in, started = False, time.time()
+    reader = Reader(account.app or account.key, account.connection_id, stop, _gives_up(row))
+    try:
+        page = poll(reader, account.app or row.get("app"), row.get("cursor"), row.get("last_ok_at") or started)
+    except ConnectorReadError as exc:
+        error, sign_in = str(exc), exc.sign_in
+    except Exception as exc:  # health: allow BLE001 -- one account's odd answer must not stop the others
+        logger.exception("Watched accounts: reading %s failed", account.label)
+        error = f"Hermes could not read this account ({type(exc).__name__})."
+    if cancelled():
+        return None
+    # The lock turning an account off takes: a read that was under way then leaves nothing behind.
+    with jobs._jobs_lock():
+        if account.key not in {a.key for a in consent.watched()}:
+            return None
+        if page is not None:
+            store.commit_check(account.key, page, day)
+            _note_events(account.key, page, started)
+        elif stop():
+            store.note_cut_short(account.key)
+        else:
+            store.record_failure(account.key, error or "", sign_in, reader.item_failed)
+    return page
+
+
+def _note_events(key: str, page: Page, started: float) -> None:
+    """What this read says about the account's events: a read no event asked for should find nothing old."""
+    push = store.push_row(key)
+    if push.get("event_at") and not push.get("due_at"):
+        if any(not item.skip and item.at and item.at < started - _EVENT_LAG for item in page.items):
+            store.distrust_events(key)
+    if not page.rest:
+        store.read_since(key, started)
+    elif not push.get("due_at"):
+        store.mark_due([key])
 
 
 def _sort_new(now: datetime, day: str) -> None:
@@ -121,7 +146,7 @@ def _sort_new(now: datetime, day: str) -> None:
         store.set_verdicts(sort_items(batch, now))
 
 
-def _shown(value: str) -> str:
+def shown(value: str) -> str:
     """*value* as the run may see it. Cron refuses a whole prompt holding text its injection scan flags, so
     only the flagged field is left out."""
     cleaned, flagged = _scan_cron_skill_assembled(value)
@@ -139,16 +164,16 @@ def _context(mode: str, batch: list[dict[str, Any]], problems: list[dict[str, An
         received = datetime.fromtimestamp(item["happened_at"], hermes_now().tzinfo)
         listed.append({"account": labels.get(item["account"], item["app"]), "app": item["app"],
                        "received": received.strftime("%a %d %b %H:%M"),
-                       **{key: _shown(value) for key, value in fields.items() if value}})
+                       **{key: shown(value) for key, value in fields.items() if value}})
     data: dict[str, Any] = {"mode": mode, "items": listed}
     for item in batch[full:full + _DIGEST_LINES]:
         about = item["summary"]
         line = f"{about.get('from', '')}: {about.get('subject') or about.get('text', '')}"[:_LINE_CHARS]
-        data.setdefault("also", {}).setdefault(labels.get(item["account"], item["app"]), []).append(_shown(line))
+        data.setdefault("also", {}).setdefault(labels.get(item["account"], item["app"]), []).append(shown(line))
     if (more := len(batch) - full - _DIGEST_LINES) > 0:
         data["more_items_not_shown"] = more
     if problems:
-        data["problems"] = [{"account": labels.get(row["account"], row["account"]), "problem": _shown(row["error"] or "")}
+        data["problems"] = [{"account": labels.get(row["account"], row["account"]), "problem": shown(row["error"] or "")}
                             for row in problems]
     return f"{fenced(json.dumps(data, ensure_ascii=False, indent=1))}\n{json.dumps({'wakeAgent': True})}"
 
@@ -206,6 +231,7 @@ def run_check(job: Mapping[str, Any], cancel_event: Optional[Any] = None) -> str
     day = now.date().isoformat()
     store.settle_runs()
     store.prune()
+    triggers.sync(accounts)
     _read_accounts(accounts, lambda: cancelled() or time.monotonic() > deadline, cancelled, day)
     if cancelled():
         return SILENT

@@ -6,6 +6,8 @@ this module at every call, so replacing it here is enough.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from gateway.run import GatewayRunner
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -79,11 +83,20 @@ class AppItems:
     items: tuple[AppItem, ...]  # in the order they arrived
 
 
-async def take_app_items(runner: GatewayRunner, waiting: AppItems) -> bool:
+async def take_app_items(runner: GatewayRunner | None, waiting: AppItems) -> bool:
     """What Hermes does with app events. True: every item is saved on your side, and its content is deleted here.
     False: not now; everything is offered again in five minutes, or at the next start.
 
     Runs on the gateway's loop in the scope of ``waiting.profile``, one call at a time for each profile. Save, start
     your own work and return: an exception or 60 seconds count as a failure and are retried. An item can come again
     with the same ``id`` after a crash. ``data_use`` binds every model that reads the event or a text made from it."""
-    return False
+    from awareness import events  # health: allow PLC0415 -- it imports the types above
+    from gateway.app_event_runs import start_jobs  # health: allow PLC0415 -- the cron stack, only once events arrive
+
+    try:
+        job_ids = await asyncio.to_thread(events.save, waiting)
+    except Exception:  # health: allow BLE001 -- whatever kept them from being saved, they are offered again
+        logger.exception("%d app items could not be saved; they are offered again", len(waiting.items))
+        return False
+    start_jobs(runner, waiting.home, job_ids)
+    return True

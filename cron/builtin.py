@@ -16,7 +16,7 @@ from agent.redact import redact_sensitive_text
 
 # name -> module with ``run_check(job, cancel_event)``, the pre-check's output, and ``run_data_use(execution_id)``,
 # what the apps that output came from require of the model reading it.
-_CHECKS = {"awareness": "awareness.check"}
+_CHECKS = {"awareness": "awareness.check", "awareness-asked": "awareness.asked"}
 
 
 def validate_builtin(name: Optional[str]) -> Optional[str]:

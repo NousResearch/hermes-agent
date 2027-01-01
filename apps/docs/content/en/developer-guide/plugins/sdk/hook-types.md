@@ -1907,6 +1907,9 @@ See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-i
 
 The user's message and the assistant's final reply.
 
+`side_question_token` is a one-use token for `services.llm.side_question`. It is None unless a
+loaded plugin holds a capability that spends it, and always for cron runs and subagent turns.
+
 `from hermes_sdk.hooks import TurnReply`
 
 ```python
@@ -1921,6 +1924,7 @@ TurnReply(
     assistant_response: str,
     conversation_history: list[Json],
     review_signals: Arguments | None = None,
+    side_question_token: str | None = None,
 )
 ```
 

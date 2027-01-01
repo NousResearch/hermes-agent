@@ -138,6 +138,7 @@ describes the parent process even when your code runs in a plugin host.
 | Task | Where to start | Boundary |
 | --- | --- | --- |
 | Read conversation history | `services.sessions` | List, search and read messages in this profile. Deletion refuses busy sessions. |
+| Ask the session's own agent after a turn | `services.llm.side_question(token, prompt)` | One text-only question on the warm prompt cache, with `event.side_question_token` from `turn.reply_ready`. Needs the [`llm.side_question` capability](../plugin-llm-access.md#from-the-python-sdk). |
 | Post progress | `ctx.session.post(text)` | Keep the receipt to edit that message in the same chat. Check `ok` before editing. |
 | Ask for a choice | `ctx.ask_choice(title, choices)` in a slash command | Cancellation or an unavailable picker returns `None`. For local commands use `CliUI`. |
 | Ask for approval during a tool call | `ctx.request_approval(action, reason, rule_key=...)` on the `register(ctx)` context | `True` only when a person allowed it. See [Ask for approval while a tool runs](./index.md#ask-for-approval-while-a-tool-runs). |

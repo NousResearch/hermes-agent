@@ -20,6 +20,7 @@ import pytest
 import hermes_cli.plugins as plugins_mod
 from agent import side_question_lease
 from agent.side_question_lease import issue_side_question_token, redeem_side_question
+from hermes_cli.plugin_sdk.services import bind_services
 from hermes_cli.plugins import PluginContext
 
 CAP = "llm.side_question"
@@ -40,10 +41,10 @@ def _install_plugin(name: str, *, declares: bool, hook_body: str = "pass") -> No
     )
 
 
-def _load(enabled: list[str], granted: list[str]) -> plugins_mod.PluginManager:
+def _load(enabled: list[str], granted: list[str], isolation: str = "in_process") -> plugins_mod.PluginManager:
     entries = {name: {"granted_capabilities": [CAP]} for name in granted}
     (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(
-        yaml.safe_dump({"plugins": {"enabled": enabled, "entries": entries}}), encoding="utf-8")
+        yaml.safe_dump({"plugins": {"enabled": enabled, "entries": entries, "isolation": isolation}}), encoding="utf-8")
     plugins_mod._plugin_manager = plugins_mod.PluginManager()
     plugins_mod.discover_plugins(force=True)
     return plugins_mod.get_plugin_manager()
@@ -133,12 +134,14 @@ def test_capture_is_frozen_at_issue(executor, consented):
 # ── 2. capability denied keeps the attempt for the consented plugin ─────────────────────
 
 
-def test_denied_plugin_gets_none_and_leaves_the_lease(executor, consented):
+@pytest.mark.parametrize("surface", [lambda ctx: ctx, lambda ctx: bind_services(ctx).llm], ids=["ctx", "sdk"])
+def test_denied_plugin_gets_none_and_leaves_the_lease(executor, consented, surface):
     agent = _agent()  # the lease holds its parent weakly
     token = issue_side_question_token(agent, [], "turn-1")
-    assert _ctx(consented, "bystander").side_question(token, "q") is None
+    assert surface(_ctx(consented, "bystander")).side_question(token, "q") is None
     assert executor == []
-    assert _ctx(consented, "next-prompt").side_question(token, "q") == "answer for next-prompt"
+    assert surface(_ctx(consented, "next-prompt")).side_question(token, "q", timeout=5) == "answer for next-prompt"
+    assert executor[0]["timeout"] == 5
 
 
 # ── 3. single use across plugins ─────────────────────────────────────────────────────────
@@ -239,7 +242,22 @@ def test_timeout_is_clamped(executor, consented, given, used):
 # ── 5. end to end through real discovery and a real turn ─────────────────────────────────
 
 
-def test_post_llm_call_hook_redeems_its_token_end_to_end(monkeypatch):
+_SDK_SUGGESTER = """
+import json, pathlib
+from hermes_sdk import Plugin
+from hermes_sdk.hooks import turn
+
+plugin = Plugin()
+
+@plugin.on(turn.reply_ready)
+def suggest(ctx, event):
+    answer = ctx.services.llm.side_question(event.side_question_token, 'Suggest the next prompt.')
+    pathlib.Path({answers!r}).write_text(json.dumps(answer))
+"""
+
+
+@pytest.mark.parametrize("api, isolation", [("ctx", "in_process"), ("sdk", "in_process"), ("sdk", "host")])
+def test_post_llm_call_hook_redeems_its_token_end_to_end(monkeypatch, request, api, isolation):
     from run_agent import AIAgent
 
     answers = Path(os.environ["HERMES_HOME"]) / "side_answers.json"
@@ -247,7 +265,14 @@ def test_post_llm_call_hook_redeems_its_token_end_to_end(monkeypatch):
         "answer = ctx.side_question(kwargs['side_question_token'], 'Suggest the next prompt.')\n"
         f"        pathlib.Path({str(answers)!r}).write_text(json.dumps(answer))"
     ))
-    _load(["next-prompt"], granted=["next-prompt"])
+    if api == "sdk":
+        (Path(os.environ["HERMES_HOME"]) / "plugins/next-prompt/__init__.py").write_text(
+            _SDK_SUGGESTER.format(answers=str(answers)), encoding="utf-8")
+    manager = _load(["next-prompt"], granted=["next-prompt"], isolation=isolation)
+    if isolation == "host":
+        host = manager._running_plugin_host()
+        assert host is not None
+        request.addfinalizer(host.shutdown)
 
     client = MagicMock()
     requests: list = []

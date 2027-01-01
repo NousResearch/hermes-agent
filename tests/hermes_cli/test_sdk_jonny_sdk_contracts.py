@@ -287,7 +287,7 @@ def test_fake_services_match_the_host_on_data_dir_secrets_and_malformed_urls() -
 
 
 def test_fake_llm_accepts_exactly_the_service_options() -> None:
-    for name in ("complete", "acomplete", "structured", "astructured"):
+    for name in ("complete", "acomplete", "structured", "astructured", "side_question"):
         real, fake = (inspect.signature(getattr(owner, name)).parameters for owner in (LlmService, FakeLlm))
         assert [(p.name, p.kind, p.default) for p in real.values()] == [
             (p.name, p.kind, p.default) for p in fake.values()], name
@@ -301,6 +301,11 @@ def test_fake_llm_accepts_exactly_the_service_options() -> None:
     assert asyncio.run(llm.acomplete([{}], max_tokens=5, temperature=0.0)) == "1:['max_tokens', 'temperature']"
     assert llm.calls == [{"messages": [{}], "max_tokens": 5, "temperature": 0.0}]
     assert FakeLlm(lambda messages: "ok").complete([]) == "ok"
+
+    llm = FakeLlm(side_question=lambda token, prompt, timeout: f"{prompt} {timeout}")
+    assert llm.side_question("t", "why?", timeout=5) == "why? 5"
+    assert llm.calls == [{"token": "t", "prompt": "why?", "timeout": 5}]
+    assert FakeLlm().side_question("t", "why?") is None  # what a plugin sees without consent
 
 
 # --- CLI text and negated flags ---

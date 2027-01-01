@@ -695,7 +695,7 @@ class HostRuntime:
         args, kwargs = self._decode_args(params)
         base = _provider_base(obj)
         if base is not None:  # the ABC's annotations say what Hermes passed (``home_path: Path``)
-            args, kwargs = restore_arguments(declared_member(base, method), args, kwargs,
+            args, kwargs = restore_arguments(_contract(base, method), args, kwargs,
                                              declared_member(type(obj), method))
         catalog = issubclass(type(obj), SkillCatalogProvider)
         if catalog and not _catalog_calls.acquire(blocking=False):
@@ -899,6 +899,15 @@ def _provider_base(value: Any) -> Optional[type]:
     can match: a plugin object subclassing it imported it."""
     from hermes_cli.plugin_isolation import loaded_host_bases
     return next((base for base in loaded_host_bases() if isinstance(value, base)), None)
+
+
+def _contract(base: type, method: str) -> Optional[Callable[..., Any]]:
+    """What *base* declares for *method*, or the optional platform protocol that adds it."""
+    if method == "webhook":
+        from gateway.platform_adapter import PlatformAdapter, WebhookTransport
+        if base is PlatformAdapter:
+            base = WebhookTransport
+    return declared_member(base, method)
 
 
 _RELEASED = "plugin host object {} was released: its plugin was disabled, removed or replaced"

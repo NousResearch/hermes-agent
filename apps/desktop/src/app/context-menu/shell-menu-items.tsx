@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { isPortalZoneStripless } from '@/app/redesign/portal-zone-stripless'
 import { $layoutEditRevealsHidden } from '@/components/pane-shell/edit-mode'
-import { resolveDisplayedGroupPanes } from '@/components/pane-shell/tree/renderer/strip-visibility'
+import { tabStripPinnedForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $activeTreeGroup,
@@ -12,14 +12,15 @@ import {
   $hoveredTreeGroup,
   $layoutTree,
   $narrowViewport,
+  stripZoneNow,
   tabStripTargetGroup,
   toggleGroupTabStrip,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
-import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
+import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
-import { $registryVersion, registry } from '@/contrib/registry'
+import { $registryVersion } from '@/contrib/registry'
 import { type Translations, useI18n } from '@/i18n'
 import { openCommandPalette } from '@/store/command-palette'
 import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
@@ -42,18 +43,20 @@ import { settingsEntryRoute } from '../settings/last-page'
  *  toggleable tab strip is reachable. Classic keeps the store's toggle everywhere;
  *  in the redesign, full pages (overlays and workspace pages) and Portal-fixed zones
  *  (chat, sidebar, side panel) omit the row, while docked zones that honor `tabStrip`
- *  mode toggle against the exact same displayed panes used to qualify them. */
+ *  mode toggle against the exact same displayed panes used to qualify them. Neither offers it
+ *  for a zone whose strip never hides (its last handle). */
 function useTabStripToggleAction(primaryOnly: boolean): (() => void) | null {
   const portal = usePortalShell()
   const { pathname } = useLocation()
   const workspaceIsPage = useStore($workspaceIsPage)
   const tree = useStore($layoutTree)
-  const workspaceMode = useStore($workspaceMode)
-  const workspaceOwnerKey = useStore($workspaceOwnerKey)
-  const hiddenPanes = useStore($hiddenTreePanes)
-  const narrow = useStore($narrowViewport)
-  const revealsHidden = useStore($layoutEditRevealsHidden)
-  const routeCollapsed = useStore($routeCollapsedPanes)
+  // What `stripZoneNow` reads.
+  useStore($workspaceMode)
+  useStore($workspaceOwnerKey)
+  useStore($hiddenTreePanes)
+  useStore($narrowViewport)
+  useStore($layoutEditRevealsHidden)
+  useStore($routeCollapsedPanes)
   useStore($activeTreeGroup)
   useStore($hoveredTreeGroup)
   useStore($registryVersion)
@@ -62,8 +65,12 @@ function useTabStripToggleAction(primaryOnly: boolean): (() => void) | null {
     return null
   }
 
+  const target = tabStripTargetGroup()
+  const zone = target && stripZoneNow(target)
+  const pinned = zone && tabStripPinnedForZone(zone)
+
   if (!portal) {
-    return () => void toggleTargetZoneTabStrip()
+    return pinned ? null : () => void toggleTargetZoneTabStrip()
   }
 
   const page = workspaceIsPage || isWorkspacePageRoute(pathname)
@@ -72,34 +79,13 @@ function useTabStripToggleAction(primaryOnly: boolean): (() => void) | null {
     return null
   }
 
-  const target = tabStripTargetGroup()
-
-  if (!target) {
-    return null
-  }
-
-  const registered = registry.getArea('panes')
-  const paneFor = (id: string) => registered.find(c => c.id === id)
-  const memoryKey = workspaceScopeKey(workspaceMode, workspaceOwnerKey)
-  const { activeId: active, shown } = resolveDisplayedGroupPanes(target, {
-    hiddenPanes,
-    memoryKey,
-    narrow,
-    paneFor,
-    revealsHidden,
-    routeCollapsed
-  })
-
-  if (!active) {
-    return null
-  }
-
-  const activePane = paneFor(active)
-
   if (
+    !target ||
+    !zone?.active ||
+    pinned ||
     isPortalZoneStripless(target, {
-      active,
-      headerVeto: paneChrome(activePane).headerVeto,
+      active: zone.active,
+      headerVeto: paneChrome(zone.paneFor(zone.active)).headerVeto,
       tree,
       workspaceIsPage: page
     })
@@ -107,7 +93,7 @@ function useTabStripToggleAction(primaryOnly: boolean): (() => void) | null {
     return null
   }
 
-  return () => void toggleGroupTabStrip(target, { active, paneFor, shown })
+  return () => void toggleGroupTabStrip(target)
 }
 
 /** Bare right-click on app chrome: the window verbs (the old shell fallback). */

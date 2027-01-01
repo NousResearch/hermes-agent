@@ -1,0 +1,5 @@
+[
+  "^(?:please\\s+)?restart\\s+(?:the\\s+)?gateway[.!?\\s]*$",
+  "^(?:please\\s+)?restart\\s+(?:the\\s+)?hermes\\s+gateway[.!?\\s]*$",
+  "^(?:please\\s+)?restart\\s+hermes[.!?\\s]*$"
+]

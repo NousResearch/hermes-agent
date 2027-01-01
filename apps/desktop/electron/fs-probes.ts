@@ -11,6 +11,18 @@ export function fileExists(filePath: string): boolean {
   }
 }
 
+/** What `filePath` names, asked without blocking the caller: a chat's folder can sit on a drive that is
+ *  asleep or a share that no longer answers, and a blocking check there stops every window. */
+export async function pathKind(filePath: string): Promise<'directory' | 'file' | null> {
+  try {
+    const stat = await fs.promises.stat(filePath)
+
+    return stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : null
+  } catch {
+    return null
+  }
+}
+
 export function isGitCheckout(root: string): boolean {
   return fs.existsSync(path.join(root, '.git'))
 }

@@ -251,7 +251,7 @@ def _(rid, params: dict) -> dict:
     # that reads the new lease against the old stamp takes it for an abandoned one and stops the screen under
     # the human who just took it.
     _bd_runtime.touch_activity()
-    lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""))
+    lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""), screen=_bd_runtime.screen_instance())
     return _ok(rid, {"lease": _bd_lease.public_view(lease)})
 
 

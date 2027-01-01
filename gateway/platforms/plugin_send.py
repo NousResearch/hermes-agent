@@ -89,6 +89,7 @@ class StandaloneSender:
         self, pconfig: PlatformConfig, chat_id: str, message: str, *, thread_id: str | None = None,
         media_files: Sequence[tuple[str, bool]] | None = None, force_document: bool = False,
         caption: str | None = None, notify: bool | None = None, job_id: str | None = None,
+        session_id: str | None = None,
     ) -> dict[str, object]:
         payloads = [_media(path, voice, force_document) for path, voice in media_files or ()]
         texts: list[tuple[str, Media | None]] = [(message, None)] if message.strip() else []
@@ -97,7 +98,8 @@ class StandaloneSender:
             return {"error": "Nothing to send"}
         settings = platform_settings(pconfig)
         sender = sender_facts()
-        facts = {key: value for key, value in (("notify", notify), ("job_id", job_id)) if value is not None}
+        facts = {key: value for key, value in (("notify", notify), ("job_id", job_id), ("session_id", session_id))
+                 if value is not None}
         outcome, message_id = DeliveryOutcome(), None
 
         async def deliver(text: str, media: Media | None) -> Receipt:

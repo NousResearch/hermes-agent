@@ -39,6 +39,8 @@ export interface SimplifiedAgent {
  *  profile display name. Both are presentation-only; `profile` stays the id. */
 interface AgentNameSource {
   displayName?: string
+  /** The title is the fleet roster's copy, which is read less often than Bot Mode's own. */
+  rosterCopy?: boolean
   title?: string
 }
 
@@ -48,7 +50,7 @@ interface AgentNameSource {
  *  rename. Reconciliation replaces a stale local title with the backend's own
  *  on the next roster read, which is why its title and the roster's
  *  `profileMetadata.title` come next. Then the core display name, then the
- *  canonical name. */
+ *  canonical name. Ignore only the specific name that was cleared. */
 function agentLabel(
   meta: BotMetaSnapshot,
   connectionId: null | string,
@@ -57,7 +59,10 @@ function agentLabel(
   machineName?: null | string
 ): string {
   const key = connectionId ? `${connectionId}::${profile}` : profile
-  const title = (meta[key]?.title || '').trim() || (server.title || '').trim()
+  const held = meta[key]
+  const reported = (server.title || '').trim()
+  const title =
+    (held?.title || '').trim() || (server.rosterCopy && held?.localClearedTitle === reported ? '' : reported)
 
   if (title) {
     return title
@@ -96,8 +101,8 @@ export function sessionAgentKey(row: SessionInfo, owner: string | null): string 
 
 /** A pinned chat's profile label with its agent's machine, the `name · machine` form the agent
  *  menus and the New chat picker use, once the agents span several machines: the same profile on
- *  two machines otherwise reads the same. Null (the plain profile label) on one machine, or for a
- *  chat whose agent the roster does not list. */
+ *  two machines otherwise reads the same. On one machine it is the agent's own name. Null (the plain
+ *  profile label) for a chat whose agent the roster does not list. */
 export function sessionAgentLabeler(agents: readonly SimplifiedAgent[], owner: string | null) {
   const byKey = new Map(agents.map(agent => [agentKey(agent), agent]))
   const machines = new Set(agents.map(agent => agent.gateway)).size
@@ -109,14 +114,7 @@ export function sessionAgentLabeler(agents: readonly SimplifiedAgent[], owner: s
       return null
     }
 
-    if (machines > 1) {
-      return qualifiedAgentLabel(agent.label, agent.gateway)
-    }
-
-    // On one machine, keep the plain profile label except when default is named after its machine.
-    return agent.profile === 'default' && agent.label.trim().toLowerCase() === agent.gateway.trim().toLowerCase()
-      ? agent.label
-      : null
+    return machines > 1 ? qualifiedAgentLabel(agent.label, agent.gateway) : agent.label
   }
 }
 
@@ -227,6 +225,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
           agent.profile,
           {
             displayName: agent.profileMetadata?.display_name,
+            rosterCopy: true,
             title: agent.profileMetadata?.title
           },
           machineName(agent.connectionId, agent.connectionLabel)

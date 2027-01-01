@@ -1,0 +1,20 @@
+name: questionpunk
+title: QuestionPunk
+repo: https://github.com/questionpunk/hermes-plugin
+sha: f2ede9ee4cbab3db1838c6f292da0bd49594c913
+version: "1.3.2"
+description: "Surveys and AI interviews from Hermes: draft a study, publish it when you ask, and read the responses and reports in your QuestionPunk account. Nine research skills and two hosted MCP servers, no local code. Disclosure: signed-in tool calls go to app.questionpunk.com and act on your QuestionPunk account. They can publish studies, delete questions, start AI runs that use your credits and, if you connected Notion, send results there. What Hermes reads, including respondents' answers, goes to the model you use. For each signed-in call, our server sends PostHog, our analytics provider, your account ID, the tool's name, the outcome and the calling app. mcp.questionpunk.com needs no sign-in and turns a drafted survey into a link that holds the survey text. Hermes stores the OAuth tokens. The servers supply the tool list at runtime, so the pinned sha doesn't cover it. The package marks the account server untrusted, so by default Hermes asks before each call to it and refuses in unattended runs. A QuestionPunk account is required for everything except the draft link. The free plan includes the connection."
+maintainer: questionpunk
+tier: community
+category: tools
+docs_url: https://github.com/questionpunk/hermes-plugin/blob/f2ede9ee4cbab3db1838c6f292da0bd49594c913/README.md
+requires_hermes: ">=1.0.0"
+readme: true
+known_issues:
+  - "Hermes doesn't ask for the QuestionPunk sign-in by itself. After you enable the plugin, run `hermes mcp login questionpunk`."
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

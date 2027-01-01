@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
@@ -287,6 +290,40 @@ describe('SessionActionsMenu', () => {
     await screen.findByRole('menu')
     expect(vi.mocked(treeTabCloseTargets).mock.calls.every(([paneId]) => paneId === 'session-tile:b')).toBe(true)
     expect(treeTabCloseTargets).toHaveBeenCalled()
+  })
+
+  it('insets the color picker submenu on its own terms in the redesign', async () => {
+    const root = window.document.documentElement
+    const style = window.document.createElement('style')
+    style.textContent = readFileSync(resolve(__dirname, '../../redesign/portal-floating.css'), 'utf8')
+    window.document.head.append(style)
+    root.dataset.shell = 'portal'
+
+    try {
+      render(
+        <SessionContextMenu sessionId="s1" title="My session">
+          <button aria-label="Session row" type="button">
+            Row
+          </button>
+        </SessionContextMenu>
+      )
+      fireEvent.contextMenu(screen.getByRole('button', { name: 'Session row' }))
+      const menu = await screen.findByRole('menu')
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Appearance' }))
+
+      const picker = (await screen.findByRole('button', { name: 'No color' })).closest<HTMLElement>(
+        '[data-slot="context-menu-sub-content"]'
+      )!
+
+      expect(getComputedStyle(picker).padding).toBe('0.5rem')
+      expect(parseFloat(getComputedStyle(picker).minWidth)).toBe(0)
+      // A menu of rows keeps the shared inset and width floor.
+      expect(getComputedStyle(menu).padding).toBe('4px')
+      expect(getComputedStyle(menu).minWidth).toBe('16rem')
+    } finally {
+      style.remove()
+      delete root.dataset.shell
+    }
   })
 
   it('omits Open in new tab entirely from a tab surface menu', async () => {

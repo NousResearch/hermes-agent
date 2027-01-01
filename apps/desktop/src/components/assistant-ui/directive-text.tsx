@@ -6,6 +6,7 @@ import type { FC, MouseEvent } from 'react'
 import { isPastedContentPath } from '@/app/chat/composer/large-paste'
 import { type I18nContextValue, useI18n } from '@/i18n'
 import { markBidiIsolated } from '@/lib/bidi'
+import { composerQuoteLabel } from '@/lib/composer-quote'
 import { ExternalLink, openLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionLinkTitle } from '@/lib/session-link-title'
@@ -305,6 +306,10 @@ function parseDirectiveText(text: string): Unstable_DirectiveSegment[] {
 export function refChipLabel(type: string, id: string): string {
   if (type === 'terminal') {
     return id || 'terminal'
+  }
+
+  if (type === 'quote') {
+    return composerQuoteLabel(id) || 'quote'
   }
 
   if (type === 'session') {

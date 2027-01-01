@@ -15,7 +15,8 @@ import {
   type SlashChipKind,
   slashIconElement
 } from '@/components/assistant-ui/directive-text'
-import { referenceKind, referenceRe, unwrapReferenceValue } from '@/components/assistant-ui/reference-kinds'
+import { composerReferenceRe, referenceKind, unwrapReferenceValue } from '@/components/assistant-ui/reference-kinds'
+import { composerQuoteLabel } from '@/lib/composer-quote'
 import { overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
 
 import { slashCommandMatches, type SlashCommandScanOptions } from './slash-refs'
@@ -127,9 +128,10 @@ export function beginComposerComposition(editor: HTMLElement) {
   delete editor.dataset.empty
 }
 
-/** @see referenceRe — the shared pattern every surface recognises a reference
- *  with. Module-level `/g` regexes carry `lastIndex`, so call sites reset it. */
-export const REF_RE = referenceRe()
+/** @see composerReferenceRe — the shared pattern the composer recognises a
+ *  reference with (plus its own transient `@quote:` chip). Module-level `/g`
+ *  regexes carry `lastIndex`, so call sites reset it. */
+export const REF_RE = composerReferenceRe()
 
 const ESC: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }
 
@@ -163,8 +165,10 @@ export function refChipHtml(kind: string, rawValue: string, displayLabel?: strin
   const text = `@${kind}:${quoteRefValue(id)}`
 
   const label = displayLabel || refChipLabel(kind, id)
+  // A quote chip's id is its encoded body; its label is what the user reads.
+  const title = kind === 'quote' ? label : id
 
-  return `<span contenteditable="false" dir="auto" title="${escapeHtml(id)}" data-ref-text="${escapeHtml(text)}" data-ref-id="${escapeHtml(id)}" data-ref-kind="${escapeHtml(kind)}" ${refAttrsHtml(kind)}>${directiveIconSvg(kind)}${escapeHtml(label)}</span>`
+  return `<span contenteditable="false" dir="auto" title="${escapeHtml(title)}" data-ref-text="${escapeHtml(text)}" data-ref-id="${escapeHtml(id)}" data-ref-kind="${escapeHtml(kind)}" ${refAttrsHtml(kind)}>${directiveIconSvg(kind)}${escapeHtml(label)}</span>`
 }
 
 export function refChipElement(kind: string, rawValue: string, displayLabel?: string) {
@@ -174,7 +178,7 @@ export function refChipElement(kind: string, rawValue: string, displayLabel?: st
 
   chip.contentEditable = 'false'
   chip.dir = 'auto'
-  chip.title = id
+  chip.title = kind === 'quote' ? displayLabel || refChipLabel(kind, id) : id
   chip.dataset.refText = text
   chip.dataset.refId = id
   chip.dataset.refKind = kind
@@ -220,10 +224,16 @@ function appendTextWithBreaks(target: DocumentFragment | HTMLElement, text: stri
 function chipSpans(text: string, options: SlashCommandScanOptions) {
   REF_RE.lastIndex = 0
 
-  const refs = Array.from(text.matchAll(REF_RE)).map(match => {
+  const refs = Array.from(text.matchAll(REF_RE)).flatMap(match => {
     const start = match.index ?? 0
+    const kind = match[1] || 'file'
 
-    return { end: start + match[0].length, node: () => refChipElement(match[1] || 'file', match[2] || ''), start }
+    // A quote ref that carries no decodable body is not ours: leave it as text.
+    if (kind === 'quote' && !composerQuoteLabel(match[2] || '')) {
+      return []
+    }
+
+    return [{ end: start + match[0].length, node: () => refChipElement(kind, match[2] || ''), start }]
   })
 
   const commands = slashCommandMatches(text, options).map(match => ({
@@ -657,8 +667,14 @@ export function composerHtml(text: string) {
 
   for (const match of text.matchAll(REF_RE)) {
     const index = match.index ?? 0
+    const kind = match[1] || 'file'
+
+    if (kind === 'quote' && !composerQuoteLabel(match[2] || '')) {
+      continue
+    }
+
     html += escapeHtml(text.slice(cursor, index)).replace(/\n/g, '<br>')
-    html += refChipHtml(match[1] || 'file', match[2] || '')
+    html += refChipHtml(kind, match[2] || '')
     cursor = index + match[0].length
   }
 

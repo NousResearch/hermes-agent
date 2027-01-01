@@ -42,20 +42,36 @@ export function reconcileFreshFirst(currentIds: string[], orderIds: string[]): s
   return mergeFreshByPosition([...new Set(currentIds)], [...new Set(orderIds.filter(id => current.has(id)))])
 }
 
-export function resolveManualSessionOrderIds(currentIds: string[], orderIds: string[], manual: boolean): string[] {
-  if (!manual || !currentIds.length || !orderIds.length) {
-    return []
-  }
+/** Ranks kept at most, unless more chats than this are listed. The lowest-ranked unlisted ones go first. */
+export const MAX_SAVED_RANKS = 500
 
+/**
+ * The hand-made order to save, given the chats listed right now. The list may be a cached or first page,
+ * so a chat missing from it keeps its rank; only a `removed` (deleted or archived) one gives it up.
+ */
+export function resolveManualSessionOrderIds(
+  currentIds: string[],
+  orderIds: string[],
+  manual: boolean,
+  removed: ReadonlySet<string> = new Set()
+): string[] {
+  const kept = manual ? [...new Set(orderIds)].filter(id => !removed.has(id)) : []
   const current = new Set(currentIds)
-  const retained = orderIds.filter(id => current.has(id))
 
-  if (!retained.length) {
-    return []
+  // Nothing listed has a rank, so there is no telling where the listed chats belong.
+  if (!kept.some(id => current.has(id))) {
+    return kept
   }
 
-  return reconcileFreshFirst(currentIds, orderIds)
+  const next = mergeFreshByPosition([...current], kept)
+  let spare = Math.max(MAX_SAVED_RANKS - current.size, 0)
+
+  return next.length > MAX_SAVED_RANKS ? next.filter(id => current.has(id) || spare-- > 0) : next
 }
+
+/** A drag among the listed chats: they swap places with each other, and unlisted ones keep their slots. */
+export const reorderListedSessions = (orderIds: string[], listedIds: string[]): string[] =>
+  mergeVisibleReorder(mergeFreshByPosition(listedIds, orderIds), listedIds)
 
 /**
  * Reorder `items` by `orderIds`. Items missing from the order are folded in by
@@ -63,7 +79,7 @@ export function resolveManualSessionOrderIds(currentIds: string[], orderIds: str
  * of everything the order knows stays on top, an older page that just loaded
  * sinks below the hand-picked list instead of jumping it.
  */
-export function orderByIds<T>(items: T[], getId: (item: T) => string, orderIds: string[]): T[] {
+export function orderByIds<T>(items: T[], getId: (item: T) => string, orderIds: readonly string[]): T[] {
   if (!orderIds.length) {
     return items
   }
@@ -119,7 +135,7 @@ export function orderByIds<T>(items: T[], getId: (item: T) => string, orderIds: 
  * them in the order they came in when nothing is ranked. Grouped views call
  * this on their own lane so a sort key reaches rows the flat list never renders.
  */
-export function rankSessions<T extends { id: string }>(sessions: T[], rankIds?: string[]): T[] {
+export function rankSessions<T extends { id: string }>(sessions: T[], rankIds?: readonly string[]): T[] {
   return rankIds?.length ? orderByIds(sessions, session => session.id, rankIds) : sessions
 }
 
@@ -157,7 +173,7 @@ export function sameIds(left: string[], right: string[]): boolean {
  * saved order doesn't know about keep the slot recency gave them — only the
  * ones it names are re-slotted, into the positions they already occupied.
  */
-export function orderRowsWithinGroups(rows: SidebarListRow[], orderIds: string[]): SidebarListRow[] {
+export function orderRowsWithinGroups(rows: SidebarListRow[], orderIds: readonly string[]): SidebarListRow[] {
   if (!orderIds.length || !rows.length) {
     return rows
   }
@@ -225,4 +241,18 @@ function clusterId(rows: SidebarListRow[]): string {
 /** The reorderable ids of a rendered row list: root sessions, in render order. */
 export function reorderableRowIds(rows: SidebarListRow[]): string[] {
   return rows.flatMap(row => (row.kind === 'session' && !row.entry.branchStem ? [row.entry.session.id] : []))
+}
+
+/** Splice a new visible-id order back into the full id list, keeping hidden
+ *  ids in their original slots. A drag while some date groups are collapsed
+ *  must not wipe those groups' saved ranking. */
+export function mergeVisibleReorder(allIds: string[], nextVisibleIds: string[]): string[] {
+  if (nextVisibleIds.length === allIds.length) {
+    return nextVisibleIds
+  }
+
+  const visible = new Set(nextVisibleIds)
+  let i = 0
+
+  return allIds.map(id => (visible.has(id) ? (nextVisibleIds[i++] ?? id) : id))
 }

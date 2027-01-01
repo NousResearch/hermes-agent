@@ -17,7 +17,7 @@ def _completed(returncode=0):
     return subprocess.CompletedProcess(args=[], returncode=returncode)
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 def test_darwin_uses_pbcopy():
     with patch.object(clip.subprocess, "run", return_value=_completed()) as run:
         assert clip.write_clipboard_text("hello") is True
@@ -26,8 +26,9 @@ def test_darwin_uses_pbcopy():
     assert run.call_args[1]["input"] == b"hello"
 
 
-@pytest.mark.linux_only
-def test_linux_falls_through_backends_until_success():
+@pytest.mark.platforms("linux")
+def test_linux_falls_through_backends_until_success(monkeypatch):
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     calls = []
 
     def fake_run(argv, **kwargs):
@@ -36,8 +37,6 @@ def test_linux_falls_through_backends_until_success():
         return _completed(returncode=0 if argv[0] == "xsel" else 1)
 
     with patch.object(clip, "_is_wsl", return_value=False), \
-         patch.dict(clip.os.environ, {}, clear=False), \
-         patch.object(clip.os.environ, "get", lambda k, d=None: None), \
          patch.object(clip.subprocess, "run", side_effect=fake_run):
         assert clip.write_clipboard_text("x") is True
     assert calls == ["xclip", "xsel"]

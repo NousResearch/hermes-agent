@@ -1,8 +1,8 @@
 import { atom, computed } from 'nanostores'
 
+import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { persistBoolean, storedBoolean } from '@/lib/storage'
-import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
-import { $busy } from '@/store/session'
+import { $focusedWindowProfile } from '@/store/focused-agent'
 
 /**
  * Petdex mascot state for the desktop floating pet.
@@ -150,8 +150,10 @@ export const $petActive = computed($petInfo, info => info.enabled && Boolean(inf
  * other profile, which is what makes per-profile pets work in app-global remote
  * mode (one backend serving every profile).
  */
+export const $petProfile = $focusedWindowProfile
+
 export function petProfile(): string {
-  return normalizeProfileKey($activeGatewayProfile.get())
+  return $petProfile.get()
 }
 
 /**
@@ -164,8 +166,25 @@ export const $petUnread = atom(false)
 export const markPetUnread = () => $petUnread.set(true)
 export const clearPetUnread = () => $petUnread.set(false)
 
-/** Steady activity flags (toolRunning / reasoning) set + cleared by the stream. */
-export const setPetActivity = (next: Partial<PetActivity>) => $petActivity.set({ ...$petActivity.get(), ...next })
+/** Steady activity flags (toolRunning / reasoning) set + cleared by the stream.
+ *
+ * The reasoning/tool flags are re-asserted on EVERY delta of those streams
+ * (dozens per second). Spreading into a fresh object each time notified every
+ * pet subscriber — and made `useStore($petActivity)` re-render the overlay —
+ * even though the flag it reads was already set. Only publish a genuinely
+ * changed value.
+ */
+export const setPetActivity = (next: Partial<PetActivity>) => {
+  const current = $petActivity.get()
+
+  for (const key in next) {
+    if (current[key as keyof PetActivity] !== next[key as keyof PetActivity]) {
+      $petActivity.set({ ...current, ...next })
+
+      return
+    }
+  }
+}
 
 let flashTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -186,7 +205,7 @@ export const setPetInfo = (info: PetInfo) => $petInfo.set(info)
 
 /**
  * Resolve the live activity state from the dedicated activity atom, falling back
- * to the always-present `$busy` chat signal so the pet reacts out of the box.
+ * to the primary session view's turn-busy so the pet reacts out of the box.
  *
  * `awaitingInput` (a clarify/approval blocking on the user) is an explicit flag
  * on `$petActivity` — set by the controller from `$attentionSessionIds` and
@@ -242,8 +261,12 @@ export const $petRoamDir = atom<-1 | 0 | 1>(0)
  * on this — never on `$petState` itself, which would feed back on its own
  * `$petMotion`-driven pose and stall the wander.
  */
+// Turn-busy comes from the active runtime's own slice (`$primaryBusy` in
+// session-view.tsx explains why the global `$busy` mirror can't be trusted:
+// #84434 / #84438). The pop-out overlay push reads the same atom so both
+// surfaces derive the pose from one signal.
 export const $petAtRest = computed(
-  [$petActivity, $busy],
+  [$petActivity, PRIMARY_SESSION_VIEW.$busy],
   (activity, busy): boolean => deriveLivePetState(activity, busy) === 'idle'
 )
 
@@ -252,8 +275,11 @@ export const $petAtRest = computed(
  * a roam pose (walking → `run`, hopping → `jump`) show through, so the wander
  * reads as deliberate movement.
  */
-export const $petState = computed([$petActivity, $busy, $petMotion], (activity, busy, motion): PetState => {
-  const base = deriveLivePetState(activity, busy)
+export const $petState = computed(
+  [$petActivity, PRIMARY_SESSION_VIEW.$busy, $petMotion],
+  (activity, busy, motion): PetState => {
+    const base = deriveLivePetState(activity, busy)
 
-  return base === 'idle' && motion ? motion : base
-})
+    return base === 'idle' && motion ? motion : base
+  }
+)

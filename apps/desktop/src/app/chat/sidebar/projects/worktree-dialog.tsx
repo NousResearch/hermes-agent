@@ -3,7 +3,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandItemCheck,
+  CommandList
+} from '@/components/ui/command'
 import {
   Dialog,
   DialogContent,
@@ -16,8 +24,12 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SanitizedInput } from '@/components/ui/sanitized-input'
 import type { HermesGitBranch } from '@/global'
 import { useI18n } from '@/i18n'
+import type { GitOwnerRoute } from '@/lib/desktop-git'
+import { isSubmitEnter } from '@/lib/ime'
 import { gitRef } from '@/lib/sanitize'
 import { notifyError } from '@/store/notifications'
+import type { AgentProfileRoute } from '@/store/profile'
+import { withoutArchivedProjects } from '@/store/project-cwd-match'
 import {
   $projectTree,
   $worktreeDialog,
@@ -81,14 +93,24 @@ export function WorktreeDialog() {
   // This component then owns it, so the project picker can change the target
   // and the user does not reopen the dialog.
   const [repoPath, setRepoPath] = useState('')
+  // Set while `repoPath` is another gateway's project: its git and its new session run there.
+  const [owner, setOwner] = useState<GitOwnerRoute | undefined>()
+  const [sessionOwner, setSessionOwner] = useState<AgentProfileRoute | undefined>()
   const [projectOpen, setProjectOpen] = useState(false)
 
-  // Every project with a working root is a valid target. The list is deduped by
-  // path, because an auto project and a user project can share one folder.
+  // Another gateway's repo is none of this window's projects, even at the same path.
+  const targetProjectId = useMemo(
+    () => (!owner && projectTree.length > 0 ? projectIdForCwd(repoPath) : null),
+    [owner, projectTree, repoPath]
+  )
+
+  // Every project with a working root is a valid target, except the folder of an
+  // archived project: it is listed only while it is the target. The list is deduped
+  // by path, because an auto project and a user project can share one folder.
   const projectOptions = useMemo(() => {
     const seen = new Set<string>()
 
-    return projectTree.flatMap(node => {
+    return withoutArchivedProjects(projectTree, owner ? '' : repoPath).flatMap(node => {
       const path = projectRootCwd(node)
 
       if (!path || seen.has(path)) {
@@ -99,7 +121,7 @@ export function WorktreeDialog() {
 
       return [{ id: node.id, label: node.label, path }]
     })
-  }, [projectTree])
+  }, [owner, projectTree, repoPath])
 
   // The project that owns the target repo. `repoPath` is often a linked
   // worktree, for example `<repo>/.worktrees/<branch>`, and no project row has
@@ -109,10 +131,12 @@ export function WorktreeDialog() {
   // to a path match: two projects can share a folder, and the dedupe above
   // keeps only the first, so the owner's own row can be the one it dropped.
   const activeOption = useMemo(() => {
-    const owner = projectTree.length > 0 ? projectIdForCwd(repoPath) : null
+    if (owner) {
+      return null
+    }
 
-    return projectOptions.find(o => o.id === owner) ?? projectOptions.find(o => o.path === repoPath) ?? null
-  }, [projectOptions, projectTree, repoPath])
+    return projectOptions.find(o => o.id === targetProjectId) ?? projectOptions.find(o => o.path === repoPath) ?? null
+  }, [owner, projectOptions, repoPath, targetProjectId])
 
   const activeProjectLabel = activeOption?.label ?? repoPath.split('/').pop() ?? repoPath
 
@@ -125,6 +149,8 @@ export function WorktreeDialog() {
       setConvertMode(false)
       setSelectedBase(state.base ?? '')
       setRepoPath(state.repoPath)
+      setOwner(state.owner)
+      setSessionOwner(state.sessionOwner)
       setBranches([])
     }
   }, [state])
@@ -143,17 +169,17 @@ export function WorktreeDialog() {
     setBranchesLoading(true)
 
     try {
-      setBranches(await listRepoBranches(repoPath))
+      setBranches(await listRepoBranches(repoPath, owner))
     } catch {
       setBranches([])
     } finally {
       setBranchesLoading(false)
     }
-  }, [repoPath])
+  }, [owner, repoPath])
 
   // Give the new worktree to a fresh session, then close the dialog.
   const started = (path: string) => {
-    requestStartWorkSession(path)
+    requestStartWorkSession(path, undefined, { owner: sessionOwner ?? owner })
     closeWorktreeDialog()
   }
 
@@ -167,7 +193,7 @@ export function WorktreeDialog() {
     setPending(true)
 
     try {
-      const result = await startWorkInRepo(repoPath, { base: selectedBase || undefined, branch, name: branch })
+      const result = await startWorkInRepo(repoPath, { base: selectedBase || undefined, branch, name: branch }, owner)
 
       if (result) {
         started(result.path)
@@ -193,10 +219,10 @@ export function WorktreeDialog() {
       if (branch.worktreePath) {
         result = { branch: branch.name, path: branch.worktreePath }
       } else if (branch.isDefault) {
-        await switchBranchInRepo(repoPath, branch.name)
+        await switchBranchInRepo(repoPath, branch.name, owner)
         result = { branch: branch.name, path: repoPath }
       } else {
-        result = await startWorkInRepo(repoPath, { existingBranch: branch.name })
+        result = await startWorkInRepo(repoPath, { existingBranch: branch.name }, owner)
       }
 
       if (result) {
@@ -241,17 +267,28 @@ export function WorktreeDialog() {
                 <Codicon className="shrink-0 text-(--ui-text-tertiary)" name="chevron-down" size="0.75rem" />
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="start" className="z-(--z-modal-popover) min-w-(--radix-popover-trigger-width) p-0">
-              <Command filter={(value, search) => (value.toLowerCase().includes(search.toLowerCase()) ? 1 : 0)}>
+            <PopoverContent
+              align="start"
+              className="z-(--z-modal-popover) min-w-(--radix-popover-trigger-width)"
+              variant="menu"
+            >
+              <Command
+                filter={(value, search) => (value.toLowerCase().includes(search.toLowerCase()) ? 1 : 0)}
+                variant="menu"
+              >
                 <CommandInput autoFocus placeholder={p.worktreeProjectPlaceholder} />
-                <CommandList className="max-h-64">
+                <CommandList>
                   <CommandEmpty>{p.worktreeProjectNone}</CommandEmpty>
                   <CommandGroup>
                     {projectOptions.map(option => (
                       <CommandItem
+                        checked={option === activeOption}
                         key={option.path}
                         onSelect={() => {
                           setRepoPath(option.path)
+                          // The picker lists this window's projects.
+                          setOwner(undefined)
+                          setSessionOwner(undefined)
                           // The new repo has its own branches. Drop the old
                           // list and the old base, so nothing stale stays.
                           setBranches([])
@@ -262,9 +299,7 @@ export function WorktreeDialog() {
                       >
                         <Codicon className="shrink-0 text-(--ui-text-tertiary)" name="repo" size="0.8rem" />
                         <span className="truncate">{option.label}</span>
-                        {option === activeOption && (
-                          <Codicon className="ml-auto shrink-0 text-(--ui-accent)" name="check" size="0.8rem" />
-                        )}
+                        <CommandItemCheck checked={option === activeOption} />
                       </CommandItem>
                     ))}
                   </CommandGroup>
@@ -310,7 +345,7 @@ export function WorktreeDialog() {
               autoFocus
               disabled={pending}
               onKeyDown={event => {
-                if (event.key === 'Enter') {
+                if (isSubmitEnter(event)) {
                   event.preventDefault()
                   void submit()
                 } else if (event.key === 'Escape') {
@@ -326,8 +361,9 @@ export function WorktreeDialog() {
               disabled={pending}
               // Remount on a repo change, so the picker loads the branches of
               // the new repo and does not show those of the previous project.
-              key={repoPath}
+              key={`${owner?.connectionId ?? ''}:${repoPath}`}
               onValueChange={setSelectedBase}
+              owner={owner}
               repoPath={repoPath}
               value={selectedBase}
             />

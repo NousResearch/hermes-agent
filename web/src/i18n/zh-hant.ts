@@ -92,9 +92,18 @@ export const zhHant: Translations = {
     webUi: "管理面板",
   },
 
+  // ── System page: Memory section ──
+  systemMemory: {
+    activeProvider: "目前記憶提供者",
+    noProvider: "無 — 僅內建",
+    builtinLayer: "內建層",
+    builtinNote: "MEMORY.md 和 USER.md 是 Hermes 自己的記憶，獨立於任何外部提供者。兩者預設都會載入工作階段；設定開關 (memory.memory_enabled / memory.user_profile_enabled) 可分別關閉。外部提供者是對它們的補充，絕不會取代它們。",
+  },
+
   status: {
     actionFailed: "動作失敗",
     actionFinished: "已完成",
+    actionFinishedOwed: "已更新，但仍有待完成的步驟（重新執行 `hermes update` 以完成）",
     actions: "動作",
     agent: "代理",
     activeSessions: "使用中工作階段",
@@ -140,6 +149,7 @@ export const zhHant: Translations = {
     noMatch: "沒有符合的工作階段",
     startConversation: "開始對話後將顯示於此",
     noMessages: "尚無訊息",
+    showEarlier: "顯示更早的訊息",
     untitledSession: "未命名工作階段",
     deleteSession: "刪除工作階段",
     confirmDeleteTitle: "刪除工作階段？",
@@ -162,9 +172,14 @@ export const zhHant: Translations = {
     deleteSelectedConfirmMessage:
       "此操作將永久刪除所選的 {count} 個工作階段及其所有訊息。無法復原。",
     selectedSessionsDeleted: "已刪除 {count} 個工作階段",
+    selectedSessionsSkippedActive: "已刪除 {deleted} 個；{count} 個因仍有回合執行中而保留",
     failedToDeleteSelected: "刪除所選工作階段失敗",
     resumeInChat: "在對話中繼續",
     newChat: "新對話",
+    workspace: "工作區",
+    workspaceDefault: "預設",
+    workspaceRescan: "重新掃描儲存庫",
+    workspaceCustom: "其他路徑…",
     previousPage: "上一頁",
     nextPage: "下一頁",
     roles: {
@@ -203,7 +218,6 @@ export const zhHant: Translations = {
 
   models: {
     modelsUsed: "使用模型數",
-    estimatedCost: "預估費用",
     tokens: "Token",
     sessions: "工作階段",
     avgPerSession: "平均/工作階段",
@@ -323,6 +337,8 @@ export const zhHant: Translations = {
     disableRuntime: "停用",
     enableAfterInstall: "安裝後啟用",
     enableRuntime: "啟用",
+    toggleTakesEffectAfterRestart:
+      "已儲存 — 重新啟動閘道以套用變更。",
     forceReinstall: "強制重新安裝（先刪除既有資料夾）",
     headline:
       "探索、安裝、啟用並更新 Hermes 外掛（對齊 `hermes plugins` CLI）。",
@@ -353,6 +369,13 @@ export const zhHant: Translations = {
     authRequired: "需要驗證",
     authRequiredHint: "執行此指令以完成驗證：",
     updateGit: "Git pull",
+    updateAll: "全部更新",
+    updatingAll: "正在更新外掛…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `已更新 ${updated}，需審核 ${needsReview}，失敗 ${failed}`,
+    autoUpdate: "自動更新",
+    autoUpdateDesc: (hours: number) =>
+      `閘道檢查時（每 ${hours} 小時）自動套用外掛更新。更新後的程式碼會在新工作階段中載入。`,
     versionBadge: "版本",
     showInSidebar: "顯示於側邊欄",
     hideFromSidebar: "從側邊欄隱藏",
@@ -468,6 +491,8 @@ export const zhHant: Translations = {
     copyCliCommand: "複製 CLI 指令（外部 / 備援用）",
     connect: "連線",
     sessionExpires: "工作階段將於 {time} 後過期",
+    sessionExpiredNoError:
+      "登入已過期，且未能連線到提供方。這通常表示登入頁面在開啟的分頁中卡住了（伺服器端問題）——請在該分頁完成登入後點擊重試。若仍失敗，請改用 API 金鑰或 CLI。",
     initiatingLogin: "正在啟動登入流程…",
     exchangingCode: "正在交換權杖…",
     connectedClosing: "已連線！正在關閉…",
@@ -772,5 +797,26 @@ export const zhHant: Translations = {
       "工作區路徑（選填，留空則依負責人推導）",
     logTruncated: "（顯示最後 100 KB — 完整日誌位於 ",
     logAt: "）",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `仍在使用先前登入 ${name} 的帳戶。`,
+    keep: "保留",
+    signOut: "登出",
+    signedOut: (name: string) => `已登出 ${name}。`,
+  },
+  channelsCatalog: {
+    title: "可安裝",
+    hint: "來自 Hermes 外掛目錄的訊息平台。安裝後會新增並啟用其外掛，然後開啟設定。",
+    badgeOfficial: "官方",
+    badgeVerified: "已驗證",
+    disclosure: "揭露：",
+    lazyInstallsOff: "自動安裝外掛已關閉（security.allow_lazy_installs）。",
+    pluginNeedsPackage: (module: string) => `此外掛需要 Python 套件 ${module}，但尚未安裝。請更新或重新安裝外掛，然後重新啟動閘道。`,
+    pluginNotLoaded: "無法載入此外掛。原因請查看閘道日誌。",
+    run: "執行：",
+    install: "安裝",
+    installing: "正在安裝…",
+    installed: (title: string) => `${title} 已安裝。輸入其憑證以完成連線。`,
+    installFailed: (title: string) => `無法安裝 ${title}`,
   },
 };

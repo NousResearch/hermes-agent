@@ -44,3 +44,19 @@ export function writeSettingFile(file: string, value: unknown): void {
     throw new Error(`Could not write ${path.basename(file)} (${reason})`, { cause: error })
   }
 }
+
+/**
+ * Save a setting unless the file already says the same. Every window reports its settings while it loads,
+ * and rewriting them each time makes the whole app wait for the disk.
+ */
+export function writeSettingFileIfChanged(file: string, value: unknown): void {
+  try {
+    if (fs.readFileSync(file, 'utf8') === JSON.stringify(value, null, 2)) {
+      return
+    }
+  } catch {
+    // Missing or unreadable: write it.
+  }
+
+  writeSettingFile(file, value)
+}

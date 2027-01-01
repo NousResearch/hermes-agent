@@ -812,6 +812,8 @@ export const af: Translations = {
     badgeVerified: "Geverifieer",
     disclosure: "Openbaarmaking:",
     lazyInstallsOff: "Outomatiese inprop-installasies is af (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Hierdie inprop benodig die Python-pakket ${module}, wat nie geïnstalleer is nie. Dateer die inprop op of herinstalleer dit, en herbegin dan die gateway.`,
+    pluginNotLoaded: "Hierdie inprop kon nie gelaai word nie. Sien die gateway-log vir die oorsaak.",
     run: "Voer uit:",
     install: "Installeer",
     installing: "Installeer tans…",

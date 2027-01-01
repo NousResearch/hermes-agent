@@ -46,5 +46,7 @@ export const frDesktopCommands = {
   timestampsUsage: 'utilisation : /timestamps [on|off|status]',
   timestampsOn: 'Horodatage : activé (cette fenêtre ; définissez display.timestamps dans config.yaml pour le garder)',
   timestampsOff:
-    'Horodatage : désactivé (cette fenêtre ; définissez display.timestamps dans config.yaml pour le garder)'
+    'Horodatage : désactivé (cette fenêtre ; définissez display.timestamps dans config.yaml pour le garder)',
+  voiceChat: (button: string, shortcuts: string) =>
+    `Pour démarrer un chat vocal, cliquez sur « ${button} » au bout du champ de message vide, ou utilisez le raccourci vocal dans Réglages → ${shortcuts}.`
 }

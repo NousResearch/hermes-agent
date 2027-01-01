@@ -78,7 +78,7 @@ export function useApprovalAnnouncements(
   useEffect(() => {
     // An older backend sends no id: its one card per chat counts as new again once it has left.
     const legacy = `legacy:${sessionId}`
-    const keyOf = (request: ApprovalRequest) => request.requestId ?? legacy
+    const keyOf = (request: ApprovalRequest) => request.requestId ?? request.serverRequestId ?? legacy
 
     if (!requests.some(request => keyOf(request) === legacy)) {
       announced.delete(legacy)
@@ -142,4 +142,19 @@ export function handApprovalFocusOn(card: HTMLElement | null, stack: HTMLElement
   }
 
   window.setTimeout(attempt, 0)
+}
+
+/** The card in *stack* was replaced before it was answered. A keyboard that was on it stays in this stack,
+ *  not on <body>, from where its next key would go to the chat that holds the message box. */
+export function holdApprovalFocus(stack: HTMLElement | null) {
+  if (stack?.contains(document.activeElement)) {
+    stack.focus({ preventScroll: true })
+  }
+}
+
+/** The pause is over: a keyboard held by `holdApprovalFocus` goes on as after an answer. */
+export function passHeldApprovalFocus(stack: HTMLElement | null) {
+  if (stack && document.activeElement === stack) {
+    handApprovalFocusOn(stack, stack.closest<HTMLElement>('[data-approval-stack]'))
+  }
 }

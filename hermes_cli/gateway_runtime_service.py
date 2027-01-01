@@ -252,12 +252,12 @@ def _windows_task_name(home: Path) -> str:
 
 
 def refresh_ready_owner_launcher(home: Path, observed) -> None:
-    """Repair a ready owner's logon launcher (``refresh_dead_launcher``). Ensure returns a ready owner
+    """Repair the logon launcher of a ready owner, or one attached early (``refresh_dead_launcher``). Ensure returns a ready owner
     before discovery, yet one can run on the new payload while its launcher still names the deleted
     interpreter: started by ``hermes gateway start``, or the old payload removed once it outlived it."""
-    if observed.state != "ready" or sys.platform != "win32":
+    from hermes_cli.gateway_runtime import EARLY_ATTACH, control_home_for
+    if sys.platform != "win32" or (observed.state != "ready" and observed.reason_code != EARLY_ATTACH):
         return
-    from hermes_cli.gateway_runtime import control_home_for
     from hermes_cli.gateway_windows_store import refresh_dead_launcher
     owner = control_home_for(home, observed.endpoint)
     refresh_dead_launcher(owner, _windows_task_name(owner))

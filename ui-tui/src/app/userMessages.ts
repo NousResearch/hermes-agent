@@ -298,6 +298,8 @@ const TURN_CODE_KEY: Record<string, keyof Translations['userMessages']['turn']['
   context_overflow: 'contextOverflow',
   data_policy_denied: 'dataPolicyDenied',
   format_error: 'formatError',
+  local_model_not_found: 'localModelNotFound',
+  local_pick_pending: 'localPickPending',
   local_runtime_unavailable: 'localRuntimeUnavailable',
   model_not_found: 'modelNotFound',
   overloaded: 'overloaded',

@@ -52,7 +52,7 @@ async def test_an_api_turn_never_arms_a_wake(tmp_path, monkeypatch, listener):
 @pytest.mark.parametrize('answered', [True, False])
 async def test_a_notice_waits_for_its_profiles_authority(tmp_path, monkeypatch, answered):
     """A rescan serves ``beta`` while its chat's job asks. The chat is routed through the default bot."""
-    import gateway.session_authority as session_authority
+    from gateway import session_authority
     from gateway.platforms.base import SendResult
     from gateway.platforms.event import MessageEvent
     from gateway.profile_routing import ProfileRoute

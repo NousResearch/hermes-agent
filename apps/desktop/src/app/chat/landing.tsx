@@ -1,9 +1,12 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useMemo, useRef, useState } from 'react'
 
+import { type HeldExchangeProps, useHeldExchangeShown } from '@/app/discovery/held-exchange'
 import { LandingGreeting } from '@/app/discovery/starter-ideas'
+import { useVoiceCallSpoken } from '@/components/assistant-ui/thread/voice-spoken-lines'
 import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { $backdrop } from '@/store/backdrop'
 import { $launchRestore } from '@/store/launch-restore'
 import { $introView } from '@/store/onboarding-intro'
 import { $freshDraftKey, $freshDraftReady } from '@/store/session'
@@ -95,4 +98,20 @@ export function useComposerLanding(
   )
 
   return { around, disabled: !gatewayOpen && !signUpRequired }
+}
+
+/** What the page behind the composer looks like, for the composer's cover (stage.css): where the new
+ *  chat's composer stands, whether nothing can scroll behind it, and whether the Backdrop image is on.
+ *  A chat with no messages can still hold text: a message held until sign up, or a voice call's
+ *  captions. */
+export function useChatPageAttributes(centered: boolean, empty: boolean, where: HeldExchangeProps) {
+  const backdrop = useStore($backdrop)
+  const held = useHeldExchangeShown(where)
+  const spoken = useVoiceCallSpoken()
+
+  return {
+    'data-chat-backdrop': backdrop ? '' : undefined,
+    'data-chat-empty': empty && !held && !spoken ? '' : undefined,
+    'data-chat-landing': centered
+  }
 }

@@ -14,6 +14,7 @@ import type { SessionListRow } from '@hermes/plugin-sdk'
 
 import { $botMeta, botMetaKey, botOwner, persistBotMetaSnapshot } from './data'
 import { botsText } from './i18n'
+import { reconcileTitle } from './labels'
 import { backendTargetProfile, botConnectionRoute, botRosterMeta, botWorkspaceOwnerKey, requestForBot } from './routing'
 import type { RpcErrorLike } from './routing'
 import { getPluginCtx } from './shared'
@@ -112,15 +113,17 @@ interface OpenStoredBotChatOptions {
    *  always replaced the first; ⌘-click / "Open in new tab" on a bot row
    *  pass `tab` so two Bot Chats can stay open side by side. */
   intent?: BotChatOpenIntent
+  watch?: OpenWatch
 }
 
+export type OpenWatch = Awaited<ReturnType<typeof host.prepareUserOpen>>
 export type BotChatOpenIntent = 'in-place' | 'tab'
 
 async function openStoredBotChat(
   owner: RosterRow | string,
   storedId: string,
   summary: CanonicalChatRow,
-  { background = false, intent = 'in-place' }: OpenStoredBotChatOptions = {}
+  { background = false, intent = 'in-place', watch }: OpenStoredBotChatOptions = {}
 ): Promise<string> {
   if (!storedId || typeof host.openSession !== 'function') {
     throw new Error('This Hermes Desktop version cannot open stored sessions')
@@ -183,7 +186,8 @@ async function openStoredBotChat(
     workspaceMode: 'bots',
     workspaceOwnerKey: ownerKey,
     retryHydrationTimeoutOnce: true,
-    tabTitle: CANONICAL_CHAT_TITLE
+    tabTitle: CANONICAL_CHAT_TITLE,
+    watch
   })
 
   return storedId
@@ -564,6 +568,7 @@ interface CreateCanonicalChatOptions {
   intent?: BotChatOpenIntent
   kickoff?: boolean
   openingStillCurrent?: (() => boolean) | null
+  watch?: OpenWatch
 }
 
 interface OpenCanonicalChatOptions {
@@ -579,6 +584,8 @@ interface OpenCanonicalChatOptions {
   /** See OpenStoredBotChatOptions.intent. Only honored for an EXISTING Bot
    *  Chat; a freshly minted one always lands in main. */
   intent?: BotChatOpenIntent
+  /** What `host.prepareUserOpen` returned for this click. */
+  watch?: OpenWatch
 }
 
 /** The self-introduction a brand-new bot is born with (#91827).
@@ -698,7 +705,7 @@ export async function createCanonicalChat(
 
 function ensureCanonicalChat(
   owner: RosterRow | string,
-  { intent = 'in-place', kickoff = false, openingStillCurrent = null }: CreateCanonicalChatOptions = {}
+  { intent = 'in-place', kickoff = false, openingStillCurrent = null, watch }: CreateCanonicalChatOptions = {}
 ): Promise<CanonicalChatOpen | null> {
   const { bot, name, key, route } = botOwner(owner)
   const inflight = canonicalCreations.get(key)
@@ -718,7 +725,8 @@ function ensureCanonicalChat(
       keepAllProfilesScope: route ? true : false,
       workspaceMode: 'bots',
       workspaceOwnerKey: botWorkspaceOwnerKey(bot),
-      tabTitle: CANONICAL_CHAT_TITLE
+      tabTitle: CANONICAL_CHAT_TITLE,
+      watch
     })
 
   if (inflight) {
@@ -751,7 +759,7 @@ function ensureCanonicalChat(
     const openedId = String(row.resolved_id || row.id)
 
     if (typeof host.openSession === 'function' && canNavigate()) {
-      await openStoredBotChat(owner, openedId, row, { intent })
+      await openStoredBotChat(owner, openedId, row, { intent, watch })
     }
 
     return { openedId, registryId: String(row.id) }
@@ -941,7 +949,7 @@ async function mountFreshCanonical(
  *  bot's chat opens without re-homing Desktop's chrome. */
 export async function openBotCanonicalChat(
   owner: RosterRow | string,
-  { background = false, openingStillCurrent = null, intent = 'in-place' }: OpenCanonicalChatOptions = {}
+  { background = false, openingStillCurrent = null, intent = 'in-place', watch }: OpenCanonicalChatOptions = {}
 ): Promise<CanonicalChatOpen | null> {
   const existing = await findExistingCanonicalChat(owner)
 
@@ -951,7 +959,7 @@ export async function openBotCanonicalChat(
     }
 
     const openedId = existing.resolved_id || existing.id
-    await openStoredBotChat(owner, openedId, existing, { background, intent })
+    await openStoredBotChat(owner, openedId, existing, { background, intent, watch })
 
     // Both identities matter downstream: the durable registry row names the
     // chat; the resolved lineage tip is what actually takes session focus.
@@ -973,7 +981,7 @@ export async function openBotCanonicalChat(
   // A row that turns up during creation (a racing writer, a title conflict)
   // is an existing chat: it keeps the caller's tab intent and reports the
   // tip it actually opened.
-  return ensureCanonicalChat(owner, { intent, openingStillCurrent })
+  return ensureCanonicalChat(owner, { intent, openingStillCurrent, watch })
 }
 
 export async function prepareBotSource(bot: RosterRow) {
@@ -1035,13 +1043,12 @@ async function readServerProfileRow(bot: RosterRow) {
 
   if (server && typeof server === 'object') {
     const key = botMetaKey(bot)
-    $botMeta.set({
-      ...$botMeta.get(),
-      [key]: {
-        ...($botMeta.get()[key] || {}),
-        ...server
-      }
-    })
+    const held = $botMeta.get()[key]
+    const next = { ...held, ...server }
+    if (bot.remoteSource) {
+      reconcileTitle(next, held, String(server.title || '').trim())
+    }
+    $botMeta.set({ ...$botMeta.get(), [key]: next })
     persistBotMetaSnapshot($botMeta.get(), true)
   }
 

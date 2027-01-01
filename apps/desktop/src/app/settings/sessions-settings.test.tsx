@@ -3,10 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { setSessionArchived } from '@/hermes'
+import { deleteSession, setSessionArchived } from '@/hermes'
 import { en } from '@/i18n/en'
 import { rememberArchivedSession, resetArchiveUndoHistory, takeLastArchivedSession } from '@/store/archive-undo'
 import { $messagingSessions, $sessions, setMessagingSessions, setSessions } from '@/store/session'
+import { readSidebarSnapshot, saveSidebarSnapshot, sidebarSnapshotScopeKey } from '@/store/sidebar-snapshot'
 import type { SessionInfo } from '@/types/hermes'
 
 import { SessionsSettings } from './sessions-settings'
@@ -19,6 +20,7 @@ vi.mock('@/i18n', () => ({
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  deleteSession: vi.fn().mockResolvedValue({ ok: true }),
   getHermesConfigRecord: vi.fn().mockResolvedValue({ config: {} }),
   setSessionArchived: vi.fn().mockResolvedValue(undefined)
 }))
@@ -31,6 +33,8 @@ vi.mock('@/store/sidebar-archive', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   listEveryArchivedSession
 }))
+
+vi.mock('@/store/confirm', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
 
 const selectDesktopPaths = vi.hoisted(() => vi.fn())
 
@@ -152,6 +156,25 @@ describe('SessionsSettings unarchive', () => {
     expect(takeLastArchivedSession()?.row?.connection_id).toBe('local')
     expect(takeLastArchivedSession()).toBeUndefined()
   })
+})
+
+it('takes a chat it deletes for good out of the saved page of its agent, and keeps it when the delete fails', async () => {
+  const chat = { ...archivedMatrixSession, id: 'old-chat', profile: 'work', source: 'desktop' }
+  const page = sidebarSnapshotScopeKey('local', 'work')
+  const saved = () => readSidebarSnapshot(page)?.map(session => session.id)
+  saveSidebarSnapshot(page, [{ ...chat, archived: false }, { ...chat, archived: false, id: 'kept-chat' }])
+  listEveryArchivedSession.mockResolvedValue([chat])
+  render(<SessionsSettings />)
+  fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
+  const button = await screen.findByRole('button', { name: en.settings.sessions.deletePermanently })
+
+  vi.mocked(deleteSession).mockRejectedValueOnce(new Error('offline'))
+  await act(async () => fireEvent.click(button))
+  expect(saved()).toEqual(['old-chat', 'kept-chat'])
+
+  await act(async () => fireEvent.click(button))
+  expect(deleteSession).toHaveBeenCalledTimes(2)
+  expect(saved()).toEqual(['kept-chat'])
 })
 
 describe('SessionsSettings archive load', () => {

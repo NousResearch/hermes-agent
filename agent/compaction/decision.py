@@ -43,21 +43,23 @@ CompactionStrategy = Literal["sync", "prepared", "native"]
 BlockKind = Literal["transient", "fatal"]
 
 # Block reasons published by ``agent.compaction.guard.block_reason`` and the compressor's
-# ``_compression_block_reason``; the prefixed ones carry ``:<seconds>``.
-_TRANSIENT_PREFIXES = ("cooldown", "structural_backoff")
-_TRANSIENT_REASONS = frozenset({"rapid_refill", "unread_rows"})
+# ``_compression_block_reason``; the clock ones carry ``:<seconds>``.
+_TRANSIENT = frozenset({"cooldown", "structural_backoff", "rapid_refill", "unread_rows"})
 # Elective-only latches: the guard admits a provider-proven overflow past them (reported as ``skip_cooldown``).
-_ELECTIVE_ONLY_PREFIXES = ("cooldown", "rapid_refill")
+_ELECTIVE_ONLY = frozenset({"cooldown", "rapid_refill"})
 # Latches that lapse on their own clock; any other transient block may be re-armed every turn.
-_SELF_CLEARING_PREFIXES = ("cooldown", "structural_backoff", "rapid_refill")
+_SELF_CLEARING = frozenset({"cooldown", "structural_backoff", "rapid_refill"})
 # Consecutive overflow turns a block that does not lapse on its own may defer before it counts.
 OVERFLOW_DEFERRAL_CAP = 2
 
 
+def _latch(reason: str) -> str:
+    return reason.split(":", 1)[0]
+
+
 def block_kind(reason: str) -> BlockKind:
     """``transient`` for a latch that lapses on its own; ``fatal`` for ``ineffective`` or anything unrecognised."""
-    head = reason.split(":", 1)[0]
-    return "transient" if head in _TRANSIENT_PREFIXES or head in _TRANSIENT_REASONS else "fatal"
+    return "transient" if _latch(reason) in _TRANSIENT else "fatal"
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,18 +111,21 @@ class CompactionDecision:
 
 def self_clearing(reason: str) -> bool:
     """Whether block *reason* lapses on its own clock (and so may defer an overflow without limit)."""
-    return reason.split(":", 1)[0] in _SELF_CLEARING_PREFIXES
+    return _latch(reason) in _SELF_CLEARING
 
 
-def _elective_only(reason: str) -> bool:
-    return reason.split(":", 1)[0] in _ELECTIVE_ONLY_PREFIXES
+def _not_due(s: CompactionSnapshot) -> str | None:
+    """Why the request needs no compaction, or None when it does."""
+    if not s.is_overflow:
+        return "below_threshold" if s.prompt_tokens < s.threshold_tokens else None
+    fits = s.post_truncation_tokens is not None and s.post_truncation_tokens < s.threshold_tokens
+    return "fits_after_truncation" if fits else None
 
 
 def evaluate_compaction_decision(snapshot: CompactionSnapshot, guard: CompactionGuard) -> CompactionDecision:
     """The single automatic-compaction verdict for *snapshot* under *guard* (pure and deterministic)."""
     s = snapshot
-    overflow = s.is_overflow
-    budget = s.context_window if overflow and s.context_window > 0 else s.threshold_tokens
+    budget = s.context_window if s.is_overflow and s.context_window > 0 else s.threshold_tokens
 
     def verdict(action: CompactionAction, reason: str, *, benign: bool = False, exhausts: bool = False) -> CompactionDecision:
         return CompactionDecision(
@@ -129,27 +134,21 @@ def evaluate_compaction_decision(snapshot: CompactionSnapshot, guard: Compaction
 
     if not guard.enabled:
         return verdict("none", "disabled")
-    if overflow:
-        if s.post_truncation_tokens is not None and s.post_truncation_tokens < s.threshold_tokens:
-            return verdict("none", "fits_after_truncation")
-    elif s.prompt_tokens < s.threshold_tokens:
-        return verdict("none", "below_threshold")
+    if not_due := _not_due(s):
+        return verdict("none", not_due)
     if s.lock_held:
         return verdict("defer_lock", "lock_held" if s.turn_fits_window else "lock_held_over_window", benign=True)
-    reason = guard.block_reason
-    if reason:
-        if block_kind(reason) == "fatal":
-            return verdict("skip_guard", reason, exhausts=overflow and not s.turn_fits_window)
-        if overflow and not self_clearing(reason) and s.overflow_deferrals >= OVERFLOW_DEFERRAL_CAP:
-            return verdict("skip_guard", f"{reason}:deferral_cap", exhausts=not s.turn_fits_window)
-        action: CompactionAction = "skip_cooldown" if _elective_only(reason) else "skip_guard"
-        return verdict(action, reason, benign=True)
-    if not overflow and guard.min_new_messages > 0 and s.new_messages_since_last_compaction < guard.min_new_messages:
+    if reason := guard.block_reason:
+        fatal = block_kind(reason) == "fatal"
+        if not fatal and s.is_overflow and not self_clearing(reason) and s.overflow_deferrals >= OVERFLOW_DEFERRAL_CAP:
+            fatal, reason = True, f"{reason}:deferral_cap"
+        action: CompactionAction = "skip_cooldown" if _latch(reason) in _ELECTIVE_ONLY else "skip_guard"
+        return verdict(action, reason, benign=not fatal, exhausts=fatal and s.is_overflow and not s.turn_fits_window)
+    if not s.is_overflow and 0 < guard.min_new_messages > s.new_messages_since_last_compaction:
         return verdict("skip_cooldown", "too_few_new_messages", benign=True)
+    why = "overflow" if s.is_overflow else "over_threshold"
     if s.prepared_enabled and s.has_pending_prepared:
-        if s.turn_fits_window and not overflow:
+        if s.turn_fits_window and not s.is_overflow:
             return verdict("prepare_bg", "prepared_pass_pending", benign=True)
-        return verdict("splice_prepared", "overflow" if overflow else "over_window")
-    if s.strategy == "native":
-        return verdict("native_compact", "overflow" if overflow else "over_threshold")
-    return verdict("compact_sync", "overflow" if overflow else "over_threshold")
+        return verdict("splice_prepared", "overflow" if s.is_overflow else "over_window")
+    return verdict("native_compact" if s.strategy == "native" else "compact_sync", why)

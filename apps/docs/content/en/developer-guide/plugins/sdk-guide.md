@@ -6,6 +6,13 @@ description: Build a tool and a reply hook, prepare plugin.yaml, and migrate a r
 
 # Write a Python plugin
 
+:::caution[Move catalog plugins to the SDK before January 31, 2027]
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that do not use `hermes_sdk`. This covers new submissions and updates to plugins already in the catalog. Until then, CI only warns.
+
+- **Migrate now.** Start with [Migrate a native plugin](#migrate-a-native-plugin) and finish before that date.
+- **Missing something?** If the SDK lacks a seam your plugin needs, [open an issue](https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml) and reach out on [Discord](https://discord.gg/NousResearch) early. [Outside the current SDK](#outside-the-current-sdk) lists what to include.
+:::
+
 The Python SDK ships with Hermes Agent. Use the checkout or installation that will run your plugin. `hermes plugins manifest --help` tells you whether that version includes the author command. The [SDK reference](./sdk/index.md) describes the API in this version of Hermes Agent. The [Desktop SDK](../desktop-plugin-sdk.md) is a separate JavaScript API.
 
 Use `hermes_sdk.API_VERSION` (`"0.1.0-beta"`) to check the Python plugin API. It is independent of the Hermes release and your plugin's version.
@@ -74,7 +81,7 @@ The first command updates `provides_tools`, `provides_hooks` and `provides_middl
 
 `--require-sdk` accepts Hermes imports only from `hermes_sdk` and its [public SDK modules](./sdk/index.md). Use relative imports for your own files. The rule covers helpers, type-only imports and fallback branches. The [legacy import list](./public-api.md) still applies to ordinary `register(ctx)` validation. A standalone `dashboard/plugin_api.py` runs separately. If the SDK package imports that entry point, it must follow the same SDK rule. Shared Python helpers always count.
 
-Install the directory using the [plugin installation guide](./index.md). Ask Hermes to call `attach_note` with `text` set to `draft`. Test with `plugins.isolation` set to `in_process` and `host` in separate disposable profiles. A passing validator does not prove your provider can connect or your hook can deliver a message.
+Install the directory using the [plugin installation guide](../../user-guide/features/plugins.md#managing-plugins). Ask Hermes to call `attach_note` with `text` set to `draft`. Test with `plugins.isolation` set to `in_process` and `host` in separate disposable profiles. A passing validator does not prove your provider can connect or your hook can deliver a message.
 
 ## Add optional capabilities
 
@@ -122,6 +129,13 @@ uses the full description.
 Writes go only to the first location. Use `services.profile_home` to reopen legacy files
 in the serving profile. New plugin files belong in `services.data_dir`.
 
+`services.shared_data_dir` is one folder for your plugin across every profile of the install,
+`<install root>/shared-plugin-data/<plugin id>`. Use it only for data that must be the same everywhere,
+such as one install-wide key. Create it before writing, and lock or atomically replace files, because
+several profiles can write at once. Hermes raises `PermissionError` unless the plugin is bundled or
+installed from the catalog at tier verified or official and at the reviewed commit. `ModelServices` has no
+shared folder.
+
 ## Work in the serving profile
 
 Keep the `Services` object passed to your plugin. `services.profile` identifies its profile.
@@ -131,6 +145,7 @@ describes the parent process even when your code runs in a plugin host.
 | Task | Where to start | Boundary |
 | --- | --- | --- |
 | Read conversation history | `services.sessions` | List, search and read messages in this profile. Deletion refuses busy sessions. |
+| Keep a transcript per notification | `services.sessions.record_delivery(text, title=...)` | For a bundled plugin, or a verified or official catalog install, that registered a platform. Needs a running gateway; without one it raises and saves nothing. |
 | Post progress | `ctx.session.post(text)` | Keep the receipt to edit that message in the same chat. Check `ok` before editing. |
 | Ask for a choice | `ctx.ask_choice(title, choices)` in a slash command | Cancellation or an unavailable picker returns `None`. For local commands use `CliUI`. |
 | Ask for approval during a tool call | `ctx.request_approval(action, reason, rule_key=...)` on the `register(ctx)` context | `True` only when a person allowed it. See [Ask for approval while a tool runs](./index.md#ask-for-approval-while-a-tool-runs). |
@@ -219,6 +234,50 @@ sends `Outbound` messages and returns a `Receipt`. Its `connect` method receives
 if the listener stops unexpectedly. Import the records from `hermes_sdk.platform`.
 Set `cards=True` only if the transport renders `ApprovalCard` and `ClarifyCard` payloads.
 
+To receive webhooks, let Hermes open the port instead of binding one in `connect`. This also works for
+every profile of a gateway that serves several:
+
+```python
+from hermes_sdk.platform import Platform, PlatformTraits, RouteResponse, WebhookSpec
+
+class Transport:  # plus connect, disconnect, send and get_chat_info
+    async def webhook(self, request):
+        if not self.signature_is_valid(request.headers.get("x-signature", ""), request.body):
+            return RouteResponse(401, "Invalid signature")
+        await self.dispatch(self.parse(request.body))
+        return RouteResponse(200, "ok")
+
+plugin.platform(Platform(
+    name="courier", label="Courier", available=available, create=create,
+    binds_port=lambda settings: settings.extra.get("mode") == "webhook",
+    traits=PlatformTraits(
+        listen_port=("webhook_port", 8765),
+        webhook=WebhookSpec(host_key="webhook_host", path_key="webhook_path", default_path="/courier/webhook"),
+    ),
+))
+```
+
+Hermes accepts POST requests only, limits the body size and answers 503 when `webhook` takes longer than 30
+seconds. **It does not check who sent a request.** Verify the signature or token over `request.body` before
+you trust anything in it, and compare secrets with `hmac.compare_digest`. Leave out `binds_port` if the
+platform always uses webhooks. The user sets the host, port and path in the platform's `extra` settings;
+return them from `seed` to also accept environment variables. The default profile listens on that port.
+Another profile's address is `/p/<profile>/courier/webhook` on the default profile's API server or webhook
+listener. Only bundled plugins and official or verified catalog plugins at the reviewed version may declare
+a webhook.
+
+On the platform's own port, `request.body` holds the bytes as they were sent. If `content-encoding` says the
+body is compressed, verify the signature first, then decompress it with a size limit of your own. The shared
+listener may decompress a body before Hermes can pass it on, so another profile's webhook answers 415 to any
+`Content-Encoding` other than `identity`. Set the service to send uncompressed requests there.
+
+`max_body_bytes` can be up to 16 MiB on the platform's own port or a shared webhook listener. A shared API
+server refuses requests that declare more than 10,000,000 bytes, whatever `max_body_bytes` says.
+
+A service may resend a request after a 503 or a timeout, so deduplicate by the provider's message ID. Await
+`dispatch` before you answer 2xx: it hands the message to the gateway without waiting for the agent's turn. If
+the connection closes after a 2xx but before `dispatch`, the message is lost and the service does not resend it.
+
 For Telegram, pair `button_data(prefix, value)` with `@plugin.button(prefix)`.
 `@plugin.http_route(method, path)` mounts under `/plugins/<id>` on the API server.
 The host checks access before calling either handler. Use `services.media.save_inbound`
@@ -256,6 +315,9 @@ takes a synchronous receiver. Return `True` to request another chunk.
 
 `services.inventory()` lists registered plugins and tools for this profile.
 `ctx.session.cron` identifies the current cron execution, or returns `None` outside one.
+`ctx.session.viewers` lists the clients showing this session. `ctx.session.active_clients` lists every client
+connected to the gateway, across profiles, to tell whether the user is active anywhere. It requires a bundled,
+verified or official plugin and raises `PermissionError` for any other.
 A missing or non-mapping legacy `plugins.<id>` entry allows defaults.
 
 Use `hermes_sdk.context` for turn snapshots and compaction events, and
@@ -273,7 +335,9 @@ plugin. Its `evaluate` method returns a `PageValue`.
 - **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK.
 - **Vault and routing:** Browser vault fills, raw provider authorization headers, credential stores and internal tier routing belong to the host. A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
 
-Keep integrations that require these operations on their existing native contract. The SDK import check does not accept internal Hermes modules as substitutes.
+If your plugin depends on one of these, or on anything else the SDK lacks, ask for a seam now. [Open an issue](https://github.com/NousResearch/hermes-agent/issues/new?template=feature_request.yml) that names the plugin, what it needs and the legacy API it uses today, and reach out on [Discord](https://discord.gg/NousResearch) early, well before the January 31, 2027 catalog deadline.
+
+The SDK import check does not accept internal Hermes modules as substitutes.
 
 ### Ship a model provider with another plugin
 
@@ -359,4 +423,6 @@ Move related callbacks together. A separate `register(ctx)` still takes preceden
 
 With SDK subscribers, output edits feed the next transform (pass `hold_stream=True` to `@plugin.on(model.output, hold_stream=True)` when a `model.output` hook needs to rewrite the reply shown to the user). An all-native list keeps its existing reduction rules. Use `turn.end` for per-turn cleanup, including interrupted turns, and `session.close` to release a whole conversation. Test both orders when two plugins edit a reply, then check the next turn for repeated output.
 
-Keep your plugin ID and storage layout. Regenerate the manifest locally and compare real results before and after the change. New applicable Python [catalog submissions](./catalog-submission.md) that do not use the public SDK get a loud CI warning during a one-week grace period, until a Hermes release ships `hermes_sdk`; after that they must use it. Existing installations still load. No removal is scheduled. The [deprecation policy](./index.md#deprecation-policy) requires migration guidance and coverage through at least two subsequent minor releases. Allow at least one full calendar month after notice as well.
+Keep your plugin ID and storage layout. Regenerate the manifest locally and compare real results before and after the change. Set `requires_hermes` to a Hermes version that includes `hermes_sdk`, so older installs do not load the plugin.
+
+Starting January 31, 2027, catalog CI rejects [catalog submissions and updates](./catalog-submission.md) for Python plugins that do not use the SDK. Until then, it only warns. This is a catalog check: installed legacy plugins still load, and removing the legacy API from Hermes follows the [deprecation policy](./index.md#deprecation-policy).

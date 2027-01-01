@@ -228,9 +228,13 @@ export function usePreviewDriveChannels(
 
         // Trusted input still reaches the guest while hidden. Focusing the
         // webview element would steal the host's composer focus even when inert.
-        if (webview && !isElementInHiddenPane(webview)) {
-          webview.focus?.()
+        if (!webview || isElementInHiddenPane(webview) || document.activeElement === webview) {
+          return false
         }
+
+        webview.focus?.()
+
+        return true
       },
       send: event => {
         const webview = webviewRef.current

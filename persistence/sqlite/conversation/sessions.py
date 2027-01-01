@@ -908,6 +908,11 @@ class SQLiteSessionRepository:
                       for sid, row in segments.items()},
             last_replies={SessionId(sid): reply for sid, reply in replies.items()})
 
+    def latest_outcomes(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        holder = self._store.holder()
+        with refusals(holder):
+            return {SessionId(sid): text for sid, text in stored_reads.latest_outcomes(holder, session_ids).items()}
+
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:
         holder = self._store.holder()
         with refusals(holder):
@@ -944,7 +949,7 @@ class SQLiteSessionRepository:
                 compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
-                include_preview=include_preview,
+                include_preview=include_preview, exclude_oneshot_runs=query.exclude_oneshot_runs,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
 
@@ -1035,7 +1040,7 @@ class SQLiteSessionRepository:
                 include_archived=query.include_archived, archived_only=query.archived_only,
                 exclude_children=query.exclude_children, exclude_sources=_listed(query.exclude_sources),
                 include_subagents=query.include_subagents, local_created_sources=_optional_list(query.local_created_sources),
-                include_hidden=query.include_hidden,
+                include_hidden=query.include_hidden, exclude_oneshot_runs=query.exclude_oneshot_runs,
             ))
 
     def count_at_least(self, minimum: int = 1) -> bool:

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { fakeGainParam } from './pcm-player.fixture'
 import type { DirectTtsConfig } from './voice-client-direct'
 import { openClientDirectSpeechSession } from './voice-direct-speech'
 
@@ -59,8 +60,11 @@ class FakeAudioContext {
     getChannelData: () => new Float32Array(length)
   }))
   decodeAudioData = vi.fn(async () => ({ duration: 1 }))
-  createBufferSource = vi.fn(() => ({ buffer: null, connect: vi.fn(), start: (at: number) => this.starts.push(at) }))
-  constructor() {
+  createBufferSource = vi.fn(() => ({ buffer: null, connect: vi.fn(), start: (at: number) => this.starts.push(at), stop: vi.fn() }))
+  createGain = vi.fn(() => ({ connect: vi.fn(), gain: fakeGainParam() }))
+  sampleRate: number
+  constructor(options?: { sampleRate?: number }) {
+    this.sampleRate = options?.sampleRate ?? 48_000
     FakeAudioContext.instances.push(this)
   }
 }
@@ -159,7 +163,7 @@ describe('client-direct speech pipelining', () => {
     await flush()
 
     expect(FakeAudioContext.instances[0].starts).toHaveLength(1)
-    await vi.advanceTimersByTimeAsync(60)
+    await vi.advanceTimersByTimeAsync(160)
     expect(callbacks.onFirstAudio).toHaveBeenCalledOnce()
 
     synth.pcm[0].push(4_800)

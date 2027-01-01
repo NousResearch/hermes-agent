@@ -989,6 +989,7 @@ def _build_child_goal_message(goal: str, images: list[str], child) -> Any:
         mode = decide_image_input_mode(
             str(getattr(child, "provider", "") or ""), str(getattr(child, "model", "") or ""), cfg,
             requested_provider=str(getattr(child, "requested_provider", "") or ""),
+            base_url=(getattr(child, "base_url", "") or "").strip() or None,
         )
         if mode == "native":
             parts, skipped = build_native_content_parts(goal, paths, urls)

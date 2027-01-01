@@ -1289,8 +1289,8 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
     paperclipai/paperclip#10978's explicit-merge-mode rule: destructive replacement must be an explicit
     caller choice, never a rerun default).
     """
-    from tools.skills_hub import HubLockFile, SKILLS_DIR
-    from tools.skills_hub_install import INSTALLED_DEPS_DIRS, check_for_skill_updates, has_local_edits
+    from tools.skills_hub import HubLockFile
+    from tools.skills_hub_install import check_for_skill_updates, has_installed_deps, has_local_edits
     c = console or _console
     lock = HubLockFile()
     checked = check_for_skill_updates(name=name)
@@ -1317,7 +1317,7 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
                         "(update would overwrite them).")
                 continue
         c.print(f"[bold]Updating:[/] {entry['name']}")
-        had_deps = installed and any((SKILLS_DIR / installed.get("install_path", "") / d).is_dir() for d in INSTALLED_DEPS_DIRS)
+        had_deps = installed and has_installed_deps(installed)
         # Pin to the lockfile's source registry: a bare identifier such as "reddit" would
         # otherwise fuzzy-resolve inside do_install to a same-named skill in a DIFFERENT
         # registry, overwriting the user's files and rewriting the lock's `source`.

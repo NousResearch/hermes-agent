@@ -339,8 +339,8 @@ def bundle_content_hash(bundle: SkillBundle) -> str:
 
 # Written into a skill's folder by running it (`npm install`, a venv, Python importing a helper), never by the user.
 _VENV_DIRS = frozenset({".venv", "venv"})
-INSTALLED_DEPS_DIRS = _VENV_DIRS | {"node_modules"}
-_TOOL_WRITTEN_DIRS = INSTALLED_DEPS_DIRS | {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+_INSTALLED_DEPS_DIRS = _VENV_DIRS | {"node_modules"}
+_TOOL_WRITTEN_DIRS = _INSTALLED_DEPS_DIRS | {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
 _TOOL_WRITTEN_FILES = frozenset({"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "uv.lock"})
 
 
@@ -362,10 +362,18 @@ def has_local_edits(installed: dict) -> bool:
             for i, d in enumerate(dirs))
 
     try:
+        # The plain hash first: an entry recorded after the skill had run includes its caches.
         return (bool(recorded_hash) and skill_path.is_dir()
-                and content_hash(skill_path, tool_written) != recorded_hash)
+                and recorded_hash not in (content_hash(skill_path), content_hash(skill_path, tool_written)))
     except OSError:
         return False
+
+
+def has_installed_deps(installed: dict) -> bool:
+    """True when packages were installed anywhere in the skill's folder; an update removes them."""
+    from tools.skills_hub import SKILLS_DIR  # health: allow PLC0415 -- import cycle
+    return any((d / "pyvenv.cfg").is_file() if d.name in _VENV_DIRS else d.name in _INSTALLED_DEPS_DIRS and d.is_dir()
+               for d in (SKILLS_DIR / installed.get("install_path", "")).rglob("*"))
 
 
 _SOURCE_ID_ALIASES = {"skills.sh": "skills-sh"}

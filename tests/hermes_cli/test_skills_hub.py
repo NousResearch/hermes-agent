@@ -741,7 +741,7 @@ def test_do_search_json_flag_emits_full_identifiers(capsys):
 # ---------------------------------------------------------------------------
 
 
-def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool, shipped=()):
+def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool, shipped=(), unlisted=()):
     """Install a fake hub skill on disk, optionally edit it, and wire mocks.
 
     Returns (console_sink, installs_list).
@@ -755,6 +755,9 @@ def _update_env(monkeypatch, tmp_path, *, edit_after_install: bool, shipped=()):
     skill_dir = skills_dir / "category" / "hub-skill"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("# hub-skill\noriginal\n")
+    for rel in (*shipped, *unlisted):
+        (skill_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        (skill_dir / rel).write_text("there when the hash was recorded\n")
 
     recorded = content_hash(skill_dir)
     if edit_after_install:
@@ -817,6 +820,16 @@ def test_do_update_tells_what_running_the_skill_wrote_from_what_the_user_wrote(m
     do_update(console=console)
 
     assert bool(installs) is updates
+
+
+def test_do_update_accepts_an_untouched_skill_recorded_after_it_had_run(monkeypatch, tmp_path):
+    """Its hash counted the cache but its file list does not (``_backfill_optional_provenance``)."""
+    console, _sink, installs = _update_env(monkeypatch, tmp_path, edit_after_install=False,
+                                           unlisted=("scripts/__pycache__/helper.cpython-314.pyc",))
+
+    do_update(console=console)
+
+    assert installs
 
 
 def test_do_update_force_overwrites_local_edits(monkeypatch, tmp_path):

@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import threading
+from functools import partial
 from urllib.parse import unquote_plus
 
 # Shared with agent/file_safety's read-block list so the two defenses can't
@@ -26,6 +27,7 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
+from agent.redaction.env_lines import gate_name, mask_env_values_with_spaces
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.file_reads import file_read_operands, prints_a_file
 from agent.redaction.gates import (
@@ -1778,17 +1780,22 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     secret_file = _command_reads_secret_file(command)
     code_file = not (secret_file or is_env_dump_command(command))
     file_text = code_file and prints_a_file(command)
+    # A dump on any line of the command makes the output raw env.
+    raw_env = not code_file and (is_env_dump_command(command) or any(
+        tokens[0] in _ENV_DUMP_COMMANDS for _, tokens in _segment_tokens(command or "", lines=True)))
     # ``/proc/<pid>/environ`` and ``printenv -0`` end each record with NUL, not a newline: a masked value ends there
     # too. (UTF-16 text has a NUL after every character and is read as a whole.)
     records = output.split("\0") if _NUL_RECORD_RE.search(output) else [output]
-    return "\0".join(_redact_terminal_text(record, force, code_file, secret_file, file_text) for record in records)
+    return "\0".join(_redact_terminal_text(record, force, code_file, secret_file, file_text, raw_env) for record in records)
 
 
 _NUL_RECORD_RE = re.compile(r"(?:^|\0)[A-Za-z_]\w+=[^\0]*\0(?:[A-Za-z_]\w*=|\0|$)")
 
 
-def _redact_terminal_text(output: str, force: bool, code_file: bool, secret_file: bool, file_text: bool) -> str:
-    redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)
+def _redact_terminal_text(output: str, force: bool, code_file: bool, secret_file: bool, file_text: bool, raw_env: bool) -> str:
+    general = partial(redact_sensitive_text, force=force, code_file=code_file, secret_file=secret_file)
+    redacted = general(output) if code_file or not (force or _redact_enabled()) else mask_env_values_with_spaces(
+        _redact_exact_values(output), _should_redact_assignment, general=general, env_file=not raw_env)
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is
     # where {'BRAVE_API_KEY': '…'} leaks, not in source dumps.
@@ -1815,8 +1822,9 @@ def _mask_env_dump_line(m: "re.Match[str]", mask_env) -> str:
     prefix, key, value = m.groups()
     quote = value[0] if len(value) > 1 and value[0] in "'\"" and value[-1] == value[0] else ""
     inner = value[1:-1] if quote else value
-    if _should_redact_assignment(key, inner, check_keyword=True):
-        return f"{prefix}{key}={quote}{_mask_token(inner)}{quote}"
+    name = gate_name(key, inner)
+    if _should_redact_assignment(name, inner, check_keyword=True):
+        return f"{prefix}{key}={quote}{_mask_token(inner) if name == key else '***'}{quote}"
     return _ENV_ASSIGN_RE.sub(mask_env, m.group(0))
 
 

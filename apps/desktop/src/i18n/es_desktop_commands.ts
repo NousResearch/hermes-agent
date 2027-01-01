@@ -49,5 +49,11 @@ export const esDesktopCommands = {
   timestampsOff:
     'Marcas de tiempo: desactivadas (esta ventana; configura display.timestamps en config.yaml para conservarlo)',
   voiceChat: (button: string, shortcuts: string) =>
-    `Para iniciar un chat de voz, haz clic en «${button}» al final del cuadro de mensaje vacío o usa el atajo de voz de Ajustes → ${shortcuts}.`
+    `Para iniciar un chat de voz, haz clic en «${button}» al final del cuadro de mensaje vacío o usa el atajo de voz de Ajustes → ${shortcuts}.`,
+  restartNotTyped:
+    '/restart solo funciona si lo escribes tú como mensaje completo y sin archivos. No se ha reiniciado nada.',
+  restartOtherMachine: (machine: string) =>
+    `Este chat se ejecuta en ${machine}, pero esta ventana está conectada a otro lugar. No se ha reiniciado nada. Cambia primero a ${machine} y vuelve a enviarlo.`,
+  restartUnknownMachine: (entry: string) =>
+    `Hermes no puede saber dónde se ejecuta este chat, así que no se ha reiniciado nada. Cambia al lugar donde se ejecuta y elige «${entry}» en su menú.`
 }

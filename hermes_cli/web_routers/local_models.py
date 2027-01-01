@@ -629,16 +629,23 @@ def _local_models_status():
 def _nvidia_smi_facts() -> dict:
     """GPU identity + live utilization (NVIDIA only; other vendors degrade to {} and the UI hides those readouts).
 
-    Reads the shared cached query: one nvidia-smi spawn per poll window, hidden on Windows,
-    instead of a second bare one per request (#101895, #120262)."""
-    query = hardware._cached_nvidia_gpu_query()
-    if query is None:
-        return {}
-    return dict(
+    The flat fields are the first card's, which is also the one models are fitted to; ``gpus`` is every card,
+    only on a host with several. Both come from ONE shared read, hidden on Windows (#101895, #120262): one
+    slower than the cache's TTL is not reused, so a second call here would start nvidia-smi again."""
+    cards = hardware.nvidia_cards()
+    query = hardware._cached_nvidia_gpu_query(cards=cards)
+    facts = {} if query is None else dict(
         gpu_name=query["gpu_name"],
         gpu_util_percent=query["gpu_util_percent"],
         vram_used_bytes=query["used_bytes"],
     )
+    listed = [card for card in cards if card is not None]
+    if len(listed) > 1:
+        facts["gpus"] = [{
+            "index": card["index"], "name": card["gpu_name"], "util_percent": card["gpu_util_percent"],
+            "vram_used_bytes": card["used_bytes"], "vram_total_bytes": card["total_bytes"],
+        } for card in listed]
+    return facts
 
 
 @router.get("/api/local-models/hardware")

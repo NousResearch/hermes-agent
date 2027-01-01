@@ -416,7 +416,8 @@ describe('desktop slash command curation', () => {
     // /pause runs on the owner's slash.exec, so the desktop offers it.
     expect(isDesktopSlashSuggestion('/pause')).toBe(true)
     expect(desktopSlashUnavailableMessage('/sethome')).toBe('/sethome is only used from messaging platforms.')
-    expect(desktopSlashUnavailableMessage('/restart')).toBe('/restart is only used from messaging platforms.')
+    // Typed in the composer it restarts Hermes (typed-restart.ts).
+    expect(desktopSlashUnavailableMessage('/restart')).toBeNull()
     expect(desktopSlashUnavailableMessage('/login')).toBe('/login is managed from the desktop sidebar.')
     // User-activated extensions are never hidden.
     expect(isDesktopSlashSuggestion('/gif-search')).toBe(true)

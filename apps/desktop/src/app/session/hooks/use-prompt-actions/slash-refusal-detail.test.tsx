@@ -77,3 +77,26 @@ it('a refused /model says why, not the reason code of the command.dispatch fallb
   expect(shown).toContain(detail)
   expect(shown).not.toContain('unsupported_command')
 })
+
+// The composer runs a typed /restart itself. This path serves the queue, plugins and `/restart now`.
+it.each(['/restart', '/restart now'])(
+  '%s that was not typed as the whole message restarts nothing (#172261)',
+  async command => {
+    const seeds: Record<string, unknown>[] = []
+    const requestGateway = vi.fn(async (_method: string) => ({}) as never)
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness
+        onReady={h => (handle = h)}
+        onSeedState={state => seeds.push(state)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+      />
+    )
+    await handle!.submitText(command, { fromQueue: true })
+
+    expect(JSON.stringify(seeds)).toContain('Nothing was restarted')
+    expect(requestGateway.mock.calls.map(([method]) => method)).not.toContain('slash.exec')
+  }
+)

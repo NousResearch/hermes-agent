@@ -8,6 +8,7 @@ import {
 import type { HermesSkin } from '@hermes/shared/skin'
 
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
 import { clearClarifyRequest } from '@/store/clarify'
 import { $focusedWindowProfile } from '@/store/focused-agent'
@@ -26,6 +27,7 @@ import {
   type PetChangeMeta,
   setChangeEventsAvailable
 } from '@/store/live-sync'
+import { syncBackgroundProfileAvatars } from '@/store/portal-agent-avatar-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/provider-auth-health'
@@ -101,6 +103,11 @@ function onGatewayReady(
   // events; consumers demote their legacy polls to slow backstops.
   setChangeEventsAvailable(Boolean(ready?.change_events), connectionId)
   noteChangeNoticeConnectionReady(connectionId, ready?.replay_epoch)
+
+  // useBackgroundSync only fetches avatars for the active gateway.
+  if (!activeConn && connectionId && isBrowserHostedDesktop()) {
+    void syncBackgroundProfileAvatars(connectionId, event.profile)
+  }
 
   if (activeSource) {
     noteGatewayReady() // the onboarding due check counts its way-out budget from here

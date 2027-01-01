@@ -195,6 +195,7 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
     try {
       this.mic = await openRealtimeMic(this.vendor.inputSampleRate, {
         onFrame: frame => this.emitFrame(frame),
+        onSwitch: stream => this.handlers.onMicStream?.(stream),
         onTalkOver: () => this.onTalkOver(),
         voicePlaying: () => this.playback.active
       })

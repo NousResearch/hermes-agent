@@ -260,9 +260,15 @@ function BrowserTabLabel({ tabId }: { tabId: string }) {
 
 /** A hosted artifact's tab takes the artifact's title once the list names it. */
 function HostedTabLabel({ tabId }: { tabId: string }) {
-  useStore($hostedArtifacts)
+  const lists = useStore($hostedArtifacts)
+  const target = targetFor(tabId)
 
-  return previewTitle(tabId)
+  // The mark keeps this tab narrower than a side panel's strip (portal-shell.css), so its title cuts at the end.
+  return (
+    <span data-hosted-artifact-tab="">
+      {(target && hostedArtifactAt(target.url, undefined, lists)?.title) || previewTitle(tabId)}
+    </span>
+  )
 }
 
 /** The tab's lead glyph — the same file/tool icon family the file tree and code

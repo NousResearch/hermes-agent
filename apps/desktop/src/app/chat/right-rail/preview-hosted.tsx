@@ -3,7 +3,6 @@ import { useEffect } from 'react'
 
 import { HostedArtifactViewer } from '@/app/library/artifact-viewer'
 import { $parkedTreePanes } from '@/components/pane-shell/tree/parked-panes'
-import { $accountFeatures } from '@/store/account-features'
 import { $activeConnectionId } from '@/store/connections'
 import { $hostedArtifacts, hostedArtifactAt } from '@/store/hosted-artifact-list'
 import { askHostedArtifacts } from '@/store/hosted-artifacts'
@@ -24,10 +23,7 @@ interface HostedArtifactTabProps {
 export function HostedArtifactTab({ onClose, tab }: HostedArtifactTabProps) {
   const active = useStore($activeConnectionId)
   const owner = ownerKeyOf(tab.connectionId ?? active)
-  // Read again when the account's features or its list change.
-  useStore($accountFeatures)
-  useStore($hostedArtifacts)
-  const hosted = hostedArtifactAt(tab.target.url, owner)
+  const hosted = hostedArtifactAt(tab.target.url, owner, useStore($hostedArtifacts))
   const parked = useStore($parkedTreePanes).has(`${PREVIEW_TILE_PREFIX}:${tab.id}`)
   const gone = !hosted
 

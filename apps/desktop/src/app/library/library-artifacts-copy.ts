@@ -13,6 +13,8 @@ export interface LibraryArtifactsCopy {
   accessLabel: string
   anyAccess: string
   access: Record<HostedAudience, string>
+  /** The signed-in link's name in the few letters a card has room for. */
+  linkShort: string
   sort: Record<ArtifactSort, string>
   sharedBy: (name: string) => string
   invited: (count: number) => string
@@ -42,6 +44,7 @@ const en: LibraryArtifactsCopy = {
     link: 'Signed-in link',
     public: 'Public'
   },
+  linkShort: 'Link',
   sort: { updated: 'Last updated', created: 'Newest', title: 'Title' },
   sharedBy: name => `Shared by ${name}`,
   invited: count => `Invited ${count}`,
@@ -70,6 +73,7 @@ const fr: LibraryArtifactsCopy = {
     link: 'Lien avec connexion',
     public: 'Public'
   },
+  linkShort: 'Lien',
   sort: { updated: 'Dernière mise à jour', created: 'Plus récents', title: 'Titre' },
   sharedBy: name => `Partagé par ${name}`,
   invited: count => `${count} invités`,
@@ -98,6 +102,7 @@ const de: LibraryArtifactsCopy = {
     link: 'Link mit Anmeldung',
     public: 'Öffentlich'
   },
+  linkShort: 'Link',
   sort: { updated: 'Zuletzt aktualisiert', created: 'Neueste', title: 'Titel' },
   sharedBy: name => `Geteilt von ${name}`,
   invited: count => `${count} eingeladen`,
@@ -126,6 +131,7 @@ const es: LibraryArtifactsCopy = {
     link: 'Enlace con sesión',
     public: 'Público'
   },
+  linkShort: 'Enlace',
   sort: { updated: 'Última actualización', created: 'Más recientes', title: 'Título' },
   sharedBy: name => `Compartido por ${name}`,
   invited: count => `${count} invitados`,
@@ -154,6 +160,7 @@ const ja: LibraryArtifactsCopy = {
     link: 'サインイン必須リンク',
     public: '公開'
   },
+  linkShort: 'リンク',
   sort: { updated: '更新日', created: '新しい順', title: 'タイトル' },
   sharedBy: name => `${name} が共有`,
   invited: count => `${count} 人を招待`,
@@ -182,6 +189,7 @@ const zh: LibraryArtifactsCopy = {
     link: '登录后可用的链接',
     public: '公开'
   },
+  linkShort: '链接',
   sort: { updated: '最近更新', created: '最新', title: '标题' },
   sharedBy: name => `由 ${name} 共享`,
   invited: count => `已邀请 ${count} 人`,
@@ -210,6 +218,7 @@ const zhHant: LibraryArtifactsCopy = {
     link: '登入後可用的連結',
     public: '公開'
   },
+  linkShort: '連結',
   sort: { updated: '最近更新', created: '最新', title: '標題' },
   sharedBy: name => `由 ${name} 共用`,
   invited: count => `已邀請 ${count} 人`,
@@ -238,6 +247,7 @@ const ru: LibraryArtifactsCopy = {
     link: 'Ссылка со входом',
     public: 'Публичный'
   },
+  linkShort: 'Ссылка',
   sort: { updated: 'Последнее обновление', created: 'Сначала новые', title: 'Название' },
   sharedBy: name => `Поделился: ${name}`,
   invited: count => `Приглашено: ${count}`,
@@ -266,6 +276,7 @@ const ar: LibraryArtifactsCopy = {
     link: 'رابط بتسجيل الدخول',
     public: 'عام'
   },
+  linkShort: 'رابط',
   sort: { updated: 'آخر تحديث', created: 'الأحدث', title: 'العنوان' },
   sharedBy: name => `شاركه ${name}`,
   invited: count => `${count} مدعوين`,

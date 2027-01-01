@@ -1337,6 +1337,12 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   mask-image: linear-gradient(to left, var(--portal-raw-black) calc(100% - 0.875rem), transparent);
 }
 
+/* A hosted artifact's tab stays narrower than the narrowest side panel's strip. A tab wider than its
+   strip is shown from its end, which cut the start of a long title; this one cuts at the end. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:has([data-hosted-artifact-tab]) {
+  max-width: 8.5rem;
+}
+
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] :is(span, button) {
   letter-spacing: 0;
   text-transform: none;

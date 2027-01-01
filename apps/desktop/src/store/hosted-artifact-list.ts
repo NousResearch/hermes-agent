@@ -46,16 +46,18 @@ export const artifactPortalUrl = (portalUrl: string, id: string) => `${portalUrl
 /** Whether this host draws an artifact inside the app. A browser has no guest view: there an artifact
  *  opens in a tab of its own. */
 export const drawsArtifactsInline = () =>
-  hostHas('webviewPreview') && Boolean(window.hermesDesktop?.signHostedArtifactViewer)
+  hostHas('webviewPreview') && typeof window !== 'undefined' && Boolean(window.hermesDesktop?.signHostedArtifactViewer)
 
 /** The hosted artifact `url` is the address of, for an account whose list is held: its id, the Portal
  *  it lives in and its title when the list names it. Null for any other address, and until the gateway
  *  has named the Portal. */
 export function hostedArtifactAt(
   url: string,
-  owner = activeOwner()
+  owner = activeOwner(),
+  /** The lists to look in. A component passes the value it subscribed to, so it draws again as that changes. */
+  lists = $hostedArtifacts.get()
 ): null | { id: string; portalUrl: string; title: string } {
-  const { items, portalUrl, waiting } = $hostedArtifacts.get()[owner] ?? NO_HOSTED_ARTIFACTS
+  const { items, portalUrl, waiting } = lists[owner] ?? NO_HOSTED_ARTIFACTS
   const address = URL.parse(url)
   const id = /^\/a\/(art_[a-z0-9]+)$/.exec(address?.pathname ?? '')?.[1]
 

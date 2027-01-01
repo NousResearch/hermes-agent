@@ -171,6 +171,10 @@ function artifactAccess(
     return { icon: ACCESS_ICON[item.audience], shown: copy.suspended }
   }
 
+  if (item.audience === 'link') {
+    return { icon: 'link', said: copy.access.link, shown: copy.linkShort }
+  }
+
   return {
     icon: ACCESS_ICON[item.audience],
     shown: item.audience === 'emails' ? copy.invited(item.email_count ?? 0) : copy.access[item.audience]

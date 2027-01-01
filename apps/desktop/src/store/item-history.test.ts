@@ -5,7 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { resetLibraryItemsCapability } from '@/hermes'
 
-import { $itemHistory, _resetItemHistoryForTests, forgetItemHistoryOwner, loadOlderItems, refreshAllItems } from './item-history'
+import {
+  $itemHistory,
+  _resetItemHistoryForTests,
+  forgetItemHistoryOwner,
+  loadOlderItems,
+  refreshAllItems
+} from './item-history'
 import { resetItemHistory } from './item-history-reset'
 import { $itemIndex, _resetItemIndexForTests } from './item-index'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from './session-removal'
@@ -102,7 +108,14 @@ function gateway(count: number, { keepsItems = true } = {}) {
       }
 
       return {
-        messages: [{ content: `MEDIA:/work/${id}-v${chats.find(chat => chat.id === id)?.revision}.md`, id: 1, role: 'assistant', timestamp: 500 }],
+        messages: [
+          {
+            content: `MEDIA:/work/${id}-v${chats.find(chat => chat.id === id)?.revision}.md`,
+            id: 1,
+            role: 'assistant',
+            timestamp: 500
+          }
+        ],
         pagination: { limit: 500, offset: 0, order: 'oldest', returned: 1 },
         session_id: id
       }
@@ -141,7 +154,8 @@ function freshClient() {
 
 const history = () => $itemHistory.get().local
 const recent = () => Object.values($itemIndex.get().local?.snapshot.chats ?? {})
-const files = (chats: Array<{ items: Array<{ value: string }> }>) => chats.flatMap(chat => chat.items.map(item => item.value))
+const files = (chats: Array<{ items: Array<{ value: string }> }>) =>
+  chats.flatMap(chat => chat.items.map(item => item.value))
 
 beforeEach(() => {
   freshClient()
@@ -328,7 +342,10 @@ it('drops an older chat another browser deleted once its page is checked again',
   await loadOlderItems()
   expect(files(Object.values(history()!.chats))).toContain('/work/c35-v1.md')
 
-  served.chats.splice(served.chats.findIndex(chat => chat.id === 'c35'), 1)
+  served.chats.splice(
+    served.chats.findIndex(chat => chat.id === 'c35'),
+    1
+  )
   await refreshAllItems()
 
   expect(files(Object.values(history()!.chats))).not.toContain('/work/c35-v1.md')
@@ -358,7 +375,12 @@ it('keeps a chat that a resumed one pushed onto the next page', async () => {
   expect(files(Object.values(history()!.chats))).toContain('/work/c39-v1.md')
 
   // Another browser resumed c35: everything younger shifts one place, pushing c39 from page 1 onto page 2.
-  served.chats.unshift(served.chats.splice(served.chats.findIndex(chat => chat.id === 'c35'), 1)[0]!)
+  served.chats.unshift(
+    served.chats.splice(
+      served.chats.findIndex(chat => chat.id === 'c35'),
+      1
+    )[0]!
+  )
   await refreshAllItems()
 
   expect(files(Object.values(history()!.chats))).toContain('/work/c30-v1.md')
@@ -385,7 +407,10 @@ it('does not skip a chat a deletion shifted back onto the boundary page', async 
   expect(history()!.pages).toBe(2)
 
   // Archived on another client: everything younger shifts back one place, so c90 now ends page 2, not page 3.
-  served.chats.splice(served.chats.findIndex(chat => chat.id === 'c36'), 1)
+  served.chats.splice(
+    served.chats.findIndex(chat => chat.id === 'c36'),
+    1
+  )
   await loadOlderItems()
 
   expect(files(Object.values(history()!.chats))).toContain('/work/c90-v1.md')
@@ -399,7 +424,10 @@ it('drops a deleted chat even when another chat keeps the count the same', async
   expect(files(Object.values(history()!.chats))).toContain('/work/c35-v1.md')
 
   // Deleted on another client while a new chat took its place: the total never moved.
-  served.chats.splice(served.chats.findIndex(chat => chat.id === 'c35'), 1)
+  served.chats.splice(
+    served.chats.findIndex(chat => chat.id === 'c35'),
+    1
+  )
   served.chats.unshift({ id: 'c200', revision: 1 })
   await refreshAllItems()
 

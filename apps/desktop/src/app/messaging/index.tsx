@@ -76,7 +76,14 @@ import {
   catalogRowsWithKept,
   visibleCatalogRows
 } from './catalog-platforms'
-import { appliedLive, hasChanges, needsCredentials, optimisticToggleState, platformChanges, restartReason } from './live-apply'
+import {
+  appliedLive,
+  hasChanges,
+  needsCredentials,
+  optimisticToggleState,
+  platformChanges,
+  restartReason
+} from './live-apply'
 import { fieldCopy, introCopy, pairingKey, pairingLabel, platformError } from './platform-copy'
 import { PlatformAvatar } from './platform-icon'
 import { MessagingPortal } from './portal-view'
@@ -548,8 +555,7 @@ function MessagingViewBody({
   }, [changeEventsAvailable, refreshAll])
 
   const selectedCatalog = useMemo(
-    () =>
-      catalogRowsWithKept(available, keptCatalog).find(row => catalogRowId(row) === selectedId) ?? null,
+    () => catalogRowsWithKept(available, keptCatalog).find(row => catalogRowId(row) === selectedId) ?? null,
     [available, keptCatalog, selectedId]
   )
 

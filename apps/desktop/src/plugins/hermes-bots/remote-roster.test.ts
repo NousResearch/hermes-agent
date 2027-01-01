@@ -77,7 +77,7 @@ describe('older metadata does not restore cleared Bot Mode state', () => {
 
     const record = $botMeta.get()['lab::ops']
 
-    expect(record).toMatchObject({ image: PHOTO, title: '' })
+    expect(record).toMatchObject({ image: PHOTO, localClearedTitle: 'Old' })
     expect(record?.pinned).toBeUndefined()
     expect(record?.sectionId).toBeUndefined()
     expect(record?.sectionName).toBeUndefined()
@@ -149,16 +149,28 @@ describe('older metadata does not restore cleared Bot Mode state', () => {
   })
 
   it('keeps a title cleared here cleared while the machine sleeps', () => {
-    $botMeta.set({ 'lab::ops': { pinned: false, title: '' } })
+    $botMeta.set({ 'lab::ops': { pinned: false, title: 'Old' } })
+    mergeServerMeta([remoteRow({ ui_meta: { 'hermes-bots': { pinned: false } } })])
 
     mergeServerMeta([asleep], Date.now() + 1000)
 
     const record = $botMeta.get()['lab::ops']
 
-    expect(record).toEqual({ pinned: false, title: '' })
+    expect(record).toEqual({ pinned: false, localClearedTitle: 'Old' })
     expect(displayName(asleep, record)).toBe('Ops')
     expect(heldOrRowTitle(asleep, record)).toBe('')
     expect(botFriendlyNames(asleep).filter(Boolean)).toEqual([])
+  })
+
+  it.each([{}, { title: 'Old' }])('shows a new title after a remote read with no title %o', prior => {
+    $botMeta.set({ 'lab::ops': { ...prior, pinned: true } })
+    mergeServerMeta([remoteRow({ ui_meta: { 'hermes-bots': { pinned: true, title: '' } } })])
+    const record = $botMeta.get()['lab::ops']
+    expect(record?.title).toBeUndefined()
+    const newer = remoteRow({ sourceError: 'connect-on-demand', title: 'New' })
+    expect(displayName(newer, record)).toBe('New')
+    expect(heldOrRowTitle(newer, record)).toBe('New')
+    expect(botFriendlyNames(newer)).toContain('New')
   })
 
   it('still shows a sleeping machine’s last known name when nothing newer is held here', () => {

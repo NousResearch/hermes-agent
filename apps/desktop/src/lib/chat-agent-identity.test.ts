@@ -75,7 +75,7 @@ describe('resolveChatAgent', () => {
   })
 
   it('does not bring back a title this window saw cleared from the roster’s older copy', () => {
-    const named = (meta?: Record<string, { title?: string }>) =>
+    const named = (meta?: Record<string, { localClearedTitle?: string; title?: string }>) =>
       resolveChatAgent({
         meta,
         profiles: [LOCAL_DEFAULT],
@@ -94,7 +94,8 @@ describe('resolveChatAgent', () => {
     // No record here: the roster's copy is all this window knows.
     expect(named()).toBe('Beta Hermes')
     expect(named({ 'beta::default': {} })).toBe('Beta Hermes')
-    expect(named({ 'beta::default': { title: '' } })).toBe('Operator')
+    expect(named({ 'beta::default': { localClearedTitle: 'Beta Hermes' } })).toBe('Operator')
+    expect(named({ 'beta::default': { localClearedTitle: 'Older' } })).toBe('Beta Hermes')
     expect(named({ 'beta::default': { title: 'Renamed' } })).toBe('Renamed')
   })
 

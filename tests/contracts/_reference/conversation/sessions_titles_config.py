@@ -133,7 +133,7 @@ class SessionTitlesConfigMixin:
         raise TitleConflict(title, SessionId(holder_id))
 
     def _write_title(self, scope: ProfileScope, session_id: SessionId, title: Optional[str], source: TitleSource) -> list[str]:
-        """Write a title under provenance precedence: a user write always lands, an automatic one only over an untitled row or strictly lower authority; nothing moves the hidden canonical Bot Chat off its title. Returns the ids written: the row the uniqueness rule freed the name from, then the row itself (empty when nothing landed)."""
+        """Write a title under provenance precedence: a user write always lands, an automatic one only over an untitled row or strictly lower authority, or a nonempty derived one over another derived one; nothing moves the hidden canonical Bot Chat off its title. Returns the ids written: the row the uniqueness rule freed the name from, then the row itself (empty when nothing landed)."""
         clean = sanitize_title(title)
         table = self._table(scope)
         row = table.get(session_id)
@@ -145,7 +145,8 @@ class SessionTitlesConfigMixin:
                 raise CanonicalTitleLocked(session_id)
             return []
         if not is_user and row["title"] is not None and _TITLE_RANK[row["title_source"]] >= _TITLE_RANK[source]:
-            return []
+            if not (clean and source is row["title_source"] is TitleSource.DERIVED):
+                return []
         freed = self._resolve_title_conflict(scope, table, str(session_id), clean) if clean else None
         row["title"] = clean
         row["title_source"] = source if clean else None
@@ -330,7 +331,8 @@ class SessionTitlesConfigMixin:
             return ()
         rows = [row for row in self._table(scope).values()
                 if row["model_config"].get(key) is not None
-                and (row.get("end_reason") or "") != "compression"]
+                and (row.get("end_reason") or "") != "compression"
+                and not (row["archived"] and not row["auto_archived"])]
         rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         return tuple(SessionId(row["session_id"]) for row in rows[:limit])
 

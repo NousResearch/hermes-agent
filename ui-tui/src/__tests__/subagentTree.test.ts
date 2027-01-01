@@ -30,12 +30,11 @@ const makeItem = (overrides: Partial<SubagentProgress> & Pick<SubagentProgress, 
   ...overrides
 })
 
-describe('aggregate: tokens, cost, files, hotness', () => {
-  it('sums tokens and cost across subtree', () => {
+describe('aggregate: tokens, files, hotness', () => {
+  it('sums tokens across subtree', () => {
     const items = [
-      makeItem({ costUsd: 0.01, id: 'p', index: 0, inputTokens: 1000, outputTokens: 500 }),
+      makeItem({ id: 'p', index: 0, inputTokens: 1000, outputTokens: 500 }),
       makeItem({
-        costUsd: 0.005,
         depth: 1,
         id: 'c1',
         index: 0,
@@ -44,7 +43,6 @@ describe('aggregate: tokens, cost, files, hotness', () => {
         parentId: 'p'
       }),
       makeItem({
-        costUsd: 0.008,
         depth: 1,
         id: 'c2',
         index: 1,
@@ -56,7 +54,6 @@ describe('aggregate: tokens, cost, files, hotness', () => {
 
     const tree = buildSubagentTree(items)
     expect(tree[0]!.aggregate).toMatchObject({
-      costUsd: 0.023,
       inputTokens: 1800,
       outputTokens: 800
     })
@@ -128,14 +125,16 @@ describe('fmtTokens', () => {
     expect(fmtTokens(542)).toBe('542')
     expect(fmtTokens(1234)).toBe('1.2k')
     expect(fmtTokens(45678)).toBe('46k')
+    expect(fmtTokens(9_960)).toBe('10k')
+    expect(fmtTokens(999_500)).toBe('1M')
+    expect(fmtTokens(2_345_678)).toBe('2.3M')
   })
 })
 
 describe('formatSummary with tokens', () => {
-  it('includes tokens but not cost', () => {
+  it('includes tokens', () => {
     const summary = formatSummary({
       activeCount: 0,
-      costUsd: 0.42,
       descendantCount: 3,
       filesTouched: 0,
       hotness: 0,
@@ -313,7 +312,6 @@ describe('sparkline', () => {
 describe('formatSummary', () => {
   const emptyTotals = {
     activeCount: 0,
-    costUsd: 0,
     descendantCount: 0,
     filesTouched: 0,
     hotness: 0,
@@ -344,6 +342,11 @@ describe('fmtDuration', () => {
   it('mixes minutes and seconds', () => {
     expect(fmtDuration(134)).toBe('2m 14s')
     expect(fmtDuration(605)).toBe('10m 5s')
+  })
+
+  it('rolls a value that rounds up to 60 into the next unit', () => {
+    expect(fmtDuration(59.6)).toBe('1m')
+    expect(fmtDuration(119.7)).toBe('2m')
   })
 })
 

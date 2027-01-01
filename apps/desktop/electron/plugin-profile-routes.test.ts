@@ -349,6 +349,10 @@ describe('undialedSshRouteSeeds', () => {
     ).toEqual([{ connectionId: 'homelab', profile: 'default' }])
   })
 
+  it('gives plugins no route to an SSH machine without Hermes', () => {
+    expect(undialedSshRouteSeeds([], [{ agentToolsOnly: true, id: 'hass', kind: 'ssh' }])).toEqual([])
+  })
+
   it('does not add a speculative seed after the source has roster agents', () => {
     expect(
       undialedSshRouteSeeds(

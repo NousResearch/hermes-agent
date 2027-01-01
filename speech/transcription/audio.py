@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -193,6 +194,9 @@ def _convert_caf_to_wav(file_path: str, work_dir: str) -> Optional[str]:
 # CLIs that want the original bytes.
 
 _CLOUD_TRIM_THRESHOLD_DB_DEFAULT = -40  # audio below this level counts as silence
+# Loudness (LUFS) of a normal recording, which the threshold is meant for. In a quieter one the words themselves
+# lie near -40 dB and were cut out, so the threshold drops by as much as the recording is quieter than this.
+_CLOUD_TRIM_NORMAL_LOUDNESS = -20.0
 _CLOUD_TRIM_KEEP_MS_DEFAULT = 300  # how much of each pause survives the trim
 _CLOUD_TRIM_MIN_SAVING = 0.10  # use the trimmed file only when >=10% shorter
 _CLOUD_TRIM_MIN_RESULT_SECONDS = 0.3  # all-silence guard floor: never upload ~empty audio
@@ -226,6 +230,20 @@ def _cloud_trim_settings(stt_config: dict[str, Any]) -> tuple[bool, int, int]:
     return enabled, threshold_db, max(keep_ms, 0)
 
 
+def _recording_loudness(ffmpeg: str, file_path: str) -> float:
+    """Loudness in LUFS of the spoken parts (EBU R128 leaves pauses out), however loud a bump on the microphone was.
+    Raises when it cannot be measured."""
+    measured = _run_quiet([ffmpeg, "-hide_banner", "-nostats", "-i", file_path, "-vn", "-af",
+                           "ebur128=framelog=info", "-f", "null", "-"], timeout=120)
+    found = re.findall(r"^\s*I:\s*(-?[\d.]+) LUFS", measured.stderr, flags=re.MULTILINE)
+    if not found:
+        raise ValueError("ffmpeg reported no loudness")
+    # One bump sets that figure alone, being so much louder than a soft voice. The level three quarters of the
+    # sound stays under does not move with it, and room noise in the pauses hardly lowers it.
+    levels = sorted(level for value in re.findall(r"\sM:\s*(-?[\d.]+)", measured.stderr) if (level := float(value)) > -70)
+    return min([float(found[-1]), *levels[len(levels) * 3 // 4:][:1]])
+
+
 def _trim_silence_for_cloud_stt(file_path: str, stt_config: dict[str, Any]) -> Optional[str]:
     """Return a silence-trimmed copy of *file_path* for cloud upload, or None (= upload the original).
     On success the caller owns deleting the returned file's parent directory."""
@@ -246,11 +264,16 @@ def _trim_silence_for_cloud_stt(file_path: str, stt_config: dict[str, Any]) -> O
                      name, original_duration, _CLOUD_TRIM_MIN_INPUT_SECONDS)
         return None
     keep_seconds = keep_ms / 1000.0
+    try:
+        threshold_db += min(0.0, _recording_loudness(ffmpeg, file_path) - _CLOUD_TRIM_NORMAL_LOUDNESS)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        logger.debug("Cloud STT silence trim skipped for %s: loudness unknown: %s", name, exc)
+        return None
     # start_periods=1 strips leading silence; stop_periods=-1 collapses every interior/trailing silence.
     filter_expr = (
         f"silenceremove="
-        f"start_periods=1:start_threshold={threshold_db}dB:start_silence={keep_seconds}:"
-        f"stop_periods=-1:stop_threshold={threshold_db}dB:stop_silence={keep_seconds}")
+        f"start_periods=1:start_threshold={threshold_db:.1f}dB:start_silence={keep_seconds}:"
+        f"stop_periods=-1:stop_threshold={threshold_db:.1f}dB:stop_silence={keep_seconds}")
     work_dir = tempfile.mkdtemp(prefix="hermes-stt-trim-")
     trimmed_path = os.path.join(work_dir, f"{Path(file_path).stem or 'audio'}-trimmed.m4a")
     # Scale the all-silence guard with keep_ms: output that is solely kept pause must never upload as "speech".

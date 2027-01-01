@@ -11,6 +11,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
+from agent.frozen_value import copy_value
 from agent.prompt_cache_boundary import find_stable_prefix
 
 
@@ -436,7 +437,7 @@ def _strip_prior_decoration(messages: list[dict[str, Any]]) -> list[dict[str, An
 
 def strip_anthropic_tool_cache_control(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """Return copied tools without request-local Anthropic cache markers."""
-    cleaned = copy.deepcopy(tools or [])
+    cleaned = copy_value(tools or [])
     for tool in cleaned:
         if isinstance(tool, dict):
             tool.pop("cache_control", None)

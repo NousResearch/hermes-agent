@@ -11,7 +11,7 @@ from typing import Any
 
 from hypothesis import given, settings, strategies as st
 
-from agent.compaction.context_compressor_handoff import (
+from agent.compaction.assembly import (
     AFTER_SUMMARY_LABEL,
     BEFORE_SUMMARY_LABEL,
     _NO_USER_TASK_SENTINEL,
@@ -32,7 +32,7 @@ from agent.compaction.summary import (
     carried_task,
     label_records_before_summary,
 )
-from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
 from agent.error_classifier import FailoverReason, classify_api_error
 from session_rules.turns import HISTORICAL_TASK_HEADING
 

@@ -93,9 +93,9 @@ def provider(tmp_path, monkeypatch):
     side_question_lease._leases.clear()
 
 
-def _make_parent(model="test/model", **kwargs) -> AIAgent:
+def _make_parent(model="test/model", base_url="https://openrouter.ai/api/v1", **kwargs) -> AIAgent:
     agent = AIAgent(
-        api_key="test-key", base_url="https://openrouter.ai/api/v1", model=model, quiet_mode=True,
+        api_key="test-key", base_url=base_url, model=model, quiet_mode=True,
         skip_context_files=True, skip_memory=True, **kwargs,
     )
     agent._cached_system_prompt = "You are helpful."

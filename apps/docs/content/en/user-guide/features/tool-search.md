@@ -47,6 +47,12 @@ gets its own scope check, schema validation, hooks, approval and result,
 and runs under that tool's normal concurrency policy. A batch of only
 `connectors__` names goes to the hosted connector gateway as one dispatch.
 
+When a lookup finds nothing, only loose matches, or only hosted-app tools, and one
+of the session's configured MCP servers is down, the result also carries
+`unavailable_mcp_servers`: each server's name and why it is not connected
+(failed to start, needs sign-in, rejected credentials). The model can then tell
+you which server to fix instead of saying it has no such tool.
+
 A typical interaction looks like:
 
 ```
@@ -84,6 +90,13 @@ post-tool-call hooks all run against the real tool name — not against
 see the underlying tool, not the bridge. A deferred tool the model calls by
 its real name is rewritten into a `tool_call` first, so it runs through the
 same checks instead of failing as an unknown tool.
+
+A message typed or spoken in the Desktop [HUD](../desktop.md#hud-mode) is the one exception: if
+`computer_use` is enabled and deferred, that turn sends its full schema directly, so the model
+can act on the app under the HUD without a lookup. The next message from the app window goes
+back to the deferred form. Moving between the HUD and the app window changes the tools array,
+so the first request after a switch rebuilds the prompt cache; messages that stay on one side
+keep it.
 
 ## When does it activate?
 

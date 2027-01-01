@@ -2,10 +2,12 @@ import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-u
 import { type MouseEvent, type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
+import { useActiveOption } from '@/lib/active-option'
 import { desktopSlashCommandArgumentMode, desktopSlashCommandPicksArgument } from '@/lib/desktop-slash-commands'
 
 import {
   COMPLETION_ACTIONS,
+  followTriggerPick,
   isEmptySlashArgumentStage,
   isSkillItem,
   slashArgStage,
@@ -144,7 +146,13 @@ export function sameTriggerState(previous: TriggerState | null, detected: Trigge
 function caretInPlainProseWord(editor: HTMLDivElement): boolean {
   const sel = window.getSelection()
 
-  if (!sel || !sel.isCollapsed || !sel.anchorNode || sel.anchorNode.nodeType !== Node.TEXT_NODE) {
+  if (
+    !sel ||
+    !sel.anchorNode ||
+    sel.anchorNode.nodeType !== Node.TEXT_NODE ||
+    sel.anchorNode !== sel.focusNode ||
+    sel.anchorOffset !== sel.focusOffset
+  ) {
     return false
   }
 
@@ -195,7 +203,7 @@ export function useComposerTrigger({
   // The list highlights its first row on open, which is a suggestion rather
   // than a choice. This records that the user moved the highlight themselves,
   // which is what lets Enter accept a completion in a free-text argument stage
-  // without stealing prose from everyone who never touched the arrows.
+  // without stealing prose from everyone who never chose a row.
   const [triggerActiveExplicit, setTriggerActiveExplicit] = useState(false)
   const [triggerItems, setTriggerItems] = useState<readonly Unstable_TriggerItem[]>([])
   // Set synchronously in keydown when the open trigger popover consumes a
@@ -302,6 +310,9 @@ export function useComposerTrigger({
   // Space/Tab — neither should dead-end on a popover.
   const argStageEmpty = isEmptySlashArgumentStage(trigger, triggerItems.length > 0)
 
+  // What the message box tells a screen reader about the list, which it keeps the focus over.
+  const completionList = useActiveOption(Boolean(trigger) && !argStageEmpty, triggerItems[triggerActive]?.id)
+
   const slashArgumentMode =
     trigger?.kind === '/' && slashArgStage(trigger.query)
       ? desktopSlashCommandArgumentMode(slashCommandToken(trigger.query))
@@ -321,9 +332,27 @@ export function useComposerTrigger({
     setTriggerActive(idx => (idx + delta + triggerItems.length) % triggerItems.length)
   }
 
-  useEffect(() => {
-    setTriggerActive(idx => Math.min(idx, Math.max(0, triggerItems.length - 1)))
-  }, [triggerItems.length])
+  /** A row under the pointer. Only a pointer the user moved there picks it, as an arrow key would: a list that
+   *  opens or scrolls under a resting pointer lights a row nobody chose. */
+  const hoverTriggerActive = (index: number, moved = false) => {
+    setTriggerActive(index)
+
+    if (moved) {
+      setTriggerActiveExplicit(true)
+    }
+  }
+
+  // A replaced list (more commands finished loading) must not move Enter/Tab
+  // onto a row the user never chose: see followTriggerPick.
+  const [seenItems, setSeenItems] = useState(triggerItems)
+
+  if (seenItems !== triggerItems) {
+    const next = followTriggerPick(seenItems, triggerItems, triggerActive, triggerActiveExplicit)
+
+    setSeenItems(triggerItems)
+    setTriggerActive(next.activeIndex)
+    setTriggerActiveExplicit(next.activeExplicit)
+  }
 
   // Commit the literally-typed `/command arg` as a directive chip — used when
   // the completion list is empty because the arg is already fully typed (the
@@ -528,14 +557,15 @@ export function useComposerTrigger({
   }
 
   return {
+    completionList,
     argStageEmpty,
     ascendTriggerPath,
     closeTrigger,
     commitTypedSlashDirective,
+    hoverTriggerActive,
     moveTriggerActive,
     refreshTrigger,
     replaceTriggerWithChip,
-    setTriggerActive,
     slashFreeTextArgStage,
     trigger,
     triggerActive,

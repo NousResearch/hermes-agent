@@ -60,13 +60,14 @@ import { NativeAuthChangedError } from './native-access-token'
 import { nativeLoginKey, type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
 import type { NativeTokenStoreIo } from './native-token-store'
 import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
+import { watchFileInParentDir } from './watch-storm-breaker'
 
 export const GATEWAY_CONNECTIONS_FILE = 'gateway-connections.json'
 export const GATEWAY_CONNECTION_TOKENS_FILE = 'gateway-connection-tokens.json'
 const LOCK_WAIT_MS = 3000
 const LOCK_STALE_MS = 10_000
 const LOCK_POLL_MS = 20
-const WATCH_INTERVAL_MS = 1500
+const WATCH_POLL_INTERVAL_MS = 5000
 const DEFAULT_LOCAL_LABEL = 'This device'
 
 export interface SecretEnvelope {
@@ -82,7 +83,8 @@ export interface ImportNotice {
 
 export interface ConnectionsChange {
   connectionId: string
-  reason: 'removed' | 'saved' | 'updated'
+  /** 'signed-in': a person's sign-in to this saved machine was confirmed; its entry did not change. */
+  reason: 'removed' | 'saved' | 'signed-in' | 'updated'
 }
 
 export interface RegistrySnapshots {
@@ -264,7 +266,7 @@ export function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOu
     // Rename carries the TEMP file's permissions to the destination, so this
     // must happen before it becomes visible under the real name (Windows DACL;
     // POSIX create-time mode is already owner-only).
-    tightenSecretFileMode(temp)
+    const tightened = tightenSecretFileMode(temp)
     // A slow Windows ACL call can outlast the lock: another writer can evict
     // this lock and save in the meantime. Re-check ownership so the rename
     // below does not overwrite that newer save.
@@ -272,7 +274,14 @@ export function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOu
       throw new Error('gateway connections store is busy')
     }
 
+    // The rename keeps this file's mtime and DACL: reading our own write back needs no second icacls.
+    // Windows only: elsewhere the check is a cheap chmod, and loosening a file does not move its mtime.
+    const writtenMtimeMs = tightened && process.platform === 'win32' ? fs.statSync(temp).mtimeMs : null
     fs.renameSync(temp, file)
+
+    if (writtenMtimeMs !== null) {
+      tightenedSecretMtimes.set(file, writtenMtimeMs)
+    }
   } catch (error) {
     fs.rmSync(temp, { force: true })
 
@@ -1188,12 +1197,12 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
 
     const onTokensStat = () => handlers.onTokens()
 
-    fs.watchFile(file, { interval: WATCH_INTERVAL_MS, persistent: false }, onRegistryStat)
-    fs.watchFile(tokensFile, { interval: WATCH_INTERVAL_MS, persistent: false }, onTokensStat)
+    const stopRegistry = watchFileInParentDir(file, onRegistryStat, { pollMs: WATCH_POLL_INTERVAL_MS })
+    const stopTokens = watchFileInParentDir(tokensFile, onTokensStat, { pollMs: WATCH_POLL_INTERVAL_MS })
 
     return () => {
-      fs.unwatchFile(file, onRegistryStat)
-      fs.unwatchFile(tokensFile, onTokensStat)
+      stopRegistry()
+      stopTokens()
     }
   }
 

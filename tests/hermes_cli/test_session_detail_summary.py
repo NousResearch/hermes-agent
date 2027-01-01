@@ -8,6 +8,7 @@ matching the list projection so new replies flip a read chat back to unread.
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 import subprocess
 import time
@@ -167,3 +168,66 @@ def test_get_session_detail_handles_open_recovered_chat_with_untrusted_timestamp
     assert detail["is_active"] is False
 
 
+def test_get_session_detail_tells_a_compaction_from_a_branch(tmp_path: Path, monkeypatch):
+    """Both rows point at a parent; only the kind says which one continues the same chat."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    store = open_persistence(profile_scope(home=home))
+    try:
+        root = store.sessions.create(NewSession(session_id=SessionId("root"), source="desktop", model="m"))
+        store.sessions.end(root, "compression")
+        store.sessions.create(
+            NewSession(session_id=SessionId("tip"), source="desktop", model="m", parent_session_id=root))
+        store.sessions.create(NewSession(
+            session_id=SessionId("branch"), source="desktop", model="m", parent_session_id=root,
+            model_config={"_branched_from": "root"}))
+    finally:
+        store.close()
+
+    kinds = {sid: asyncio.run(sessions_router.get_session_detail(sid)).get("continuation_kind")
+             for sid in ("root", "tip", "branch")}
+    assert kinds == {"root": None, "tip": "compression", "branch": None}
+
+
+def test_get_session_detail_reports_live_is_running_distinct_from_is_active(tmp_path: Path, monkeypatch):
+    """GET /api/sessions/{id} reports truthful live is_running (active turn lease) vs 300s is_active (#175950)."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    sid = SessionId("chat-cli-lease-1")
+    holder = f"canonical:{os.getpid()}:test"
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.sessions.create(NewSession(session_id=sid, source="cli", model="test-model"))
+        store.messages.append(sid, NewMessage(role="user", content="hello", timestamp=time.time()))
+    finally:
+        store.close()
+
+    idle = asyncio.run(sessions_router.get_session_detail("chat-cli-lease-1"))
+    assert idle["is_active"] is True
+    assert idle["is_running"] is False
+
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.coordination.try_acquire_turn_lease(session_id=sid, holder=holder, ttl_seconds=300.0)
+    finally:
+        store.close()
+
+    running = asyncio.run(sessions_router.get_session_detail("chat-cli-lease-1"))
+    assert running["is_active"] is True
+    assert running["is_running"] is True
+
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.coordination.release_turn_lease(session_id=sid, holder=holder)
+    finally:
+        store.close()
+
+    finished = asyncio.run(sessions_router.get_session_detail("chat-cli-lease-1"))
+    assert finished["is_active"] is True
+    assert finished["is_running"] is False

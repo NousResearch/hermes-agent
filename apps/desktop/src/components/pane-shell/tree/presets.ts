@@ -9,11 +9,14 @@
  */
 
 import { registry } from '@/contrib/registry'
-import { readJson, writeJson, writeKey } from '@/lib/storage'
+import { readJson, writeKey } from '@/lib/storage'
+import { asPanelRestore } from '@/store/desktop-metrics-areas'
 import { asLayoutIntent, type Tiered } from '@/store/interface-mode'
-import { $paneStates } from '@/store/panes'
+import { $paneStates, setPaneHeightOverride, setPaneWidthOverride } from '@/store/panes'
+import { $frontContentPane, isApprovalContentPane } from '@/store/session-focus'
 
 import { allPaneIds, findGroupOfPane, isLayoutNode, type LayoutNode } from './model'
+import { paneIntent } from './pane-handlers'
 import { stripPresetLivePanes, stripPresetResting } from './preset-tree'
 import {
   $activePresetId,
@@ -45,7 +48,14 @@ export interface LayoutPresetSpec extends Tiered {
   tree: LayoutNode
 }
 
-const specs = new Map<string, Pick<LayoutPresetSpec, 'resting' | 'tier'>>()
+/** Drag-resized pane sizes (px) a saved deck carries: split weights live in
+ *  the tree, but fixed zones (the chats list, the terminal row) size from
+ *  these overrides, which applying a preset otherwise clears. */
+export type PresetPaneSizes = Record<string, { height?: number; width?: number }>
+
+type PresetExtras = Pick<LayoutPresetSpec, 'resting' | 'tier'> & { sizes?: PresetPaneSizes }
+
+const specs = new Map<string, PresetExtras>()
 
 export function registerBundledPresets(bundled: readonly LayoutPresetSpec[]) {
   for (const spec of bundled) {
@@ -64,8 +74,8 @@ export function registerBundledPresets(bundled: readonly LayoutPresetSpec[]) {
   )
 }
 
-function rememberSpec(id: string, { resting, tier }: Pick<LayoutPresetSpec, 'resting' | 'tier'>) {
-  specs.set(id, { resting, tier })
+function rememberSpec(id: string, { resting, sizes, tier }: PresetExtras) {
+  specs.set(id, { resting, sizes, tier })
 }
 
 /** User decks have no tier, so every shelf carries them. */
@@ -84,58 +94,158 @@ const USER_KEY = 'hermes.desktop.layoutPresets.v2'
 
 writeKey('hermes.desktop.layoutPresets.v1', null)
 
+/** Sizes kept outside the pane-state overrides (the redesign folds every
+ *  tool's width into one panel width) report here as overrides a saved deck
+ *  can carry; applying them goes back through the same pane overrides. */
+type PresetSizeSource = (tree: LayoutNode) => PresetPaneSizes
+
+const sizeSources = new Set<PresetSizeSource>()
+
+export function registerPresetSizeSource(source: PresetSizeSource): () => void {
+  sizeSources.add(source)
+
+  return () => {
+    sizeSources.delete(source)
+  }
+}
+
 interface StoredPreset {
   name: string
   resting?: string[]
+  sizes?: PresetPaneSizes
   tree: LayoutNode
+}
+
+const isSize = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
+
+/** Keep only finite sizes for panes the geometry still places. */
+function presetSizes(sizes: unknown, tree: LayoutNode): PresetPaneSizes | undefined {
+  if (!sizes || typeof sizes !== 'object') {
+    return undefined
+  }
+
+  const placed = new Set(allPaneIds(tree))
+  const out: PresetPaneSizes = {}
+
+  for (const [id, size] of Object.entries(sizes as Record<string, { height?: unknown; width?: unknown }>)) {
+    const width = isSize(size?.width) ? size.width : undefined
+    const height = isSize(size?.height) ? size.height : undefined
+
+    if (placed.has(id) && (width !== undefined || height !== undefined)) {
+      out[id] = { ...(width !== undefined && { width }), ...(height !== undefined && { height }) }
+    }
+  }
+
+  return Object.keys(out).length ? out : undefined
 }
 
 const userDisposers = new Map<string, () => void>()
 
-function loadUserPresets(): Record<string, StoredPreset> {
-  const parsed = readJson<Record<string, StoredPreset>>(USER_KEY) ?? {}
-  const out: Record<string, StoredPreset> = {}
+/** The saved layouts this window lists: the stored ones as last read, plus what storage refused. */
+const userPresets: Record<string, StoredPreset> = {}
+
+/** Saves that storage refused, by name, and the stored entry each was made on: listed in this window, and written
+ *  with its next change unless another window saved or deleted that name first. */
+const refused = new Map<string, { id: string; saved: StoredPreset; was?: string }>()
+
+function storedRecord(): null | Record<string, unknown> {
+  const stored = readJson<Record<string, unknown>>(USER_KEY)
+
+  return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : null
+}
+
+/** A stored entry as a layout, without live tiles; null when it was nothing but tiles (#94260),
+ *  undefined when this build cannot read it. */
+function readPreset(entry: unknown): null | StoredPreset | undefined {
+  const preset = entry as null | StoredPreset
+
+  if (!preset || typeof preset.name !== 'string' || !isLayoutNode(preset.tree)) {
+    return undefined
+  }
+
+  const tree = stripPresetLivePanes(preset.tree)
+
+  return (
+    tree && {
+      name: preset.name,
+      resting: stripPresetResting(preset.resting, tree),
+      sizes: presetSizes(preset.sizes, tree),
+      tree
+    }
+  )
+}
+
+/** Rewrite presets of older builds, which cloned the live tree and so baked in `session-tile:` /
+ *  `preview-tile:` / `route-tile:` pane ids (#94260). Entries this build cannot read stay as they are. */
+function healStoredPresets() {
+  const stored = storedRecord()
   let healed = false
 
-  for (const [id, preset] of Object.entries(parsed)) {
-    if (!preset || typeof preset.name !== 'string' || !isLayoutNode(preset.tree)) {
-      continue
-    }
+  for (const [id, entry] of Object.entries(stored ?? {})) {
+    const preset = readPreset(entry)
+    const { resting, tree } = (entry ?? {}) as Partial<StoredPreset>
 
-    // Heal presets written by older builds, which cloned the live tree and so
-    // baked in `session-tile:` / `preview-tile:` / `route-tile:` pane ids
-    // (#94260). A preset that was ONLY such a snapshot has no geometry left
-    // and is dropped.
-    const tree = stripPresetLivePanes(preset.tree)
-
-    if (!tree) {
+    if (preset === null) {
+      delete stored![id]
       healed = true
-
-      continue
-    }
-
-    const resting = stripPresetResting(preset.resting, tree)
-
-    if (tree !== preset.tree || resting.length !== (preset.resting?.length ?? 0)) {
+    } else if (preset && (preset.tree !== tree || preset.resting?.length !== (resting?.length ?? 0))) {
+      stored![id] = preset
       healed = true
     }
-
-    out[id] = { name: preset.name, resting, tree }
-    rememberSpec(id, out[id])
   }
 
   if (healed) {
-    persistUserPresets(out)
+    writeKey(USER_KEY, JSON.stringify(stored))
+  }
+}
+
+/** Slugs are lossy: a name keeps the id it is stored under, else gets one nobody has. */
+function idFor(name: string, base: string, record: Record<string, unknown>): string {
+  let id = Object.keys(record).find(key => readPreset(record[key])?.name === name) ?? base
+
+  for (let suffix = 2; id in record && readPreset(record[id])?.name !== name; suffix++) {
+    id = `${base}-${suffix}`
   }
 
-  return out
+  return id
 }
 
-function persistUserPresets(presets: Record<string, StoredPreset>) {
-  writeJson(USER_KEY, presets)
+/** Every window shares the saved layouts, so they are read back before each change: writing the copy read at
+ *  load would replace or drop what another window saved since. Unreadable storage leaves what this window has. */
+export function refreshUserPresets(): Record<string, unknown> {
+  const stored = storedRecord()
+  const record: Record<string, unknown> = stored ?? { ...userPresets }
+
+  for (const [name, { id: base, saved, was }] of stored ? refused : []) {
+    const id = idFor(name, base, record)
+
+    if (JSON.stringify(record[id]) === was) {
+      record[id] = saved
+    } else {
+      refused.delete(name)
+    }
+  }
+
+  for (const id of Object.keys(userPresets)) {
+    if (!readPreset(record[id])) {
+      forgetUserPreset(id)
+    }
+  }
+
+  for (const [id, entry] of Object.entries(record)) {
+    const preset = readPreset(entry)
+
+    if (preset && JSON.stringify(preset) !== JSON.stringify(userPresets[id])) {
+      keepUserPreset(id, preset)
+    }
+  }
+
+  return record
 }
 
-function registerUserPreset(id: string, preset: StoredPreset) {
+function keepUserPreset(id: string, preset: StoredPreset) {
+  userPresets[id] = preset
+  rememberSpec(id, preset)
   userDisposers.get(id)?.()
   userDisposers.set(
     id,
@@ -143,11 +253,23 @@ function registerUserPreset(id: string, preset: StoredPreset) {
   )
 }
 
-// Register persisted user presets at module load.
-const userPresets = loadUserPresets()
+function forgetUserPreset(id: string) {
+  delete userPresets[id]
+  specs.delete(id)
+  userDisposers.get(id)?.()
+  userDisposers.delete(id)
+}
 
-for (const [id, preset] of Object.entries(userPresets)) {
-  registerUserPreset(id, preset)
+// Register persisted user presets at module load, and follow the other windows from then on.
+healStoredPresets()
+refreshUserPresets()
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key === USER_KEY) {
+      refreshUserPresets()
+    }
+  })
 }
 
 /** Save any tree as a named user preset (and make it active). A deck saved
@@ -156,7 +278,12 @@ for (const [id, preset] of Object.entries(userPresets)) {
  *  but only for the panes a preset can carry: a live tile (session / preview /
  *  route) is a snapshot of conversations open NOW, not layout, and restoring
  *  one remounts a foreign-profile session (#94260). */
-export function saveLayoutPresetTree(name: string, tree: LayoutNode, resting: readonly string[] = []): string | null {
+export function saveLayoutPresetTree(
+  name: string,
+  tree: LayoutNode,
+  resting: readonly string[] = [],
+  sizes?: PresetPaneSizes
+): string | null {
   const trimmed = name.trim()
 
   if (!tree || !trimmed) {
@@ -172,17 +299,31 @@ export function saveLayoutPresetTree(name: string, tree: LayoutNode, resting: re
     return null
   }
 
-  const id = `user-${
+  const base = `user-${
     trimmed
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || Date.now().toString(36)
   }`
 
-  userPresets[id] = { name: trimmed, tree: geometry, resting: stripPresetResting(resting, geometry) }
-  persistUserPresets(userPresets)
-  rememberSpec(id, userPresets[id])
-  registerUserPreset(id, userPresets[id])
+  const record = refreshUserPresets()
+  const id = idFor(trimmed, base, record)
+  const { was } = refused.get(trimmed) ?? { was: JSON.stringify(record[id]) }
+
+  const preset = {
+    name: trimmed,
+    resting: stripPresetResting(resting, geometry),
+    sizes: presetSizes(sizes, geometry),
+    tree: geometry
+  }
+
+  if (writeKey(USER_KEY, JSON.stringify({ ...record, [id]: preset }))) {
+    refused.clear()
+  } else {
+    refused.set(trimmed, { id, saved: preset, was })
+  }
+
+  keepUserPreset(id, preset)
   markActivePreset(id)
 
   return id
@@ -190,29 +331,49 @@ export function saveLayoutPresetTree(name: string, tree: LayoutNode, resting: re
 
 /** Save the CURRENT tree as a named user preset (and make it active). A pane
  *  rests when it is closed — hidden, dismissed or folded to its rail — not
- *  when it merely sits behind a sibling tab. */
+ *  when it merely sits behind a sibling tab. A hidden pane whose owning toggle
+ *  still reads open is hidden by circumstance (files before a workspace
+ *  exists), not closed: resting it would close its whole side on apply. The
+ *  drag-resized sizes go with the tree, so the deck comes back as arranged. */
 export function saveCurrentLayoutAs(name: string) {
   const tree = $layoutTree.get()
 
   if (tree) {
     const hidden = $hiddenTreePanes.get()
     const dismissed = $dismissedPanes.get()
-    const rests = (id: string) => hidden.has(id) || dismissed.has(id) || Boolean(findGroupOfPane(tree, id)?.minimized)
+    const closedByToggle = (id: string) => hidden.has(id) && !(paneIntent(id)?.() ?? false)
+    const rests = (id: string) =>
+      closedByToggle(id) || dismissed.has(id) || Boolean(findGroupOfPane(tree, id)?.minimized)
+    const sizes: PresetPaneSizes = {}
 
-    saveLayoutPresetTree(name, tree, allPaneIds(tree).filter(rests))
+    for (const [id, state] of Object.entries($paneStates.get())) {
+      sizes[id] = { width: state.widthOverride, height: state.heightOverride }
+    }
+
+    for (const source of sizeSources) {
+      for (const [id, size] of Object.entries(source(tree))) {
+        sizes[id] = { ...sizes[id], ...size }
+      }
+    }
+
+    saveLayoutPresetTree(name, tree, allPaneIds(tree).filter(rests), sizes)
   }
 }
 
 export function deleteUserPreset(id: string) {
-  if (!(id in userPresets)) {
-    return
-  }
+  const name = userPresets[id]?.name
+  const record = refreshUserPresets()
 
-  delete userPresets[id]
-  specs.delete(id)
-  persistUserPresets(userPresets)
-  userDisposers.get(id)?.()
-  userDisposers.delete(id)
+  // Another window may have deleted it, and given its id to another layout. A delete that storage refuses
+  // did not happen: the layout stays listed.
+  if (name !== undefined && userPresets[id]?.name === name) {
+    delete record[id]
+
+    if (writeKey(USER_KEY, JSON.stringify(record))) {
+      refused.clear()
+      forgetUserPreset(id)
+    }
+  }
 }
 
 export const isUserPreset = (id: string) => id in userPresets
@@ -233,7 +394,27 @@ export function applyLayoutPreset(id: string, tree: LayoutNode) {
     return
   }
 
-  asLayoutIntent(() => applyTree(geometry, id, specs.get(id)?.resting))
+  const spec = specs.get(id)
+  // The first-run demo shows the main chat alone; every other pick keeps the chat the user is in.
+  const inFront = id === 'demo' ? null : $frontContentPane.get()
+  const front = inFront && (isApprovalContentPane(inFront) || !allPaneIds(geometry).includes(inFront)) ? inFront : null
+
+  asPanelRestore(() =>
+    asLayoutIntent(() => {
+      applyTree(geometry, id, spec?.resting, front)
+
+      // applyTree clears every drag override; a saved deck restores its own.
+      for (const [paneId, { height, width }] of Object.entries(spec?.sizes ?? {})) {
+        if (width !== undefined) {
+          setPaneWidthOverride(paneId, width)
+        }
+
+        if (height !== undefined) {
+          setPaneHeightOverride(paneId, height)
+        }
+      }
+    })
+  )
 }
 
 /** Keep a preview through `send` (true once the pick is applied), or restore the prior layout. */

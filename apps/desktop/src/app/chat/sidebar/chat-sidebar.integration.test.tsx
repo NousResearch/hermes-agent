@@ -15,14 +15,19 @@ import {
   $sidebarHideMessaging,
   $sidebarMessagingOpenIds,
   $sidebarProjectFilter,
+  $sidebarSessionOrderIds,
+  $sidebarSessionOrderManual,
   $sidebarShowArchived,
   $sidebarStatusFilter,
   setSidebarAgentsGrouped,
   setSidebarGrouping,
-  setSidebarHideMessaging
+  setSidebarHideMessaging,
+  setSidebarSessionOrderIds,
+  setSidebarSessionOrderManual
 } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
+import * as projectsStore from '@/store/projects'
 import { $projectTree } from '@/store/projects'
 import {
   $currentCwd,
@@ -34,7 +39,7 @@ import {
   $sessionsLoading,
   $workspaceCwdOwner
 } from '@/store/session'
-import { $removedSessionIds } from '@/store/session-removal'
+import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { resetSidebarMessagingStateForTests } from '@/store/sidebar-messaging'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
@@ -294,6 +299,82 @@ describe('ChatSidebar pinned empty state under filters', () => {
   })
 })
 
+describe('ChatSidebar dragged order', () => {
+  afterEach(() => {
+    cleanup()
+    setSidebarSessionOrderManual(false)
+    setSidebarSessionOrderIds([])
+    $sessions.set([])
+    $sessionsLoading.set(true)
+  })
+
+  it('keeps the saved order while a launch has no chats listed yet', () => {
+    $sessions.set([])
+    setSidebarSessionOrderIds(['tile-two', 'tile-one'])
+    setSidebarSessionOrderManual(true)
+
+    renderSidebar('/', 'chat')
+    act(() => $sessions.set(sessionRows))
+
+    expect($sidebarSessionOrderManual.get()).toBe(true)
+    expect($sidebarSessionOrderIds.get()).toEqual(['tile-two', 'tile-one'])
+  })
+
+  it.each([
+    ['another agent', { profile: 'work' }],
+    ['the same agent on another machine', { connection_id: 'mini', profile: 'default' }]
+  ])('keeps the place of a chat whose copy on %s was removed', (_whose, owner) => {
+    const saved = ['tile-two', 'not-loaded', 'tile-one']
+    const own = { profile: 'default' }
+
+    $sessions.set(sessionRows)
+    setSidebarSessionOrderIds(saved)
+    setSidebarSessionOrderManual(true)
+    renderSidebar('/', 'chat')
+
+    act(() => tombstoneSessions(['tile-two', 'not-loaded'], owner))
+    expect($sidebarSessionOrderIds.get()).toEqual(saved)
+
+    // The agent's own removal still gives the place up.
+    act(() => tombstoneSessions(['not-loaded'], own))
+    expect($sidebarSessionOrderIds.get()).toEqual(['tile-two', 'tile-one'])
+
+    act(() => untombstoneSessions(['tile-two', 'not-loaded'], owner))
+    act(() => untombstoneSessions(['not-loaded'], own))
+  })
+
+  // No connection is set here: this is This device, whose keys carry no suffix.
+  it('keeps the ranks of chats that are not loaded, from an empty list to Load more', () => {
+    const rows = Array.from({ length: 70 }, (_, index) =>
+      makeSessionInfo({ id: `chat-${index}`, last_active: 1000 - index, profile: 'default', started_at: 1 })
+    )
+
+    const newest = makeSessionInfo({ id: 'brand-new', last_active: 2000, profile: 'default', started_at: 1 })
+    // The oldest chat was dragged to the top.
+    const saved = ['chat-69', ...rows.slice(0, 69).map(row => row.id)]
+    const stored = () => JSON.parse(window.localStorage.getItem('hermes.desktop.sessionOrder') ?? '[]')
+
+    $sessions.set([])
+    setSidebarSessionOrderIds(saved)
+    setSidebarSessionOrderManual(true)
+    renderSidebar('/', 'chat')
+    expect(stored()).toEqual(saved)
+
+    for (const listed of [rows.slice(0, 5), rows.slice(0, 50), rows]) {
+      act(() => $sessions.set(listed))
+      expect(stored()).toEqual(saved)
+    }
+
+    // A new chat still goes on top; only a deleted or archived one gives up its place.
+    act(() => $sessions.set([newest, ...rows.slice(0, 50)]))
+    expect(stored()).toEqual(['brand-new', ...saved])
+
+    act(() => tombstoneSessions(['chat-69']))
+    expect(stored()).toEqual(['brand-new', ...saved.slice(1)])
+    act(() => untombstoneSessions(['chat-69']))
+  })
+})
+
 // Entering a project is a scope switch: the conversation main is showing keeps
 // its workspace, so Files/Review and the composer's Git context can't drift to
 // the project while the transcript stays on the old chat (#72772).
@@ -333,6 +414,59 @@ describe('ChatSidebar project entry', () => {
 
     expect($currentCwd.get()).toBe('/repos/old-project')
     expect($workspaceCwdOwner.get()).toBe('tile-one')
+  })
+
+  it('keeps a new session visible after it falls out of an expanded project preview', async () => {
+    const row = (id: string, time: number) =>
+      makeSessionInfo({ cwd: project.path, id, last_active: time, profile: 'default', title: id })
+    const initial = [row('Old one', 5), row('Old two', 4), row('Old three', 3), row('Old four', 2)]
+    const overview = { ...project, hasMore: false, previewSessions: initial.slice(0, 3), sessionCount: initial.length }
+    const profile = vi.spyOn(projectsStore, 'projectProfile').mockReturnValue('default')
+    const fetch = vi.spyOn(projectsStore, 'fetchProjectSessions').mockResolvedValue({
+      ...overview,
+      repos: [
+        {
+          id: 'repo',
+          label: project.label,
+          path: project.path,
+          sessionCount: 4,
+          groups: [{ id: 'lane', label: 'lane', path: project.path, sessions: initial }]
+        }
+      ]
+    })
+
+    try {
+      $projectTree.set([overview])
+      $sessions.set(initial)
+      renderSidebar('/', 'chat')
+      fireEvent.click(screen.getByRole('button', { name: 'Show all 4 sessions' }))
+      expect(await screen.findByText('Old four')).toBeTruthy()
+
+      const created = [row('New four', 9), row('New three', 8), row('New two', 7), row('New one', 6)]
+      act(() => $sessions.set([...created, ...initial]))
+
+      expect(screen.getByText('New one')).toBeTruthy()
+      expect(fetch).toHaveBeenCalledTimes(1)
+    } finally {
+      fetch.mockRestore()
+      profile.mockRestore()
+    }
+  })
+
+  it('takes a pinned chat off the "Show all" count once', () => {
+    const rows = Array.from({ length: 6 }, (_, index) =>
+      makeSessionInfo({ cwd: project.path, id: `chat-${index}`, last_active: 9 - index, profile: 'default' })
+    )
+    $projectTree.set([{ ...project, hasMore: false, previewSessions: rows, sessionCount: rows.length }])
+    $sessions.set(rows)
+    $pinnedSessionIds.set(['chat-1'])
+
+    try {
+      renderSidebar('/', 'chat')
+      expect(screen.getByRole('button', { name: 'Show all 5 sessions' })).toBeTruthy()
+    } finally {
+      $pinnedSessionIds.set([])
+    }
   })
 
   it('re-homes a fresh draft into the entered project', () => {

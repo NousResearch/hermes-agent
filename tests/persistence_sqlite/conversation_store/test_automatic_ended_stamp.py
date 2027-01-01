@@ -1,5 +1,6 @@
 """Regression tests for #88197: a dirty automatic ``ended_at`` stamp on a
-live compression parent must not wedge rotation.
+live session must not wedge compaction (historical lineage publish, and the
+agent's in-place compaction).
 
 TUI server shutdown (``_shutdown_sessions``) stamps ``ended_at`` /
 ``end_reason='tui_shutdown'`` on every session in its memory, including
@@ -118,7 +119,7 @@ class TestPublishHealsAutomaticStamp:
         assert get_session(db, f"C_{reason}") is None
 
 
-class TestRotationEndToEnd:
+class TestInPlaceCompactionEndToEnd:
     def _build_agent(self, persistence, session_id: str):
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
             from run_agent import AIAgent
@@ -149,30 +150,28 @@ class TestRotationEndToEnd:
         compressor._last_aux_model_failure_model = None
         compressor._last_aux_model_failure_error = None
         agent.context_compressor = compressor
-        agent.compression_in_place = False  # rotation path
         return agent
 
-    def test_dirty_tui_shutdown_stamp_does_not_wedge_rotation(
+    def test_dirty_tui_shutdown_stamp_does_not_wedge_compaction(
         self, persistence, db: StoreHolder
     ) -> None:
         """#88197 end-to-end: TUI shutdown stamps the live session, then
-        auto-compaction rotates anyway instead of aborting forever."""
-        parent = "PARENT_88197_E2E"
-        create_session(db, parent, source="tui")
-        agent = self._build_agent(persistence, parent)
+        auto-compaction still commits (in place) instead of aborting forever."""
+        session = "LIVE_88197_E2E"
+        create_session(db, session, source="tui")
+        agent = self._build_agent(persistence, session)
 
         # Simulate the old TUI server exit stamping the still-live session.
-        end_session(db, parent, "tui_shutdown")
+        end_session(db, session, "tui_shutdown")
 
         msgs = [{"role": "user", "content": f"m{i}"} for i in range(20)]
         agent._compress_context(list(msgs), "sys", approx_tokens=120_000)
 
-        assert agent.session_id != parent, (
-            "rotation aborted on the stale tui_shutdown stamp — "
-            "the #88197 wedge is back"
+        assert agent.session_id == session
+        assert agent._last_compaction_in_place is True
+        with db._read_ctx() as conn:
+            active = [r["content"] for r in conn.execute(
+                "SELECT content FROM messages WHERE session_id = ? AND active = 1 ORDER BY id", (session,))]
+        assert active == ["[CONTEXT COMPACTION] summary", "tail"], (
+            "in-place compaction aborted on the stale tui_shutdown stamp — the #88197 wedge is back"
         )
-        parent_row = get_session(db, parent)
-        assert parent_row["end_reason"] == "compression"
-        child_row = get_session(db, agent.session_id)
-        assert child_row is not None
-        assert child_row["parent_session_id"] == parent

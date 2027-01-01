@@ -86,23 +86,28 @@ function computeVisibleIndices(count: number, silentFlags?: readonly boolean[]) 
   return { visibleCount, visibleIndices }
 }
 
-function collectNewlyAppendedKeys(
+function syncEnteringKeys(
   keys: readonly string[],
   seenKeys: ReadonlySet<string>,
+  enteringKeys: Set<string>,
   engaged: boolean,
   instant?: boolean
-): Set<string> {
-  const newlyAppended = new Set<string>()
+) {
+  if (!engaged || instant) {
+    enteringKeys.clear()
 
-  if (engaged && !instant) {
-    for (const key of keys) {
-      if (!seenKeys.has(key)) {
-        newlyAppended.add(key)
-      }
-    }
+    return
   }
 
-  return newlyAppended
+  const newlyAppended = keys.filter(key => !seenKeys.has(key))
+
+  if (newlyAppended.length > 0) {
+    enteringKeys.clear()
+
+    for (const key of newlyAppended) {
+      enteringKeys.add(key)
+    }
+  }
 }
 
 function ToolRunTrailChrome({
@@ -175,16 +180,19 @@ export function ToolRunTrail({
   summarized?: boolean
 }) {
   const [rowFocused, setRowFocused] = useState(false)
+  const pointerDownRef = useRef(false)
   const rows = Children.toArray(children)
   const keys = rows.map(rowKeyFor)
   const seenKeysRef = useRef<Set<string>>(new Set(keys))
+  const enteringKeysRef = useRef<Set<string>>(new Set())
   const { visibleCount, visibleIndices } = computeVisibleIndices(rows.length, silentFlags)
 
   const eligible = !summarized && active && visibleCount >= 2
   const engaged = eligible && !expanded && !rowFocused
   const activeVisibleIndex = engaged ? visibleCount - 1 : 0
   const durationMs = instant ? 0 : trailScrollDurationMs(visibleCount)
-  const newlyAppendedKeys = collectNewlyAppendedKeys(keys, seenKeysRef.current, engaged, instant)
+
+  syncEnteringKeys(keys, seenKeysRef.current, enteringKeysRef.current, engaged, instant)
 
   useEffect(() => {
     for (const key of keys) {
@@ -201,8 +209,15 @@ export function ToolRunTrail({
   }
 
   const handleStepsBlur = (event: FocusEvent<HTMLDivElement>) => {
+    pointerDownRef.current = false
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
       setRowFocused(false)
+    }
+  }
+
+  const handleStepsFocus = () => {
+    if (!pointerDownRef.current) {
+      setRowFocused(true)
     }
   }
 
@@ -228,7 +243,13 @@ export function ToolRunTrail({
           }
           data-tool-steps=""
           onBlurCapture={handleStepsBlur}
-          onFocusCapture={() => setRowFocused(true)}
+          onClickCapture={() => {
+            pointerDownRef.current = false
+          }}
+          onFocusCapture={handleStepsFocus}
+          onPointerDownCapture={() => {
+            pointerDownRef.current = true
+          }}
           style={
             engaged
               ? ({
@@ -243,7 +264,7 @@ export function ToolRunTrail({
             const silent = silentFlags?.[index] === true
             const pos = engaged && !silent ? trailPosition(visibleIndices[index], activeVisibleIndex) : undefined
             const hiddenFromAt = engaged && !silent && pos !== 'center'
-            const entering = pos === 'center' && newlyAppendedKeys.has(key)
+            const entering = pos === 'center' && enteringKeysRef.current.has(key)
 
             return (
               <div

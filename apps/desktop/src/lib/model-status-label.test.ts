@@ -17,18 +17,51 @@ describe('model-status-label', () => {
 
   it('names an account row after its model only on an endpoint that lists the plain model', () => {
     // One gateway's list: plain models, the same models per account, and one offered per account only.
-    const gateway = ['kimi-k3.2-flash', 'kimi-k3.2-flash/Trae CN', 'glm-5.4', 'glm-5.4/Kiro', 'sn-qwen4-max',
-      'sn-qwen4-max/小浣熊', 'minimax-m3/Work Buddy', 'Gemini 4 Helium', 'Gemini 4 Helium/GEMINI WEB', 'auto', 'auto/coding']
+    const gateway = [
+      'kimi-k3.2-flash',
+      'kimi-k3.2-flash/Trae CN',
+      'glm-5.4',
+      'glm-5.4/Kiro',
+      'sn-qwen4-max',
+      'sn-qwen4-max/小浣熊',
+      'minimax-m3/Work Buddy',
+      'Gemini 4 Helium',
+      'Gemini 4 Helium/GEMINI WEB',
+      'auto',
+      'auto/coding'
+    ]
 
-    expect(gateway.map(id => displayModelName(id, gateway))).toEqual(['Kimi K3.2 Flash', 'Kimi K3.2 Flash Trae CN',
-      'GLM 5.4', 'GLM 5.4 Kiro', 'Sn Qwen4 Max', 'Sn Qwen4 Max 小浣熊', 'MiniMax M3 Work Buddy', 'Gemini 4 Helium',
-      'Gemini 4 Helium GEMINI WEB', 'Auto', 'Coding auto'])
+    expect(gateway.map(id => displayModelName(id, gateway))).toEqual([
+      'Kimi K3.2 Flash',
+      'Kimi K3.2 Flash Trae CN',
+      'GLM 5.4',
+      'GLM 5.4 Kiro',
+      'Sn Qwen4 Max',
+      'Sn Qwen4 Max 小浣熊',
+      'MiniMax M3 Work Buddy',
+      'Gemini 4 Helium',
+      'Gemini 4 Helium GEMINI WEB',
+      'Auto',
+      'Coding auto'
+    ])
     expect(formatModelPillLabel('kimi-k3.2-flash/Trae CN', { listed: gateway })).toBe('Kimi K3.2 · Flash · Trae CN')
 
     // Ordinary ids keep the model's name, even beside that gateway's rows or a listed family alias.
-    const ordinary = ['anthropic/claude-opus-4.8', 'z-ai/glm-5.4', '01-ai/yi-large', 'ai21/Jamba Large',
-      'eva-unit-01/eva-mixtral', 'lmstudio-community/Qwen3-4B-GGUF', 'Qwen/Qwen3-32B', 'Qwen/Qwen3 Coder Next',
-      '/models/Qwen/Qwen3-8B', 'models/llama-3/final', 'qwen3:8b', 'hf.co/unsloth/gemma-3-4b', '@preset/my-preset']
+    const ordinary = [
+      'anthropic/claude-opus-4.8',
+      'z-ai/glm-5.4',
+      '01-ai/yi-large',
+      'ai21/Jamba Large',
+      'eva-unit-01/eva-mixtral',
+      'lmstudio-community/Qwen3-4B-GGUF',
+      'Qwen/Qwen3-32B',
+      'Qwen/Qwen3 Coder Next',
+      '/models/Qwen/Qwen3-8B',
+      'models/llama-3/final',
+      'qwen3:8b',
+      'hf.co/unsloth/gemma-3-4b',
+      '@preset/my-preset'
+    ]
 
     for (const listed of [ordinary, [...ordinary, ...gateway], [...ordinary, 'Qwen', 'ai21', '01-ai']]) {
       for (const id of ordinary) {
@@ -216,7 +249,10 @@ describe('model-status-label', () => {
 
     it('keeps a newer selection when an old fallback catalog resolves', () => {
       const catalog = { ...options, serving_fallback: store }
-      for (const newer of [{ ...store, model: 'sonnet' }, { ...store, provider: 'other' }]) {
+      for (const newer of [
+        { ...store, model: 'sonnet' },
+        { ...store, provider: 'other' }
+      ]) {
         expect(currentPickerSelection(newer, catalog)).toEqual(newer)
       }
     })

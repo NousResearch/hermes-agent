@@ -64,8 +64,20 @@ it('keeps a chat in the classic window when newer cron runs fill it (#176078)', 
     last_active: 2000 + index
   }))
   const chat = { id: 'kept', title: 'Chat', profile: 'default', source: null as string | null, last_active: 1000 }
-  const telegram = { id: 'tg', title: 'Telegram', profile: 'default', source: 'telegram' as string | null, last_active: 999 }
-  const oneshot = { id: 'os', title: 'Oneshot', profile: 'default', source: 'oneshot' as string | null, last_active: 998 }
+  const telegram = {
+    id: 'tg',
+    title: 'Telegram',
+    profile: 'default',
+    source: 'telegram' as string | null,
+    last_active: 999
+  }
+  const oneshot = {
+    id: 'os',
+    title: 'Oneshot',
+    profile: 'default',
+    source: 'oneshot' as string | null,
+    last_active: 998
+  }
   const acp = { id: 'acp-1', title: 'ACP', profile: 'default', source: 'acp' as string | null, last_active: 997 }
   let seenExclude: string[] = []
 

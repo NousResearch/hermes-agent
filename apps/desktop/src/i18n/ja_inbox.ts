@@ -5,7 +5,8 @@ export const jaInbox: InboxCopy = {
   unreadCount: (count: number) => `未読 ${count} 件`,
   loading: '受信トレイを読み込み中…',
   loadFailed: '受信トレイを読み込めませんでした',
-  unsupported: '接続先の Hermes では受信トレイを利用できません。古いバージョンの場合は、更新してからもう一度お試しください。',
+  unsupported:
+    '接続先の Hermes では受信トレイを利用できません。古いバージョンの場合は、更新してからもう一度お試しください。',
   emptyTitle: 'まだ結果はありません',
   emptyDesc:
     'この受信トレイには、スケジュール済みジョブがここに送った結果が表示されます。ジョブの配信設定と最近の実行はスケジュール済みジョブで確認できます。',

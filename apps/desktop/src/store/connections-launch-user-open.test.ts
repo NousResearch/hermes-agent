@@ -197,16 +197,16 @@ describe('launch restore onto the last-used gateway', () => {
     expect(setLastUsed).not.toHaveBeenCalled()
   })
 
-  it.each([{ connectionId: 'local', profile: 'work' }, { connectionId: null, profile: 'work' }])(
-    'steps aside for an unsent new chat that names its agent: $connectionId',
-    async owner => {
-      leftUnsentNewChat(owner)
-      await initializeConnectionsRegistry()
+  it.each([
+    { connectionId: 'local', profile: 'work' },
+    { connectionId: null, profile: 'work' }
+  ])('steps aside for an unsent new chat that names its agent: $connectionId', async owner => {
+    leftUnsentNewChat(owner)
+    await initializeConnectionsRegistry()
 
-      expect(requestFreshSession).not.toHaveBeenCalled()
-      expect($connection.get()?.connectionId).toBe('local')
-    }
-  )
+    expect(requestFreshSession).not.toHaveBeenCalled()
+    expect($connection.get()?.connectionId).toBe('local')
+  })
 
   it('steps aside for a message typed while it dialed', async () => {
     await bootWhile(() => leftUnsentNewChat({ connectionId: 'local', profile: 'default' }))

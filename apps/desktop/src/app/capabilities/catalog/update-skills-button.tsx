@@ -26,14 +26,7 @@ export function UpdateSkillsButton({ profile }: { profile?: ProfileScope }) {
   if (portal) {
     return (
       <Tip label={h.updateAll}>
-        <Button
-          aria-label={h.updateAll}
-          disabled={busy}
-          onClick={run}
-          size="icon-sm"
-          type="button"
-          variant="ghost"
-        >
+        <Button aria-label={h.updateAll} disabled={busy} onClick={run} size="icon-sm" type="button" variant="ghost">
           <RefreshCw className={cn('size-4', updating && 'animate-spin')} />
         </Button>
       </Tip>

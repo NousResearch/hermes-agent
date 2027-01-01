@@ -468,8 +468,8 @@ def advertised_context_length(model: str, base_url: str = "", api_key: object = 
     latency or a failing request."""
     from agent.model_metadata import (
         DEFAULT_CONTEXT_LENGTHS, _load_model_metadata_disk_cache, _longest_key_match,
-        _strip_provider_prefix, get_cached_context_length,
-    )
+        _strip_provider_prefix, get_cached_context_length)
+    from hermes_cli.model_catalog import extend_context_lengths
     model = _strip_provider_prefix(str(model or ""))
     if not model:
         return None
@@ -479,7 +479,7 @@ def advertised_context_length(model: str, base_url: str = "", api_key: object = 
     ctx = entry.get("context_length") if isinstance(entry, dict) else None
     if isinstance(ctx, int) and ctx > 0:
         return ctx
-    hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower())
+    hit = _longest_key_match(extend_context_lengths("default", DEFAULT_CONTEXT_LENGTHS), model.lower())
     return hit[1] if hit else None
 
 

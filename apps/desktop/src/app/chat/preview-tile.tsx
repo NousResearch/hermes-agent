@@ -44,12 +44,7 @@ import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { useStoreSelector } from '@/lib/use-session-slice'
-import {
-  $browserPageIcons,
-  $browserPages,
-  type BrowserPage,
-  forgetBrowserPage
-} from '@/store/browser-pages'
+import { $browserPageIcons, $browserPages, type BrowserPage } from '@/store/browser-pages'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
@@ -91,7 +86,6 @@ import { watchCoveredChatRequests } from './covered-chat-requests'
 import { paneMirror } from './pane-mirror'
 import { isPreviewPutAway, watchPutAwayPreviews } from './preview-put-away'
 import { PreviewTilePane } from './right-rail/preview'
-import { forgetPreviewConsole } from './right-rail/preview-console-store'
 import { previewPageHeld } from './right-rail/preview-page-hold'
 
 /** The target behind a tile id, or null once its tab is gone. */
@@ -655,9 +649,6 @@ function closePreviewTile(tabId: string, close: (tabId: string) => void) {
   if (targetFor(tabId)) {
     return
   }
-
-  forgetBrowserPage(tabId)
-  forgetPreviewConsole(tabId)
 
   // A page opened into the side panel must leave a usable panel behind:
   // closing its last page fronts the pinned Overview rather than an empty

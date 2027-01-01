@@ -103,13 +103,17 @@ async function sentAndWaiting(history = earlier) {
 }
 
 describe('a turn that starts ahead of a message sent here', () => {
-  it.each([0, 60_000])(
-    'keeps a listed hidden turn above a send still staging its attachment (%i ms in)',
-    async waited => {
+  it.each([
+    [0, 'file.attach'],
+    [60_000, 'file.attach'],
+    [60_000, 'prompt.submit']
+  ] as const)(
+    'keeps a listed hidden turn above an attachment send after %i ms during %s',
+    async (waited, startDuring) => {
       let h!: HarnessHandle
       const stamp = {
         session_id: SID,
-        admission_id: `hidden-while-staging-${waited}`,
+        admission_id: `hidden-while-staging-${waited}-${startDuring}`,
         authority_epoch: 1,
         execution_generation: 3
       }
@@ -128,13 +132,13 @@ describe('a turn that starts ahead of a message sent here', () => {
               ]
             }
           } as GatewayEvent)
+        }
+        if (method === startDuring) {
           h.handleEvent({ ...stamp, type: 'message.start', payload: { turn_id: 'other' } })
           h.handleEvent({ ...stamp, type: 'message.complete', payload: { text: 'Reply' } })
-
-          return { attached: true, ref_text: '@file:notes.txt' } as never
         }
 
-        return {} as never
+        return (method === 'file.attach' ? { attached: true, ref_text: '@file:notes.txt' } : {}) as never
       })
 
       await actRender(

@@ -9,7 +9,8 @@ const MAX_SENT = 200
 
 /** Remember that this window sends `id` (before its `prompt.submit`; a retry re-notes the same id). */
 export function noteSentSubmission(id: string): void {
-  staging.delete(id)
+  // An idle heartbeat during upload may have cleared awaitingResponse. Keep the
+  // ordering marker until our start takes it or the submit's finally releases it.
   sent.delete(id)
   sent.add(id)
 
@@ -35,5 +36,10 @@ export function sentSubmissionWaits(id: string): boolean {
 
 /** Whether this window sent `id`, answered once: the turn's start takes it. */
 export function takeSentSubmission(id: string): boolean {
-  return sent.delete(id)
+  const ours = sent.delete(id)
+  if (ours) {
+    staging.delete(id)
+  }
+
+  return ours
 }

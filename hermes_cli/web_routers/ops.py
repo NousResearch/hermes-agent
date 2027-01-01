@@ -422,7 +422,8 @@ async def add_credential_pool_entry(body: CredentialPoolAdd, profile: Optional[s
         load_pool,
     )
 
-    from hermes_cli.auth_commands import _provider_base_url
+    from agent.custom_entry_pool import custom_entry_for_identity
+    from hermes_cli.auth_commands import _builtin_provider_id, _provider_base_url
 
     provider = (body.provider or "").strip().lower()
     api_key = (body.api_key or "").strip()
@@ -430,7 +431,10 @@ async def add_credential_pool_entry(body: CredentialPoolAdd, profile: Optional[s
         raise HTTPException(status_code=400, detail="provider and api_key are required")
 
     def _run():
+        nonlocal provider
         try:
+            if custom_entry_for_identity(provider) is None:  # the user's own endpoint keeps the name it goes by
+                provider = _builtin_provider_id(provider) or provider  # an alias's provider, as `hermes auth add` does
             pool = load_pool(provider)
             label = (body.label or "").strip() or f"key #{len(pool.entries()) + 1}"
             pool.add_entry(PooledCredential(

@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 from hermes_cli import auth as auth_mod
 from agent.credential_pool import (  # custom_provider_pool_key_candidates is read via origin by runtime_provider_custom
     AUTH_TYPE_OAUTH, CredentialPool, PooledCredential, _is_manual_source, credential_pool_matches_provider,
-    custom_provider_pool_key_candidates, load_pool,
+    custom_provider_pool_key_candidates, load_pool, provider_pool_key,
 )
 from agent.secret_scope import get_secret_str
 from hermes_cli.runtime_readiness import runtime_has_credentials
@@ -915,7 +915,7 @@ class PoolChoice:
 
     def choose(self, pool_name: str, provider: str, model: Optional[str], endpoint_url: str) -> Optional[PoolKey]:
         """The pool entry for ``endpoint_url`` a direct pick would send. ``pool_name`` is the provider as
-        the caller named it (an alias keeps its own pool, which recovery after a 429 matches against)."""
+        the caller named it: an alias takes its provider's pool, which recovery after a 429 matches against."""
         from agent.auxiliary_client import _normalize_resolved_model, _to_openai_base_url
         from providers import get_provider_profile
         profile = get_provider_profile(provider)
@@ -924,7 +924,7 @@ class PoolChoice:
                 or (profile is not None and profile.resolve_api_key_secret() is not None)):
             return None
         try:
-            pool = load_pool(pool_name)
+            pool = load_pool(provider_pool_key(pool_name))
         except Exception as exc:  # health: allow BLE001 -- an unreadable pool leaves the resolver's own key
             logger.warning("Could not load the %s credential pool: %s", pool_name, exc)
             return None

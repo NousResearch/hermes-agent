@@ -59,7 +59,9 @@ def test_decomposed_child_inherits_root_project_id(kanban_home):
 
     A NULL project drops the child out of every project-scoped view
     (dashboard grouping, per-project WIP caps, admission gates), so the
-    fan-out inherits the root's project unless the child overrides it.
+    fan-out inherits the root's project. There is no per-child
+    ``project_id`` override: ``_insert_decomposed_child`` reads it from
+    ``root_row`` unconditionally.
     """
     with kbc.connect() as conn:
         tid = _create_triage(conn)

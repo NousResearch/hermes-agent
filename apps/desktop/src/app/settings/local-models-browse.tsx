@@ -80,18 +80,22 @@ export function LocalModelsBrowseSection(): ReactElement {
   // Guard against the past: a stale search result must never overwrite a
   // newer query's hits (the desktop guide's out-of-order rule).
   const searchSeq = useRef(0)
+  const listingSeq = useRef(0)
 
   useEffect(() => {
     const q = query.trim()
+    const seq = ++searchSeq.current
 
     if (q.length < 2) {
+      ++listingSeq.current
+      setOpenRepo(null)
+      setError(null)
       setHits([])
       setSearching(false)
 
       return
     }
 
-    const seq = ++searchSeq.current
     setSearching(true)
 
     const handle: ReturnType<typeof setTimeout> = setTimeout((): void => {
@@ -119,13 +123,28 @@ export function LocalModelsBrowseSection(): ReactElement {
 
   const openFiles = useCallback(
     (repo: string): void => {
+      // A refresh can race an earlier request for the same repo, too.
+      const seq = ++listingSeq.current
       setOpenRepo(repo)
+      setError(null)
       setFiles([])
       setListing(true)
       listHFRepoFiles(repo, localModelsRequestScope(owner))
-        .then((r: { files: HFFileGroup[] }): void => setFiles(r.files))
-        .catch((e: Error) => setError(e.message))
-        .finally(() => setListing(false))
+        .then((r: { files: HFFileGroup[] }): void => {
+          if (listingSeq.current === seq) {
+            setFiles(r.files)
+          }
+        })
+        .catch((e: Error) => {
+          if (listingSeq.current === seq) {
+            setError(e.message)
+          }
+        })
+        .finally(() => {
+          if (listingSeq.current === seq) {
+            setListing(false)
+          }
+        })
     },
     [owner]
   )

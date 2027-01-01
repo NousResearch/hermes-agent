@@ -685,7 +685,9 @@ class CLILoopsMixin:
                 if accepted in CONSUMED_CORRECTIONS:  # consumed or outcome unknown (notice printed)
                     pass
                 elif accepted:
-                    _cprint(f"  {t('cli.steer.queued', preview=_preview(payload))}")
+                    self._tui_echo_busy_submission(  # ty: ignore[missing-attribute]
+                        payload,
+                        t("gateway.busy.steered_head") + t("gateway.busy.steered_tail"))
                 else:  # provably not taken (the turn is past its last tool call): runs as the next message
                     self._queue_enqueue(payload)
         else:

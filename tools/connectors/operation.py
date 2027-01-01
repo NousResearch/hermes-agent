@@ -200,13 +200,17 @@ class ConnectionOperation:
     def remaining_seconds(self, now: Optional[float] = None) -> float:
         return max(0.0, self.deadline_at - (time.time() if now is None else now))
 
-    def settle(self, by: SettleReason, now: Optional[float] = None) -> bool:
-        """Compare-and-set: the first caller freezes the result."""
+    def settle(self, by: SettleReason, now: Optional[float] = None, *,
+               on_win: Optional[Callable[[], None]] = None) -> bool:
+        """Compare-and-set: the first caller freezes the result. ``on_win``, when given, runs under
+        ``_lock`` on the winning settlement only, before the settled snapshot is frozen."""
         with self._lock:
             if self.settled_at is not None:
                 return False
             self.settled_at = time.time() if now is None else now
             self.settled_by = by
+            if on_win is not None:
+                on_win()
             for target in self.targets:
                 if not target.resolved:
                     if target.kind == "mcp" and target.state in (TargetState.pending, TargetState.initiated):

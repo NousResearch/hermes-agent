@@ -436,8 +436,10 @@ renders nothing for that turn rather than stalling `/usage`, so give your own HT
 timeout.
 
 The bundled `plugins/model-providers/opencode-zen/` profile implements this hook for the
-OpenCode Go plan windows; every `/usage` surface (CLI `hermes usage` and `/usage`, the messaging
-gateway, the TUI/Desktop usage feed) renders the snapshot through the same core formatter.
+OpenCode Go plan windows, and `plugins/model-providers/ai-gateway/` for the Vercel AI Gateway
+Token Pass (monthly grant and 5-hour window); every `/usage` surface (CLI `hermes usage` and
+`/usage`, the messaging gateway, the TUI/Desktop usage feed) renders the snapshot through the
+same core formatter.
 
 ```python
 from datetime import datetime, timezone

@@ -23,11 +23,12 @@ Bedrock context resolution in `agent/model_metadata.py` uses this precedence:
   region. Expiry or explicit cache invalidation permits another attempt.
 
 The cache remains at `context_length_cache.yaml` under the active Hermes home.
-`context_lengths` retains scalar values for older readers. An additive
-`bedrock_confirmed_v1` map binds each confirmed key to its exact value in the
-same atomic write. Generic writes clear that key's provenance. Older writers
-may drop the additive map, which causes revalidation after upgrading again.
-Downgrading remains readable but restores the older runtime's resolution rules.
+`context_lengths` retains scalar values for older readers. Additive
+`bedrock_confirmed_v1` and `provider_confirmed_v1` maps bind each confirmed key
+to its exact value in the same atomic write. Generic writes clear that key's
+provenance. Older writers may drop the additive maps, which causes revalidation
+after upgrading again. Downgrading remains readable but restores the older
+runtime's resolution rules.
 
 The static fallback for `xai.grok-4.6` (including `global.` and `us.` inference
 profiles) is 500,000 tokens, per the
@@ -35,6 +36,28 @@ profiles) is 500,000 tokens, per the
 This is Bedrock-specific, not the direct xAI API window. Existing compression
 rules still apply: without output reservation or an explicit token cap, the
 small-window 75% threshold floor yields a 375,000-token trigger at this window.
+
+## Gemini context window cache
+
+`DEFAULT_CONTEXT_LENGTHS["gemini"]` is the catalog default for Gemini-family
+routes, so the floor follows upstream catalog updates when Google changes a
+model's window. A cached Gemini value below that floor is authoritative only
+when it carries provider confirmation (`provider_confirmed_v1`); legacy rows
+and probe guesses are invalidated at read time (including in the direct cache
+readers used by tool deferral and context-pin checks) and refused on write.
+
+- A route is Gemini-family when the model id names Gemini and either the
+  provider resolves to Gemini or Vertex — aliases resolve through the provider
+  alias table, covering `google`, `google-gemini`, `google-ai-studio`,
+  `google-vertex`, `vertex-ai`, `gcp-vertex`, and `vertexai` — or the base URL
+  is a native Gemini/Vertex host (`generativelanguage.googleapis.com`,
+  `*-aiplatform.googleapis.com`). The model-name guard keeps Claude served on
+  Vertex on its own window.
+- A provider-confirmed smaller window (a limit stated in a provider error or a
+  confirmed probe, persisted through `save_provider_context_length`) survives
+  restarts and overrides the catalog default. Generic writes clear that
+  provenance.
+- Explicit `model.context_length` overrides still win.
 
 ## Pluggable Context Engine
 

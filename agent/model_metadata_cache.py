@@ -20,13 +20,19 @@ _CONTEXT_CACHE_LOCK_HOLDER = threading.local()
 _CONTEXT_CACHE_LOCK_TIMEOUT_SECONDS = 5.0
 
 
-def _write_context_cache(cache: dict[str, int], bedrock_confirmed: dict | None = None) -> None:
+def _write_context_cache(
+    cache: dict[str, int],
+    bedrock_confirmed: dict | None = None,
+    provider_confirmed: dict | None = None,
+) -> None:
     """Atomic write (a truncating write killed mid-dump leaves a partial file that
     _load_context_cache() swallows as {}, wiping EVERY cached length). Raises on failure."""
     from agent.model_metadata import _get_context_cache_path  # facade seam: tests patch the path there
     document = {"context_lengths": cache}
     if bedrock_confirmed:
         document["bedrock_confirmed_v1"] = bedrock_confirmed
+    if provider_confirmed:
+        document["provider_confirmed_v1"] = provider_confirmed
     atomic_yaml_write(_get_context_cache_path(), document)
 
 
@@ -55,21 +61,24 @@ def locked_context_cache(fn):
 
 @locked_context_cache
 def drop_context_cache_rows(stale_keys: set[str], label: str) -> None:
-    """Remove every key shape of one cached entry (and its Bedrock provenance) under the cache lock.
+    """Remove every key shape of one cached entry (and its confirmed provenance) under the cache lock.
 
     Only the file update is locked: callers evict their in-process probe caches unconditionally."""
     from agent.model_metadata import _load_context_cache_document  # facade seam: tests patch it there
     document = _load_context_cache_document()
     cache = document.get("context_lengths") or {}
-    confirmed = document.get("bedrock_confirmed_v1") or {}
-    confirmed = confirmed if isinstance(confirmed, dict) else {}
-    if not any(k in cache or k in confirmed for k in stale_keys):
+    bedrock_confirmed = document.get("bedrock_confirmed_v1") or {}
+    bedrock_confirmed = bedrock_confirmed if isinstance(bedrock_confirmed, dict) else {}
+    provider_confirmed = document.get("provider_confirmed_v1") or {}
+    provider_confirmed = provider_confirmed if isinstance(provider_confirmed, dict) else {}
+    if not any(k in cache or k in bedrock_confirmed or k in provider_confirmed for k in stale_keys):
         return
     for k in stale_keys:
         cache.pop(k, None)
-        confirmed.pop(k, None)
+        bedrock_confirmed.pop(k, None)
+        provider_confirmed.pop(k, None)
     try:
-        _write_context_cache(cache, confirmed)
+        _write_context_cache(cache, bedrock_confirmed, provider_confirmed)
     except Exception:
         logger.debug("Failed to invalidate context length cache entry %s", label, exc_info=True)
 
@@ -82,15 +91,18 @@ def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
     return stated_window(error_msg)
 
 
-def validate_cached_context_length(model: str, base_url: str, cached: int, *, api_key: str = "") -> Optional[int]:
+def validate_cached_context_length(
+    model: str, base_url: str, cached: int, *, api_key: str = "", provider: str = ""
+) -> Optional[int]:
     """Step 1: reject invalid or stale cached windows before provider-specific handling;
     return a validated persisted value, or None to re-resolve."""
     from agent import model_metadata_http
     from agent.model_metadata import (  # facade seam: tests patch these there
-        DEFAULT_CONTEXT_LENGTHS, _infer_provider_from_url, _invalidate_cached_context_length, _longest_key_match,
-        _model_name_suggests_stale_32k_underreport, _reconcile_local_cached_context_length,
-        _stale_pre_catalog_cache_entry, base_url_host_matches, is_local_endpoint)
-    # Drop invalid rows, known 32K underreports, pre-catalog leftovers, and xAI's old 2M Grok 4.20.
+        DEFAULT_CONTEXT_LENGTHS, _cached_context_below_gemini_floor, _infer_provider_from_url,
+        _invalidate_cached_context_length, _longest_key_match, _model_name_suggests_stale_32k_underreport,
+        _reconcile_local_cached_context_length, _stale_pre_catalog_cache_entry, base_url_host_matches, is_local_endpoint)
+    # Drop invalid rows, known 32K underreports, pre-catalog leftovers, xAI's old 2M Grok 4.20,
+    # and unconfirmed Gemini entries below the known floor.
     drop_rules = (
         (cached <= 0, logger.warning, "Dropping non-positive cache entry %s@%s -> %s; re-resolving", cached),
         (cached <= 32768 and _model_name_suggests_stale_32k_underreport(model), logger.info,
@@ -100,6 +112,8 @@ def validate_cached_context_length(model: str, base_url: str, cached: int, *, ap
         (cached == 2_000_000 and base_url_host_matches(base_url, "api.x.ai")
          and _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower()) == ("grok-4.20", 1_000_000),
          logger.info, "Dropping stale native xAI Grok 4.20 cache entry %s@%s -> %s", f"{cached:,}"),
+        (_cached_context_below_gemini_floor(model, base_url, cached, provider), logger.info,
+         "Dropping stale Gemini cache entry %s@%s -> %s below known floor; re-resolving", f"{cached:,}"),
     )
     for hit, log, msg, shown in drop_rules:
         if hit:
@@ -117,5 +131,5 @@ def validate_cached_context_length(model: str, base_url: str, cached: int, *, ap
     # GGUF training max first which can be larger and would create a false-safe window for compression
     # (#63122). Non-local endpoints preserve the existing GGUF-first behavior.
     if is_local_endpoint(base_url):
-        return _reconcile_local_cached_context_length(model, base_url, cached, api_key=api_key)
+        return _reconcile_local_cached_context_length(model, base_url, cached, api_key=api_key, provider=provider)
     return cached

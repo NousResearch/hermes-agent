@@ -1953,3 +1953,170 @@ def test_endpoint_pricing_per_token_quotes_pass_through_unchanged():
     assert float(entry.input_cost_per_million) == pytest.approx(0.6)
     assert float(entry.output_cost_per_million) == pytest.approx(1.2)
     assert float(entry.request_cost) == pytest.approx(0.005)
+
+
+# =========================================================================
+# Gemini context cache floor and provider-confirmed provenance
+# =========================================================================
+
+GEMINI_FLOOR = DEFAULT_CONTEXT_LENGTHS["gemini"]
+GEMINI_PROXY_URL = "https://gemini-proxy.example/v1"
+GEMINI_NATIVE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+VERTEX_URL = "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/1"
+
+
+class TestGeminiContextCacheFloor:
+    @pytest.fixture
+    def isolated_cache(self, tmp_path, monkeypatch):
+        from agent import model_metadata as mm
+        cache_file = tmp_path / "context_length_cache.yaml"
+        monkeypatch.setattr(mm, "_get_context_cache_path", lambda: cache_file)
+        return cache_file
+
+    @staticmethod
+    def _offline_lookups():
+        from contextlib import ExitStack
+        stack = ExitStack()
+        for target, value in [
+            ("agent.model_metadata.fetch_model_metadata", {}),
+            ("agent.model_metadata._query_ollama_api_show", None),
+            ("agent.model_metadata._query_anthropic_context_length", None),
+            ("agent.model_metadata._resolve_endpoint_context_length", None),
+            ("agent.models_dev.lookup_models_dev_context", None),
+        ]:
+            stack.enter_context(patch(target, return_value=value))
+        return stack
+
+    @pytest.mark.parametrize("provider", [
+        "gemini", "google", "google-gemini", "google-ai-studio",
+        "vertex", "google-vertex", "vertex-ai", "gcp-vertex", "vertexai",
+    ])
+    def test_known_floor_canonicalizes_every_gemini_alias_on_unknown_proxy(self, provider):
+        from agent import model_metadata as mm
+        assert mm._context_cache_known_floor(
+            "gemini-3.5-flash", GEMINI_PROXY_URL, provider
+        ) == GEMINI_FLOOR
+
+    @pytest.mark.parametrize("provider", ["", "custom", "openrouter"])
+    def test_known_floor_leaves_other_routes_alone(self, provider):
+        from agent import model_metadata as mm
+        assert mm._context_cache_known_floor(
+            "gemini-3.5-flash", GEMINI_PROXY_URL, provider
+        ) is None
+
+    def test_known_floor_uses_native_hosts_and_excludes_vertex_claude(self):
+        from agent import model_metadata as mm
+        assert mm._context_cache_known_floor("gemini-3.5-flash", GEMINI_NATIVE_URL) == GEMINI_FLOOR
+        assert mm._context_cache_known_floor("gemini-3.5-flash", VERTEX_URL) == GEMINI_FLOOR
+        assert mm._context_cache_known_floor("claude-sonnet-4-5", VERTEX_URL, "vertex") is None
+
+    @pytest.mark.parametrize(
+        ("provider", "base_url"),
+        [
+            ("gemini", GEMINI_PROXY_URL),
+            ("google", GEMINI_PROXY_URL),
+            ("google-ai-studio", GEMINI_PROXY_URL),
+            ("vertex", GEMINI_PROXY_URL),
+            ("google-vertex", GEMINI_PROXY_URL),
+            ("", GEMINI_NATIVE_URL),
+        ],
+    )
+    def test_existing_low_gemini_row_is_dropped_and_reresolved(
+        self, isolated_cache, provider, base_url
+    ):
+        from agent import model_metadata as mm
+        model = "gemini-3.5-flash"
+        stale_key = mm._context_cache_key(model, base_url)
+        other_key = "other-model@https://other.example/v1"
+        isolated_cache.write_text(yaml.safe_dump({
+            "context_lengths": {stale_key: 131_072, other_key: 64_000},
+        }))
+        with self._offline_lookups():
+            ctx = mm.get_model_context_length(model, base_url=base_url, provider=provider)
+        assert ctx == GEMINI_FLOOR
+        remaining = yaml.safe_load(isolated_cache.read_text())["context_lengths"]
+        assert stale_key not in remaining
+        assert remaining[other_key] == 64_000
+
+    def test_unconfirmed_subfloor_write_is_refused_and_evicts_legacy_row(self, isolated_cache):
+        from agent import model_metadata as mm
+        model, base_url = "gemini-3.5-flash", GEMINI_PROXY_URL
+        key = mm._context_cache_key(model, base_url)
+        other = "other-model@https://other.example/v1"
+        isolated_cache.write_text(yaml.safe_dump({
+            "context_lengths": {key: 131_072, other: 64_000},
+        }))
+        mm.save_context_length(model, base_url, 65_536, provider="google-ai-studio")
+        remaining = yaml.safe_load(isolated_cache.read_text())["context_lengths"]
+        assert key not in remaining
+        assert remaining[other] == 64_000
+        mm.save_context_length(model, base_url, GEMINI_FLOOR, provider="google-ai-studio")
+        assert mm.get_cached_context_length(model, base_url) == GEMINI_FLOOR
+
+    def test_unconfirmed_subfloor_write_refused_on_native_route_without_provider(self, isolated_cache):
+        from agent import model_metadata as mm
+        mm.save_context_length("gemini-3.5-flash", GEMINI_NATIVE_URL, 131_072)
+        assert mm.get_cached_context_length("gemini-3.5-flash", GEMINI_NATIVE_URL) is None
+        mm.save_context_length("gemini-3.5-pro", GEMINI_NATIVE_URL, 2_000_000)
+        assert mm.get_cached_context_length("gemini-3.5-pro", GEMINI_NATIVE_URL) == 2_000_000
+
+    def test_local_probe_does_not_persist_subfloor_gemini_window(self, isolated_cache):
+        from agent import model_metadata as mm
+        model, base_url = "gemini-3.5-flash", "http://localhost:4000/v1"
+        with patch.object(mm, "_resolve_endpoint_context_length", return_value=None),              patch.object(mm, "_query_local_context_length", return_value=65_536),              patch.object(mm, "_query_ollama_api_show", return_value=None):
+            resolved = mm.get_model_context_length(model, base_url=base_url, provider="google")
+        assert resolved == 65_536
+        assert mm.get_cached_context_length(model, base_url) is None
+
+    def test_provider_identity_reaches_all_three_local_writers(self):
+        from agent import model_metadata as mm
+        with patch.object(mm, "save_context_length") as mock_save:
+            mm._save_unless_skipped("gemini-3.5-flash", "http://localhost:4000/v1", 65_536, "google")
+            mm._maybe_cache_local_context_length(
+                "gemini-3.5-flash", "http://localhost:4000/v1", 65_536, provider="google"
+            )
+            with patch.object(mm, "_query_local_context_length", return_value=65_536),                  patch.object(mm, "_invalidate_cached_context_length"):
+                mm._reconcile_local_cached_context_length(
+                    "gemini-3.5-flash", "http://localhost:4000/v1", 131_072, provider="google"
+                )
+        assert [c.kwargs.get("provider") for c in mock_save.call_args_list] == ["google"] * 3
+
+    def test_provider_confirmed_subfloor_window_persists_and_overrides_floor(self, isolated_cache):
+        from agent import model_metadata as mm
+        model, base_url = "gemini-3.5-flash", GEMINI_PROXY_URL
+        with self._offline_lookups():
+            mm.save_provider_context_length(model, base_url, 131_072, provider="google")
+            assert mm.get_cached_context_length(model, base_url) == 131_072
+            assert mm.get_cached_context_length(model, base_url, provider_confirmed=True) == 131_072
+            assert mm.get_model_context_length(model, base_url=base_url, provider="google") == 131_072
+            # A later unconfirmed sub-floor write must not wipe the confirmed row.
+            mm.save_context_length(model, base_url, 65_536, provider="google")
+            assert mm.get_cached_context_length(model, base_url) == 131_072
+            assert mm.get_cached_context_length(model, base_url, provider_confirmed=True) == 131_072
+            assert mm.get_model_context_length(model, base_url=base_url, provider="google") == 131_072
+            # A general write replaces the value and revokes provenance.
+            mm.save_context_length(model, base_url, GEMINI_FLOOR, provider="google")
+            assert mm.get_cached_context_length(model, base_url) == GEMINI_FLOOR
+            assert mm.get_cached_context_length(model, base_url, provider_confirmed=True) is None
+
+    def test_provider_stated_overflow_window_persists_as_confirmed_for_gemini_proxy(self, isolated_cache):
+        from types import SimpleNamespace
+        from agent import model_metadata as mm
+        from agent.compaction.context_compressor import ContextCompressor
+        from agent.turn_overflow import _adopt_provider_context_limit
+
+        model, base_url = "gemini-3.5-flash", GEMINI_PROXY_URL
+        compressor = ContextCompressor(model=model, config_context_length=GEMINI_FLOOR, quiet_mode=True)
+        agent = SimpleNamespace(
+            model=model, base_url=base_url, provider="google", api_key="", api_mode="chat_completions",
+            log_prefix="", context_compressor=compressor, _buffer_vprint=lambda *a, **k: None,
+        )
+        state = SimpleNamespace(agent=agent, approx_tokens=1_000_000, request_tokens=lambda: 1_000_000)
+        adopted = _adopt_provider_context_limit(
+            state,
+            "This model's maximum context length is 131072 tokens. However, your messages resulted in 150000 tokens.",
+            GEMINI_FLOOR,
+        )
+        assert adopted == 131_072
+        assert mm.get_cached_context_length(model, base_url) == 131_072
+        assert mm.get_cached_context_length(model, base_url, provider_confirmed=True) == 131_072

@@ -12,6 +12,8 @@ generic direct-API metadata.
 
 from unittest.mock import patch
 
+import hermes_yaml as yaml
+
 
 def _model_cfg(**overrides):
     cfg = {
@@ -96,6 +98,48 @@ class TestResolveActiveContextLengthProviderAware:
         assert ctx == 200_000
         assert captured["provider"] == ""
         mock_rt.assert_not_called()
+
+    def test_stale_low_gemini_cache_row_is_skipped_and_resolved(self, tmp_path, monkeypatch):
+        from agent import model_metadata as mm
+        from tools import deferral
+
+        proxy = "https://gemini-proxy.example/v1"
+        cache_file = tmp_path / "context_length_cache.yaml"
+        monkeypatch.setattr(mm, "_get_context_cache_path", lambda: cache_file)
+        cache_file.write_text(yaml.safe_dump({
+            "context_lengths": {mm._context_cache_key("gemini-3.5-flash", proxy): 131_072},
+        }))
+        captured = {}
+
+        def fake_get_ctx(model_id, base_url="", api_key="", config_context_length=None, provider=""):
+            captured.update(model=model_id, base_url=base_url, provider=provider)
+            return 1_048_576
+
+        with patch("hermes_cli.config.load_config",
+                   return_value=_model_cfg(model="gemini-3.5-flash", provider="google", base_url=proxy)), \
+             patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value={}), \
+             patch("agent.model_metadata.get_model_context_length", side_effect=fake_get_ctx):
+            ctx = deferral._resolve_active_context_length()
+
+        assert ctx == 1_048_576
+        assert captured == {"model": "gemini-3.5-flash", "base_url": proxy, "provider": "google"}
+
+    def test_provider_confirmed_smaller_gemini_cache_row_is_returned(self, tmp_path, monkeypatch):
+        from agent import model_metadata as mm
+        from tools import deferral
+
+        proxy = "https://gemini-proxy.example/v1"
+        cache_file = tmp_path / "context_length_cache.yaml"
+        monkeypatch.setattr(mm, "_get_context_cache_path", lambda: cache_file)
+        mm.save_provider_context_length("gemini-3.5-flash", proxy, 131_072, provider="google")
+        with patch("hermes_cli.config.load_config",
+                   return_value=_model_cfg(model="gemini-3.5-flash", provider="google", base_url=proxy)), \
+             patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value={}), \
+             patch("agent.model_metadata.get_model_context_length",
+                   side_effect=AssertionError("cache hit expected")):
+            ctx = deferral._resolve_active_context_length()
+
+        assert ctx == 131_072
 
     def test_config_context_length_still_short_circuits(self):
         """Explicit model.context_length must keep winning (issue #46620)."""

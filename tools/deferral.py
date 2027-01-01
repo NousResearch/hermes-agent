@@ -1035,14 +1035,17 @@ def _resolve_active_context_length() -> int:
     Order: explicit `model.context_length`; provider-aware resolution (Codex OAuth
     enforces a smaller window than the direct API for the same slug); the on-disk
     metadata cache (slightly stale is fine for picking a tier and avoids a ~200 ms
-    /models probe per CLI startup); then the full live resolver.
+    /models probe per CLI startup; stale low Gemini rows are skipped); then the full
+    live resolver.
     """
     try:
         model_id, model_cfg = _active_model_config()
         if not model_id:
             return 0
         # health: allow PLC0415 -- at module top it adds 166 modules (0.26 s) to every importer of tools.deferral
-        from agent.model_metadata import get_cached_context_length, get_model_context_length
+        from agent.model_metadata import (
+            _cached_context_below_gemini_floor, get_cached_context_length, get_model_context_length,
+        )
         # Honor explicit `model.context_length` in config.yaml — short-circuits the OpenRouter /models probe
         # at get_model_context_length step 0, so non-OpenRouter providers don't pay the ~2-3s OpenRouter
         # fetch at every CLI startup. See issue #46620.
@@ -1066,7 +1069,10 @@ def _resolve_active_context_length() -> int:
         if config_ctx is None and base_url:
             try:
                 cached_ctx = get_cached_context_length(model_id, base_url)
-                if isinstance(cached_ctx, int) and cached_ctx > 0:
+                if (
+                    isinstance(cached_ctx, int) and cached_ctx > 0
+                    and not _cached_context_below_gemini_floor(model_id, base_url, cached_ctx, provider)
+                ):
                     return cached_ctx
             except Exception:
                 pass

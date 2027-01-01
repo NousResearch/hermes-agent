@@ -2,6 +2,9 @@ import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef,
 
 export const RESPONSE_REVEAL_LINE_DURATION_MS = 320
 export const RESPONSE_REVEAL_LINE_DELAY_MS = 120
+export const RESPONSE_REVEAL_MAX_LINES = 12
+
+const UNSUPPORTED_REVEAL_DESCENDANT_SELECTOR = 'video, audio, iframe, embed, object, canvas, pre'
 
 export interface VisualLineBand {
   bottom: number
@@ -79,9 +82,13 @@ export function measureVisualLines(root: HTMLElement): VisualLineBand[] {
 function buildSanitizedClone(source: HTMLElement): HTMLElement {
   const clone = source.cloneNode(true) as HTMLElement
 
+  clone.classList.remove('response-reveal__content')
   clone.removeAttribute('id')
-  for (const el of clone.querySelectorAll('[id]')) {
+  clone.removeAttribute('data-reply-content')
+
+  for (const el of clone.querySelectorAll('[id], [data-reply-content]')) {
     el.removeAttribute('id')
+    el.removeAttribute('data-reply-content')
   }
 
   clone.setAttribute('aria-hidden', 'true')
@@ -206,11 +213,23 @@ export function ResponseLineReveal({
     }
 
     const startReveal = (): boolean => {
+      if (content.querySelector(UNSUPPORTED_REVEAL_DESCENDANT_SELECTOR)) {
+        triggeredRef.current = true
+
+        return true
+      }
+
       const rect = content.getBoundingClientRect()
       const lines = measureVisualLines(content)
 
       if (lines.length === 0 || rect.height <= 0) {
         return false
+      }
+
+      if (lines.length > RESPONSE_REVEAL_MAX_LINES) {
+        triggeredRef.current = true
+
+        return true
       }
 
       triggeredRef.current = true

@@ -139,6 +139,44 @@ describe('ToolRunTrail', () => {
 
     expect(items[2].hasAttribute('data-tool-trail-entering')).toBe(true)
     expect(items[1].hasAttribute('data-tool-trail-entering')).toBe(false)
+
+    // Re-rendering the same active row (e.g., when its tool result arrives mid-slide)
+    // keeps data-tool-trail-entering so the entrance animation does not snap early.
+    rerender(
+      <ToolRunTrail active>
+        <FocusableRow key="first" label="Step 1" />
+        <FocusableRow key="second" label="Step 2" />
+        <FocusableRow key="third" label="Step 3 done" />
+      </ToolRunTrail>
+    )
+
+    expect(container.querySelectorAll('.tool-trail__row')[2].hasAttribute('data-tool-trail-entering')).toBe(true)
+  })
+
+  it('does not disengage the reel on pointer down before a click on the centered row completes', () => {
+    const onRowClick = vi.fn()
+    const { container } = render(
+      <ToolRunTrail active>
+        <div data-tool-row="" key="a">
+          <button type="button">Step 1</button>
+        </div>
+        <div data-tool-row="" key="b">
+          <button onClick={onRowClick} type="button">
+            Step 2
+          </button>
+        </div>
+      </ToolRunTrail>
+    )
+
+    const activeButton = container.querySelectorAll<HTMLButtonElement>('button')[1]
+
+    fireEvent.pointerDown(activeButton)
+    fireEvent.focus(activeButton)
+    // Reel must stay engaged so the button does not jump out from under the pointer
+    expect(container.querySelector('[data-tool-trail]')).not.toBeNull()
+
+    fireEvent.click(activeButton)
+    expect(onRowClick).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the disclosure button mounted with updated aria-expanded across expand/collapse toggles', () => {

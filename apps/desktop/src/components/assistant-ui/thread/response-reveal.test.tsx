@@ -1,7 +1,12 @@
 import { act, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { RESPONSE_REVEAL_LINE_DELAY_MS, RESPONSE_REVEAL_LINE_DURATION_MS, ResponseLineReveal } from './response-reveal'
+import {
+  RESPONSE_REVEAL_LINE_DELAY_MS,
+  RESPONSE_REVEAL_LINE_DURATION_MS,
+  RESPONSE_REVEAL_MAX_LINES,
+  ResponseLineReveal
+} from './response-reveal'
 
 function mockLineGeometry(container: HTMLElement, rects: { bottom: number; top: number }[], width = 480) {
   const host = container.firstElementChild as HTMLElement
@@ -84,6 +89,9 @@ describe('ResponseLineReveal', () => {
       `${RESPONSE_REVEAL_LINE_DELAY_MS * 2}ms`
     ])
     expect(container.querySelector('.response-reveal__slices')?.getAttribute('aria-hidden')).toBe('true')
+    // Clones must stay visible (no .response-reveal__content opacity:0) and strip data-reply-content
+    expect(container.querySelector('.response-reveal__slices .response-reveal__content')).toBeNull()
+    expect(container.querySelector('.response-reveal__slices [data-reply-content]')).toBeNull()
 
     act(() => {
       vi.advanceTimersByTime(RESPONSE_REVEAL_LINE_DELAY_MS * 2 + RESPONSE_REVEAL_LINE_DURATION_MS + 50)
@@ -146,5 +154,47 @@ describe('ResponseLineReveal', () => {
 
     expect(container.querySelector('[data-response-reveal="active"]')).toBeNull()
     vi.unstubAllGlobals()
+  })
+
+  it('skips line reveal for replies exceeding RESPONSE_REVEAL_MAX_LINES or containing embedded media/code', () => {
+    const manyLines = Array.from({ length: RESPONSE_REVEAL_MAX_LINES + 1 }, (_, i) => ({
+      bottom: (i + 1) * 20,
+      top: i * 20
+    }))
+
+    const longView = render(
+      <ResponseLineReveal enabled={false}>
+        <p>Long reply</p>
+      </ResponseLineReveal>
+    )
+
+    mockLineGeometry(longView.container, manyLines)
+    longView.rerender(
+      <ResponseLineReveal enabled>
+        <p>Long reply</p>
+      </ResponseLineReveal>
+    )
+    expect(longView.container.querySelector('[data-response-reveal="active"]')).toBeNull()
+    longView.unmount()
+
+    const mediaView = render(
+      <ResponseLineReveal enabled={false}>
+        <div>
+          <p>With media</p>
+          <video />
+        </div>
+      </ResponseLineReveal>
+    )
+
+    mockLineGeometry(mediaView.container, [{ bottom: 20, top: 0 }])
+    mediaView.rerender(
+      <ResponseLineReveal enabled>
+        <div>
+          <p>With media</p>
+          <video />
+        </div>
+      </ResponseLineReveal>
+    )
+    expect(mediaView.container.querySelector('[data-response-reveal="active"]')).toBeNull()
   })
 })

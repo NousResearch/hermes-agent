@@ -161,6 +161,21 @@ describe('agent Overview · machine offline', () => {
   })
 })
 
+describe('agent Overview · title', () => {
+  it('offers the agent switcher only when there is another agent to switch to (#167930)', () => {
+    const agent = (profile: string) => ({ connectionId: 'homelab', profile }) as DesktopAgentRoster['agents'][number]
+    const title = () => screen.getByRole('heading', { level: 1 })
+
+    $fleetRoster.set({ ...roster(true), agents: [agent('research')] })
+    mount()
+    expect(title().textContent).toBe('research')
+    expect(within(title()).queryByRole('button')).toBeNull()
+
+    act(() => $fleetRoster.set({ ...roster(true), agents: [agent('research'), agent('writer')] }))
+    expect(within(title()).getByRole('button', { name: 'research' })).toBeTruthy()
+  })
+})
+
 describe('agent Overview · machine comes back online', () => {
   // This window's own machine: with no active connection set, the local machine is the selected one.
   const local = { connectionId: 'local', profile: 'research' }

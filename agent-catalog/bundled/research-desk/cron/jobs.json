@@ -1,0 +1,22 @@
+{
+  "jobs": [
+    {
+      "id": "weekly-evidence-delta",
+      "name": "Weekly evidence delta",
+      "prompt": "First check the setup. You need at least one saved question with its last dated brief, or the location of that brief. Look only in this prompt and your memory. Saved memory is already in your context; if you see none there, it is empty, so don’t open files to check. If there is none, use no other tools; your whole answer is this message, with nothing added and never [SILENT]: “I’m not following a question yet. Tell me in chat which question to follow and which sources you trust. I’ll write the first brief for later checks to compare against.” Never pick a question yourself, search the disk or look for logins or credentials. Otherwise continue. Use evidence-delta for each tracked question. Read the latest dated brief and check the agreed primary sources for new evidence or corrections. Report only changes to the answer with a dated citation and the practical difference. Keep private notes out of searches. Preserve the last good brief and flag any lost coverage. Do not publish. If nothing moved, return exactly [SILENT].",
+      "skills": [
+        "deep-brief",
+        "evidence-delta",
+        "research-intake",
+        "source-audit"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 9 * * 1",
+        "display": "0 9 * * 1"
+      },
+      "schedule_display": "0 9 * * 1",
+      "deliver": "inbox"
+    }
+  ]
+}

@@ -31,6 +31,7 @@ import { normalize } from '@/lib/text'
 import { $browserPages, addressToSave, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
+import { agentPageOr, keepAgentTab, turnAgent } from './preview-agent-tab'
 import { adoptClosedPages, rememberClosedPages } from './preview-closed-page'
 import { previewCommentOwner, roomInFront, roomOfOpen } from './preview-comment-owner'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
@@ -403,6 +404,10 @@ export function previewTabInAnyProfile(tabId: string): PreviewTab | undefined {
 
   return $previewTabs.get().find(tab => tab.id === tabId) ?? background?.tabs[background.index]
 }
+
+/** Whether the tab is open in any profile, on screen or not. */
+export const isPreviewTabOpen = (tabId: string): boolean =>
+  [...tabsByProfile.values()].some(tabs => tabs.some(tab => tab.id === tabId))
 
 /** Ids of the tabs `owner` may see in ANY profile's rail, for scoping a
  *  request to a popped-out Browser window: a background session's Browser
@@ -1478,7 +1483,7 @@ export function openPreview(
 
   const existing =
     target.kind === 'url'
-      ? browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get())
+      ? agentPageOr(turnAgent(agentRuntimeId, who), visible, () => browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get()))
       : target.kind === 'file'
         ? fileTabFor(tabsOnSameMachine(visible, owner ?? agentRuntimeId), target)
         : current.find(tab => tab.id === previewTabId(target))
@@ -1508,6 +1513,7 @@ export function openPreview(
     target: withRenderMode(target, existing?.target)
   }
 
+  keepAgentTab(turnAgent(agentRuntimeId, who), tab)
   forgetReplacedPage(existing, target.url)
 
   // An explicit open in the wide redesign is an intent to SEE the page in the

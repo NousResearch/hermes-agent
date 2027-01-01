@@ -7,11 +7,14 @@ import { ErrorState } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { isChunkLoadError } from '@/lib/chunk-load-error'
+import { cn } from '@/lib/utils'
 
 interface ContribBoundaryProps {
   children: ReactNode
   /** Contribution key, shown in the fallback + console tag. */
   id: string
+  /** `pane` only: what the user can still use while the contribution is down, under its error. */
+  instead?: ReactNode
   /** `chip` = inline bar item (tiny fallback); `pane` = zone body. */
   variant?: 'chip' | 'pane'
 }
@@ -47,7 +50,7 @@ export const ContribRender = memo(function ContribRender({ render }: ContribRend
  * reloads into the newer build when that interrupts nothing; until then the
  * action is a reload, since a rejected `React.lazy` import stays rejected.
  */
-export function ContribBoundary({ children, id, variant = 'pane' }: ContribBoundaryProps) {
+export function ContribBoundary({ children, id, instead, variant = 'pane' }: ContribBoundaryProps) {
   const { t } = useI18n()
 
   return (
@@ -68,14 +71,17 @@ export function ContribBoundary({ children, id, variant = 'pane' }: ContribBound
             </button>
           </Tip>
         ) : (
-          <div className="grid h-full place-items-center p-6">
-            <ErrorState description={error.message} title={`“${id}” failed to render`}>
-              <Button className="justify-self-center" onClick={retry} size="sm" variant="outline">
-                <Codicon name="refresh" size="0.8rem" />
-                {missingChunk ? t.errors.reloadWindow : 'Retry'}
-              </Button>
-            </ErrorState>
-          </div>
+          <>
+            <div className={cn('grid place-items-center p-6', !instead && 'h-full')}>
+              <ErrorState description={error.message} title={`“${id}” failed to render`}>
+                <Button className="justify-self-center" onClick={retry} size="sm" variant="outline">
+                  <Codicon name="refresh" size="0.8rem" />
+                  {missingChunk ? t.errors.reloadWindow : 'Retry'}
+                </Button>
+              </ErrorState>
+            </div>
+            {instead}
+          </>
         )
       }}
       label={`contrib:${id}`}

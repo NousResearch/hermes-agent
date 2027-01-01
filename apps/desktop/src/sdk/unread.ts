@@ -21,6 +21,7 @@ export {
   forgetBotChatUnread,
   forgetSessionUnread,
   markSessionUnreadFinished,
+  noteUnseenBotReply,
   setBotChatUnreadOwners,
   waitForBotChatReply
 } from '@/store/session-unread'

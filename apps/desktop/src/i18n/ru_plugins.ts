@@ -33,6 +33,7 @@ export const ruPluginSettings = {
       agentTargetLocal: (profile, dir) => `Устанавливается в локальный бэкенд ${profile} (${dir})`,
       agentTargetRemote: profile => `Устанавливается в подключённый бэкенд ${profile}`,
       desktopTarget: 'Устанавливается в локальную папку desktop-plugins этого приложения',
+      desktopTargetFromPackage: 'Загружается в это приложение из пакета выше, один для всех профилей',
       desktopOnlyNote: 'Пакеты только для приложения не устанавливают плагин агента.',
       insecureWarning:
         'Этот URL использует небезопасную или локальную схему. Для боевой установки предпочитайте https:// или git@.',

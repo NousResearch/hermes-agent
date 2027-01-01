@@ -143,7 +143,7 @@ def friendly_wait(seconds: Any) -> str:
         return "a few seconds"
     if s < 90:
         return "about a minute"
-    if s < 3600:
+    if round(s / 60) < 60:
         return f"about {round(s / 60)} minutes"
     hours = round(s / 3600)
     return "about an hour" if hours <= 1 else f"about {hours} hours"

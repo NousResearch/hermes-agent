@@ -19,6 +19,7 @@ from xml.parsers.expat import ExpatError
 
 from gateway.runtime_contract import RuntimeState
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.gateway_runtime_presocket import OlderLaunchdJob
 
 
 class RuntimeStartError(RuntimeError):
@@ -70,6 +71,7 @@ class ExistingService:
     backend: str
     start_argv: tuple[str, ...]
     running: bool = False
+    older: bool = False  # written by an installer before v2026.8.31, for a checkout that may still be as old
 
 
 def _run(argv: list[str] | tuple[str, ...], deadline: float, *, encoding: str | None = "utf-8",
@@ -83,6 +85,8 @@ def _run(argv: list[str] | tuple[str, ...], deadline: float, *, encoding: str | 
 def _verify_binding(verify, *args, **kwargs):
     try:
         return verify(*args, **kwargs)
+    except OlderLaunchdJob:
+        raise
     except (ValueError, TypeError, KeyError, AttributeError, ExpatError) as exc:
         reason = str(exc)
         if reason in {"profile_mismatch", "service_account_mismatch", "service_disabled"}:
@@ -162,7 +166,7 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
                 raise RuntimeStartError(reason) from None
             raise RuntimeStartError("service_identity_unverified", detail=_unverified_detail(exc)) from None
         found.append(ExistingService("systemd", tuple([*command, "--no-ask-password", "start", unit]),
-                                     state != "inactive"))
+                                     state != "inactive", "HERMES_SUPERVISED_CHILD=" not in props["Environment"]))
     if len(found) > 1:
         raise RuntimeStartError("service_scope_conflict", "conflict")
     return found[0] if found else None
@@ -248,12 +252,12 @@ def _windows_task_name(home: Path) -> str:
 
 
 def refresh_ready_owner_launcher(home: Path, observed) -> None:
-    """Repair a ready owner's logon launcher (``refresh_dead_launcher``). Ensure returns a ready owner
+    """Repair the logon launcher of a ready owner, or one attached early (``refresh_dead_launcher``). Ensure returns a ready owner
     before discovery, yet one can run on the new payload while its launcher still names the deleted
     interpreter: started by ``hermes gateway start``, or the old payload removed once it outlived it."""
-    if observed.state != "ready" or sys.platform != "win32":
+    from hermes_cli.gateway_runtime import EARLY_ATTACH, control_home_for
+    if sys.platform != "win32" or (observed.state != "ready" and observed.reason_code != EARLY_ATTACH):
         return
-    from hermes_cli.gateway_runtime import control_home_for
     from hermes_cli.gateway_windows_store import refresh_dead_launcher
     owner = control_home_for(home, observed.endpoint)
     refresh_dead_launcher(owner, _windows_task_name(owner))
@@ -340,6 +344,10 @@ def discover_existing_gateway_service(home: Path, *, deadline: float) -> Existin
         raise RuntimeStartError("unsupported_supervisor_platform")
     try:
         return backend(home, deadline)
+    except OlderLaunchdJob:
+        # Left for the next login. Moving it to this version is `hermes gateway start` / `install`, never
+        # client startup; ``unload_login_job`` keeps it out of the unmanaged start's way.
+        return None
     except subprocess.TimeoutExpired:
         raise TimeoutError from None
     except (OSError, ValueError) as exc:

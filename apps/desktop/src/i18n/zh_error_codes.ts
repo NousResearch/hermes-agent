@@ -106,6 +106,14 @@ export const zhErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: '此聊天的 API 密钥已更改',
     body: '此聊天开始时使用的 API 密钥后来已被更改或删除，因此你的消息未发送。打开的聊天不会自行切换到其他密钥。请使用“开始新会话”以使用当前密钥。'
   },
+  local_model_not_found: {
+    title: (_provider, model) => `在这台电脑上找不到 ${model || '该本地模型'}`,
+    body: '它可能已被删除，或名称输入有误。你的消息没有发送给任何模型。请选择其他模型。'
+  },
+  local_pick_pending: {
+    title: '尚未完成切换到本地模型',
+    body: '你的消息没有发送给任何模型。请重试以完成切换并按提示确认，或选择其他模型。'
+  },
   local_runtime_unavailable: {
     title: '无法连接本地模型服务器',
     body: '本地模型服务器尚未运行：它可能仍在启动。请稍后重试，或切换到其他模型。',

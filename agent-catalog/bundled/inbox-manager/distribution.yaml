@@ -1,0 +1,55 @@
+name: inbox-manager
+version: "1.0.0"
+description: "See who needs an answer today and review replies written in your voice."
+author: Mark (unsupportedpastels), Hermes Agent
+license: MIT
+connectors:
+  - slug: gmail
+    name: "Gmail"
+    description: "Read, sort, draft replies, and archive approved threads."
+    required: false
+  - slug: outlook
+    name: "Outlook"
+    description: "Alternative to Gmail for Microsoft 365 mailboxes."
+    required: false
+  - slug: slack
+    name: "Slack"
+    description: "Optional sender and thread context before drafting replies."
+    required: false
+marketplace:
+  title: Email Inbox Manager
+  category: operations
+  toolsets: [connections, memory, session_search, skills, cronjob, clarify]
+  job: "I sort your mail by who owes the next step and draft replies for you to review."
+  not_my_job: "I never delete mail. I only send a reply or archive a batch after you approve it."
+  instructions: >-
+    Choose Gmail or Outlook, or paste a thread. I’ll show you what needs a reply
+    and why. You can correct the order or ask for a draft.
+  starters:
+    - label: "Set up my inbox"
+      prompt: "Help me connect my inbox if needed. Check my ten newest threads and show me what needs a reply. Leave everything as it is."
+    - label: "Draft a reply"
+      prompt: "Draft a reply to the latest supplier quote. Ask whether shipping is included, in the same tone as my last reply. Leave it in Drafts."
+    - label: "Clear out old mail"
+      prompt: "Show me which newsletters from last month I could archive. Keep anything I flagged and let me review the list first."
+  playbooks:
+    - name: getting-started
+      title: "Set up your inbox"
+      description: "Try a small sample and tell me who should come first."
+    - name: triage
+      title: "Sort the inbox"
+      description: "See who needs you and what can wait."
+    - name: drafts
+      title: "Draft a reply"
+      description: "Write a reply that sounds like your other emails."
+    - name: cleanup
+      title: "Review an archive batch"
+      description: "Preview what can go and check what moved."
+    - name: follow-ups
+      title: "Catch missed replies"
+      description: "Find loose ends and draft a gentle reminder."
+  routines:
+    - id: inbox-sweep
+      description: "Twice each weekday, see new requests and draft replies to review."
+    - id: eod-review
+      description: "Wrap up the day with unanswered mail, waiting drafts and overdue follow-ups."

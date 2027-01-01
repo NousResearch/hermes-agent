@@ -149,6 +149,7 @@ export const af: Translations = {
     noMatch: "Geen sessies stem ooreen met jou soektog nie",
     startConversation: "Begin 'n gesprek om dit hier te sien",
     noMessages: "Geen boodskappe",
+    showEarlier: "Wys vroeër boodskappe",
     untitledSession: "Sessie sonder titel",
     deleteSession: "Skrap sessie",
     confirmDeleteTitle: "Skrap sessie?",
@@ -217,7 +218,6 @@ export const af: Translations = {
 
   models: {
     modelsUsed: "Modelle Gebruik",
-    estimatedCost: "Geskatte Koste",
     tokens: "tokens",
     sessions: "sessies",
     avgPerSession: "gem./sessie",
@@ -812,6 +812,8 @@ export const af: Translations = {
     badgeVerified: "Geverifieer",
     disclosure: "Openbaarmaking:",
     lazyInstallsOff: "Outomatiese inprop-installasies is af (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Hierdie inprop benodig die Python-pakket ${module}, wat nie geïnstalleer is nie. Dateer die inprop op of herinstalleer dit, en herbegin dan die gateway.`,
+    pluginNotLoaded: "Hierdie inprop kon nie gelaai word nie. Sien die gateway-log vir die oorsaak.",
     run: "Voer uit:",
     install: "Installeer",
     installing: "Installeer tans…",

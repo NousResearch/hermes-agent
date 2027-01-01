@@ -37,5 +37,8 @@ export const itVoiceNotices: Partial<Translations['notifications']['voice']> = {
     fromKey
       ? `La tua chiave API di ${vendor} non ha potuto gestire questa chiamata ${engine}, quindi usa i tuoi crediti Nous (a pagamento al secondo).`
       : `Il tuo piano ${account} non ha potuto gestire questa chiamata ${engine}, quindi usa i tuoi crediti Nous (a pagamento al secondo).`,
-  speechUnavailable: 'Impossibile leggere ad alta voce le risposte: per questo agente non è configurata nessuna voce. Le risposte restano nella chat.'
+  speechUnavailable: 'Impossibile leggere ad alta voce le risposte: per questo agente non è configurata nessuna voce. Le risposte restano nella chat.',
+  microphoneBlockedByWindows: 'Windows sta bloccando il microfono. Attiva Hermes Agent (o le app desktop) in Impostazioni di Windows > Privacy e sicurezza > Microfono, poi riprova.',
+  chosenMicrophoneMissing: (name) => `“${name}” non è collegato. Viene usato il microfono predefinito.`,
+  promptNotChosen: 'Non ho scelto niente.'
 }

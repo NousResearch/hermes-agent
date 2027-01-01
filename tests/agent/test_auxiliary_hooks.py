@@ -28,7 +28,7 @@ def aux_client(request, monkeypatch):
     client = MagicMock()
     client.base_url = "https://openrouter.ai/api/v1"
     client.chat.completions.create.return_value = SimpleNamespace(
-        model="mock-model",
+        model="mock-model", service_tier="ultrafast",
         choices=[SimpleNamespace(message=SimpleNamespace(role="assistant", content="A title", tool_calls=None),
                                  finish_reason="stop")],
         usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
@@ -59,6 +59,7 @@ def test_call_llm_emits_auxiliary_events_not_api_request_events(manager, aux_cli
     assert pre["request_messages"] == [{"role": "user", "content": "hello"}]
     assert pre["request"]["body"]["messages"] == [{"role": "user", "content": "hello"}]
     assert post["finish_reason"] == "stop" and post["error"] is None
+    assert post["usage"]["service_tier"] == "ultrafast" and "raw_usage" not in post["usage"]
     assert post["usage"]["input_tokens"] == 10 and post["usage"]["output_tokens"] == 5
     assert post["response"]["assistant_message"]["content"] == "A title"
 

@@ -5,15 +5,26 @@ export const arInbox: InboxCopy = {
   unreadCount: (count: number) => `${count} غير مقروءة`,
   loading: 'جارٍ تحميل صندوق الوارد…',
   loadFailed: 'تعذّر تحميل صندوق الوارد',
+  unsupported:
+    'Hermes المتصل به هذا التطبيق لا يوفّر صندوق الوارد. إذا كان إصدارًا قديمًا، فحدّثه ثم أعد المحاولة.',
   emptyTitle: 'لا توجد نتائج بعد',
   emptyDesc:
-    'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام المجدولة لهذا الملف الشخصي إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام المجدولة.',
+    'يعرض صندوق الوارد هذا النتائج التي ترسلها المهام المجدولة إلى هنا. راجع إعدادات التسليم والتشغيلات الأخيرة لأي مهمة في المهام المجدولة.',
   running: 'قيد التشغيل',
+  all: 'الكل',
   unread: 'غير مقروءة',
+  caughtUp: 'اطّلعت على كل شيء',
+  showAll: 'عرض كل النتائج',
+  earlierResults: (count: number) => `النتائج السابقة: ${count}`,
+  failedCount: (count: number) => `الفاشلة: ${count}`,
+  runningCount: (count: number) => `قيد التشغيل: ${count}`,
   noPreview: 'انتهت دون رد.',
+  rowActions: (name: string) => `إجراءات ${name}`,
   refresh: 'تحديث',
   refreshing: 'جارٍ التحديث…',
   markReadFailed: 'تعذّر تعليم النتيجة كمقروءة',
+  markAllReadFailed: 'تعذّر تعليم كل النتائج كمقروءة',
   newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام المجدولة`,
-  newResultsBody: 'افتح صندوق الوارد لقراءتها.'
+  newResultsBody: 'افتح صندوق الوارد لقراءتها.',
+  resultGone: 'لم تعد هذه النتيجة في صندوق الوارد.'
 }

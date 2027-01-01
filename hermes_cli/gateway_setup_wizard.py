@@ -18,7 +18,7 @@ def _gw():
 
 
 # Built-in per-platform setup config (env vars, instructions, prompts). Telegram, WhatsApp, Email,
-# SMS, etc. live in plugins/platforms/<name>/ and are discovered via the platform registry.
+# etc. live in plugins/platforms/<name>/ and are discovered via the platform registry.
 _PLATFORMS = [
     {
         "key": "mattermost", "label": "Mattermost", "emoji": "💬", "token_var": "MATTERMOST_TOKEN",

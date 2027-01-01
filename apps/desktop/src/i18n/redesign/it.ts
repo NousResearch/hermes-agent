@@ -3,7 +3,7 @@ import type { RedesignOverlay } from './types'
 // Italian wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const itRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Quando una routine termina, il suo risultato arriva qui.',
+    emptyDesc: 'Qui arrivano i risultati che le routine mandano alla posta in arrivo. Controlla le impostazioni di consegna e le ultime esecuzioni di una routine in Routine.',
     newResultsTitle: (count) => `${count} nuovi risultati di routine`,
   },
   sharedMetrics: {
@@ -126,7 +126,7 @@ export const itRedesign: RedesignOverlay = {
       savedOnHost: (path) => `Salvato sulla macchina che esegue Hermes: ${path}`,
       exportRemote: '/export prepara un agente dalla macchina che esegue Hermes, che non è questo computer. Esegui `hermes profile export` su quella macchina.',
       importRemote: '/import installa un agente sulla macchina che esegue Hermes, che non è questo computer. Esegui `hermes profile import <archivio>` su quella macchina.',
-      checkpointsDisabled: 'I checkpoint non sono attivati per questa chat (imposta checkpoints.enabled in config.yaml).',
+      checkpointsDisabled: 'I punti di controllo non sono attivati per questa chat (imposta checkpoints.enabled in config.yaml).',
       backupUsage: 'uso: /backup export [agente] | /backup import; /backup snapshot si esegue nel terminale',
     },
   },
@@ -412,6 +412,10 @@ export const itRedesign: RedesignOverlay = {
     localModels: {
       sideloadAlreadyPresent: 'Già scaricato.',
     },
+    providers: {
+      openDefaultProfile: 'Apri gli account dell’agente predefinito',
+      removeInherited: (provider, command) => `L’accesso a ${provider} arriva dall’agente predefinito: disconnettilo da lì. \`${command}\` dà a questo agente un accesso proprio.`
+    },
   },
   skills: {
     plugins: {
@@ -515,6 +519,10 @@ export const itRedesign: RedesignOverlay = {
       QQBOT_HOME_CHANNEL: {
         help: 'Canale o gruppo predefinito per i risultati delle routine.',
       },
+    },
+    catalog: {
+      pluginNeedsPackage: (module) => `A questo plugin serve il pacchetto Python ${module}, che non è installato. Aggiorna o reinstalla il plugin, poi riavvia Hermes.`,
+      pluginNotLoaded: 'Impossibile caricare questo plugin. La causa è nei log di Hermes.'
     },
   },
   webhooks: {
@@ -667,6 +675,8 @@ Lascia vuoto per conservare il ${mode} predefinito.`,
       untitledPlaceholder: 'Chat senza titolo',
       deleteTitle: 'Eliminare la chat?',
       deleted: 'Chat eliminata',
+      pinFailed: 'Impossibile fissare la chat',
+      unpinFailed: 'Impossibile rimuovere la chat dalle fissate',
     },
     searchAria: 'Cerca chat',
     searchPlaceholder: 'Cerca chat…',
@@ -849,6 +859,9 @@ Lascia vuoto per conservare il ${mode} predefinito.`,
       timedOutSystemLine: 'Tempo di approvazione scaduto: il comando non è stato eseguito. Chiedi all’agente di riprovare o aumenta il limite in Impostazioni → Sicurezza → Tempo di approvazione.',
       alwaysDescription: (pattern) => `Questo aggiunge il pattern “${pattern}” alla tua allowlist permanente (~/.hermes/config.yaml). L’agente non chiederà più conferma per comandi come questo, né in questa chat né in quelle future.`,
       allowSession: 'Consenti per questa chat',
+      spoken: {
+        allowedSession: (target) => `Consentito per questa chat: ${target}`
+      },
     },
     themePicker: {
       basicDetail: 'Per chiacchierare con il tuo agente.',

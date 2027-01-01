@@ -108,5 +108,5 @@ it('/save refuses the deleted home but still writes a file the user named outsid
 
   expect(() => writeSessionExport({ content: 'x', format: 'md' })).toThrow(/deleted or renamed/)
   expect(existsSync(home)).toBe(false)
-  expect(readFileSync(writeSessionExport({ content: 'x', format: 'md' }, 'out/chat.md', root), 'utf8')).toBe('x')
+  expect(readFileSync(writeSessionExport({ content: 'x', format: 'md' }, 'out/chat.md', root).path, 'utf8')).toBe('x')
 })

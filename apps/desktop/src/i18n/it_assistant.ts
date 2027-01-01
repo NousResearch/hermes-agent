@@ -229,7 +229,15 @@ export const itAssistant = {
       capabilitiesTitle: 'Funzioni dell’host',
       pinInspectionFailed: (pin, reason) => `Impossibile esaminare il commit ${pin}: ${reason}`,
       pinInspectionMismatch: pin => `Il commit ${pin} non è stato esaminato. Ripeti la revisione prima di installare.`,
-      updateDesktopHalfFailed: (name, reason) => `${name} è stato aggiornato in Hermes, ma la sua pagina in questa app no: ${reason}`
+      updateDesktopHalfFailed: (name, reason) => `${name} è stato aggiornato in Hermes, ma la sua pagina in questa app no: ${reason}`,
+      leftoverAccess: {
+        title: 'L’accesso salvato c’è ancora',
+        message: (name, ids) => `${name} è stato rimosso, ma resta salvato l’accesso a cartelle o pagine per: ${ids}. Nessun plugin installato risulta usarlo.`,
+        uncertain: 'Potrebbe appartenere a un altro plugin.',
+        clear: 'Cancella l’accesso',
+        cleared: 'Accesso salvato cancellato.',
+        clearFailed: 'Impossibile cancellare l’accesso salvato'
+      }
     },
     officialCatalog: 'Disponibili per l’installazione',
     officialPill: 'Ufficiale',
@@ -273,7 +281,7 @@ export const itAssistant = {
       findings: count => `${count} ${count === 1 ? 'riscontro' : 'riscontri'}`,
       noFindings: 'Nessun riscontro di sicurezza trovato.',
       installStarted: name => `Installazione di ${name}…`,
-      uninstallStarted: name => `Disinstallazione di ${name}…`,
+      uninstallStarted: (name) => `Rimozione di ${name}…`,
       updateStarted: 'Aggiornamento delle skills installate…',
       actionFailed: 'Azione sulla skill non riuscita',
       installBlockedTitle: (name: string) => `Impossibile installare ${name}`,
@@ -286,7 +294,11 @@ export const itAssistant = {
       loadFailed: 'Impossibile caricare l’hub degli skills',
       previewFailed: 'Impossibile caricare l’anteprima della skill',
       scanFailed: 'Analisi di sicurezza non riuscita',
-      searchFailed: 'Ricerca nell’hub non riuscita'
+      searchFailed: 'Ricerca nell’hub non riuscita',
+      uninstallConfirmTitle: (name) => `Rimuovere ${name}?`,
+      uninstallConfirmBody: (name) => `${name} verrà tolta da questo agente. Puoi reinstallarla più tardi dall’hub delle skill.`,
+      updateOneUnsupported: 'La versione di Hermes su cui gira questo agente è troppo vecchia per aggiornare una sola skill. Usa “Aggiorna le skills installate” oppure aggiorna quel Hermes.',
+      updateSkillStarted: (name) => `Aggiornamento di ${name}…`
     }
   },
   assistant: {
@@ -519,6 +531,19 @@ export const itAssistant = {
           title: 'Questa chat richiede un modello che non si addestra sui tuoi dati',
           body: (provider, model) =>
             `Questa chat contiene un risultato di un’app collegata. ${model || 'Questo modello'} su ${provider} può addestrarsi sui tuoi dati, quindi Hermes non l’ha inviata. Scegli un modello che non lo fa, oppure inizia una nuova chat.`
+        },
+        compression_deferred: {
+          title: 'Questa chat va prima riassunta',
+          body: 'Hermes accorcia una chat lunga prima di poter rispondere. Non si perde nulla. Invia di nuovo il messaggio tra un momento.',
+          bodyNoRetry: 'Alcuni strumenti potrebbero essere stati eseguiti. Controlla i loro risultati prima di continuare.'
+        },
+        local_model_not_found: {
+          title: (_provider, model) => `${model || 'Questo modello locale'} non si trova su questo computer`,
+          body: 'Potrebbe essere stato eliminato, o il nome potrebbe essere sbagliato. Il messaggio non è stato inviato a nessun modello. Scegline un altro.'
+        },
+        local_pick_pending: {
+          title: 'Il passaggio al modello locale non è concluso',
+          body: 'Il messaggio non è stato inviato a nessun modello. Riprova per completare il passaggio e confermalo se richiesto, oppure scegli un altro modello.'
         }
       },
       errorAuthKinds: {
@@ -573,14 +598,14 @@ export const itAssistant = {
       expandMessage: 'Espandi messaggio',
       scrollToBottom: 'Scorri verso il basso',
       stop: 'Interrompi',
-      restorePrevious: 'Ripristina checkpoint precedente',
-      restoreCheckpoint: 'Ripristina checkpoint',
-      restoreFromHere: 'Ripristina il checkpoint ed esegui di nuovo da questo messaggio',
-      restoreTitle: 'Ripristinare questo checkpoint?',
+      restorePrevious: 'Ripristina il punto di controllo precedente',
+      restoreCheckpoint: 'Ripristina il punto di controllo',
+      restoreFromHere: 'Ripristina il punto di controllo ed esegui di nuovo da questo messaggio',
+      restoreTitle: 'Ripristinare questo punto di controllo?',
       restoreBody:
         'Tutto ciò che viene dopo questo messaggio viene eliminato dalla conversazione e il messaggio viene eseguito di nuovo da qui.',
       restoreConfirm: 'Ripristina ed esegui di nuovo',
-      restoreNext: 'Ripristina checkpoint successivo',
+      restoreNext: 'Ripristina il punto di controllo successivo',
       goForward: 'Avanti',
       sendEdited: 'Invia modifica',
       attachingFile: 'Allegamento file…',
@@ -600,7 +625,6 @@ export const itAssistant = {
       unpinPrompts: 'Sblocca i prompt',
       waitingForModel: model => `In attesa di ${model}`,
       waitingForResponse: 'In attesa della risposta',
-      waitingFirstToken: model => `In attesa di ${model} · primo token`,
       waitingSlowModel: model => `In attesa di ${model} · più lento del solito`,
       waitingSlowResponse: 'Più lento del solito',
       stillThinking: 'Sto ancora ragionando',
@@ -650,7 +674,14 @@ export const itAssistant = {
               skipped: (name?: string) => (name ? `Saltato ${name}` : 'Saltato'),
               tasksComplete: (count: number) => `${count} ${count === 1 ? 'attività completata' : 'attività completate'}`,
               tasksFinished: (done: number, total: number) => `${done} attività su ${total} completate`
-            }
+            },
+      waitingForNetwork: (host) => `In attesa della rete: ${host} non è raggiungibile. Hermes riprende da solo quando torna. Premi Interrompi per terminare.`,
+      finishingUp: 'Sto concludendo',
+      errorProviderMissing: {
+        title: 'Nessun provider di IA è ancora connesso',
+        body: 'Connettine uno, poi invia di nuovo il messaggio.',
+        action: 'Connetti un provider'
+      }
     },
     approval: {
       gatewayDisconnected:
@@ -703,7 +734,8 @@ export const itAssistant = {
           'Potrà eseguire comandi, modificare file e usare app qui, passando dalle solite approvazioni dei comandi. «Non permettere» disattiva questa possibilità per quell’agente; puoi riattivarla dalla sua pagina.',
         allow: 'Permetti',
         deny: 'Non permettere',
-        askFailed: 'Impossibile salvare la risposta'
+        askFailed: 'Impossibile salvare la risposta',
+        askBodyUnsaved: 'Può eseguire comandi, modificare file e usare le app qui, passando dalle tue solite approvazioni dei comandi. La risposta non viene salvata: Consenti vale per questa chat, Non permettere solo per questa richiesta.'
       },
       effect: {
               sendsTo: 'Invia a',
@@ -780,6 +812,25 @@ export const itAssistant = {
       fileEdit: {
         title: 'Consentire questa modifica al file?',
         partial: 'Questa modifica è troppo lunga per essere mostrata per intero: la parte centrale è omessa.'
+      },
+      spoken: {
+        asksCommand: (who) => `${who} chiede di eseguire un comando`,
+        asksAccess: (who) => `${who} chiede l’accesso a una cartella`,
+        asksNetwork: (who) => `${who} chiede l’accesso a un sito`,
+        position: (index, total) => `${index} di ${total}`,
+        needed: (card) => `Serve la tua approvazione: ${card}`,
+        runLasts: (run) => `${run} lo consente solo per questa volta.`,
+        allowLasts: (allow, until) => `${allow}: ${until}.`,
+        approvedOnce: (target) => `Approvato una volta: ${target}`,
+        allowed: (target) => `Consentito: ${target}`,
+        allowedSession: (target) => `Consentito per questa sessione: ${target}`,
+        alwaysAllowed: (target) => `Sempre consentito: ${target}`,
+        rejected: (target) => `Rifiutato: ${target}`,
+        denied: (target) => `Negato: ${target}`
+      },
+      spend: {
+        title: 'Avviare questo video a pagamento?',
+        timedOutSystemLine: 'Tempo di approvazione scaduto: il video non è partito e non è stato addebitato nulla. Se lo vuoi ancora, chiedi a Hermes di riprovare.'
       }
     },
     clarify: itClarify,
@@ -859,7 +910,11 @@ export const itAssistant = {
       updated: server => `${server} aggiornato`,
       disabled: server => `${server} disattivato`,
       removed: server => `${server} rimosso`,
-      launchPrevious: target => `Prima: ${target}`
+      launchPrevious: target => `Prima: ${target}`,
+      signInGatewayOld: 'Hermes sull’altro computer è troppo vecchio per completare questo accesso da qui. Aggiornalo, poi riprova.',
+      signInNoAddress: 'Il computer su cui gira Hermes non ha un indirizzo web pubblico, quindi la pagina di accesso non può tornare a questo browser. Imposta lì webapp.public_url, oppure accedi da Hermes Desktop.',
+      signInDeclined: 'L’accesso è stato rifiutato nel browser.',
+      signInTimedOut: 'L’accesso non è stato completato in tempo.'
     },
     tool: {
       copyCode: 'Copia codice',
@@ -915,7 +970,8 @@ export const itAssistant = {
         ran: 'Ha eseguito',
         running: 'Eseguendo',
         ranCode: 'Ha eseguito codice',
-        runningCode: 'Eseguendo codice'
+        runningCode: 'Eseguendo codice',
+        blocked: 'Bloccato'
       },
       prefixes: {
         browser: 'Browser',
@@ -983,7 +1039,8 @@ export const itAssistant = {
         image_generate: {
           done: 'Immagine generata',
           pending: 'Generare un’immagine',
-          pendingAction: 'Generando'
+          pendingAction: 'Generando',
+          failed: 'Impossibile generare l’immagine'
         },
         list_files: {
           done: 'Elenco dei file ottenuto',
@@ -1080,7 +1137,120 @@ export const itAssistant = {
                 pause: 'Messa in pausa un’attività',
                 resume: 'Ripresa un’attività'
               }
-            }
+            },
+      drafting: {
+        browser: 'Preparazione dell’azione nel browser…',
+        command: 'Scrittura del comando…',
+        delegate: 'Preparazione dell’attività…',
+        edit: 'Preparazione della modifica…',
+        lookup: 'Preparazione della ricerca nei file…',
+        other: 'Preparazione della chiamata allo strumento…',
+        page: 'Preparazione dell’apertura della pagina…',
+        search: 'Preparazione della ricerca…'
+      },
+      inputLabel: 'Input',
+      outputLabel: 'Output',
+      noOutput: 'Nessun output.',
+      copyInput: 'Copia input',
+      inputTruncated: (shown, total) => `… (mostrati ${shown} caratteri su ${total}: usa Copia input per il valore completo)`,
+      usingIntegration: (service) => `Uso di ${service}`,
+      usedIntegration: (service) => `Ha usato ${service}`,
+      usedIntegrationsTwo: (first, second) => `Ha usato ${first} e ${second}`,
+      usedIntegrationsMore: (first, second, extra) => `Ha usato ${first}, ${second} e altri ${extra}`,
+      nativeTitles: {
+        delegate_task: {
+          done: 'Attività delegata',
+          pending: 'Delega di un’attività'
+        },
+        desktop_project: {
+          done: 'Workspace aggiornato',
+          pending: 'Aggiornamento del workspace'
+        },
+        kanban_attach: {
+          done: 'File allegato a un’attività',
+          pending: 'Aggiunta di un file a un’attività'
+        },
+        kanban_attach_url: {
+          done: 'Link allegato a un’attività',
+          pending: 'Aggiunta di un link a un’attività'
+        },
+        kanban_attachments: {
+          done: 'Allegati dell’attività controllati',
+          pending: 'Controllo degli allegati dell’attività'
+        },
+        kanban_block: {
+          done: 'Attività bloccata',
+          pending: 'Blocco di un’attività'
+        },
+        kanban_comment: {
+          done: 'Commento aggiunto a un’attività',
+          pending: 'Aggiunta di un commento a un’attività'
+        },
+        kanban_complete: {
+          done: 'Attività completata',
+          pending: 'Completamento di un’attività'
+        },
+        kanban_create: {
+          done: 'Attività creata',
+          pending: 'Creazione di un’attività'
+        },
+        kanban_heartbeat: {
+          done: 'Avanzamento dell’attività aggiornato',
+          pending: 'Aggiornamento dell’avanzamento dell’attività'
+        },
+        kanban_link: {
+          done: 'Attività collegate',
+          pending: 'Collegamento delle attività'
+        },
+        kanban_list: {
+          done: 'Attività controllate',
+          pending: 'Controllo delle attività'
+        },
+        kanban_request_changes: {
+          done: 'Modifiche all’attività richieste',
+          pending: 'Richiesta di modifiche all’attività'
+        },
+        kanban_request_review: {
+          done: 'Revisione dell’attività richiesta',
+          pending: 'Richiesta di revisione dell’attività'
+        },
+        kanban_schedule: {
+          done: 'Attività pianificata',
+          pending: 'Pianificazione di un’attività'
+        },
+        kanban_show: {
+          done: 'Attività aperta',
+          pending: 'Apertura di un’attività'
+        },
+        kanban_unblock: {
+          done: 'Attività sbloccata',
+          pending: 'Sblocco di un’attività'
+        },
+        manage_connections: {
+          done: 'Connessioni controllate',
+          pending: 'Controllo delle connessioni'
+        },
+        session_search: {
+          done: 'Ricerca nelle chat passate completata',
+          pending: 'Ricerca nelle chat passate'
+        },
+        skill_manage: {
+          done: 'Skill aggiornata',
+          pending: 'Aggiornamento di una skill'
+        },
+        skill_view: {
+          done: 'Skill caricata',
+          pending: 'Caricamento di una skill'
+        },
+        skills_list: {
+          done: 'Skill controllate',
+          pending: 'Controllo delle skill'
+        },
+        text_to_speech: {
+          done: 'Audio generato',
+          pending: 'Generazione dell’audio'
+        }
+      }
     }
   },
   prompts: {

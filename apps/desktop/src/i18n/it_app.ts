@@ -443,7 +443,8 @@ export const itApp = {
     update: 'Aggiorna',
     tryHint: term => `Prova “${term}”`,
     on: 'Attivato',
-    off: 'Disattivato'
+    off: 'Disattivato',
+    suggestions: 'Suggerimenti'
   },
   fileMenu: {
     revealFinder: 'Mostra in Finder',
@@ -596,12 +597,17 @@ export const itApp = {
       scheduleTitle: 'Hermes vuole pianificare un’attività',
       scheduleTitleNamed: (session: string) => `Hermes vuole pianificare un’attività: ${session}`,
       scheduleEditTitle: 'Hermes vuole modificare un’attività pianificata',
-      scheduleEditTitleNamed: (session: string) => `Hermes vuole modificare un’attività pianificata: ${session}`
+      scheduleEditTitleNamed: (session: string) => `Hermes vuole modificare un’attività pianificata: ${session}`,
+      spendTitle: 'Hermes vuole avviare un video a pagamento',
+      spendTitleNamed: (session) => `Hermes vuole avviare un video a pagamento: ${session}`
     },
     configIssues: {
       title: 'Problemi in config.yaml',
       message: count =>
         `Hermes ha trovato ${count} ${count === 1 ? 'problema' : 'problemi'} in config.yaml. Queste impostazioni potrebbero essere ignorate finché non vengono corrette.`
+    },
+    providerAuth: {
+      signInExpired: (provider) => `L’accesso a ${provider} è scaduto. Accedi di nuovo.`
     }
   },
   sendDiagnostics: {
@@ -662,7 +668,8 @@ export const itApp = {
       profiles: 'Profili',
       session: 'Sessione',
       navigation: 'Navigazione',
-      view: 'Vista'
+      view: 'Vista',
+      editor: 'Editor dei file (tasti fissi)'
     },
     actions: {
       'keybinds.openPanel': 'Apri scorciatoie da tastiera',
@@ -775,6 +782,20 @@ export const itApp = {
       'composer.help': 'Aiuto rapido',
       'composer.history': 'Scorri popover / cronologia',
       'composer.cancel': 'Chiudi popover · annulla esecuzione',
+      'view.editPreview': 'Modifica il file in anteprima',
+      'browser.reload': 'Pagina del browser: ricarica',
+      'browser.hardReload': 'Pagina del browser: ricarica senza cache',
+      'browser.address': 'Pagina del browser: vai al campo dell’indirizzo',
+      'browser.print': 'Pagina del browser: stampa in PDF',
+      'editor.save': 'Salva il file',
+      'editor.comment': 'Commenta o decommenta le righe',
+      'editor.indent': 'Aumenta il rientro delle righe',
+      'editor.outdent': 'Riduci il rientro delle righe',
+      'editor.moveLine': 'Sposta la riga su / giù',
+      'editor.deleteLine': 'Elimina la riga',
+      'editor.undo': 'Annulla',
+      'editor.redo': 'Ripeti',
+      'editor.cancel': 'Annulla la modifica'
     }
   },
   findInPage: {
@@ -805,7 +826,9 @@ export const itApp = {
       installFailed: (name: string) => `Impossibile installare ${name}`,
       lazyOff:
         'Le installazioni automatiche dei plugin sono disattivate (security.allow_lazy_installs), quindi Hermes non lo installa da qui.',
-      runCommand: 'Installalo da un terminale:'
+      runCommand: 'Installalo da un terminale:',
+      pluginNeedsPackage: (module) => `A questo plugin serve il pacchetto Python ${module}, che non è installato. Aggiorna o reinstalla il plugin, poi riavvia il gateway.`,
+      pluginNotLoaded: 'Impossibile caricare questo plugin. La causa è nel log del gateway.'
     },
     search: 'Cerca messaggistica...',
     statusFilter: {
@@ -1337,6 +1360,7 @@ export const itApp = {
     exportNeedsHost: (name) => `Il browser non può salvare un archivio del profilo. Sul host Hermes, esegui: hermes profile export ${name}`,
     notServedHere: 'Non disponibile qui',
     unfinishedDelete: 'Eliminazione non completata',
+    importLeftOut: 'Non copiate dal config.yaml condiviso (impostale tu, se ti servono)',
 
 
   },
@@ -1364,7 +1388,8 @@ export const itApp = {
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',
-      email: 'Email'
+      email: 'Email',
+      inbox: 'Posta in arrivo'
     },
     scheduleLabels: {
       daily: 'Giornaliera',
@@ -1764,7 +1789,18 @@ export const itApp = {
       waitingBody: 'Il lavoro in corso non viene mai interrotto. L’aggiornamento riprenderà automaticamente quando queste attività saranno finite.',
       waitingCountdown: (remaining: string) => `Finestra di attesa: mancano ${remaining}`,
       waitingForAnswer: 'Serve la tua risposta',
-      waitingTitle: 'In attesa che il lavoro in corso finisca'
+      waitingTitle: 'In attesa che il lavoro in corso finisca',
+      windowsAppBody: 'Hermes si chiude mentre tutto questo finisce, per un massimo di 10 minuti, poi si aggiorna e si riapre. Quello che è ancora in corso dopo viene fermato.',
+      sourceAppBody: 'Hermes si chiude e aspetta che tutto questo finisca, di solito fino a 30 minuti, poi si aggiorna e si riapre.',
+      sourceStopNote: 'Se invece lo fermi, le risposte interrotte in questa app o in un terminale non riprendono da sole: invia di nuovo il messaggio.',
+      sourceConfirmBody: 'Ferma tutto ciò che Hermes sta eseguendo su questo computer, compreso quello che è partito dopo la comparsa di questo elenco.',
+      kindApi: 'Richiesta API',
+      kindDeferred: 'Lavoro rimasto da un turno precedente',
+      kindMutation: 'Modifica a una chat',
+      kindNotice: 'Risultato di un subagente da consegnare',
+      kindBackgroundPrompt: 'Prompt in background',
+      kindSideQuestion: 'Domanda a margine',
+      kindPreviewRestart: 'Riavvio dell’anteprima'
     }
   },
   install: {

@@ -1,4 +1,5 @@
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
+import { platformInUse } from '@/lib/platform-status'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
 import { enabledToolsetSummary } from '../capabilities/toolsets/toolsets-data'
@@ -43,7 +44,7 @@ export function agentCapabilityCounts({
       tools: toolSummary?.toolsets,
       skills: skillsOn,
       plugins,
-      messaging: messaging?.platforms.filter(platform => platform.configured).length,
+      messaging: messaging?.platforms.filter(platformInUse).length,
       // Every routine the agent owns, paused included: the Routines list and the sidebar chip count the same.
       schedules: jobs?.length
     },

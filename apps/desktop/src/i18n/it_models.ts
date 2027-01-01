@@ -334,7 +334,11 @@ export const itSettingsModels = {
       deleteAction: 'Elimina modello',
       deleteConfirm: (model: string) => `Eliminare ${model} dal disco?`,
       deleted: (model: string) => `${model} eliminato.`,
-      deleteFailed: 'Errore durante l’eliminazione'
+      deleteFailed: 'Errore durante l’eliminazione',
+      hardwareTitleOn: (machine) => `Hardware di ${machine}`,
+      installDetailOn: (machine) => `Scarica il motore di inferenza llama.cpp (qualche centinaio di MB) su ${machine}. I modelli che scarichi girano interamente su ${machine}, senza account.`,
+      quickstartDetailOn: (model, size, machine) => `Con un clic configuri tutto su ${machine}: il motore locale, ${model} (${size} da scaricare) e il modello predefinito per le nuove chat.`,
+      quickstartDetailReadyOn: (model, machine) => `Con un clic ${model} diventa il modello predefinito per le nuove chat. Gira tutto su ${machine}.`
     },
     billing: {
       perMonth: (amount: string) => `${amount}/mese`,
@@ -682,7 +686,9 @@ export const itSettingsModels = {
           'Collega Hermes a qualsiasi endpoint compatibile con OpenAI (Zyphra, vLLM, llama.cpp, Ollama, ecc.).'
       },
       loading: 'Caricamento provider...',
-      signInCheckFailed: 'Impossibile verificare questo accesso'
+      signInCheckFailed: 'Impossibile verificare questo accesso',
+      openDefaultProfile: 'Apri gli account del profilo predefinito',
+      removeInherited: (provider, command) => `L’accesso a ${provider} arriva dal profilo predefinito: disconnettilo da lì. \`${command}\` dà a questo profilo un accesso proprio.`
     },
     sessions: {
       loading: 'Caricamento sessioni archiviate…',
@@ -986,7 +992,7 @@ export const itModelSections = {
     waitingActivity: 'In attesa di attività',
     steer: 'Indirizza',
     steerPlaceholder: 'Istruzioni per questo subagente',
-    steerQueued: 'In coda per il prossimo checkpoint',
+    steerQueued: 'In coda per il prossimo punto di controllo',
     stopRequested: 'Arresto richiesto',
     requestRejected: 'Il subagente non ha accettato la richiesta',
     delegation: index => `Delegazione ${index}`,
@@ -1005,6 +1011,9 @@ export const itModelSections = {
     ageDays: days => `${days}d fa`,
     durationSeconds: seconds => `${seconds}s`,
     durationMinutes: (minutes, seconds) => `${minutes}m ${seconds}s`,
-    tokens: value => `${value} tok`
+    tokens: value => `${value} tok`,
+    requestUnconfirmed: 'Consegna non confermata. Controlla l’avanzamento del subagente prima di inviare di nuovo.',
+    steerUnavailable: 'La versione di Hermes che gestisce questa chat non può guidare i subagenti. Aggiornala dove gira la chat.',
+    stopUnavailable: 'La versione di Hermes che gestisce questa chat non può fermare un singolo subagente. Aggiornala dove gira la chat, oppure ferma l’intero turno.'
   },
 } satisfies TranslationOverrides

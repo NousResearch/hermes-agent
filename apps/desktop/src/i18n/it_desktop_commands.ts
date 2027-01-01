@@ -3,9 +3,9 @@ import type { DesktopCommandNotices } from './types_desktop_commands'
 // Righe desktop di /rollback /agents /config /history /save /export /import /timestamps.
 export const itDesktopCommands: DesktopCommandNotices = {
   agentsEmpty: 'Nessun subagente attivo o processo in background in questa chat.',
-  checkpointsDisabled: 'I checkpoint non sono attivati per questa sessione (imposta checkpoints.enabled in config.yaml).',
-  checkpointsEmpty: 'Ancora nessun checkpoint per questa directory di lavoro.',
-  checkpointsHeader: 'Checkpoint (prima i più recenti):',
+  checkpointsDisabled: 'I punti di controllo non sono attivati per questa sessione (imposta checkpoints.enabled in config.yaml).',
+  checkpointsEmpty: 'Ancora nessun punto di controllo per questa directory di lavoro.',
+  checkpointsHeader: 'Punti di controllo (prima i più recenti):',
   checkpointsHint:
     'Ripristina con /rollback <n> [file] (aggiungi --all per sovrascrivere anche le tue modifiche); anteprima con /rollback diff <n>.',
   configDefaults: '(predefiniti)',
@@ -22,10 +22,10 @@ export const itDesktopCommands: DesktopCommandNotices = {
   historyYou: 'Tu',
   importRemote:
     '/import installa un profilo sull’host del gateway, che non è questo computer. Esegui `hermes profile import <archivio>` su quell’host.',
-  noDiff: 'Nessuna modifica da quel checkpoint.',
+  noDiff: 'Nessuna modifica da quel punto di controllo.',
   processesHeader: count => `Processi in background (${count}):`,
   reopenForRewind: 'Riapri questa chat per vedere la conversazione riavvolta.',
-  restored: hash => (hash ? `Checkpoint ${hash} ripristinato.` : 'Checkpoint ripristinato.'),
+  restored: hash => (hash ? `Punto di controllo ${hash} ripristinato.` : 'Punto di controllo ripristinato.'),
   rewound: count => `${count} messaggi riavvolti da questa conversazione.`,
   rollbackFailed: error => `Rollback non riuscito: ${error}`,
   rollbackUsage: 'uso: /rollback [list] | diff <n|hash> | <n|hash> [file] [--all]',
@@ -46,5 +46,9 @@ export const itDesktopCommands: DesktopCommandNotices = {
   timestampsUsage: 'uso: /timestamps [on|off|status]',
   toolCalls: count => `${count} chiamate a strumenti`,
   unknownError: 'errore sconosciuto',
-  unknownPath: '(percorso sconosciuto)'
+  unknownPath: '(percorso sconosciuto)',
+  voiceChat: (button, shortcuts) => `Per avviare una chat vocale, fai clic su “${button}” alla fine della casella del messaggio vuota, oppure usa la scorciatoia vocale che trovi in Impostazioni → ${shortcuts}.`,
+  restartNotTyped: '/restart funziona solo se lo scrivi tu come messaggio intero, senza file. Non è stato riavviato nulla.',
+  restartOtherMachine: (machine) => `Questa chat gira su ${machine}, ma questa finestra è connessa altrove. Non è stato riavviato nulla. Passa prima a ${machine}, poi invialo di nuovo.`,
+  restartUnknownMachine: (entry) => `Hermes non riesce a capire dove gira questa chat, quindi non ha riavviato nulla. Passa alla macchina su cui gira, poi scegli “${entry}” nel menu.`
 }

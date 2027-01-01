@@ -103,6 +103,24 @@ describe('duplicating a bot', () => {
     expect(uiMeta?.created).toBeUndefined()
   })
 
+  it('writes a duplicate to its new route without copying local deletion history', async () => {
+    const bot = {
+      connectionId: 'vera',
+      name: 'ops',
+      remoteSource: true,
+      route: { connectionId: 'vera', mode: 'remote', profile: 'ops', targetProfile: 'ops' },
+      sourceScoped: true
+    } as RosterRow
+    const original = { color: '#f97316', localClearedTitle: 'Old', localDeletionRevision: 5 }
+    $botMeta.set({ 'vera::ops': original })
+    hostMock.requestProfile.mockResolvedValue({ ok: true })
+
+    await duplicateBot(bot, [bot])
+
+    expect($botMeta.get()['vera::ops']).toEqual(original)
+    expect($botMeta.get()['vera::ops-2']).toEqual({ color: '#f97316' })
+  })
+
   it('walks past taken suffixes to the first free slot', async () => {
     const roster = ['ops', 'ops-2', 'ops-3'].map(name => ({ name }) as RosterRow)
 

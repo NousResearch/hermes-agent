@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import {
   addWorktree,
@@ -75,6 +75,59 @@ test('ensureGitRepo: inits a plain dir with a root commit so worktrees branch', 
     // Idempotent: an already-committed repo gets no extra commit.
     await ensureGitRepo('git', dir)
     assert.equal(git('rev-list', '--count', 'HEAD'), '1')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: a non-Git folder with files is left alone until the user agrees to init', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-files-'))
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'mine\n')
+
+  try {
+    await assert.rejects(addWorktree(dir, { name: 'wt' }, 'git'), /worktree_needs_git_init/)
+    await assert.rejects(addWorktree(dir, { name: 'wt', initGit: 'false' }, 'git'), /worktree_needs_git_init/)
+    assert.equal(fs.existsSync(path.join(dir, '.git')), false)
+
+    const result = await addWorktree(dir, { name: 'wt', initGit: true }, 'git')
+    assert.ok(fs.existsSync(path.join(dir, '.git')))
+    assert.ok(fs.existsSync(result.path))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: a missing folder or a repo git refuses keeps its real error, never the init question', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-owner-'))
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  // A linked checkout whose main repository was moved away.
+  const orphan = path.join(dir, 'orphan')
+  fs.mkdirSync(orphan)
+  fs.writeFileSync(path.join(orphan, '.git'), `gitdir: ${path.join(dir, 'moved')}/.git/worktrees/orphan\n`)
+
+  try {
+    await assert.rejects(addWorktree(orphan, { name: 'wt' }, 'git'), /fatal: not a git repository: /)
+    await assert.rejects(addWorktree(path.join(dir, 'deleted'), { name: 'wt' }, 'git'), /ENOENT/)
+    // Git's own switch for "this repository belongs to somebody else"; a machine
+    // config that trusts every folder (safe.directory=*) would turn it off.
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1')
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(dir, 'no-such-config'))
+    await assert.rejects(addWorktree(dir, { name: 'wt' }, 'git'), /dubious ownership/)
+  } finally {
+    vi.unstubAllEnvs()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: a low-disk refusal comes before git init, so Cancel leaves no .git', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-lowdisk-'))
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'mine\n')
+
+  try {
+    // A margin no disk has: the free-space gate always refuses.
+    await assert.rejects(addWorktree(dir, { name: 'wt', initGit: true }, 'git', 1e9), /worktree_low_disk/)
+    assert.equal(fs.existsSync(path.join(dir, '.git')), false)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -480,6 +533,52 @@ test('addWorktree: a glob base is not turned into a fetch of every branch', asyn
   } finally {
     fs.rmSync(remoteDir, { recursive: true, force: true })
     fs.rmSync(cloneDir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: a base ref cannot be a git option', async () => {
+  const { cloneDir, remoteDir } = seedRemoteAndClone('opt-base', [])
+
+  try {
+    await assert.rejects(
+      addWorktree(cloneDir, { base: '--upload-pack=evil', name: 'opt' }, 'git'),
+      /invalid worktree base ref/
+    )
+  } finally {
+    fs.rmSync(remoteDir, { recursive: true, force: true })
+    fs.rmSync(cloneDir, { recursive: true, force: true })
+  }
+})
+
+// On its own git accepts `--lock` here and adds the tree locked, so the refusal
+// has to come before git runs.
+test('addWorktree: a base that git would read as its own option adds no worktree', async () => {
+  const { cloneDir, remoteDir } = seedRemoteAndClone('lock-base', [])
+
+  try {
+    await assert.rejects(
+      addWorktree(cloneDir, { base: '--lock', ignoreDiskSpace: true, name: 'lock' }, 'git'),
+      /invalid worktree base ref/
+    )
+
+    const trees = execFileSync('git', ['-C', cloneDir, 'worktree', 'list', '--porcelain']).toString()
+
+    assert.equal(trees.match(/^worktree /gm)?.length, 1)
+    assert.doesNotMatch(trees, /^locked/m)
+  } finally {
+    fs.rmSync(remoteDir, { recursive: true, force: true })
+    fs.rmSync(cloneDir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: a refused base leaves a plain folder plain', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-plain-base-'))
+
+  try {
+    await assert.rejects(addWorktree(dir, { base: '--lock', name: 'plain' }, 'git'), /invalid worktree base ref/)
+    assert.deepEqual(fs.readdirSync(dir), [])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 

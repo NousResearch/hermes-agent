@@ -45,5 +45,9 @@ export const itModelMenu = {
   usageLastKnown: (percent: number, ago: string) => `${percent}% rimanente al ${ago}`,
   sessionExpired: 'Sessione scaduta',
   sessionExpiredDetail: 'La sessione è scaduta. Riconnettiti per riprendere.',
-  signInExpired: (provider: string) => (provider ? `Accesso a ${provider} scaduto` : 'Accesso scaduto')
+  signInExpired: (provider: string) => (provider ? `Accesso a ${provider} scaduto` : 'Accesso scaduto'),
+  refreshModelsUpdated: 'Elenco dei modelli aggiornato.',
+  refreshModelsUnchanged: 'Nessuna novità nell’elenco dei modelli.',
+  refreshModelsFailed: 'Impossibile aggiornare i modelli.',
+  refreshModelsUnreachable: (names: string) => `Non raggiungibili: ${names}`
 }

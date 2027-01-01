@@ -6,6 +6,7 @@ import {
   clearSurfaceVar,
   COMPOSER_HEIGHT_VAR,
   COMPOSER_SURFACE_HEIGHT_VAR,
+  markComposerDocked,
   setSurfaceVar
 } from '@/app/chat/surface-vars'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
@@ -204,6 +205,7 @@ export function useComposerMetrics({
       lastBucketedSurfaceHeightRef.current = 0
       setSurfaceVar(composer, COMPOSER_HEIGHT_VAR, '0px')
       setSurfaceVar(composer, COMPOSER_SURFACE_HEIGHT_VAR, '0px')
+      markComposerDocked(chatSurfaceRoot(composer), false)
 
       return
     }
@@ -223,6 +225,7 @@ export function useComposerMetrics({
       if (bucket !== lastBucketedSurfaceHeightRef.current) {
         lastBucketedSurfaceHeightRef.current = bucket
         setSurfaceVar(composer, COMPOSER_SURFACE_HEIGHT_VAR, `${bucket}px`)
+        markComposerDocked(chatSurfaceRoot(composer), true)
       }
     }
   }, [composerDockRef, composerRef, composerSurfaceRef, editorRef])
@@ -249,6 +252,7 @@ export function useComposerMetrics({
     return () => {
       clearSurfaceVar(root, COMPOSER_HEIGHT_VAR)
       clearSurfaceVar(root, COMPOSER_SURFACE_HEIGHT_VAR)
+      markComposerDocked(root, false)
       // The bucket refs mirror what is published, so clearing the vars must
       // clear them too. This cleanup also runs on a non-final unmount (a
       // StrictMode effect replay, a Suspense hide); the re-mount then

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
+import { EN_CATALOG } from '@/i18n/catalog'
 import type { ChatMessage, ChatMessagePart } from '@/lib/chat-messages'
 import type { ComposerAttachment } from '@/store/composer'
+import type { SessionInfo } from '@/types/hermes'
 
 import {
   attachmentDisplayText,
@@ -322,10 +323,25 @@ describe('isSlashCommandText', () => {
 // every tab surface in every locale (caught in #138962 review).
 describe('session title localization', () => {
   it('newSessionTitle resolves the command palette newChat title, not a key path', () => {
-    expect(newSessionTitle()).toBe(TRANSLATIONS.en.commandCenter.nav.newChat.title)
+    expect(newSessionTitle()).toBe(EN_CATALOG.commandCenter.nav.newChat.title)
   })
 
   it('sessionTitle falls back to the sidebar row placeholder for unnamed sessions', () => {
-    expect(sessionTitle({ title: '  ', preview: '' } as never)).toBe(TRANSLATIONS.en.sidebar.row.untitledPlaceholder)
+    expect(sessionTitle({ title: '  ', preview: '' } as never)).toBe(EN_CATALOG.sidebar.row.untitledPlaceholder)
+  })
+})
+
+describe('sessionTitle', () => {
+  it.each([
+    ['@file:`/srv/reports/Q3 plan.pdf` Please review this', 'Please review this'],
+    ['@file:/srv/a/plan.pdf @folder:`/srv/my reports`\n\nCompare these', 'Compare these'],
+    ['@file:`C:\\Team docs\\plan.docx`', 'plan.docx'],
+    ['@file:/srv/a/plan.pdf @file:/srv/b/報告.pdf', 'plan.pdf, 報告.pdf'],
+    // An older gateway cut the path before its closing quote.
+    ['@file:`/srv/reports/2026/quarterly numbers and pl...', 'quarterly numbers and pl...'],
+    ['```\n@file:/srv/a/plan.pdf\n```', '```\n@file:/srv/a/plan.pdf\n```'],
+    ['what does @file:/srv/a/plan.pdf say', 'what does @file:/srv/a/plan.pdf say']
+  ])('labels an untitled chat opened with %s', (preview, label) => {
+    expect(sessionTitle({ preview, title: null } as SessionInfo)).toBe(label)
   })
 })

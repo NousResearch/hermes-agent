@@ -102,6 +102,18 @@ def table_append(ws, name, row_values):
                  f"{get_column_letter(max_col)}{new_row}")
 
 
+def set_hyperlink(ws, spec):
+    """Apply one CELL=URL[|TEXT] spec and return the cell reference."""
+    coord, rest = spec.split("=", 1)
+    url, _, text = rest.partition("|")
+    cell = ws[coord]
+    cell.hyperlink = url  # fills an empty cell with the URL
+    if text:  # setting the old value again would turn "=..." text into a formula
+        cell.value = text
+    cell.style = "Hyperlink"
+    return coord
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Edit an existing .xlsx workbook.",
@@ -216,13 +228,7 @@ def main(argv=None):
         changes.append(f"delete_name {name}")
 
     for spec in args.hyperlink:
-        coord, rest = spec.split("=", 1)
-        url, _, text = rest.partition("|")
-        cell = ws[coord]
-        cell.hyperlink = url
-        cell.value = text or (cell.value if cell.value is not None else url)
-        cell.style = "Hyperlink"
-        changes.append(f"hyperlink {coord}")
+        changes.append(f"hyperlink {set_hyperlink(ws, spec)}")
     for spec in args.note:
         coord, rest = spec.split("=", 1)
         text, _, author = rest.partition("|")

@@ -8,6 +8,8 @@ import type { CatalogManagedInstallation, CatalogProvider } from '@/types/skill-
 import { curatedFeaturedRank, curationOwnsArtwork, officialCatalogArtwork } from './catalog-curation'
 
 export type CatalogKind = 'skills' | 'plugins'
+/** Agents share Market’s controls but use the profile installation contract. */
+export type CatalogViewKind = CatalogKind | 'agents'
 
 export interface CatalogEntry {
   id: string
@@ -41,6 +43,8 @@ export interface CatalogEntry {
   imageUrl: string | null
   screenshots?: string[]
   addedAt?: string
+  /** Where an installed skill lives on its machine. */
+  folder?: string
   /** Installed skill the user locked against agent edits. */
   locked?: boolean
   /** Installed skill's use count (skills only). */
@@ -60,7 +64,7 @@ export interface CatalogEntry {
 
 // The public domain redirects here without CORS headers on the redirect.
 // Use the docs' actual static host, not GitHub's API or repository endpoints.
-const CATALOG_BASE = 'https://nousresearch.github.io/hermes-agent/docs/api'
+export const CATALOG_BASE = 'https://nousresearch.github.io/hermes-agent/docs/api'
 /** A download with no new bytes for this long is aborted (inactivity, not total time). */
 const CATALOG_STALL_MS = 60_000
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
@@ -248,6 +252,10 @@ export function parseCatalog(kind: CatalogKind, data: unknown): CatalogEntry[] {
 }
 
 export async function fetchCatalog(kind: CatalogKind): Promise<CatalogEntry[]> {
+  return parseCatalog(kind, await fetchCatalogJson(`${CATALOG_BASE}/${kind}.json`))
+}
+
+export async function fetchCatalogJson(url: string): Promise<unknown> {
   // Bound inactivity, not total transfer time: a large skills snapshot can
   // take minutes on a healthy slow connection. Headers and each body chunk
   // get the same deadline; an actually stalled download still terminates.
@@ -263,7 +271,7 @@ export async function fetchCatalog(kind: CatalogKind): Promise<CatalogEntry[]> {
 
   try {
     // Same published snapshots as the docs galleries; no per-entry fan-out.
-    const response = await fetch(`${CATALOG_BASE}/${kind}.json`, {
+    const response = await fetch(url, {
       credentials: 'omit',
       signal: controller.signal
     })
@@ -273,7 +281,7 @@ export async function fetchCatalog(kind: CatalogKind): Promise<CatalogEntry[]> {
     }
 
     if (!response.body) {
-      return parseCatalog(kind, await response.json())
+      return await response.json()
     }
 
     const reader = response.body.getReader()
@@ -302,7 +310,7 @@ export async function fetchCatalog(kind: CatalogKind): Promise<CatalogEntry[]> {
     clearTimeout(timer)
     chunks.push(decoder.decode())
 
-    return parseCatalog(kind, JSON.parse(chunks.join('')))
+    return JSON.parse(chunks.join(''))
   } catch (error) {
     // Chromium can turn our abort into "The user aborted a request." The
     // controller, not that browser-dependent exception name, owns the cause.

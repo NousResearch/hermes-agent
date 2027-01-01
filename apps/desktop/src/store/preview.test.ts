@@ -6,9 +6,9 @@ import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/s
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type { SessionInfo } from '@/types/hermes'
 
+import { $browserPages, noteBrowserPage } from './browser-pages'
 import { $rightRailActiveTabId, selectRightRailTab } from './layout'
 import {
-  $browserPages,
   $previewServerRestart,
   $previewServerRestartStatus,
   $previewTabs,
@@ -27,7 +27,6 @@ import {
   dropPreviewTabsForProfile,
   markPreviewTabMissing,
   newBrowserTab,
-  noteBrowserPage,
   openPreview,
   openUrlInNewBrowserTab,
   previewTabId,
@@ -42,7 +41,7 @@ import {
   setPreviewScope,
   setPreviewTabPinned
 } from './preview'
-import { $activeSessionId, $selectedStoredSessionId, $sessions } from './session'
+import { $activeSessionId, $connection, $selectedStoredSessionId, $sessions } from './session'
 import { dropSessionState, publishSessionState } from './session-states'
 
 function fileTarget(source: string): PreviewTarget {
@@ -133,6 +132,38 @@ describe('preview store', () => {
     expect($previewTabs.get()[0].id).toBe(id)
     expect($previewTabs.get()[0].target.url).toBe('https://news.ycombinator.com/item?id=1')
     expect($previewTabs.get()[0].target.label).toBe('Item')
+  })
+
+  it('restores the live Browser URL when the outgoing pane commits after a profile switch', () => {
+    try {
+      setPreviewScope('browser-a')
+      newBrowserTab()
+      const [outgoing] = $previewTabs.get()
+
+      setPreviewScope('browser-b')
+      openPreview(urlTarget('https://example.org/'))
+      commitBrowserTabLocation(outgoing.id, 'https://example.com/', 'Example Domain')
+      expect($previewTabs.get().map(tab => tab.target.url)).toEqual(['https://example.org/'])
+
+      setPreviewScope('browser-a')
+      expect($previewTabs.get()[0]).toMatchObject({
+        id: outgoing.id,
+        target: { url: 'https://example.com/', label: 'Example Domain' }
+      })
+    } finally {
+      setPreviewScope('default')
+      dropPreviewTabsForProfile('browser-a')
+      dropPreviewTabsForProfile('browser-b')
+    }
+  })
+
+  it('ignores a late page commit for a closed Browser tab', () => {
+    newBrowserTab()
+    const [tab] = $previewTabs.get()
+    closeRightRailTab(tab.id)
+
+    commitBrowserTabLocation(tab.id, 'https://example.com/')
+    expect($previewTabs.get()).toEqual([])
   })
 
   it('opens more than one Browser on request, each holding its own page', () => {
@@ -865,6 +896,25 @@ describe('preview session scoping (#73890)', () => {
     expect(relaunched.$previewTabs.get().map(tab => [tab.id, tab.sessionId, Boolean(tab.pinned)])).toEqual(live)
   })
 
+  it('restores a Browser page on relaunch when its profile was still in the background', async () => {
+    newBrowserTab()
+    const [tab] = $previewTabs.get()
+
+    try {
+      setPreviewScope('other')
+      commitBrowserTabLocation(tab.id, 'https://example.com/', 'Example Domain')
+
+      const relaunched = await relaunchedPreviewStore()
+
+      expect(relaunched.$previewTabs.get()[0]).toMatchObject({
+        id: tab.id,
+        target: { url: 'https://example.com/', label: 'Example Domain' }
+      })
+    } finally {
+      setPreviewScope('default')
+    }
+  })
+
   it('pops out a Browser tab that is not the last one persisted', async () => {
     $selectedStoredSessionId.set('sess-a')
     openPreview(urlTarget('https://first.example'))
@@ -902,6 +952,32 @@ describe('preview session scoping (#73890)', () => {
     } finally {
       noteActiveTreeGroup(null)
       $layoutTree.set(previousTree)
+    }
+  })
+
+  it("never reuses a pinned file for another machine's file at the same path", () => {
+    const sessions = $sessions.get()
+
+    try {
+      $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+      $sessions.set([
+        { connection_id: 'local', id: 'here', profile: 'default' } as SessionInfo,
+        { connection_id: 'box', id: 'box-chat', profile: 'default' } as SessionInfo
+      ])
+      $selectedStoredSessionId.set('here')
+      openPreview(fileTarget('/vault/note.md'))
+      setPreviewTabPinned($previewTabs.get()[0]!.id, true)
+
+      $selectedStoredSessionId.set('box-chat')
+      openPreview(fileTarget('/vault/note.md'))
+      // Each machine still has one tab for the file.
+      openPreview(fileTarget('/vault/note.md'))
+
+      expect($previewTabs.get().map(tab => tab.sessionId)).toEqual(['here', 'box-chat'])
+      expect(new Set($previewTabs.get().map(tab => tab.id)).size).toBe(2)
+    } finally {
+      $sessions.set(sessions)
+      $connection.set(null)
     }
   })
 

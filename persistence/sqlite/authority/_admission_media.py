@@ -44,7 +44,20 @@ def _held_media_paths(conn, media_root):
             references.extend(native or ())
             references.extend(hosted_document_references(request_id, {'text': text}, media_root))
         held.update(reference['path'] for reference in references)
-    return held
+    return held | _loop_file_paths(conn)
+
+
+# The files an active or paused /loop names on every run: no admission holds them between runs.
+def _loop_file_paths(conn):
+    paths = set()
+    for (raw,) in conn.execute('SELECT value FROM state_meta WHERE key>=? AND key<?', prefix_range('loop:')):
+        try:
+            state = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(state, dict) and state.get('status') in ('active', 'paused'):
+            paths.update(str(f['path']) for f in state.get('files') or () if isinstance(f, dict) and f.get('path'))
+    return paths
 
 
 def _history_mentions(conn, references, after_id=0):

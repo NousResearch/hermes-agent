@@ -40,7 +40,10 @@ export const itBoot = {
     ipcBridgeUnavailable: 'Hermes Desktop non è riuscito a comunicare con il proprio livello in background. Riavvia l’app.',
     machineUpdating: machine => `Hermes su ${machine} è in fase di aggiornamento`,
     machineUpdatingDetail: 'Le sue chat si riaprono al termine dell’aggiornamento. Hermes si riconnette da solo.',
-    machineSignedOut: machine => `Disconnesso da ${machine}`
+    machineSignedOut: machine => `Disconnesso da ${machine}`,
+    gatewayStopped: (machine) => (machine ? `Hermes è fermo su ${machine}` : 'Hermes è fermo su quella macchina'),
+    gatewayStoppedDetail: 'Qualcuno lo ha fermato lì, quindi Hermes non si è riavviato da solo. Avvialo quando ti servono le sue chat.',
+    startStoppedGateway: 'Avvia Hermes'
   },
   causes: {
     exitedEarly: 'Il servizio in background di Hermes si è interrotto subito dopo l’avvio.',

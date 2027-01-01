@@ -149,6 +149,7 @@ export const hu: Translations = {
     noMatch: "Nincs a keresésnek megfelelő munkamenet",
     startConversation: "Indítson egy beszélgetést, hogy itt megjelenjen",
     noMessages: "Nincsenek üzenetek",
+    showEarlier: "Korábbi üzenetek megjelenítése",
     untitledSession: "Névtelen munkamenet",
     deleteSession: "Munkamenet törlése",
     confirmDeleteTitle: "Törli a munkamenetet?",
@@ -217,7 +218,6 @@ export const hu: Translations = {
 
   models: {
     modelsUsed: "Használt modellek",
-    estimatedCost: "Becsült költség",
     tokens: "tokenek",
     sessions: "munkamenetek",
     avgPerSession: "átlag/munkamenet",
@@ -812,6 +812,8 @@ export const hu: Translations = {
     badgeVerified: "Ellenőrzött",
     disclosure: "Közzététel:",
     lazyInstallsOff: "Az automatikus bővítménytelepítés ki van kapcsolva (security.allow_lazy_installs).",
+    pluginNeedsPackage: (module: string) => `Ehhez a bővítményhez a(z) ${module} Python-csomag szükséges, amely nincs telepítve. Frissítse vagy telepítse újra a bővítményt, majd indítsa újra az átjárót.`,
+    pluginNotLoaded: "Ezt a bővítményt nem sikerült betölteni. Az okot az átjáró naplójában találja.",
     run: "Futtasd:",
     install: "Telepítés",
     installing: "Telepítés…",

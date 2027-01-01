@@ -127,5 +127,10 @@ export const itOnboarding: TranslationOverrides['onboarding'] = {
   },
   defaultReadyDesc: 'Puoi cambiare il modello predefinito adesso o in qualsiasi momento dal composer.',
   defaultUnchangedDesc: 'Il modello predefinito non è cambiato. I nuovi modelli sono pronti nel selettore dei modelli.',
-  runOnMachine: machine => `Eseguilo su ${machine}, non su questo computer.`
+  runOnMachine: machine => `Eseguilo su ${machine}, non su questo computer.`,
+  otherProvider: {
+    title: (provider) => `${provider} non si può usare in questo momento`,
+    message: (other) => `${other} è ancora connesso. Scegli uno dei suoi modelli per continuare la chat.`,
+    chooseModel: 'Scegli un modello'
+  }
 }

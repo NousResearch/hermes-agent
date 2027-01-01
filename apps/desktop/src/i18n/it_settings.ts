@@ -23,7 +23,7 @@ export const itSettings = {
       workspaceFiles: 'File ed esecuzione',
       safetyApprovals: 'Approvazioni',
       safetyPrivacy: 'Privacy e rete',
-      safetyCheckpoints: 'Checkpoint',
+      safetyCheckpoints: 'Punti di controllo',
       browserProfile: 'Profilo del browser',
       browserNetwork: 'URL locali e private',
       memoryPersistent: 'Memoria persistente',
@@ -567,7 +567,9 @@ export const itSettings = {
       edgeHoverRevealTitle: 'Mostra le barre laterali nascoste dal bordo',
       edgeHoverRevealDesc: 'Portando il puntatore contro un bordo della finestra compare una barra laterale nascosta o il pannello dei file. Se disattivato, restano chiusi finché non usi il relativo pulsante o la scorciatoia.',
       composerAutopredictTitle: 'Suggerimenti automatici nel composer',
-      composerAutopredictDesc: 'Mentre scrivi mostra in grigio i completamenti presi dai prompt precedenti e i suggerimenti per il prossimo messaggio.'
+      composerAutopredictDesc: 'Mentre scrivi mostra in grigio i completamenti presi dai prompt precedenti e i suggerimenti per il prossimo messaggio.',
+      turnWorkFoldTitle: 'Comprimi i turni conclusi in una riga',
+      turnWorkFoldDesc: 'Quando un turno finisce, riunisce le righe degli strumenti e le note intermedie in un’unica riga con la durata del lavoro. Disattiva per lasciare tutto visibile nella conversazione.'
     },
     fieldLabels: defineFieldCopy({
       model: 'Modello predefinito',
@@ -627,8 +629,8 @@ export const itSettings = {
         useRealProfile: 'Usa il mio profilo reale del browser'
       },
       checkpoints: {
-        enabled: 'Checkpoint dei file',
-        maxSnapshots: 'Limite di checkpoint'
+        enabled: 'Punti di controllo dei file',
+        maxSnapshots: 'Limite dei punti di controllo'
       },
       voice: {
         maxRecordingSeconds: 'Durazione massima della registrazione',
@@ -751,8 +753,8 @@ export const itSettings = {
       memory: {
         memoryEnabled: 'Memoria persistente',
         userProfileEnabled: 'Profilo utente',
-        memoryCharLimit: 'Budget di memoria',
-        userCharLimit: 'Budget del profilo',
+        memoryCharLimit: 'Limite della memoria',
+        userCharLimit: 'Limite del profilo',
         provider: 'Provider di memoria'
       },
       context: {
@@ -831,7 +833,9 @@ export const itSettings = {
       },
       memory: {
         memoryEnabled: 'Salva memorie durature che possono aiutare nelle sessioni future.',
-        userProfileEnabled: 'Mantiene un profilo compatto delle preferenze dell’utente.'
+        userProfileEnabled: 'Mantiene un profilo compatto delle preferenze dell’utente.',
+        memoryCharLimit: 'Quello che Hermes annota sul suo lavoro e sulla tua configurazione. Si conta in caratteri.',
+        userCharLimit: 'Quello che Hermes sa di te. Si conta in caratteri.'
       },
       context: {
         engine: 'Strategia per gestire le conversazioni lunghe vicine al limite di contesto.'
@@ -983,7 +987,7 @@ export const itSettings = {
       deleteFailed: 'Errore durante l’eliminazione',
       title: 'Endpoint personalizzati',
       deleteEndpoint: 'Elimina endpoint',
-      emptyDescription: 'Aggiungi qui sotto un endpoint compatibile con OpenAI.',
+      emptyDescription: 'Ogni agente ha i propri endpoint personalizzati. Aggiungi qui sotto un endpoint compatibile con OpenAI.',
       emptyTitle: 'Nessun endpoint personalizzato',
       namePlaceholder: 'Axet Proxy',
       contextPlaceholder: 'Auto'
@@ -1238,7 +1242,8 @@ export const itSettings = {
       updateUpToDate: 'Aggiornato',
       updateAvailableShort: 'Aggiornamento disponibile',
       updateAllNothing: 'Tutte le istanze sono aggiornate.',
-      updateAllUnknown: 'Impossibile controllare, quindi resta com’è'
+      updateAllUnknown: 'Impossibile controllare, quindi resta com’è',
+      updateSkippedRunningWork: 'Non ancora aggiornato: qui c’è ancora del lavoro in corso'
     },
     managedUpdates: {
       title: 'Aggiornamenti gestiti',
@@ -1376,7 +1381,7 @@ export const itSettings = {
         'Hermes non è installato sull’host remoto. Installalo lì (curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh) oppure indica il percorso di Hermes.',
       sshErrPlatform:
         'Piattaforma remota non supportata. La modalità SSH di Hermes Desktop supporta host remoti Linux, macOS e Windows.',
-      sshErrTimeout: 'La connessione SSH è andata in timeout. L’host potrebbe non rispondere oppure essere in riposo.',
+      sshErrTimeout: 'La connessione SSH è andata in timeout. L’host potrebbe non rispondere oppure essere in riposo. Se la tua chiave SSH richiede un’approvazione, controlla se c’è una richiesta in attesa.',
       sshErrUpdateRequired: 'Aggiorna Hermes sull’host remoto prima di connetterti con Desktop SSH.',
       sshErrInteractiveAuth:
         'Tailscale SSH richiede una verifica interattiva nel browser. Esegui `ssh <host> true` nel terminale, completa la verifica e riprova; Hermes esegue SSH in modo non interattivo.',

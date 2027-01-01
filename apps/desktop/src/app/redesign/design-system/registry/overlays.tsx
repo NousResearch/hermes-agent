@@ -27,7 +27,15 @@ import {
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import {
+  Sheet,
+  SHEET_INSET,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger
+} from '@/components/ui/sheet'
 import { Tip } from '@/components/ui/tooltip'
 import { Plus } from '@/lib/icons'
 
@@ -149,6 +157,22 @@ export const OVERLAYS: readonly GalleryEntry[] = [
               <SheetHeader>
                 <SheetTitle>Details</SheetTitle>
                 <SheetDescription>Secondary information about the selected item.</SheetDescription>
+              </SheetHeader>
+            </SheetContent>
+          </Sheet>
+        )
+      },
+      {
+        label: 'size extraWide',
+        render: () => (
+          <Sheet>
+            <SheetTrigger asChild>
+              <Button variant="secondary">Open extra wide sheet</Button>
+            </SheetTrigger>
+            <SheetContent size="extraWide">
+              <SheetHeader className={`${SHEET_INSET.top} ${SHEET_INSET.x}`}>
+                <SheetTitle>Details</SheetTitle>
+                <SheetDescription>640px wide, and the whole window at 640px and below.</SheetDescription>
               </SheetHeader>
             </SheetContent>
           </Sheet>

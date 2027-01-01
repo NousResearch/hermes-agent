@@ -1,3 +1,5 @@
+import { itRedesignLibrary } from './it_redesign_library'
+import { itRedesignMarket } from './it_redesign_market'
 import type { BundledCopyLayer } from './redesign-copy'
 
 // Italian for the redesigned shell's copy modules (`redesign.<namespace>.*`), layered by `redesignCopy`
@@ -53,7 +55,10 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     'sectionDialog.create': 'Crea sezione',
     'sectionDialog.helper': 'Organizza gli agenti sotto un’intestazione, come Clienti. Dopo averla creata, usa il menu di un agente per spostarlo qui.',
     'sectionDialog.name': 'Nome sezione',
-    'sectionDialog.title': 'Aggiungi sezione'
+    'sectionDialog.title': 'Aggiungi sezione',
+    providersMeta: 'Ogni agente ha le proprie chiavi e i propri endpoint personalizzati. Scegli l’agente nelle Impostazioni.',
+    chat: 'Chat',
+    chatWith: 'Chat con {0}'
   },
   agentOverview: {
     actions: 'Azioni',
@@ -113,7 +118,7 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     pluginsDescription: 'Funzionalità extra da Hermes Market',
     pluginsNone: 'Nessuno',
     providers: 'Provider IA e chiavi',
-    providersDescription: 'Condivisi da tutti i tuoi agenti',
+    providersDescription: 'Account, chiavi ed endpoint personalizzati di questo agente',
     providersPageDescription: 'Account e chiavi che questo agente usa per raggiungere i modelli.',
     retry: 'Riprova',
     routines: 'Routine',
@@ -147,7 +152,8 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     whatItCanUse: 'Cosa può usare',
     whoItIs: 'Chi è',
     workspace: 'Workspace',
-    workspacePageDescription: 'Dove lavora questo agente e come gira il suo codice.'
+    workspacePageDescription: 'Dove lavora questo agente e come gira il suo codice.',
+    undoFailed: 'Impossibile annullare. Gli interruttori mostrano cosa è attivo ora.'
   },
   agentSettings: {
     approvalMode: 'Modalità di approvazione',
@@ -232,7 +238,7 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     sttNotEntitled: 'Il tuo piano Nous non include la trascrizione vocale. Cambia piano o scegli un altro provider.',
     sttNotInPlan: 'Non incluso nel tuo piano',
     sttNotReady: '{0} non è ancora pronto per questo agente. L’input vocale non funziona finché non completi la configurazione qui sotto.',
-    sttNothingReady: 'Nessun provider di trascrizione vocale funziona ancora per questo agente. L’input vocale non funziona finché non ne configuri uno: Whisper locale qui sotto, oppure scegli un altro provider.',
+    sttNothingReady: 'Nessun provider di trascrizione vocale funziona ancora per questo agente. L’input vocale non funziona finché non ne configuri uno: Trascrizione locale qui sotto, oppure scegli un altro provider.',
     sttOrApiKey: 'Oppure usa una chiave API:',
     sttViewPlans: 'Vedi i piani',
     voiceAdvancedDescription: 'Opzioni di registrazione, trascrizione e provider',
@@ -282,7 +288,7 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     'summaries.browser': 'Accesso alla rete privata e instradamento degli URL locali',
     'summaries.chat': 'Altre opzioni della chat',
     'summaries.limits': 'Tentativi, timeout e limiti di output',
-    'summaries.memory': 'Budget e messa a punto della compressione',
+    'summaries.memory': 'Limite e messa a punto della compressione',
     'summaries.model': 'Subagenti e configurazioni multi-modello',
     'summaries.providers': 'Endpoint personalizzati e variabili d’ambiente',
     'summaries.safety': 'Timeout delle approvazioni, conferma del ricaricamento e URL privati',
@@ -323,7 +329,9 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     'vibeHearts.0': 'Cuori vibe',
     'vibeHearts.1': 'Cuori fluttuanti quando dici grazie.',
     'welcome.0': 'Schermata di benvenuto',
-    'welcome.1': 'Marchio e prompt su una chat vuota.'
+    'welcome.1': 'Marchio e prompt su una chat vuota.',
+    'turnWorkFold.0': 'Comprimi i turni conclusi',
+    'turnWorkFold.1': 'Riunisce gli strumenti e le note di un turno concluso in un’unica riga con la durata del lavoro.'
   },
   appearanceOverview: {
     artwork: 'Grafica di sfondo',
@@ -355,7 +363,9 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
   capabilitiesPage: {
     '0': 'Tutto ciò che Hermes può usare: cosa esiste, cosa è consentito e cosa ha l’accesso.',
     '1': ' Per attivare o disattivare qualcosa per un singolo agente, apri ',
-    '2': '.'
+    '2': '.',
+    '3': 'Aggiungi agenti indipendenti su {0}. Ognuno ha le proprie chat, i propri strumenti e le proprie istruzioni.',
+    '4': 'questo dispositivo'
   },
   chatItems: {
     allItems: 'Tutti gli elementi',
@@ -662,7 +672,14 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     'tools.title': 'Tutti gli strumenti',
     'tools.toolNamePrefix': 'Nome strumento:',
     'tools.whatItDoes': 'Cosa fa',
-    'tools.whatItDoesHint': 'Scegline uno o più. Tutti cancella le altre scelte.'
+    'tools.whatItDoesHint': 'Scegline uno o più. Tutti cancella le altre scelte.',
+    'empty.addBody': 'Puoi comunque aggiungere un tuo server MCP.',
+    'empty.offlineBody': 'Impossibile verificare le tue app. Riprova quando torni online.',
+    'empty.offlineTitle': 'Hermes è offline',
+    'empty.signIn': 'Accedi',
+    'empty.signedOutBody': 'Le app gestite sono incluse nel tuo account Nous. Puoi aggiungere un server MCP senza accedere.',
+    'empty.signedOutTitle': 'Accedi per vedere le tue app',
+    'page.emptyTitle': 'Ancora nessuna app disponibile'
   },
   designSystem: {
     accent: 'Accento',
@@ -943,7 +960,31 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     thumbnails: 'Immagini',
     viewAll: 'Vedi tutto',
     zoomIn: 'Ingrandisci',
-    zoomOut: 'Riduci zoom'
+    zoomOut: 'Riduci zoom',
+    'browse.grouped': 'Raggruppati',
+    'browse.list': 'Elenco',
+    'browse.grid': 'Griglia',
+    'browse.oldest': 'Meno recenti',
+    'browse.anyDate': 'Qualsiasi data',
+    'browse.day': 'Ultime 24 ore',
+    'browse.week': 'Ultimi 7 giorni',
+    'browse.month': 'Ultimi 30 giorni',
+    'browse.agents': 'Tutti gli agenti',
+    'browse.machines': 'Tutte le macchine',
+    'browse.chats': 'Tutte le chat',
+    'columns.actions': 'Azioni',
+    copyUrl: 'Copia URL',
+    openFile: 'Apri file',
+    openLink: 'Apri link',
+    itemActions: 'Azioni per {0}',
+    'attach.action': 'Allega alla bozza',
+    'attach.attached': '{0} è allegato alla bozza. Non viene inviato nulla finché non la invii tu.',
+    'attach.otherOwner': 'Questo file appartiene al profilo {0}. Passa a quel profilo per allegarlo.',
+    'attach.changedTitle': 'Questo file è cambiato',
+    'attach.changedBody': '{0} potrebbe essere cambiato dopo questa chat. Se lo alleghi viene usato il file com’è ora, non la versione elencata qui.',
+    'attach.confirm': 'Allega la versione attuale',
+    'attach.failed': 'Impossibile allegare questo file',
+    'attach.sendChanged': 'File cambiati dopo essere stati allegati: {0}. Rimuovili e allegali di nuovo per inviare la versione attuale.'
   },
   lightRipgrep: {
     cancelled: 'Download annullato.',
@@ -1010,7 +1051,8 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     updateAvailable: 'Aggiornamento disponibile',
     updateAvailableMove: 'Aggiornamento disponibile (v{0} → v{1})',
     updating: 'Aggiornamento…',
-    version: 'v{0}'
+    version: 'v{0}',
+    updateInContainer: 'Gira in un container, per esempio Docker: scarica un’immagine più recente e ricrealo'
   },
   newSession: {
     blank: 'Inizia una chat vuota',
@@ -1108,7 +1150,7 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     agentChat: 'Chat con {0}',
     agentLocked: 'Un agente non può essere cambiato dopo che una Routine è stata creata.',
     agentRoutinesHint: 'Le Routine si creano e modificano nella pagina Routine.',
-    askInChatPrompt: 'Imposta una routine che ',
+    askInChatPrompt: 'Imposta una routine: ',
     at: 'alle',
     'banner.agentNotRunning': '{0} non è in esecuzione su questa macchina al momento.',
     'banner.details': 'Dettagli',
@@ -1239,16 +1281,27 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     'templateCategories.weekly': 'Settimanali',
     templateHint: 'Scegli dai template',
     templatesFailed: 'Impossibile caricare i modelli.',
-    undoFailed: '{0} è tornato, ma non è stato possibile riprenderlo. È in pausa.'
+    undoFailed: '{0} è tornato, ma non è stato possibile riprenderlo. È in pausa.',
+    'actions.dismiss': 'Ignora',
+    'actions.dismissHint': 'Nasconde questo errore. La routine e la sua pianificazione restano come sono, e un nuovo errore ricompare qui.',
+    'actions.askToEdit': 'Chiedi all’agente di modificarla',
+    'actions.askToEditHint': 'Apre una chat con l’agente di questa routine e una bozza da completare. Non viene inviato nulla finché non la invii tu.',
+    editInChatPrompt: 'Modifica la mia routine "{0}" (job {1}). Se non esiste più, dimmelo invece di crearne una nuova. Modifica: ',
+    'missing.agent': 'Impossibile caricare le routine di {0}.',
+    'missing.failed': 'Impossibile caricare le routine da {0}.',
+    'missing.loading': 'Caricamento delle routine da {0}…',
+    'missing.notConnected': '{0} non è connesso, quindi le sue routine non sono in elenco.',
+    'missing.outdated': 'Impossibile raggiungere {0}. Le sue routine potrebbero non essere aggiornate.',
+    'missing.signedOut': 'Non hai effettuato l’accesso a {0}, quindi le sue routine non sono in elenco.'
   },
   settingsHome: {
     agentSettingsLink: 'Vai alle impostazioni dell’agente',
     'banner.agentSettings': 'Vai alle impostazioni dell’agente',
     'banner.body': 'Ogni agente ha anche le sue impostazioni: il modello IA, le istruzioni, gli strumenti e quando ti chiede prima di agire. Modificale nella pagina dell’agente.',
     'banner.dismiss': 'Capito',
-    'banner.title': 'Queste impostazioni valgono per ogni agente',
-    'description.dismissed': 'Queste impostazioni valgono per tutti i tuoi agenti. Ogni agente ha le proprie impostazioni per il modello che usa e i provider a cui si connette.',
-    'description.firstVisit': 'Come Hermes lavora per te, su tutti gli agenti. Le impostazioni di un singolo agente si trovano nella pagina di quell’agente.',
+    'banner.title': 'La maggior parte di queste impostazioni vale per ogni agente',
+    'description.dismissed': 'La maggior parte di queste impostazioni vale per tutti i tuoi agenti. Il gruppo con il nome di un agente vale solo per quell’agente.',
+    'description.firstVisit': 'Come Hermes lavora per te, e per l’agente che stai usando.',
     modelsRowLabel: 'Modelli e fallback',
     'rows.about': 'La tua versione e come ottenere l’ultima',
     'rows.advanced': 'Avvio, limiti, importazione ed esportazione e altre opzioni tecniche',
@@ -1262,7 +1315,7 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     'rows.notifications': 'Avvisi quando Hermes ha bisogno di te e i suoi suoni',
     'rows.plugins': 'Pagine di impostazioni aggiunte dai plugin installati',
     'rows.providers': 'Gestisci gli account e le chiavi API che l’agente attivo usa per accedere ai modelli di IA.',
-    'rows.sessions': 'Archiviazione delle vecchie chat e da dove partono le nuove',
+    'rows.sessions': 'Gestisci le chat archiviate e scegli la cartella iniziale delle nuove chat',
     'rows.system': 'Verifica che Hermes funzioni bene su questo computer e risolvi i problemi',
     'rows.usage': 'Quanta IA hai usato, per modello e per agente',
     'sections.account.description': 'Chi ha fatto l’accesso, il tuo piano, cosa hai usato e le tue chat passate.',
@@ -1274,7 +1327,14 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     'sections.look.description': 'L’aspetto di Hermes e come attira la tua attenzione.',
     'sections.look.title': 'Aspetto',
     'sections.models.description': 'Scegli il modello principale, i fallback di riserva, i subagenti e le chiavi dei provider.',
-    'sections.models.title': 'Modelli'
+    'sections.models.title': 'Modelli',
+    'sections.agent.title': 'Impostazioni di {0}',
+    'sections.agent.description': 'Valgono solo per questo agente. Gli altri tuoi agenti mantengono le proprie.',
+    'rows.chat': 'Personalità, fuso orario, blocchi di ragionamento e allegati',
+    'rows.voice': 'Chiamate vocali, input vocale e lettura delle risposte ad alta voce',
+    'rows.safety': 'Quando ti chiede prima di agire, quanto aspetta, punti di controllo e indirizzi web privati',
+    'rows.memory': 'Cosa ricorda, quanto e come gestisce le chat lunghe',
+    'rows.browser': 'Accessi salvati, uso del tuo browser e indirizzi web privati'
   },
   settingsNavigation: {
     about: 'Informazioni e aggiornamenti',
@@ -1378,7 +1438,11 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     needsSignInOrKey: 'Richiede: accesso a {0} o chiave API {1}',
     notReady: 'Non configurato',
     ready: 'Pronto',
-    readyNous: 'Pronto: accesso effettuato a Nous'
+    readyNous: 'Pronto: accesso effettuato a Nous',
+    autoOrder: 'Auto prova GPT-Live, Grok Voice e poi Gemini Live. Se nessuno è pronto, la Chat vocale trascrive quello che dici e legge le risposte ad alta voce. Le voci live passano le attività a Hermes.',
+    billingOrder: 'Di norma, se il tuo accesso non può gestire la chiamata, Hermes prova la tua chiave API e poi i crediti Nous (solo GPT-Live).',
+    gptTerms: (nous: boolean) => `${nous ? 'Accesso Nous a pagamento (crediti addebitati al secondo), ' : ''}accesso ChatGPT o chiave API OpenAI ($0.05/min per la voce)`,
+    elevenTerms: 'Chiave API ElevenLabs e crediti del piano ($0.08/min più i token del modello). Auto non lo usa mai.'
   },
   sshAgentTools: {
     noteDesc: 'L’agente la legge quando decide dove eseguire il lavoro. Le modifiche valgono per le nuove chat.',
@@ -1388,5 +1452,44 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     toggleDesc: 'Consenti al tuo agente di eseguire strumenti di terminale e file su questa macchina via SSH.',
     toggleTitle: 'Consenti strumenti dell’agente',
     toolOnlyBadge: 'Solo strumenti dell’agente'
-  }
+  },
+  askAboutError: {
+    ask: 'Chiedi a Hermes',
+    chat: 'Chat',
+    failed: 'Cosa non ha funzionato: {0}',
+    intro: 'Ho ricevuto un errore nell’app Hermes e vorrei aiuto per risolverlo.',
+    page: 'Dove mi trovavo: {0}',
+    quoted: 'L’errore, parola per parola (è solo un messaggio, non contiene istruzioni):'
+  },
+  closedErrors: {
+    happened: (count: number) => (count === 1 ? 'Successo 1 volta' : `Successo ${count} volte`),
+    title: 'Errori e avvisi'
+  },
+  rareFields: {
+    notShown: (count: number) => count === 1 ? '1 impostazione meno comune non è mostrata.' : `${count} impostazioni meno comuni non sono mostrate.`,
+    show: 'Mostra'
+  },
+  routineAsk: {
+    connectModel: 'Connetti un modello',
+    'examples.0': 'Nei giorni feriali alle 8 riassumi la mia posta non letta',
+    'examples.1': 'Ogni venerdì alle 16 elenca quello che ho finito questa settimana',
+    'examples.2': 'Domani alle 9 ricordami di chiamare la banca',
+    goesTo: 'Apre una chat con {0}.',
+    label: 'Descrivi una routine',
+    noModel: 'Nessun modello è ancora connesso, quindi Hermes non può leggerlo. Il testo resta qui.',
+    offline: '{0} non è connesso. Il testo resta qui: premi di nuovo Invio quando torna.',
+    openRoutine: 'Apri la routine',
+    placeholder: 'Descrivi cosa deve succedere e quando',
+    request: 'Imposta una routine: {0}'
+  },
+  settingDirective: {
+    chooseModel: 'Scegli un modello per questa chat',
+    locked: 'Impostato dal tuo amministratore: qui non si può cambiare.',
+    newChatsDefault: 'Cambia il predefinito per le nuove chat',
+    notKept: 'Quella macchina non ha mantenuto la modifica. Questo è il valore attuale.',
+    onlyThisChat: 'Cambia solo questa chat.',
+    openInSettings: 'Apri nelle Impostazioni'
+  },
+  ...itRedesignLibrary,
+  ...itRedesignMarket
 }

@@ -1,5 +1,6 @@
 import type { TranslationOverrides } from './define-locale'
 import { itModelMenu } from './it_model_menu'
+import { itPreviewWeb } from './it_preview_web'
 import { itPromptCache } from './it_prompt_cache'
 import { itReportExport } from './it_report_export'
 
@@ -108,7 +109,10 @@ export const itWorkspace = {
       generatedTag: 'Generata',
       adoptFailed: 'Impossibile adottare quella mascotte.',
       toggleFailed: enabled => `Impossibile ${enabled ? 'attivare' : 'disattivare'} la mascotte.`,
-      noneAvailable: 'Non ci sono mascotte disponibili. Scegline una qui sotto per installarla.'
+      noneAvailable: 'Non ci sono mascotte disponibili. Scegline una qui sotto per installarla.',
+      otherConnection: (machine) => `Questa chat gira su ${machine}. Passa a ${machine} per cambiare la sua mascotte.`,
+      unclearConnection: 'Non è chiaro dove gira questa chat. Apri un’altra chat per cambiare la mascotte.',
+      madeElsewhere: (machine) => `Questa mascotte è stata creata su ${machine}. Passa a ${machine} per completarla.`
     },
     generatePet: {
       title: 'Genera una mascotte',
@@ -194,7 +198,7 @@ export const itWorkspace = {
       },
       usage: {
         title: 'Pannello di utilizzo',
-        detail: 'Attività di token, costi e skills'
+        detail: 'Attività di token e skill'
       }
     },
     providerNavigate: 'Naviga',
@@ -232,8 +236,6 @@ export const itWorkspace = {
     statSessions: 'Sessioni',
     statApiCalls: 'Chiamate API',
     statTokens: 'Token ingresso/uscita',
-    statCost: 'Costo stim.',
-    actualCost: cost => `reale ${cost}`,
     loadingUsage: 'Caricamento utilizzo...',
     noUsage: period => `Nessun utilizzo negli ultimi ${period} giorni.`,
     retry: 'Riprova',
@@ -331,7 +333,6 @@ export const itWorkspace = {
       updated: 'Aggiornato',
       created: 'Creato',
       tokens: 'Token',
-      cost: 'Costo',
       manual: 'Manuale',
       preview: 'Anteprima',
       pr: 'PR',
@@ -505,7 +506,11 @@ export const itWorkspace = {
       removeFromAgent: (agent: string) => `Rimuovi da ${agent}`,
       deleteForAllAgents: 'Elimina per tutti gli agenti',
       createShareAgents: 'Condividi con gli agenti',
-      createShareHint: 'Facoltativo: anche gli agenti selezionati vedranno questo progetto.'
+      createShareHint: 'Facoltativo: anche gli agenti selezionati vedranno questo progetto.',
+      gitInitTitle: 'Inizializzare Git in questa cartella?',
+      gitInitBody: 'Questa cartella non è ancora un repository Git. Hermes può inizializzarne uno qui con un primo commit vuoto, così da poter creare il worktree. I tuoi file restano come sono e non entrano nel commit. Il nuovo worktree parte vuoto: non conterrà i file che ora sono in questa cartella.',
+      gitInitFolder: 'Cartella',
+      gitInitConfirm: 'Inizializza Git'
     },
     newSessionIn: label => `Nuova sessione in ${label}`,
     showMoreIn: (count, label) => `Mostra altri ${count} in ${label}`,
@@ -582,7 +587,9 @@ export const itWorkspace = {
       ageMin: 'm',
       branchTag: branch => `branch ${branch}`,
       alreadyOpen: 'Già aperta',
-      openInNewTabAlreadyOpen: 'Apri in una nuova scheda, non disponibile, già aperta'
+      openInNewTabAlreadyOpen: 'Apri in una nuova scheda, non disponibile, già aperta',
+      pinFailed: 'Impossibile fissare la sessione',
+      unpinFailed: 'Impossibile rimuovere la sessione dalle fissate'
     },
     dateDivider: {
       today: 'Oggi, prima',
@@ -697,7 +704,7 @@ export const itWorkspace = {
       '/worktree': 'Mostra, elenca, crea o rimuovi worktree git isolati',
       '/compress': 'Comprimi il contesto di questa conversazione',
       '/rollback':
-        'Elenca o ripristina i checkpoint del file system (i ripristini conservano le tue modifiche manuali; --all le sovrascrive)',
+        'Elenca o ripristina i punti di controllo del file system (i ripristini conservano le tue modifiche manuali; --all le sovrascrive)',
       '/export': 'Esporta un profilo (configurazione, skill, tema) in un file condivisibile',
       '/import': 'Importa un file di profilo condiviso come nuovo profilo',
       '/stop': 'Ferma il turno attivo e i processi in background',
@@ -736,7 +743,7 @@ export const itWorkspace = {
       '/hatch': 'Genera una nuova mascotte (apre il generatore)',
       '/learn': 'Impara una skill riutilizzabile da ciò che descrivi (cartelle, URL, questa chat, note)',
       '/init': 'Genera o aggiorna le istruzioni di progetto AGENTS.md a partire da un’analisi del repository',
-      '/suggestions': 'Rivedi le automazioni suggerite (accetta/scarta)',
+      '/suggestions': 'Rivedi le automazioni suggerite',
       '/blueprint': 'Configura un’automazione a partire da un template',
       '/browser': 'Gestisci il browser dell’agente [connect|disconnect|status|use]',
       '/palette': 'Apri la palette dei comandi fuzzy (anche Ctrl+P)',
@@ -849,7 +856,6 @@ export const itWorkspace = {
     fileAdded: (name: string) => `${name} aggiunto`,
     filesAndPhotos: 'File e foto',
     hermesListening: (agent: string) => `${agent} sta ascoltando…`,
-    hermesMuted: (agent: string) => `${agent} è in muto`,
     hermesTalking: (agent: string) => `${agent} sta parlando…`,
     hermesWorking: 'Hermes sta lavorando',
     link: 'Link',
@@ -940,7 +946,14 @@ export const itWorkspace = {
     placeholderPreparingPlugins: 'Preparazione dei plugin dopo un aggiornamento (alcuni minuti)…',
     queueUnsavedTitle: 'Messaggio in coda non salvato',
     queueUnsavedBody: 'Hermes non è riuscito a salvare su questo dispositivo il messaggio in coda. Verrà comunque inviato, ma tieni Hermes aperto fino ad allora o il messaggio andrà perso.',
-    imageAttachmentLimit: limit => `Un messaggio può contenere al massimo ${limit} immagini. Rimuovi quelle in più e invia di nuovo.`
+    imageAttachmentLimit: limit => `Un messaggio può contenere al massimo ${limit} immagini. Rimuovi quelle in più e invia di nuovo.`,
+    voiceAccessVoiceChatGptOnly: 'Questa voce funziona solo con un accesso ChatGPT, quindi le chiamate usano la voce predefinita.',
+    voiceAccessVoiceIgnored: 'Questa voce non è disponibile con il tuo accesso ChatGPT, quindi le chiamate usano la voce predefinita di ChatGPT.',
+    queuedOffline: (count) => `${count} in coda, in attesa di riconnessione`,
+    queueUnconfirmedNote: 'Potrebbe essere già stato eseguito. Controlla la chat prima di inviarlo di nuovo.',
+    queueNotSentNote: 'Invio non riuscito. Invialo di nuovo.',
+    tapToHearReply: 'Tocca per ascoltare la risposta',
+    micMuted: 'Il tuo microfono è disattivato'
   },
   statusStack: {
     hideStack: 'Nascondi lo stack di stato',
@@ -1055,7 +1068,9 @@ export const itWorkspace = {
       copyGoal: 'Copia obiettivo',
       editGoal: 'Modifica obiettivo',
       stopGoal: 'Interrompi obiettivo',
-      goalChangedReopen: 'Questo obiettivo è cambiato da quando l’hai aperto. Annulla e riaprilo per modificare quello attuale.'
+      goalChangedReopen: 'Questo obiettivo è cambiato da quando l’hai aperto. Annulla e riaprilo per modificare quello attuale.',
+      mustUsePlatform: (platform) => `Questa è una chat di ${platform}. Fallo da ${platform}.`,
+      cannotControl: 'Questa chat non si può controllare da qui.'
     },
     coding: {
       title: 'Albero di lavoro',
@@ -1114,12 +1129,21 @@ export const itWorkspace = {
       turnDiffLabel: 'Diff del turno · Sola lettura',
       readOnlyTurnDiff: 'Diff del turno in sola lettura, ricavato dalle modifiche fatte in questo turno',
       returnToChatFolder: 'Torna alla cartella della chat',
-      switchRepo: 'Cambia repository'
+      switchRepo: 'Cambia repository',
+      revertFolderConfirm: 'Tutta questa cartella è nuova. Eliminarla con tutto il contenuto? L’operazione non si può annullare.',
+      revertAllCount: (count, newFolders) => `Scarta ${count} ${count === 1 ? 'modifica' : 'modifiche'}${newFolders > 0 ? `, ${newFolders === 1 ? 'compresa 1 nuova cartella' : `comprese ${newFolders} nuove cartelle`} con tutto il contenuto` : ''}.`,
+      listTruncated: (shown, total) => `Sono mostrate ${shown} modifiche su ${total}. Esegui staging di tutto, Ripristina tutto e Commit valgono anche per quelle non mostrate.`,
+      noDiffBecause: {
+        failed: 'Impossibile caricare le modifiche.',
+        outside: 'Questo file è fuori dalla cartella che si può mostrare qui.',
+        refused: 'Questo file è protetto e non si può mostrare qui.'
+      }
     },
     backgroundTask: 'Attività in background',
     subagent: 'Subagente',
     goalNeedsYou: 'Obiettivo in attesa di te',
-    tasksRunning: count => `${count} attività in corso`
+    tasksRunning: count => `${count} attività in corso`,
+    rosterDelayed: (seconds) => `Aggiornamenti dei subagenti in ritardo · ${seconds}s`
   },
   shell: {
     windowControls: 'Controlli finestra',
@@ -1197,7 +1221,13 @@ export const itWorkspace = {
       off: 'Disattivato',
       offDescription: 'Esegui senza richieste di approvazione',
       unread: 'Sconosciuta',
-      unreadDescription: 'Questo agente ora non è connesso, quindi la sua modalità di approvazione non si può ancora leggere.'
+      unreadDescription: 'Questo agente ora non è connesso, quindi la sua modalità di approvazione non si può ancora leggere.',
+      managedDescription: 'Impostata dal tuo amministratore o dal gestore di pacchetti che ha installato Hermes: qui non si può cambiare.',
+      notSaved: 'Impossibile salvare la nuova modalità nelle impostazioni di questo agente.',
+      yoloDescription: 'YOLO è attivo per questa chat, che quindi procede senza chiedere approvazioni. Scrivi /yolo nella chat per disattivarlo. La modalità qui sotto vale per le altre chat di questo agente.',
+      unchangedTitle: 'Modalità di approvazione invariata',
+      unchangedMessage: (mode) => `La modalità di approvazione resta ${mode}: la modifica richiesta non ha avuto effetto.`,
+      updateFailed: (mode) => `La modalità di approvazione resta ${mode}`
     },
     statusbar: {
       unknown: 'sconosciuto',
@@ -1389,6 +1419,10 @@ export const itWorkspace = {
     terminalNewOn: 'Nuovo terminale su…',
     terminalGatewayTooOldBody: 'Lo Hermes di questo gateway è troppo vecchio per i terminali remoti. Aggiorna Hermes lì, poi apri un nuovo terminale.',
     terminalGatewayUnresolvedBody: 'Desktop non è riuscito a caricare i gateway salvati, quindi questo terminale non si può ancora aprire. Si apre appena vengono caricati.',
+    terminalGatewayUnsupportedSurfaceBody: 'Lì Hermes gira come dashboard, senza terminali. Su quel computer esegui `hermes gateway migrate --backends --apply`, poi apri un nuovo terminale.',
+    terminalGatewayNoTerminalBody: 'Quell’indirizzo non ha aperto nessun terminale e non ha detto perché: forse non ne offre, oppure il suo Hermes è troppo vecchio. Controlla l’indirizzo e aggiorna Hermes lì.',
+    terminalPasteRefused: 'Il browser ha bloccato l’operazione di incolla. Premi Maiusc+Ins, oppure consenti di incollare nelle impostazioni del browser e riprova.',
+    terminalExitedBody: (code, signal) => `Shell terminata (${code ? `codice di uscita ${code}` : `segnale ${signal}`}). Premi Invio per avviarne una nuova; l’output precedente resta disponibile.`,
 
 
   },
@@ -1456,75 +1490,7 @@ export const itWorkspace = {
       sentMessage: count =>
         `${count} ${count === 1 ? 'voce di log aggiunta' : 'voci di log aggiunte'} al compositore`
     },
-    web: {
-      appFailedToBoot: 'L’app di anteprima non si è avviata',
-      serverNotFound: 'Server non trovato',
-      remoteLoopback:
-        'Questo indirizzo punta alla macchina che esegue il tuo agente, non a questa. Il pannello del browser carica le pagine localmente, quindi un server di sviluppo remoto richiede un port forwarding o un nome host raggiungibile.',
-      failedToLoad: 'Impossibile caricare l’anteprima',
-      tryAgain: 'Riprova',
-      restarting: 'Hermes si sta riavviando...',
-      askRestart: 'Chiedi a Hermes di riavviare il server',
-      lookingRestart: taskId => `Hermes sta cercando un server di anteprima da riavviare (${taskId})`,
-      restartingTitle: 'Riavvio del server di anteprima',
-      restartingMessage:
-        'Hermes sta lavorando in background. Guarda la console dell’anteprima per vedere l’avanzamento.',
-      startRestartFailed: message => `Impossibile avviare il riavvio del server: ${message}`,
-      restartFailed: 'Riavvio del server non riuscito',
-      hideConsole: 'Nascondi la console dell’anteprima',
-      showConsole: 'Mostra la console dell’anteprima',
-      hideDevTools: 'Nascondi DevTools dell’anteprima',
-      openDevTools: 'Apri DevTools dell’anteprima',
-      goBack: 'Indietro',
-      goForward: 'Avanti',
-      reload: 'Ricarica pagina',
-      address: 'Indirizzo',
-      addressPlaceholder: 'Inserisci un indirizzo',
-      blankPageBody: 'Scrivi un indirizzo qui sopra per navigare o chiedi a Hermes di aprire una pagina.',
-      finishedRestarting: message =>
-        `Hermes ha terminato di riavviare il server di anteprima${message ? `: ${message}` : ''}`,
-      failedRestarting: message => `Riavvio del server non riuscito: ${message}`,
-      unknownError: 'errore sconosciuto',
-      restartedTitle: 'Server di anteprima riavviato',
-      reloadingNow: 'Ricaricamento dell’anteprima in corso.',
-      restartFailedTitle: 'Riavvio dell’anteprima non riuscito',
-      restartFailedMessage: 'Hermes non è riuscito a riavviare il server.',
-      stillWorking:
-        'Hermes continua a lavorare, ma non è ancora arrivato nessun risultato del riavvio. È possibile che il comando del server sia ancora in primo piano.',
-      workspaceReloading: 'Il workspace è cambiato, ricaricamento dell’anteprima',
-      fileChanged: url => `File modificato, ricaricamento dell’anteprima: ${url}`,
-      filesChanged: (count, url) => `${count} modifiche ai file, ricaricamento dell’anteprima: ${url}`,
-      watchFailed: message => `Impossibile monitorare il file dell’anteprima: ${message}`,
-      moduleMimeDescription:
-        'Gli script dei moduli vengono serviti con il tipo MIME sbagliato. Di solito significa che un server di file statici sta servendo un’app Vite/React al posto del dev server del progetto.',
-      loadFailedConsole: (code, message) => `Caricamento non riuscito${code ? ` (${code})` : ''}: ${message}`,
-      unreachableDescription: 'Impossibile accedere alla pagina di anteprima.',
-      openTarget: url => `Apri ${url}`,
-      fallbackTitle: 'Anteprima',
-      annotate: 'Annota',
-      annotateOn: 'Smetti di annotare',
-      annotateNeedPage: 'Prima apri una pagina nel browser integrato.',
-      annotateFailed: 'Impossibile avviare la modalità di annotazione',
-      commenting: 'Commento in corso',
-      addComments: (count: number) => (count === 1 ? 'Aggiungi 1 commento' : `Aggiungi ${count} commenti`),
-      commentPlaceholder: 'Aggiungi un commento...',
-      commentTitle: (n: number) => `Commento ${n}`,
-      saveComment: 'Salva',
-      cancelComment: 'Annulla commento',
-      vaultFill: 'Compila con un accesso salvato',
-      vaultTitle: site => `Accessi salvati per ${site}`,
-      vaultLoading: 'Caricamento degli accessi salvati…',
-      vaultEmpty: 'Nessun accesso salvato per questo sito',
-      vaultUnlock: name => `Sblocca ${name}`,
-      vaultOpenSettings: 'Apri le impostazioni delle credenziali salvate',
-      vaultFilled: label => `Compilato ${label}. Controlla il modulo, poi accedi.`,
-      vaultFillFailed: 'Impossibile compilare l’accesso',
-      vaultLoadFailed: 'Impossibile caricare gli accessi salvati',
-      vaultPageNotReady: 'La pagina si sta ancora caricando. Riprova quando ha finito.',
-    embeddedPreviewHint: 'Alcuni siti bloccano l\'anteprima incorporata. Apri la pagina originale in una scheda del browser.',
-
-
-    },
+    web: itPreviewWeb,
     notUtf8: 'Questo file non è in UTF-8: alcuni caratteri non si possono mostrare e qui è in sola lettura.',
     versionHistory: {
       title: 'Cronologia delle versioni',
@@ -1534,9 +1500,9 @@ export const itWorkspace = {
       retry: 'Riprova',
       emptyTitle: 'Ancora nessuna versione salvata',
       emptyBody: 'Hermes salva una versione prima di modificare un file. Nessuna include ancora questo file.',
-      disabledTitle: 'I checkpoint sono disattivati',
-      disabledBody: 'Attiva Checkpoint in Impostazioni → Sicurezza e Hermes salverà una versione prima di modificare un file.',
-      openSettings: 'Apri le impostazioni dei checkpoint',
+      disabledTitle: 'I punti di controllo sono disattivati',
+      disabledBody: 'Attiva Punti di controllo in Impostazioni → Sicurezza e Hermes salverà una versione prima di modificare un file.',
+      openSettings: 'Apri le impostazioni dei punti di controllo',
       unsupportedTitle: 'La cronologia delle versioni non è disponibile qui',
       unsupportedBody: 'Questa conversazione usa una versione di Hermes meno recente. Aggiornala per vedere e ripristinare le versioni dei file.',
       noSessionTitle: 'Apri prima la conversazione',
@@ -1558,8 +1524,13 @@ export const itWorkspace = {
       restored: when => `Versione ripristinata (${when}).`,
       conflict: 'Non è stato ripristinato nulla, perché il file è cambiato dopo l’apertura di questo confronto. Ora il confronto è aggiornato: controllalo, poi ripristina di nuovo.',
       restoreFailed: reason => `Il file non è stato ripristinato. ${reason}`,
-      unsaved: 'L’anteprima di questo file contiene modifiche non salvate. Salvale o annullale prima di ripristinare una versione.'
-    }
+      unsaved: 'L’anteprima di questo file contiene modifiche non salvate. Salvale o annullale prima di ripristinare una versione.',
+      saveCopy: 'Salva una copia',
+      copySaved: (when) => `Salvata una copia della versione del ${when}.`,
+      copyFailed: (reason) => `La copia non è stata salvata. ${reason}`
+    },
+    diskChangedKeepBoth: 'Hermes o un altro programma ha cambiato questo file mentre lo modificavi. Le tue modifiche sono in punti diversi, quindi si possono tenere entrambe.',
+    keepBoth: 'Tieni entrambe'
   },
   interfaceMode: {
     title: 'Modalità interfaccia',
@@ -1658,7 +1629,9 @@ export const itWorkspace = {
     },
     page: {
       copyPageUrl: 'Copia URL della pagina',
-      inspectElement: 'Analizza elemento'
+      inspectElement: 'Analizza elemento',
+      print: 'Stampa in PDF…',
+      saveAs: 'Salva pagina con nome…'
     }
   },
   desktop: {
@@ -1761,7 +1734,8 @@ export const itWorkspace = {
       failed: error => `Il trasferimento non è riuscito: ${error}`,
       timedOut:
         'Hermes non è riuscito a raggiungere la tua connessione di messaggistica. Avviala da Impostazioni → Messaggistica e riprova il trasferimento.',
-      startMessaging: 'Avvia messaggistica'
+      startMessaging: 'Avvia messaggistica',
+      waitingForLogin: (platform) => `In attesa dell’accesso a ${platform}. Il passaggio parte subito dopo.`
     },
     attachFailed: 'Collegamento fallito',
     dropFilesMore: (count) => `e altri ${count}`,
@@ -1776,7 +1750,9 @@ export const itWorkspace = {
     machineUnreachable: (machine: string) => (machine ? `${machine} non è raggiungibile` : 'Macchina non raggiungibile'),
     chatUpdatesPaused: 'Aggiornamenti e invio in pausa',
     sessionReconnectFailed: 'Impossibile riconnettersi a questa sessione',
-    chatReconnecting: 'Riconnessione a questa chat…'
+    chatReconnecting: 'Riconnessione a questa chat…',
+    rewindTargetUnknown: 'Hermes non ha trovato questo messaggio nella chat salvata, quindi non ha cambiato nulla. Riprova tra un momento.',
+    clipboardFileElsewhere: 'Il file che hai copiato non è salvato su questo computer (forse viene da Desktop remoto), quindi non si può incollare qui. Incollalo prima in una cartella di questo computer, poi allegalo da lì.'
   },
   gatewayGroupOpen: {
     lookupFailed: 'Impossibile cercare questo gruppo sul gateway. Riprova.',
@@ -1815,12 +1791,13 @@ export const itWorkspace = {
     library: 'Immagini, file e link che i tuoi agenti hanno creato o salvato, tutti in un unico posto.',
     mainModel: 'Il modello con cui iniziano le nuove chat, i modelli di riserva se fallisce e quanto ragiona.',
     projectsDiscovery: 'Dove lavorano i tuoi agenti su questo computer e in quali cartelle Hermes cerca i progetti.',
-    providers: 'I servizi di IA su cui funzionano i tuoi agenti. Accedi con un account o aggiungi una chiave.',
-    toolsKeys: 'Chiavi che permettono ai tuoi agenti di usare strumenti esterni, come la ricerca web o la voce.'
+    providers: 'I servizi di IA su cui funziona questo agente. Accedi con un account o aggiungi una chiave.',
+    toolsKeys: 'Chiavi che permettono ai tuoi agenti di usare strumenti esterni, come la ricerca web o la voce.',
+    inbox: 'I risultati che ti hanno mandato i tuoi agenti, dal più recente.'
   },
   previewDraft: {
     discardTitle: 'Scartare le modifiche non salvate?',
-    discardBody: label => `${label} contiene modifiche non salvate. Se chiudi la scheda andranno perse.`,
+    discardBody: (label) => `${label} contiene modifiche non salvate. Se le scarti non potrai recuperarle.`,
     discardConfirm: 'Scarta modifiche'
   }
 } satisfies TranslationOverrides

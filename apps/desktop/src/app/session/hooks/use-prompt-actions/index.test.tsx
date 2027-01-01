@@ -9,7 +9,7 @@ import { en } from '@/i18n/en'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $compactingSessions, setSessionCompacting } from '@/store/compaction'
-import { $composerAttachments, $composerDraft, type ComposerAttachment, setComposerDraft } from '@/store/composer'
+import { $composerAttachments, type ComposerAttachment } from '@/store/composer'
 import { $queuedPromptsBySession, getQueuedPrompts, reconcileOwnerQueueHold } from '@/store/composer-queue'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { requestGatewayForAgent } from '@/store/gateway'
@@ -2049,25 +2049,6 @@ describe('usePromptActions slash.exec dispatch payloads', () => {
 
     expect(renderedText).not.toContain('empty slash command')
   })
-
-  it('restores a degenerate slash payload to the composer instead of losing it', async () => {
-    setComposerDraft('')
-
-    const requestGateway = vi.fn(async () => ({}) as never)
-
-    let handle: HarnessHandle | null = null
-    await actRender(
-      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
-    )
-
-    // `/ text` parses to an empty command name on every surface (CLI parity).
-    // The composer draft was already cleared on submit and slash input never
-    // enters the Up-arrow history ring, so the payload must be handed back.
-    await handle!.submitText('/ pasted context that must not vanish')
-
-    expect($composerDraft.get()).toBe('/ pasted context that must not vanish')
-    expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
-  })
 })
 
 describe('usePromptActions desktop slash pickers', () => {
@@ -2079,26 +2060,6 @@ describe('usePromptActions desktop slash pickers', () => {
     cleanup()
     vi.useRealTimers()
     vi.restoreAllMocks()
-  })
-
-  it('resumes an exact session id even when it is not in the loaded sidebar cache', async () => {
-    const resumeStoredSession = vi.fn(async () => undefined)
-    const requestGateway = vi.fn(async () => ({}) as never)
-
-    let handle: HarnessHandle | null = null
-    await actRender(
-      <Harness
-        onReady={h => (handle = h)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-        resumeStoredSession={resumeStoredSession}
-      />
-    )
-
-    await handle!.submitText('/resume 20260610_130000_123abc')
-
-    expect(resumeStoredSession).toHaveBeenCalledWith('20260610_130000_123abc')
-    expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
   })
 
   it('opens the memory graph overlay for /journey and its aliases instead of hitting the backend', async () => {

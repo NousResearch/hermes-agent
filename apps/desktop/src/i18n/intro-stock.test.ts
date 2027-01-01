@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import stockRaw from '@/components/chat/intro-copy.jsonl?raw'
 
-import { BUNDLED_LOCALES, TRANSLATIONS } from './catalog'
+import { BUNDLED_LOCALES } from './catalog'
+import { TEST_CATALOGS } from './catalogs.test-util'
 
 // The catalog-completeness checks skip `intro` (English editorial copy lives in
 // the shipped JSONL, not in en.ts), so a translated rotation could drift: a
@@ -22,7 +23,7 @@ describe('bundled intro personalities', () => {
     }
 
     for (const locale of BUNDLED_LOCALES) {
-      const { intro } = TRANSLATIONS[locale]
+      const { intro } = TEST_CATALOGS[locale]
 
       if (Object.keys(intro.stock).length === 0) {
         continue // en ships an empty shell; the rotation renders from the JSONL

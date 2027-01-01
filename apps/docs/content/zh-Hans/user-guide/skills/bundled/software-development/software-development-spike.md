@@ -38,7 +38,7 @@ description: "在构建前验证想法的一次性实验"
 ## 何时不使用此 skill
 
 - 答案可以从文档或阅读代码中直接获得——做调研即可，不必构建
-- 工作属于生产路径——改用 `writing-plans` / `plan`
+- 工作属于生产路径——改用 `/plan`
 - 想法已经验证——直接跳到实现
 
 ## 如果用户安装了完整的 GSD 系统
@@ -142,16 +142,33 @@ terminal("cd spikes/001-websocket-streaming && python3 main.py")
 # 观察输出，迭代。
 ```
 
-**并行对比 spike（002a / 002b）— 委托执行。** 当两种方案可以并行运行且都需要真正的工程实现（而非 10 行原型）时，使用 `delegate_task` 分发：
+**并行对比 spike（002a / 002b）——委派执行。** 当两种方案可以并行验证，且都需要实际的工程开发（而非 十来行代码的原型）时，如果当前工具契约和剩余会话预算允许创建两个子任务，就使用 `delegate_task`。否则，在当前会话中直接实现两种方案。拆分批次不会重置子任务的累计数量上限。
 
-```
+使用默认 schema 时（调用内汇总返回结果时也使用该 schema）：
+
+```python
 delegate_task(tasks=[
-    {"goal": "Build 002a-pdf-parse-pdfjs: ...", "toolsets": ["terminal", "file", "web"]},
-    {"goal": "Build 002b-pdf-parse-camelot: ...", "toolsets": ["terminal", "file", "web"]},
+    {"goal": "Build 002a-pdf-parse-pdfjs: ...",
+     "context": "Work only in spikes/002a-pdf-parse-pdfjs; report evidence and a verdict."},
+    {"goal": "Build 002b-pdf-parse-camelot: ...",
+     "context": "Work only in spikes/002b-pdf-parse-camelot; report evidence and a verdict."},
 ])
 ```
 
-每个子 agent 返回自己的结论；由你撰写对比总结。
+当生效的 schema 提供 `group` 字段时（后台交付模式对应 `delegation.independent_completions`），为两个任务指定相同的 `group`，因为对比需要双方的结论。如果 schema 未声明支持 `group`，则省略该字段，调用内汇总返回结果时也一样。
+
+```python
+delegate_task(tasks=[
+    {"goal": "Build 002a-pdf-parse-pdfjs: ...", "group": "pdf-comparison",
+     "context": "Work only in spikes/002a-pdf-parse-pdfjs; report evidence and a verdict."},
+    {"goal": "Build 002b-pdf-parse-camelot: ...", "group": "pdf-comparison",
+     "context": "Work only in spikes/002b-pdf-parse-camelot; report evidence and a verdict."},
+])
+```
+
+子任务继承父任务的工具集，但仍受子任务自身的限制。默认任务 schema 没有为单个任务设置 `toolsets` 的字段。在 `goal`/`context` 中写明任务范围和约束，但不要将这些指令描述为权限沙箱。
+
+按返回的交付模式处理结果。调用内汇总返回的结果可以立即进行对比。如果任务在后台执行，先完成不依赖这些结果的工作，然后结束当前轮次，以便接收任务完成消息。不要轮询会话记录或文件，也不要在当前轮次内等待。收到双方的结论后，核实各自的证据，再撰写两种方案的直接对比。
 
 ### 5. 结论（Verdict）
 

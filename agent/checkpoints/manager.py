@@ -467,6 +467,26 @@ def _ref_name(dir_hash: str) -> str:
     return f"{_REFS_PREFIX}/{dir_hash}"
 
 
+def _unusable_checkpoint(store: Path, working_dir: str, commit_hash: str) -> Optional[dict]:
+    """The error result for a hash that is no checkpoint, or another directory's; None when usable here.
+
+    Every directory shares one store, so an existing object is not proof of ownership. Pruning rewrites a
+    directory's history under new hashes: one that no ref holds any more may be the user's own, copied
+    from an earlier list, and stays usable until the objects are reclaimed.
+    """
+    ok, _, err = _run_git(["cat-file", "-t", commit_hash], store, working_dir)
+    if not ok:
+        return {"success": False, "error": f"Checkpoint '{commit_hash}' not found", "debug": err or None}
+    ok, refs, err = _run_git(
+        ["for-each-ref", "--format=%(refname)", "--contains", commit_hash, _REFS_PREFIX], store, working_dir,
+        allowed_returncodes={129})
+    if not ok:
+        return {"success": False, "error": f"'{commit_hash}' is not a checkpoint", "debug": err or None}
+    if refs and _ref_name(_project_hash(working_dir)) not in refs.splitlines():
+        return {"success": False, "error": f"Checkpoint '{commit_hash}' belongs to another directory"}
+    return None
+
+
 def _gitlink_paths(ls_tree_z: str) -> list[str]:
     """Paths of gitlinks (nested repositories stored as a commit reference, not
     their files) in ``git ls-tree -r -z`` output."""
@@ -1270,11 +1290,8 @@ class CheckpointManager:
         if not (store / "HEAD").exists():
             return {"success": False, "error": "No checkpoints exist for this directory"}
 
-        ok, _, _err = _run_git(
-            ["cat-file", "-t", commit_hash], store, abs_dir,
-        )
-        if not ok:
-            return {"success": False, "error": f"Checkpoint '{commit_hash}' not found"}
+        if unusable := _unusable_checkpoint(store, abs_dir, commit_hash):
+            return {"success": False, "error": unusable["error"]}
 
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
@@ -1387,12 +1404,8 @@ class CheckpointManager:
         if not (store / "HEAD").exists():
             return {"success": False, "error": "No checkpoints exist for this directory"}
 
-        ok, _, err = _run_git(
-            ["cat-file", "-t", commit_hash], store, abs_dir,
-        )
-        if not ok:
-            return {"success": False, "error": f"Checkpoint '{commit_hash}' not found",
-                    "debug": err or None}
+        if unusable := _unusable_checkpoint(store, abs_dir, commit_hash):
+            return unusable
 
         ok, tree_out, err = _run_git(
             ["ls-tree", "-r", "-z", commit_hash], store, abs_dir,

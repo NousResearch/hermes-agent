@@ -1176,6 +1176,7 @@ class _TargetDelivery:
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
     shared_routes: bool = False
+    destination_source: Optional[str] = None
     completes_run: bool = False  # the run's only destination, nothing else lost: its text is the whole delivery
 
     @property
@@ -1294,20 +1295,15 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
     job = t.job
     thread_id = t.thread_id
     is_ambiguous_telegram_topic = (
-        t.platform == Platform.TELEGRAM
-        and thread_id is not None
+        t.platform == Platform.TELEGRAM and thread_id is not None
         and looks_like_telegram_private_chat_id(str(t.chat_id))
         and _looks_like_int(str(thread_id))
     )
-    if is_ambiguous_telegram_topic and _is_channel_dm_topic(
-        t.runtime_adapter, t.chat_id, t.loop, job["id"]):
+    if is_ambiguous_telegram_topic and _is_channel_dm_topic(t.runtime_adapter, t.chat_id, t.loop, job["id"]):
         # Channel DM topic: direct_messages_topic_id, no bare thread_id; media mirrors text.
         # See #22773.
         route_thread_id = None
-        route_metadata = {
-            "direct_messages_topic_id": str(thread_id), "job_id": job["id"],
-            "notify": t.notify_delivery,
-        }
+        route_metadata = {"direct_messages_topic_id": str(thread_id), "job_id": job["id"], "notify": t.notify_delivery}
         media_metadata = {"direct_messages_topic_id": str(thread_id), "notify": t.notify_delivery}
     else:
         # Explicit thread_id bypasses the router's private-chat reply-anchor check: cron has none (#52060).
@@ -1320,6 +1316,9 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         if thread_id:
             media_metadata["thread_id"] = thread_id
 
+    # DeliveryTarget.is_explicit is true even for replies. Preserve how cron chose the address.
+    if t.destination_source:
+        route_metadata["cron_destination_source"] = t.destination_source
     _origin.stamp_origin_discriminators(t, route_metadata, media_metadata)
     if t.is_relay and t.shared_routes:
         # Replies belong to the job owner, not the last profile to use this chat.
@@ -1766,6 +1765,7 @@ def _prepare_target_delivery(
         thread_id=thread_id, transport=transport, pconfig=pconfig, runtime_adapter=runtime_adapter,
         target_adapters=target_adapters, config=config, loop=loop, notify_delivery=notify_delivery,
         shared_routes=isinstance(adapters, _preflight.SharedRouteAdapters),
+        destination_source=target.get("_resolved_from"),
         origin=origin, origin_target=origin_target, origin_user_id=origin_user_id,
         is_dm_target=is_dm_target, mirror_text=mirror_text, mirror_this_target=mirror_this_target,
         in_channel_surface=in_channel_surface, inchannel_continuable=inchannel_continuable,

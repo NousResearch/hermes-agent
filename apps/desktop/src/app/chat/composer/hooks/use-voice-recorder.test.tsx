@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { syncSttLease } from '@/lib/stt-lease'
 
 import { useVoiceRecorder } from './use-voice-recorder'
 
@@ -24,12 +25,14 @@ vi.mock('./use-mic-recorder', () => ({
   })
 }))
 
+const agent = vi.hoisted(() => ({ profile: 'default' }))
+
 vi.mock('../scope', () => ({
   useComposerScope: () => ({ connectionId: null, profile: null, target: 'main' })
 }))
 
 vi.mock('@/hermes', () => ({
-  resolveOwnerNow: () => ({ connectionId: null, profile: 'default' })
+  resolveOwnerNow: () => ({ connectionId: null, profile: agent.profile })
 }))
 
 vi.mock('@/lib/stt-lease', () => ({
@@ -57,8 +60,8 @@ function mount(handlers: {
       useVoiceRecorder({
         focusInput: vi.fn(),
         onTranscribeAudio: handlers.onTranscribeAudio ?? vi.fn().mockResolvedValue(''),
-        onTranscript: handlers.onTranscript ?? vi.fn(),
-        onTranscriptAndSend: handlers.onTranscriptAndSend
+        onTranscript: text => handlers.onTranscript?.(text),
+        onTranscriptAndSend: text => handlers.onTranscriptAndSend?.(text)
       }),
     { wrapper }
   )
@@ -80,6 +83,30 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('useVoiceRecorder', () => {
+  it.each([
+    ['the same agent', 'default', 0],
+    ['another agent', 'writer', 1]
+  ])('a finished take releases its engine unless the next take, by %s, holds the same one', async (_name, next, releases) => {
+    const transcript = Promise.withResolvers<string>()
+    mic.handle.stop.mockImplementationOnce(async () => {
+      mic.recording.value = false
+
+      return { audio: new Blob(['a']) }
+    })
+    const view = mount({ onTranscribeAudio: () => transcript.promise })
+    await act(async () => view.result.current.dictate())
+    await act(async () => view.result.current.leave(async () => true))
+
+    agent.profile = next
+    await act(async () => view.result.current.dictate())
+    vi.mocked(syncSttLease).mockClear()
+    await act(async () => transcript.resolve('book a table'))
+    agent.profile = 'default'
+
+    const released = vi.mocked(syncSttLease).mock.calls.filter(([, active, owner]) => !active && owner.profile === 'default')
+    expect(released).toHaveLength(releases)
+  })
+
   it('a second stop while the recorder settles leaves the take to the first one', async () => {
     const onTranscript = vi.fn()
     const view = mount({ onTranscribeAudio: vi.fn().mockResolvedValue('Finished dictation'), onTranscript })

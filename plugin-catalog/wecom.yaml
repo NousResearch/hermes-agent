@@ -1,6 +1,6 @@
 name: wecom
 repo: https://github.com/NousResearch/hermes-labs-plugins
-sha: a2365420a8d8b58cb4790776708d00a65e62563a
+sha: 114e41d364297704c6da20bb7ca611fed70fe5d2
 subdir: wecom
 description: 'WeCom (Enterprise WeChat) gateway platforms: the wecom AI Bot sends the agent''s replies and attachments
   over a WebSocket to WeCom (openws.work.weixin.qq.com, or the server WECOM_WEBSOCKET_URL names) and downloads inbound
@@ -15,8 +15,8 @@ maintainer: NousResearch
 tier: community
 category: platform
 requires_hermes: ">=0.23.2"
-version: "2.0.2"
-image: https://raw.githubusercontent.com/NousResearch/hermes-labs-plugins/a2365420a8d8b58cb4790776708d00a65e62563a/assets/wecom.jpg
+version: "2.0.3"
+image: https://raw.githubusercontent.com/NousResearch/hermes-labs-plugins/114e41d364297704c6da20bb7ca611fed70fe5d2/assets/wecom.jpg
 docs_url: https://github.com/NousResearch/hermes-labs-plugins/tree/main/wecom
 platforms: []
 capabilities:

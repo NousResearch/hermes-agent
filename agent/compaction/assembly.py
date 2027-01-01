@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
+from agent.compaction.confirmation_quotes import expire_quoted_confirmations, is_dangerous_confirmation
 from agent.compaction.stubs import elide
 from agent.compaction._cut_planner import plan_compaction_cut
 from agent.compaction.cut_plan import (
@@ -1173,28 +1174,12 @@ def canonicalize_replay_history(
 # Short on purpose: a dangerous confirmation must not survive any restart or resume gap (#59607).
 _DANGEROUS_CONFIRMATION_EXPIRY_SECONDS = 60.0
 
-# Phrases that unlock destructive host actions; case-insensitive substring match so trailing punctuation /
-# extra context still matches. Includes i18n variants from the original incident.
-_DANGEROUS_CONFIRMATION_PATTERNS: tuple = (
-    "confirm forced restart", "confirm forced reboot", "confirm shutdown", "confirm reboot", "confirm power off",
-    "yes, delete everything", "confirm wipe", "confirm factory reset",
-    "確認強制重開機", "確認強制重開", "確認重啟",
-)
-
 # Redacting in place (not deleting the message) preserves strict user/assistant alternation in the replay.
 _EXPIRED_CONFIRMATION_SENTINEL = (
     "[A high-risk confirmation previously given here has EXPIRED and must "
     "not be acted on. Ask the user to re-confirm explicitly before "
     "performing any destructive action.]"
 )
-
-
-def is_dangerous_confirmation(content: Any) -> bool:
-    """True if user-message text contains a known dangerous confirmation phrase."""
-    if not isinstance(content, str):
-        return False
-    lowered = content.strip().lower()
-    return any(pattern in lowered for pattern in _DANGEROUS_CONFIRMATION_PATTERNS)
 
 
 def strip_stale_dangerous_confirmations(
@@ -1210,7 +1195,8 @@ def strip_stale_dangerous_confirmations(
         return agent_history
     cleaned: list[Message] = []
     for msg in agent_history:
-        ts = msg.get("timestamp") if isinstance(msg, dict) and msg.get("role") == "user" else None
+        dated = isinstance(msg, dict) and (msg.get("role") == "user" or _turns._is_context_summary_message(msg))
+        ts = msg.get("timestamp") if dated else None
         if ts is None or not is_dangerous_confirmation(msg.get("content", "")):
             cleaned.append(msg)
             continue
@@ -1227,7 +1213,9 @@ def strip_stale_dangerous_confirmations(
             age, expiry_seconds, (msg.get("content") or "")[:80],
         )
         redacted = dict(without_voice_transcript(msg))  # the spoken words may hold the confirmation too
-        redacted["content"] = _EXPIRED_CONFIRMATION_SENTINEL
+        # A summary row is the only copy of everything before it: expire the quote, keep the rest.
+        redacted["content"] = expire_quoted_confirmations(msg["content"]) if _turns._is_context_summary_message(msg) \
+            else _EXPIRED_CONFIRMATION_SENTINEL
         # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
         drop_stale_api_content(redacted)
         drop_typed_ask(redacted)  # the stamp holds the same confirmation text

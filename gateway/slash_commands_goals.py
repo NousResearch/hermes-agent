@@ -365,6 +365,8 @@ class GatewayGoalCommandsMixin:
         elif quick_key and result.get("heartbeat") in {"stop", "clear", "cancel", "off"}:
             self._unregister_heartbeat_watch(quick_key)
         output = result.get("output") or ""
-        if result.get("created") and _quiet_bool(lambda: goal_blocks_loop_tick(mgr.session_id)):
+        # Read-only: creating a /loop must not settle a due parked wait just to show this note — that
+        # barrier is the goal's own wake to run.
+        if result.get("created") and _quiet_bool(lambda: goal_blocks_loop_tick(mgr.session_id, settle=False)):
             output += t("gateway.loop.goal_defers_note")
         return output

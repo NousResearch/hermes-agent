@@ -5,6 +5,7 @@ import { StatusLabel } from '@/app/redesign/status-label'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { type Translations, useI18n } from '@/i18n'
+import { normalize } from '@/lib/text'
 import {
   engineKeyRoute,
   fetchVoiceLiveStatus,
@@ -45,6 +46,14 @@ interface HeldCredentials {
   apiKey: boolean
   nous?: boolean
   subscription: boolean
+}
+
+/** A stored `voice.<engine>.auth`, read as `speech/voice/live_auth.py` `auth_preference` reads it: case,
+ *  spaces around it and `-` for `_` do not matter, and anything unknown is Auto. */
+export const liveAuthMode = (raw: unknown): LiveAuthMode => {
+  const mode = normalize(raw).replaceAll('-', '_')
+
+  return LIVE_AUTH_MODES.find(known => known === mode) ?? 'auto'
 }
 
 /** Which credential the next call on an engine uses, from what the profile holds and the
@@ -316,7 +325,7 @@ function EngineAccessRow({
   const signIn = LIVE_ENGINE_SIGN_IN[mode]
   const vendor = ENGINE_ACCESS[mode].vendor
   const raw = signIn ? authFor(signIn.authKey) : 'api_key'
-  const auth: LiveAuthMode = (LIVE_AUTH_MODES as readonly unknown[]).includes(raw) ? (raw as LiveAuthMode) : 'auto'
+  const auth = liveAuthMode(raw)
   // `nous` is offered only where the Nous tool gateway serves the engine AND the backend knows it
   // (it reports `credentials.nous`): an older backend would read a saved `nous` as `auto`.
   const nousRoute = Boolean(signIn?.nous) && typeof held.nous === 'boolean'

@@ -9,6 +9,8 @@ import { subscribeRuntimeI18nLocale } from '@/i18n/runtime'
 import { isMetaClose, middleClickHandlers } from '@/lib/middle-click'
 import { cn } from '@/lib/utils'
 
+import { usePaneTabTouch } from './pane-tab-touch'
+
 /** Inset stroke for a vertical tab rail — content-facing edge. */
 export const PANE_TAB_STRIP_LINE_LEFT = 'shadow-[inset_1px_0_0_var(--ui-stroke-tertiary)]'
 export const PANE_TAB_STRIP_LINE_RIGHT = 'shadow-[inset_-1px_0_0_var(--ui-stroke-tertiary)]'
@@ -99,6 +101,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
   // that rule, and a per-tab border stacked a second translucent line over it.
   const edge = vertical ? (side === 'right' ? 'border-l' : 'border-r') : undefined
   const middle = middleClickHandlers(onClose)
+  const touch = usePaneTabTouch(active)
   // Subscribed: a background tab does not draw again on its own when the language changes.
   const closeLabel = React.useSyncExternalStore(subscribeRuntimeI18nLocale, () => translateNow('common.close'))
 
@@ -118,6 +121,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
       data-active={active}
       data-closeable={(onClose && !vertical) || undefined}
       data-selected={selected || undefined}
+      data-touched={touch.touched || undefined}
       data-vertical={vertical || undefined}
       onClickCapture={event => {
         // Sites whose tab activates on the label's own onClick (the preview
@@ -164,6 +168,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
         onMouseDown?.(event)
       }}
       onPointerDown={event => {
+        touch.onPress(event)
         middle.onPointerDown(event)
 
         // ⌘-click closes. Preempt here — the tab strips activate/drag on
@@ -180,6 +185,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
         onPointerDown?.(event)
       }}
       onPointerUp={event => {
+        touch.onRelease(event)
         middle.onPointerUp(event)
         onPointerUp?.(event)
       }}
@@ -207,13 +213,17 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
         // Mask the content beneath the close button instead of painting over it.
         // Geometry stays fixed; the same fade works on solid and glass surfaces.
         <span
-          className="pointer-events-none absolute inset-y-0 right-0 flex items-stretch opacity-0 transition-opacity group-hover/tab:pointer-events-auto group-hover/tab:opacity-100"
+          className="pointer-events-none absolute inset-y-0 end-0 flex items-stretch opacity-0 transition-opacity group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-data-touched/tab:pointer-events-auto group-data-touched/tab:opacity-100"
           data-slot="pane-tab-close"
         >
           <button
             aria-label={closeLabel}
             className="grid w-(--pane-tab-close-width) cursor-pointer place-items-center bg-transparent text-(--ui-text-tertiary) outline-none hover:text-foreground"
             onClick={event => {
+              if (!touch.closes(event)) {
+                return
+              }
+
               event.preventDefault()
               event.stopPropagation()
               onClose()
@@ -223,6 +233,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
               // drag the tab. Middle/⌘ presses bubble on purpose — the tab's
               // own close gestures already route them.
               if (event.button === 0 && !isMetaClose(event)) {
+                touch.onClosePress(event)
                 event.stopPropagation()
               }
             }}

@@ -2030,6 +2030,8 @@ binding and hovered/focused-zone resolver as the number shortcuts.
 Tab close buttons fade the label with a content mask, not a painted gradient.
 The tab reads its surface token directly so glass tint is painted only once.
 Close glyphs keep a 24px hit area, including session tabs wrapped in context menus.
+A tab shows its own on hover, or while it is in front after a finger opened it
+(`data-touched`); page tabs always do. A click closes only if its press was on the button too.
 `PaneTab` owns its `data-slot` marker after forwarded props so composition cannot
 disable that width or the label mask.
 

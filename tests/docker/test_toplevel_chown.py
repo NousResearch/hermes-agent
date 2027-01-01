@@ -178,6 +178,33 @@ def test_misowned_package_repaired_before_services_start(
     assert _owners(container_name, *_PACKAGES, *_NESTED) == ["hermes:hermes"] * 4
 
 
+@pytest.mark.parametrize("location", ["environments", "pm-runtime/generations"], ids=["dependency", "runtime"])
+def test_reclaims_generation_with_root_owned_directory_inside_package(
+    built_image: str, container_name: str, location: str,
+) -> None:
+    """The background walk is too late for the generation collector."""
+    start_container(built_image, container_name)
+    prepare = """
+import sys
+from pathlib import Path
+from pm.environments import install_state_dir
+old = install_state_dir(Path("/opt/hermes")) / sys.argv[1] / "obsolete-test"
+(old / "venv/lib/python3/site-packages/probe").mkdir(parents=True)
+(old / ".lease-managed").touch()
+print(old)
+"""
+    made = docker_exec(container_name, "/opt/hermes/.venv/bin/python", "-c", prepare, location, timeout=20)
+    assert made.returncode == 0, made.stderr
+    old = made.stdout.strip().splitlines()[-1]
+    assert old.startswith("/opt/data/installs/") and old.endswith(f"/{location}/obsolete-test")
+    nested = f"{old}/venv/lib/python3/site-packages/probe/__pycache__"
+    _root_sh(container_name, f"mkdir '{nested}' && touch '{nested}/probe.pyc'")
+
+    restart_container(container_name)
+
+    _root_sh(container_name, f"test ! -e '{old}'")
+
+
 def test_boot_does_not_wait_for_the_full_dependency_tree_walk(built_image: str, container_name: str) -> None:
     """On a NAS the full walk took 58 minutes. A disk that slow is stood in for by a `find` that
     stops when it reaches the packages' contents: the start completes, and the repair follows."""

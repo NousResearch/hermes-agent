@@ -13,6 +13,7 @@ import pytest
 
 import cli
 from hermes_cli import curses_ui
+from hermes_cli.gateway_client import GatewayClientError
 from hermes_cli.gateway_session_store import GatewaySessionStore
 
 from hermes_cli.mcp_config import (
@@ -120,6 +121,17 @@ def test_cli_list_reports_the_selected_gateways_snapshot(hermes_home, capsys, mo
     assert ["parked", "server", "all", "failed", "enabled"] in rows
     assert ["cached", "server", "all", "lazy", "enabled"] in rows
     assert ["new", "server", "all", "unavailable", "enabled"] in rows
+
+    # Discovery can succeed just before the gateway disconnects.
+    rpc.reset_mock()
+    rpc.side_effect = GatewayClientError("Gateway disconnected")
+    cmd_mcp_list(_ns(as_json=False))
+    rpc.assert_awaited_once_with("mcp.servers.status")
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.out + captured.err
+    rows = [line.split() for line in captured.out.splitlines()]
+    for name in ("ready", "parked", "cached", "new"):
+        assert [name, "server", "all", "unavailable", "enabled"] in rows
 
 
 def test_cli_add_list_get_disable_enable_test_remove_preserves_yaml_comments(

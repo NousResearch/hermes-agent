@@ -122,8 +122,14 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     store = authority_persistence(authority)
     own_profile = _own_profile(store)
     rule = owner_rule()
+    # Skip abandoned starts before paging. A completed cron run resumes from
+    # its job, so only cron_complete qualifies, not every empty cron row.
+    # TUI users can name or pin a draft before the first prompt, or find it
+    # by full id after the last viewer detaches.
     listing = SessionQuery(exclude_sources=_excluded_sources(), order=SessionOrder.LAST_ACTIVE,
-                           include_hidden=include_hidden, workspace_key=workspace, search_text=query)
+                           include_hidden=include_hidden, workspace_key=workspace, search_text=query,
+                           min_message_count=1, keep_empty_end_reasons=('cron_complete',),
+                           keep_empty_drafts_from=('tui',))
     sessions, seen, sources, exhausted = [], set(), [], False  # sources: (first row, current segment, listed row)
     while len(sessions) < limit:
         rows = store.sessions.list_sessions(listing, SessionWindow(limit=_BATCH, offset=offset), compact_rows=True)

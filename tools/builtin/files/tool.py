@@ -48,7 +48,7 @@ from terminal_backends.workspace_paths import (
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _approval_required_write_refusal, _check_binary_document_write,
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
-    _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
+    _is_internal_file_tool_content, _nul_text_error, _stale_overwrite_blocker, _stale_write_refusal)
 from tools.builtin.files.tracking import (
     _bump_consecutive, _cap_read_tracker_data,
     _check_not_found_cache, _dedup_lookup, _dedup_version,
@@ -1160,7 +1160,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
            or _check_protected_instruction_write([path], task_id, preview))
     if not err and (refusal := _approval_required_write_refusal([path], task_id, preview)):
         return tool_error(refusal["message"], **policy_stop_fields(refusal))
-    err = err or (None if cross_profile else _check_cross_profile_path(path, task_id))
+    err = err or (None if cross_profile else _check_cross_profile_path(path, task_id)) or _nul_text_error(content)
     if not err and _is_internal_file_tool_content(content):
         err = ("Refusing to write internal read_file display text as file content. "
                "Strip read_file line-number prefixes or reconstruct the intended "
@@ -1281,6 +1281,8 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
             _patch_preview(path, old_string, new_string, patch if shape is PatchShape.V4A else None,
                            _paths_to_check, task_id, replace_all)):
         return tool_error(precheck["message"], **policy_stop_fields(precheck))
+    if nul_err := _nul_text_error(patch if shape is PatchShape.V4A else new_string):
+        return tool_error(nul_err)
     try:
         # Lock paths in sorted, deduplicated order so concurrent callers with
         # overlapping multi-file patches can't deadlock (every caller locks in

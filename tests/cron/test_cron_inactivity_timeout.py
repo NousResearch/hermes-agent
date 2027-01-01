@@ -62,7 +62,8 @@ class TestHostSleep:
         # Wall time keeps running while the host sleeps; monotonic time pauses (macOS, Linux).
         clock = SimpleNamespace(wall=1_000_000.0, mono=50.0)
         monkeypatch.setattr(
-            session_activity, "time", SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.mono))
+            session_activity, "time", SimpleNamespace(time=lambda: clock.wall))
+        monkeypatch.setattr(session_activity, "awake_seconds", lambda: clock.mono)
         last_activity_wall, start_mono = clock.wall, clock.mono
         polls = []
 
@@ -137,6 +138,7 @@ def test_sleep_before_watchdog_thread_starts(monkeypatch):
 
     for module in (activity_tracking, session_activity, scheduler):
         monkeypatch.setattr(module, "time", timer)
+    monkeypatch.setattr(session_activity, "awake_seconds", timer.monotonic)
     monkeypatch.setattr(threading.Thread, "start", start)
     monkeypatch.setattr(threading.Event, "wait", wait)
     monkeypatch.setattr(scheduler, "_cron_inactivity_seconds", lambda: 600.0)

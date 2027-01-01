@@ -3,8 +3,8 @@
 The stale-stream detector bounds the gap BETWEEN chunks and resets on every
 chunk, so a stream that keeps yielding data but never finishes (a gateway
 trickling chunks, a runaway generation) is never cut. ``agent.stream_max_lifetime``
-caps the wall-clock time since the current attempt started; it never resets on
-chunk arrival. Default ``0`` = off, so a
+caps the time since the current attempt started, not counting time the computer
+slept; it never resets on chunk arrival. Default ``0`` = off, so a
 legitimately long reasoning stream is never cut unless the user asks for it.
 """
 

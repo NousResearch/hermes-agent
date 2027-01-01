@@ -1,7 +1,11 @@
 """Request-local worker lifecycle, watchdog polling, and wait status."""
 
+from urllib.parse import urlsplit
+
 from agent import chat_completion_helpers as h
 from agent import chat_completion_wait_notice as wn
+from agent.proxy_bypass import is_loopback_host
+from agent.sleep_clock import WakeGrace
 
 
 class _NonStreamRequest:
@@ -269,6 +273,51 @@ class _NonStreamRequest:
             f"Non-streaming API call timed out after {int(elapsed)}s with no response (threshold: {int(wd.stale_timeout)}s)"
             + (f". {silent_hint}" if silent_hint else ""))
 
+    def _wake_kill(self, elapsed: float) -> None:
+        """The connection did not come back after the computer slept. That says nothing about the
+        provider, so the circuit breaker does not count it."""
+        agent, text = self.agent, wn.sleep_reconnect_text(self._model())
+        h.logger.warning("Request did not resume after the computer slept (%.0fs awake since it started). "
+            "model=%s. Killing connection.", elapsed, self._model())
+        agent._buffer_diagnostic_status(text)
+        self._abort_request("sleep_wake_kill")
+        agent._emit_diagnostic_wait(text)
+        agent._touch_activity("reconnecting after the computer slept")
+        self._await_worker_after_kill("The connection to the provider did not resume after the computer slept")
+
+    def _skip_sleep(self, slept: float) -> None:
+        """The computer slept, which is not provider silence: move every watchdog clock past it."""
+        if slept <= 0:
+            return
+        now = h.time.time()
+        self.call_start += slept
+        state = self.codex_watchdog_state
+        if state is not None:
+            with state.lock:  # never past now: an event can land between the sleep reading and this write
+                for name in ("last_event_ts", "last_progress_ts", "retry_started_ts"):
+                    ts = getattr(state, name)
+                    if ts is not None:
+                        setattr(state, name, min(ts + slept, now))
+        h.logger.info("Computer slept for %.0fs during a model request; the stall timers skip that time.", slept)
+        self.agent._touch_activity(f"resumed after the computer slept for {int(slept)}s")
+
+    def _overdue(self, now: float):
+        """``(kill, elapsed)`` of the first watchdog past its deadline at ``now``, else None."""
+        wd = self.wd
+        last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts = self._codex_watchdog_snapshot()
+        attempt_elapsed = now - attempt_started_ts
+        if wd.ttfb_enabled and last_event_ts is None and attempt_elapsed > wd.ttfb_timeout:
+            return self._ttfb_kill, attempt_elapsed
+        if self._pre_progress(last_event_ts, last_progress_ts) and attempt_elapsed > wd.progress_timeout:
+            return self._progress_kill, attempt_elapsed
+        idle_elapsed = now - last_event_ts if last_event_ts is not None else None
+        if (retry_started_ts is None and wd.idle_enabled and idle_elapsed is not None
+                and (not wd.idle_requires_progress or last_progress_ts is not None)
+                and idle_elapsed > wd.idle_timeout):
+            return self._idle_kill, idle_elapsed
+        elapsed = now - self.call_start
+        return (self._stale_kill, elapsed) if elapsed > wd.stale_timeout else None
+
     def _interrupt(self, elapsed: float) -> None:
         agent = self.agent
         last_event_ts, _, _, _ = self._codex_watchdog_snapshot()
@@ -286,8 +335,8 @@ class _NonStreamRequest:
         raise InterruptedError("Agent interrupted during API call")
 
     def run(self):
-        agent, wd = self.agent, self.wd
-        if wd.codex and self.codex_watchdog_state is not None:
+        agent = self.agent
+        if self.wd.codex and self.codex_watchdog_state is not None:
             # Reset before the worker starts so a marker left over from a previous
             # call on this agent can't be misread as the first event for this one.
             with self.codex_watchdog_state.lock:
@@ -299,31 +348,24 @@ class _NonStreamRequest:
         self.thread = t = h.threading.Thread(target=h._context_thread_target(self._call), daemon=True)
         t.start()
         poll_count = 0
+        wake = WakeGrace(0.3, loopback=is_loopback_host(urlsplit(getattr(agent, "base_url", None) or "").hostname))
         while t.is_alive():
             t.join(timeout=0.3)
             poll_count += 1
+            self._skip_sleep(wake.slept())
             # Keep the quiet gateway heartbeat; only silence warrants a notice.
             # Resumed events clear our notice on the next poll, not 30s later.
             now = h.time.time()
             elapsed = now - self.call_start
             self._emit_wait_notice(elapsed, heartbeat=poll_count % 100 == 0)
-            last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts = self._codex_watchdog_snapshot()
-            attempt_elapsed = now - attempt_started_ts
-            if (wd.ttfb_enabled and last_event_ts is None and attempt_elapsed > wd.ttfb_timeout):
-                self._ttfb_kill(attempt_elapsed)
+            if overdue := self._overdue(now):
+                kill, kill_elapsed = overdue
+                kill(kill_elapsed)
                 break
-            if (self._pre_progress(last_event_ts, last_progress_ts)
-                    and attempt_elapsed > wd.progress_timeout):
-                self._progress_kill(attempt_elapsed)
-                break
-            idle_elapsed = now - last_event_ts if last_event_ts is not None else None
-            if (retry_started_ts is None and wd.idle_enabled and idle_elapsed is not None
-                    and (not wd.idle_requires_progress or last_progress_ts is not None)
-                    and idle_elapsed > wd.idle_timeout):
-                self._idle_kill(idle_elapsed)
-                break
-            if elapsed > wd.stale_timeout:
-                self._stale_kill(elapsed)
+            last_event_ts, _, _, attempt_started_ts = self._codex_watchdog_snapshot()
+            asleep = wake.unanswered(now, max(attempt_started_ts, last_event_ts or 0.0))
+            if asleep and self._overdue(now + asleep):
+                self._wake_kill(elapsed)
                 break
             if agent._interrupt_requested:
                 self._interrupt(elapsed)

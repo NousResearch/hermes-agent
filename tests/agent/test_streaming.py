@@ -2018,9 +2018,9 @@ class TestBedrockReasoningStaleFloor:
         ],
     )
     def test_bedrock_reasoning_models_resolve_floor(self, model_id, table_key):
-        from agent.chat_completion_helpers import _bedrock_reasoning_stale_floor
+        from agent.reasoning_timeouts import get_bedrock_reasoning_stale_floor
         from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor
 
         expected = get_reasoning_stale_timeout_floor(table_key)
         assert expected is not None
-        assert _bedrock_reasoning_stale_floor(model_id) == expected
+        assert get_bedrock_reasoning_stale_floor(model_id) == expected

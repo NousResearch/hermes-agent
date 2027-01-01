@@ -55,3 +55,47 @@ class SleepWatch:
         wall = time.time()
         stopped, self._wall = wall - self._wall - self._interval, wall
         return stopped if stopped >= _SLEEP_THRESHOLD_S else 0.0
+
+
+#: Awake seconds a request to a remote server gets after a wake to show that it survived the sleep.
+WAKE_GRACE_S = 60.0
+
+
+class WakeGrace:
+    """Judges one provider request across the computer's sleep, for a loop that polls every ``interval``
+    seconds. The caller moves its stall clocks forward by :meth:`slept`, so sleep is never provider silence.
+
+    A server on this machine slept too and simply continues (``loopback``). A remote one kept working, or
+    dropped the connection while nobody answered it, and then the whole remaining patience would be spent on
+    a dead socket. So once ``WAKE_GRACE_S`` awake seconds pass without a sign of life, the sleep counts again
+    (:meth:`unanswered`): a request whose silence is past its limit only with the sleep is reconnected then.
+    A short nap that stays inside the limit costs a quietly thinking model nothing.
+    """
+
+    def __init__(self, interval: float, *, loopback: bool = False) -> None:
+        self._interval = interval
+        self._watch = SleepWatch(interval)
+        self._loopback = loopback
+        self._slept = self._woke = 0.0
+        self._awake = awake_seconds()
+
+    def slept(self) -> float:
+        """Seconds asleep since the previous poll, or 0.0. A late poll on an awake but busy machine is no
+        sleep: a remote server was still answering, so that time stays provider silence."""
+        slept = self._watch.slept()
+        awake = awake_seconds()
+        ran, self._awake = awake - self._awake, awake
+        if self._loopback:
+            return slept
+        slept -= max(0.0, ran - self._interval)
+        if slept < _SLEEP_THRESHOLD_S:
+            return 0.0
+        self._slept += slept
+        self._woke = time.time()
+        return slept
+
+    def unanswered(self, now: float, last_activity: float) -> float:
+        """The sleep since ``last_activity`` once the grace after the wake is over, else 0.0."""
+        if last_activity >= self._woke:
+            self._slept = 0.0
+        return self._slept if now - self._woke > WAKE_GRACE_S else 0.0

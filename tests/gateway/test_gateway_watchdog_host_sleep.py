@@ -2,8 +2,7 @@
 
 The agent's ``seconds_since_activity`` is wall-clock; after resume the first watchdog poll reads
 the whole sleep as idle and killed / warned / evicted a turn that never had a chance to run.
-Sleep is simulated by advancing the wall clock while ``time.monotonic()`` stays put, which is
-what ``CLOCK_MONOTONIC`` / ``mach_absolute_time`` do across suspend.
+Sleep is simulated by advancing the wall clock while the awake clock stays put.
 """
 
 import asyncio
@@ -45,6 +44,7 @@ class _Clock:
 def clock(monkeypatch):
     fake = _Clock()
     monkeypatch.setattr(session_activity, "time", fake)
+    monkeypatch.setattr(session_activity, "awake_seconds", fake.monotonic)
     return fake
 
 

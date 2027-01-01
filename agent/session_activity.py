@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Any, Mapping, Optional
 
 from agent.i18n import t
+from agent.sleep_clock import awake_seconds
 
 ACTIVITY_DESCRIPTION_MAX = 120
 
@@ -145,26 +146,26 @@ class AwakeIdleMeter:
 
     Idle time is measured on the wall clock, which keeps running while the host sleeps, so a laptop
     that sleeps 15 minutes mid-turn wakes up "idle" for 15 minutes and the first poll after resume
-    kills a turn that never had a chance to run. ``time.monotonic()`` pauses during sleep on macOS
-    (``mach_absolute_time``) and Linux (``CLOCK_MONOTONIC``), so the two clocks drift apart by the
-    time spent asleep. Call :meth:`measure` once per poll with the wall-clock idle seconds.
+    kills a turn that never had a chance to run. ``awake_seconds`` pauses during sleep on every OS
+    (``time.monotonic()`` does not on Windows), so the two clocks drift apart by the time spent
+    asleep. Call :meth:`measure` once per poll with the wall-clock idle seconds.
     """
 
     def __init__(self) -> None:
-        self._wall, self._mono = time.time(), time.monotonic()
+        self._wall, self._awake = time.time(), awake_seconds()
         self._asleep_s = 0.0
 
     def measure(self, idle_s: float) -> float:
         """Return *idle_s* minus the sleep observed since the agent's last activity."""
-        wall, mono = time.time(), time.monotonic()
-        slept_s = max(0.0, (wall - self._wall) - (mono - self._mono))
+        wall, awake = time.time(), awake_seconds()
+        slept_s = max(0.0, (wall - self._wall) - (awake - self._awake))
         # Activity since the previous sample (it is younger than the sampling interval) makes all
         # earlier credit predate it. A rarely sampled meter (stale-agent eviction samples only
         # when a message arrives) would otherwise keep charging old sleep against new idle time.
         if idle_s < wall - self._wall:
             self._asleep_s = 0.0
         self._asleep_s += slept_s
-        self._wall, self._mono = wall, mono
+        self._wall, self._awake = wall, awake
         # The idle sample may predate sleep observed by these clock reads. Keep that new
         # credit until the next poll; only older credit can be trimmed by renewed activity.
         self._asleep_s = max(0.0, min(self._asleep_s, idle_s + slept_s))

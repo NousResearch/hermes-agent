@@ -41,6 +41,11 @@ def wait_notice_text(model: str, silence_secs: float, phase: str,
     return text
 
 
+def sleep_reconnect_text(model: str) -> str:
+    """A connection that did not come back after the computer slept: the sleep is named, the provider not blamed."""
+    return f"⚠️ The connection to {model} did not resume after the computer slept. Reconnecting..."
+
+
 def codex_watchdog_deadline(*, stale_timeout: float, ttfb_enabled: bool, ttfb_timeout: float,
     last_event_ts: Optional[float], last_progress_ts: Optional[float],
     retry_started_ts: Optional[float], call_start: float, idle_enabled: bool,

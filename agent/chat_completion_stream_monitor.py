@@ -19,7 +19,7 @@ from agent import chat_completion_wait_notice as wn
 from agent.message_sanitization import normalize_finish_reason
 from agent.process_transport import is_local_server
 from agent.proxy_bypass import is_loopback_host
-from agent.sleep_clock import SleepWatch
+from agent.sleep_clock import WakeGrace
 from agent.stream_diag import api_timing_owned_start
 from agent.stream_max_lifetime import StreamLifetime, StreamLifetimeExceeded, resolve_stream_max_lifetime
 from agent.usage_pricing import has_chat_usage_counts
@@ -53,6 +53,7 @@ class StreamingWaitMonitor:
     clients: Any
     worker: Any
     deltas_were_sent: dict
+    last_chunk_time: dict
     stream_attempt_lock: Any
     stream_attempt_state: dict
     _attempt_stream_response: Any
@@ -404,16 +405,19 @@ class StreamingWaitMonitor:
         return True
 
     def _skip_sleep(self, slept: float) -> None:
-        """The computer slept and froze this request with a server on the same machine: move the
-        stall clock past the sleep, so the request gets its full patience again after wake. Never
-        past now: a chunk can land between the sleep reading and this write."""
+        """The computer slept, which is not provider silence: move the stall and lifetime clocks past
+        it. Never past now: a chunk can land between the sleep reading and this write."""
         if slept <= 0:
             return
         now = time.time()
         self.last_chunk_time["t"] = min(self.last_chunk_time["t"] + slept, now)
         self._mon.last_heartbeat = min(self._mon.last_heartbeat + slept, now)
+        self._lifetime.started = min(self._lifetime.started + slept, now)
+        if self._liveness_withheld_at is not None:  # stays level with the chunk clock: a sleep is no sign of life
+            self._liveness_withheld_at = min(self._liveness_withheld_at + slept, now)
         logger.info("Computer slept for %.0fs during a model request; the stall timer skips that time.", slept)
-        self.agent._touch_activity(f"resumed after the computer slept for {int(slept)}s")
+        if self._claims_liveness():
+            self.agent._touch_activity(f"resumed after the computer slept for {int(slept)}s")
 
     def _heartbeat(self, waiting_secs: int) -> None:
         """Gateway inactivity heartbeat: the start-to-first-chunk gap (thinking,
@@ -501,17 +505,14 @@ class StreamingWaitMonitor:
                 wait_notice=wn.WaitNoticeState(),
             )
         _is_local_base = is_local_server(self.agent.base_url, self.agent.provider)
-        # Only a server on this machine sleeps with it; a remote one kept working (or died).
-        sleep_watch = (SleepWatch(interval=0.3) if self.agent.base_url
-                       and is_loopback_host(urlsplit(self.agent.base_url).hostname) else None)
+        wake = WakeGrace(0.3, loopback=is_loopback_host(urlsplit(self.agent.base_url or "").hostname))
         if not rearmed:  # one lifetime clock per request, as when retries stayed on one worker
             self._lifetime = StreamLifetime(resolve_stream_max_lifetime(self._stream_stale_timeout))
         logger.debug("stream watchdog armed: stale=%.0fs cap=%.0fs model=%s", self._stream_stale_timeout,
                      self._lifetime.cap, self.api_kwargs.get("model", "unknown"))
         while not self._call_done.is_set():
             self._call_done.wait(timeout=0.3)
-            if sleep_watch is not None:
-                self._skip_sleep(sleep_watch.slept())
+            self._skip_sleep(wake.slept())
             _hb_now = time.time()
             if _is_local_base and self._poll_local_load_notice(_hb_now):
                 continue
@@ -526,10 +527,11 @@ class StreamingWaitMonitor:
                 self._mon.last_heartbeat = _hb_now
                 self._heartbeat(int(_hb_now - self.last_chunk_time["t"]))
             _stale_elapsed = time.time() - self.last_chunk_time["t"]
-            if _stale_elapsed > self._stream_stale_timeout:
+            _asleep = wake.unanswered(_hb_now, self.last_chunk_time["t"])
+            if _stale_elapsed + _asleep > self._stream_stale_timeout:
                 self._mon.wait_notice_started_ts = None  # Reconnect status has its own owner.
                 self._mon.wait_notice.reset()
-                self._kill_stale_stream(_stale_elapsed)
+                self._kill_stale_stream(_stale_elapsed, after_sleep=_stale_elapsed <= self._stream_stale_timeout)
             self._check_stream_lifetime()
             if self.agent._interrupt_requested:
                 self._abort_for_interrupt(_stale_elapsed)
@@ -602,20 +604,27 @@ class StreamingWaitMonitor:
             self._stale_counted_attempts.add(attempt)
             _cch()._bump_stale_streak(self.agent)
 
-    def _kill_stale_stream(self, elapsed: float) -> None:
+    def _kill_stale_stream(self, elapsed: float, *, after_sleep: bool = False) -> None:
         """SSE pings but no chunks: cancel the attempt and abort the request-local
         client so the retry loop opens a fresh one. The shared client is never
         closed from this (stranger) thread — earlier stale-killed workers may
         still be unwinding SSL BIOs (FD-recycle corruption); the OpenAI primary
-        is replaced lazily."""
-        _est_ctx = _cch().estimate_request_context_tokens(self.api_kwargs)
-        logger.warning(
-            "Stream stale for %.0fs (threshold %.0fs) — no chunks received. model=%s context=~%s tokens. Killing connection.",
-            elapsed, self._stream_stale_timeout, self.api_kwargs.get("model", "unknown"), f"{_est_ctx:,}",
-        )
-        self.agent._buffer_diagnostic_status(
-            f"⚠️ No response from provider for {int(elapsed)}s (model: {self.api_kwargs.get('model', 'unknown')}, "
-            f"context: ~{_est_ctx:,} tokens). Reconnecting...")
+        is replaced lazily. ``after_sleep``: the connection did not come back after the computer
+        slept, which says nothing about the provider, so the breaker does not count it."""
+        model = self.api_kwargs.get("model", "unknown")
+        if after_sleep:
+            logger.warning("Stream did not resume after the computer slept (%.0fs awake without a chunk). "
+                           "model=%s. Killing connection.", elapsed, model)
+            self.agent._buffer_diagnostic_status(wn.sleep_reconnect_text(model))
+        else:
+            _est_ctx = _cch().estimate_request_context_tokens(self.api_kwargs)
+            logger.warning(
+                "Stream stale for %.0fs (threshold %.0fs) — no chunks received. model=%s context=~%s tokens. Killing connection.",
+                elapsed, self._stream_stale_timeout, model, f"{_est_ctx:,}",
+            )
+            self.agent._buffer_diagnostic_status(
+                f"⚠️ No response from provider for {int(elapsed)}s (model: {model}, "
+                f"context: ~{_est_ctx:,} tokens). Reconnecting...")
         # Captured BEFORE the cancel/abort: the pool sweep can miss a checked-out
         # connection, so shut down the killed attempt's own socket too — still
         # shutdown-only, never close (see the helper).
@@ -624,8 +633,16 @@ class StreamingWaitMonitor:
             self._cancel_current_stream_attempt("stale_stream_kill")
             self.clients.close_once("stale_stream_kill")
         self._shutdown_stale_attempt_socket(_killed_response)
-        self._count_stale_attempt()
-        self._rearm_or_abandon_after_kill(elapsed)
+        if not after_sleep:
+            self._count_stale_attempt()
+            self._rearm_or_abandon_after_kill(elapsed)
+            return
+        # Accounted, never bumped: a stale re-kill while it unwinds must not strike it either.
+        self._stale_counted_attempts.add(self._uncounted_stale_attempt())
+        self.last_chunk_time["t"] = self._lifetime.started = time.time()
+        if not self._note_attempt_kill(elapsed, "stale") and self._claims_liveness():
+            self.agent._emit_diagnostic_wait(wn.sleep_reconnect_text(model))
+            self.agent._touch_activity("reconnecting after the computer slept")
 
     def _abort_for_interrupt(self, stale_elapsed: float) -> None:
         """/stop seen by the monitor: mark cancelled, abort the request-local

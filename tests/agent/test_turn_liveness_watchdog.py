@@ -769,6 +769,7 @@ def test_host_sleep_is_not_a_stalled_turn(monkeypatch, during_sample):
     timer = SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.mono)
     for module in (activity_tracking, session_activity, turn_liveness):
         monkeypatch.setattr(module, "time", timer)
+    monkeypatch.setattr(session_activity, "awake_seconds", timer.monotonic)
     agent = activity_tracking.ActivityTrackingMixin()
     agent._touch_activity("starting new turn")
     abort = MagicMock(return_value=True)
@@ -802,3 +803,18 @@ def test_host_sleep_is_not_a_stalled_turn(monkeypatch, during_sample):
         poll()
     abort.assert_called_once()
     assert clock.mono - 1000.0 == 600.0
+
+
+def test_the_idle_meter_does_not_rely_on_monotonic_stopping_during_sleep(monkeypatch):
+    """On Windows ``time.monotonic`` runs on through a sleep; only the awake clock stops there."""
+    from types import SimpleNamespace
+
+    from agent import session_activity
+
+    clock = SimpleNamespace(wall=1000.0, awake=50.0)
+    monkeypatch.setattr(session_activity, "time", SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.wall))
+    monkeypatch.setattr(session_activity, "awake_seconds", lambda: clock.awake, raising=False)
+    meter = session_activity.AwakeIdleMeter()
+    clock.wall += 930.0
+    clock.awake += 30.0
+    assert meter.measure(930.0) == 30.0

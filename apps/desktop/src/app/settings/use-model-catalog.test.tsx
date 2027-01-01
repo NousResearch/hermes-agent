@@ -99,6 +99,27 @@ describe('useModelCatalog', () => {
     expect(page.result.current.refreshing).toBe(false)
   })
 
+  it('retries the live query if the old key failed after a new key was saved', async () => {
+    const page = setup()
+    await page.refresh()
+    act(() => page.result.current.keySaved())
+    await page.fail(0, 'key expired')
+    expect(page.requests).toHaveLength(2)
+    await page.answer(1, list('new'))
+    expect(page.shown()).toEqual(['new'])
+    expect(page.result.current.error).toBeNull()
+  })
+
+  it('clears a cached-list failure once a newer list arrives', async () => {
+    const page = setup()
+    await page.load()
+    await page.load()
+    await page.fail(0, 'offline')
+    await page.answer(1, list('new'))
+    expect(page.shown()).toEqual(['new'])
+    expect(page.result.current.error).toBeNull()
+  })
+
   it('drops answers and failures from before a profile switch', async () => {
     const page = setup()
     await page.refresh()

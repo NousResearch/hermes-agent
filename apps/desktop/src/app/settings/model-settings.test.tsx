@@ -578,7 +578,9 @@ describe('ModelSettings', () => {
 
     await renderModelSettings()
 
-    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels })
+    )
 
     await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledWith({ refresh: true }, undefined))
 
@@ -621,7 +623,9 @@ describe('ModelSettings', () => {
         .mockResolvedValueOnce({ provider: 'nous', model: 'model-b' })
 
       const view = renderModelSettings(mode === 'pinned' ? 'alpha' : undefined)
-      const refreshButton = await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels })
+      const refreshButton = await screen.findByRole('button', {
+        name: resolveTranslations('en').shell.modelMenu.refreshModels
+      })
       await waitFor(() => expect(refreshButton).toHaveProperty('disabled', false))
       fireEvent.click(refreshButton)
       expect(getGlobalModelOptions).toHaveBeenLastCalledWith({ refresh: true }, mode === 'pinned' ? 'alpha' : undefined)
@@ -669,7 +673,9 @@ describe('ModelSettings', () => {
         providers: [{ name: 'Nous', slug: 'nous', models: ['hermes-4', 'new-model'], authenticated: true }]
       })
     renderModelSettings('research')
-    const refreshButton = await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels })
+    const refreshButton = await screen.findByRole('button', {
+      name: resolveTranslations('en').shell.modelMenu.refreshModels
+    })
     await waitFor(() => expect(refreshButton).toHaveProperty('disabled', false))
     fireEvent.click(refreshButton)
     await screen.findByText('Catalog unavailable')
@@ -700,7 +706,9 @@ describe('ModelSettings', () => {
     })
 
     renderModelSettings()
-    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels })
+    )
     fireEvent.click(screen.getAllByRole('button', { name: 'Set to main' })[1])
     await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledTimes(3))
     await act(async () => live.resolve(catalog('cached-model', 'live-model')))
@@ -851,7 +859,9 @@ describe('ModelSettings', () => {
         </I18nProvider>
       </MemoryRouter>
     )
-    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels })
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(setModelAssignment).toHaveBeenCalled())
     fireEvent.click(screen.getByRole('button', { name: 'switch language' }))
@@ -866,28 +876,44 @@ describe('ModelSettings', () => {
     expect(await screen.findByText('Catalog unavailable')).toBeTruthy()
   })
 
-  it('selects a model after activating a key when only the overlapping model refresh answers', async () => {
-    const row = { name: 'OpenAI', slug: 'openai', models: [] as string[], authenticated: false, auth_type: 'api_key', key_env: 'OPENAI_API_KEY' }
-    const live = deferred<unknown>()
-    const cached = deferred<unknown>()
-    getGlobalModelInfo.mockResolvedValue({ provider: 'openai', model: '' })
-    getRecommendedDefaultModel.mockResolvedValue({ provider: 'openai', model: '', free_tier: null })
-    getGlobalModelOptions
-      .mockResolvedValueOnce({ providers: [row] })
-      .mockReturnValueOnce(cached.promise)
-      .mockReturnValueOnce(live.promise)
-    renderModelSettings()
+  it.each(['cached', 'live'])(
+    'selects a model if only the live refresh answers and the %s request settles first',
+    async first => {
+      const row = {
+        name: 'OpenAI',
+        slug: 'openai',
+        models: [] as string[],
+        authenticated: false,
+        auth_type: 'api_key',
+        key_env: 'OPENAI_API_KEY'
+      }
+      const live = deferred<unknown>()
+      const cached = deferred<unknown>()
+      getGlobalModelInfo.mockResolvedValue({ provider: 'openai', model: '' })
+      getRecommendedDefaultModel.mockResolvedValue({ provider: 'openai', model: '', free_tier: null })
+      getGlobalModelOptions
+        .mockResolvedValueOnce({ providers: [row] })
+        .mockReturnValueOnce(cached.promise)
+        .mockReturnValueOnce(live.promise)
+      renderModelSettings()
 
-    fireEvent.change(await screen.findByPlaceholderText('Paste OPENAI_API_KEY'), { target: { value: 'fixture' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Activate' }))
-    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledTimes(2))
-    fireEvent.click(screen.getByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
-    await act(async () => live.resolve({ providers: [{ ...row, authenticated: true, models: ['gpt-live'] }] }))
-    await act(async () => cached.reject(new Error('Catalog unavailable')))
+      fireEvent.change(await screen.findByPlaceholderText('Paste OPENAI_API_KEY'), { target: { value: 'fixture' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Activate' }))
+      await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledTimes(2))
+      fireEvent.click(screen.getByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+      const fail = () => act(async () => cached.reject(new Error('Catalog unavailable')))
+      if (first === 'cached') {
+        await fail()
+      }
+      await act(async () => live.resolve({ providers: [{ ...row, authenticated: true, models: ['gpt-live'] }] }))
+      if (first === 'live') {
+        await fail()
+      }
 
-    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('gpt-live'))
-    expect(screen.queryByText('Catalog unavailable')).toBeNull()
-  })
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('gpt-live'))
+      expect(screen.queryByText('Catalog unavailable')).toBeNull()
+    }
+  )
 
   it.each([
     ['repaints the live model for the active agent', 'default', 1],
@@ -913,33 +939,30 @@ describe('ModelSettings', () => {
     expect(onMainModelChanged).toHaveBeenCalledTimes(repaints)
   })
 
-  it.each(['zh'] as const)(
-    'localizes stale auxiliary warnings in %s without resetting assignments',
-    async locale => {
-      getAuxiliaryModels.mockResolvedValueOnce({
-        main: { provider: 'nous', model: 'hermes-4' },
-        tasks: [{ task: 'curator', provider: 'openrouter', model: 'fixture-model', base_url: '' }]
-      })
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      render(
-        <MemoryRouter>
-          <I18nProvider configClient={null} initialLocale={locale}>
-            <QueryClientProvider client={client}>
-              <ModelSettings />
-            </QueryClientProvider>
-          </I18nProvider>
-        </MemoryRouter>
-      )
-      expect(await screen.findByText(/仍由/)).toBeTruthy()
-      expect(screen.getByText('openrouter')).toBeTruthy()
-      expect(
-        screen.getAllByRole('button', { name: resolveTranslations(locale).settings.model.resetAllToMain }).length
-      ).toBeGreaterThan(0)
-      expect(screen.queryByText(/still run on/)).toBeNull()
-      expect(setModelAssignment).not.toHaveBeenCalled()
-      client.clear()
-    }
-  )
+  it.each(['zh'] as const)('localizes stale auxiliary warnings in %s without resetting assignments', async locale => {
+    getAuxiliaryModels.mockResolvedValueOnce({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [{ task: 'curator', provider: 'openrouter', model: 'fixture-model', base_url: '' }]
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale={locale}>
+          <QueryClientProvider client={client}>
+            <ModelSettings />
+          </QueryClientProvider>
+        </I18nProvider>
+      </MemoryRouter>
+    )
+    expect(await screen.findByText(/仍由/)).toBeTruthy()
+    expect(screen.getByText('openrouter')).toBeTruthy()
+    expect(
+      screen.getAllByRole('button', { name: resolveTranslations(locale).settings.model.resetAllToMain }).length
+    ).toBeGreaterThan(0)
+    expect(screen.queryByText(/still run on/)).toBeNull()
+    expect(setModelAssignment).not.toHaveBeenCalled()
+    client.clear()
+  })
 
   it('does not warn when an aux slot uses the main alias', async () => {
     getAuxiliaryModels.mockResolvedValueOnce({
@@ -1376,8 +1399,16 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
 
   it.each([
     ['the provider is excluded from the picker', 'openrouter', [nous]],
-    ['the slot names an alias the app cannot match', 'google', [nous, { ...nous, slug: 'gemini', name: 'Google AI Studio' }]],
-    ['the slot spells a connected provider in upper case', 'OPENROUTER', [nous, { ...nous, slug: 'openrouter', name: 'OpenRouter' }]],
+    [
+      'the slot names an alias the app cannot match',
+      'google',
+      [nous, { ...nous, slug: 'gemini', name: 'Google AI Studio' }]
+    ],
+    [
+      'the slot spells a connected provider in upper case',
+      'OPENROUTER',
+      [nous, { ...nous, slug: 'openrouter', name: 'OpenRouter' }]
+    ],
     ['the slot is the generic custom endpoint on a fresh home', 'custom', [nous, skeleton('custom', 'custom')]],
     [
       'the slot is the generic custom endpoint on the managed local server',
@@ -1389,10 +1420,22 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
       'llamacpp',
       [nous, { name: 'Local', slug: 'llamacpp', models: ['Local-A'], authenticated: true, auth_type: 'local' }]
     ],
-    ['the not-connected row names no credential setup', 'openrouter', [nous, { ...skeleton('openrouter', 'OpenRouter'), auth_type: undefined }]],
+    [
+      'the not-connected row names no credential setup',
+      'openrouter',
+      [nous, { ...skeleton('openrouter', 'OpenRouter'), auth_type: undefined }]
+    ],
     // Rows as the server lists them for credentials the Providers page cannot collect.
-    ['the provider uses cloud SDK credentials (Bedrock, IAM role)', 'bedrock', [nous, skeleton('bedrock', 'AWS Bedrock', 'aws_sdk')]],
-    ['the provider uses ambient credentials (Vertex, ADC)', 'vertex', [nous, skeleton('vertex', 'Google Vertex AI', 'vertex')]]
+    [
+      'the provider uses cloud SDK credentials (Bedrock, IAM role)',
+      'bedrock',
+      [nous, skeleton('bedrock', 'AWS Bedrock', 'aws_sdk')]
+    ],
+    [
+      'the provider uses ambient credentials (Vertex, ADC)',
+      'vertex',
+      [nous, skeleton('vertex', 'Google Vertex AI', 'vertex')]
+    ]
   ])('flags no working slot when %s', async (_case, provider, status) => {
     answer(status)
     getMoaModels.mockResolvedValue({
@@ -1422,7 +1465,11 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
     expect(screen.queryByText(en.moaNotConnected)).toBeNull()
     expect(screen.queryByRole('button', { name: en.moaOpenProviders })).toBeNull()
     expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(portal ? 1 : 0)
-    expect(row(en.moaAggregator).getAllByRole('combobox').every(box => !box.hasAttribute('disabled'))).toBe(true)
+    expect(
+      row(en.moaAggregator)
+        .getAllByRole('combobox')
+        .every(box => !box.hasAttribute('disabled'))
+    ).toBe(true)
   })
 
   it('withdraws the verdict when the latest verdict request fails', async () => {
@@ -1437,7 +1484,11 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
   })
 
   it('marks the stock preset on a fresh install with the state, not a verdict', async () => {
-    answer([nous, skeleton('openai-codex', 'ChatGPT or Codex Subscription', 'oauth_external'), skeleton('openrouter', 'OpenRouter')])
+    answer([
+      nous,
+      skeleton('openai-codex', 'ChatGPT or Codex Subscription', 'oauth_external'),
+      skeleton('openrouter', 'OpenRouter')
+    ])
     getMoaModels.mockResolvedValue({
       default_preset: 'default',
       active_preset: '',
@@ -1601,7 +1652,9 @@ describe('ModelSettings stale-aux banner dismissal', () => {
     // First visit: the deliberate cross-provider pin surfaces the banner.
     renderModelSettings()
     expect(await screen.findByText(/still run on/)).toBeTruthy()
-    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').settings.model.staleAuxDismiss }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: resolveTranslations('en').settings.model.staleAuxDismiss })
+    )
 
     await waitFor(() => expect(screen.queryByText(/still run on/)).toBeNull())
 
@@ -1686,7 +1739,9 @@ describe('ModelSettings code-skew 503', () => {
     setModelAssignment.mockRejectedValueOnce(skewError)
 
     renderModelSettings()
-    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels })
+    )
     fireEvent.click(screen.getAllByRole('button', { name: 'Set to main' })[0])
     await screen.findByRole('button', { name: 'Restart backend' })
     await act(async () => live.reject(new Error('Catalog unavailable')))
@@ -1694,6 +1749,38 @@ describe('ModelSettings code-skew 503', () => {
     expect(await screen.findByText('Catalog unavailable')).toBeTruthy()
     expect(screen.getByText(/running old code after an update/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Restart backend' })).toBeTruthy()
+  })
+
+  it.each(['success', 'failure'])('ignores an old refresh %s after a backend restart', async outcome => {
+    const recycleBackend = vi.fn().mockResolvedValue({ ok: true })
+    ;(window as unknown as { hermesDesktop: { recycleBackend: typeof recycleBackend } }).hermesDesktop = {
+      recycleBackend
+    }
+    const live = deferred<unknown>()
+    const rows = (model: string) => ({
+      providers: [{ name: 'Nous', slug: 'nous', models: [model], authenticated: true }]
+    })
+    getGlobalModelOptions
+      .mockResolvedValueOnce(rows('start'))
+      .mockReturnValueOnce(live.promise)
+      .mockResolvedValue(rows('after-restart'))
+    setModelAssignment.mockRejectedValueOnce(skewError)
+    renderModelSettings()
+    fireEvent.click(
+      await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels })
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: 'Set to main' })[0])
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart backend' }))
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledTimes(3))
+    if (outcome === 'failure') {
+      await act(async () => live.reject(new Error('old connection')))
+    } else {
+      await act(async () => live.resolve(rows('before-restart')))
+    }
+    expect(screen.queryByText('old connection')).toBeNull()
+    fireEvent.click(screen.getByRole('combobox', { name: 'Model' }))
+    expect(await screen.findByRole('option', { name: 'after-restart' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'before-restart' })).toBeNull()
   })
 
   it('recycles the Desktop-owned backend and reloads the catalog', async () => {

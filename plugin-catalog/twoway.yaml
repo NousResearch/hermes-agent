@@ -1,0 +1,31 @@
+name: twoway
+title: TwoWay
+repo: https://github.com/ardakaano/hermes-twoway
+sha: b283813bc29adf50ff6a7f95fd1a9888f7508e55
+version: "1.0.0"
+description: >-
+  Feedback boards and website popups for indie SaaS: pull the top voted feature requests,
+  turn a founder-approved request into a pull request in their own repo, mark it shipped and
+  reply to voters, or retune the one-question popup on their site. Portable Agent Plugins v1
+  package (plugin.json + mcp.json + two skills, no plugin code) over a hosted Streamable HTTP
+  MCP server at https://twoway.byako.dev/api/mcp. Requires a TwoWay account and an API key
+  (TWOWAY_API_KEY, created in Settings → API keys and kept in the Hermes secret store). The
+  server is marked trust: untrusted, so Hermes asks before every write tool call. Disclosure —
+  the API key as a bearer token, the tool name and its arguments, and the ids asked about are
+  sent to twoway.byako.dev; request titles, descriptions, vote counts, comment bodies, popup
+  question text, CTA links and domain names come back to the model; approved writes change
+  what the public sees on the founder's board and site (status, public reply, popup question,
+  CTA, live state). Repository files are never sent: the Feedback-to-PR skill reads the local
+  codebase and opens the PR itself. No local server, background process, telemetry or
+  self-update. Not affiliated with any other product called TwoWay.
+maintainer: Arda Kaan Ozcan (@ardakaano)
+tier: community
+category: tools
+docs_url: https://twoway.byako.dev
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

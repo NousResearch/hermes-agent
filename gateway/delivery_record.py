@@ -2,8 +2,9 @@
 
 A notification channel that keeps a transcript per delivery sends a short preview and links the full text by
 session id. A notice with no session behind it (a script-only cron job, a failure notice, ``hermes send``) has
-nothing to link, so its plugin asks for one here (``SessionReader.record_delivery``). The caller checks who may
-ask (``hermes_cli.plugin_sdk.delivery_record``); this side checks the request and owns every write.
+nothing to link, so its plugin asks for one here (``SessionReader.record_delivery``). The caller checks that
+the plugin registered the platform (``hermes_cli.plugin_sdk.delivery_record``); this side checks the request
+and owns every write.
 """
 
 from __future__ import annotations

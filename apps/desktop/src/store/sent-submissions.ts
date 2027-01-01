@@ -2,11 +2,14 @@
 // own. The localStorage journals are shared by every window of the origin, so only this set can say
 // which window typed a turn.
 const sent = new Set<string>()
+// The bubble is visible during upload, but it cannot claim a turn until prompt.submit.
+const staging = new Set<string>()
 // A send that never starts (refused, or the window lost its socket) is never taken; the oldest go first.
 const MAX_SENT = 200
 
 /** Remember that this window sends `id` (before its `prompt.submit`; a retry re-notes the same id). */
 export function noteSentSubmission(id: string): void {
+  staging.delete(id)
   sent.delete(id)
   sent.add(id)
 
@@ -15,9 +18,15 @@ export function noteSentSubmission(id: string): void {
   }
 }
 
-/** Whether this window sent `id` and its turn has not started yet. */
+export function noteStagingSubmission(id: string): () => void {
+  staging.add(id)
+
+  return () => staging.delete(id)
+}
+
+/** Whether this window is preparing the send or still waiting for its turn to start. */
 export function sentSubmissionWaits(id: string): boolean {
-  return sent.has(id)
+  return sent.has(id) || staging.has(id)
 }
 
 /** Whether this window sent `id`, answered once: the turn's start takes it. */

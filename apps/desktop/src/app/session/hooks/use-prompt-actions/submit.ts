@@ -41,7 +41,7 @@ import { flushPresenceForSubmit } from '@/store/presence'
 import { queuedChatOffline } from '@/store/queued-chat-route'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import { replyToWire } from '@/store/reply-target'
-import { noteSentSubmission } from '@/store/sent-submissions'
+import { noteSentSubmission, noteStagingSubmission } from '@/store/sent-submissions'
 import {
   $activeSessionId,
   $sessions,
@@ -367,10 +367,22 @@ const captureAmbientDestination = (
   restoredOwner?: { owner: SessionOwnerScope }
 ) => captureSubmissionDestination(sessionId, request, restoredOwner, { ambient: true })
 
-function retainForStaging(owner: SessionOwnerScope, userTurn: boolean) {
-  return isSessionOwnerRoute(owner)
-    ? retainGatewayForAgent(owner.connectionId, owner.profile, { userTurn })
-    : undefined
+async function retainForStaging(owner: SessionOwnerScope, userTurn: boolean, submissionId: string) {
+  const finishStaging = noteStagingSubmission(submissionId)
+
+  try {
+    const release = isSessionOwnerRoute(owner)
+      ? await retainGatewayForAgent(owner.connectionId, owner.profile, { userTurn })
+      : undefined
+
+    return () => {
+      finishStaging()
+      release?.()
+    }
+  } catch (error) {
+    finishStaging()
+    throw error
+  }
 }
 
 /** An existing stored session whose owner no synchronous rung knows yet: the
@@ -1611,7 +1623,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         if (!attachResult) {
           settleCreatedView('publish') // Uploads wait; a held new-chat view goes up first.
-          releaseStaging = await retainForStaging(destination.owner, !options?.automatic)
+          releaseStaging = await retainForStaging(destination.owner, !options?.automatic, submissionId)
           attachResult = await syncAttachmentsForSubmit(sessionId, attachments, {
             updateComposerAttachments: usingComposerAttachments,
             storedSessionId: targetStoredSessionId,

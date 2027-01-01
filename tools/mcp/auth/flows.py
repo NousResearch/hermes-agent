@@ -1304,7 +1304,7 @@ async def _device_metadata(client, server_url, auth_server_url):
     raise SignInServerPublishesNothing("No OAuth authorization server metadata found", asked)
 
 
-def _payload(response, label):
+def _payload(response, label, advice=""):
     try:
         data = response.json()
     except ValueError:
@@ -1312,7 +1312,7 @@ def _payload(response, label):
     if not isinstance(data, dict):
         raise RuntimeError(f"{label}: expected a JSON object")
     if not 200 <= response.status_code < 300:
-        raise RuntimeError(f"{label} failed (HTTP {response.status_code})")
+        raise RuntimeError(f"{label} failed (HTTP {response.status_code}){advice}")
     return data
 
 
@@ -1410,6 +1410,7 @@ async def _authorize(client, provider, cfg):
     from mcp.shared.auth import OAuthToken  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from pydantic import AnyHttpUrl  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.coordinator import google_offline_access_params  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.unusual_servers import secret_method_advice  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     context = provider.context
     resource = context.get_resource_url()
@@ -1422,7 +1423,7 @@ async def _authorize(client, provider, cfg):
     response = await client.post(endpoint, data=data, headers=headers)
     if _drop_added_scope(context, cfg, data, response, "invalid_scope"):
         response = await client.post(endpoint, data=data, headers=headers)
-    authorization = _payload(response, "Device authorization")
+    authorization = _payload(response, "Device authorization", secret_method_advice(provider, response))
     for key in ("device_code", "user_code", "verification_uri"):
         if not isinstance(authorization.get(key), str) or not authorization[key]:
             raise RuntimeError(f"Device authorization is missing {key}")
@@ -1476,7 +1477,7 @@ async def _authorize(client, provider, cfg):
             interval += 5
             continue
         safe_error = error if error in {"access_denied", "expired_token"} else f"HTTP {response.status_code}"
-        raise RuntimeError(f"Device authorization failed: {safe_error}")
+        raise RuntimeError(f"Device authorization failed: {safe_error}{secret_method_advice(provider, response)}")
 
 
 async def login_device(name, server_url, oauth_config, headers=None):
@@ -1493,6 +1494,7 @@ async def login_device(name, server_url, oauth_config, headers=None):
         storage=storage,
         client_metadata=_build_client_metadata(cfg),
         token_user_agent=cfg.get("user_agent"),
+        auth_method_set=bool(cfg.get("token_endpoint_auth_method")),
     )
     httpx = sdk_httpx()
     try:

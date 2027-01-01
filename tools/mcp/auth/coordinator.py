@@ -37,8 +37,8 @@ from tools.mcp.auth.storage import (
     HermesTokenStorage, _get_token_dir, _model_json, _safe_filename, _write_json, remove_oauth_tokens, served_by_advertised_server,
 )
 from tools.mcp.auth.unusual_servers import (
-    entra_issuer_template_matches, follow_up_request, may_use_mcp_host_metadata, mcp_host_metadata_names_server,
-    mcp_host_metadata_url, metadata_absent, metadata_issued_by_origin, settle_follow_up,
+    configured_secret_method, entra_issuer_template_matches, follow_up_request, may_use_mcp_host_metadata, mcp_host_metadata_names_server,
+    mcp_host_metadata_url, metadata_absent, metadata_issued_by_origin, secret_method_advice, settle_follow_up,
 )
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS
 from tools.mcp.missing_scope import insufficient_scope
@@ -458,6 +458,7 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
         "oauth_flow": cfg.get("flow", "browser"),
         "configured_client_id": cfg.get("client_id") or None,
         "configured_client_secret": cfg.get("client_secret") or None,
+        "auth_method_set": bool(cfg.get("token_endpoint_auth_method")),
         **_auth_flows.cimd_provider_kwargs(cfg),
     }
 
@@ -529,6 +530,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     _hermes_logger = logger
     # The server's configured ``headers`` as of its latest connect (class default: tests build via __new__).
     _hermes_forward_headers: dict = {}
+    _hermes_auth_method_set = True  # config names the token endpoint auth method (``configured_secret_method``)
 
     def __init__(
         self,
@@ -541,12 +543,14 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         configured_client_id: str | None = None,
         configured_client_secret: str | None = None,
         scope_filled_in: bool = False,
+        auth_method_set: bool = True,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
         # mcp 2.x uses a task-owned anyio.Lock held across the yielded request; HTTPX may close from another task.
         self.context.lock = anyio.Semaphore(1, max_value=1)  # ty: ignore[invalid-assignment]  # intentional Semaphore drop-in for task-owned anyio.Lock across cross-task HTTPX close
         self._hermes_oauth_flow = oauth_flow
+        self._hermes_auth_method_set = auth_method_set
         self._hermes_token_user_agent = token_user_agent
         # The refresh token the token endpoint answered 429/5xx for, and the monotonic time before which
         # it is not presented again.
@@ -1087,9 +1091,13 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
     def _coerce_client_secret_post(self) -> None:
         """Same rule as ``HermesTokenStorage._coerce_secret_auth_method``, applied to the
-        in-memory client info BEFORE the SDK builds a token-endpoint request from it."""
+        in-memory client info BEFORE the SDK builds a token-endpoint request from it; a configured
+        client follows the server's metadata (``configured_secret_method``)."""
         info = self.context.client_info
         if not info:
+            return
+        if method := configured_secret_method(self):
+            self.context.client_info = info.model_copy(update={"token_endpoint_auth_method": method})
             return
         from mcp.shared.auth import OAuthClientInformationFull
         from tools.mcp.auth.storage import HermesTokenStorage
@@ -1221,7 +1229,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         from mcp.client.auth.oauth2 import OAuthTokenError
         if not (200 <= response.status_code < 300):
             excerpt = hidden_head(" ".join(re.sub(r"<[^>]+>", " ", response.text).split()), 200, _sanitize_error)
-            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": "))
+            raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {excerpt}".rstrip(": ")
+                                  + secret_method_advice(self, response))
         from httpx import HTTPError
         from mcp.client.auth.utils import handle_token_response_scopes
         try:

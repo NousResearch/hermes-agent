@@ -133,6 +133,30 @@ def may_use_mcp_host_metadata(provider: Any) -> bool:
     return info is None or bool(info.issuer) or bool(storage is not None and storage.loaded_client_configured)
 
 
+def configured_secret_method(provider: Any) -> str | None:
+    """How a token request presents the secret of the client set in config when the user named no method: as the
+    server's metadata lists, ``client_secret_post`` when it lists that or nothing. None when the user named one,
+    and for a registered client, whose registration says it. Decided again for every request, so a record
+    saved with an earlier answer never counts as the user's choice."""
+    info, metadata = provider.context.client_info, provider.context.oauth_metadata
+    if not info.client_secret or provider._hermes_auth_method_set or provider._hermes_configured_client_refused:
+        return None
+    listed = getattr(metadata, "token_endpoint_auth_methods_supported", None) or ()
+    basic_only = "client_secret_basic" in listed and "client_secret_post" not in listed
+    return "client_secret_basic" if basic_only else "client_secret_post"
+
+
+def secret_method_advice(provider: Any, response: Any) -> str:
+    """The setting to try when the server refused the configured client (*response*) without listing how it takes
+    the secret. It is not tried here: the refused request may have used up the one-time code (RFC 6749 §4.1.2)."""
+    if (configured_secret_method(provider) is None or b"invalid_client" not in response.content
+            or getattr(provider.context.oauth_metadata, "token_endpoint_auth_methods_supported", None)):
+        return ""
+    return (" -- the server does not say how it takes the client secret, so Hermes sent it in the request body. If the "
+            "client ID and secret are right, set `token_endpoint_auth_method: client_secret_basic` under this "
+            "server's `oauth:` in config.yaml and sign in again.")
+
+
 async def refresh_grant_refused(metadata: Any, response: Any) -> bool:
     """Whether *response* refuses a client registration because it asks for the ``refresh_token`` grant:
     ``invalid_client_metadata`` from a server whose ``grant_types_supported`` leaves that grant out (Penpot).

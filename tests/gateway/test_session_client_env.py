@@ -793,3 +793,10 @@ def test_building_a_client_env_stays_off_the_tool_stack():
     out = subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parents[2], stdin=subprocess.DEVNULL,
                          capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_retry_matches_treats_corrupt_stored_client_env_as_a_different_request():
+    """A corrupt stored ``client_env_json`` returns False like corrupt rules, not JSONDecodeError (#181733)."""
+    from agent.session_client_env import retry_matches
+    assert retry_matches({'client_env_json': '{bad'}, {'client_env': {'PATH': '/bin'}}) is False
+    assert retry_matches({'client_env_json': '{"PATH": "/bin"}'}, {'client_env': {'PATH': '/bin'}}) is True

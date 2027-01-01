@@ -10,7 +10,6 @@ from persistence.sqlite.conversation._store.gateway import list_gateway_sessions
 from persistence.sqlite.conversation._store.messages import append_message, resolve_resume_session_id
 from persistence.sqlite.conversation._store.portability import list_cron_job_runs
 from persistence.sqlite.conversation._store.sessions import (
-    _NOT_A_BARE_ONESHOT_SQL,
     clear_session_activity_labels,
     create_session,
     delete_session,
@@ -25,6 +24,7 @@ from persistence.sqlite.conversation._store.sessions import (
     update_session_cwd,
     update_system_prompt,
 )
+from persistence.sqlite.conversation._store.sql_common import _NOT_A_BARE_ONESHOT_SQL
 from persistence.sqlite.conversation._store.titles import set_session_title
 
 

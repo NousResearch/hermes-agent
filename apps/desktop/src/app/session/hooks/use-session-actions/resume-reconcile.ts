@@ -12,7 +12,12 @@
  * transcript refresh.
  */
 
-import { type ChatMessage, keepNoticesOfUnchangedTurns, rearmRunningToolTail, toChatMessages } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  keepNoticesOfUnchangedTurns,
+  rearmRunningToolTail,
+  toChatMessages
+} from '@/lib/chat-messages'
 import type { SessionMessage, SessionMessagesResponse, SessionResumeResult } from '@/types/hermes'
 
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'

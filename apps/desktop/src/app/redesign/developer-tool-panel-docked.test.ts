@@ -33,7 +33,8 @@ import {
 
 const OVERVIEW = 'portal-overview'
 const zoneOf = (id: string) => findGroupOfPane($layoutTree.get()!, id)!
-const pane = (id: string, data: Record<string, unknown>) => registry.register({ area: 'panes', data, id, render: () => null })
+const pane = (id: string, data: Record<string, unknown>) =>
+  registry.register({ area: 'panes', data, id, render: () => null })
 let stops: (() => void)[] = []
 
 const panelTree = (): LayoutNode =>
@@ -129,46 +130,52 @@ it('gathers Overview into a panel saved with every other tool, whatever those ar
   expect(zoneOf(OVERVIEW).panes).toEqual(expect.arrayContaining(['files', 'review', 'terminal']))
 })
 
-it.each([OVERVIEW, 'files'])('keeps a plugin tab with an enforced dock beside %s when the panel is shown again', anchor => {
-  stops.push(pane('notes:pane', { dock: { enforce: true, pane: anchor, pos: 'center' }, placement: 'right' }))
-  $layoutTree.set(
-    split('row', [
-      group(['sessions']),
-      group(['workspace']),
-      group(anchor === OVERVIEW ? [OVERVIEW, 'notes:pane'] : [OVERVIEW]),
-      group(anchor === OVERVIEW ? ['files'] : ['files', 'notes:pane']),
-      group(['review'])
-    ])
-  )
-
-  toggleDeveloperToolPanel()
-  toggleDeveloperToolPanel()
-  expect(zoneOf('notes:pane').panes).toEqual(expect.arrayContaining([OVERVIEW, 'files', 'review']))
-})
-
-it.each([OVERVIEW, 'notes:pane'])('hides and shows the panel with a plugin tab in it and Files elsewhere, %s in front', front => {
-  stops.push(pane('notes:pane', { dock: { enforce: true, pane: OVERVIEW, pos: 'center' }, placement: 'right' }))
-  // Files' store owns the right side, as in the app: with Files out, closing the panel no longer folds it.
-  const $files = atom(true)
-  bindTreeSideVisibility('right', $files, open => $files.set(open))
-  registerPaneCloser('files', () => $files.set(false))
-  moveTreePane('notes:pane', { groupId: zoneOf(OVERVIEW).id, pos: 'center' })
-  moveTreePane('files', { groupId: zoneOf('workspace').id, pos: 'bottom' })
-  revealTreePane(front)
-
-  for (let press = 0; press < 2; press++) {
-    expect($developerToolShown.get()).toBe(true)
-    toggleDeveloperToolPanel()
-    expect($developerToolShown.get()).toBe(false)
-    expect(zoneOf(OVERVIEW).panes.some(isPaneVisible)).toBe(false)
-    expect(isPaneVisible('files')).toBe(true)
-    expect(zoneOf('notes:pane').id).toBe(zoneOf(OVERVIEW).id)
+it.each([OVERVIEW, 'files'])(
+  'keeps a plugin tab with an enforced dock beside %s when the panel is shown again',
+  anchor => {
+    stops.push(pane('notes:pane', { dock: { enforce: true, pane: anchor, pos: 'center' }, placement: 'right' }))
+    $layoutTree.set(
+      split('row', [
+        group(['sessions']),
+        group(['workspace']),
+        group(anchor === OVERVIEW ? [OVERVIEW, 'notes:pane'] : [OVERVIEW]),
+        group(anchor === OVERVIEW ? ['files'] : ['files', 'notes:pane']),
+        group(['review'])
+      ])
+    )
 
     toggleDeveloperToolPanel()
-    expect(isPaneVisible(front)).toBe(true)
-    expect($hiddenTreePanes.get().has('notes:pane')).toBe(false)
+    toggleDeveloperToolPanel()
+    expect(zoneOf('notes:pane').panes).toEqual(expect.arrayContaining([OVERVIEW, 'files', 'review']))
   }
-})
+)
+
+it.each([OVERVIEW, 'notes:pane'])(
+  'hides and shows the panel with a plugin tab in it and Files elsewhere, %s in front',
+  front => {
+    stops.push(pane('notes:pane', { dock: { enforce: true, pane: OVERVIEW, pos: 'center' }, placement: 'right' }))
+    // Files' store owns the right side, as in the app: with Files out, closing the panel no longer folds it.
+    const $files = atom(true)
+    bindTreeSideVisibility('right', $files, open => $files.set(open))
+    registerPaneCloser('files', () => $files.set(false))
+    moveTreePane('notes:pane', { groupId: zoneOf(OVERVIEW).id, pos: 'center' })
+    moveTreePane('files', { groupId: zoneOf('workspace').id, pos: 'bottom' })
+    revealTreePane(front)
+
+    for (let press = 0; press < 2; press++) {
+      expect($developerToolShown.get()).toBe(true)
+      toggleDeveloperToolPanel()
+      expect($developerToolShown.get()).toBe(false)
+      expect(zoneOf(OVERVIEW).panes.some(isPaneVisible)).toBe(false)
+      expect(isPaneVisible('files')).toBe(true)
+      expect(zoneOf('notes:pane').id).toBe(zoneOf(OVERVIEW).id)
+
+      toggleDeveloperToolPanel()
+      expect(isPaneVisible(front)).toBe(true)
+      expect($hiddenTreePanes.get().has('notes:pane')).toBe(false)
+    }
+  }
+)
 
 it.each([
   ['below the chat', 'workspace', 'bottom'],

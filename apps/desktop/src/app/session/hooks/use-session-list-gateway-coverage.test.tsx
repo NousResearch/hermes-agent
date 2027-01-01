@@ -253,12 +253,24 @@ it('limits primary profile-error carry-forward to primary-owned rows so a health
 it('keeps failed local primary rows and honors healthy remote deletions on a remote-pinned Electron window', async () => {
   const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
   const laptopRow = (id: string, connection_id: string) =>
-    makeSessionInfo({ connection_id, id, last_active: 1000, message_count: 2, profile: 'laptop', source: 'desktop', title: id })
+    makeSessionInfo({
+      connection_id,
+      id,
+      last_active: 1000,
+      message_count: 2,
+      profile: 'laptop',
+      source: 'desktop',
+      title: id
+    })
 
   windowOn('office')
   setApiRequestConnection('office')
   answer = {
-    rows: [laptopRow('local-laptop', 'local'), laptopRow('office-deleted', 'office'), laptopRow('office-kept', 'office')],
+    rows: [
+      laptopRow('local-laptop', 'local'),
+      laptopRow('office-deleted', 'office'),
+      laptopRow('office-kept', 'office')
+    ],
     uncovered: []
   }
   await act(() => result.current.refreshSessions())
@@ -283,7 +295,12 @@ it('preserves a failed local copy when a healthy remote copy shares the same pro
     uncovered: []
   }
   await act(() => result.current.refreshSessions())
-  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+  expect(
+    $sessions
+      .get()
+      .map(s => `${s.connection_id}:${s.id}`)
+      .sort()
+  ).toEqual(['local:shared-1', 'office:shared-1'])
 
   // Local `default` fails while healthy `office` still returns its own `shared-1` copy.
   answer = {
@@ -292,7 +309,12 @@ it('preserves a failed local copy when a healthy remote copy shares the same pro
     uncovered: []
   }
   await act(() => result.current.refreshSessions())
-  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+  expect(
+    $sessions
+      .get()
+      .map(s => `${s.connection_id}:${s.id}`)
+      .sort()
+  ).toEqual(['local:shared-1', 'office:shared-1'])
 })
 
 it('keeps secondary partial profile errors out of primary $sessionProfilesFailed while still carrying forward secondary rows', async () => {
@@ -342,14 +364,24 @@ it('preserves an offline remote copy sharing profile and session id with a healt
     uncovered: []
   }
   await act(() => result.current.refreshSessions())
-  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+  expect(
+    $sessions
+      .get()
+      .map(s => `${s.connection_id}:${s.id}`)
+      .sort()
+  ).toEqual(['local:shared-1', 'office:shared-1'])
 
   answer = {
     rows: [row('shared-1', 'local')],
     uncovered: ['office']
   }
   await act(() => result.current.refreshSessions())
-  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+  expect(
+    $sessions
+      .get()
+      .map(s => `${s.connection_id}:${s.id}`)
+      .sort()
+  ).toEqual(['local:shared-1', 'office:shared-1'])
 })
 
 it('preserves secondary partial profile messaging threads during periodic refreshMessagingSessions', async () => {
@@ -390,7 +422,11 @@ it("an archived chat does not come back from the copies kept of its device's lis
       startFreshSessionDraft: () => undefined
     })
   ).result
-  const listed = () => $sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()
+  const listed = () =>
+    $sessions
+      .get()
+      .map(s => `${s.connection_id}:${s.id}`)
+      .sort()
   const twins = [row('notes', 'office'), row('notes', 'studio')]
   const officePage = sidebarSnapshotScopeKey('registry:office:http%3A%2F%2Foffice.test', 'all')
   const savedOwners = () => readSidebarSnapshot(officePage)?.map(s => s.connection_id ?? 'office')
@@ -400,7 +436,12 @@ it("an archived chat does not come back from the copies kept of its device's lis
   // The page the next switch to Office paints first; its own rows name no machine.
   saveSidebarSnapshot(officePage, [row('notes', undefined), row('notes', 'studio')])
 
-  await act(() => archive.current.archiveSession('notes', $sessions.get().find(s => s.connection_id === 'office')))
+  await act(() =>
+    archive.current.archiveSession(
+      'notes',
+      $sessions.get().find(s => s.connection_id === 'office')
+    )
+  )
   // The project tree of the device on screen never lists Office's chat, so its refresh ends the optimistic hide.
   takeSessionRemovalOwners(['notes'])
   $removedSessionIds.set(new Set())
@@ -532,7 +573,10 @@ it('a chat that moved to another list is remembered only there, and in no saved 
   const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
   const twins = [row('notes', 'office'), row('notes', 'studio')]
   const studioPage = sidebarSnapshotScopeKey('registry:studio:http%3A%2F%2Fstudio.test', 'all')
-  const saved = () => readSidebarSnapshot(studioPage)?.map(r => r.connection_id).sort()
+  const saved = () =>
+    readSidebarSnapshot(studioPage)
+      ?.map(r => r.connection_id)
+      .sort()
   answer = answerOf(twins, [])
   await act(() => result.current.refreshSessions())
   saveSidebarSnapshot(studioPage, twins)
@@ -702,15 +746,24 @@ it('a chat archived here stays gone offline when an older list answer lands afte
   expect(lists()[0]).toEqual([])
 })
 
-it('Undo keeps one agent\'s chat listed offline next to another agent\'s chat with the same id', async () => {
+it("Undo keeps one agent's chat listed offline next to another agent's chat with the same id", async () => {
   const refresh = listHook()
   const archive = archiveHook()
-  const agents = () => $sessions.get().map(s => s.profile).sort()
+  const agents = () =>
+    $sessions
+      .get()
+      .map(s => s.profile)
+      .sort()
   const [own, twin] = ['work', 'home'].map(profile => ({ ...row('notes', 'office'), profile }))
   answer = answerOf([own, twin], [])
   await refresh()
 
-  await act(() => archive.current.archiveSession('notes', $sessions.get().find(s => s.profile === 'work')))
+  await act(() =>
+    archive.current.archiveSession(
+      'notes',
+      $sessions.get().find(s => s.profile === 'work')
+    )
+  )
   endOptimisticHide()
   expect(agents()).toEqual(['home'])
   await act(() => archive.current.unarchiveSession('notes', own))

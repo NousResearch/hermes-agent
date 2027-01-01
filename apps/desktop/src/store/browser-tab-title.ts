@@ -185,7 +185,10 @@ const $focusedCaption = computed(
     const title = chat.row?.title?.trim() || scope?.workspaceTabTitle || ''
     const { connection_id = primaryConnectionId() ?? '', profile } = shownCopy(chat) ?? {}
     // Only the shown copy's own agent may claim it as its Bot Chat, not one whose chat has the same id.
-    const claim = profile && { workspaceMode: 'bots' as const, workspaceOwnerKey: agentOwnerKey(connection_id, profile) }
+    const claim = profile && {
+      workspaceMode: 'bots' as const,
+      workspaceOwnerKey: agentOwnerKey(connection_id, profile)
+    }
     const owner = scope?.workspaceMode === 'bots' ? scope : claim || scope
 
     // A tab captioned with its bot's name has nothing to add to the agent's.

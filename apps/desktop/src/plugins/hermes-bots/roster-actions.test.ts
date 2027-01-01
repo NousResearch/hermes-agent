@@ -169,7 +169,10 @@ describe('backend read state shared across devices', () => {
     hostMock.setFocused('hub-chat', { connectionId: 'local', profile: 'hub' })
     const stop = bindRosterReads()
     $lastRoster.set([
-      { ...hub({ last_active: 200, last_read_at: 120, message_count: 4, unread: true }), connectionId: 'local' } as RosterRow
+      {
+        ...hub({ last_active: 200, last_read_at: 120, message_count: 4, unread: true }),
+        connectionId: 'local'
+      } as RosterRow
     ])
     hostMock.setFocused('')
     $lastRoster.set([hub({ last_active: 300, message_count: 8 })])
@@ -215,7 +218,9 @@ describe('one rule for what this window has seen', () => {
     hostMock.setFocused('hub-chat', { connectionId: 'local', profile: 'hub' })
     viewMock.mockReturnValue(false)
     const stop = bindRosterReads()
-    $lastRoster.set([page({ last_active: 200, last_read_at: 120, message_count: 4, unread: true }, { connectionId: 'local' })])
+    $lastRoster.set([
+      page({ last_active: 200, last_read_at: 120, message_count: 4, unread: true }, { connectionId: 'local' })
+    ])
 
     expect(markUnreadMock).toHaveBeenCalledWith('hub-chat', 'hub', 'local')
     expect(ackMock).not.toHaveBeenCalled()
@@ -233,7 +238,9 @@ describe('one rule for what this window has seen', () => {
 
     $lastRoster.set([page({ last_read_at: 130, message_count: 4, unread: false }, { rosterRevision: 3 })])
     expect(ackMock).not.toHaveBeenCalled()
-    expect(hiddenMock).toHaveBeenLastCalledWith('hermes-bots', [expect.objectContaining({ lastReadAt: 120, unread: true })])
+    expect(hiddenMock).toHaveBeenLastCalledWith('hermes-bots', [
+      expect.objectContaining({ lastReadAt: 120, unread: true })
+    ])
 
     $lastRoster.set([page({ last_read_at: 130, message_count: 4, unread: false }, { rosterRevision: 6 })])
     expect(ackMock).toHaveBeenCalledWith('hub-chat', 'hub')
@@ -245,13 +252,17 @@ describe('one rule for what this window has seen', () => {
     const { $lastRoster } = await import('./data')
 
     const stop = bindRosterReads()
-    $lastRoster.set([page({ last_read_at: 120, message_count: 4, unread: true }, { connectionId: 'local', rosterRevision: 0 })])
+    $lastRoster.set([
+      page({ last_read_at: 120, message_count: 4, unread: true }, { connectionId: 'local', rosterRevision: 0 })
+    ])
     const [owner] = ownersMock.mock.lastCall![0]
     owner.onStart()
     owner.consumePolledFinish()
 
     // In flight since before the turn: its read predates the reply this window just saw finish.
-    $lastRoster.set([page({ last_read_at: 130, message_count: 4, unread: false }, { connectionId: 'local', rosterRevision: 0 })])
+    $lastRoster.set([
+      page({ last_read_at: 130, message_count: 4, unread: false }, { connectionId: 'local', rosterRevision: 0 })
+    ])
     expect(ackMock).not.toHaveBeenCalled()
     stop()
   })
@@ -265,7 +276,14 @@ describe('a Bot Chat is read through core, like a listed chat', () => {
     const stop = bindRosterReads()
     $lastRoster.set([
       {
-        canonical_session: { earlier_ids: ['old'], id: 'reg', last_read_at: 120, message_count: 4, resolved_id: 'tip', unread: true },
+        canonical_session: {
+          earlier_ids: ['old'],
+          id: 'reg',
+          last_read_at: 120,
+          message_count: 4,
+          resolved_id: 'tip',
+          unread: true
+        },
         connectionId: 'remote-a',
         name: 'ops',
         targetProfile: 'backend-ops'
@@ -379,25 +397,28 @@ describe('new activity after the seed', () => {
     expect(markUnreadMock.mock.calls).toEqual([['side', 'research']])
   })
 
-  it.each(['background', 'focused', 'prompt', 'both'])('keeps a pending reply across gateway activation (%s)', async via => {
-    const { trackInboundActivity } = await loadActions()
-    trackInboundActivity([bot(2, true)])
-    trackInboundActivity([{ ...bot(3, true), remoteTurn: 'working' }])
-    if (via === 'focused') {
-      hostMock.setFocused('chat', { connectionId: 'studio', profile: 'research' })
-    } else if (via === 'prompt') {
-      trackInboundActivity([bot(3, false)])
-      expect(markUnreadMock).not.toHaveBeenCalled()
+  it.each(['background', 'focused', 'prompt', 'both'])(
+    'keeps a pending reply across gateway activation (%s)',
+    async via => {
+      const { trackInboundActivity } = await loadActions()
+      trackInboundActivity([bot(2, true)])
+      trackInboundActivity([{ ...bot(3, true), remoteTurn: 'working' }])
+      if (via === 'focused') {
+        hostMock.setFocused('chat', { connectionId: 'studio', profile: 'research' })
+      } else if (via === 'prompt') {
+        trackInboundActivity([bot(3, false)])
+        expect(markUnreadMock).not.toHaveBeenCalled()
+      }
+      trackInboundActivity([bot(4, false, via === 'both' ? 300 : 200)])
+      hostMock.setFocused('')
+      trackInboundActivity([bot(4, true)])
+      const expected = via === 'focused' ? [] : [['chat', 'research', 'studio']]
+      if (via === 'both') {
+        expected.unshift(['side', 'research'])
+      }
+      expect(markUnreadMock.mock.calls).toEqual(expected)
     }
-    trackInboundActivity([bot(4, false, via === 'both' ? 300 : 200)])
-    hostMock.setFocused('')
-    trackInboundActivity([bot(4, true)])
-    const expected = via === 'focused' ? [] : [['chat', 'research', 'studio']]
-    if (via === 'both') {
-      expected.unshift(['side', 'research'])
-    }
-    expect(markUnreadMock.mock.calls).toEqual(expected)
-  })
+  )
 
   it('uses the observed turn edge on peers without a message count', async () => {
     const { trackInboundActivity } = await loadActions()
@@ -445,7 +466,10 @@ describe('new activity after the seed', () => {
     trackInboundActivity([counted(8, 7500)])
     trackInboundActivity([counted(8, 8000)])
     expect(sent()).toBe(2)
-    expect(osNotifyMock.mock.calls[0][0]).toMatchObject({ body: 'All checks passed', title: expect.stringMatching(/scout/i) })
+    expect(osNotifyMock.mock.calls[0][0]).toMatchObject({
+      body: 'All checks passed',
+      title: expect.stringMatching(/scout/i)
+    })
 
     hostMock.setFocused('scout-chat', { connectionId: 'local', profile: 'scout' })
     trackInboundActivity([counted(10, 9000)])

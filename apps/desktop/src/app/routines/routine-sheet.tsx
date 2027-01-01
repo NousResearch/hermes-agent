@@ -55,14 +55,23 @@ import { ROUTINE_FORM_ID, RoutineSheetFooter } from './routine-sheet-footer'
 import type { RoutineSource } from './routine-source'
 import { RoutineTemplates } from './routine-templates'
 import { useRoutinesCopy } from './routines-copy'
-import { $routineSheet, closeRoutineSheet, refOf, sameRoutine, selectRoutine, type RoutineSheet as SheetState } from './routines-store'
+import {
+  $routineSheet,
+  closeRoutineSheet,
+  refOf,
+  sameRoutine,
+  selectRoutine,
+  type RoutineSheet as SheetState
+} from './routines-store'
 
 /** Where each draft error sends focus: the field that has to change. */
 const ERROR_FIELD: Record<DraftError, string> = { prompt: 'routine-instruction', schedule: 'routine-frequency' }
 
 function focusInvalidField(invalid: DraftError) {
   const field = document.getElementById(ERROR_FIELD[invalid])
-  const control = field?.matches('input, textarea') ? field : field?.querySelector<HTMLElement>('button, input, textarea')
+  const control = field?.matches('input, textarea')
+    ? field
+    : field?.querySelector<HTMLElement>('button, input, textarea')
   control?.focus()
 }
 
@@ -73,7 +82,14 @@ function pausedTarget(source: RoutineSource, profile: string) {
   const connection = $connectionsRegistry.get()?.connections.find(row => row.id === connectionId)
   const override = source.connectionId ? null : $profileRemoteOverrides.get()[profile]?.url
   const key = JSON.stringify([
-    connectionId, connection?.url, connection?.host, connection?.port, connection?.user, override, profile, backend
+    connectionId,
+    connection?.url,
+    connection?.host,
+    connection?.port,
+    connection?.user,
+    override,
+    profile,
+    backend
   ])
 
   return key
@@ -243,33 +259,37 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const ownsSheet = () => $routineSheet.get() === sheet
 
   async function save(attempt: null | PausedAttempt) {
-    return source.mutate(job?.connection_id, async isCurrent => {
-      if (job) {
-        return updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
-      }
+    return source.mutate(
+      job?.connection_id,
+      async isCurrent => {
+        if (job) {
+          return updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
+        }
 
-      const scope = source.createScope(draft.profile)
-      const body = createPayload(draft)
+        const scope = source.createScope(draft.profile)
+        const body = createPayload(draft)
 
-      if (!attempt) {
-        return createCronJob(body, scope)
-      }
+        if (!attempt) {
+          return createCronJob(body, scope)
+        }
 
-      const resolved = await resolvePausedAttempt(attempt, source, draft.profile, copy.pausedTargetChanged)
+        const resolved = await resolvePausedAttempt(attempt, source, draft.profile, copy.pausedTargetChanged)
 
-      if (!isCurrent()) {
-        return null
-      }
+        if (!isCurrent()) {
+          return null
+        }
 
-      setStaged({ ...attempt, resolved })
-      const saved = await createPausedCronJob(attempt.id, body, scope, resolved)
+        setStaged({ ...attempt, resolved })
+        const saved = await createPausedCronJob(attempt.id, body, scope, resolved)
 
-      if (!confirmedPaused(saved, resolved.profile)) {
-        throw new Error(copy.pauseUnconfirmed)
-      }
+        if (!confirmedPaused(saved, resolved.profile)) {
+          throw new Error(copy.pauseUnconfirmed)
+        }
 
-      return saved
-    }, ownsSheet)
+        return saved
+      },
+      ownsSheet
+    )
   }
 
   /** Validate and save; `paused` (Save paused) creates the routine paused in the same request. */
@@ -342,7 +362,10 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           {agentChoice && (
             <AgentField
               connectionId={job?.connection_id}
-              locked={Boolean(job || staged)} onChange={profile => set({ profile })} profile={draft.profile} />
+              locked={Boolean(job || staged)}
+              onChange={profile => set({ profile })}
+              profile={draft.profile}
+            />
           )}
           {!job && <StartFromField onChange={pickStart} value={start} />}
           {choosing && (
@@ -452,7 +475,12 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
         scriptOnly={scriptOnly}
         value={draft.deliver}
       />
-      <AdvancedFields draft={draft} routineId={developer && job ? job.id : undefined} scriptOnly={scriptOnly} set={set} />
+      <AdvancedFields
+        draft={draft}
+        routineId={developer && job ? job.id : undefined}
+        scriptOnly={scriptOnly}
+        set={set}
+      />
     </>
   )
 }

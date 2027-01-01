@@ -68,7 +68,8 @@ const STALL_PARK_RETRY_MAX_MS = 5 * 60_000
 /** Park a scope whose stall budget ran out, scheduling its next keeper attempt. */
 export function parkStalledSecondary(entry: Secondary): void {
   entry.stallParks += 1
-  entry.stallRetryAt = Date.now() + Math.min(STALL_PARK_RETRY_MAX_MS, STALL_PARK_RETRY_BASE_MS * 2 ** (entry.stallParks - 1))
+  entry.stallRetryAt =
+    Date.now() + Math.min(STALL_PARK_RETRY_MAX_MS, STALL_PARK_RETRY_BASE_MS * 2 ** (entry.stallParks - 1))
   entry.wantOpen = false
   entry.stalledDials = 0
 }
@@ -120,7 +121,8 @@ export function shownSocketState(gateway: Secondary['gateway'], state: Connectio
 }
 
 /** Whether a request was turned away only because its machine is being redialed. */
-export const isRedialingError = (error: unknown): boolean => errorText(error).includes('is reconnecting; retry after it settles')
+export const isRedialingError = (error: unknown): boolean =>
+  errorText(error).includes('is reconnecting; retry after it settles')
 
 /** Update backoff/cooldown history when a secondary socket disconnects, logging relay closes (4513/4514). */
 export function recordSecondaryDisconnect(entry: Secondary): void {

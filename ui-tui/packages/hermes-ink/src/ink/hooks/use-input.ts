@@ -74,22 +74,25 @@ const useInput = (inputHandler: Handler, options: Options = {}) => {
     latest.current = { inputHandler, isActive: options.isActive }
   })
 
-  const handleData = useCallback((event: InputEvent) => {
-    const { inputHandler, isActive } = latest.current
+  const handleData = useCallback(
+    (event: InputEvent) => {
+      const { inputHandler, isActive } = latest.current
 
-    if (isActive === false) {
-      return
-    }
+      if (isActive === false) {
+        return
+      }
 
-    const { input, key } = event
+      const { input, key } = event
 
-    // If app is not supposed to exit on Ctrl+C, then let input listener handle it
-    // Note: discreteUpdates is called at the App level when emitting events,
-    // so all listeners are already within a high-priority update context.
-    if (!(input === 'c' && key.ctrl) || !exitOnCtrlC) {
-      inputHandler(input, key, event)
-    }
-  }, [exitOnCtrlC])
+      // If app is not supposed to exit on Ctrl+C, then let input listener handle it
+      // Note: discreteUpdates is called at the App level when emitting events,
+      // so all listeners are already within a high-priority update context.
+      if (!(input === 'c' && key.ctrl) || !exitOnCtrlC) {
+        inputHandler(input, key, event)
+      }
+    },
+    [exitOnCtrlC]
+  )
 
   useEffect(() => {
     inputEmitter?.on('input', handleData)

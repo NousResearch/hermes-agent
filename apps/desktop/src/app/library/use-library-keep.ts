@@ -114,8 +114,7 @@ export function useLibraryKeep(
   )
 
   const connectionOf = useCallback(
-    (item: ArtifactRecord) =>
-      itemOwners.get(item) ?? recordOwners.get(item) ?? storedConnections.get(item.id) ?? owner,
+    (item: ArtifactRecord) => itemOwners.get(item) ?? recordOwners.get(item) ?? storedConnections.get(item.id) ?? owner,
     [itemOwners, owner, recordOwners, storedConnections]
   )
 

@@ -948,9 +948,7 @@ class PreparedCompaction:
 
         return self._start(window, origin, self._run_checkpoint_pass, job)
 
-    def _start_summary(
-        self, compressor: Any, messages: _Rows, origin: str,
-    ) -> Optional[threading.Thread]:
+    def _start_summary(self, compressor: Any, messages: _Rows, origin: str) -> Optional[threading.Thread]:
         working, _pruned, start, end = compressor._plan_compaction_window(messages)
         if start >= end:
             return None
@@ -974,11 +972,8 @@ class PreparedCompaction:
         window = _Window(compressor._session_id, start, end, prefix_identities(working, end))
         return self._start(window, origin, self._run_pass, job)
 
-    def maybe_prepare(
-        self, agent: Any, compressor: Any, messages: _Rows, origin: str,
-    ) -> Optional[threading.Thread]:
-        """Start the pass when the next compaction is near and none ran yet; returns the started thread.
-        Never raises."""
+    def maybe_prepare(self, agent: Any, compressor: Any, messages: _Rows, origin: str) -> Optional[threading.Thread]:
+        """Start one pass near the compaction threshold and return its thread, or None. Never raises."""
         sent, self._sent = self._sent, None
         try:
             self._count_unspliced()
@@ -992,6 +987,11 @@ class PreparedCompaction:
                 if held.route == route:
                     return None  # one summary per compaction: later messages join the tail at the splice
                 self.discard("the chat moved to another model, instructions or tools", "superseded")
+            from agent.compaction.persistence.recovery import _lease_holder
+
+            session_id = compressor._session_id
+            if session_id and _lease_holder(compressor._session_db, session_id, compressor._store_interface()):
+                return None  # Hygiene can outlive the turn's wait. Its commit would invalidate this pass.
             if route is not None:
                 return self._start_checkpoint(agent, compressor, messages, origin, route, sent)
             return self._start_summary(compressor, messages, origin)

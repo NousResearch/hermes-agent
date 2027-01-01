@@ -5,11 +5,22 @@
  *  routing and ambient profile scoping all read this one table. */
 const PROFILE_COLLECTION_ROUTES: Readonly<Record<string, readonly string[]>> = {
   active: ['GET', 'POST'],
+  catalog: ['GET', 'POST'],
+  'catalog/setup': ['GET', 'POST'],
+  'catalog/update': ['POST'],
   import: ['POST'],
   'projects/tree': ['GET'],
   sessions: ['GET'],
   'sessions/pull-requests': ['POST'],
   'sessions/sidebar': ['GET']
+}
+
+/** Setup before Add is catalog discovery. After Add the query (GET) or body (POST)
+ *  names the copy, independently of the sidebar's ambient selection. */
+export function namesCatalogCopy(url: URL, method?: string): boolean {
+  const route = profileCollectionRoute(url.pathname, method)
+
+  return route === 'catalog/update' || (route === 'catalog/setup' && (method?.toUpperCase() === 'POST' || url.searchParams.has('name')))
 }
 
 /** The `/api/profiles/` suffix of *pathname* (trailing slashes dropped), or '' for any other path. */

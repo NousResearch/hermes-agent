@@ -54,6 +54,8 @@ class ValidationReport:
     checks: list[tuple[str, bool, str]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     isolation: Optional[dict[str, Any]] = None  # plugin-host readiness; informational, never fails
+    files: list[dict[str, Any]] = field(default_factory=list)  # an agent package's inventory
+    addresses: list[dict[str, Any]] = field(default_factory=list)  # the web addresses it names, with places
 
     @property
     def failures(self) -> list[str]:
@@ -82,6 +84,7 @@ class ValidationReport:
             ],
             "warnings": list(self.warnings),
             "isolation": self.isolation,
+            **({"files": self.files, "addresses": self.addresses} if self.files else {}),
         }
 
 
@@ -940,6 +943,7 @@ def _check_security_scan(report: ValidationReport, plugin_dir: Path,
     installer leaves them out, and each is listed as a warning. A reviewed finding that no longer
     occurs warns, never fails: it lets nothing in, and the reviewer drops it from the entry."""
     from hermes_cli.plugins_install_scan import reviewed_finding_lines, scan_plugin
+    from tools.skills_guard import _one_line
 
     reviewed = _reviewed_at_pin(report, plugin_dir, catalog_entry)
     result = scan_plugin(plugin_dir, reviewed=reviewed)
@@ -951,7 +955,7 @@ def _check_security_scan(report: ValidationReport, plugin_dir: Path,
             report.warn(f"stale reviewed_scan_findings line: {r.pattern_id} at {r.file}:{line} no longer "
                         "occurs at this pin; remove the line from the entry")
     flagged = [f for f in result.findings if f.severity in ("critical", "high")]
-    summary = ", ".join(sorted({f"{f.pattern_id} ({Path(f.file).name}:{f.line})" for f in flagged})) or "no findings"
+    summary = ", ".join(sorted({f"{f.pattern_id} ({_one_line(f.file)}:{f.line})" for f in flagged})) or "no findings"
     if result.verdict == "dangerous":
         report.add("security scan", False, f"dangerous: {summary}")
         return

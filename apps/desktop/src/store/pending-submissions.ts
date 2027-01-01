@@ -501,23 +501,8 @@ export function reconcilePendingSubmissions(
     writeSessionQueue(key, next)
   }
 
-  reconcileQueueHold(key, held, fence)
-}
-
-// The newest snapshot fence each queue's hold was read from: the hold has no per-row fence, so a
-// delayed older snapshot must not lift (or set) the pause a newer one reported.
-const holdFences = new Map<string, PendingSnapshotFence>()
-
-function reconcileQueueHold(key: string, held: unknown, fence?: PendingSnapshotFence): void {
-  if (typeof held !== 'boolean' || predates(fence, holdFences.get(key))) {
-    return
-  }
-
-  if (fence) {
-    holdFences.set(key, fence)
-  }
-
-  reconcileOwnerQueueHold(key, held)
+  // The hold (and the fence ordering it) lives with the park it lifts, so it follows a migrated queue.
+  reconcileOwnerQueueHold(key, held, fence)
 }
 
 /** Project a runtime info snapshot's pending set (and its queue hold) onto `storedId`'s queue. */

@@ -1425,10 +1425,10 @@ def _skip_shell_whitespace(command: str, pos: int) -> int:
     return pos
 
 
-def _read_shell_word(command: str, pos: int) -> tuple[int, int, str]:
-    """Read one shell word without executing expansions."""
+def _read_shell_word(command: str, pos: int, subst: str = "u") -> tuple[int, int, str]:
+    """Read one shell word without executing expansions. *subst* as in _scan_shell: "uq" also skips `"$(...)"` whole."""
     start = end = _skip_shell_whitespace(command, pos)
-    for kind, i, j, quote in _scan_shell(command, start, subst="u", brace=True):
+    for kind, i, j, quote in _scan_shell(command, start, subst=subst, brace=True):
         if kind == "char" and quote is None and (command[i].isspace() or command[i] in ";&|<>()"):
             break
         end = j
@@ -1480,7 +1480,7 @@ def _replace_simple_shell_expansions(word: str) -> str:
 def _strip_shell_word_syntax(word: str) -> str:
     return "".join(
         word[i + 1] if kind == "esc" else word[i]
-        for kind, i, _, _ in _scan_shell(word) if kind != "quote"
+        for kind, i, j, _ in _scan_shell(word) if kind != "quote" and word[i:j] != "\\\n"
     )
 
 
@@ -1577,6 +1577,8 @@ def _iter_shell_command_word_spans(command: str):
             if word_start == word_end:
                 break
             pos = word_end
+            if not word.replace("\\\n", ""):  # a line wrapped before the next word is not a word
+                continue
             deobfuscated = _deobfuscate_shell_word_for_detection(word)
             name = os.path.basename(deobfuscated).lower()
             if skip_arg:

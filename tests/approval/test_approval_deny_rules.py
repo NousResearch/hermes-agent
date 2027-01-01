@@ -66,6 +66,57 @@ class TestMatchUserDenyRule:
         assert mod._match_user_deny_rule('git "sta tus"') is None
         assert mod._match_user_deny_rule(r'git "st\atus"') is None  # a backslash inside "..." stays
 
+def test_git_global_options_do_not_hide_the_denied_subcommand(deny_config, clean_env, monkeypatch):
+    """`git -C <dir> push` is the `git push` a rule names, under yolo too; the typed spelling still matches."""
+    monkeypatch.setattr(mod, "_YOLO_MODE_FROZEN", True)
+    deny_config(["git push --force*", "git push -f *"])
+    for command in (
+        "git -C /srv/repo push --force origin main",
+        "git -c push.default=simple push --force origin main",
+        "git --git-dir=/srv/repo.git --work-tree /srv/repo push -f origin main",
+        "git --no-pager push --force origin main",
+        "git '-C' \"/srv/my repo\" push --force origin main",
+        r"git -C /srv/my\ repo push --force origin main",
+        "git -C $(git rev-parse --show-toplevel) push --force origin main",
+        "cd /srv && sudo -E /usr/bin/git -C repo push --force origin main; true",
+        "bash -c 'git -C /srv/repo push --force'",
+        "GIT -C /srv/repo push --force",
+        'git -C "$(dirname "/srv/my repo/x")" push --force origin main',
+        "git \\\n-C /srv/repo push --force origin main",
+        # Wrapped over indented lines.
+        "git -C /srv/repo \\\n    push --force origin main",
+        "git -C \\\n  /srv/repo push --force origin main",
+        "git \\\n  --no-pager \\\n  -C r \\\n  push \\\n  --force \\\n  origin main",
+        "git -C '' push --force",
+        "cd /srv && \\\n  git -C repo push --force origin main",
+        "sudo -u bob \\\n  git --no-pager push --force",
+        "git\\\n  -C\\\n  r push --force",
+        # Redirections between the words.
+        "git -C repo >/dev/null push --force origin main",
+        "git -C 2>/dev/null repo push --force origin main",
+        "git --no-pager &> \\\n log 2>&1 push --force",
+        # An apostrophe inside the value's nested quotes.
+        "git -C \"$(echo \"/srv/bob's\")\" push  \"--force\"",
+    ):
+        result = mod.check_all_command_guards(command, "local")
+        assert result.get("user_deny") is True and result["approved"] is False, command
+    for command in (
+        "git -C /srv/repo push origin main", "git -C push --force", "git -c alias.x='push --force' status",
+        "git -C /srv/repo log --grep 'git push --force'", "git -C", "git --no-pager", "git log -C push --force",
+        "git --help push --force", 'git -C "$(dirname "a push --force")" status',
+        "git -C r \\\n  status", "git -C r \\\n", "git -C r > push --force", "git -C '' status push --force", "git -C r >",
+    ):
+        assert approval_floors._match_user_deny_rule(command) is None, command
+    deny_config(["git -C /srv/*"])
+    assert approval_floors._match_user_deny_rule("git -C /srv/repo status") == "git -C /srv/*"
+    deny_config(["git", 'git commit -m "wip"*'])
+    assert approval_floors._match_user_deny_rule("git -C r") is None
+    assert approval_floors._match_user_deny_rule('git commit \\\n  -m "wip"')
+    deny_config(["/usr/bin/git push*"])
+    assert approval_floors._match_user_deny_rule("/usr/bin/git -C r push")
+    assert approval_floors._match_user_deny_rule("git -C r push") is None
+
+
 def test_deny_follows_executable_identity(deny_config, clean_env, monkeypatch):
     """Paths, prefixes and shell carriers cannot outrank an explicit deny."""
     commands = [
@@ -262,6 +313,7 @@ def test_deny_reads_a_benign_nested_command_through(command, guard, deny_config,
 
 
 @pytest.mark.parametrize("command", (
+    pytest.param("\n".join(f"H{i}=`git -C repo{i} rev-parse HEAD`" for i in range(150)), id="backticked-git-options"),
     pytest.param("eval " * 5 + shlex.quote(_SCRIPT_LINES), id="five-evals-40kb-script"),
     pytest.param("bash <<'EOF'\n" + _SCRIPT_LINES + "\n" + _SCRIPT_LINES[:20000] + "\nEOF", id="heredoc-60kb"),
 ))

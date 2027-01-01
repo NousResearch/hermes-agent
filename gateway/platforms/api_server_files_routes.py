@@ -8,7 +8,7 @@ import hashlib
 import logging
 import os
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -49,7 +49,7 @@ def _file_object(record: dict) -> dict:
     """OpenAI ``FileObject`` presentation of an internal store record."""
     created_at = datetime.fromisoformat(record["created_at"])
     if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=timezone.utc)
+        created_at = created_at.replace(tzinfo=UTC)
     return {
         "id": record["id"],
         "object": "file",

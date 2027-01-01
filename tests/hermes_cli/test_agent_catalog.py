@@ -160,7 +160,7 @@ def test_configurable_toolsets_and_categories():
         )
 
 
-def test_contract_from_yaml_and_live_json(tree, monkeypatch):
+def test_contract_from_yaml_and_live_json(tree, charts, monkeypatch):
     import hermes_yaml as yaml
 
     public = {
@@ -170,7 +170,12 @@ def test_contract_from_yaml_and_live_json(tree, monkeypatch):
             {"slug": "mail", "name": "Mail", "description": "Inbox", "required": True}
         ],
         "plugins": [
-            {"name": "charts", "description": "Draw charts", "required": False}
+            {
+                "name": "charts",
+                "title": "Charts",
+                "description": "Official description",
+                "required": False,
+            }
         ],
         "mcpServers": [
             {
@@ -438,7 +443,7 @@ def test_shipped_distributions_match_public_cards_and_install_inputs():
         assert card["connectors"] == [c.model_dump() for c in package.connectors]
         assert card["requiresHermes"] == manifest.get("hermes_requires", "")
         assert [
-            {k: p[k] for k in ("name", "ref", "required")} for p in card["plugins"]
+            {k: p[k] for k in ("name", "required")} for p in card["plugins"]
         ] == [{"required": True, **p} for p in manifest.get("plugins", [])]
         store = root / "cron/jobs.json"
         rows = (
@@ -472,7 +477,7 @@ def test_shipped_distributions_match_public_cards_and_install_inputs():
 
 
 @pytest.fixture
-def distribution(tree, monkeypatch):
+def charts(tree, monkeypatch):
     from hermes_cli import plugin_catalog
 
     plugins = tree.parent / "plugin-catalog"
@@ -491,6 +496,11 @@ def distribution(tree, monkeypatch):
             }
         )
     )
+    return plugins
+
+
+@pytest.fixture
+def distribution(tree, charts):
     listing: dict[str, object] = {
         k: ENTRY[k] for k in ("name", "title", "description", "maintainer", "category")
     }
@@ -561,7 +571,6 @@ def test_canonical_reviews_join_by_id_and_ignore_old_bundled_feed(
             "title": "Charts",
             "required": True,
             "description": "Official description",
-            "ref": "b" * 40,
         }
     ]
     entry = catalog.lookup_entry("news")
@@ -573,10 +582,13 @@ def test_canonical_reviews_join_by_id_and_ignore_old_bundled_feed(
     assert pkg.plugins[0].ref == "b" * 40 and pkg.plugins[0].required
 
 
-def test_feed_pins_resolve_reviewed_metadata_and_removals(distribution):
+@pytest.mark.parametrize(
+    "older_ref", [{}, {"ref": "b" * 40}], ids=["name-only", "older-ref"]
+)
+def test_feed_plugins_resolve_reviewed_metadata_and_removals(distribution, older_ref):
     pin = {
         "name": "charts",
-        "ref": "b" * 40,
+        **older_ref,
         "required": False,
         "title": "Fake",
         "description": "Fake",
@@ -599,7 +611,9 @@ def test_feed_pins_resolve_reviewed_metadata_and_removals(distribution):
             catalog.entry_from_mapping({**ENTRY, "plugins": [{**pin, **change}]})
             is None
         )
-    # The catalog has reviewed another commit since: the agent stays listed at its own ref.
+    bare = catalog.entry_from_mapping({**ENTRY, "plugins": [{"name": "charts"}]})
+    assert bare is not None and bare.plugins[0].required
+    # A ref from an older feed stays readable after the catalog reviews another commit.
     older = catalog.entry_from_mapping({**ENTRY, "plugins": [{**pin, "ref": "a" * 40}]})
     assert older is not None and older.plugins[0].ref == "a" * 40
     removed = distribution.parents[2] / "plugin-catalog/removed.yaml"
@@ -608,7 +622,7 @@ def test_feed_pins_resolve_reviewed_metadata_and_removals(distribution):
 
 
 @pytest.mark.parametrize(
-    "change", ["broken", "unknown_id", "duplicate", "script", "missing_ref", "schedule"]
+    "change", ["broken", "unknown_id", "duplicate", "script", "unlisted_plugin", "schedule"]
 )
 def test_invalid_distribution_never_falls_back_to_agent_yaml(
     distribution, change, monkeypatch
@@ -622,9 +636,9 @@ def test_invalid_distribution_never_falls_back_to_agent_yaml(
     path = distribution / "distribution.yaml"
     if change == "broken":
         path.write_text("[broken")
-    elif change == "missing_ref":
+    elif change == "unlisted_plugin":
         manifest = json.loads(path.read_text())
-        del manifest["plugins"][0]["ref"]
+        manifest["plugins"] = [{"name": "unknown"}]
         path.write_text(json.dumps(manifest))
     else:
         store = distribution / "cron/jobs.json"
@@ -647,10 +661,14 @@ def test_invalid_distribution_never_falls_back_to_agent_yaml(
     ["plugins", "connectors", "env_requires", "mcp_servers", "version", "deliver"],
 )
 def test_staged_distribution_must_match_review(distribution, change):
+    manifest = distribution / "distribution.yaml"
+    manifest.write_text(
+        json.dumps({**json.loads(manifest.read_text()), "plugins": [{"name": "charts"}]})
+    )
     local = catalog.lookup_entry("news", live=False)
     assert local is not None
     wire = {**local.model_dump(by_alias=True), **ENTRY, "bundled": False}
-    wire["plugins"] = [{"name": "charts", "ref": "b" * 40, "required": True}]
+    wire["plugins"] = [{"name": "charts", "required": True}]
     remote = catalog.AgentCatalogEntry.model_validate(wire)
     package = catalog.read_market_package(distribution, remote)
     assert package.soul == "Edit stories." and package.plugins[0].title == "Charts"
@@ -781,15 +799,25 @@ def test_bad_job_cannot_expose_private_prompt_in_review_errors(distribution, cap
     assert "private am edition" not in caplog.text + str(exc.value)
 
 
-def test_legacy_manifest_only_plugin_preview_keeps_original_shape(tree):
+def test_legacy_manifest_only_plugin_preview_needs_a_listed_plugin(tree, charts):
     (tree / "news.yaml").write_text(
         json.dumps({**ENTRY, "tier": "official", "bundled": True})
     )
     root = tree / "bundled/news"
     root.mkdir(parents=True)
-    (root / "agent.yaml").write_text(json.dumps({"plugins": [{"name": "paper"}]}))
+    (root / "agent.yaml").write_text(json.dumps({"plugins": [{"name": "charts"}]}))
     [card] = catalog.catalog_entries_payload(live=False)
-    assert card["plugins"] == [{"name": "paper", "required": False, "description": ""}]
+    assert card["plugins"] == [
+        {
+            "name": "charts",
+            "title": "Charts",
+            "required": True,
+            "description": "Official description",
+        }
+    ]
+    (charts / "charts.yaml").unlink()
+    [card] = catalog.catalog_entries_payload(live=False)
+    assert card["plugins"] == []
 
 
 def test_read_market_package_uses_live_plugin_removals(distribution, monkeypatch):

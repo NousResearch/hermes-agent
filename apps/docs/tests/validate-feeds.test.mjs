@@ -17,7 +17,7 @@ const plugins = [
 const desk = () => ({
   name: 'desk', bundled: true, category: 'work', tier: 'official',
   title: 'Desk', description: 'Prepare digests', maintainer: 'Acme', toolsets: ['web'],
-  plugins: plugins.map(({ name, sha }, i) => ({ name, ref: sha, required: i === 0 })),
+  plugins: plugins.map(({ name }, i) => ({ name, required: i === 0 })),
   routines: [{ id: 'digest', name: 'Digest', schedule: 'every 1d', deliver: 'inbox' }],
   starters: [{ label: 'Read', prompt: 'Show my latest digest.' }],
 });
@@ -182,7 +182,10 @@ const corruptions = {
     f['agent-catalog.json'].removed.push({ name: 'desk' });
     f['agents-meta.json'].removedCount = 1;
   },
-  'a gallery-only pin': (f) => { delete f['agent-catalog.json'].entries[0].plugins; },
+  'a gallery-only dependency': (f) => { f['agents.json'][1].plugins = [{ name: 'alpha', required: true }]; },
+  'a plugin ref on an agent': (f) => {
+    for (const entry of [f['agents.json'][0], f['agent-catalog.json'].entries[0]]) entry.plugins[2].ref = plugins[2].sha;
+  },
   'a plugin omitted from the published gallery': (f) => {
     f['plugins.json'] = plugins.slice(0, 2);
     const meta = f['plugins-meta.json'];
@@ -240,7 +243,7 @@ test('validateFeeds accepts a consistent feed set and rejects each inconsistency
   }));
   // The plugin catalog may have reviewed a newer commit since the agent was listed.
   validateFeeds(writeFeeds(t, f => {
-    for (const entry of [f['agents.json'][0], f['agent-catalog.json'].entries[0]]) entry.plugins[2].ref = 'a'.repeat(40);
+    for (const entry of [f['plugins.json'][2], f['plugin-catalog.json'].entries[2]]) entry.sha = 'a'.repeat(40);
   }));
   await t.test('a listing skipped from both feeds', () => {
     assert.throws(() => validateFeeds(dir, ['desk', 'beta', 'skipped']), /agent-catalog/);

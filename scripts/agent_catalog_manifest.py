@@ -361,6 +361,5 @@ def check_plugin(directory: Path, item: dict, removed: list[dict]) -> None:
         ) from None
     if entry.get("subdir") is not None and not valid_subdir(entry["subdir"]):
         raise ValueError(f"plugin-catalog/{name}.yaml has an invalid subdir")
-    # The agent owns its ref, as a plugin pack does. A later plugin release must not
-    # invalidate an agent nobody touched; admission checks a new ref (agent_validate).
+    # The agent follows the plugin's current commit, so only the listing has to stay active.
     check_removed(name, repo, removed, "plugin-catalog")

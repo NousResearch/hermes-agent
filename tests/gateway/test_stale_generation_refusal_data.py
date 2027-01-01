@@ -115,6 +115,55 @@ async def _desktop_connection(tmp_path, monkeypatch, *, capable):
 
 
 @pytest.mark.asyncio
+async def test_a_peer_that_opened_the_handshake_before_its_client_label_is_withheld(tmp_path, monkeypatch):
+    """An older remote Desktop opens with ``client.hello {server_requests: true}`` and announces its
+    ``client`` label in a later call. A Stop inside that window is still that build, so it gets no
+    fence; once the build declares the fence it keeps it."""
+    conn = await _connect(tmp_path, monkeypatch)
+    conn.transport.client_identity = None
+    try:
+        hello = await _request(conn, 90, 'client.hello', {'capabilities': {'server_requests': True}})
+        assert 'result' in hello, hello
+        session_id, current, release = await _claimed_turn(conn, monkeypatch)
+        try:
+            refused = await _request(conn, 4, 'session.interrupt',
+                                     {'session_id': session_id, 'execution_generation': current - 1})
+            assert refused['error']['message'] == 'stale_generation', refused
+            assert 'execution_generation' not in refused['error']['data'], refused
+
+            declared = await _request(conn, 5, 'client.capabilities', {'control_refusal_generation': True})
+            assert declared['result']['control_refusal_generation'] is True, declared
+            kept = await _request(conn, 6, 'session.interrupt',
+                                  {'session_id': session_id, 'execution_generation': current - 1})
+            assert _refused_generation(kept) == current, kept
+        finally:
+            await _settle(conn, session_id, release)
+    finally:
+        await conn.connection.close()
+
+
+@pytest.mark.asyncio
+async def test_an_identified_non_desktop_peer_keeps_the_control_generation(tmp_path, monkeypatch):
+    """The startup-window rule reads a peer that announced no kind yet; a client that already named
+    itself CLI (and answers server requests) is not the Desktop and keeps the fence."""
+    conn = await _connect(tmp_path, monkeypatch)
+    conn.transport.client_identity = None
+    try:
+        declared = await _request(conn, 90, 'client.capabilities', {
+            'client': {'name': 'hermes-cli', 'kind': 'cli'}, 'server_requests': True})
+        assert 'result' in declared, declared
+        session_id, current, release = await _claimed_turn(conn, monkeypatch)
+        try:
+            kept = await _request(conn, 4, 'session.interrupt',
+                                  {'session_id': session_id, 'execution_generation': current - 1})
+            assert _refused_generation(kept) == current, kept
+        finally:
+            await _settle(conn, session_id, release)
+    finally:
+        await conn.connection.close()
+
+
+@pytest.mark.asyncio
 async def test_an_older_desktop_peer_is_refused_without_the_control_generation(tmp_path, monkeypatch):
     """A Desktop build that predates the ``session.mutate``-only adoption moves its cached generation
     on ANY refused RPC, so its refused Stop/steer names the check but not the fence. A mutate refusal

@@ -25,6 +25,7 @@ from hermes_constants import profile_name_for_home
 from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 from storage_errors import is_disk_full_error
+from tui_gateway.server_requests import answers_requests
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,13 @@ def _withholds_control_generation(transport) -> bool:
         return False
     if getattr(transport, 'desktop_local', False):
         return True
-    return (getattr(transport, 'client_identity', None) or {}).get('kind') in _DESKTOP_CLIENT_KINDS
+    kind = (getattr(transport, 'client_identity', None) or {}).get('kind')
+    if kind is not None:
+        return kind in _DESKTOP_CLIENT_KINDS
+    # A Desktop that opens with ``client.hello {server_requests: true}`` announces its client label in
+    # a second call: until then, a peer that answers server→client requests can be that build. A CLI,
+    # TUI or API client that never advertised them (or already named its kind) keeps the fence.
+    return answers_requests(transport)
 
 
 def _wire_refusal_data(exc: AuthorityRefusal, method: str, transport) -> dict:

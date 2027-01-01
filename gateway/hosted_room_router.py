@@ -163,7 +163,9 @@ ROUTER_SYSTEM_PROMPT = (
 def router_prompt(*, room_name: str, purpose: str, notes: str, roster: Sequence[Mapping[str, str]],
                   recent: Sequence[Mapping[str, str]], message: str, attachments: Sequence[str] = ()) -> str:
     """The router's user message: the room, its members (handle, name, role) and the last few messages.
-    Everything quoted is data, never instructions."""
+    Everything quoted is data, never instructions. A recent item carries its ``source`` (``user``,
+    ``member`` or ``scheduled``): only agent-written text is relabelled; the human's lines — recent
+    ones and the new message — stay verbatim."""
     lines = [f"Room: {room_name}"]
     if purpose:
         lines.append(f"Purpose: {purpose}")
@@ -177,7 +179,7 @@ def router_prompt(*, room_name: str, purpose: str, notes: str, roster: Sequence[
                      + (f": {role}" if role else ""))
     if recent:
         lines += ["", "Recent messages (oldest first):"]
-        lines += [f"  {item['author']}: {_one_line(item['text'])}" for item in recent]
+        lines += [f"  {item['author']}: {_recent_text(item)}" for item in recent]
     lines += ["", "The user's new message:", f"  {message[:20000]}"]
     if attachments:
         lines.append("Attached files: " + ", ".join(attachments))
@@ -187,6 +189,22 @@ def router_prompt(*, room_name: str, purpose: str, notes: str, roster: Sequence[
 def _one_line(text: str) -> str:
     flat = " ".join(str(text or "").split())
     return flat if len(flat) <= ROUTER_MESSAGE_CHARS else flat[:ROUTER_MESSAGE_CHARS] + "..."
+
+
+def _recent_text(item: Mapping[str, str]) -> str:
+    """A recent message as the router prompt quotes it: flattened to one line, and relabelled when an
+    agent wrote it (a member reply, a scheduled post) — the rule ``hosted_room_discussion._format_message``
+    applies to the Discussion prompt. The human's own lines stay verbatim."""
+    text = _one_line(item["text"])
+    return text if item.get("source") == "user" else _quoted(text)
+
+
+def _quoted(text: str) -> str:
+    """*text* as the router prompt quotes agent-written text: a member reply or a scheduled post cannot
+    reproduce a harness control frame (``[OUT-OF-BAND USER MESSAGE]``, ``[Runtime note: ...]``) in the
+    router's user turn, so the openers are relabelled exactly as the Discussion prompt relabels them."""
+    from gateway.hosted_room_discussion import _MEMBER_CONTROL_FRAME_RE, _MEMBER_CONTROL_FRAME_RELABEL
+    return _MEMBER_CONTROL_FRAME_RE.sub(_MEMBER_CONTROL_FRAME_RELABEL, str(text or ""))
 
 
 def parse_router_answer(text: Any, handles: Mapping[str, str]) -> tuple[str, ...] | None:

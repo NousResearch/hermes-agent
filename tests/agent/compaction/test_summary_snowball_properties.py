@@ -14,8 +14,9 @@ missing" guard then committed the copy instead of the region's own sections, and
 3. The previous summary's anchors and opening brief are carried by code, so a summarizer that rewrites and drops
    them loses neither; the brief (longer than the per-message cap) survives every compaction whole. A model-written
    summary narrates the earlier regions, so no other earlier quote is carried and the quotes stay as large as the
-   region's own; the deterministic fallback writes no narrative, so it carries every previous quote instead
-   (#181216).
+   region's own; a fallback rebuilt from another fallback writes no narrative, so it carries every previous quote
+   instead, and the model summary that replaces a fallback is handed those quotes once so its narrative keeps the
+   correction (#181216).
 4. A rendered quote section parses back to the quotes it holds (round trip); an error anchor that holds the
    index's joiner comes back whole; stripping code-built sections keeps narrative and quoted headings.
 """
@@ -42,6 +43,7 @@ from agent.compaction.assembly import OLD_QUOTE_LABEL, mark_rows_before_summary
 from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
 from agent.compaction.skills import (
     _LEAN_OPENING_MESSAGE_MAX_CHARS,
+    _STATIC_FALLBACK_MARKER,
     _LEAN_RECOVERY_HEADING,
     _LEAN_USER_MESSAGE_MAX_CHARS,
     _LEAN_USER_MESSAGES_BUDGET_CHARS,
@@ -49,6 +51,7 @@ from agent.compaction.skills import (
     CarriedQuote,
     _build_verbatim_user_section,
     carried_sections,
+    static_fallback_quote_section,
     without_code_built_sections,
 )
 from agent.compaction.stubs import ELISION_MARKER_MAX_LEN, _skill_pruned_marker
@@ -521,4 +524,36 @@ def test_a_recovering_model_summary_is_handed_the_fallback_quotes():
     assert _LEAN_USER_MESSAGES_HEADING not in _previous_block(c.sources[-1])
     rebuilt = c._previous_summary or ""
     assert [_heading_count(rebuilt, h) for h in (_LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING)] == [1, 1]
+
+
+def _model_summary_holding(*quotes: str) -> str:
+    return "## Goal\nwork continues." + _build_verbatim_user_section(
+        [{"role": "user", "content": text} for text in quotes])
+
+
+def test_a_fallback_after_a_model_summary_keeps_the_brief_alone():
+    # A model summary narrates the earlier asks, so only the brief carries over: a fallback exists to shrink the
+    # handoff, and re-quoting every earlier message would grow the very window it is compressing (#181216).
+    c = _compressor()
+    c._previous_summary = _model_summary_holding(_OPENING, _CANCELLATION)
+    quotes = _section(c._build_static_fallback_summary(_exchange("Compare the two headings."), reason="test"),
+                     _LEAN_USER_MESSAGES_HEADING)
+    assert _OPENING in quotes and _CANCELLATION not in quotes
+
+
+def test_a_quoted_fallback_marker_does_not_make_a_model_summary_a_fallback():
+    # A user can quote that Goal line: only the summary body outside its code-built sections may classify it.
+    summary = _model_summary_holding(f"the last handoff said: {_STATIC_FALLBACK_MARKER}")
+    assert static_fallback_quote_section(summary) == ""
+
+
+def test_a_legacy_handoff_is_not_given_a_second_quote_section():
+    # Legacy mode keeps the previous summary's code-built sections as they are, so handing it the same quotes again
+    # would duplicate the section and the recovery note.
+    c = _compressor()
+    c._previous_summary = _fallback_window(c, [*_exchange(_OPENING), *_exchange(_CANCELLATION)])  # lean, with quotes
+    c.tail_mode = "legacy"  # unchanged previous summary, sections included
+    handed = c._bounded_previous_summary()
+    assert handed.count(_LEAN_USER_MESSAGES_HEADING) == 1
+    assert "The fallback handoff above" not in handed and "The handoff above is a deterministic fallback" not in handed
 

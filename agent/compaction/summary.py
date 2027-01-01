@@ -62,6 +62,7 @@ from agent.compaction.skills import (
     _reinject_pruned_skill_markers,
     _strip_recovery_footer,
     carried_sections,
+    is_static_fallback_summary,
     regate_recovery_text,
     static_fallback_quote_section,
     without_code_built_sections,
@@ -1005,7 +1006,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
         # Re-inject AFTER the size cap: markers live at the end, where truncation cuts.
         summary = _reinject_pruned_skill_markers(summary, self._lost_skill_names(turns_to_summarize))
-        return self._augment_summary_lean(summary, self._section_turns(turns_to_summarize), widen_carried=True)
+        return self._augment_summary_lean(summary, self._section_turns(turns_to_summarize), widen_carried=is_static_fallback_summary(self._previous_summary))
 
     # The in-flight user row compress() restates after this summary, bound only while compress() writes
     # it. The deterministic task-snapshot and verbatim-user sections skip that row: the restatement right
@@ -1062,8 +1063,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
     def _carried_previous_summary(self) -> str:
         """The previous summary as this compaction reuses it (iterative prompt, fallback snapshot): without its
-        recovery footer, rebuilt for this region, its anchor trailer naming ``session_search`` only when the session
-        can still call it, and the static fallback's marker line; lean mode also drops every code-built section."""
+        recovery footer (rebuilt here), its tool-gated anchor trailer, and the fallback's marker; lean drops its sections."""
         if not self._previous_summary:
             return ""
         if self.tail_mode == "lean":
@@ -1076,7 +1076,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         if not self._previous_summary:
             return ""
         return self._bound_summary_input(
-            self._carried_previous_summary() + static_fallback_quote_section(self._previous_summary),
+            self._carried_previous_summary() + (static_fallback_quote_section(self._previous_summary) if self.tail_mode == "lean" else ""),
             int(self._SUMMARY_INPUT_MAX_CHARS * _PREVIOUS_SUMMARY_INPUT_SHARE))
 
     def _turns_input_cap(self) -> int:

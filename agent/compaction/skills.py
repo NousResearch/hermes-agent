@@ -315,15 +315,22 @@ _FALLBACK_QUOTE_RECOVERY_NOTE = (
 )
 
 
-def static_fallback_quote_section(text: str) -> str:
+def is_static_fallback_summary(text: str | None) -> bool:
+    """Whether *text* is a deterministic fallback handoff: it writes no narrative, so its quotes hold the only record
+    of a change the user made after the opening request (#181216). A user may quote the marker line in their own
+    message, so only the body outside the code-built sections decides it."""
+    return _STATIC_FALLBACK_MARKER in without_code_built_sections(text or "")
+
+
+def static_fallback_quote_section(text: str | None) -> str:
     """*text*'s user quotes when *text* is a deterministic fallback handoff, else "".
 
     A fallback writes no narrative, so its quotes hold the only record of a change made after the opening request;
     the model summary that replaces it has to read them or the change is gone (#181216). They travel under the
     code-built heading, so a copy the summarizer writes anyway is dropped like every other copy."""
-    if _STATIC_FALLBACK_MARKER not in text:
+    if not is_static_fallback_summary(text):
         return ""
-    quotes = carried_sections(text).quotes
+    quotes = carried_sections(text or "").quotes
     return f"\n\n{_FALLBACK_QUOTE_RECOVERY_NOTE}{_build_verbatim_user_section([], carried=quotes)}" if quotes else ""
 
 

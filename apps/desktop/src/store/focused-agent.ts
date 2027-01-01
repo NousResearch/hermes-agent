@@ -17,6 +17,7 @@ import { computed } from 'nanostores'
 import { $apiRequestScope } from '@/api/client'
 import { setPluginRequestOwner } from '@/api/plugins'
 
+import { $connectionsRegistry } from './connection-registry-state'
 import {
   $activeGatewayProfile,
   $newChatConnectionId,
@@ -54,6 +55,8 @@ interface ChatClaim {
   owner: FocusedAgentOwner | null
   /** Without a machine: the agent its rows name, on the machine the window talks to. Both null: ambiguous. */
   profile: null | string
+  /** Ambiguous only: the machine of every claimant ('' for a row without one). */
+  machines?: string[]
 }
 
 /** Whose chat this is by its owner hint, else its rows in whichever list holds it (recents, routines,
@@ -65,7 +68,9 @@ function claimOf(chat: string, windowMachine: string): ChatClaim | null {
   if (hints.length) {
     const [{ connectionId, profile }] = hints
 
-    return { owner: hints.length === 1 ? { connectionId, profile: normalizeProfileKey(profile) } : null, profile: null }
+    return hints.length === 1
+      ? { owner: { connectionId, profile: normalizeProfileKey(profile) }, profile: null }
+      : { machines: hints.map(hint => hint.connectionId.trim()), owner: null, profile: null }
   }
 
   const claims = new Map<string, FocusedAgentOwner>()
@@ -90,7 +95,7 @@ function claimOf(chat: string, windowMachine: string): ChatClaim | null {
   const [claim] = claims.values()
 
   if (claims.size > 1) {
-    return { owner: null, profile: null }
+    return { machines: [...claims.values()].map(({ connectionId }) => connectionId), owner: null, profile: null }
   }
 
   // Rows that name no machine themselves are no proof of one: `owner` stays null for them.
@@ -223,16 +228,67 @@ export const $pluginAgent = computed(
 /** The focused agent's profile, as plugins and this window's appearance read it. */
 export const $focusedAgentProfile = computed($pluginAgent, agent => agent.profile)
 
+/** The machine of the focused chat when it is not the one this window talks to, else ''. */
+export const $focusedForeignMachine = computed([$focusedAgentOwner, $connection], (owner, connection): string => {
+  const windowConnection = windowConnectionId(connection)
+  const ownerConnection = (owner?.connectionId ?? '').trim()
+
+  return windowConnection && ownerConnection !== windowConnection ? ownerConnection : ''
+})
+
+const bareAddress = (url?: string) => (url ?? '').replace(/\/+$/, '')
+
+/** The machine this window's own requests go to: its connection id, a remote one without a name by address,
+ *  '' while it is not known. */
+export function windowMachineKey(): string {
+  const connection = $connection.get()
+
+  return windowConnectionId(connection) || bareAddress(connection?.baseUrl)
+}
+
+/** Whether a write on the window's own connection misses `machine`. */
+function outOfReach(
+  machine: string,
+  connection: ReturnType<typeof $connection.get>,
+  registry: ReturnType<typeof $connectionsRegistry.get>
+): boolean {
+  const own = windowConnectionId(connection)
+
+  if (!machine || own || connection?.mode !== 'remote') {
+    return Boolean(machine && own && machine !== own)
+  }
+
+  const saved = bareAddress(registry?.connections.find(row => row.id === machine)?.url)
+
+  return !saved || saved !== bareAddress(connection.baseUrl)
+}
+
+/** `$focusedForeignMachine` for a write that only reaches the window's own machine. It also answers under a remote
+ *  primary without a registry id (`HERMES_DESKTOP_REMOTE_URL`), where any machine the chat names is another one,
+ *  this computer included, unless it is saved under the same address. A draft counts there only when its route was
+ *  picked: the default one is the saved startup machine, which such a window does not use. */
+export const $focusedMachineOutOfReach = computed(
+  [$focusedAgentOwner, $focusedStoredSessionId, $newChatRoute, $connection, $connectionsRegistry],
+  (owner, chat, route, connection, registry): string => {
+    const machine = (owner?.connectionId ?? '').trim()
+    const picked = Boolean(chat || route || windowConnectionId(connection))
+
+    return picked && outOfReach(machine, connection, registry) ? machine : ''
+  }
+)
+
+/** Several owners claim the focused chat and at least one is on a machine the window's own writes miss. A chat
+ *  nobody claims yet, and one claimed by several agents of the window's own machine, are not in doubt. */
+export const $focusedMachineInDoubt = computed(
+  [$focusedClaim, $connection, $connectionsRegistry],
+  (claim, connection, registry): boolean =>
+    Boolean(claim?.machines?.some(machine => outOfReach(machine, connection, registry)))
+)
+
 // A chat on another gateway must not select a namesake profile for this window's theme or pet.
 export const $focusedWindowProfile = computed(
-  [$focusedAgentOwner, $focusedAgentProfile, $activeGatewayProfile, $connection],
-  (owner, focusedProfile, activeProfile, connection): string => {
-    const windowConnection = windowConnectionId(connection)
-    const ownerConnection = (owner?.connectionId ?? '').trim()
-    const foreign = Boolean(ownerConnection && windowConnection && ownerConnection !== windowConnection)
-
-    return normalizeProfileKey(foreign ? activeProfile : focusedProfile)
-  }
+  [$focusedForeignMachine, $focusedAgentProfile, $activeGatewayProfile],
+  (foreign, focusedProfile, activeProfile): string => normalizeProfileKey(foreign ? activeProfile : focusedProfile)
 )
 
 // A plugin's `ctx.rest` / `ctx.socket` go to the same agent `host.state.profile` names.

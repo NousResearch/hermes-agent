@@ -1112,6 +1112,7 @@ def _install_rebuilt_macos_bundles(
         # between its renames; recover before judging what is installed.
         _recover_interrupted_swap(app, app.parent / f"{app.name}.hermes-update-old")
         _recover_interrupted_swap(app, app.parent / f"{app.name}.old")
+        mac_swap.discard_spent_staging(app)
         if app.is_dir() and _app_asar_hash(app) == rebuilt_hash:
             continue
         if app.resolve() in running:

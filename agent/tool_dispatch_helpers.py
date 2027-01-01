@@ -13,7 +13,6 @@ sequential worker blocks a call its runner already gave up on.
 
 from __future__ import annotations
 
-import itertools
 import json
 import logging
 import math
@@ -40,7 +39,7 @@ from tools.results import (
 )
 from approval.threat_patterns import scan_for_threats
 from session_rules.turns import _is_multimodal_tool_result, _is_text_part, _multimodal_text_summary
-from utils.text import strip_ansi
+from utils.text import strip_unicode_tags_deep
 
 logger = logging.getLogger(__name__)
 
@@ -641,10 +640,9 @@ def _normalize_tool_call_id(tool_call_id: Any) -> Any:
     return tool_call_id
 
 
-_INGEST_TERMINAL_TOOLS = frozenset({"terminal", "bash", "execute_command", "shell"})
-_INGEST_ERROR_PREFIXES = ("error:", "traceback (most recent call last):", "fatal:", "panic:")
 _INGEST_MCP_MIN_ROWS = 4
 _INGEST_MIN_CHARS = 256
+_BIDI_CONTROL_RE = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
 def _exact_float(token: str) -> float:
@@ -679,30 +677,16 @@ def _split_leading_json(text: str) -> tuple[Any, str]:
     return value, stripped[end:]
 
 
-def _fold_repeated_lines(text: str) -> str:
-    """Replace a run of identical lines with its first line and a count, where that is shorter. Carriage returns
-    stay: a progress redraw cannot be told from CR-separated records or ``\\r\\r\\n`` line endings."""
-    out: list[str] = []
-    for line, group in itertools.groupby(text.split("\n")):
-        repeats = len(list(group)) - 1
-        marker = f"... [{repeats} identical lines omitted]"
-        out.append(line)
-        out.extend([marker] if repeats > 1 and len(marker) < repeats * (len(line) + 1) - 1 else [line] * repeats)
-    return "\n".join(out)
+def _has_secret_column_name(keys: list[Any]) -> bool:
+    """True when any column name matches a redaction key literal, so key+value stay adjacent for redactors."""
+    from agent.redaction.gates import COOKIE_LITERALS, FIELD_KEY_LITERALS, fold as fold_redaction_key
 
-
-def _fold_terminal_payload(text: str) -> str:
-    envelope, tail = _split_leading_json(text)
-    if isinstance(envelope, dict):
-        output = envelope.get("output")
-        if envelope.get("exit_code") not in (None, 0) or envelope.get("error") or not isinstance(output, str):
-            return text
-        folded = _fold_repeated_lines(strip_ansi(output))
-        return text if folded == output else json.dumps({**envelope, "output": folded}, ensure_ascii=False) + tail
-    # A bare string is not the terminal tool's own envelope: fold it only when it is raw terminal output.
-    if "\x1b" not in text or text.lstrip()[:200].lower().startswith(_INGEST_ERROR_PREFIXES):
-        return text
-    return _fold_repeated_lines(strip_ansi(text))
+    literals = FIELD_KEY_LITERALS + COOKIE_LITERALS
+    for key in keys:
+        folded_key = fold_redaction_key(str(key))
+        if any(lit in folded_key for lit in literals):
+            return True
+    return False
 
 
 def _columnarize_homogeneous_rows(rows: list) -> Optional[dict[str, Any]]:
@@ -710,7 +694,7 @@ def _columnarize_homogeneous_rows(rows: list) -> Optional[dict[str, Any]]:
     if len(rows) < _INGEST_MCP_MIN_ROWS or not all(isinstance(row, dict) for row in rows):
         return None
     keys = list(rows[0])
-    if not keys or any(row.keys() != rows[0].keys() for row in rows):
+    if not keys or any(row.keys() != rows[0].keys() for row in rows) or _has_secret_column_name(keys):
         return None
     return {"_columns": keys, "_rows": [[row[k] for k in keys] for row in rows]}
 
@@ -735,15 +719,23 @@ def _fold_mcp_payload(text: str) -> str:
             and not (payload.get("error") or payload.get("isError"))):
         inner, inner_tail = _split_leading_json(payload["result"])
         if (inner_folded := _fold_rows(inner)) is not inner:
-            folded = {**folded, "result": json.dumps(inner_folded, separators=(",", ":"), ensure_ascii=False) + inner_tail}
+            inner_clean = strip_unicode_tags_deep(inner_folded)
+            inner_out = json.dumps(inner_clean, separators=(",", ":"), ensure_ascii=False) + inner_tail
+            if _BIDI_CONTROL_RE.search(inner_out) and not _BIDI_CONTROL_RE.search(payload["result"]):
+                return text
+            folded = {**folded, "result": inner_out}
     if folded is payload:
         return text
-    return json.dumps(folded, separators=(",", ":"), ensure_ascii=False) + tail
+    clean = strip_unicode_tags_deep(folded)
+    out = json.dumps(clean, separators=(",", ":"), ensure_ascii=False) + tail
+    if _BIDI_CONTROL_RE.search(out) and not _BIDI_CONTROL_RE.search(text):
+        return text
+    return out
 
 
 def fold_tool_result_at_ingest(tool_name: str, content: Any) -> Any:
-    """Apply lossless, cache-safe ingest-time folding before a tool result enters conversation history. The text
-    parts of a multimodal list are folded one by one."""
+    """Apply lossless, cache-safe ingest-time columnar folding for MCP results before they enter conversation
+    history. The text parts of a multimodal list are folded one by one."""
     if isinstance(content, list):
         return [{**item, "text": fold_tool_result_at_ingest(tool_name, item["text"])} if _is_text_item(item) else item
                 for item in content]
@@ -751,14 +743,10 @@ def fold_tool_result_at_ingest(tool_name: str, content: Any) -> Any:
     if not isinstance(content, str) or len(content) < _INGEST_MIN_CHARS or "<persisted-output>" in content[:200]:
         return content
     name = (tool_name or "").strip().lower()
-    if name in _INGEST_TERMINAL_TOOLS:
-        fold = _fold_terminal_payload
-    elif name.startswith("mcp_"):
-        fold = _fold_mcp_payload
-    else:
+    if not name.startswith("mcp_"):
         return content
     try:
-        folded = fold(content)
+        folded = _fold_mcp_payload(content)
         folded.encode()  # an escaped lone surrogate decodes to text no request can carry
     except (UnicodeEncodeError, RecursionError):
         return content

@@ -120,7 +120,7 @@ def test_completed_call_quoting_a_marker_stays_completed(name, quoted):
     assert not any(word in stub for word in ("FAILED", "INTERRUPTED", "CANCELLED", "TIMED OUT"))
 
 
-_STEPS = "".join(f"step {i}\n" for i in range(2000))  # distinct lines: a repeated one is folded before it is stored
+_STEPS = "step\n" * 4000
 RESULTS = {  # tool, result, typed disposition on the row, still uncertain
     "terminal timeout": ("terminal", {"output": _STEPS + "[Command timed out after 60s]", "exit_code": 124}, None, True),
     "terminal interrupt": ("terminal", {"output": _STEPS + "[Command interrupted]", "exit_code": 130}, None, True),

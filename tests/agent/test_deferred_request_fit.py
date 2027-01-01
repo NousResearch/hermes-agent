@@ -190,7 +190,6 @@ def test_stop_ends_the_wait_for_the_holder(monkeypatch):
 def test_a_wait_on_the_last_allowed_call_still_gets_the_answer(monkeypatch, deferred_at, grace):
     """The turn waits without an answer, so the call it was allowed is still there when the holder is done."""
     monkeypatch.setattr("agent.compaction.turn.deferral._MAX_WAITS", 3)
-    monkeypatch.setattr("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0)
     agent = _new_test_agent()
     agent.max_iterations, agent._budget_grace_call = (0, True) if grace else (1, False)
     agent.max_tokens = 100_000 if deferred_at == "before-send" else 200

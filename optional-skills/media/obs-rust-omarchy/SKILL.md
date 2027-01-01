@@ -35,11 +35,12 @@ capped systemd slice, Omarchy bar widget (`MCPVOT/omarchy-obs-rust`), Hermes plu
   `config.example.toml`). Never commit personal paths, usernames, or private presets to git.
 - **Runtime state:** `${XDG_STATE_HOME:-~/.local/state}/obs-rust-omarchy/` (`obs-rec.state`,
   `obs-rust.log`).
-- **Rust CLI (`cli/`, 11 binaries):** `obs-ws` (`info|list|settings|props|doctor|repair|preview|scene|chapter|pause|mcp|req`),
-  `obs-studio` (Rust Studio HUD at `127.0.0.1:4456`), `obs-size` (`small|medium|large|full|+|-`),
-  `obs-clip` (`list|probe|remux|web|vertical|blur|sheet`), `obs-rec` (`SUPER+ALT+O`),
-  `obs-open` (`SUPER+ALT+K`), `obs-close` (`SUPER+ALT+SHIFT+O`), `obs-move` (`SUPER+ALT+M`),
-  `obs-zoom +|-|0` (`SUPER+ALT+=/-/0`), `obs-rust`, `obs-leaderboard`.
+- **Rust CLI (`cli/`, 10 binaries, 0 listening ports):** `obs-ws` (`info|list|settings|props|doctor|repair|preview|scene|chapter|pause|mcp|req`),
+  `obs-size` (`small|medium|large|full|+|-`), `obs-clip` (`list|probe|remux|web|vertical|blur|sheet|autocut|trim|bundle|captions`),
+  `obs-rec` (`SUPER+ALT+O`), `obs-open` (`SUPER+ALT+K`), `obs-close` (`SUPER+ALT+SHIFT+O`),
+  `obs-move` (`SUPER+ALT+M`), `obs-zoom +|-|0` (`SUPER+ALT+=/-/0`), `obs-rust`, `obs-leaderboard`.
+- **Native Tauri v2 Studio HUD (`studio-app/` → `obs-studio-hud`):** zero-Node, zero-server,
+  zero-port desktop app using direct in-process Rust IPC (`cargo build --release --manifest-path studio-app/Cargo.toml`).
 - **Lean Rust MCP server (`obs-ws mcp`):** 2 compact tools by default (`obs_ctl` + `obs_help`,
   persistent localhost WebSocket, compact JSON) for minimal token overhead across Hermes,
   DeepSeek V4.1 Flash 1214, Gemini, Claude, or local LLMs (`--full` for 8 separate tools).

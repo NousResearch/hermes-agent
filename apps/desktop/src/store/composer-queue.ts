@@ -993,7 +993,12 @@ function rekeyOwnerHold(from: string, to: string): void {
   const fences = orderHoldFences(holdFences.get(from), holdFences.get(to))
   const parked = $parkedQueueSessions.get()
   const localStop = Boolean((parked[from] && !ownerParks.has(from)) || (parked[to] && !ownerParks.has(to)))
-  const ownerPark = Boolean((!fences.targetNewer && parked[from]) || (!fences.sourceNewer && parked[to]))
+  // Only an owner-confirmed hold (`ownerHeld`) is superseded by the other key's later fence: a Stop
+  // still waiting for its `session.interrupt` answer outranks news the queue has not confirmed yet.
+  const ownerPark = Boolean(
+    ((!fences.targetNewer || !ownerHeld.has(from)) && parked[from]) ||
+    ((!fences.sourceNewer || !ownerHeld.has(to)) && parked[to])
+  )
 
   if (ownerHoldsQueue.delete(from)) {
     ownerHoldsQueue.add(to)

@@ -235,6 +235,32 @@ it('keeps the source’s later snapshot and its hold across a migration', () => 
   expect(isQueueParked('older-dst')).toBe(false)
 })
 
+it('keeps a source Stop that no owner snapshot has confirmed yet', () => {
+  $queuedPromptsBySession.set({})
+  reconcilePendingSubmissions('unconfirmed-src', moving, { epoch: 'e', sequence: 9 }, false)
+  expect(parkQueuedPrompts('unconfirmed-src')).toBe(true)
+  reconcilePendingSubmissions('unconfirmed-dst', moving, { epoch: 'e', sequence: 10 }, false)
+
+  // The destination's newer release cannot lift a Stop the owner has not answered yet.
+  migrateQueuedPrompts('unconfirmed-src', 'unconfirmed-dst')
+  expect(isQueueParked('unconfirmed-dst')).toBe(true)
+
+  reconcilePendingSubmissions('unconfirmed-dst', moving, { epoch: 'e', sequence: 11 }, true)
+  reconcilePendingSubmissions('unconfirmed-dst', moving, { epoch: 'e', sequence: 12 }, false)
+  expect(isQueueParked('unconfirmed-dst')).toBe(false)
+})
+
+it('keeps a destination Stop that no owner snapshot has confirmed yet', () => {
+  $queuedPromptsBySession.set({})
+  reconcilePendingSubmissions('unconfirmed-to', moving, { epoch: 'e', sequence: 9 }, false)
+  expect(parkQueuedPrompts('unconfirmed-to')).toBe(true)
+  reconcilePendingSubmissions('unconfirmed-from', moving, { epoch: 'e', sequence: 10 }, false)
+
+  migrateQueuedPrompts('unconfirmed-from', 'unconfirmed-to')
+
+  expect(isQueueParked('unconfirmed-to')).toBe(true)
+})
+
 it('warns only when the owner served the Stop but could not store its queue hold', () => {
   // `hold_stored: false`: the turn stopped and this owner holds the queue, but a restart would release it.
   expect(stopHoldNotStored({ execution_state: 'idle', hold_stored: false })).toBe(true)

@@ -142,7 +142,8 @@ export function createSessionRpcDispatcher(deps: SessionRpcDispatcherDeps): Ambi
           undefined
       })
 
-      let owner = loadedChatOwner(deps, routingSessionId, paramSessionId) ?? sessionRpcOwner(routingSessionId, paramSessionId)
+      let owner =
+        loadedChatOwner(deps, routingSessionId, paramSessionId) ?? sessionRpcOwner(routingSessionId, paramSessionId)
 
       if (!owner && routingSessionId) {
         // Unknown owner for a REAL session: probe across profiles (REST, not the

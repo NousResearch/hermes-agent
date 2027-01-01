@@ -287,7 +287,12 @@ export function useArchiveActions({
         // only rot. Dropped after the RPC so a failed archive keeps it.
         forgetSessionUnread(archivedIds, profile)
         // An archived session is hidden from the sidebar; its tile must go too.
-        closeArchivedTile(storedSessionId, kept, runtimeIdByStoredSessionIdRef.current, sessionStateByRuntimeIdRef.current)
+        closeArchivedTile(
+          storedSessionId,
+          kept,
+          runtimeIdByStoredSessionIdRef.current,
+          sessionStateByRuntimeIdRef.current
+        )
         closeTileInOtherWindows(storedSessionId, archiveRoute ?? profile)
 
         // Keep the archived chat restoreable for a beat: the toast's Undo and

@@ -44,7 +44,9 @@ export function InboxGroupCard({ group, now, ...row }: InboxGroupCardProps) {
       <div data-inbox-key={newest.key}>
         <InboxRowCard {...row} age={ageOf(newest, now, locale)} item={newest} />
       </div>
-      {older.length > 0 && <OlderResults {...row} foldKey={group.key} jobName={newest.job_name} now={now} older={older} />}
+      {older.length > 0 && (
+        <OlderResults {...row} foldKey={group.key} jobName={newest.job_name} now={now} older={older} />
+      )}
     </>
   )
 }

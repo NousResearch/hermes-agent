@@ -109,7 +109,12 @@ describe('reachablePreviewUrl', () => {
 })
 
 describe('the machine of a localhost link', () => {
-  const localhost: PreviewTarget = { kind: 'url', label: 'dev', source: 'http://localhost:5173/', url: 'http://localhost:5173/' }
+  const localhost: PreviewTarget = {
+    kind: 'url',
+    label: 'dev',
+    source: 'http://localhost:5173/',
+    url: 'http://localhost:5173/'
+  }
 
   it("is the one the link was written on, not the window's or the focused chat's", async () => {
     const reached = 'http://127.0.0.1:45173/'

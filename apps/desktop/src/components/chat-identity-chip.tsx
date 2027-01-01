@@ -30,7 +30,11 @@ function useChatIdentityChipInput({
   enabled,
   sessionId,
   title
-}: { enabled?: boolean; sessionId?: string; title?: string }) {
+}: {
+  enabled?: boolean
+  sessionId?: string
+  title?: string
+}) {
   const messagesEmpty = useStore(useSessionView().$messagesEmpty)
   const sessionTiles = useStore($sessionTiles)
   const botChatScopes = useStore($botChatScopes)
@@ -53,9 +57,7 @@ function useChatChipBandHost() {
   const simple = !useStore($showsAdvancedChrome)
   const paneVisible = usePaneVisible()
   const hostId = simpleChatChipHostId(usePaneGroup())
-  const host = useStoreSelector($simpleChatChipHosts, hosts =>
-    simple && paneVisible ? (hosts[hostId] ?? null) : null
-  )
+  const host = useStoreSelector($simpleChatChipHosts, hosts => (simple && paneVisible ? (hosts[hostId] ?? null) : null))
 
   return { host, paneVisible, simple }
 }
@@ -116,9 +118,7 @@ function ChatIdentityChipMenu({ identity, inBand }: ChipMenuProps) {
             type="button"
           >
             <span className="chat-agent-chip-avatar" data-slot="chat-agent-chip-avatar">
-              {identity.badge ?? (
-                <AgentOrb connectionId={identity.connectionId} profile={identity.profile} size={20} />
-              )}
+              {identity.badge ?? <AgentOrb connectionId={identity.connectionId} profile={identity.profile} size={20} />}
             </span>
             {!compact && (
               <span className="chat-agent-chip-name" data-slot="chat-agent-chip-name">

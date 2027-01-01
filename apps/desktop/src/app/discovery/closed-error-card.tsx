@@ -1,10 +1,6 @@
 import { CopyButton } from '@/components/ui/copy-button'
 import { useI18n } from '@/i18n'
-import {
-  type ClosedError,
-  markClosedErrorSeen,
-  removeClosedError
-} from '@/store/closed-errors'
+import { type ClosedError, markClosedErrorSeen, removeClosedError } from '@/store/closed-errors'
 
 import { AskAboutErrorButton } from '../contrib/error-toasts'
 

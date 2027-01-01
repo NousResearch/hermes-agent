@@ -3,7 +3,7 @@
  * message being written, whatever the chat behind it does with focus meanwhile.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -13,6 +13,7 @@ import { useKeybinds } from '@/app/hooks/use-keybinds'
 import { FindBar } from '@/components/find-bar'
 import { registry } from '@/contrib/registry'
 import type * as HermesApi from '@/hermes'
+import { en } from '@/i18n/en'
 import { IS_MAC } from '@/lib/keybinds/combo'
 import { type PluginAppActionId, runPluginAppAction } from '@/lib/keybinds/plugin-actions'
 import { $commandPaletteOpen, closeCommandPalette, openCommandPalettePage } from '@/store/command-palette'
@@ -181,7 +182,8 @@ it('keeps Tab and Shift+Tab inside the modal palette', () => {
 })
 
 it('backs out of a nested page on Escape and closes the root palette on the next Escape', async () => {
-  openCommandPalettePage('settings')
+  pressShortcut()
+  fireEvent.click(await screen.findByText(en.commandCenter.changeTheme))
 
   const dialog = doc.querySelector<HTMLElement>('[role="dialog"]')
   expect(dialog?.querySelector('button')).not.toBeNull()

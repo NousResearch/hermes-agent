@@ -62,6 +62,7 @@ import {
 import { getServers } from '@/lib/mcp-servers'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
+import { useOpenAfterAppQuestion } from '@/store/app-question'
 import { $repoWorktrees } from '@/store/coding-status'
 import {
   $commandPaletteOpen,
@@ -75,7 +76,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { themeModePick } from '@/store/ia-metrics-contract'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $bindings, bindingsFor } from '@/store/keybinds'
-import { $dismissedAutoProjectIds, $pinnedSessionIds, filterVisibleProjects } from '@/store/layout'
+import { $dismissedAutoProjectIds, filterVisibleProjects } from '@/store/layout'
 import { openPetGenerate } from '@/store/pet-generate'
 import { toggleBrowserTab } from '@/store/preview'
 import { $activeGatewayProfile, requestFreshSession } from '@/store/profile'
@@ -89,7 +90,6 @@ import {
   scanAndRecordRepos
 } from '@/store/projects'
 import { $cronSessions, $gatewayState, $messagingSessions, $sessions } from '@/store/session'
-import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
@@ -102,7 +102,8 @@ import { isUserTheme, resolveTheme } from '@/themes/user-themes'
 
 import { drawableProjectIcon } from '../chat/sidebar/projects/project-appearance'
 import type { SidebarProjectTree } from '../chat/sidebar/projects/workspace-groups'
-import { buildSessionByAnyId, resolvePinnedSessions } from '../chat/sidebar/session-index'
+import { buildSessionByAnyId } from '../chat/sidebar/session-index'
+import { useResolvedPins } from '../chat/sidebar/use-resolved-pins'
 import { openSessionFromPicker, openSessionIntentFromModifiers } from '../open-session'
 import {
   AGENTS_ROUTE,
@@ -639,18 +640,9 @@ function themeSupportsMode(name: string, target: 'light' | 'dark'): boolean {
  * component: an in-flight update rewrote `$updateApply` per progress line and
  * rebuilt the entire row set each time, for a surface nobody could see.
  *
- * `mounted` lags `open` by the close animation rather than tracking it exactly.
- * Unmounting the body the instant `open` flips false would rip the content out
- * of the tree before Radix could play `data-[state=closed]`, so the overlay
- * would vanish instead of closing. The body reports its own exit via
- * `onExited` (the content's real `animationend`), so nothing here has to know
- * how long that animation is — the CSS owns the duration.
- *
- * The `openCount` key remounts the body per open, which is what lets local
- * search/sub-page state reset without a close effect.
  */
 export function CommandPalette() {
-  const open = useStore($commandPaletteOpen)
+  const open = useOpenAfterAppQuestion(useStore($commandPaletteOpen))
   if (!open) {
     return null
   }
@@ -736,7 +728,7 @@ function paletteTabStops(dialog: HTMLElement): HTMLElement[] {
 
 function usePaletteFocusAndEscape(
   inputRef: React.RefObject<HTMLInputElement | null>,
-  page: string | null,
+  escCloses: boolean,
   goBack: () => void
 ): void {
   useLayoutEffect(() => {
@@ -770,7 +762,7 @@ function usePaletteFocusAndEscape(
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault()
 
-        if (page) {
+        if (!escCloses) {
           event.stopPropagation()
           goBack()
 
@@ -795,7 +787,7 @@ function usePaletteFocusAndEscape(
         })
       }
     }
-  }, [goBack, inputRef, page])
+  }, [escCloses, goBack, inputRef])
 }
 
 interface PaletteSubPageArgs {
@@ -966,11 +958,32 @@ function usePaletteSearchSources(hasSearch: boolean) {
     liveCronSessions: useStore($cronSessions),
     liveMessagingSessions: useStore($messagingSessions),
     liveSessions: useStore($sessions),
-    pinnedSessionIds: useStore($pinnedSessionIds),
     removedSessionIds: useStore($removedSessionIds),
-    sessionsQuery,
-    unconfirmedPinWrites: useStore($unconfirmedPinWrites)
+    sessionsQuery
   }
+}
+
+/** The nested page on screen (`null` = the root list). Esc steps back through pages the user
+ *  entered, and closes from the page a deep link opened on, until Back leaves that page. */
+function usePalettePage(pendingPage: string | null) {
+  const [page, setPage] = useState(pendingPage)
+  const [openedOn, setOpenedOn] = useState(pendingPage)
+
+  // Deep-link into a nested page (e.g. `/pet list` → pets picker).
+  useEffect(() => {
+    if (pendingPage) {
+      setPage(pendingPage)
+      setOpenedOn(pendingPage)
+      $commandPalettePage.set(null)
+    }
+  }, [pendingPage])
+
+  const stepBack = useCallback(() => {
+    setPage(page ? (PAGE_PARENTS[page] ?? null) : null)
+    setOpenedOn(prev => (prev === page ? null : prev))
+  }, [page])
+
+  return { escCloses: page === null || page === openedOn, page, setPage, stepBack }
 }
 
 function CommandPaletteBody() {
@@ -1001,7 +1014,7 @@ function CommandPaletteBody() {
   // The first render already has the page and the seed (the key typed on Settings that opened the
   // palette): the next letters can arrive before an effect's update would.
   const [search, setSearch] = useState(() => $commandPaletteSeed.get() ?? '')
-  const [page, setPage] = useState(pendingPage)
+  const { escCloses, page, setPage, stepBack } = usePalettePage(pendingPage)
   const inputRef = useRef<HTMLInputElement>(null)
   const hasSearch = search.trim().length > 0
   const { command, isUnasked, rows } = useTopRow(search, page)
@@ -1032,10 +1045,8 @@ function CommandPaletteBody() {
     liveCronSessions,
     liveMessagingSessions,
     liveSessions,
-    pinnedSessionIds,
     removedSessionIds,
-    sessionsQuery,
-    unconfirmedPinWrites
+    sessionsQuery
   } = usePaletteSearchSources(hasSearch)
 
   // getServers is the shared choke point that also drops malformed (null/
@@ -1069,15 +1080,9 @@ function CommandPaletteBody() {
 
   // Same resolution as the sidebar's Pinned section: local pin order first,
   // then server-flagged pins, minus our own in-flight unpins.
-  const pinnedSessions = useMemo(() => {
-    if (!hasSearch || liveRows.length === 0) {
-      return []
-    }
-
-    const byAnyId = buildSessionByAnyId(liveRows, [], [])
-
-    return resolvePinnedSessions(pinnedSessionIds, byAnyId, liveRows, unconfirmedPinWrites).map(toSessionEntry)
-  }, [hasSearch, liveRows, pinnedSessionIds, unconfirmedPinWrites])
+  const rowsByAnyId = useMemo(() => buildSessionByAnyId(liveRows, [], []), [liveRows])
+  const pinnedRows = useResolvedPins(rowsByAnyId, liveRows)
+  const pinnedSessions = useMemo(() => pinnedRows.map(toSessionEntry), [pinnedRows])
 
   const sessions = useMemo(() => {
     if (!hasSearch || liveRows.length === 0) {
@@ -1098,14 +1103,6 @@ function CommandPaletteBody() {
 
   // Search/sub-page are local to a mount, and this component remounts per open
   // (keyed by open count), so each open starts clean without a reset effect.
-
-  // Deep-link into a nested page (e.g. `/pet list` → pets picker).
-  useEffect(() => {
-    if (pendingPage) {
-      setPage(pendingPage)
-      $commandPalettePage.set(null)
-    }
-  }, [pendingPage])
 
   // Landing on a page (deep-link open onto Settings, drilling into a submenu,
   // stepping back out) must leave the filter typeable immediately — the whole
@@ -1143,8 +1140,8 @@ function CommandPaletteBody() {
   // the parent page doesn't reopen mid-search.
   const goBack = useCallback(() => {
     setSearch('')
-    setPage(prev => (prev ? (PAGE_PARENTS[prev] ?? null) : null))
-  }, [])
+    stepBack()
+  }, [stepBack])
 
   // Running a keepOpen row (a toggle) changes state the rows themselves report,
   // so the groups have to rebuild without the palette closing. A counter keeps
@@ -1203,16 +1200,18 @@ function CommandPaletteBody() {
           label: cc.openFolder,
           run: () => void openFolderAsProject()
         },
-        ...filterVisibleProjects(projectTree, dismissedAutoProjects).map(project => ({
-          comboHint: 'mod+enter',
-          icon: codiconIcon(drawableProjectIcon(project.icon) ?? (project.isNoProject ? 'home' : 'folder-library')),
-          id: `project-${project.id}`,
-          keywords: ['project', 'workspace', 'go to', project.label, ...(project.path ? [project.path] : [])],
-          label: project.label,
-          modLabel: cc.newSessionInProject(project.label),
-          runWithEvent: (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) =>
-            runProjectRow(portal, project, event)
-        }))
+        ...filterVisibleProjects(projectTree, dismissedAutoProjects)
+          .filter(project => !project.inArchivedProject)
+          .map(project => ({
+            comboHint: 'mod+enter',
+            icon: codiconIcon(drawableProjectIcon(project.icon) ?? (project.isNoProject ? 'home' : 'folder-library')),
+            id: `project-${project.id}`,
+            keywords: ['project', 'workspace', 'go to', project.label, ...(project.path ? [project.path] : [])],
+            label: project.label,
+            modLabel: cc.newSessionInProject(project.label),
+            runWithEvent: (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) =>
+              runProjectRow(portal, project, event)
+          }))
       ]
     }
 
@@ -1894,42 +1893,45 @@ function CommandPaletteBody() {
 
   useEffect(() => clearThemePreview, [clearThemePreview])
 
-  const handleSelect = useCallback((item: PaletteItem) => {
-    if (item.to) {
-      setPage(item.to)
-      setSearch('')
+  const handleSelect = useCallback(
+    (item: PaletteItem) => {
+      if (item.to) {
+        setPage(item.to)
+        setSearch('')
 
-      return
-    }
+        return
+      }
 
-    completeFlow('command_palette')
-    recordAction(item.action ?? 'other', 'palette')
+      completeFlow('command_palette')
+      recordAction(item.action ?? 'other', 'palette')
 
-    if (!$setupGuideOnboarding.get()) {
-      leaveIntro()
-    }
+      if (!$setupGuideOnboarding.get()) {
+        leaveIntro()
+      }
 
-    if (item.runWithEvent) {
-      item.runWithEvent(lastSelectMods.current)
-    } else {
-      item.run?.()
-    }
+      if (item.runWithEvent) {
+        item.runWithEvent(lastSelectMods.current)
+      } else {
+        item.run?.()
+      }
 
-    // Clear stashed modifiers so a plain Enter after a ⌘-click isn't sticky.
-    lastSelectMods.current = { ctrlKey: false, metaKey: false, shiftKey: false }
+      // Clear stashed modifiers so a plain Enter after a ⌘-click isn't sticky.
+      lastSelectMods.current = { ctrlKey: false, metaKey: false, shiftKey: false }
 
-    if (!item.keepOpen) {
-      closeCommandPalette()
+      if (!item.keepOpen) {
+        closeCommandPalette()
 
-      return
-    }
+        return
+      }
 
-    // Staying open means the rows are still on screen — re-read anything they
-    // report (a toggle's on/off) so the note isn't showing the previous state.
-    setSelectTick(tick => tick + 1)
-  }, [])
+      // Staying open means the rows are still on screen — re-read anything they
+      // report (a toggle's on/off) so the note isn't showing the previous state.
+      setSelectTick(tick => tick + 1)
+    },
+    [setPage]
+  )
 
-  usePaletteFocusAndEscape(inputRef, page, goBack)
+  usePaletteFocusAndEscape(inputRef, escCloses, goBack)
 
   if (typeof document === 'undefined') {
     return null
@@ -1991,7 +1993,7 @@ function CommandPaletteBody() {
 
                 // In a submenu: Esc and empty-input Backspace step back out
                 // instead of closing the whole palette.
-                if (event.key === 'Escape' || (event.key === 'Backspace' && search === '')) {
+                if (event.key === 'Backspace' && search === '') {
                   event.preventDefault()
                   event.stopPropagation()
                   goBack()

@@ -33,6 +33,8 @@ export const $changeEventsAvailable = atom(false)
 export const $cronChangeTick = atom(0)
 export const $sessionsChangeTick = atom(0)
 export const $platformsChangeTick = atom(0)
+/** An installed plugin's own page moved on some gateway this window hears from. */
+export const $pluginsChangeTick = atom(0)
 export const $projectsChangeTick = atom(0)
 export const $pairingChangeTick = atom(0)
 
@@ -392,6 +394,10 @@ export function notifySessionsChanged(
     tick
   })
   $sessionsChangeTick.set(tick)
+}
+
+export function notifyPluginsChanged(): void {
+  $pluginsChangeTick.set($pluginsChangeTick.get() + 1)
 }
 
 export function notifyPlatformsChanged(): void {

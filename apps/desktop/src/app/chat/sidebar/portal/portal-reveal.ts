@@ -8,28 +8,6 @@ const SETTLE_MS = 2000
 
 /** The nearest ancestor that scrolls vertically: the sidebar's own list, never the window. */
 function scrollerOf(el: HTMLElement): HTMLElement | null {
-  // Fast path: check inline style and common Tailwind scroll utility classes before
-  // invoking getComputedStyle() up the ancestor chain (which forces style recalc
-  // during tab and session switches).
-  for (let node = el.parentElement; node; node = node.parentElement) {
-    const inline = node.style.overflowY
-
-    if (inline === 'auto' || inline === 'scroll') {
-      return node
-    }
-
-    const cls = node.classList
-
-    if (
-      cls.contains('overflow-y-auto') ||
-      cls.contains('overflow-auto') ||
-      cls.contains('overflow-y-scroll') ||
-      cls.contains('overflow-scroll')
-    ) {
-      return node
-    }
-  }
-
   for (let node = el.parentElement; node; node = node.parentElement) {
     if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)) {
       return node
@@ -56,6 +34,28 @@ export function revealInScroller(el: HTMLElement, scroller = scrollerOf(el)): vo
   scroller.scrollTop += box.top - view.top - (view.height - box.height) / 2
 }
 
+/** Bring a selected agent into view: its open chat's row when the sidebar shows one, else the
+ *  agent's own row. Any part of that chat in view is enough: a chat clicked in a long list leaves
+ *  the list where it was, and going to the agent's row would carry it off screen (HADESK-1256). */
+function revealAgent(heading: HTMLElement, scroller: HTMLElement): void {
+  const chat = heading
+    .closest('[data-slot="agent-group"]')
+    ?.querySelector<HTMLElement>('[data-session-key] [aria-current="page"]')
+
+  if (!chat || chat.closest('[hidden], [inert]')) {
+    revealInScroller(heading, scroller)
+
+    return
+  }
+
+  const box = chat.getBoundingClientRect()
+  const view = scroller.getBoundingClientRect()
+
+  if (box.bottom <= view.top || box.top >= view.bottom) {
+    revealInScroller(chat, scroller)
+  }
+}
+
 /** A row that becomes the selected agent scrolls itself into the sidebar's view: a new agent
  *  sorts wherever its name lands, often below the fold, and opening its chat used to leave the
  *  selected row out of sight. Already-visible rows do not move, and the list stops following
@@ -71,8 +71,10 @@ export function useRevealWhenSelected<T extends HTMLElement>(selected: boolean):
       return
     }
 
+    const reveal = () => revealAgent(el, scroller)
+
     if (typeof ResizeObserver === 'undefined') {
-      revealInScroller(el, scroller)
+      reveal()
 
       return
     }
@@ -81,10 +83,10 @@ export function useRevealWhenSelected<T extends HTMLElement>(selected: boolean):
     // before first paint; skip the synchronous getBoundingClientRect() reflow
     // during React commit and let the observer deliver it.
     if (!hasNativeResizeObserver()) {
-      revealInScroller(el, scroller)
+      reveal()
     }
 
-    const follow = new ResizeObserver(() => revealInScroller(el, scroller))
+    const follow = new ResizeObserver(reveal)
     const stop = () => follow.disconnect()
     const timer = setTimeout(stop, SETTLE_MS)
     follow.observe(scroller)

@@ -1,8 +1,9 @@
 import type { ComponentProps, ReactNode } from 'react'
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useId, useLayoutEffect, useRef } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { FieldLabelProvider } from '@/components/ui/field-label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { triggerHaptic } from '@/lib/haptics'
@@ -16,10 +17,30 @@ export const SettingsBreadcrumbContext = createContext(false)
 
 // `bare` drops the page gutters + tall bottom pad for embedding in a tighter
 // surface (e.g. the boot-failure recovery card owns its own padding).
-export function SettingsContent({ children, bare = false }: { children: ReactNode; bare?: boolean }) {
+// A new `scrollKey` starts the page at its top again without remounting it.
+export function SettingsContent({
+  children,
+  bare = false,
+  scrollKey
+}: {
+  children: ReactNode
+  bare?: boolean
+  scrollKey?: string
+}) {
+  const scroller = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    if (scroller.current) {
+      scroller.current.scrollTop = 0
+    }
+  }, [scrollKey])
+
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden" data-slot={bare ? undefined : 'settings-content'}>
-      <div className={cn('min-h-0 flex-1 overflow-y-auto', bare ? 'px-5 pb-6' : cn('pb-20', PAGE_INSET_X))}>
+      <div
+        className={cn('min-h-0 flex-1 overflow-y-auto', bare ? 'px-5 pb-6' : cn('pb-20', PAGE_INSET_X))}
+        ref={scroller}
+      >
         {children}
       </div>
     </section>
@@ -172,6 +193,9 @@ export function ListRow({
   wide?: boolean
   className?: string
 }) {
+  const titleId = useId()
+  const control = action && <FieldLabelProvider value={titleId}>{action}</FieldLabelProvider>
+
   return (
     // Container-queried, not viewport-queried: the label/control split keys on
     // the row's own pane width, so a narrow detail column (messaging, split
@@ -188,8 +212,10 @@ export function ListRow({
       <div className={cn('grid gap-3 py-3', !wide && [LIST_ROW_COLUMNS, '@2xl:items-center'])}>
         <div className="min-w-0">
           <div className="flex items-center justify-between gap-3 text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
-            <span className="min-w-0">{title}</span>
-            {wide && action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
+            <span className="min-w-0" id={titleId}>
+              {title}
+            </span>
+            {wide && control && <div className="flex shrink-0 items-center gap-2">{control}</div>}
           </div>
           {description && (
             <div className="mt-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
@@ -199,9 +225,9 @@ export function ListRow({
           {hint && <div className="mt-1 block font-mono text-xs text-muted-foreground">{hint}</div>}
           {below}
         </div>
-        {!wide && action && (
+        {!wide && control && (
           <div className="flex min-w-0 flex-wrap items-center gap-2 @2xl:justify-self-end @2xl:justify-end">
-            {action}
+            {control}
           </div>
         )}
       </div>

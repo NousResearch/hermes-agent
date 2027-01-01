@@ -4,7 +4,7 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { hasNativeResizeObserver } from '@/lib/native-observer'
 
 import { COMPOSER_AREAS } from '../contrib'
-import { composerPlainText } from '../rich-editor'
+import { composerPlainText, isEditorEmpty } from '../rich-editor'
 
 /** A grown row only collapses when the text is comfortably narrower than the 1-row track: without
  *  this margin a draft sitting exactly at the track's edge flips 1-row ⇄ 2-row every frame. */
@@ -184,7 +184,7 @@ export function usePortalComposerGrown(
     }
 
     const measureGrown = (text: string, fromResize: boolean) => {
-      if (!text.trim()) {
+      if (isEditorEmpty(editor)) {
         applyGrown(false)
 
         return
@@ -259,7 +259,7 @@ export function usePortalComposerGrown(
         tooWidePrefixRef.current = null
       }
 
-      if (!text.trim()) {
+      if (isEditorEmpty(editor)) {
         return
       }
 

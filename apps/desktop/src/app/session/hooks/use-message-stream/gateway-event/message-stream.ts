@@ -1,5 +1,6 @@
-import { type BillingBlock, mergeUsage } from '@hermes/shared'
+import { type BillingBlock, mergeUsage, registryBackendScopeKey } from '@hermes/shared'
 
+import { routeSessionId, routeSessionOwnerFromHash, sessionRoute } from '@/app/routes'
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import type { ClientSessionState } from '@/app/types'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
@@ -17,7 +18,14 @@ import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { executionAdmission } from '@/lib/execution-authority'
 import { triggerHaptic } from '@/lib/haptics'
-import { billingCtaLabel, clearBillingBlock, runBillingRecovery, setBillingBlock } from '@/store/billing-block'
+import {
+  billingCtaLabel,
+  billingToastId,
+  clearBillingBlock,
+  runBillingRecovery,
+  setBillingBlock
+} from '@/store/billing-block'
+import { checkBillingRecovery } from '@/store/billing-recovery'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { setSessionCompacting } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
@@ -25,12 +33,15 @@ import { noteFreeTierTurnComplete } from '@/store/free-tier-sign-in'
 import { notify } from '@/store/notifications'
 import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
+import { freeAgentTab } from '@/store/preview-agent-tab'
 import { clearAllPrompts } from '@/store/prompts'
-import { providerWaitText, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
+import { providerWaitText, setSessionFinishing, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
+import { requestRoute } from '@/store/recovery-requests'
+import { takeSentSubmission } from '@/store/sent-submissions'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { $sessionStates } from '@/store/session-states'
+import { $focusedRuntimeId, $sessionStates } from '@/store/session-states'
 import { lightDesktopMessagingCompletion } from '@/store/session-unread'
 import { noteTaskFinished } from '@/store/starter-ideas'
 import { pruneFinishedSessionSubagents } from '@/store/subagents'
@@ -46,6 +57,15 @@ function firstBillingLine(text: string): string {
   return (text || '').split('\n')[0]?.trim() ?? ''
 }
 
+/** One turn's identity, the same on its start, its end and every later delivery of either: the owner's admission, else
+ * (an older gateway) the frame's own stamp. */
+function billingTurnId({ event, sessionId }: GatewayEventContext): null | string {
+  const { admission_id, replayEpoch, replay_epoch, seq } = event
+  const turn = admission_id ?? (typeof seq === 'number' ? `${replay_epoch ?? replayEpoch ?? ''}:${seq}` : null)
+
+  return turn && `${sessionId}:${turn}`
+}
+
 /**
  * A turn failed on a billing wall (out of credits / payment required). The
  * gateway forwards the structured descriptor built by `agent/billing_links.py`;
@@ -55,7 +75,7 @@ function firstBillingLine(text: string): string {
  * (Nous → in-app Settings → Billing, other providers → their billing page); on
  * screen the banner and the turn's card carry it, so no toast repeats them.
  */
-function surfaceBillingBlock(sessionId: string, raw: unknown, toast: boolean): void {
+function surfaceBillingBlock(ctx: GatewayEventContext, sessionId: string, raw: unknown): void {
   if (!raw || typeof raw !== 'object') {
     return
   }
@@ -66,9 +86,23 @@ function surfaceBillingBlock(sessionId: string, raw: unknown, toast: boolean): v
     return
   }
 
-  setBillingBlock(sessionId, block)
+  const backend = registryBackendScopeKey(ctx.event.connectionId ?? null, ctx.event.profile ?? null)
 
-  if (!toast) {
+  const raised = setBillingBlock(sessionId, block, {
+    backend,
+    connectionId: ctx.event.connectionId ?? null,
+    failureId: billingTurnId(ctx),
+    profile: ctx.event.profile ?? 'default'
+  })
+
+  if (!raised) {
+    return
+  }
+
+  void checkBillingRecovery(sessionId)
+
+  // A chat open in its own tab is in front too: the toast would cover its banner's Dismiss.
+  if (ctx.isActiveEvent || sessionId === $focusedRuntimeId.get()) {
     return
   }
 
@@ -78,8 +112,8 @@ function surfaceBillingBlock(sessionId: string, raw: unknown, toast: boolean): v
   }
 
   notify({
-    // Collapse repeat walls from the same provider into one toast.
-    id: `billing-block:${block.provider}`,
+    // Collapse repeat walls from the same account into one toast.
+    id: billingToastId({ backend, block }),
     kind: 'warning',
     icon: 'credit-card',
     title: block.is_nous
@@ -141,6 +175,13 @@ function appendMoaReference(ctx: GatewayEventContext, sessionId: string): void {
   deps.flushQueuedDeltas(sessionId)
 }
 
+/** Keyed by session so only one window beeps when several are open. A turn that ended without a reply is quiet. */
+function playTurnSound({ payload }: GatewayEventContext, sessionId: string): void {
+  if (!payload?.silent) {
+    playCompletionSound(sessionId)
+  }
+}
+
 /** A turn that ended without a reply is stored hidden: the thought it streamed goes too, its tool rows stay. */
 function dropSilentThought({ deps, payload }: GatewayEventContext, sessionId: string): void {
   if (payload?.silent) {
@@ -175,6 +216,20 @@ function withoutStreamedThought(state: ClientSessionState): ClientSessionState {
 function lightOwnMessagingTurn(runtimeId: string, admissionId: string | undefined, profile?: string) {
   const storedId = $sessionStates.get()[runtimeId]?.storedSessionId ?? runtimeId
   lightDesktopMessagingCompletion(storedId, admissionId, storedId === $focusedStoredSessionId.get(), profile)
+}
+
+// Sessions whose running turn this window sent (its start named a submission `noteSentSubmission` took).
+const turnsSentHere = new Set<string>()
+
+/** A reply typed into a scheduled job's chat runs in a new one: the window that typed it follows it
+ *  there, once, and only while the job's chat is what it shows. Every other window showing the job
+ *  stays put with the pointer note. */
+function followContinuedChat(sessionId: string, continuedSessionId: string | null | undefined): void {
+  const sentHere = turnsSentHere.delete(sessionId)
+
+  if (sentHere && continuedSessionId && routeSessionId(window.location.hash.replace(/^#/, ''))) {
+    requestRoute(sessionRoute(continuedSessionId, routeSessionOwnerFromHash()))
+  }
 }
 
 /** The stored chat a runtime session shows (store/paused-replies.ts is keyed by it: a backend restart changes the
@@ -226,7 +281,13 @@ function matchesTailUserBubble(message: ChatMessage, submissionId: string, await
   const isProjection = message.id.startsWith('user-queued-') || message.id.startsWith('user-inflight-')
 
   if (awaitingLocalStart) {
-    if (submissionId && message.rowId === undefined && !isProjection && message.submissionId && message.submissionId !== submissionId) {
+    if (
+      submissionId &&
+      message.rowId === undefined &&
+      !isProjection &&
+      message.submissionId &&
+      message.submissionId !== submissionId
+    ) {
       return false
     }
 
@@ -359,6 +420,15 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     return true
   }
 
+  // Whether this window sent the turn (`followContinuedChat`).
+  const submissionId = typeof payload?.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
+
+  if (submissionId && takeSentSubmission(submissionId)) {
+    turnsSentHere.add(sessionId)
+  } else {
+    turnsSentHere.delete(sessionId)
+  }
+
   // Turn-boundary orphan drop (#119543): when no turn is live, anything
   // still queued belongs to a turn that already ended (a delta reordered
   // behind its own complete or heartbeat). Flushing it would seed a bubble
@@ -372,6 +442,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
   }
 
   pruneFinishedSessionSubagents(sessionId)
+  freeAgentTab(sessionId)
   // The turn a pause was waiting for (or any other) has started: the reply goes on, and a send still
   // waits for this turn to end (store/paused-replies.ts).
   continueReplyPause(chatOf(ctx, sessionId))
@@ -380,7 +451,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
   nativeSubagentSessionsRef.current.delete(sessionId)
   // A fresh turn on this session optimistically clears its billing wall;
   // if credits are still exhausted the next failure re-raises it.
-  clearBillingBlock(sessionId)
+  clearBillingBlock(sessionId, billingTurnId(ctx))
 
   if (isActiveEvent) {
     triggerHaptic('streamStart')
@@ -414,7 +485,6 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     // keeps any preceding stopped mark intact.
     const admissionId = executionAdmission(ctx.event)
     const startedMessages = markQueuedPromptStarted(state.messages)
-    const submissionId = typeof payload?.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
     const alreadyHasPrompt =
       (state.adoptedRunningTurn && state.turnLive) ||
       hasExistingTurnPrompt(startedMessages, submissionId, state.awaitingResponse && !state.turnLive)
@@ -521,6 +591,11 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // bottom-of-thread status row instead of leaving only an unlabeled timer.
     if (sessionId) {
       setSessionProviderWait(sessionId, providerWaitText(coerceGatewayText(payload?.text)))
+
+      // Spinner words open every model step, so the turn is not finishing after all.
+      if (payload?.text) {
+        setSessionFinishing(sessionId, false)
+      }
     }
 
     return true
@@ -540,6 +615,15 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // A stopped turn can still emit a frame or two before the backend notices.
     if (sessionId && !deps.sessionInterrupted(sessionId)) {
       setSessionModelThinking(sessionId, true)
+    }
+
+    return true
+  }
+
+  if (event.type === 'turn.finishing') {
+    // The model has answered. Words the wait only: the turn ends at message.complete.
+    if (sessionId && !deps.sessionInterrupted(sessionId)) {
+      setSessionFinishing(sessionId, true)
     }
 
     return true
@@ -656,8 +740,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     flushQueuedDeltas(sessionId)
     dropSilentThought(ctx, sessionId)
 
-    // Keyed by session so only one window beeps when several are open.
-    playCompletionSound(sessionId)
+    playTurnSound(ctx, sessionId)
     lightOwnMessagingTurn(sessionId, event.admission_id, event.profile)
 
     const { footer, text: finalText } = splitRuntimeFooter(
@@ -709,12 +792,12 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     const usageWindowWall = parseErrorSurface(payload?.error_surface)?.code === 'usage_window'
 
     if (payload?.billing && !usageWindowWall) {
-      surfaceBillingBlock(sessionId, payload.billing, !isActiveEvent)
+      surfaceBillingBlock(ctx, sessionId, payload.billing)
     }
 
     // History-commit note (e.g. a mid-turn desync) the gateway chose to surface.
     if (typeof payload?.warning === 'string' && payload.warning.trim()) {
-      notify({ kind: 'warning', message: payload.warning })
+      notify({ kind: 'warning', durationMs: 0, message: payload.warning })
     }
 
     if (isActiveEvent) {
@@ -733,6 +816,8 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       if (typeof document !== 'undefined' && !document.hasFocus()) {
         markPetUnread()
       }
+
+      followContinuedChat(sessionId, payload?.continued_session_id)
     }
 
     if (payload?.usage) {

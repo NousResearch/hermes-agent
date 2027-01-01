@@ -11,6 +11,7 @@ import {
   openPreview,
   previewTabIdsVisibleTo
 } from '@/store/preview'
+import { askPageBeforeClose } from '@/store/preview-page-close'
 import { noteRoomMemberSession, trackRoomView } from '@/store/room-views'
 import { setActiveSessionId, setSelectedStoredSessionId } from '@/store/session'
 
@@ -133,4 +134,46 @@ it("keeps a group-chat bot out of other chats' pinned pages, and other chats out
   expect(previewTabIdsVisibleTo('other-member')).toEqual([])
   expect(previewTabIdsVisibleTo('member')).toEqual([botPage])
   leave()
+})
+
+it.each([undefined, 'https://bot.test/'])('tells a group-chat bot when its page asked to stay (url: %s)', async url => {
+  const leave = trackRoomView('room-1', false)
+  const opened = ask({ action: 'open', url: 'https://bot.test/' })
+  await vi.waitFor(() => expect(opened.respond).toHaveBeenCalled())
+  const askers: boolean[] = []
+
+  const stop = askPageBeforeClose($previewTabs.get()[0].id, ({ byAgent, settle }) => {
+    askers.push(byAgent)
+    settle(false)
+
+    return true
+  })
+
+  const { respond } = ask({ action: 'close', url })
+  await vi.waitFor(() => expect(respond).toHaveBeenCalled())
+  expect(JSON.parse(respond.mock.lastCall![0].value)).toMatchObject({ success: false })
+  expect(askers).toEqual([true])
+  expect($previewTabs.get()).toHaveLength(1)
+  stop()
+  leave()
+})
+
+it("closes an ordinary chat's own page and says when it asked to stay, leaving pins to the user", async () => {
+  const url = 'https://form.test/'
+  openPreview({ kind: 'url', label: 'Form', source: url, url }, 'my-chat')
+  const [form] = $previewTabs.get()
+  const close = { action: 'close', room_id: '', session_id: 'my-chat' }
+  const stop = askPageBeforeClose(form.id, ({ settle }) => (settle(false), true))
+
+  const claim = ask({ ...close, action: 'claim' })
+  await vi.waitFor(() => expect(claim.respond).toHaveBeenCalledWith({ value: 'reports' }))
+  const held = ask(close)
+  await vi.waitFor(() => expect(held.respond).toHaveBeenCalled())
+  expect(JSON.parse(held.respond.mock.calls[0][0].value)).toMatchObject({ success: false })
+  stop()
+
+  $previewTabs.set([form, { ...form, id: 'url:pin', pinned: true }])
+  const closed = ask(close)
+  await vi.waitFor(() => expect(closed.respond).toHaveBeenCalledWith({ value: JSON.stringify({ success: true }) }))
+  expect($previewTabs.get().map(tab => tab.id)).toEqual(['url:pin'])
 })

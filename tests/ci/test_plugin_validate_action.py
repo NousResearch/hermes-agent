@@ -35,4 +35,5 @@ def test_external_validator_checkout_uses_requested_ref_and_preserves_caller(tmp
     assert manifest.read_bytes() == before
     assert sorted(path.name for path in caller.iterdir()) == ["pyproject.toml"]
     assert "python-version" in outputs  # the real setup-pm pin reader ran
+    assert "node-version" in outputs  # Desktop syntax checks use the PM store, not PATH
     assert not (source / ".build/validator").exists()  # preparation is not installation

@@ -33,7 +33,7 @@
     var(--artwork-over),
     var(--artwork-image) var(--artwork-pos-x) var(--artwork-pos-y) / calc(var(--artwork-w) * var(--artwork-unit))
       calc(var(--artwork-h) * var(--artwork-unit)) var(--artwork-repeat) scroll,
-    linear-gradient(var(--portal-surface-canvas), var(--portal-surface-canvas));
+    linear-gradient(in srgb, var(--portal-surface-canvas), var(--portal-surface-canvas));
   /* The ground is the stack's own last layer, not the painter's background-color: Window Glass
      clears the shell's colour (styles.css), and an artwork blended against nothing paints its
      blend colour over the whole canvas (light Ascend turned solid blue). */
@@ -407,14 +407,14 @@
     [data-zone-pane='review'],
     [data-zone-pane^='preview-tile']
   ) {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
+  background: var(--artwork-panel-noise), linear-gradient(in srgb, var(--portal-sidebar-panel-background));
 }
 
 /* A pinned line-number gutter masks the code scrolling beneath it: the same layers, over their own opaque art. */
 :root[data-shell='portal']
   [data-tree-group]:is([data-zone-pane='files'], [data-zone-pane='review'], [data-zone-pane^='preview-tile'])
   [data-glass-opaque] {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
+  background: var(--artwork-panel-noise), linear-gradient(in srgb, var(--portal-sidebar-panel-background)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
   background-blend-mode: normal, normal, var(--artwork-blend);
 }
@@ -422,13 +422,20 @@
 /* Page bodies lay their translucent veil directly over [data-overlay-surface]'s aligned artwork
    instead of repainting a second copy, matching the Window Glass sidebar-scope rule below. */
 :root[data-shell='portal'] [data-overlay-surface][data-page-surface] [data-glass-raised] {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
+  background: var(--artwork-stage-noise), linear-gradient(in srgb, var(--artwork-veil));
   background-blend-mode: normal;
 }
 
-/* The docked composer's floor and no-artwork / custom-skin sticky prompt fade use the flattened
-   stage fill so plain modes avoid redundant multi-layer artwork composition. */
-:root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
+/* The docked composer's floor, drawn on plain pages only (app/chat/stage.css): the page's own layers,
+   so it is the page's colour in every theme. */
+:root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
+  background:
+    var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)),
+    linear-gradient(var(--portal-surface-canvas), var(--portal-surface-canvas));
+}
+
+/* The no-artwork / custom-skin sticky prompt fade uses the flattened stage fill so plain modes avoid
+   redundant multi-layer artwork composition. */
 :root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
   background: var(--artwork-stage-noise), var(--portal-surface-stage);
   background-blend-mode: normal;
@@ -437,7 +444,7 @@
 /* A page's non-scrolling nav panel (Settings 16292:19818) uses the sidebar's veil over the parent
    overlay surface's aligned artwork. */
 :root[data-shell='portal'] [data-page-surface] .page-sidebar-panel {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
+  background: var(--artwork-panel-noise), linear-gradient(in srgb, var(--portal-sidebar-panel-background));
   background-blend-mode: normal;
 }
 
@@ -559,7 +566,7 @@
     [data-tree-group]:not([data-pane-host], [data-composer-owner], [data-zone-pane='sessions']),
     [data-overlay-surface][data-page-surface]
   )::after {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), var(--artwork-paint);
+  background: var(--artwork-stage-noise), linear-gradient(in srgb, var(--artwork-veil)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
   background-position:
     calc(0px - var(--artwork-stage-offset-x, 0px)) calc(0px - var(--artwork-stage-offset-y, 0px)),
@@ -578,7 +585,7 @@
     [data-zone-pane='review'],
     [data-zone-pane^='preview-tile']
   )::after {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
+  background: var(--artwork-panel-noise), linear-gradient(in srgb, var(--portal-sidebar-panel-background)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
   background-position:
     0 0,
@@ -616,14 +623,14 @@
 :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
   [data-page-surface]
   .page-sidebar-panel {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
+  background: var(--artwork-panel-noise), linear-gradient(in srgb, var(--portal-sidebar-panel-background));
   background-blend-mode: normal;
 }
 
 :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
   [data-overlay-surface][data-page-surface]
   [data-glass-raised] {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
+  background: var(--artwork-stage-noise), linear-gradient(in srgb, var(--artwork-veil));
   background-blend-mode: normal;
 }
 
@@ -647,11 +654,11 @@
 :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
   [data-page-surface]
   .page-sidebar-panel {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
+  background: var(--artwork-panel-noise), linear-gradient(in srgb, var(--portal-sidebar-panel-background));
 }
 
 :root[data-shell='portal'][data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
   [data-overlay-surface][data-page-surface]
   [data-glass-raised] {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
+  background: var(--artwork-stage-noise), linear-gradient(in srgb, var(--artwork-veil));
 }

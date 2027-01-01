@@ -1,6 +1,6 @@
 import { host, useValue } from '@hermes/plugin-sdk'
 import { useStore } from '@nanostores/react'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -35,9 +35,10 @@ import {
   useOtherMachineRooms
 } from '@/plugins/hermes-bots/canonical-group-registry'
 import { CanonicalGroupRow } from '@/plugins/hermes-bots/canonical-group-row'
+import { CreateGroupChatDialog } from '@/plugins/hermes-bots/create-dialog'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { $groupChats, $groupChatWorkspace } from '@/plugins/hermes-bots/group-chat'
-import type { openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
+import { disbandGroupChat, openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
 import { groupChatMemberBots, groupChatNames } from '@/plugins/hermes-bots/group-membership'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
@@ -48,15 +49,6 @@ import { $seenGroupRooms } from '@/store/seen-group-rooms'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import { PortalSectionHeader } from './portal-section-header'
-
-const LazyCreateGroupChatDialog = lazy(() =>
-  import('@/plugins/hermes-bots/create-dialog').then(m => ({ default: m.CreateGroupChatDialog }))
-)
-
-function openGroupChatLazy(...args: Parameters<typeof openGroupChat>): void {
-  noteUserSessionOpen()
-  void import('@/plugins/hermes-bots/group-chat-view').then(m => m.openGroupChat(...args))
-}
 
 /** The group chats a search answers with: every one while nothing is typed. */
 export interface GroupChatMatches {
@@ -150,7 +142,8 @@ export function PortalNewGroupChatAction({ variant = 'plus' }: PortalNewGroupCha
 
   const onCreated: typeof openGroupChat = (...args) => {
     created.current = true
-    openGroupChatLazy(...args)
+    noteUserSessionOpen()
+    openGroupChat(...args)
   }
 
   return (
@@ -168,9 +161,7 @@ export function PortalNewGroupChatAction({ variant = 'plus' }: PortalNewGroupCha
         </Button>
       </Tip>
       {creating && (
-        <Suspense fallback={null}>
-          <LazyCreateGroupChatDialog onClose={closeDialog} onCreated={onCreated} open roster={roster} />
-        </Suspense>
+        <CreateGroupChatDialog onClose={closeDialog} onCreated={onCreated} open roster={roster} />
       )}
     </>
   )
@@ -185,27 +176,14 @@ interface GroupChatRowActionsProps {
 /** The hover `…` menu both kinds of Group chat row carry: Open, then the destructive end action. */
 function GroupChatRowActions({ label, onDisband, onOpen }: GroupChatRowActionsProps) {
   const b = useBots()
-  const triggerRef = useRef<HTMLButtonElement | null>(null)
-
-  useEffect(
-    () => () => {
-      triggerRef.current?.closest<HTMLElement>('.portal-session-item')?.removeAttribute('data-action-menu-open')
-    },
-    []
-  )
 
   return (
-    <DropdownMenu
-      onOpenChange={open => {
-        triggerRef.current?.closest<HTMLElement>('.portal-session-item')?.toggleAttribute('data-action-menu-open', open)
-      }}
-    >
+    <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           aria-label={label}
           className="portal-row-action"
           onClick={event => event.stopPropagation()}
-          ref={triggerRef}
           size="icon-xs"
           variant="ghost"
         >
@@ -309,7 +287,6 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
         if (target.kind === 'canonical') {
           await disbandGatewayGroupRoom(target.room, labels.disbanded(target.room.name), labels)
         } else {
-          const { disbandGroupChat } = await import('@/plugins/hermes-bots/group-chat-view')
           await disbandGroupChat(target.name, target.members)
           host.notify({ kind: 'success', message: labels.disbanded(target.name) })
         }
@@ -332,13 +309,19 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
             <div className="portal-session-item" data-actions="" key={room.key}>
               <CanonicalGroupRow
                 active={active === room.key}
-                onOpen={() => openGroupChatLazy(bindGatewayGroupRoom(room), 'key')}
+                onOpen={() => {
+                  noteUserSessionOpen()
+                  openGroupChat(bindGatewayGroupRoom(room), 'key')
+                }}
                 room={room}
               />
               <GroupChatRowActions
                 label={t.sidebar.row.sessionActions}
                 onDisband={() => requestDisband({ kind: 'canonical', room })}
-                onOpen={() => openGroupChatLazy(bindGatewayGroupRoom(room), 'key')}
+                onOpen={() => {
+                  noteUserSessionOpen()
+                  openGroupChat(bindGatewayGroupRoom(room), 'key')
+                }}
               />
             </div>
           ))}
@@ -353,7 +336,10 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
                 label={t.sidebar.row.sessionActions}
                 members={members}
                 onDisband={() => requestDisband({ kind: 'legacy', members, name })}
-                onOpen={() => openGroupChatLazy(name, 'name')}
+                onOpen={() => {
+                  noteUserSessionOpen()
+                  openGroupChat(name, 'name')
+                }}
               />
             )
           })}

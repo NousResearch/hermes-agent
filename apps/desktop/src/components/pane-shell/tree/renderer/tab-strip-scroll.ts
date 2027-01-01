@@ -13,6 +13,8 @@ import { type RefObject, useEffect } from 'react'
 export interface TabStripGeometry {
   /** Visible width of the strip. */
   clientWidth: number
+  /** The active tab's close button, measured like the tab; none = it can't be closed. */
+  close?: { end: number; start: number }
   /** Active tab is the LAST one, so reveal the trailing "+" along with it. */
   last: boolean
   scrollLeft: number
@@ -25,14 +27,24 @@ export interface TabStripGeometry {
 
 /** Where the strip should be scrolled to for the active tab to be in view —
  *  the current offset when it already is (the caller skips the write). */
-export function tabStripScrollLeft({
-  clientWidth,
-  last,
-  scrollLeft,
-  scrollWidth,
-  tabEnd,
-  tabStart
-}: TabStripGeometry): number {
+export function tabStripScrollLeft(strip: TabStripGeometry): number {
+  const { clientWidth, close, tabEnd, tabStart } = strip
+  const offset = tabInViewOffset(strip)
+
+  // Where the tab doesn't fit whole, its × must: it stands at the tab's start (Screen, the tools) or at
+  // its end (a page).
+  if (close && close.start < offset) {
+    return close.end - tabStart <= clientWidth ? tabStart : close.start
+  }
+
+  if (close && close.end > offset + clientWidth) {
+    return Math.max(0, (tabEnd - close.start <= clientWidth ? tabEnd : close.end) - clientWidth)
+  }
+
+  return offset
+}
+
+function tabInViewOffset({ clientWidth, last, scrollLeft, scrollWidth, tabEnd, tabStart }: TabStripGeometry): number {
   const max = Math.max(0, scrollWidth - clientWidth)
 
   // The last tab scrolls to the very end rather than to its own edge: the "+"
@@ -85,9 +97,17 @@ export function useActiveTabVisible(
       // scroller itself isn't positioned), so offsets would be measured against
       // the wrong origin.
       const view = scroller.getBoundingClientRect()
-      const rect = tab.getBoundingClientRect()
       const scrolled = sign * scroller.scrollLeft
-      const tabStart = (sign > 0 ? rect.left - view.left : view.right - rect.right) + scrolled
+
+      const edges = (element: Element) => {
+        const rect = element.getBoundingClientRect()
+        const start = (sign > 0 ? rect.left - view.left : view.right - rect.right) + scrolled
+
+        return { end: start + rect.width, start }
+      }
+
+      const { end: tabEnd, start: tabStart } = edges(tab)
+      const close = tab.querySelector('[data-slot="pane-tab-close"]')
 
       return {
         dir,
@@ -95,21 +115,23 @@ export function useActiveTabVisible(
           sign *
           tabStripScrollLeft({
             clientWidth: scroller.clientWidth,
+            close: close ? edges(close) : undefined,
             last,
             scrollLeft: scrolled,
             scrollWidth: scroller.scrollWidth,
-            tabEnd: tabStart + rect.width,
+            tabEnd,
             tabStart
           })
       }
     }
 
-    // Within a pixel counts as there: at fractional zoom the browser rounds the
-    // offset it was given (323 reads back as 323.2).
+    // A pixel off counts as there: at fractional zoom the browser rounds the offset
+    // it was given (323 reads back as 323.2), and a right-to-left strip stops a whole
+    // pixel short of its rounded scrollWidth.
     const reveal = () => {
       const { dir, next } = targetWithDirection()
 
-      if (Math.abs(next - scroller.scrollLeft) >= 1) {
+      if (Math.abs(next - scroller.scrollLeft) >= 2) {
         scroller.scrollLeft = next
       }
 
@@ -137,14 +159,14 @@ export function useActiveTabVisible(
       if (dir !== direction) {
         direction = dir
 
-        if (following && Math.abs(next - scroller.scrollLeft) >= 1) {
+        if (following && Math.abs(next - scroller.scrollLeft) >= 2) {
           scroller.scrollLeft = next
         }
 
         return
       }
 
-      following = Math.abs(next - scroller.scrollLeft) < 1
+      following = Math.abs(next - scroller.scrollLeft) < 2
     }
     const observer = new ResizeObserver(() => {
       if (following) {

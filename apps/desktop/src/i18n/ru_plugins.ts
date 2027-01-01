@@ -116,5 +116,14 @@ export const ruPluginsTab = {
     refusedProtected: (name: string) =>
       `${name} не может использовать эту папку: в ней хранятся настройки, ключи или данные плагинов Hermes. Выберите папку, в которой их нет.`,
     loadFailed: (name: string) => `Не удалось загрузить папки, открытые для ${name}.`
+  },
+  leftoverAccess: {
+    title: 'Сохранённый доступ остался',
+    message: (name: string, ids: string) =>
+      `Плагин ${name} удалён, но доступ к папкам или страницам всё ещё сохранён для: ${ids}. Ни один известный установленный плагин его не использует.`,
+    uncertain: 'Он может принадлежать другому плагину.',
+    clear: 'Удалить доступ',
+    cleared: 'Сохранённый доступ удалён.',
+    clearFailed: 'Не удалось удалить сохранённый доступ'
   }
 } satisfies NonNullable<NonNullable<TranslationOverrides['skills']>['plugins']>

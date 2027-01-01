@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { restartFromChat } from '@/app/chat/composer/typed-restart'
 import { ConfirmHost } from '@/components/confirm-host'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type * as HermesApi from '@/hermes'
 import { $confirmRequest, confirm } from '@/store/confirm'
 import { $shellChoice } from '@/store/shell-variant'
@@ -98,28 +99,58 @@ describe.each([
 })
 
 describe('another question of the shared dialog in classic', () => {
-  const ask = async () => {
+  const other = vi.fn()
+
+  const ask = async (third = false) => {
+    other.mockClear()
     $shellChoice.set(false)
     render(<ConfirmHost />)
     let answer: boolean | undefined
-    await act(async () => void confirm({ destructive: true, title: 'Delete it?' }).then(ok => (answer = ok)))
+    const secondaryAction = third ? { label: 'Remove from sidebar', onClick: other } : undefined
+    await act(
+      async () => void confirm({ destructive: true, secondaryAction, title: 'Delete it?' }).then(ok => (answer = ok))
+    )
     await waitFor(() => expect(focused().textContent).toBe('Confirm'))
 
     return () => answer
   }
 
-  it.each(['Enter', ' '])('%j on Cancel is a no', async key => {
-    const answer = await ask()
-    act(() => screen.getByRole('button', { name: 'Cancel' }).focus())
+  // The focused button decides, never the question's yes.
+  it.each(
+    ['Enter', ' '].flatMap(key => [
+      { button: 'Cancel', key, third: false },
+      { button: 'Close', key, third: false },
+      { button: 'Cancel', key, third: true },
+      { button: 'Close', key, third: true },
+      { button: 'Remove from sidebar', key, third: true }
+    ])
+  )('"$key" on $button (third button: $third) presses that button', async ({ button, key, third }) => {
+    const answer = await ask(third)
+    act(() => screen.getByRole('button', { name: button }).focus())
     await press(key)
     expect(answer()).toBe(false)
+    expect(other).toHaveBeenCalledTimes(button === 'Remove from sidebar' ? 1 : 0)
   })
 
   it('Enter still confirms with the focus on the dialog itself', async () => {
-    const answer = await ask()
+    const answer = await ask(true)
     act(() => screen.getByRole('dialog').focus())
     expect(focused()).toBe(screen.getByRole('dialog'))
     await press('Enter')
     expect(answer()).toBe(true)
+    expect(other).not.toHaveBeenCalled()
+  })
+
+  it('Enter in a text field a plugin put in the dialog still confirms', async () => {
+    $shellChoice.set(false)
+    const onConfirm = vi.fn()
+    render(
+      <ConfirmDialog onClose={vi.fn()} onConfirm={onConfirm} open title="Rename it?">
+        <input aria-label="Name" />
+      </ConfirmDialog>
+    )
+    act(() => screen.getByRole('textbox').focus())
+    await press('Enter')
+    expect(onConfirm).toHaveBeenCalledOnce()
   })
 })

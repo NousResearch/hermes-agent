@@ -1,5 +1,6 @@
-"""``hermes slack manifest`` — generate the Slack app manifest JSON that registers every gateway
-command as a native Slack slash (``/btw``, ``/stop``, ``/model``, …)."""
+"""``hermes slack manifest`` — generate the Slack app manifest JSON that registers the most-used
+gateway commands as native Slack slashes (``/btw``, ``/stop``, ``/model``, …), capped at Slack's
+25-per-app limit; the rest go through ``/hermes <command>``."""
 from __future__ import annotations
 
 import json
@@ -51,7 +52,8 @@ def _build_full_manifest(
         bot_scopes.append("assistant:write")
         # Slack includes current viewing context in Agent DM events only after this subscription
         # is enabled; the adapter uses it to preserve the referred channel across the agent turn.
-        bot_events.extend(["app_context_changed", "app_home_opened"])
+        # agent_session_stopped turns on Slack's native Stop button (mapped onto /stop).
+        bot_events.extend(["agent_session_stopped", "app_context_changed", "app_home_opened"])
 
     bot_scopes.sort()
     bot_events.sort()
@@ -146,11 +148,3 @@ def slack_manifest_command(args) -> int:
         "     (xoxb-...) and app token (xapp-...) configured via\n"
         "     `hermes setup`.\n", file=sys.stderr)
     return 0
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-import os  # noqa: F401,E402
-# ---- END PLUGIN-COMPAT ----

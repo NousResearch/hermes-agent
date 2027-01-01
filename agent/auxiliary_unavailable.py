@@ -71,8 +71,9 @@ def _sentence(text: object) -> str:
 
 def format_local_reset(epoch: float) -> str:
     local = datetime.fromtimestamp(epoch).astimezone()
-    # POSIX TZ=UTC-8 labels local time "UTC" despite its +08:00 offset.
-    if (local.tzname() or "").upper() == "UTC" and local.utcoffset():
+    # A label that starts with UTC or GMT is read back as UTC, but TZ=GMT-8 and TZ=UTC-8 put it on a +08:00
+    # clock, and Windows calls London summer time "GMT Daylight Time": write the offset instead.
+    if (local.tzname() or "").upper().startswith(("UTC", "GMT")) and local.utcoffset():
         return local.isoformat(sep=" ", timespec="minutes")
     return safe_strftime(local, "%Y-%m-%d %H:%M %Z")
 

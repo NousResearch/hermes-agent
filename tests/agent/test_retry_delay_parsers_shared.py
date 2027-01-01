@@ -110,10 +110,11 @@ def test_quota_429_naming_its_reset_waits_until_it_and_is_not_a_billing_wall(mon
 
 
 @pytest.mark.platforms("posix")
-def test_local_reset_round_trips_when_utc_names_a_nonzero_offset(monkeypatch):
+@pytest.mark.parametrize("zone", ["UTC-8", "GMT-8", "GMT+8"])
+def test_local_reset_round_trips_when_utc_or_gmt_names_a_nonzero_offset(monkeypatch, zone):
     from agent.auxiliary_unavailable import format_local_reset
 
-    monkeypatch.setenv("TZ", "UTC-8")
+    monkeypatch.setenv("TZ", zone)
     time.tzset()
     try:
         reset = (datetime.now(UTC) + timedelta(hours=2)).replace(second=0, microsecond=0)

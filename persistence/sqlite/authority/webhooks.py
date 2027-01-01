@@ -32,18 +32,21 @@ class SQLiteWebhookDeliveryRepository:
         prefix = ledger.value
         closed = store.CLOSED if ledger == WebhookLedger.FINAL else store.ORIGIN_CLOSED
         values = ','.join('?' for _ in closed)
-        query = ("SELECT json_extract(value,'$.origin_id') AS origin_id FROM state_meta "
-                 "WHERE key>=? AND key<? AND json_valid(value) "
-                 f"AND json_extract(value,'$.state') NOT IN ({values})")
+        query = ("SELECT CASE WHEN json_valid(value) THEN json_extract(value,'$.origin_id') END AS origin_id "
+                 "FROM state_meta "
+                 "WHERE key>=? AND key<? "
+                 f"AND (CASE WHEN json_valid(value) THEN (json_extract(value,'$.state') NOT IN ({values})) ELSE 0 END)")
         params = [prefix, prefix + '~', *sorted(closed)]
         if ledger == WebhookLedger.FINAL:
             query += """ UNION SELECT a.admission_id AS origin_id FROM session_admissions a
                 WHERE a.status IN ('terminal','unknown')
-                AND json_extract(a.payload_json,'$.native_text_v1.source.platform')='webhook'
-                AND (json_extract(a.payload_json,'$.native_text_v1.automation') IS NULL
-                  OR json_extract(a.payload_json,'$.native_text_v1.webhook_root') IS NOT NULL)
-                AND (json_extract(a.payload_json,'$.native_text_v1.webhook_delivery.deliver')='bot-chat'
-                  OR json_extract(a.payload_json,'$.native_text_v1.webhook_delivery.deliver') LIKE 'bot-chat:%')
+                AND (CASE WHEN json_valid(a.payload_json) THEN (
+                  json_extract(a.payload_json,'$.native_text_v1.source.platform')='webhook'
+                  AND (json_extract(a.payload_json,'$.native_text_v1.automation') IS NULL
+                    OR json_extract(a.payload_json,'$.native_text_v1.webhook_root') IS NOT NULL)
+                  AND (json_extract(a.payload_json,'$.native_text_v1.webhook_delivery.deliver')='bot-chat'
+                    OR json_extract(a.payload_json,'$.native_text_v1.webhook_delivery.deliver') LIKE 'bot-chat:%')
+                ) ELSE 0 END)
                 AND NOT EXISTS(SELECT 1 FROM state_meta m WHERE m.key=? || a.admission_id)"""
             params.append(prefix)
         with refused(), self._store.holder()._read_ctx() as conn:
@@ -54,7 +57,10 @@ class SQLiteWebhookDeliveryRepository:
     def inspection(self, *, after='', routes=None, limit=51):
         fields = ('origin_id', 'origin_kind', 'delivery_id', 'source_outcome', 'target', 'state',
                   'native_status', 'native_admission_id', 'source_admission_id', 'reason')
-        columns = ','.join(f"json_extract(value,'$.{field}') AS {field}" for field in fields)
+        columns = ','.join(
+            f"CASE WHEN json_valid(value) THEN json_extract(value,'$.{field}') END AS {field}"
+            for field in fields
+        )
         clauses, params = [], []
         for ledger in WebhookLedger:
             prefix = ledger.value
@@ -65,7 +71,7 @@ class SQLiteWebhookDeliveryRepository:
         query += ' AND key>? AND json_valid(value)'
         params.append(after)
         if routes is not None:
-            query += " AND json_extract(value,'$.route') IN (SELECT value FROM json_each(?))"
+            query += " AND (CASE WHEN json_valid(value) THEN (json_extract(value,'$.route') IN (SELECT value FROM json_each(?))) ELSE 0 END)"
             params.append(json.dumps(routes))
         query += ' ORDER BY key LIMIT ?'
         params.append(max(1, min(limit, 51)))
